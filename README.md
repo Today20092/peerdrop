@@ -1,23 +1,94 @@
-# PeerDrop
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/svg/wordmark-reverse.svg">
+    <img src="brand/svg/wordmark-color.svg" width="356" height="70" alt="PeerDrop">
+  </picture>
+</h1>
 
-Send files and folders between independent apps over iroh. Both peers authenticate their connection. Encrypted data can travel directly or through a relay. No Waft installation or account is required.
+<p align="center"><strong>An open protocol for sending files and folders between independent apps.</strong></p>
 
-**Start here** · [Send a file](docs/commands.md) · [Rust SDK](crates/peerdrop) · [Command](crates/peerdrop-cli) · [Python example](interop/python) · [Connect to Waft](docs/protocol/README.md)
+<p align="center">
+  <a href="docs/protocol/peerdrop-v1.md"><img alt="Protocol: version 1" src="https://img.shields.io/badge/Protocol-v1-B3CBFF?style=for-the-badge&amp;labelColor=111827"></a>
+  <a href="Cargo.toml"><img alt="Rust 1.92 or later" src="https://img.shields.io/badge/Rust-1.92%2B-B3CBFF?style=for-the-badge&amp;logo=rust&amp;labelColor=111827"></a>
+  <a href="#licence"><img alt="License: MIT or Apache 2.0" src="https://img.shields.io/badge/License-MIT%20or%20Apache--2.0-DCE6FF?style=for-the-badge&amp;labelColor=111827"></a>
+</p>
 
-## Implement PeerDrop
+<p align="center">
+  <a href="docs/commands.md"><b>Send a file</b></a> ·
+  <a href="crates/peerdrop">Rust library</a> ·
+  <a href="interop/python">Python example</a> ·
+  <a href="docs/protocol/peerdrop-v1.md">Specification</a> ·
+  <a href="docs/protocol/README.md">Connect to Waft</a>
+</p>
 
-The [v1 wire specification](docs/protocol/peerdrop-v1.md) and [conformance cases](docs/protocol/conformance.md) describe the released protocol. Implement one role first. Check its exact messages against the [JSON fixtures](docs/protocol/fixtures), then exchange files with a separate program.
+PeerDrop lets two programs send files to each other without an account. It runs over [iroh](https://www.iroh.computer): both peers authenticate their connection, and encrypted data travels directly or through a relay. You don't need to install [Waft](https://github.com/Today20092/waft), the app it came from.
 
-The [v2 working specification](docs/draft.md) and [v2 wire architecture contract](docs/protocol/v2-architecture.md) describe the planned comprehensive protocol. See the [research](docs/research.md) and [work map](docs/roadmap.md). Proposed v2 capabilities do not imply support in v1.
+## Send a file
 
-## Check a change
+Install the command. You need [Rust](https://rustup.rs).
 
-Run `cargo test --locked --workspace` from this folder. From `interop/python`, run `uv run --frozen pytest`. For cross-language tests, build the command with `cargo build --locked -p peerdrop-cli` and pass its absolute path to `uv run --frozen python live.py --peer PATH` from the Python folder. Allow about 1 GB of temporary space.
+```sh
+cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
+```
 
-For a wire change include the rule, language-neutral fixtures and observable results in both implementations. Preserve v1 compatibility or use a separate experimental binding. Report a problem with a redacted message sequence. Never include access links or private keys.
+On the computer that receives, start the server and leave it running:
 
-## Origin and licensing
+```sh
+peerdrop serve
+```
 
-Extracted from [Waft at 4cb9b155](https://github.com/Today20092/waft/tree/4cb9b15513525bab3b6cd855eebee9981432426d) under [ADR 0019](https://github.com/Today20092/waft/blob/main/docs/adr/0019-open-transfer-protocol.md). Existing Waft releases remain available there. This project has its own release cycle.
+In a second terminal there, create a link that allows sending into one folder for a day:
+
+```sh
+peerdrop token create --into ./inbox --expires 24h --link-file inbox.secret
+```
+
+`inbox.secret` works like a password for that folder. Move it to the other computer over a private channel, then send:
+
+```sh
+peerdrop send ./report.pdf ./photos --to inbox.secret
+```
+
+The reply says `"state": "arrived"` once the receiver has checked and saved every file. [All commands](docs/commands.md) covers sharing files for others to fetch, and use by AI agents.
+
+## Build with it
+
+| You want to | Start here |
+| --- | --- |
+| Add transfers to a Rust program | [Rust library](crates/peerdrop) |
+| Use it from a script or an agent | [`peerdrop` command](crates/peerdrop-cli) |
+| See it in another language | [Python example](interop/python) |
+| Exchange files with the Waft app | [Connect to Waft](docs/protocol/README.md) |
+| Write your own implementation | [v1 specification](docs/protocol/peerdrop-v1.md), [conformance cases](docs/protocol/conformance.md) and [JSON fixtures](docs/protocol/fixtures) |
+
+If you write your own, implement one role first. Check its exact messages against the fixtures, then exchange files with a separate program.
+
+Version 2 is planned and isn't available yet. The [v2 working specification](docs/draft.md) and [v2 wire architecture contract](docs/protocol/v2-architecture.md) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
+
+## Contribute
+
+From this folder, run the Rust tests and build the command:
+
+```sh
+cargo test --locked --workspace
+cargo build --locked -p peerdrop-cli
+```
+
+From `interop/python`, run the Python tests, then the cross-language tests with the absolute path to the command you built. Allow about 1 GB of temporary space.
+
+```sh
+uv run --frozen pytest
+uv run --frozen python live.py --peer PATH
+```
+
+A change to the wire format needs the rule, language-neutral fixtures and observable results in both implementations. Keep v1 compatible, or use a separate experimental binding.
+
+To [report a problem](https://github.com/Today20092/peerdrop/issues), include a redacted message sequence. Never include access links or private keys.
+
+## Origin
+
+PeerDrop was extracted from [Waft at 4cb9b155](https://github.com/Today20092/waft/tree/4cb9b15513525bab3b6cd855eebee9981432426d) under [ADR 0019](https://github.com/Today20092/waft/blob/main/docs/adr/0019-open-transfer-protocol.md). Existing Waft releases remain available there. This project has its own release cycle and its own [brand kit](brand/README.md).
+
+## Licence
 
 Code is available under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). The v1 specification and conformance fixtures also offer CC0-1.0. The [patched swarm-discovery dependency](vendor/swarm-discovery/WAFT.md) retains its Apache 2.0 licence.
