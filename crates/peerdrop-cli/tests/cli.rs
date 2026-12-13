@@ -1,0 +1,496 @@
+//! The program as a script uses it: separate processes, their JSON and their
+//! exit codes.
+#![allow(clippy::unwrap_used)]
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use serde_json::Value;
+
+const SOON: Duration = Duration::from_secs(60);
+
+/// One machine: a home of its own, and a folder to work in.
+struct Machine(tempfile::TempDir);
+
+impl Machine {
+    fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_peerdrop"));
+        command
+            .args(args)
+            .current_dir(self.0.path())
+            .env("PEERDROP_HOME", self.path("home"));
+        command
+    }
+
+    /// Runs a command to its end: its exit code and its one line.
+    fn run(&self, args: &[&str]) -> (i32, Value) {
+        ended(&self.command(args).output().unwrap())
+    }
+
+    fn serve(&self, args: &[&str]) -> Serve {
+        let all = [&["serve", "--local"], args].concat();
+        let mut child = self.command(&all).stdout(Stdio::piped()).spawn().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in out.lines().map_while(Result::ok) {
+                let _ = tx.send(serde_json::from_str(&line).unwrap());
+            }
+        });
+        let mut serve = Serve { child, lines };
+        serve.until("ready");
+        serve
+    }
+}
+
+fn ended(output: &std::process::Output) -> (i32, Value) {
+    let out = String::from_utf8(output.stdout.clone()).unwrap();
+    assert_eq!(out.lines().count(), 1, "one line: {out}");
+    let value: Value = serde_json::from_str(&out).unwrap();
+    let code = output.status.code().unwrap();
+    assert_eq!(value["v"], 1);
+    assert_eq!(value["ok"], code == 0, "{value}");
+    (code, value)
+}
+
+struct Serve {
+    child: Child,
+    lines: mpsc::Receiver<Value>,
+}
+
+impl Serve {
+    fn until(&mut self, event: &str) -> Value {
+        loop {
+            let line = self.lines.recv_timeout(SOON).expect(event);
+            if line["event"] == event {
+                return line;
+            }
+        }
+    }
+}
+
+impl Drop for Serve {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn noise(len: usize) -> Vec<u8> {
+    let mut x = 1u64;
+    let mut next = || {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (x >> 56) as u8
+    };
+    (0..len).map(|_| next()).collect()
+}
+
+/// A token of `machine`'s as a link file that `to` can read.
+fn link(machine: &Machine, to: &Machine, args: &[&str]) -> Value {
+    let file = to.path("peer.link");
+    let _ = std::fs::remove_file(&file);
+    let file = file.to_str().unwrap();
+    let all = [&["token", "create", "--link-file", file], args].concat();
+    let (code, reply) = machine.run(&all);
+    assert_eq!(code, 0, "{reply}");
+    let secret = std::fs::read_to_string(file).unwrap();
+    let secret = secret.split("#").nth(1).unwrap();
+    assert!(!reply.to_string().contains(secret), "no secret on stdout");
+    reply
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let names = entries.map(|e| e.file_name().into_string().unwrap());
+    let mut names: Vec<_> = names.filter(|n| !n.starts_with('.')).collect();
+    names.sort();
+    names
+}
+
+/// Whether a file of at least `len` bytes is somewhere in `folder`.
+fn holds(folder: &Path, len: u64) -> bool {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.map(|e| e.path()).any(|path| {
+        let found = std::fs::metadata(&path);
+        found.is_ok_and(|m| m.is_file() && m.len() >= len) || holds(&path, len)
+    })
+}
+
+#[test]
+fn files_go_both_ways_between_two_programs() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    std::fs::create_dir(b.path("trip")).unwrap();
+    std::fs::write(b.path("trip/note.txt"), "hello").unwrap();
+    std::fs::write(b.path("trip/photo.jpg"), noise(3_000_000)).unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let (code, sent) = b.run(&["send", "trip", "--to", "peer.link", "--local"]);
+    assert_eq!((code, &sent["state"]), (0, &"arrived".into()), "{sent}");
+    assert_eq!(serve.until("received")["id"], sent["id"]);
+    let photo = std::fs::read(a.path("inbox/trip/photo.jpg")).unwrap();
+    assert!(photo == noise(3_000_000));
+
+    std::fs::write(a.path("album"), noise(500_000)).unwrap();
+    link(&a, &b, &["--share", "album"]);
+    let (code, got) = b.run(&["fetch", "--from", "peer.link", "--into", "got", "--local"]);
+    assert_eq!(code, 0, "{got}");
+    assert!(std::fs::read(b.path("got/album")).unwrap() == noise(500_000));
+    let saved = got["saved"][0].as_str().unwrap();
+    assert!(!saved.starts_with(r"\\?\"), "a path to paste: {saved}");
+    assert_eq!(serve.until("shared")["state"], "arrived");
+}
+
+#[test]
+fn a_repeated_command_makes_one_copy() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "one").unwrap();
+    link(&a, &b, &["--into", "inbox", "--uses", "1"]);
+    let send = [
+        "send",
+        "a.txt",
+        "--to",
+        "peer.link",
+        "--local",
+        "--id",
+        "job",
+    ];
+    for _ in 0..2 {
+        let (code, reply) = b.run(&send);
+        assert_eq!(code, 0, "{reply}");
+    }
+    assert_eq!(b.run(&["retry", "job"]).0, 0);
+    assert_eq!(b.run(&["check", "job"]).1["state"], "arrived");
+    assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+    // Changed content is no retry.
+    std::fs::write(b.path("a.txt"), "another").unwrap();
+    let (code, reply) = b.run(&send);
+    assert_eq!((code, &reply["reason"]), (8, &"source_changed".into()));
+    // The id does not stretch to other content either.
+    std::fs::write(b.path("b.txt"), "b").unwrap();
+    let other = [
+        "send",
+        "b.txt",
+        "--to",
+        "peer.link",
+        "--local",
+        "--id",
+        "job",
+    ];
+    assert_eq!(b.run(&other).1["reason"], "id_in_use");
+    // A new transfer needs a use that is gone.
+    let (code, reply) = b.run(&["send", "a.txt", "--to", "peer.link", "--local"]);
+    assert_eq!((code, &reply["reason"]), (3, &"token_used_up".into()));
+}
+
+#[test]
+fn a_send_whose_receiver_dies_goes_on_later() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    std::fs::write(b.path("big"), noise(60_000_000)).unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let sending = b
+        .command(&[
+            "send",
+            "big",
+            "--to",
+            "peer.link",
+            "--local",
+            "--id",
+            "big",
+            "--attempts",
+            "1",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let partial = a.path("inbox/.peerdrop-partial");
+    let start = std::time::Instant::now();
+    while !holds(&partial, 1_000_000) {
+        assert!(start.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    drop(serve);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert!([4, 6].contains(&code), "{reply}");
+    assert_eq!(reply["next"][0], "peerdrop retry big");
+    assert!(names(&a.path("inbox")).is_empty());
+    // The same port again, so the same link works.
+    let _serve = a.serve(&[]);
+    let (code, reply) = b.run(&["retry", "big"]);
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
+    assert!(std::fs::read(a.path("inbox/big")).unwrap() == noise(60_000_000));
+}
+
+#[test]
+fn an_item_the_receiver_never_noted_is_not_called_arrived() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    for name in ["one", "two"] {
+        std::fs::write(b.path(name), name).unwrap();
+    }
+    link(&a, &b, &["--into", "inbox"]);
+    let send = [
+        "send",
+        "one",
+        "two",
+        "--to",
+        "peer.link",
+        "--local",
+        "--id",
+        "x",
+    ];
+    assert_eq!(b.run(&send).0, 0);
+    drop(serve);
+    // As if the receiver had died before it noted the second file, and the
+    // sender before it heard the answer.
+    let state = a.path("home/state");
+    for entry in std::fs::read_dir(&state).unwrap().flatten() {
+        let text = std::fs::read_to_string(entry.path()).unwrap();
+        if let Ok(mut record) = serde_json::from_str::<Value>(&text)
+            && record["items"].is_array()
+        {
+            record["items"][1].as_object_mut().unwrap().remove("result");
+            std::fs::write(entry.path(), record.to_string()).unwrap();
+        }
+    }
+    let record = b.path("home/transfers/t-x.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
+    // Whoever looks for it is told to ask, not that it failed.
+    let listed = &b.run(&["list"]).1["transfers"][0];
+    assert_eq!(listed["outcome"], "unknown");
+    assert_eq!(listed["next"][0], "peerdrop check x");
+    assert_eq!(listed["bytes"], 6);
+    std::fs::write(b.path("home/say/sent-x"), "").unwrap();
+    let _serve = a.serve(&[]);
+    let (code, reply) = b.run(&["check", "x"]);
+    assert_eq!((code, &reply["state"]), (4, &"partial".into()), "{reply}");
+    assert_eq!(reply["items"]["not_arrived"][0]["status"], "unknown");
+    // A retry would make a second copy, so a person decides first.
+    let (code, reply) = b.run(&["retry", "x"]);
+    assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
+    assert_eq!(reply["next"][0], "peerdrop retry x --accept-copy");
+    assert_eq!(names(&a.path("inbox")), ["one", "two"]);
+    let (code, reply) = b.run(&["retry", "x", "--accept-copy"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["one", "two", "two (2)"]);
+    assert_eq!(b.run(&["check", "x"]).0, 0);
+}
+
+#[test]
+fn the_time_given_is_kept_and_the_transfer_goes_on_later() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    std::fs::write(b.path("big"), noise(80_000_000)).unwrap();
+    let start = std::time::Instant::now();
+    let send = ["send", "big", "--to", "peer.link", "--local", "--id", "t"];
+    let (code, reply) = b.run(&[&send[..], &["--timeout", "1s"]].concat());
+    // A fast machine may finish in time.
+    if code != 0 {
+        assert_eq!((code, &reply["reason"]), (6, &"timeout".into()), "{reply}");
+        assert!(start.elapsed() < Duration::from_secs(25));
+    }
+    let (code, reply) = b.run(&["retry", "t"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["big"]);
+}
+
+#[test]
+fn some_items_fail_and_the_result_names_them() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&["--max-bytes", "1000"]);
+    link(&a, &b, &["--into", "inbox"]);
+    // An unknown length passes the first check, and is stopped at the limit.
+    let mut sending = b
+        .command(&["send", "--stdin", "pipe", "--to", "peer.link", "--local"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = sending.stdin.take().unwrap();
+    std::thread::spawn(move || {
+        let _ = stdin.write_all(&noise(5000));
+    });
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!(
+        (code, &reply["reason"]),
+        (5, &"items_failed".into()),
+        "{reply}"
+    );
+    assert_eq!(reply["items"]["not_arrived"][0]["path"], "pipe");
+    assert_eq!(reply["items"]["not_arrived"][0]["reason"], "too_large");
+    let id = reply["id"].as_str().unwrap();
+    assert_eq!(b.run(&["retry", id]).1["reason"], "not_repeatable");
+    // A known size is refused before a byte moves.
+    std::fs::write(b.path("big"), noise(5000)).unwrap();
+    let (code, reply) = b.run(&["send", "big", "--to", "peer.link", "--local"]);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (3, &"too_large".into()),
+        "{reply}"
+    );
+}
+
+#[test]
+fn an_offer_waits_for_a_yes_or_a_no() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    link(&a, &b, &["--into", "inbox", "--ask"]);
+    for (word, code) in [("decline", 3), ("approve", 0)] {
+        let sending = b
+            .command(&["send", "a.txt", "--to", "peer.link", "--local"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let asked = serve.until("asked");
+        assert_eq!(asked["names"][0], "a.txt");
+        let (_, pending) = a.run(&["pending"]);
+        assert_eq!(pending["pending"][0]["id"], asked["id"]);
+        assert_eq!(a.run(&[word, asked["id"].as_str().unwrap()]).0, 0);
+        assert_eq!(
+            ended(&sending.wait_with_output().unwrap()).0,
+            code,
+            "{word}"
+        );
+        assert_eq!(a.run(&["pending"]).1["pending"][0], Value::Null);
+    }
+    assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+}
+
+#[test]
+fn a_transfer_is_cancelled_from_another_process_on_either_side() {
+    for on_receiver in [false, true] {
+        let (a, b) = (Machine::new(), Machine::new());
+        let _serve = a.serve(&[]);
+        link(&a, &b, &["--into", "inbox"]);
+        // Its content never ends.
+        let mut sending = b
+            .command(&[
+                "send",
+                "--stdin",
+                "p",
+                "--to",
+                "peer.link",
+                "--local",
+                "--id",
+                "c",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = sending.stdin.take().unwrap();
+        stdin.write_all(&noise(300_000)).unwrap();
+        let partial = a.path("inbox/.peerdrop-partial");
+        let start = std::time::Instant::now();
+        while !partial.exists() {
+            assert!(start.elapsed() < SOON);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let side = if on_receiver { &a } else { &b };
+        let (code, reply) = side.run(&["cancel", "c"]);
+        assert_eq!((code, &reply["cancelled"]), (0, &true.into()), "{reply}");
+        drop(stdin);
+        let (code, reply) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!(
+            (code, &reply["reason"]),
+            (7, &"cancelled".into()),
+            "{reply}"
+        );
+        assert!(names(&a.path("inbox")).is_empty());
+    }
+}
+
+#[test]
+fn a_revoked_token_and_a_wrong_command_say_what_to_do() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    let token = link(&a, &b, &["--into", "inbox"]);
+    let id = token["id"].as_str().unwrap();
+    assert_eq!(a.run(&["token", "list"]).1["tokens"][0]["id"], id);
+    assert_eq!(a.run(&["token", "revoke", id]).0, 0);
+    assert_eq!(a.run(&["token", "revoke", id]).1["reason"], "not_found");
+    let (code, reply) = b.run(&["send", "a.txt", "--to", "peer.link", "--local"]);
+    assert_eq!((code, &reply["reason"]), (3, &"token_invalid".into()));
+    // A secret does not belong on a command line.
+    let secret = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    let (code, reply) = b.run(&["send", "a.txt", "--to", &secret]);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (2, &"secret_on_command_line".into())
+    );
+    assert!(
+        !reply
+            .to_string()
+            .contains(secret.split("#").nth(1).unwrap())
+    );
+    for args in [
+        &["fetch", &secret][..],
+        &["send", "a.txt", "--to", &format!(" {secret}")],
+    ] {
+        let output = b.command(args).output().unwrap();
+        let all = [output.stdout, output.stderr].concat();
+        let all = String::from_utf8(all).unwrap();
+        assert!(!all.contains(secret.split('#').nth(1).unwrap()), "{all}");
+    }
+    // The commands in `next` find the same home.
+    let home = b.path("other home");
+    let home = home.to_str().unwrap();
+    let (_, reply) = b.run(&["--home", home, "check", "nothing"]);
+    let next = format!("peerdrop --home \"{home}\" list");
+    assert_eq!(reply["next"][0], next);
+    let (code, reply) = b.run(&["sned"]);
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+    assert_eq!(b.run(&["check", "nothing"]).1["reason"], "not_found");
+    assert_eq!(a.run(&["serve", "--local"]).1["reason"], "already_serving");
+}
+
+#[test]
+fn the_interface_describes_itself() {
+    let a = Machine::new();
+    let (code, all) = a.run(&["describe"]);
+    assert_eq!(code, 0);
+    let commands = all["commands"].as_array().unwrap();
+    let find = |name: &str| commands.iter().find(|c| c["command"] == name).unwrap();
+    assert!(
+        find("peerdrop send")["options"]
+            .to_string()
+            .contains("--to LINK_FILE")
+    );
+    assert!(find("peerdrop token create")["does"].is_string());
+    let (_, installed) = a.run(&["skill", "--into", "skills"]);
+    let file = installed["installed"].as_str().unwrap();
+    assert!(
+        std::fs::read_to_string(file)
+            .unwrap()
+            .starts_with("---\nname: peerdrop")
+    );
+}
+
+#[test]
+fn one_command_can_be_described_alone() {
+    let a = Machine::new();
+    let (code, reply) = a.run(&["describe", "token", "create"]);
+    assert_eq!(code, 0, "{reply}");
+    let commands = reply["commands"].as_array().unwrap();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["command"], "peerdrop token create");
+    let (code, reply) = a.run(&["describe", "teleport"]);
+    assert_eq!((code, &reply["next"][0]), (2, &"peerdrop describe".into()));
+}

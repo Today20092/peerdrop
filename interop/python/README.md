@@ -1,0 +1,13 @@
+# PeerDrop in Python
+
+A second implementation of [PeerDrop](../../docs/protocol/peerdrop-v1.md), written from the spec and its fixtures alone, without reading Waft's code. It proves that the spec is enough, and it is a short program to learn from. For real use, take the [`peerdrop` command](../../crates/peerdrop-cli) or the [Rust library](../../crates/peerdrop).
+
+It needs [uv](https://docs.astral.sh/uv/) and nothing of Waft's. Run these here, in `interop/python`:
+
+| Command                                         | What it does                                                                       |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `uv run pytest`                                 | The fixtures and scenarios of the spec, and its own tests. About 30 seconds        |
+| `uv run python live.py --peer PATH_TO_PEERDROP` | Real transfers with another program, both ways, with stops and restarts. Uses 1 GB |
+| `uv run python -m peerdrop_py --help`           | Send, fetch and serve by hand                                                      |
+
+`peerdrop_py/rules.py` has the messages and rules, with no network or disk. `peerdrop_py/peer.py` has the transfers. How to write a runner like `tests/test_scenarios.py` for your own language: [Test your PeerDrop implementation](../../docs/protocol/conformance.md).

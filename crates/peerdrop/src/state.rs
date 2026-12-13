@@ -1,0 +1,190 @@
+//! What a peer keeps between connections: the tokens it issued (`token.rs`)
+//! and how deliveries ended (`delivery.rs`), in a small key-value store.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("the saved state could not be read or written: {0}")]
+pub struct StateError(pub String);
+
+impl StateError {
+    pub fn new(error: impl std::fmt::Display) -> Self {
+        Self(error.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, StateError>;
+
+/// Where state lives. A `save` must be on disk before it returns: the
+/// protocol answers peers on the strength of it. Keys are letters, digits and
+/// `-`. Values hold token secrets, so keep them where only their user can read.
+pub trait Storage: Send + Sync + 'static {
+    fn load(&self, key: &str) -> Result<Option<String>>;
+    fn save(&self, key: &str, value: &str) -> Result<()>;
+    fn remove(&self, key: &str) -> Result<()>;
+    /// Every key that starts with `prefix`.
+    fn list(&self, prefix: &str) -> Result<Vec<String>>;
+}
+
+/// State that ends with the process: tests, and apps that remember nothing.
+#[derive(Debug, Default)]
+pub struct Memory(Mutex<BTreeMap<String, String>>);
+
+impl Storage for Memory {
+    fn load(&self, key: &str) -> Result<Option<String>> {
+        Ok(lock(&self.0).get(key).cloned())
+    }
+
+    fn save(&self, key: &str, value: &str) -> Result<()> {
+        lock(&self.0).insert(key.to_owned(), value.to_owned());
+        Ok(())
+    }
+
+    fn remove(&self, key: &str) -> Result<()> {
+        lock(&self.0).remove(key);
+        Ok(())
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        let keys = lock(&self.0);
+        Ok(keys
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect())
+    }
+}
+
+/// One file per key, in a folder only this user can read.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Debug)]
+pub struct Files(std::path::PathBuf);
+
+#[cfg(not(target_family = "wasm"))]
+impl Files {
+    pub fn open(dir: impl Into<std::path::PathBuf>) -> Result<Self> {
+        let dir = dir.into();
+        std::fs::create_dir_all(&dir).map_err(StateError::new)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                .map_err(StateError::new)?;
+        }
+        Ok(Self(dir))
+    }
+
+    fn path(&self, key: &str) -> Result<std::path::PathBuf> {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+        if key.is_empty() || !key.bytes().all(plain) {
+            return Err(StateError(format!("bad key {key:?}")));
+        }
+        Ok(self.0.join(format!("{key}.json")))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Storage for Files {
+    fn load(&self, key: &str) -> Result<Option<String>> {
+        match std::fs::read_to_string(self.path(key)?) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(StateError::new(e)),
+        }
+    }
+
+    fn save(&self, key: &str, value: &str) -> Result<()> {
+        let path = self.path(key)?;
+        // Another process may save the same key: each writes its own file.
+        let name = format!("{key}.{}.tmp", crate::token::new_id());
+        let temporary = self.0.join(name);
+        let write = || {
+            use std::io::Write;
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            let mut file = options.open(&temporary)?;
+            file.write_all(value.as_bytes())?;
+            // On disk before the rename, or a power cut can leave it empty.
+            file.sync_all()?;
+            std::fs::rename(&temporary, &path)?;
+            // And the new name too.
+            #[cfg(unix)]
+            std::fs::File::open(&self.0)?.sync_all()?;
+            Ok(())
+        };
+        write().map_err(|e: std::io::Error| {
+            let _ = std::fs::remove_file(&temporary);
+            StateError::new(e)
+        })
+    }
+
+    fn remove(&self, key: &str) -> Result<()> {
+        match std::fs::remove_file(self.path(key)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(StateError::new(e)),
+            _ => Ok(()),
+        }
+    }
+
+    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut keys = Vec::new();
+        for entry in std::fs::read_dir(&self.0).map_err(StateError::new)? {
+            let name = entry.map_err(StateError::new)?.file_name();
+            let key = name.to_str().and_then(|n| n.strip_suffix(".json"));
+            keys.extend(key.filter(|k| k.starts_with(prefix)).map(str::to_owned));
+        }
+        Ok(keys)
+    }
+}
+
+/// A peer's memory, shared by all its connections.
+pub struct State {
+    storage: Box<dyn Storage>,
+    /// The deliveries an attempt is running for (§3.7).
+    pub(crate) running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Token uses promised to a delivery that is not accepted yet (§3.4).
+    pub(crate) reserved: Mutex<HashMap<String, Vec<String>>>,
+}
+
+impl std::fmt::Debug for State {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("State")
+    }
+}
+
+impl State {
+    pub fn new(storage: impl Storage) -> Self {
+        Self {
+            storage: Box::new(storage),
+            running: Mutex::default(),
+            reserved: Mutex::default(),
+        }
+    }
+
+    pub(crate) fn storage(&self) -> &dyn Storage {
+        &*self.storage
+    }
+
+    pub(crate) fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let Some(json) = self.storage.load(key)? else {
+            return Ok(None);
+        };
+        serde_json::from_str(&json)
+            .map(Some)
+            .map_err(StateError::new)
+    }
+
+    pub(crate) fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<()> {
+        let json = serde_json::to_string(value).map_err(StateError::new)?;
+        self.storage.save(key, &json)
+    }
+}
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}

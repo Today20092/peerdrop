@@ -1,0 +1,660 @@
+//! Holds this crate to `docs/protocol/fixtures/scenarios.json`: the script
+//! plays the other peer, with frames and streams of its own making.
+//! `docs/protocol/conformance.md` says what each step means.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::Arc;
+
+use common::{Receiver, SOON, fetch, node, partials, profile, until};
+use data_encoding::HEXLOWER;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Memory, State};
+use peerdrop::token::{Grant, Operation, Policy, Token};
+use peerdrop::wire::{DeclineReason, FailReason, Status};
+use peerdrop::{
+    Canceller, Error, FetchOptions, FolderOptions, Node, SendEnd, SendOptions, from_paths,
+};
+use serde_json::{Map, Value, json};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_scenario_goes_as_written() {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/protocol/fixtures/scenarios.json"
+    );
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+    let only = std::env::var("SCENARIO").ok();
+    let mut waiting = all["scenarios"].as_array().unwrap().clone();
+    waiting.retain(|s| only.as_deref().is_none_or(|o| s["name"] == o));
+    assert!(!waiting.is_empty());
+    let mut running = tokio::task::JoinSet::new();
+    let mut failed = Vec::new();
+    loop {
+        while running.len() < 8
+            && let Some(scenario) = waiting.pop()
+        {
+            running.spawn(async move {
+                let name = scenario["name"].as_str().unwrap().to_owned();
+                // Its own task, so that one panic does not end them all.
+                (name, tokio::spawn(play(scenario)).await.is_ok())
+            });
+        }
+        match running.join_next().await {
+            Some(ended) => {
+                let (name, fine) = ended.unwrap();
+                if !fine {
+                    failed.push(name);
+                }
+            }
+            None => break,
+        }
+    }
+    assert!(failed.is_empty(), "failed: {failed:?}");
+}
+
+/// `docs/protocol/conformance.md` maps each rule to its tests.
+#[test]
+fn the_guide_names_every_scenario() {
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+    let read = |path: &str| std::fs::read_to_string(format!("{root}/{path}")).unwrap();
+    let guide = read("docs/protocol/conformance.md");
+    let map = guide.split("## Which test proves which rule").nth(1);
+    let map = map.unwrap().split("\n## ").next().unwrap();
+    let all: Value = serde_json::from_str(&read("docs/protocol/fixtures/scenarios.json")).unwrap();
+    let all = all["scenarios"].as_array().unwrap().iter();
+    let scenarios: Vec<_> = all.map(|s| s["name"].as_str().unwrap()).collect();
+    let sources: String = ["tests/transfer.rs", "tests/scenarios.rs", "src/folder.rs"]
+        .into_iter()
+        .chain(["src/delivery.rs", "src/wire.rs"])
+        .map(|path| read(&format!("crates/peerdrop/{path}")))
+        .collect();
+    let named: Vec<_> = map.split('`').skip(1).step_by(2).collect();
+    for name in named.iter().filter(|n| !n.contains(['.', '/', ':'])) {
+        let there = scenarios.contains(name) || sources.contains(&format!("fn {name}("));
+        assert!(there, "the guide names {name}, which is not there");
+    }
+    for name in scenarios {
+        assert!(named.contains(&name), "the guide does not name {name}");
+    }
+}
+
+async fn play(scenario: Value) {
+    let mut script = Script::new(&scenario).await;
+    for (n, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
+        script.at = format!("{} step {n}: {step}", scenario["name"]);
+        script.step(step).await;
+    }
+}
+
+/// The text, or the bytes of the pattern that docs/protocol/conformance.md gives.
+fn content(of: &Value) -> Vec<u8> {
+    match (&of["text"], of["pattern"].as_u64()) {
+        (Value::String(text), _) => text.clone().into_bytes(),
+        (_, Some(len)) => (0..len).map(|i| ((i * 7 + i / 251) % 256) as u8).collect(),
+        _ => panic!("no content: {of}"),
+    }
+}
+
+fn digest(bytes: &[u8]) -> String {
+    blake3::hash(bytes).to_hex().to_string()
+}
+
+/// One connection of the script's, and its control stream.
+struct Wire {
+    conn: Connection,
+    send: SendStream,
+    recv: RecvStream,
+    heard: Vec<u8>,
+    /// Streams left open on purpose.
+    open: Vec<SendStream>,
+    peer: char,
+    /// The latest one it was given.
+    challenge: Value,
+}
+
+impl Wire {
+    async fn hear(&mut self) -> Option<Value> {
+        loop {
+            if let Some((len, rest)) = self.heard.split_at_checked(4) {
+                let len = u32::from_be_bytes(len.try_into().unwrap()) as usize;
+                if rest.len() >= len {
+                    let message = serde_json::from_slice(&rest[..len]).unwrap();
+                    self.heard.drain(..4 + len);
+                    return Some(message);
+                }
+            }
+            let chunk = self.recv.read_chunk(1 << 16).await.ok().flatten()?;
+            self.heard.extend_from_slice(&chunk);
+        }
+    }
+}
+
+/// The implementation, when it is the one that connects.
+struct Initiator {
+    node: Node,
+    script: Node,
+    state: Arc<State>,
+    dir: tempfile::TempDir,
+    run: Option<tokio::task::JoinHandle<Value>>,
+    canceller: Canceller,
+}
+
+struct Script {
+    at: String,
+    vars: HashMap<String, Value>,
+    tokens: HashMap<String, Token>,
+    peers: HashMap<char, Node>,
+    wires: HashMap<String, Wire>,
+    receiver: Option<Receiver>,
+    initiator: Option<Initiator>,
+}
+
+impl Script {
+    async fn new(scenario: &Value) -> Self {
+        let setup = &scenario["setup"];
+        let mut tokens = HashMap::new();
+        for (name, wanted) in setup["tokens"].as_object().into_iter().flatten() {
+            let target = wanted["target"].as_str().unwrap().to_owned();
+            let grant = match wanted["grant"].as_str().unwrap() {
+                "push" => Grant::Push(target),
+                _ => Grant::Pull(target),
+            };
+            let mut token = Token::new(grant, Policy::AutoAccept);
+            token.max_uses = wanted["max_uses"].as_u64().map(|n| n as u32);
+            token.expires_ms = wanted["expired"].as_bool().map(|_| 1);
+            tokens.insert(name.clone(), token);
+        }
+        let mut script = Self {
+            at: String::new(),
+            vars: HashMap::new(),
+            tokens,
+            peers: HashMap::new(),
+            wires: HashMap::new(),
+            receiver: None,
+            initiator: None,
+        };
+        if scenario["role"] == "initiator" {
+            let dir = tempfile::tempdir().unwrap();
+            for (name, what) in setup["files"].as_object().into_iter().flatten() {
+                std::fs::write(dir.path().join(name), content(what)).unwrap();
+            }
+            script.initiator = Some(Initiator {
+                node: node(None).await,
+                script: node(None).await,
+                state: Arc::new(State::new(Memory::default())),
+                dir,
+                run: None,
+                canceller: Canceller::default(),
+            });
+            return script;
+        }
+        let options = FolderOptions {
+            max_bytes: setup["max_bytes"].as_u64(),
+            ..FolderOptions::default()
+        };
+        let receiver = Receiver::with(setup["unknown_peers"] != "refuse", options).await;
+        for token in script.tokens.values() {
+            receiver.host.state.issue(token).unwrap();
+        }
+        for share in setup["share"].as_object().into_iter().flatten() {
+            let mut paths = Vec::new();
+            for (name, what) in share.1["files"].as_object().unwrap() {
+                let path = receiver.home().join(name);
+                std::fs::write(&path, content(what)).unwrap();
+                paths.push(path);
+            }
+            *receiver.host.share.lock().unwrap() = paths;
+            *receiver.host.text.lock().unwrap() = share.1["text"].as_str().map(str::to_owned);
+        }
+        match setup["person"].as_str() {
+            Some("waits") => receiver.host.answer.send_replace(None),
+            Some("no") => {
+                let no = Some(Err(DeclineReason::UserDeclined));
+                receiver.host.answer.send_replace(no)
+            }
+            _ => None,
+        };
+        script.receiver = Some(receiver);
+        script
+    }
+
+    fn receiver(&self) -> &Receiver {
+        self.receiver.as_ref().unwrap()
+    }
+
+    async fn step(&mut self, step: &Value) {
+        let step = step.as_object().unwrap();
+        let on = step.get("on").and_then(Value::as_str).unwrap_or("");
+        let (what, with) = step.iter().find(|(key, _)| *key != "on").unwrap();
+        match what.as_str() {
+            "connect" => self.connect(on).await,
+            "say" => {
+                let message = self.filled(with, on);
+                let payload = serde_json::to_vec(&message).unwrap();
+                let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+                frame.extend(payload);
+                let wire = self.wires.get_mut(on).unwrap();
+                wire.send.write_all(&frame).await.expect(&self.at);
+            }
+            "hear" => {
+                let Some(heard) = self.hear(on).await else {
+                    panic!("the peer hung up at {}", self.at);
+                };
+                self.compare(with, &heard, on);
+            }
+            "closed" => {
+                let heard = self.hear(on).await;
+                assert!(heard.is_none(), "{heard:?} at {}", self.at);
+            }
+            "refused" => {
+                let heard = self.hear(on).await;
+                let no = heard
+                    .as_ref()
+                    .is_none_or(|m| m["type"] == "decline" || m["type"] == "cancel");
+                assert!(no, "{heard:?} at {}", self.at);
+            }
+            "hang_up" => {
+                let wire = self.wires.remove(on).unwrap();
+                wire.conn.close(0u32.into(), b"");
+            }
+            "reset" => {
+                for mut out in self.wires.get_mut(on).unwrap().open.drain(..) {
+                    out.reset(1u32.into()).unwrap();
+                }
+            }
+            "finish" => self.wires.get_mut(on).unwrap().send.finish().unwrap(),
+            "stream" => self.stream(on, with).await,
+            "receive" => self.receive(on, with).await,
+            "files" | "has_file" => {
+                let wanted: Vec<_> = with.as_object().unwrap().iter().collect();
+                let wanted: Vec<_> = wanted
+                    .into_iter()
+                    .map(|(name, what)| (name.clone(), content(what)))
+                    .collect();
+                let all = what == "files";
+                until(&self.at, || {
+                    let have = self.files();
+                    wanted.iter().all(|file| have.contains(file))
+                        && (!all || have.len() == wanted.len())
+                })
+                .await;
+            }
+            "file_count" => assert_eq!(self.files().len() as u64, with.as_u64().unwrap()),
+            "asked" => {
+                let offers = &self.receiver().host.offers;
+                let count = with.as_u64().unwrap() as usize;
+                until(&self.at, || offers.lock().unwrap().len() == count).await;
+            }
+            "unfinished" => {
+                let inbox = &self.receiver().host.inbox;
+                let least = with.as_u64().unwrap();
+                until(&self.at, || {
+                    let sizes = partials(inbox).into_iter().map(std::fs::metadata);
+                    let sizes: Vec<_> = sizes.flatten().map(|m| m.len()).collect();
+                    sizes.iter().sum::<u64>() >= least && (least > 0 || sizes.is_empty())
+                })
+                .await;
+            }
+            "person" => match (with.as_str().unwrap(), &self.initiator) {
+                ("yes", _) => {
+                    self.receiver().host.answer.send_replace(Some(Ok(())));
+                }
+                (_, Some(initiator)) => initiator.canceller.cancel(),
+                (_, None) => self.receiver().host.canceller.lock().unwrap().cancel(),
+            },
+            "revoke" => {
+                let token = self.tokens[with.as_str().unwrap()].id();
+                self.receiver().host.state.revoke(&token).unwrap();
+            }
+            "forget" => self.receiver().forget_deliveries(),
+            "restart" => {
+                self.wires.clear();
+                let receiver = self.receiver.take().unwrap();
+                self.receiver = Some(receiver.restart().await);
+            }
+            "start" => self.start(with).await,
+            // The report that follows waits longer than that.
+            "silence" => {}
+            "report" => self.report(with).await,
+            other => panic!("unknown step {other}"),
+        }
+    }
+
+    fn files(&self) -> Vec<(String, Vec<u8>)> {
+        match &self.initiator {
+            Some(initiator) => common::files_in(&initiator.dir.path().join("got")),
+            None => self.receiver().files(),
+        }
+    }
+
+    async fn connect(&mut self, on: &str) {
+        let peer = on.chars().next().unwrap();
+        if let Entry::Vacant(new) = self.peers.entry(peer) {
+            new.insert(node(None).await);
+        }
+        let link = self.receiver().link(Mode::Push, None).await;
+        let mut to = iroh::EndpointAddr::new(link.peer.parse().unwrap());
+        for addr in &link.addrs {
+            to = to.with_ip_addr(*addr);
+        }
+        let endpoint = self.peers[&peer].endpoint();
+        let conn = endpoint.connect(to, peerdrop::ALPN).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        self.wire(on, conn, send, recv);
+    }
+
+    fn wire(&mut self, on: &str, conn: Connection, send: SendStream, recv: RecvStream) {
+        let wire = Wire {
+            conn,
+            send,
+            recv,
+            heard: Vec::new(),
+            open: Vec::new(),
+            peer: on.chars().next().unwrap(),
+            challenge: Value::Null,
+        };
+        self.wires.insert(on.to_owned(), wire);
+    }
+
+    async fn hear(&mut self, on: &str) -> Option<Value> {
+        // Longer than a waiting attempt waits for its turn.
+        let wait = SOON * 3;
+        let wire = self.wires.get_mut(on).unwrap();
+        let heard = tokio::time::timeout(wait, wire.hear()).await;
+        let heard = heard.unwrap_or_else(|_| panic!("silence at {}", self.at))?;
+        // §3.2: no message holds a local path.
+        let home = match &self.initiator {
+            Some(initiator) => initiator.dir.path().to_path_buf(),
+            None => self.receiver().home().to_path_buf(),
+        };
+        let home = home.file_name().unwrap().to_str().unwrap().to_owned();
+        assert!(!heard.to_string().contains(&home), "{heard}");
+        if heard["type"] == "hello" {
+            self.wires.get_mut(on).unwrap().challenge = heard["challenge"].clone();
+        }
+        Some(heard)
+    }
+
+    fn var(&self, name: &str) -> &Value {
+        let known = self.vars.get(name);
+        known.unwrap_or_else(|| panic!("{name} is not known at {}", self.at))
+    }
+
+    /// A step's value with what the script has learnt put in.
+    fn filled(&self, with: &Value, on: &str) -> Value {
+        match with {
+            Value::String(name) if name.starts_with('$') => self.var(name).clone(),
+            Value::Array(all) => all.iter().map(|v| self.filled(v, on)).collect(),
+            Value::Object(all) => {
+                if let Some(prove) = all.get("$prove") {
+                    return self.proof(prove, on);
+                }
+                if all.contains_key("$digest_of") {
+                    return self.digest_of(all).into();
+                }
+                let filled = all.iter().map(|(k, v)| (k.clone(), self.filled(v, on)));
+                filled.collect::<Map<_, _>>().into()
+            }
+            other => other.clone(),
+        }
+    }
+
+    fn digest_of(&self, all: &Map<String, Value>) -> String {
+        let bytes = content(&all["$digest_of"]);
+        let length = all.get("length").map(|l| self.filled(l, ""));
+        let length = length.and_then(|l| l.as_u64()).map(|l| l as usize);
+        digest(&bytes[..length.unwrap_or(bytes.len())])
+    }
+
+    fn proof(&self, how: &Value, on: &str) -> Value {
+        let token = &self.tokens[how["token"].as_str().unwrap()];
+        let challenge = match &how["challenge"] {
+            Value::Null => self.wires[on].challenge.clone(),
+            named => self.filled(named, on),
+        };
+        let challenge = HEXLOWER.decode(challenge.as_str().unwrap().as_bytes());
+        let challenge = challenge.unwrap().try_into().unwrap();
+        let operation = match how["operation"].as_str().unwrap() {
+            "offer" => Operation::Offer,
+            _ => Operation::Fetch,
+        };
+        let (issuer, holder) = if let Some(initiator) = &self.initiator {
+            (initiator.script.id(), initiator.node.id())
+        } else {
+            let other = how["holder"].as_str().and_then(|h| h.chars().next());
+            let holder = other.unwrap_or(self.wires[on].peer);
+            let holder = self.peers.get(&holder).map_or("f".repeat(64), |n| n.id());
+            (self.receiver().node.id(), holder)
+        };
+        let auth = if how["swapped"] == true {
+            token.secret.prove(&challenge, &holder, &issuer, operation)
+        } else {
+            token.secret.prove(&challenge, &issuer, &holder, operation)
+        };
+        serde_json::to_value(auth).unwrap()
+    }
+
+    /// Holds what was heard to what the script wants, and learns the `$names`.
+    fn compare(&mut self, want: &Value, got: &Value, on: &str) {
+        match want {
+            Value::Null => assert!(got.is_null(), "{got} at {}", self.at),
+            Value::String(any) if any == "*" => assert!(!got.is_null(), "absent at {}", self.at),
+            Value::String(name) if name.starts_with('$') => {
+                assert!(!got.is_null(), "{name} is absent at {}", self.at);
+                let known = self.vars.entry(name.clone()).or_insert_with(|| got.clone());
+                assert_eq!(known, got, "{name} at {}", self.at);
+            }
+            Value::Array(all) => {
+                let items = got.as_array().map_or(&[][..], Vec::as_slice);
+                assert_eq!(all.len(), items.len(), "{got} at {}", self.at);
+                for (n, want) in all.iter().enumerate() {
+                    // Items have no order: one that the script can name is
+                    // found by its id.
+                    let id = want["id"].as_str().filter(|id| !id.starts_with('$'));
+                    let named = id.and_then(|id| items.iter().find(|i| i["id"] == id));
+                    self.compare(want, named.unwrap_or(&items[n]), on);
+                }
+            }
+            Value::Object(all) => {
+                if let Some(how) = all.get("$proof") {
+                    return assert_eq!(got, &self.proof(how, on), "at {}", self.at);
+                }
+                if all.contains_key("$digest_of") {
+                    return assert_eq!(got, &self.digest_of(all), "at {}", self.at);
+                }
+                for (key, want) in all {
+                    self.compare(want, &got[key], on);
+                }
+            }
+            other => assert_eq!(other, got, "at {}", self.at),
+        }
+    }
+
+    /// Sends one data stream (§3.3), as wrong as the step says.
+    async fn stream(&mut self, on: &str, with: &Value) {
+        let bytes = content(&with["content"]);
+        let offset = self.filled(&with["offset"], on).as_u64().unwrap_or(0);
+        let body = &bytes[offset as usize..];
+        let id = self.filled(&with["item"], on);
+        let transfer = self.filled(&with["transfer_id"], on);
+        let body_len = match &with["body_len"] {
+            Value::String(_) => u64::MAX,
+            other => other.as_u64().unwrap_or(body.len() as u64),
+        };
+        let mut header = b"PDD1".to_vec();
+        header.push(with["flags"].as_u64().unwrap_or(0) as u8);
+        for text in [&transfer, &id] {
+            let text = text.as_str().unwrap().as_bytes();
+            header.extend((text.len() as u16).to_be_bytes());
+            header.extend(text);
+        }
+        header.extend(offset.to_be_bytes());
+        header.extend(body_len.to_be_bytes());
+        let wire = self.wires.get_mut(on).unwrap();
+        let mut out = wire.conn.open_uni().await.unwrap();
+        let end = with["end"].as_str().unwrap_or("finish");
+        if with["before_header"] != true {
+            let part = with["send"].as_u64().map_or(body.len(), |n| n as usize);
+            // The peer may stop reading a stream that breaks a rule.
+            let _ = out.write_all(&header).await;
+            let _ = out.write_all(&body[..part]).await;
+            if end == "finish" {
+                let trailer = match with["trailer"].as_str() {
+                    Some(_) => [0; 32],
+                    None => *blake3::hash(&bytes).as_bytes(),
+                };
+                let _ = out.write_all(&trailer).await;
+            }
+        }
+        match end {
+            "finish" => drop(out.finish()),
+            "reset" => drop(out.reset(1u32.into())),
+            _ => wire.open.push(out),
+        }
+    }
+
+    /// Reads one data stream to its end and checks every part of it.
+    async fn receive(&mut self, on: &str, with: &Value) {
+        let mut stream = {
+            let coming = self.wires[on].conn.accept_uni();
+            let coming = tokio::time::timeout(SOON, coming).await;
+            coming.expect(&self.at).unwrap()
+        };
+        let all = tokio::time::timeout(SOON, stream.read_to_end(1 << 24)).await;
+        let all = all.expect(&self.at).unwrap();
+        let bytes = content(&with["content"]);
+        let offset = with["offset"].as_u64().unwrap_or(0);
+        let mut want = b"PDD1\0".to_vec();
+        for name in ["transfer_id", "item"] {
+            let text = self.filled(&with[name], on);
+            let text = text.as_str().unwrap().as_bytes();
+            want.extend((text.len() as u16).to_be_bytes());
+            want.extend(text);
+        }
+        want.extend(offset.to_be_bytes());
+        want.extend((bytes.len() as u64 - offset).to_be_bytes());
+        want.extend(&bytes[offset as usize..]);
+        want.extend(blake3::hash(&bytes).as_bytes());
+        assert!(all == want, "another stream at {}", self.at);
+    }
+
+    /// Starts the implementation, and answers its connection.
+    async fn start(&mut self, with: &Value) {
+        let initiator = self.initiator.as_mut().unwrap();
+        let token = with["token"].as_str().map(|name| self.tokens[name].clone());
+        let fetching = with["fetch"] == true;
+        let mode = if fetching { Mode::Pull } else { Mode::Push };
+        let secret = token.map(|t| t.secret);
+        let link = initiator.script.link(mode, secret).await;
+        let (me, state) = (initiator.node.clone(), initiator.state.clone());
+        let delivery_id = with["delivery"].as_str().map(str::to_owned);
+        initiator.canceller = Canceller::default();
+        let cancel = initiator.canceller.token();
+        let dir = initiator.dir.path().to_path_buf();
+        let names = with["send"].as_array().cloned().unwrap_or_default();
+        initiator.run = Some(tokio::spawn(async move {
+            if fetching {
+                let options = FetchOptions {
+                    delivery_id,
+                    cancel,
+                    ..FetchOptions::default()
+                };
+                return fetched(&me, &link, &state, &dir, options).await;
+            }
+            let paths = names.iter().map(|name| dir.join(name.as_str().unwrap()));
+            let items = from_paths(&paths.collect::<Vec<_>>()).unwrap().items;
+            let options = SendOptions {
+                delivery_id,
+                cancel,
+                ..SendOptions::default()
+            };
+            sent(&me, &link, items, options).await
+        }));
+        let coming = async {
+            let conn = initiator.script.endpoint().accept().await.unwrap();
+            let conn = conn.await.unwrap();
+            let (send, recv) = conn.accept_bi().await.unwrap();
+            (conn, send, recv)
+        };
+        let coming = tokio::time::timeout(SOON, coming).await;
+        let (conn, send, recv) = coming.expect(&self.at);
+        self.wire("a", conn, send, recv);
+    }
+
+    /// What the implementation tells its app at the end.
+    async fn report(&mut self, want: &Value) {
+        let run = self.initiator.as_mut().unwrap().run.take().unwrap();
+        let got = tokio::time::timeout(SOON * 2, run).await;
+        let got = got.expect(&self.at).unwrap();
+        for (key, want) in want.as_object().unwrap() {
+            assert_eq!(want, &got[key], "{got} at {}", self.at);
+        }
+    }
+}
+
+async fn sent(
+    me: &Node,
+    link: &Link,
+    items: Vec<peerdrop::Outgoing>,
+    options: SendOptions,
+) -> Value {
+    let names: Vec<_> = items.iter().map(|o| o.item.path.clone().unwrap()).collect();
+    let session = async {
+        let mut session = me.connect(link, SOON).await?;
+        session.greet(&profile()).await?;
+        session.send(items, link.token.as_ref(), options).await
+    };
+    let report = match session.await {
+        Ok(report) => report,
+        // Ended over a broken rule, before anything left.
+        Err(error) => {
+            let ends = names.into_iter().map(|n| (n, "not_delivered".into()));
+            let ends: Map<_, _> = ends.collect();
+            return json!({ "items": ends, "error": error.to_string() });
+        }
+    };
+    let ends = report.items.iter().map(|item| {
+        let end = match item.end {
+            SendEnd::Saved => "saved",
+            SendEnd::Received => "received",
+            SendEnd::Skipped => "skipped",
+            SendEnd::Cancelled => "cancelled",
+            SendEnd::Unconfirmed => "unconfirmed",
+            SendEnd::NotDelivered => "not_delivered",
+            SendEnd::Failed(FailReason::StorageFull) => "failed:storage_full",
+            SendEnd::Failed(FailReason::TooLarge) => "failed:too_large",
+            SendEnd::Failed(FailReason::NotSaved) => "failed:not_saved",
+            SendEnd::Failed(_) => "failed",
+        };
+        (item.path.clone().unwrap(), end.into())
+    });
+    json!({
+        "items": ends.collect::<Map<_, _>>(),
+        "declined": report.declined,
+        "cancelled": report.cancelled,
+    })
+}
+
+async fn fetched(
+    me: &Node,
+    link: &Link,
+    state: &Arc<State>,
+    dir: &std::path::Path,
+    options: FetchOptions,
+) -> Value {
+    let got: Result<_, Error> = fetch(me, link, state, &dir.join("got"), options).await;
+    let Ok(report) = got else {
+        return json!({ "items": {} });
+    };
+    let ends = report.items.iter().map(|item| {
+        let saved = item.result.status == Status::Saved;
+        let end = if saved { "saved" } else { "not_saved" };
+        (item.path.clone().unwrap(), end.into())
+    });
+    json!({ "items": ends.collect::<Map<_, _>>(), "cancelled": report.cancelled })
+}

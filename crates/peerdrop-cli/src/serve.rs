@@ -1,0 +1,424 @@
+//! `serve`: answers other peers, and prints one line for each thing that
+//! happens.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use n0_future::boxed::BoxFuture;
+use peerdrop::state::State;
+use peerdrop::token::{Grant, Policy, Token, new_id};
+use peerdrop::wire::{DeclineReason, Profile};
+use peerdrop::{
+    Accepted, Budget, Canceller, Events, Folder, FolderDelivery, FolderOptions, Host, Incoming,
+    Outgoing, ReceiveReport, SendReport, from_paths, is_nearby,
+};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::home::{self, Home, POLL, Pending, Serving};
+use crate::reply::{Exit, Reply, Result};
+use crate::transfer::{lock, profile, received_reply, saved, sent_reply};
+
+/// The time a person has to answer an offer.
+const ANSWER: Duration = Duration::from_secs(270);
+
+#[derive(Debug, clap::Args)]
+pub struct ServeArgs {
+    /// Also take offers from peers on this network that hold no token, into
+    /// this folder. Each one waits for `approve`. This shows the machine to
+    /// everyone on the network; without it only token holders are answered
+    #[arg(long, value_name = "FOLDER")]
+    pub inbox: Option<PathBuf>,
+    /// The name other people on the network see. Needs --inbox
+    #[arg(long, default_value = "peerdrop", requires = "inbox")]
+    pub name: String,
+    /// Stop after one transfer, with its exit code
+    #[arg(long)]
+    pub once: bool,
+    /// Stop after this long, for example 10m. Without it, serve runs until it
+    /// is stopped
+    #[arg(long, value_parser = crate::duration, value_name = "TIME")]
+    pub timeout: Option<Duration>,
+    /// The most bytes one transfer may bring
+    #[arg(long, value_name = "BYTES")]
+    pub max_bytes: Option<u64>,
+    /// No relay and no lookup: only peers that can reach this address directly
+    #[arg(long)]
+    pub local: bool,
+    /// The UDP port. By default the one used last time, so links keep working
+    #[arg(long)]
+    pub port: Option<u16>,
+}
+
+pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
+    let Some(_claim) = home.claim_serving().await? else {
+        let message = "another `peerdrop serve` runs here already, and answers for every token";
+        return Err(Reply::fail(Exit::Failed, "already_serving", message));
+    };
+    home.forget_pending()?;
+    let node = match args.port.or(home.last_port()) {
+        // The old port may be taken by now; only an explicit one must work.
+        Some(port) => match home::start(home.key()?, args.local, Some(port)).await {
+            Err(error) if args.port.is_some() => return Err(error),
+            Err(_) => home::start(home.key()?, args.local, None).await?,
+            Ok(node) => node,
+        },
+        None => home::start(home.key()?, args.local, None).await?,
+    };
+    let _nearby = match args.inbox {
+        Some(_) => Some(node.nearby(true)?),
+        None => None,
+    };
+    let link = node.link(peerdrop::link::Mode::Push, None).await;
+    // Not an address from the link: a router may show another port there.
+    let sockets = node.endpoint().bound_sockets();
+    if let Some(port) = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port()) {
+        home.keep_port(port)?;
+    }
+    home.set_serving(&Serving {
+        peer: link.peer.clone(),
+        relays: link.relays.clone(),
+        addrs: link.addrs.clone(),
+    })?;
+    let (tell, mut heard) = mpsc::unbounded_channel();
+    let host = Arc::new(CliHost {
+        home: home.clone(),
+        state: home.state()?,
+        inbox: args.inbox.as_ref().map(std::path::absolute).transpose()?,
+        name: args.name,
+        options: FolderOptions {
+            max_bytes: args.max_bytes,
+            budget: Some(Arc::new(Budget::default())),
+        },
+        tell,
+        running: Arc::default(),
+    });
+    say(
+        "ready",
+        &Reply::ok(json!({
+            "peer": link.peer,
+            "link": link.expose(),
+            "tokens": host.state.tokens()?.len(),
+        })),
+    );
+    let until = async {
+        match args.timeout {
+            Some(time) => tokio::time::sleep(time).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(until);
+    let serving = node.serve(host.clone());
+    tokio::pin!(serving);
+    let last = loop {
+        tokio::select! {
+            () = &mut serving => break Reply::ok(json!({})),
+            () = &mut until => break if args.once {
+                Reply::fail(Exit::Unreachable, "timeout", "no transfer came in time")
+            } else {
+                Reply::ok(json!({}))
+            },
+            _ = tokio::signal::ctrl_c() => break Reply::ok(json!({})),
+            Some((event, reply)) = heard.recv() => {
+                say(event, &reply);
+                if args.once && matches!(event, "received" | "shared") {
+                    // The last message must reach the sender first.
+                    let over = async {
+                        while host.busy() {
+                            tokio::time::sleep(POLL).await;
+                        }
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(10), over).await;
+                    let exit = reply.exit;
+                    break Reply::new(exit, json!({}));
+                }
+            }
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
+    // A file that is being saved now must also be remembered, or its sender
+    // would send a second copy.
+    let saving = async {
+        while host.saving() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(20), saving).await;
+    Ok(last.with("event", "stopped"))
+}
+
+/// One line for one event.
+#[allow(clippy::print_stdout)]
+fn say(event: &str, reply: &Reply) {
+    let line = reply.line();
+    // Right after the version, where a reader looks first.
+    let line = line.replacen(',', &format!(",\"event\":\"{event}\","), 1);
+    println!("{line}");
+}
+
+struct CliHost {
+    home: Home,
+    state: Arc<State>,
+    inbox: Option<PathBuf>,
+    name: String,
+    options: FolderOptions,
+    tell: mpsc::UnboundedSender<(&'static str, Reply)>,
+    /// The deliveries whose connection is still there, by peer and delivery.
+    running: Arc<Mutex<HashMap<(String, String), Running>>>,
+}
+
+struct Running {
+    conn: iroh::endpoint::Connection,
+    /// Where it saves, until it has ended.
+    folder: Option<FolderDelivery>,
+}
+
+impl CliHost {
+    fn busy(&self) -> bool {
+        !lock(&self.running).is_empty()
+    }
+
+    fn saving(&self) -> bool {
+        lock(&self.running).values().any(|r| r.folder.is_some())
+    }
+
+    fn tell(&self, event: &'static str, reply: Reply) {
+        let _ = self.tell.send((event, reply));
+    }
+
+    /// A folder only for what `offer` may write.
+    fn folder(&self, offer: &Incoming) -> std::result::Result<PathBuf, DeclineReason> {
+        match &offer.token {
+            Some(Token {
+                grant: Grant::Push(folder),
+                ..
+            }) => Ok(PathBuf::from(folder)),
+            Some(_) => Err(DeclineReason::TokenInvalid),
+            // Over the internet a stranger is refused unasked (§3.5).
+            None => match &self.inbox {
+                Some(inbox) if offer.is_nearby() => Ok(inbox.clone()),
+                _ => Err(DeclineReason::Unauthorized),
+            },
+        }
+    }
+}
+
+impl Host for CliHost {
+    fn state(&self) -> &Arc<State> {
+        &self.state
+    }
+
+    fn profile(&self, _: &str, conn: &iroh::endpoint::Connection) -> Option<Profile> {
+        let shown = self.inbox.is_some() && is_nearby(conn);
+        shown.then(|| profile(&self.name))
+    }
+
+    fn incoming(&self, offer: Incoming) -> BoxFuture<std::result::Result<Accepted, DeclineReason>> {
+        let into = match self.folder(&offer) {
+            Ok(into) => into,
+            Err(reason) => return Box::pin(async move { Err(reason) }),
+        };
+        let folder = match Folder::open(&into, self.options.clone()) {
+            Ok(folder) => folder,
+            Err(error) => {
+                eprintln!("{}: {error}", into.display());
+                return Box::pin(async { Err(DeclineReason::Internal) });
+            }
+        };
+        let delivery = folder.delivery(&offer.peer, &offer.delivery_id);
+        let running = self.running.clone();
+        let unasked = offer
+            .token
+            .as_ref()
+            .is_some_and(|t| t.policy == Policy::AutoAccept);
+        let (home, tell) = (self.home.clone(), self.tell.clone());
+        Box::pin(async move {
+            if !unasked {
+                ask(&home, &offer, &into, &tell).await?;
+            }
+            let canceller = Canceller::default();
+            let cancel = canceller.token();
+            let key = (offer.peer, offer.delivery_id);
+            let now = Running {
+                conn: offer.conn.clone(),
+                folder: Some(delivery.clone()),
+            };
+            lock(&running).insert(key.clone(), now);
+            tokio::spawn(watch(home, running, key, offer.conn, canceller));
+            Ok(Accepted {
+                items: None,
+                destination: Box::new(delivery),
+                cancel,
+                events: Events::default(),
+            })
+        })
+    }
+
+    fn received(&self, report: ReceiveReport) {
+        let key = (report.peer.clone(), report.delivery_id.clone());
+        let mut reply = received_reply(&report);
+        let folder = lock(&self.running)
+            .get_mut(&key)
+            .and_then(|r| r.folder.take());
+        if let Some(delivery) = folder {
+            reply = reply.with("saved", saved(&delivery));
+        }
+        let reply = reply
+            .with("id", report.delivery_id)
+            .with("peer", report.peer);
+        self.tell("received", reply);
+    }
+
+    fn share(
+        &self,
+        _: String,
+        token: Option<Token>,
+    ) -> BoxFuture<std::result::Result<Vec<Outgoing>, DeclineReason>> {
+        Box::pin(async move {
+            let Some(Token {
+                grant: Grant::Pull(path),
+                ..
+            }) = token
+            else {
+                return Err(DeclineReason::Unauthorized);
+            };
+            let read = move || from_paths(&[PathBuf::from(path)]);
+            match tokio::task::spawn_blocking(read).await {
+                Ok(Ok(found)) => Ok(found.items),
+                Ok(Err(error)) => {
+                    eprintln!("the share cannot be read: {error}");
+                    Err(DeclineReason::Internal)
+                }
+                Err(_) => Err(DeclineReason::Internal),
+            }
+        })
+    }
+
+    fn shared(&self, peer: String, report: SendReport) {
+        let id = report.delivery_id.clone();
+        self.tell(
+            "shared",
+            sent_reply(report).with("id", id).with("peer", peer),
+        );
+    }
+}
+
+/// Waits for `approve` or `decline` from another process.
+async fn ask(
+    home: &Home,
+    offer: &Incoming,
+    into: &Path,
+    tell: &mpsc::UnboundedSender<(&'static str, Reply)>,
+) -> std::result::Result<(), DeclineReason> {
+    /// Takes the question away however the wait ends.
+    struct Asked<'a>(&'a Home, String);
+    impl Drop for Asked<'_> {
+        fn drop(&mut self) {
+            self.0.answered(&self.1);
+        }
+    }
+    let total = offer.items.iter().map(|i| i.size);
+    let pending = Pending {
+        id: new_id(),
+        peer: offer.peer.clone(),
+        claims: offer.sender.device_name.clone(),
+        items: offer.items.len(),
+        bytes: total.sum(),
+        names: offer
+            .items
+            .iter()
+            .take(5)
+            .filter_map(|i| i.path.clone())
+            .collect(),
+        into: into.display().to_string(),
+        token: offer.token.as_ref().map(Token::id),
+    };
+    home.ask(&pending).map_err(|_| DeclineReason::Internal)?;
+    let asked = Asked(home, pending.id.clone());
+    let question = serde_json::to_value(&pending).unwrap_or(Value::Null);
+    let reply = Reply::ok(question)
+        .next(format!("peerdrop approve {}", pending.id))
+        .next(format!("peerdrop decline {}", pending.id));
+    let _ = tell.send(("asked", reply));
+    let answer = async {
+        loop {
+            tokio::time::sleep(POLL).await;
+            if home.take_word("approve", &asked.1).unwrap_or(false) {
+                return Ok(());
+            }
+            if home.take_word("decline", &asked.1).unwrap_or(false) {
+                return Err(DeclineReason::UserDeclined);
+            }
+        }
+    };
+    let late = Err(DeclineReason::UserDeclined);
+    tokio::time::timeout(ANSWER, answer).await.unwrap_or(late)
+}
+
+/// Keeps a delivery in `all` while its connection lives, and lets
+/// `peerdrop cancel <id>` stop it.
+async fn watch(
+    home: Home,
+    all: Arc<Mutex<HashMap<(String, String), Running>>>,
+    key: (String, String),
+    conn: iroh::endpoint::Connection,
+    canceller: Canceller,
+) {
+    let _ = home.take_word("cancel", &key.1);
+    let over = conn.closed();
+    tokio::pin!(over);
+    loop {
+        tokio::select! {
+            _ = &mut over => break,
+            () = tokio::time::sleep(POLL) => {}
+        }
+        if home.take_word("cancel", &key.1).unwrap_or(false) {
+            canceller.cancel();
+        }
+    }
+    // What it saved last may still have to be noted.
+    let start = std::time::Instant::now();
+    let mine = |r: &Running| r.conn.stable_id() == conn.stable_id();
+    while start.elapsed() < Duration::from_secs(30)
+        && lock(&all)
+            .get(&key)
+            .is_some_and(|r| mine(r) && r.folder.is_some())
+    {
+        tokio::time::sleep(POLL).await;
+    }
+    let mut all = lock(&all);
+    if all.get(&key).is_some_and(mine) {
+        all.remove(&key);
+    }
+}
+
+/// Answers a waiting offer.
+pub async fn answer(home: &Home, id: &str, word: &str) -> Result<Reply> {
+    let gone = || {
+        let message = format!("no offer waits with the id {id}; it was answered or it left");
+        Reply::fail(Exit::Failed, "not_found", message).next("peerdrop pending")
+    };
+    if !home.asked(id)? {
+        return Err(gone());
+    }
+    home.say(word, id)?;
+    for _ in 0..20 {
+        tokio::time::sleep(POLL).await;
+        if !home.has_word(word, id) {
+            return Ok(Reply::ok(json!({ "id": id, "answer": word })));
+        }
+    }
+    home.take_word(word, id)?;
+    Err(gone())
+}
+
+pub fn pending(home: &Home) -> Result<Reply> {
+    if home.serving()?.is_none() {
+        let message = "offers are only asked about while `peerdrop serve` runs";
+        return Err(Reply::fail(Exit::Failed, "not_serving", message).next("peerdrop serve"));
+    }
+    let all = serde_json::to_value(home.pending()?).unwrap_or_default();
+    Ok(Reply::ok(json!({ "pending": all })))
+}

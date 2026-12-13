@@ -1,0 +1,396 @@
+//! Two kinds of peers for the tests: a receiver with a folder, and a raw one
+//! that writes its own frames, so it can break the rules.
+#![allow(dead_code, clippy::unwrap_used)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use n0_future::boxed::BoxFuture;
+use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Files, State};
+use peerdrop::token::{Grant, Policy, Secret, Token};
+use peerdrop::wire::{
+    DeclineReason, Frames, Hello, Item, ItemKind, MAX_LIST_MESSAGE, Message, Offer, PROTOCOL,
+    Profile,
+};
+use peerdrop::{
+    Accepted, Canceller, Destination, Error, Events, FetchOptions, Folder, FolderOptions, Host,
+    Incoming, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Session,
+    from_paths,
+};
+use tokio::sync::{mpsc, watch};
+
+pub const SOON: Duration = Duration::from_secs(20);
+
+/// A receiver whose state survives [`Receiver::restart`].
+pub struct Receiver {
+    pub node: Node,
+    pub host: Arc<TestHost>,
+    pub reports: mpsc::UnboundedReceiver<ReceiveReport>,
+    home: tempfile::TempDir,
+    key: [u8; 32],
+    task: tokio::task::JoinHandle<()>,
+}
+
+pub struct TestHost {
+    pub state: Arc<State>,
+    pub inbox: PathBuf,
+    pub options: FolderOptions,
+    /// Takes offers that come without a token.
+    pub open: bool,
+    /// Offers wait here until it holds an answer.
+    pub answer: watch::Sender<Option<Result<(), DeclineReason>>>,
+    pub offers: Mutex<Vec<Incoming>>,
+    pub canceller: Mutex<Canceller>,
+    pub share: Mutex<Vec<PathBuf>>,
+    pub text: Mutex<Option<String>>,
+    pub shared: Mutex<Vec<SendReport>>,
+    pub refused: Mutex<Vec<DeclineReason>>,
+    reports: mpsc::UnboundedSender<ReceiveReport>,
+}
+
+impl Host for TestHost {
+    fn state(&self) -> &Arc<State> {
+        &self.state
+    }
+
+    fn profile(&self, _: &str, _: &Connection) -> Option<Profile> {
+        self.open.then(|| Profile {
+            app: "test".into(),
+            device_name: "receiver".into(),
+            ..Profile::default()
+        })
+    }
+
+    fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        self.offers.lock().unwrap().push(offer.clone());
+        if !self.open && offer.token.is_none() {
+            return Box::pin(async { Err(DeclineReason::Unauthorized) });
+        }
+        let root = match offer.token.as_ref().map(|t| &t.grant) {
+            Some(Grant::Push(folder)) => self.inbox.join(folder),
+            _ => self.inbox.clone(),
+        };
+        let folder = Folder::open(root, self.options.clone()).unwrap();
+        let destination = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
+        let cancel = self.canceller.lock().unwrap().token();
+        let mut answer = self.answer.subscribe();
+        Box::pin(async move {
+            let answer = *answer.wait_for(Option::is_some).await.unwrap();
+            answer.unwrap()?;
+            Ok(Accepted {
+                items: None,
+                destination,
+                cancel,
+                events: Events::default(),
+            })
+        })
+    }
+
+    fn refused(&self, reason: DeclineReason) {
+        self.refused.lock().unwrap().push(reason);
+    }
+
+    fn received(&self, report: ReceiveReport) {
+        let _ = self.reports.send(report);
+    }
+
+    fn share(
+        &self,
+        _: String,
+        token: Option<Token>,
+    ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
+        let paths = self.share.lock().unwrap().clone();
+        let text = self.text.lock().unwrap().clone();
+        Box::pin(async move {
+            token.ok_or(DeclineReason::Unauthorized)?;
+            let mut items = from_paths(&paths).unwrap().items;
+            items.extend(text.map(|t| peerdrop::from_text(&t).unwrap()));
+            Ok(items)
+        })
+    }
+
+    fn shared(&self, _: String, report: SendReport) {
+        self.shared.lock().unwrap().push(report);
+    }
+}
+
+impl Receiver {
+    pub async fn start(open: bool) -> Self {
+        Self::with(open, FolderOptions::default()).await
+    }
+
+    pub async fn with(open: bool, options: FolderOptions) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let key = *blake3::hash(Secret::generate().expose().as_bytes()).as_bytes();
+        Self::on(home, key, open, options, Vec::new()).await
+    }
+
+    async fn on(
+        home: tempfile::TempDir,
+        key: [u8; 32],
+        open: bool,
+        options: FolderOptions,
+        share: Vec<PathBuf>,
+    ) -> Self {
+        let (tx, reports) = mpsc::unbounded_channel();
+        let host = Arc::new(TestHost {
+            state: Arc::new(State::new(Files::open(home.path().join("state")).unwrap())),
+            inbox: home.path().join("inbox"),
+            options,
+            open,
+            answer: watch::channel(Some(Ok(()))).0,
+            offers: Mutex::default(),
+            canceller: Mutex::default(),
+            share: Mutex::new(share),
+            text: Mutex::default(),
+            shared: Mutex::default(),
+            refused: Mutex::default(),
+            reports: tx,
+        });
+        let node = node(Some(key)).await;
+        let task = tokio::spawn({
+            let (node, host) = (node.clone(), host.clone());
+            async move { node.serve(host).await }
+        });
+        Self {
+            node,
+            host,
+            reports,
+            home,
+            key,
+            task,
+        }
+    }
+
+    /// The same device after its process died.
+    pub async fn restart(self) -> Self {
+        self.task.abort();
+        self.node.close().await;
+        let (open, options) = (self.host.open, self.host.options.clone());
+        let share = self.host.share.lock().unwrap().clone();
+        Self::on(self.home, self.key, open, options, share).await
+    }
+
+    pub async fn link(&self, mode: Mode, token: Option<&Token>) -> Link {
+        self.node.link(mode, token.map(|t| t.secret.clone())).await
+    }
+
+    pub fn token(&self, grant: Grant, max_uses: Option<u32>) -> Token {
+        let mut token = Token::new(grant, Policy::AutoAccept);
+        token.max_uses = max_uses;
+        self.host.state.issue(&token).unwrap();
+        token
+    }
+
+    pub async fn report(&mut self) -> ReceiveReport {
+        tokio::time::timeout(SOON, self.reports.recv())
+            .await
+            .expect("a report")
+            .unwrap()
+    }
+
+    /// Every finished file in the inbox, by relative path.
+    pub fn files(&self) -> Vec<(String, Vec<u8>)> {
+        files_in(&self.host.inbox)
+    }
+
+    /// The folder everything of this device is in.
+    pub fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    /// As if the deliveries were so old that they were dropped.
+    pub fn forget_deliveries(&self) {
+        let state = std::fs::read_dir(self.home.path().join("state")).unwrap();
+        for entry in state.flatten() {
+            if entry.file_name().to_string_lossy().starts_with("got-") {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
+        }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.files().into_iter().map(|(name, _)| name).collect()
+    }
+}
+
+/// Every finished file in a folder, by relative path.
+pub fn files_in(folder: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    collect(folder, folder, &mut files);
+    files.sort();
+    files
+}
+
+fn collect(root: &Path, at: &Path, files: &mut Vec<(String, Vec<u8>)>) {
+    for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() && entry.file_name() != ".peerdrop-partial" {
+            collect(root, &path, files);
+        } else if path.is_file() {
+            let name = path.strip_prefix(root).unwrap().to_string_lossy();
+            files.push((name.replace('\\', "/"), std::fs::read(&path).unwrap()));
+        }
+    }
+}
+
+/// The unfinished files that wait in a folder.
+pub fn partials(folder: &Path) -> Vec<PathBuf> {
+    let deliveries = std::fs::read_dir(folder.join(".peerdrop-partial"));
+    let files = deliveries.into_iter().flatten().flatten();
+    files
+        .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten())
+        .map(|f| f.path())
+        .collect()
+}
+
+pub async fn node(key: Option<[u8; 32]>) -> Node {
+    let options = NodeOptions {
+        key,
+        ..NodeOptions::default()
+    };
+    Node::start(options).await.unwrap()
+}
+
+pub fn profile() -> Profile {
+    Profile {
+        app: "test".into(),
+        device_name: "sender".into(),
+        ..Profile::default()
+    }
+}
+
+/// A greeted session from `node` to the peer behind `link`.
+pub async fn dial(node: &Node, link: &Link) -> Session {
+    let mut session = node.connect(link, SOON).await.unwrap();
+    session.greet(&profile()).await.unwrap();
+    session
+}
+
+pub async fn send(node: &Node, link: &Link, paths: &[&Path], delivery: &str) -> SendReport {
+    let paths: Vec<_> = paths.iter().map(|p| p.to_path_buf()).collect();
+    let options = SendOptions {
+        delivery_id: Some(delivery.to_owned()),
+        ..SendOptions::default()
+    };
+    let items = from_paths(&paths).unwrap().items;
+    let session = dial(node, link).await;
+    session
+        .send(items, link.token.as_ref(), options)
+        .await
+        .unwrap()
+}
+
+pub async fn fetch(
+    node: &Node,
+    link: &Link,
+    state: &Arc<State>,
+    to: &Path,
+    options: FetchOptions,
+) -> Result<ReceiveReport, Error> {
+    let folder = Folder::open(to, FolderOptions::default()).unwrap();
+    let peer = link.peer.clone();
+    let session = dial(node, link).await;
+    let choose = async move |offer: &Offer, items: Vec<Item>| {
+        let to: Box<dyn Destination> = Box::new(folder.delivery(&peer, offer.delivery()));
+        Ok((items, to))
+    };
+    session
+        .fetch(state, link.token.as_ref(), options, choose)
+        .await
+}
+
+/// Bytes that differ everywhere, so a shifted part is noticed.
+pub fn noise(len: usize) -> Vec<u8> {
+    let mut bytes = vec![0; len];
+    blake3::Hasher::new().finalize_xof().fill(&mut bytes);
+    bytes
+}
+
+/// Waits for what no message tells.
+pub async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !done() {
+        assert!(start.elapsed() < SOON, "never happened: {what}");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// A peer that writes its own messages.
+pub struct Raw {
+    pub conn: Connection,
+    pub send: SendStream,
+    pub recv: RecvStream,
+    frames: Frames,
+}
+
+impl Raw {
+    pub async fn dial(node: &Node, link: &Link) -> Self {
+        let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
+        for ip in &link.addrs {
+            addr = addr.with_ip_addr(*ip);
+        }
+        let conn = node.endpoint().connect(addr, peerdrop::ALPN).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        Self {
+            conn,
+            send,
+            recv,
+            frames: Frames::default(),
+        }
+    }
+
+    pub async fn say(&mut self, message: Message) {
+        let frame = message.frame().unwrap();
+        self.send.write_all(&frame).await.unwrap();
+    }
+
+    /// The next message; `None` once the peer hung up.
+    pub async fn hear(&mut self) -> Option<Message> {
+        tokio::time::timeout(SOON, async {
+            loop {
+                if let Some(message) = self.frames.next(MAX_LIST_MESSAGE).unwrap() {
+                    return Some(message);
+                }
+                let chunk = self.recv.read_chunk(1 << 16).await.ok().flatten()?;
+                self.frames.push(&chunk);
+            }
+        })
+        .await
+        .expect("the peer answers")
+    }
+
+    /// Greets with `capabilities`, and returns the peer's hello.
+    pub async fn greet(&mut self, capabilities: &[&str]) -> Hello {
+        let hello = Hello::new(Some(profile()), capabilities, None);
+        self.say(Message::Hello(hello)).await;
+        match self.hear().await {
+            Some(Message::Hello(hello)) => hello,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+pub fn file(id: &str, path: &str, size: Option<u64>) -> Item {
+    Item {
+        id: id.into(),
+        kind: ItemKind::File,
+        path: Some(path.into()),
+        size,
+        ..Item::default()
+    }
+}
+
+pub fn offer(transfer: &str, delivery: &str, items: Vec<Item>) -> Offer {
+    Offer {
+        protocol: PROTOCOL,
+        transfer_id: transfer.into(),
+        delivery_id: Some(delivery.into()),
+        sender: None,
+        auth: None,
+        items,
+    }
+}

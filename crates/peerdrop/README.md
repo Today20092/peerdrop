@@ -1,0 +1,16 @@
+# peerdrop
+
+A Rust library for [PeerDrop](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md), an open protocol that sends files directly between two programs. It needs no account and no service of ours, and it has no part of the Waft app in it.
+
+It speaks version 1 of the protocol, `/peerdrop/1`.
+
+| Module             | What it does                                                                       |
+| ------------------ | ---------------------------------------------------------------------------------- |
+| `Node`             | A peer on its own iroh endpoint: makes links, connects, serves, finds peers nearby |
+| `Session`          | The asking side: send, fetch, ask what became of a delivery                        |
+| `Host` and `serve` | The answering side: who may send, and where files land                             |
+| `Folder`           | Saves into one folder: no overwriting, no way out of it, resumes cut-off files     |
+| `token`            | Permission for one program to do one thing, until it expires or you revoke it      |
+| `wire`             | The messages alone, with no networking                                             |
+
+A program that already has an iroh endpoint needs no `Node`: accept connections on `peerdrop::ALPN`, pass them to `serve`, and start a `Session` on its own connections.

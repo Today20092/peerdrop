@@ -1,0 +1,90 @@
+{
+ "about": "peerdrop:// links (\u00a74.3). `invalid` must be refused.",
+ "valid": [
+  {
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [],
+   "addrs": [],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [],
+   "addrs": [],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=pull&r=https%3A%2F%2Frelay.example.org.%2F&a=192.0.2.7%3A4000&a=%5B2001%3Adb8%3A%3A1%5D%3A4000#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "pull",
+   "relays": [
+    "https://relay.example.org./"
+   ],
+   "addrs": [
+    "192.0.2.7:4000",
+    "[2001:db8::1]:4000"
+   ],
+   "token": "pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+  },
+  {
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=192.0.2.7:4000#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [],
+   "addrs": [
+    "192.0.2.7:4000"
+   ],
+   "token": "pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+  },
+  {
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?new=1&m=push",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [],
+   "addrs": [],
+   "token": null
+  }
+ ],
+ "invalid": [
+  {
+   "name": "another scheme",
+   "link": "https://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+  },
+  {
+   "name": "another version",
+   "link": "peerdrop://v9/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+  },
+  {
+   "name": "the draft's version",
+   "link": "peerdrop://v0/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+  },
+  {
+   "name": "no peer",
+   "link": "peerdrop://v1/"
+  },
+  {
+   "name": "a short peer",
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502"
+  },
+  {
+   "name": "an unknown mode",
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=both"
+  },
+  {
+   "name": "a broken token",
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6#pdt_x"
+  },
+  {
+   "name": "an address without a port",
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=192.0.2.7"
+  },
+  {
+   "name": "a broken escape",
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?r=%2"
+  }
+ ]
+}

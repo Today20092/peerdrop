@@ -1,0 +1,53 @@
+//! PeerDrop: an open protocol for sending files straight from one device to
+//! another, with direct connections or encrypted relay fallback.
+//!
+//! The wire rules ([`wire`], [`path`], [`link`], [`token`]) are pure and know
+//! nothing of a transport. [`Session`] and [`Server`] speak them over an iroh
+//! connection. [`Folder`] saves what arrives, and [`Node`] is the shortest way
+//! to a working peer.
+//!
+//! The specification is `docs/protocol/peerdrop-v1.md` in the repository; a
+//! `§` in these docs is a section of it.
+
+mod client;
+mod control;
+mod delivery;
+#[cfg(not(target_family = "wasm"))]
+mod folder;
+pub mod link;
+#[cfg(not(target_family = "wasm"))]
+pub mod nearby;
+#[cfg(not(target_family = "wasm"))]
+mod node;
+pub mod path;
+mod receive;
+mod send;
+mod serve;
+#[cfg(not(target_family = "wasm"))]
+mod source;
+pub mod state;
+pub mod token;
+pub mod wire;
+
+pub use client::{Answer, FetchOptions, Probed, SendOptions, Session, check_id};
+pub use control::{Cancel, Canceller, Error, Event, Events};
+#[cfg(not(target_family = "wasm"))]
+pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
+#[cfg(not(target_family = "wasm"))]
+pub use node::{Node, NodeOptions};
+pub use receive::{Destination, ItemWriter, ReceiveReport, Received};
+pub use send::{Outgoing, SendEnd, SendReport, Sent, Source, SourceReader};
+pub use serve::{Accepted, Host, Incoming, Server, is_nearby};
+#[cfg(not(target_family = "wasm"))]
+pub use source::{Paths, from_paths, from_reader, from_text};
+
+/// The iroh binding's protocol name (§4.1).
+pub const ALPN: &[u8] = b"/peerdrop/1";
+
+/// Milliseconds since 1970.
+pub(crate) fn now_ms() -> u64 {
+    use n0_future::time::SystemTime;
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
+}

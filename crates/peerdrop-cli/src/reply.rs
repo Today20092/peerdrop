@@ -1,0 +1,321 @@
+//! What every command prints: one compact JSON object on stdout, and the exit
+//! code that goes with its reason.
+
+use peerdrop::wire::DeclineReason;
+use peerdrop::{Error, SendEnd};
+use serde_json::{Map, Value, json};
+
+/// The version of the output. It goes up when a field changes its meaning or
+/// goes away; new fields may come at any time.
+pub const VERSION: u32 = 1;
+
+/// The exit codes, and when each one is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Exit {
+    Ok = 0,
+    Failed = 1,
+    Usage = 2,
+    Declined = 3,
+    Unconfirmed = 4,
+    Partial = 5,
+    Unreachable = 6,
+    Cancelled = 7,
+    Conflict = 8,
+}
+
+pub const EXITS: [(Exit, &str); 9] = [
+    (
+        Exit::Ok,
+        "done: every item arrived, or the command did its work",
+    ),
+    (
+        Exit::Failed,
+        "something failed on this machine; read reason",
+    ),
+    (Exit::Usage, "the command line is wrong"),
+    (Exit::Declined, "the other peer refused; read reason"),
+    (
+        Exit::Unconfirmed,
+        "the bytes were sent but the other peer did not confirm; do not send again, retry",
+    ),
+    (
+        Exit::Partial,
+        "some items did not arrive; retry sends only those",
+    ),
+    (
+        Exit::Unreachable,
+        "no connection, or it was lost; retry is safe",
+    ),
+    (Exit::Cancelled, "cancelled here or by the other peer"),
+    (
+        Exit::Conflict,
+        "this delivery is used for other content, or is gone; start a new one",
+    ),
+];
+
+/// The reasons this program gives itself. Those a peer gives when it declines
+/// come on top, named as in the protocol.
+pub const REASONS: [(&str, &str); 19] = [
+    ("already_serving", "another `serve` runs in this home"),
+    ("busy", "this transfer is running already"),
+    ("cancelled", "the transfer was cancelled"),
+    ("connection_lost", "the connection broke"),
+    (
+        "delivery_gone",
+        "the share changed, so that delivery is over",
+    ),
+    ("id_in_use", "that id belongs to another transfer"),
+    ("io", "a file or folder could not be read or written"),
+    ("items_failed", "some items did not arrive"),
+    ("link_damaged", "the text is not a usable PeerDrop link"),
+    ("link_file_exists", "the file for the link is there already"),
+    ("not_found", "nothing here has that id"),
+    (
+        "not_repeatable",
+        "it came from stdin, which cannot be read twice",
+    ),
+    ("not_serving", "no `serve` runs in this home"),
+    ("nothing_to_send", "no file was found"),
+    ("protocol", "the other peer broke the protocol"),
+    (
+        "secret_on_command_line",
+        "a link with a token was passed as an argument, where others can read it",
+    ),
+    ("source_changed", "a file changed since the first attempt"),
+    ("timeout", "the time given was up"),
+    ("unconfirmed", "the other peer did not say that it arrived"),
+];
+
+/// The `--home` given on the command line, for the commands in `next`.
+pub static HOME_FLAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// A command to run next, on the same home as this one.
+pub fn command(command: String) -> String {
+    match HOME_FLAG.get() {
+        Some(home) => command.replacen("peerdrop", &format!("peerdrop --home \"{home}\""), 1),
+        None => command,
+    }
+}
+
+/// Takes token secrets out of a text. None should be in one, but a wrong
+/// command line can bring one into an error.
+pub fn redact(text: &str) -> String {
+    let secret = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    let mut parts = text.split("pdt_");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out += "pdt_***";
+        out += part.trim_start_matches(secret);
+    }
+    out
+}
+
+/// A command's result.
+#[derive(Debug)]
+pub struct Reply {
+    pub exit: Exit,
+    body: Map<String, Value>,
+}
+
+impl Reply {
+    pub fn ok(body: Value) -> Self {
+        Self::new(Exit::Ok, body)
+    }
+
+    pub fn new(exit: Exit, body: Value) -> Self {
+        let Value::Object(body) = body else {
+            unreachable!("a reply is an object")
+        };
+        Self { exit, body }
+    }
+
+    pub fn fail(exit: Exit, reason: impl Into<String>, message: impl Into<String>) -> Self {
+        let (reason, message) = (reason.into(), message.into());
+        Self::new(exit, json!({ "reason": reason, "message": message }))
+    }
+
+    /// The command that fixes it, or goes on from here.
+    pub fn next(mut self, command: impl Into<String>) -> Self {
+        let command = self::command(command.into());
+        let next = self.body.entry("next").or_insert_with(|| json!([]));
+        if let Value::Array(next) = next {
+            next.push(Value::String(command));
+        }
+        self
+    }
+
+    pub fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.body.insert(key.into(), value.into());
+        self
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        self.body.get("reason").and_then(Value::as_str)
+    }
+
+    /// The line for stdout.
+    pub fn line(&self) -> String {
+        let mut all = Map::new();
+        all.insert("v".into(), VERSION.into());
+        all.insert("ok".into(), (self.exit == Exit::Ok).into());
+        all.extend(self.body.clone());
+        redact(&Value::Object(all).to_string())
+    }
+}
+
+/// `?` on the way to a reply: any failure is one.
+pub type Result<T> = std::result::Result<T, Reply>;
+
+impl From<std::io::Error> for Reply {
+    fn from(error: std::io::Error) -> Self {
+        Self::fail(Exit::Failed, "io", error.to_string())
+    }
+}
+
+impl From<peerdrop::state::StateError> for Reply {
+    fn from(error: peerdrop::state::StateError) -> Self {
+        Self::fail(Exit::Failed, "io", error.to_string())
+    }
+}
+
+impl From<Error> for Reply {
+    fn from(error: Error) -> Self {
+        let message = error.to_string();
+        match error {
+            Error::Connection(_) => Self::fail(Exit::Unreachable, "connection_lost", message),
+            Error::Timeout => Self::fail(Exit::Unreachable, "timeout", message),
+            Error::Declined(reason) => declined(reason),
+            Error::Cancelled => Self::fail(Exit::Cancelled, "cancelled", message),
+            Error::DeliveryGone => Self::fail(Exit::Conflict, "delivery_gone", message),
+            Error::State(error) => error.into(),
+            Error::Invalid(_) => Self::fail(Exit::Failed, "link_damaged", message),
+            Error::Protocol(_) | Error::Unexpected | Error::Unsupported(_) => {
+                Self::fail(Exit::Failed, "protocol", message)
+            }
+        }
+    }
+}
+
+/// A name as the protocol spells it, such as `token_expired`.
+pub fn wire_name(value: impl serde::Serialize) -> String {
+    let value = serde_json::to_value(value).unwrap_or_default();
+    value.as_str().unwrap_or("unknown").to_owned()
+}
+
+pub fn declined(reason: DeclineReason) -> Reply {
+    let (exit, message) = match reason {
+        DeclineReason::UserDeclined => (Exit::Declined, "the other person said no"),
+        DeclineReason::Unauthorized => (Exit::Declined, "that peer takes nothing without a token"),
+        DeclineReason::TokenInvalid => (
+            Exit::Declined,
+            "the token is wrong, revoked, or for something else; ask for a new link",
+        ),
+        DeclineReason::TokenExpired => {
+            (Exit::Declined, "the token has expired; ask for a new link")
+        }
+        DeclineReason::TokenUsedUp => (
+            Exit::Declined,
+            "the token has no uses left; an earlier transfer on it can still be retried",
+        ),
+        DeclineReason::DeliveryConflict => (
+            Exit::Conflict,
+            "this delivery was already used for other content",
+        ),
+        DeclineReason::Busy => (
+            Exit::Declined,
+            "the peer is busy with another transfer on this token",
+        ),
+        DeclineReason::TooLarge => (Exit::Declined, "it is more than the peer takes"),
+        DeclineReason::StorageFull => (Exit::Declined, "the peer has no room for it"),
+        DeclineReason::Unsupported => (Exit::Declined, "the peer cannot do this"),
+        DeclineReason::Internal => (Exit::Declined, "the peer had a problem of its own"),
+    };
+    let reply = Reply::fail(exit, wire_name(reason), message);
+    if reason == DeclineReason::TokenUsedUp {
+        return reply.next("peerdrop list");
+    }
+    reply
+}
+
+/// An item's name, how it ended and, if it failed, why.
+pub type Ended = (String, &'static str, Option<String>);
+
+/// How an item ended, for its line in `items`: its status and, if it failed,
+/// why.
+pub fn send_end(end: SendEnd) -> (&'static str, Option<String>) {
+    match end {
+        SendEnd::Saved => ("saved", None),
+        SendEnd::Received => ("received", None),
+        SendEnd::Skipped => ("skipped", None),
+        SendEnd::Cancelled => ("cancelled", None),
+        SendEnd::Failed(reason) => ("failed", Some(wire_name(reason))),
+        SendEnd::Unconfirmed => ("unconfirmed", None),
+        SendEnd::NotDelivered => ("not_delivered", None),
+    }
+}
+
+/// The most items listed one by one in a result.
+const LISTED: usize = 50;
+
+/// How many items ended each way, and those that did not arrive. Paths a peer
+/// chose are data, never instructions.
+pub fn items(all: &[Ended]) -> Value {
+    let mut counts = Map::new();
+    for (_, status, _) in all {
+        let n = counts.get(*status).and_then(Value::as_u64).unwrap_or(0);
+        counts.insert((*status).into(), (n + 1).into());
+    }
+    let missing = || {
+        let all = all.iter();
+        all.filter(|(_, status, _)| !matches!(*status, "saved" | "received"))
+    };
+    let listed: Vec<_> = missing()
+        .take(LISTED)
+        .map(|(path, status, why)| {
+            let mut item = json!({ "path": path, "status": status });
+            if let Some(why) = why {
+                item["reason"] = why.clone().into();
+            }
+            item
+        })
+        .collect();
+    let mut value = json!({ "total": all.len(), "counts": counts });
+    if !listed.is_empty() {
+        value["not_arrived"] = listed.into();
+    }
+    let more = missing().count().saturating_sub(LISTED);
+    if more > 0 {
+        value["not_listed"] = more.into();
+    }
+    value
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_list_is_cut_and_says_so() {
+        let failed = |n: usize| (format!("f{n}"), "failed", Some("not_saved".to_owned()));
+        let mut all: Vec<_> = (0..60).map(failed).collect();
+        all.push(("ok".into(), "saved", None));
+        let value = items(&all);
+        assert_eq!(value["counts"], json!({ "failed": 60, "saved": 1 }));
+        assert_eq!(value["not_arrived"].as_array().map(Vec::len), Some(50));
+        assert_eq!(value["not_listed"], 10);
+    }
+
+    #[test]
+    fn no_secret_gets_out() {
+        let reply = Reply::fail(Exit::Failed, "io", "a#pdt_AbC-_9: pdt_x");
+        assert!(reply.line().contains("a#pdt_***: pdt_***"));
+    }
+
+    #[test]
+    fn every_exit_code_is_described_in_order() {
+        for (n, (exit, _)) in EXITS.iter().enumerate() {
+            assert_eq!(*exit as usize, n);
+        }
+    }
+}

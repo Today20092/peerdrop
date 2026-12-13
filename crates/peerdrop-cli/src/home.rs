@@ -1,0 +1,387 @@
+//! The folder that holds this program's identity, its tokens and what it
+//! started. Processes talk to each other through files in it.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use data_encoding::HEXLOWER;
+use peerdrop::link::Link;
+use peerdrop::state::{Files, State};
+use peerdrop::{Canceller, Node, NodeOptions, check_id};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use crate::reply::{Exit, Reply, Result};
+
+/// How often a process looks for word from another one.
+pub const POLL: Duration = Duration::from_millis(300);
+
+#[derive(Debug, Clone)]
+pub struct Home(PathBuf);
+
+/// What `send` and `fetch` keep, so that a later process can check, retry or
+/// cancel it. It holds the link's secret and the transfer's own key.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Record {
+    pub id: String,
+    pub kind: Kind,
+    /// The link, with its secret.
+    pub link: String,
+    pub local: bool,
+    /// The identity it was sent with: the receiver ties the delivery to it.
+    pub key: String,
+    pub created_ms: u64,
+    /// Whether it came from stdin, which cannot be read twice.
+    #[serde(default)]
+    pub once: bool,
+    /// What to send, and how it looked at first.
+    #[serde(default)]
+    pub files: Vec<Stamp>,
+    #[serde(default)]
+    pub paths: Vec<PathBuf>,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub into: Option<PathBuf>,
+    /// The delivery a fetch got. A send uses its own id.
+    #[serde(default)]
+    pub delivery: Option<String>,
+    /// The last known result.
+    #[serde(default)]
+    pub outcome: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Send,
+    Fetch,
+}
+
+/// A file as it was when it was first sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    pub id: String,
+    pub path: String,
+    pub size: Option<u64>,
+    pub modified_ms: Option<u64>,
+}
+
+/// Where the running `serve` can be reached.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Serving {
+    pub peer: String,
+    pub relays: Vec<String>,
+    pub addrs: Vec<std::net::SocketAddr>,
+}
+
+/// An offer that waits for `approve` or `decline`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Pending {
+    pub id: String,
+    pub peer: String,
+    /// What the sender calls itself. Not proven.
+    pub claims: String,
+    pub items: usize,
+    pub bytes: Option<u64>,
+    /// The first names, as the sender gave them.
+    pub names: Vec<String>,
+    pub into: String,
+    pub token: Option<String>,
+}
+
+impl Home {
+    /// `$PEERDROP_HOME`, or `.peerdrop` in the user's folder.
+    pub fn open(dir: Option<PathBuf>) -> Result<Self> {
+        let default = || std::env::home_dir().map(|home| home.join(".peerdrop"));
+        let dir = dir.or_else(default).ok_or_else(|| {
+            let none = "this user has no home folder; set PEERDROP_HOME";
+            Reply::fail(Exit::Failed, "io", none)
+        })?;
+        for dir in [&dir, &dir.join("transfers"), &dir.join("say")] {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder.create(dir)?;
+        }
+        Ok(Self(dir))
+    }
+
+    pub fn state(&self) -> Result<Arc<State>> {
+        Ok(Arc::new(State::new(Files::open(self.0.join("state"))?)))
+    }
+
+    /// This machine's lasting identity, made on first use.
+    pub fn key(&self) -> Result<[u8; 32]> {
+        let path = self.0.join("key");
+        if !path.exists() {
+            match write_new(&path, new_key().as_bytes()) {
+                // Another process made it first.
+                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
+                _ => {}
+            }
+        }
+        parse_key(&std::fs::read_to_string(&path)?)
+    }
+
+    pub fn save(&self, record: &Record) -> Result<()> {
+        replace(&self.record(&record.id), record)
+    }
+
+    pub fn load(&self, id: &str) -> Result<Option<Record>> {
+        check_id(id)?;
+        Ok(read(&self.record(id))?)
+    }
+
+    pub fn find(&self, id: &str) -> Result<Record> {
+        self.load(id)?.ok_or_else(|| {
+            let none = format!("no transfer has the id {id}");
+            Reply::fail(Exit::Failed, "not_found", none).next("peerdrop list")
+        })
+    }
+
+    /// Every transfer started here, newest first.
+    pub fn records(&self) -> Result<Vec<Record>> {
+        let mut all: Vec<Record> = Vec::new();
+        for entry in std::fs::read_dir(self.0.join("transfers"))? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                all.extend(read(&path)?);
+            }
+        }
+        all.sort_by_key(|record: &Record| std::cmp::Reverse(record.created_ms));
+        Ok(all)
+    }
+
+    fn record(&self, id: &str) -> PathBuf {
+        self.0.join("transfers").join(format!("t-{id}.json"))
+    }
+
+    /// Holds a transfer for this process; `busy` if another one runs it.
+    pub fn claim(&self, id: &str) -> Result<File> {
+        check_id(id)?;
+        let path = self.0.join("transfers").join(format!("t-{id}.lock"));
+        let file = File::create(path)?;
+        file.try_lock().map_err(|_| {
+            let busy = "another process runs this transfer now";
+            Reply::fail(Exit::Failed, "busy", busy).next(format!("peerdrop check {id}"))
+        })?;
+        // Word left over from an earlier run is not for this one.
+        self.take_word("cancel", id)?;
+        Ok(file)
+    }
+
+    /// Holds the right to serve; `None` if another process has it.
+    pub async fn claim_serving(&self) -> Result<Option<File>> {
+        let file = File::create(self.0.join("serve.lock"))?;
+        // Another command may be looking for a moment; see `serving`.
+        for _ in 0..10 {
+            if file.try_lock().is_ok() {
+                return Ok(Some(file));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        Ok(None)
+    }
+
+    pub fn set_serving(&self, serving: &Serving) -> Result<()> {
+        replace(&self.0.join("serving.json"), serving)
+    }
+
+    /// Where the running `serve` is, if one runs.
+    pub fn serving(&self) -> Result<Option<Serving>> {
+        // Shared, so that two commands that look at once do not see each other.
+        let lock = File::create(self.0.join("serve.lock"))?;
+        if lock.try_lock_shared().is_ok() {
+            return Ok(None);
+        }
+        Ok(read(&self.0.join("serving.json"))?)
+    }
+
+    /// The port of the last `serve`, so links made then still work.
+    pub fn last_port(&self) -> Option<u16> {
+        let last = std::fs::read_to_string(self.0.join("port")).ok()?;
+        last.trim().parse().ok()
+    }
+
+    pub fn keep_port(&self, port: u16) -> Result<()> {
+        Ok(std::fs::write(self.0.join("port"), port.to_string())?)
+    }
+
+    /// Leaves a word about `id` for the process that runs it.
+    pub fn say(&self, word: &str, id: &str) -> Result<()> {
+        check_id(id)?;
+        Ok(std::fs::write(self.word(word, id), "")?)
+    }
+
+    /// Whether that word was there. It is gone then.
+    pub fn take_word(&self, word: &str, id: &str) -> Result<bool> {
+        match std::fs::remove_file(self.word(word, id)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Whether nobody took that word yet.
+    pub fn has_word(&self, word: &str, id: &str) -> bool {
+        self.word(word, id).exists()
+    }
+
+    fn word(&self, word: &str, id: &str) -> PathBuf {
+        self.0.join("say").join(format!("{word}-{id}"))
+    }
+
+    /// Cancels `canceller` once `peerdrop cancel <id>` or Ctrl-C says so.
+    pub async fn watch_cancel(&self, id: &str, canceller: &Canceller) {
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => break,
+                () = tokio::time::sleep(POLL) => {}
+            }
+            if self.take_word("cancel", id).unwrap_or(false) {
+                break;
+            }
+        }
+        canceller.cancel();
+    }
+
+    pub fn ask(&self, pending: &Pending) -> Result<()> {
+        replace(&self.pending_file(&pending.id), pending)
+    }
+
+    pub fn asked(&self, id: &str) -> Result<bool> {
+        check_id(id)?;
+        Ok(self.pending_file(id).exists())
+    }
+
+    pub fn answered(&self, id: &str) {
+        let _ = std::fs::remove_file(self.pending_file(id));
+    }
+
+    pub fn pending(&self) -> Result<Vec<Pending>> {
+        let mut all = Vec::new();
+        for entry in std::fs::read_dir(self.0.join("say"))? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                all.extend(read(&path)?);
+            }
+        }
+        Ok(all)
+    }
+
+    /// Forgets offers a `serve` that died left waiting.
+    pub fn forget_pending(&self) -> Result<()> {
+        for pending in self.pending()? {
+            self.answered(&pending.id);
+        }
+        Ok(())
+    }
+
+    fn pending_file(&self, id: &str) -> PathBuf {
+        self.0.join("say").join(format!("pending-{id}.json"))
+    }
+}
+
+/// A key in the form the files hold it.
+pub fn new_key() -> String {
+    let mut key = [0; 32];
+    getrandom::fill(&mut key).expect("the system has randomness");
+    HEXLOWER.encode(&key)
+}
+
+pub fn parse_key(text: &str) -> Result<[u8; 32]> {
+    let bytes = HEXLOWER.decode(text.trim().as_bytes()).ok();
+    bytes.and_then(|b| b.try_into().ok()).ok_or_else(|| {
+        let damaged = "a key file in the PeerDrop home is damaged";
+        Reply::fail(Exit::Failed, "io", damaged)
+    })
+}
+
+/// Starts a peer. `local` keeps off every public relay and lookup.
+pub async fn start(key: [u8; 32], local: bool, port: Option<u16>) -> Result<Node> {
+    let options = NodeOptions {
+        key: Some(key),
+        internet: !local,
+        port,
+    };
+    Ok(Node::start(options).await?)
+}
+
+/// Reads a link: from a file, from stdin (`-`), or given as it is if it holds
+/// no secret. Others can read a command line, so a secret there is refused.
+pub fn read_link(from: &str) -> Result<Link> {
+    let from = from.trim();
+    let damaged =
+        |e: peerdrop::link::BadLink| Reply::fail(Exit::Usage, "link_damaged", e.to_string());
+    if from.starts_with("peerdrop:") {
+        let link = Link::parse(from).map_err(damaged)?;
+        if link.token.is_some() {
+            let message = "a link with a token is a secret, and others can read a command line; \
+                           put it in a file and pass the file, or pass - and write it to stdin";
+            return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
+        }
+        return Ok(link);
+    }
+    if from.len() == 64 && from.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(Link {
+            peer: from.to_ascii_lowercase(),
+            mode: peerdrop::link::Mode::Push,
+            relays: Vec::new(),
+            addrs: Vec::new(),
+            token: None,
+        });
+    }
+    let mut text = String::new();
+    let source: Box<dyn Read> = if from == "-" {
+        Box::new(io::stdin())
+    } else {
+        Box::new(
+            File::open(from).map_err(|e| Reply::fail(Exit::Usage, "io", format!("{from}: {e}")))?,
+        )
+    };
+    // No link is longer; a wrong file may be.
+    source.take(64 << 10).read_to_string(&mut text)?;
+    Link::parse(text.trim()).map_err(damaged)
+}
+
+/// Writes a new file only this user can read. Never replaces one.
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Replaces a file in one step, so a reader never sees half of it.
+fn replace(path: &Path, value: &impl Serialize) -> Result<()> {
+    let temporary = path.with_extension(format!("{}.tmp", peerdrop::token::new_id()));
+    write_new(
+        &temporary,
+        &serde_json::to_vec(value).map_err(io::Error::from)?,
+    )?;
+    Ok(std::fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })?)
+}
+
+pub fn now_ms() -> u64 {
+    let now = std::time::SystemTime::now();
+    let since = now.duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| d.as_millis() as u64)
+}

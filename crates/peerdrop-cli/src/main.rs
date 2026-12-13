@@ -1,0 +1,275 @@
+//! `peerdrop`: sends and receives files directly between two machines, for
+//! scripts and agents. The protocol is in the `peerdrop` library; this is the
+//! command line over it.
+#![allow(clippy::print_stdout, clippy::print_stderr)]
+
+mod describe;
+mod home;
+mod reply;
+mod serve;
+mod tokens;
+mod transfer;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use clap::{CommandFactory, Parser, Subcommand};
+use serde_json::json;
+
+use crate::home::Home;
+use crate::reply::{Exit, Reply, Result};
+use crate::transfer::{FetchArgs, SendArgs, Trying};
+
+/// Sends and receives files directly between two machines.
+///
+/// Every command prints one JSON object on stdout (`serve` prints one per
+/// event) and says the rest on stderr. `ok` tells success, `reason` is a stable
+/// code to act on, and `next` holds the commands that go on from there.
+/// `peerdrop describe` lists every command, reason and exit code.
+#[derive(Debug, Parser)]
+#[command(name = "peerdrop", version, propagate_version = true)]
+struct Cli {
+    /// Where the identity, tokens and transfers are kept [default: ~/.peerdrop]
+    #[arg(
+        long,
+        env = "PEERDROP_HOME",
+        global = true,
+        value_name = "FOLDER",
+        hide_env_values = true
+    )]
+    home: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Send files and folders, and wait until the receiver has saved them
+    ///
+    /// Example: peerdrop send ./report.pdf ./photos --to inbox.secret
+    Send(SendArgs),
+    /// Fetch what a link shares, into a folder
+    ///
+    /// Example: peerdrop fetch --from album.secret --into ./album
+    Fetch(FetchArgs),
+    /// Ask the receiver whether a transfer arrived. Sends no files. Uses the
+    /// link and the `--local` the transfer was started with
+    Check {
+        /// The `id` that `send` or `fetch` printed
+        id: String,
+    },
+    /// Go on with a transfer that did not finish. What arrived is not sent
+    /// again. Uses the link and the `--local` the transfer was started with
+    Retry {
+        /// The `id` that `send` or `fetch` printed
+        id: String,
+        /// Send even if the receiver no longer knows what arrived. It may then
+        /// save a second copy, so ask the user first
+        #[arg(long)]
+        accept_copy: bool,
+        #[command(flatten)]
+        trying: Trying,
+    },
+    /// Stop a running transfer. Finished files stay
+    Cancel {
+        /// The `id` of the transfer
+        id: String,
+    },
+    /// Show the transfers started here, newest first
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Receive files, and let others fetch what you share
+    ///
+    /// Example: peerdrop serve --timeout 1h
+    Serve(serve::ServeArgs),
+    /// Allow another program one thing: to send into one folder, or to fetch
+    /// one share
+    #[command(subcommand)]
+    Token(tokens::TokenCommand),
+    /// Show the offers that wait for an answer
+    Pending,
+    /// Accept a waiting offer
+    Approve {
+        /// The id from `pending`
+        id: String,
+    },
+    /// Refuse a waiting offer
+    Decline {
+        /// The id from `pending`
+        id: String,
+    },
+    /// Find peers that show themselves on this network
+    Discover {
+        /// How long to look
+        #[arg(long, default_value = "3s", value_parser = duration, value_name = "TIME")]
+        time: Duration,
+    },
+    /// Show this machine's id, and whether it serves
+    Id,
+    /// Print the skill that teaches an agent to use this version, or install it
+    Skill {
+        /// Write it to peerdrop/SKILL.md in this folder of skills
+        #[arg(long, value_name = "SKILLS_FOLDER")]
+        into: Option<PathBuf>,
+    },
+    /// Print every command, option, reason and exit code as JSON
+    Describe {
+        /// Only this command, for example `send` or `token create`
+        command: Vec<String>,
+    },
+}
+
+const SKILL: &str = include_str!("../skill/SKILL.md");
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) if !error.use_stderr() => {
+            // --help and --version.
+            let _ = error.print();
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            let message = reply::redact(&error.to_string());
+            eprint!("{message}");
+            let message = message.lines().next().unwrap_or("").replace("error: ", "");
+            return end(&Reply::fail(Exit::Usage, "usage", message).next("peerdrop describe"));
+        }
+    };
+    let reply = run(cli).await.unwrap_or_else(|reply| reply);
+    end(&reply)
+}
+
+fn end(reply: &Reply) -> ExitCode {
+    println!("{}", reply.line());
+    ExitCode::from(reply.exit as u8)
+}
+
+async fn run(cli: Cli) -> Result<Reply> {
+    // These two need no home, so they work before anything is set up.
+    match &cli.command {
+        Command::Describe { command } => {
+            return describe::describe(&Cli::command(), &command.join(" "));
+        }
+        Command::Skill { into } => return skill(into.clone()),
+        _ => {}
+    }
+    if let Some(home) = &cli.home
+        && std::env::var_os("PEERDROP_HOME").as_deref() != Some(home.as_os_str())
+    {
+        let home = std::path::absolute(home)?.display().to_string();
+        let _ = reply::HOME_FLAG.set(home);
+    }
+    let home = Home::open(cli.home)?;
+    match cli.command {
+        Command::Send(args) => transfer::send(&home, args).await,
+        Command::Fetch(args) => transfer::fetch(&home, args).await,
+        Command::Check { id } => transfer::check(&home, &id).await,
+        Command::Retry {
+            id,
+            accept_copy,
+            trying,
+        } => transfer::retry(&home, &id, accept_copy, &trying).await,
+        Command::Cancel { id } => transfer::cancel(&home, &id).await,
+        Command::List { limit } => transfer::list(&home, limit),
+        Command::Serve(args) => serve::serve(&home, args).await,
+        Command::Token(command) => tokens::run(&home, command),
+        Command::Pending => serve::pending(&home),
+        Command::Approve { id } => serve::answer(&home, &id, "approve").await,
+        Command::Decline { id } => serve::answer(&home, &id, "decline").await,
+        Command::Discover { time } => transfer::discover(&home, time).await,
+        Command::Id => {
+            let peer = peer_id(&home.key()?);
+            let serving = home.serving()?.is_some();
+            Ok(Reply::ok(json!({ "peer": peer, "serving": serving })))
+        }
+        Command::Describe { .. } | Command::Skill { .. } => unreachable!("answered above"),
+    }
+}
+
+/// Prints the skill as it is: the one output that is not JSON, as it is a
+/// file's content.
+fn skill(into: Option<PathBuf>) -> Result<Reply> {
+    let Some(folder) = into else {
+        return Ok(Reply::ok(json!({ "skill": SKILL })));
+    };
+    let folder = folder.join("peerdrop");
+    std::fs::create_dir_all(&folder)?;
+    let file = folder.join("SKILL.md");
+    std::fs::write(&file, SKILL)?;
+    let file = std::path::absolute(file)?.display().to_string();
+    Ok(Reply::ok(json!({ "installed": file })))
+}
+
+/// The id other peers know a key by.
+fn peer_id(key: &[u8; 32]) -> String {
+    iroh::SecretKey::from_bytes(key).public().to_string()
+}
+
+/// A time such as 90s, 10m, 2h or 7d.
+fn duration(text: &str) -> std::result::Result<Duration, String> {
+    let wrong = || format!("{text} is not a time; write it like 90s, 10m, 2h or 7d");
+    let unit = text.chars().last().ok_or_else(wrong)?;
+    let seconds = match unit {
+        's' => 1,
+        'm' => 60,
+        'h' => 3600,
+        'd' => 86400,
+        _ => return Err(wrong()),
+    };
+    let number: u64 = text[..text.len() - 1].parse().map_err(|_| wrong())?;
+    let total = number
+        .checked_mul(seconds)
+        .filter(|s| (1..=366 * 86400).contains(s));
+    total.map(Duration::from_secs).ok_or_else(wrong)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_command_line_is_sound() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn times_need_a_unit_and_an_end() {
+        assert_eq!(duration("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(duration("7d"), Ok(Duration::from_secs(604_800)));
+        for wrong in ["", "5", "0s", "-1s", "1w", "999999999d", "é"] {
+            assert!(duration(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn the_skill_names_only_commands_there_are() {
+        let commands = Cli::command();
+        let known: Vec<_> = commands
+            .get_subcommands()
+            .map(clap::Command::get_name)
+            .collect();
+        for part in SKILL.split("`peerdrop ").skip(1) {
+            let name = part.split([' ', '`']).next().unwrap_or("");
+            assert!(known.contains(&name), "the skill names `peerdrop {name}`");
+        }
+    }
+
+    /// Every command in the command guide, in a block or in a sentence.
+    #[test]
+    fn the_web_page_shows_only_commands_that_parse() {
+        const PAGE: &str = include_str!("../../../docs/commands.md");
+        let in_blocks = PAGE.lines().filter(|line| line.starts_with("peerdrop "));
+        let in_text = (PAGE.split('`')).filter(|part| part.starts_with("peerdrop "));
+        let shown: Vec<_> = in_blocks.chain(in_text).collect();
+        assert!(shown.len() > 12, "the page lost its commands");
+        for command in shown {
+            let parsed = Cli::command().try_get_matches_from(command.split_whitespace());
+            assert!(parsed.is_ok(), "`{command}`: {}", parsed.unwrap_err());
+        }
+    }
+}

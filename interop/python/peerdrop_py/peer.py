@@ -1,0 +1,1112 @@
+"""The iroh binding, the sender's and receiver's side of a transfer, and what is kept on disk."""
+
+import asyncio
+import ctypes
+import errno
+import json
+import os
+import secrets
+import shutil
+import time
+import weakref
+from collections import Counter
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+from blake3 import blake3
+from iroh import iroh_ffi as iroh
+
+from . import rules
+from .rules import ItemFailed, Malformed
+
+FINAL = {"saved", "received"}
+CAPS = ["text", "resume", "fetch", "token", "delivery"]
+ABOUT = {"app": "peerdrop-py/0.1", "device_name": "peerdrop-py", "device_kind": "cli"}
+FIRST_MESSAGE = 30  # seconds
+ANSWER = 300
+LINGER = 15
+KEPT_PARTIALS, KEPT_DAYS = 32, 7
+STEP = 16 * 1024 * 1024
+
+
+def _fast_write(self, value):
+    """iroh 1.2.0's generated code copies bytes one at a time in Python, about 2 MB/s."""
+    with self._reserve(len(value)):
+        start = ctypes.addressof(self.rbuf.data.contents) + self.rbuf.len
+        ctypes.memmove(start, bytes(value), len(value))
+
+
+iroh._UniffiRustBufferBuilder.write = _fast_write
+
+
+class Lost(Exception):
+    """The connection ended before the transfer did."""
+
+
+class Declined(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class AskPerson(Exception):
+    """Going on could make a second copy, so a person decides (§3.7)."""
+
+
+def short_hash(*parts) -> str:
+    return blake3(json.dumps(parts).encode()).hexdigest()[:32]
+
+
+def hash_start(file: Path, length: int):
+    """A hasher that has read the first `length` bytes."""
+    hasher = blake3()
+    with open(file, "rb") as f:
+        while length and (data := f.read(min(length, 1 << 20))):
+            hasher.update(data)
+            length -= len(data)
+    return hasher
+
+
+def modified_ms(stat) -> int:
+    return max(0, stat.st_mtime_ns // 1_000_000)
+
+
+def free_space(folder) -> int:
+    try:
+        return shutil.disk_usage(folder).free
+    except OSError:  # not a reason to decline (§3.6)
+        return 2**64
+
+
+def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
+    """The items to offer, and the file behind each id. Ids follow the order of the paths."""
+    found = []
+    for path in map(Path, paths):
+        path = path.resolve(strict=True)
+        if path.is_file():
+            found.append((path.name, path))
+        for folder, dirs, files in os.walk(path):
+            dirs.sort()
+            rel = (Path(path.name) / Path(folder).relative_to(path)).as_posix()
+            if not dirs and not files:
+                found.append((rel, None))
+            for name in sorted(files):
+                if not (Path(folder) / name).is_symlink():
+                    found.append((f"{rel}/{name}", Path(folder) / name))
+    items, sources = [], {}
+    for number, (name, file) in enumerate(found, 1):
+        if not rules.path_ok(name, windows=False):
+            raise ValueError(f"PeerDrop cannot carry this name: {name!r}")
+        item = {"id": str(number), "kind": "file" if file else "dir", "path": name}
+        if file:
+            stat = file.stat()
+            item |= {"size": stat.st_size, "modified_ms": modified_ms(stat)}
+            sources[item["id"]] = file
+        items.append(item)
+    if text is not None:
+        items.append({"id": "text", "kind": "text", "text": text})
+    if not 1 <= len(items) <= rules.MAX_ITEMS:
+        raise ValueError("a delivery holds 1 to 10,000 items")
+    return items, sources
+
+
+def named(items: list[dict], results: dict) -> list[dict]:
+    """Results for the person here, with the paths that no message may hold."""
+    paths = {i["id"]: {"path": i["path"]} if "path" in i else {} for i in items}
+    return [results[i["id"]] | paths[i["id"]] for i in items if i["id"] in results]
+
+
+class Store:
+    """One append-only file of JSON lines per record: a crash loses at most the last line."""
+
+    def __init__(self, home: Path):
+        self.home = home
+        home.mkdir(parents=True, exist_ok=True)
+
+    def file(self, kind, key) -> Path:
+        return self.home / kind / f"{short_hash(key)}.jsonl"
+
+    def append(self, kind, key, value):
+        file = self.file(kind, key)
+        file.parent.mkdir(exist_ok=True)
+        with open(file, "a", encoding="utf-8") as f:
+            f.write("\n" + json.dumps(value))
+
+    def read(self, kind, key) -> list:
+        return self._lines(self.file(kind, key))
+
+    def all(self, kind) -> list[list]:
+        return [self._lines(f) for f in (self.home / kind).glob("*.jsonl")]
+
+    def prune(self, kind, keep: int, spared=frozenset()):
+        files = [f for f in (self.home / kind).glob("*.jsonl") if f not in spared]
+        for file in sorted(files, key=lambda f: -f.stat().st_mtime)[keep:]:
+            file.unlink(missing_ok=True)
+
+    @staticmethod
+    def _lines(file) -> list:
+        out = []
+        with suppress(FileNotFoundError):
+            for line in file.read_text("utf-8").split("\n"):
+                with suppress(ValueError):
+                    out.append(json.loads(line))
+        return out
+
+    def secret_key(self) -> bytes:
+        file = self.home / "key"
+        if not file.exists():
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            with os.fdopen(os.open(file, flags, 0o600), "wb") as f:
+                f.write(secrets.token_bytes(32))
+        return file.read_bytes()
+
+
+class Control:
+    """The control stream."""
+
+    def __init__(self, bi):
+        self._send, self._recv, self._next = bi.send(), bi.recv(), None
+
+    async def send(self, message: dict):
+        try:
+            await self._send.write_all(rules.encode(message))
+        except iroh.IrohError as e:
+            raise Lost from e
+
+    async def arrival(self, timeout=None):
+        """Waits for the next message, or for the end, and leaves it for `receive`."""
+        if not self._next:
+            self._next = asyncio.ensure_future(rules.read_message(self._recv.read))
+            self._next.add_done_callback(lambda t: t.cancelled() or t.exception())
+        done, _ = await asyncio.wait({self._next}, timeout=timeout)
+        if not done:
+            raise Lost
+
+    async def receive(self, timeout=None) -> dict:
+        await self.arrival(timeout)
+        try:
+            message = self._next.result()
+        except iroh.IrohError as e:
+            raise Lost from e
+        self._next = None
+        return message
+
+
+@dataclass
+class Incoming:
+    """What a receiver keeps while the files of one transfer arrive."""
+
+    transfer: str
+    root: Path
+    files: dict  # id -> item, for each accepted file
+    partials: dict  # id -> its temporary file
+    starts: dict  # id -> (offset, hasher) of a part that goes on
+    names: dict  # id -> final path
+    held: list  # [drive, bytes not yet written] (§3.6)
+    spare: float  # bytes of unknown size that the receiver's own limit still allows
+    settle: Callable
+
+
+class Peer:
+    def __init__(self, endpoint, store: Store, report=lambda event: None):
+        self.endpoint, self.store, self.report = endpoint, store, report
+        self.id = endpoint.id().to_bytes().hex()
+        self.inbox = None  # a folder for offers without a token; setting it makes the peer visible
+        self.ask = None  # async (offer) -> bool: the person's answer, needed for such offers
+        self.max_bytes = None  # the most that one transfer may bring
+        self.attempts = 6
+        self.free = free_space
+        self.cancelled = asyncio.Event()
+        self.serving = set()
+        self._stops = {}  # token id -> set when that token is revoked
+        self._room_held = {}
+        self._uses_held = {}  # token id -> how many attempts rely on each reserved use
+        self._locks = weakref.WeakValueDictionary()
+
+    @classmethod
+    async def open(cls, home, listen=False, report=lambda event: None):
+        iroh.uniffi_set_event_loop(asyncio.get_running_loop())
+        store = Store(Path(home))
+        port_file = store.home / "port"
+
+        def options(port):
+            # shortcut: direct addresses only, no relay; add one to reach peers behind a NAT
+            return iroh.EndpointOptions(
+                preset=iroh.preset_minimal(),
+                relay_mode=iroh.RelayMode.disabled(),
+                secret_key=store.secret_key(),
+                bind_addr=f"0.0.0.0:{port}",
+                alpns=[rules.ALPN] if listen else [],
+            )
+
+        if not listen:
+            return cls(await iroh.Endpoint.bind(options(0)), store, report)
+        try:  # the old port, so that links keep working
+            endpoint = await iroh.Endpoint.bind(options(int(port_file.read_text())))
+        except (OSError, ValueError, iroh.IrohError):
+            endpoint = await iroh.Endpoint.bind(options(0))
+        port_file.write_text(endpoint.bound_sockets()[0].rpartition(":")[2])
+        return cls(endpoint, store, report)
+
+    def _lock(self, *key) -> asyncio.Lock:
+        """Held by the one attempt that may run for a delivery (§3.7)."""
+        return self._locks.setdefault(key, asyncio.Lock())
+
+    def cancel(self):
+        """Cancels every transfer that runs. Finished files stay."""
+        for stop in (self.cancelled, *self._stops.values()):
+            stop.set()
+
+    def _stop(self, token) -> asyncio.Event:
+        return self._stops.setdefault(token, asyncio.Event()) if token else self.cancelled
+
+    # --- The issuer: tokens and incoming connections ---
+
+    def issue(self, grant: str, target: Path, text=None, max_uses=None, expires_at=None):
+        """A link with a token. One without limits stays the same over a restart."""
+        token = {"grant": grant, "target": str(Path(target).resolve()), "text": text,
+                 "max_uses": max_uses, "expires_at": expires_at}  # fmt: skip
+        old = [t[0] for t in self.store.all("tokens") if t]
+        same = [t for t in old if {**t, "token": None} == {**token, "token": None}]
+        if same and max_uses is None and expires_at is None:
+            token = same[0]
+        else:
+            token["token"] = rules.new_token()
+            self.store.append("tokens", rules.token_id(rules.token_secret(token["token"])), token)
+        addrs = self.endpoint.addr().direct_addresses()
+        return rules.Link(self.id, grant, [], addrs, token["token"])
+
+    def revoke(self, token: str):
+        """Ends a token at once, with what runs on it."""
+        self.store.file("tokens", token).unlink(missing_ok=True)
+        self._stop(token).set()
+
+    async def serve(self):
+        while incoming := await self.endpoint.accept_next():
+            # shortcut: one limit for everybody; make it per peer before facing the internet
+            if len(self.serving) >= 64:
+                await incoming.refuse()
+                continue
+            task = asyncio.create_task(self._serve_one(incoming))
+            self.serving.add(task)
+            task.add_done_callback(self.serving.discard)
+
+    async def _serve_one(self, incoming):
+        conn = None
+        try:
+            async with asyncio.timeout(FIRST_MESSAGE):
+                conn = await (await incoming.accept()).connect()
+                conn.set_max_concurrent_uni_streams(8)
+                control = Control(await conn.accept_bi())
+            await self._answer(conn, conn.remote_id().to_bytes().hex(), control)
+        except (Malformed, Lost, EOFError, TimeoutError, iroh.IrohError) as e:
+            self.report({"event": "ended", "by": type(e).__name__, "what": str(e)})
+        except Exception as e:
+            self.report({"event": "error", "kind": type(e).__name__, "what": str(e)})
+        finally:
+            if conn:
+                conn.close(0, b"")
+
+    async def _answer(self, conn, peer, control):
+        caps, challenge = None, None
+        about = ABOUT if self.inbox else {}
+        while True:
+            try:
+                message = await control.receive(FIRST_MESSAGE if caps is None else 2 * FIRST_MESSAGE)
+            except EOFError:
+                return
+            kind = message["type"]
+            if message.get("protocol", rules.PROTOCOL) != rules.PROTOCOL:
+                named = {k: v for k, v in message.items() if k == "transfer_id"}
+                await control.send({"type": "decline", **named, "reason": "unsupported"})
+            elif kind == "probe":
+                profile = {"type": "profile", "protocol": 1, "capabilities": CAPS, **about}
+                refused = {"type": "refused", "reason": "not_discoverable"}
+                await control.send(profile if self.inbox else refused)
+                return await self._linger(conn, control)
+            elif kind == "hello":
+                caps, challenge = set(message["capabilities"]), secrets.token_hex(32)
+                await control.send({
+                    "type": "hello", "protocol": rules.PROTOCOL, "capabilities": CAPS,
+                    "challenge": challenge, **about,
+                })  # fmt: skip
+            elif kind == "delivery_check" and caps is not None:
+                await control.send(self._delivery_status(peer, message["delivery_id"]))
+            elif kind == "offer" or kind == "fetch" and caps is not None:
+                regarding = {"transfer_id": message["transfer_id"]} if kind == "offer" else {}
+                try:
+                    used, challenge = challenge, None  # one challenge, one proof
+                    token, record = self._check_proof(message, used, peer)
+                    if kind == "fetch":
+                        return await self._share(conn, peer, control, message, token, record)
+                    delivery = message.get("delivery_id", message["transfer_id"])
+                    into = Path(record["target"]) if record else self.inbox
+                    place = short_hash(str(into.resolve()), bool(record))
+                    with self._use(token, record, peer, delivery) as spend:
+                        await self._receive(
+                            conn, peer, control, message, into, caps or set(), place,
+                            spend, self._stop(token), self.ask,
+                        )  # fmt: skip
+                    return
+                except Declined as declined:
+                    self.report({"event": "declined", "from": peer, "reason": declined.reason})
+                    await control.send({"type": "decline", **regarding, "reason": declined.reason})
+            else:
+                raise Malformed(f"{kind} is not expected here")
+
+    def _check_proof(self, message, challenge, peer) -> tuple:
+        """The token's id and record, or two Nones for a stranger who may ask the person."""
+        operation = message["type"]
+        if "auth" not in message:
+            if operation == "offer" and self.inbox and self.ask:
+                return None, None
+            raise Declined("unauthorized")
+        auth = message["auth"]
+        lines = self.store.read("tokens", auth["token_id"])
+        if challenge is None or not lines:
+            raise Declined("token_invalid")
+        record = lines[0]
+        secret = rules.token_secret(record["token"])
+        mac = rules.token_mac(secret, challenge, self.id, peer, operation)
+        if not rules.same_mac(mac, auth["mac"]):
+            raise Declined("token_invalid")
+        if record["grant"] != {"offer": "push", "fetch": "pull"}[operation]:
+            raise Declined("token_invalid")
+        if record["expires_at"] is not None and time.time() >= record["expires_at"]:
+            raise Declined("token_expired")
+        return auth["token_id"], record
+
+    @contextmanager
+    def _use(self, token, record, peer, delivery):
+        """Reserves a use of the token for a delivery (§3.4). Yields what spends it."""
+        limit, key = record and record["max_uses"], (peer, delivery)
+
+        def spent() -> set:
+            return {tuple(line["use"]) for line in self.store.read("tokens", token)[1:]}
+
+        if limit is None:
+            yield lambda: None
+            return
+        held = self._uses_held.setdefault(token, Counter())
+        if key not in spent() | held.keys():
+            if len(spent()) >= limit:
+                raise Declined("token_used_up")
+            if len(spent() | held.keys()) >= limit:
+                raise Declined("busy")
+        held[key] += 1
+
+        def spend():
+            if not self.store.read("tokens", token):
+                raise Declined("token_invalid")  # revoked meanwhile
+            if key not in spent():
+                self.store.append("tokens", token, {"use": key})
+
+        try:
+            yield spend
+        finally:
+            held[key] -= 1
+            if not held[key]:
+                del held[key]
+
+    def _delivery_status(self, peer, delivery) -> dict:
+        out = {"type": "delivery_status", "delivery_id": delivery}
+        lock = self._locks.get((peer, delivery))
+        if lock and lock.locked():
+            return out | {"state": "active"}
+        known, results = self._remembered(peer, delivery)
+        if not known:
+            return out | {"state": "unknown"}
+        return out | {"state": "ended", "items": list(results.values())}
+
+    # --- The receiver ---
+
+    def _remembered(self, peer, delivery) -> tuple[dict, dict]:
+        """Where a delivery went and what identifies its items, and the results so far."""
+        lines = self.store.read("deliveries", [peer, delivery])
+        results = {}
+        for line in lines[1:]:
+            if results.get(line["id"], {}).get("status") not in FINAL:
+                results[line["id"]] = line
+        return (lines[0] if lines else {}), results
+
+    def _remember(self, peer, delivery, place, marks):
+        self.store.append("deliveries", [peer, delivery], {"place": place, "items": marks})
+        # A spent use needs its delivery for as long as the token exists.
+        uses = [line["use"] for token in self.store.all("tokens") for line in token[1:]]
+        self.store.prune("deliveries", 500, {self.store.file("deliveries", u) for u in uses})
+
+    async def _linger(self, conn, control, on_cancel=lambda: None):
+        """Keeps the connection until the other side closes it, or for 15 seconds."""
+        with suppress(TimeoutError, Lost, Malformed, iroh.IrohError):
+            async with asyncio.timeout(LINGER):
+                with suppress(EOFError):
+                    while (await control.receive())["type"] != "cancel":
+                        pass
+                    on_cancel()
+                await conn.closed()
+
+    async def _receive(
+        self, conn, peer, control, offer, into, caps, place, spend, stop, ask=None
+    ) -> dict:
+        """Answers an offer, saves what comes and confirms it. Returns the results by id."""
+        transfer, delivery = offer["transfer_id"], offer.get("delivery_id", offer["transfer_id"])
+        lock = self._lock(peer, delivery)
+        results = None
+        if await self._until_cancel(control, transfer, lock.acquire(), stop, waits=True):
+            try:
+                results = await self._receive_one(
+                    conn, peer, control, offer, delivery, into, caps, place, spend, stop, ask
+                )
+            finally:
+                lock.release()
+        if results is None:  # cancelled before the answer
+            if stop.is_set():
+                await self._linger(conn, control)
+            return {i["id"]: {"id": i["id"], "status": "cancelled"} for i in offer["items"]}
+        return results
+
+    async def _receive_one(
+        self, conn, peer, control, offer, delivery, into, caps, place, spend, stop, ask
+    ):
+        transfer, items = offer["transfer_id"], {i["id"]: i for i in offer["items"]}
+        marks = {id: [rules.item_digest(i), i.get("blake3")] for id, i in items.items()}
+        known, before = self._remembered(peer, delivery)
+        if known:
+            if known["place"] != place:
+                raise Declined("delivery_conflict")
+            for id, (digest, b3) in marks.items():
+                first = known["items"].get(id)
+                if not first or first[0] != digest or (b3 and first[1] and b3 != first[1]):
+                    raise Declined("delivery_conflict")
+        results = {id: before[id] for id in items if before.get(id, {}).get("status") in FINAL}
+
+        def settle(id, status, reason=None):
+            results[id] = {"id": id, "status": status} | ({"reason": reason} if reason else {})
+            self.store.append("deliveries", [peer, delivery], results[id])
+
+        into.mkdir(parents=True, exist_ok=True)
+        root = into.resolve()
+
+        def welcome(item):
+            if item["kind"] == "text":
+                return True
+            return (
+                item["kind"] in ("file", "dir")
+                and rules.path_ok(item["path"])
+                and (root / item["path"]).resolve().is_relative_to(root)
+            )
+
+        wanted, refused = [], []
+        for item in items.values():
+            if item["id"] not in results:
+                (wanted if welcome(item) else refused).append(item)
+        if not wanted and not results:
+            raise Declined("unsupported")
+
+        # What an earlier attempt left here, and the room this one needs.
+        self._prune_partials(root)
+        files = {i["id"]: i for i in wanted if i["kind"] == "file"}
+        partials = {id: self._partial(root, peer, delivery, id) for id in files}
+        starts, accept = {}, []
+        for item in wanted:
+            entry = {"id": item["id"]}
+            partial = partials.get(item["id"])
+            have = partial.stat().st_size if partial and partial.exists() else 0
+            if 0 < have <= item.get("size", 0) and "resume" in caps:
+                hasher = await asyncio.to_thread(hash_start, partial, have)
+                starts[item["id"]] = (have, hasher)
+                entry |= {"offset": have, "prefix_blake3": hasher.hexdigest()}
+            accept.append(entry)
+        total = sum(i.get("size", 0) for i in files.values())
+        need = total - sum(have for have, _ in starts.values())
+        limit = 2**64 - 1 if self.max_bytes is None else self.max_bytes
+
+        def check_room():
+            if total > limit:
+                raise Declined("too_large")
+            if files and need > self._room(root):
+                raise Declined("storage_full")
+
+        def drop_partials():
+            for partial in partials.values():
+                partial.unlink(missing_ok=True)
+            with suppress(OSError):  # others are in there, or it is gone
+                (root / rules.PARTIALS).rmdir()
+
+        check_room()
+        if wanted and ask:
+            yes = await self._until_cancel(control, transfer, ask(offer), stop, waits=True)
+            if yes is None:
+                return None
+            if not yes:
+                raise Declined("user_declined")
+            check_room()  # the answer may have taken a while
+        key, held = object(), [root.drive, need]
+        self._room_held[key] = held
+        arrived = True
+        try:
+            if wanted:
+                if not known:
+                    self._remember(peer, delivery, place, marks)
+                spend()
+                await control.send({"type": "accept", "transfer_id": transfer, "items": accept})
+                with_path = [i for i in wanted if "path" in i]
+                names = rules.without_clashes([i["path"] for i in with_path])
+                names = {i["id"]: name for i, name in zip(with_path, names)}
+                for item in wanted:
+                    if item["kind"] != "file":
+                        settle(item["id"], *self._save_inline(root, item, names.get(item["id"])))
+                if files:
+                    arrived = await self._until_cancel(control, transfer, self._take_files(
+                        conn, Incoming(transfer, root, files, partials, starts, names, held,
+                                       limit - total, settle),
+                    ), stop)  # fmt: skip
+            for item in refused:
+                settle(item["id"], "skipped")
+        except Lost:
+            for id in files.keys() - results.keys():
+                settle(id, "failed", "not_received")
+            raise
+        finally:
+            del self._room_held[key]
+        for id in items.keys() - results.keys():
+            settle(id, *(["failed", "not_received"] if arrived else ["cancelled"]))
+        if not arrived or all(results[id]["status"] == "saved" for id in files):
+            drop_partials()
+        answer = [results[id] for id in items]
+        await control.send({"type": "complete", "transfer_id": transfer, "items": answer})
+        self.report({
+            "event": "received", "from": peer, "delivery_id": delivery, "into": str(root),
+            "items": answer, "resumed": {id: have for id, (have, _) in starts.items()},
+        })  # fmt: skip
+        await self._linger(conn, control, drop_partials)
+        return results
+
+    async def _until_cancel(self, control, transfer, work, stop, waits=False):
+        """What `work` returns, or None once either side cancels.
+
+        An offer that still `waits` for its answer is declined when its token is revoked (§3.4).
+        """
+        work = asyncio.ensure_future(work)
+        stopped = asyncio.create_task(stop.wait())
+        # A cancel and the resets it caused may come together. This must then not swallow it.
+        tasks = [work, stopped, asyncio.create_task(control.arrival())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            if work.done():
+                return work.result()
+            if stopped.done():
+                if waits and not self.cancelled.is_set():
+                    raise Declined("token_invalid")
+                await control.send({
+                    "type": "cancel", "transfer_id": transfer, "reason": "user_cancelled",
+                })  # fmt: skip
+                return None
+            try:
+                message = await control.receive()
+            except EOFError:
+                raise Lost from None  # the sender must keep its side open (§3.1)
+            if message["type"] != "cancel" or message["transfer_id"] != transfer:
+                raise Malformed("not expected during a transfer")
+            return None
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _take_files(self, conn, inc: Incoming) -> bool:
+        """Takes one data stream per accepted file. Every file whose header came gets a result."""
+        waiting = dict(inc.files)
+
+        async def take(stream):
+            try:
+                tid, id, offset, length = await rules.read_data_header(stream.read)
+                if tid != inc.transfer or id not in waiting:
+                    raise ItemFailed("not_received")
+            except (ItemFailed, EOFError, iroh.IrohError):
+                with suppress(iroh.IrohError):
+                    await stream.stop(0)
+                return  # the file it was for is "not_received" in the end (§3.3)
+            item, partial = waiting.pop(id), inc.partials[id]
+            try:
+                start, hasher = inc.starts.get(id, (0, None)) if offset else (0, blake3())
+                if offset != start:
+                    raise ItemFailed("not_received")
+                partial.parent.mkdir(exist_ok=True)
+                with open(partial, "r+b" if offset else "wb", buffering=0) as f:
+                    f.seek(offset)
+                    write = self._writer(f, inc, item)
+                    await rules.read_file_body(stream.read, length, item, offset, hasher, write)
+                    await asyncio.to_thread(os.fsync, f.fileno())
+                # Nothing from here to the return waits, so a cancel cannot come in between.
+                self._move(partial, inc.root, inc.names[id])
+                return inc.settle(id, "saved")
+            except ItemFailed as e:
+                reason = e.reason
+            except iroh.IrohError:
+                reason = "not_received"
+            except OSError as e:
+                reason = "storage_full" if e.errno == errno.ENOSPC else "not_saved"
+            if reason != "not_received" or "size" not in item:
+                partial.unlink(missing_ok=True)
+            with suppress(iroh.IrohError):
+                await stream.stop(0)
+            inc.settle(id, "failed", reason)
+
+        try:
+            async with asyncio.TaskGroup() as group:
+                for _ in inc.files:
+                    group.create_task(take(await conn.accept_uni()))
+        except* iroh.IrohError as e:
+            raise Lost from e
+        if conn.close_reason():
+            raise Lost
+        return True
+
+    def _room(self, root) -> int:
+        taken = sum(size for drive, size in self._room_held.values() if drive == root.drive)
+        return self.free(root) - taken
+
+    def _writer(self, file, inc: Incoming, item):
+        extra = 0  # room taken from the budget for a file of unknown size
+
+        def write(data):
+            nonlocal extra
+            if "size" not in item:
+                if len(data) > inc.spare:
+                    raise ItemFailed("too_large")
+                inc.spare -= len(data)
+                while extra < len(data):
+                    step = min(STEP, self._room(inc.root))
+                    if step <= 0:
+                        raise ItemFailed("storage_full")
+                    inc.held[1] += step
+                    extra += step
+                extra -= len(data)
+            view = memoryview(data)
+            while view:
+                view = view[file.write(view) :]
+            inc.held[1] = max(0, inc.held[1] - len(data))
+
+        return write
+
+    @staticmethod
+    def _partial(root, peer, delivery, id) -> Path:
+        return root / rules.PARTIALS / f"{short_hash(peer, delivery)}-{short_hash(id)}.part"
+
+    @staticmethod
+    def _prune_partials(root):
+        transfers = {}
+        for file in (root / rules.PARTIALS).glob("*.part"):
+            transfers.setdefault(file.name[:32], []).append(file)
+        newest = {k: max(f.stat().st_mtime for f in v) for k, v in transfers.items()}
+        kept = sorted(newest, key=newest.get, reverse=True)[:KEPT_PARTIALS]
+        for key, files in transfers.items():
+            if key not in kept or newest[key] < time.time() - KEPT_DAYS * 86400:
+                for file in files:
+                    with suppress(OSError):  # in use
+                        file.unlink()
+
+    @staticmethod
+    def _move(source: Path, root: Path, name: str):
+        """Gives a finished file its final name, and never replaces another file."""
+        folder = (root / name).parent
+        folder.mkdir(parents=True, exist_ok=True)
+        # shortcut: reads the folder for every file, quick up to some thousand files in one
+        taken = set() if os.name == "nt" else {n.casefold() for n in os.listdir(folder)}
+        n = 1
+        while True:
+            target = root / rules.numbered(name, n)
+            n += 1
+            if target.name.casefold() in taken:
+                continue
+            try:
+                if os.name == "nt":
+                    os.rename(source, target)  # fails if the name is taken, on Windows only
+                else:
+                    os.link(source, target)
+                    os.unlink(source)
+                return
+            except FileExistsError:
+                continue
+
+    def _save_inline(self, root, item, name) -> tuple:
+        try:
+            if item["kind"] == "dir":
+                (root / name).mkdir(parents=True, exist_ok=True)
+            else:
+                draft = root / rules.PARTIALS / f"{secrets.token_hex(16)}.txt"
+                draft.parent.mkdir(exist_ok=True)
+                with open(draft, "wb") as f:
+                    f.write(item["text"].encode())
+                    f.flush()
+                    os.fsync(f.fileno())
+                self._move(draft, root, "message.txt")
+            return ("saved",)
+        except OSError as e:
+            return "failed", "storage_full" if e.errno == errno.ENOSPC else "not_saved"
+
+    # --- The sender ---
+
+    async def _share(self, conn, peer, control, fetch, token, record):
+        """Answers a `fetch` whose proof is good."""
+        try:
+            items, sources = await asyncio.to_thread(collect, [record["target"]], record["text"])
+        except (OSError, ValueError):
+            raise Declined("internal") from None
+        mark, key = short_hash(items), [token, peer]
+        lines = self.store.read("shares", key)
+        offered = {line["delivery"]: line["mark"] for line in lines if "mark" in line}
+        delivery = fetch.get("delivery_id")
+        if not delivery and lines and "mark" in lines[-1]:
+            delivery = lines[-1]["delivery"]  # the last offer got no answer, so it may be lost
+        new = offered.get(delivery) != mark
+        if new:
+            delivery = secrets.token_hex(16)
+        event = {"event": "shared", "to": peer, "delivery_id": delivery}
+        with self._use(token, record, peer, delivery) as spend:
+
+            def answered(kind):
+                self.store.append("shares", key, {"answered": delivery})
+                if kind != "decline":
+                    spend()
+
+            async with self._lock("share", peer, delivery):
+                if new:
+                    self.store.append("shares", key, {"delivery": delivery, "mark": mark})
+                if record["text"] is not None:
+                    spend()  # the offer itself shows the text
+                try:
+                    results, starts, _ = await self._send(
+                        conn, control, {}, items, sources, delivery, self._stop(token), answered
+                    )
+                    self.report(event | {"items": list(results.values()), "resumed": starts})
+                except Declined as declined:
+                    self.report(event | {"declined": declined.reason})
+
+    def _unconfirmed(self, delivery) -> set:
+        """Items that were sent in full and have had no result since."""
+        out = set()
+        for line in self.store.read("sent", delivery):
+            out.add(line["sent"]) if "sent" in line else out.difference_update(line["results"])
+        return out
+
+    async def _send(
+        self, conn, control, auth, items, sources, delivery, stop, answered=lambda kind: None
+    ) -> tuple[dict, dict, bool]:
+        """Offers the items and sends what is accepted.
+
+        Returns the results by id, the offset each file went on from, and whether a cancel
+        stopped anything.
+        """
+        transfer = secrets.token_hex(16)
+        await control.send({
+            "type": "offer", "protocol": rules.PROTOCOL, "transfer_id": transfer,
+            "delivery_id": delivery, "sender": ABOUT, **auth, "items": items,
+        })  # fmt: skip
+        items = {i["id"]: i for i in items}
+        tasks, starts, accepted, cancelled = [], {}, False, False
+        stopped = asyncio.create_task(stop.wait())
+        heard, deadline = None, time.monotonic() + ANSWER
+        try:
+            while True:
+                heard = heard or asyncio.create_task(control.receive())
+                running = [t for t in tasks if not t.done()]
+                done, _ = await asyncio.wait(
+                    {heard, *running} | (set() if cancelled else {stopped}),
+                    timeout=None if running else max(0, deadline - time.monotonic()),
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                if not done:
+                    raise Lost
+                if not cancelled:
+                    deadline = time.monotonic() + ANSWER
+                if stopped in done:
+                    cancelled = True
+                    await control.send({
+                        "type": "cancel", "transfer_id": transfer, "reason": "user_cancelled",
+                    })  # fmt: skip
+                elif heard in done:
+                    message, heard = heard.result(), None
+                    kind = message["type"]
+                    if message.get("transfer_id", transfer) != transfer:
+                        raise Malformed("another transfer")
+                    if not accepted and kind in ("accept", "complete", "decline"):
+                        answered(kind)
+                    if kind == "decline" and not accepted:
+                        raise Declined(message["reason"])
+                    elif kind == "complete":
+                        results = {r["id"]: r for r in message["items"]}
+                        if results.keys() != items.keys():
+                            raise Malformed("complete does not name every item once")
+                        self.store.append("sent", delivery, {"results": list(results)})
+                        for r in results.values():
+                            if r["status"] == "failed":
+                                r.setdefault("reason", "not_saved")
+                            if cancelled and r.get("reason") == "not_received":
+                                r["status"] = "cancelled"
+                                del r["reason"]
+                        saved = all(r["status"] in FINAL for r in results.values())
+                        return results, starts, cancelled and not saved
+                    elif kind == "cancel":
+                        cancelled = True
+                        if not accepted:
+                            raise Lost
+                    elif kind == "accept" and not accepted:
+                        accepted = True
+                        self._check_accept(message["items"], items)
+                        gate = asyncio.Semaphore(4)
+                        for a in message["items"]:
+                            item = items[a["id"]]
+                            if item["kind"] != "file":
+                                self.store.append("sent", delivery, {"sent": a["id"]})
+                            elif not cancelled:
+                                tasks.append(asyncio.create_task(self._send_file(
+                                    conn, gate, transfer, item, sources[a["id"]],
+                                    a.get("offset", 0), a.get("prefix_blake3"), starts, delivery,
+                                )))  # fmt: skip
+                    elif kind != "progress":
+                        raise Malformed("not expected during a transfer")
+                if cancelled:
+                    # Before `accept`, a moment is enough: it lets the cancel get through.
+                    deadline = time.monotonic() + (LINGER if accepted else 1)
+                    for task in tasks:
+                        task.cancel()
+                    await asyncio.gather(*tasks, return_exceptions=True)
+        except (Lost, EOFError):
+            if not cancelled:
+                raise Lost from None
+            unsure = self._unconfirmed(delivery)
+            return {id: {"id": id, "status": "unconfirmed" if id in unsure else "cancelled"}
+                    for id in items}, starts, True  # fmt: skip
+        finally:
+            for task in (*tasks, stopped, heard):
+                if task:
+                    task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    @staticmethod
+    def _check_accept(accept, items):
+        for a in accept:
+            item, offset = items.get(a["id"]), a.get("offset", 0)
+            if not item or offset > item.get("size", 0) or offset and "prefix_blake3" not in a:
+                raise Malformed("bad accept")
+
+    async def _send_file(
+        self, conn, gate, transfer, item, source, offset, prefix, starts, delivery
+    ):
+        async with gate:
+            try:
+                stream = await conn.open_uni()
+            except iroh.IrohError:
+                return
+            try:
+                with open(source, "rb") as f:
+                    stat = os.fstat(f.fileno())
+                    if (stat.st_size, modified_ms(stat)) != (item["size"], item["modified_ms"]):
+                        raise OSError("the file changed")
+                    hasher = blake3()
+                    if offset:
+                        hasher = await asyncio.to_thread(hash_start, source, offset)
+                        if hasher.hexdigest() != prefix:
+                            offset, hasher = 0, blake3()
+                    starts[item["id"]] = offset
+                    f.seek(offset)
+                    left = item["size"] - offset
+                    await stream.write_all(rules.data_header(transfer, item["id"], offset, left))
+                    while left:
+                        data = f.read(min(left, rules.CHUNK))
+                        if not data:
+                            raise OSError("the file got shorter")
+                        hasher.update(data)
+                        await stream.write_all(data)
+                        left -= len(data)
+                    if f.read(1):
+                        raise OSError("the file grew")
+                # Noted before the last bytes leave: from then on the file may have arrived.
+                self.store.append("sent", delivery, {"sent": item["id"]})
+                await stream.write_all(hasher.digest())
+                await stream.finish()
+            except (OSError, asyncio.CancelledError) as e:
+                with suppress(iroh.IrohError):
+                    await stream.reset(0)
+                if isinstance(e, asyncio.CancelledError):
+                    raise
+            except iroh.IrohError:
+                pass  # the receiver stopped reading this file, or the connection is gone
+
+    # --- The holder: dialling a link ---
+
+    async def _dial(self, link):
+        addr = iroh.EndpointAddr(iroh.EndpointId.from_string(link.peer), None, link.addrs)
+        try:
+            async with asyncio.timeout(FIRST_MESSAGE):
+                conn = await self.endpoint.connect(addr, rules.ALPN)
+                conn.set_max_concurrent_uni_streams(8)
+                return conn, Control(await conn.open_bi())
+        except (iroh.IrohError, TimeoutError) as e:
+            raise Lost from e
+
+    async def _hello(self, control) -> dict:
+        await control.send({
+            "type": "hello", "protocol": rules.PROTOCOL, "capabilities": CAPS, **ABOUT,
+        })  # fmt: skip
+        hello = await control.receive(FIRST_MESSAGE)
+        if hello["type"] == "decline":
+            raise Declined(hello["reason"])
+        if hello["type"] != "hello" or hello["protocol"] != rules.PROTOCOL:
+            raise Malformed("no hello")
+        return hello
+
+    def _auth(self, link, hello, operation) -> dict:
+        if not link.token or "token" not in hello["capabilities"] or "challenge" not in hello:
+            return {}
+        secret = rules.token_secret(link.token)
+        mac = rules.token_mac(secret, hello["challenge"], link.peer, self.id, operation)
+        return {"auth": {"token_id": rules.token_id(secret), "mac": mac}}
+
+    async def _keep_trying(self, link, attempt):
+        """Runs `attempt(conn, control, hello)`, and again with growing waits while it may help."""
+        for number in range(1, self.attempts + 1):
+            conn = None
+            try:
+                conn, control = await self._dial(link)
+                return await attempt(conn, control, await self._hello(control))
+            except (Lost, EOFError, Declined) as e:
+                reason = getattr(e, "reason", "connection_lost")
+                if reason not in ("connection_lost", "busy") or number == self.attempts:
+                    raise
+                if self.cancelled.is_set():
+                    raise
+                self.report({"event": "retrying", "after": reason})
+            finally:
+                if conn:
+                    conn.close(0, b"")
+            await asyncio.sleep(min(2 ** (number - 1), 15))
+
+    async def check(self, link, delivery) -> dict:
+        """What the receiver remembers of a delivery."""
+
+        async def attempt(conn, control, hello):
+            return await self._check(control, hello, delivery)
+
+        return await self._keep_trying(link, attempt)
+
+    async def _check(self, control, hello, delivery) -> dict:
+        if "delivery" not in hello["capabilities"]:
+            raise AskPerson("the receiver does not remember deliveries")
+        await control.send({"type": "delivery_check", "delivery_id": delivery})
+        status = await control.receive(FIRST_MESSAGE)
+        if status["type"] != "delivery_status" or status["delivery_id"] != delivery:
+            raise Malformed("no delivery_status")
+        return status
+
+    async def push(self, link, paths, text=None, delivery=None, accept_copy=False) -> dict:
+        """Sends, and goes on after a cut. Returns what is known of each item (§3.2)."""
+        items, sources = await asyncio.to_thread(collect, paths, text)
+        # The same files to the same link are the same delivery; a changed file makes a new one.
+        # The token is part of it, because a delivery cannot move to another token's folder.
+        token = link.token and rules.token_id(rules.token_secret(link.token))
+        delivery = delivery or short_hash(link.peer, token, items)
+        results, resumed, hash_retried = {}, {}, set()
+        started = cancelled = False
+
+        def again(id) -> bool:
+            reason = results.get(id, {"reason": "not_received"}).get("reason")
+            return reason == "not_received" or reason == "hash_mismatch" and id not in hash_retried
+
+        async def attempt(conn, control, hello):
+            nonlocal started, cancelled
+            unsure = self._unconfirmed(delivery)
+            if unsure and not accept_copy:
+                status = await self._check(control, hello, delivery)
+                if status["state"] == "active":
+                    raise Declined("busy")
+                told = {r["id"]: r for r in status.get("items", ())}
+                if unsure - told.keys():
+                    raise AskPerson("the receiver does not know whether this arrived")
+                # A person who starts the command again wants what failed before to be sent again.
+                results.update({
+                    id: r for id, r in told.items() if started or r["status"] in FINAL
+                })  # fmt: skip
+            started = True
+            offered = [i for i in items if again(i["id"])]
+            hash_retried.update(id for id, r in results.items() if r.get("reason") == "hash_mismatch")
+            if offered:
+                auth = self._auth(link, hello, "offer")
+                got, starts, cancelled = await self._send(
+                    conn, control, auth, offered, sources, delivery, self.cancelled
+                )
+                results.update(got)
+                resumed.update(starts)
+
+        ended = {}
+        try:
+            for _ in range(self.attempts):
+                await self._keep_trying(link, attempt)
+                if cancelled or not any(again(i["id"]) for i in items):
+                    break
+        except Declined as declined:
+            ended = {"declined": declined.reason}
+        except (Lost, EOFError):
+            ended = {"reason": "connection_lost"}
+        except Malformed as e:
+            ended = {"reason": f"broken protocol: {e}"}
+        unsure = self._unconfirmed(delivery)
+        for id in (i["id"] for i in items):
+            status = "unconfirmed" if id in unsure else "not_delivered"
+            results.setdefault(id, {"id": id, "status": status})
+        return {
+            "delivery_id": delivery, **ended, "cancelled": cancelled,
+            "items": named(items, results), "resumed": resumed,
+        }  # fmt: skip
+
+    async def fetch(self, link, into: Path, delivery=None, accept_new=False) -> dict:
+        """Fetches, and goes on with the last fetch of this link into this folder."""
+        root = str(Path(into).resolve())
+        key = [link.peer, link.token, root]
+        out = {}
+
+        async def attempt(conn, control, hello):
+            if "fetch" not in hello["capabilities"]:
+                raise Declined("unsupported")
+            before = self.store.read("fetches", key)
+            wanted = delivery or (before[-1]["delivery"] if before else None)
+            await control.send({
+                "type": "fetch", "protocol": rules.PROTOCOL,
+                **({"delivery_id": wanted} if wanted else {}), **self._auth(link, hello, "fetch"),
+            })  # fmt: skip
+            offer = await control.receive(ANSWER)
+            if offer["type"] == "decline":
+                raise Declined(offer["reason"])
+            if offer["type"] != "offer" or offer["protocol"] != rules.PROTOCOL:
+                raise Malformed("no offer")
+            offered = offer.get("delivery_id", offer["transfer_id"])
+            try:
+                if wanted and wanted != offered and not accept_new:
+                    raise Declined("user_declined")
+                self.store.append("fetches", key, {"delivery": offered})
+                results = await self._receive(
+                    conn, link.peer, control, offer, Path(into), set(hello["capabilities"]),
+                    short_hash(root, "fetch"), lambda: None, self.cancelled,
+                )  # fmt: skip
+            except Declined as declined:
+                await control.send({
+                    "type": "decline", "transfer_id": offer["transfer_id"],
+                    "reason": declined.reason,
+                })  # fmt: skip
+                await self._linger(conn, control)
+                if declined.reason == "user_declined":
+                    raise AskPerson("the share is not the one fetched before") from None
+                raise
+            out.update(delivery_id=offered, items=named(offer["items"], results))
+
+        again = {"not_received", "hash_mismatch"}
+        for _ in range(self.attempts):
+            await self._keep_trying(link, attempt)
+            if not any(r.get("reason") in again for r in out["items"]):
+                break
+            again = {"not_received"}  # a wrong digest is tried again once
+        return out

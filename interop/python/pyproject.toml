@@ -1,0 +1,17 @@
+[project]
+name = "peerdrop-py"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+requires-python = ">=3.12"
+dependencies = [
+    "blake3>=1.0.12",
+    "iroh==1.2.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

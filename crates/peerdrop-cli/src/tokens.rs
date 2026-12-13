@@ -1,0 +1,180 @@
+//! Tokens: what other programs may do here.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use peerdrop::link::{Link, Mode};
+use peerdrop::token::{Grant, Policy, Token};
+use serde_json::{Value, json};
+
+use crate::home::{Home, now_ms, write_new};
+use crate::reply::{Exit, Reply, Result};
+
+#[derive(Debug, clap::Subcommand)]
+pub enum TokenCommand {
+    /// Allow one thing, and write the link that allows it to a file. Whoever
+    /// holds the link can do it, so hand the file over privately
+    ///
+    /// Example: peerdrop token create --into ./reports --uses 1 --link-file reports.link
+    Create(CreateArgs),
+    /// Show every token, without its secret
+    List,
+    /// End a token at once, with what runs on it
+    Revoke {
+        /// The id from `token list`
+        id: String,
+    },
+}
+
+#[derive(Debug, clap::Args)]
+#[command(group = clap::ArgGroup::new("grant").required(true))]
+pub struct CreateArgs {
+    /// Let the holder send files into this folder, and nowhere else
+    #[arg(long, value_name = "FOLDER", group = "grant")]
+    pub into: Option<PathBuf>,
+    /// Let the holder fetch this file or folder, and nothing else
+    #[arg(long, value_name = "PATH", group = "grant")]
+    pub share: Option<PathBuf>,
+    /// The new file to write the link to
+    #[arg(long, value_name = "FILE")]
+    pub link_file: PathBuf,
+    /// Ask before each transfer; see `pending`
+    #[arg(long, conflicts_with = "share")]
+    pub ask: bool,
+    /// When it stops working, for example 30m, 24h or 7d. `never` is allowed
+    #[arg(long, default_value = "24h", value_parser = expiry, value_name = "TIME")]
+    pub expires: Expiry,
+    /// How many transfers it allows. A retry does not count again. No limit if
+    /// left out
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    pub uses: Option<u32>,
+    /// A note for yourself
+    #[arg(long)]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Expiry(Option<Duration>);
+
+fn expiry(text: &str) -> std::result::Result<Expiry, String> {
+    if text == "never" {
+        return Ok(Expiry(None));
+    }
+    crate::duration(text).map(|time| Expiry(Some(time)))
+}
+
+pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
+    match command {
+        TokenCommand::Create(args) => create(home, args),
+        TokenCommand::List => {
+            let state = home.state()?;
+            let mut all = Vec::new();
+            for token in state.tokens()? {
+                let used = state.uses(&token.id())?;
+                let mut line = describe(&token);
+                line["used"] = used.into();
+                all.push(line);
+            }
+            Ok(Reply::ok(json!({ "tokens": all })))
+        }
+        TokenCommand::Revoke { id } => {
+            if home.state()?.revoke(&id)? {
+                return Ok(Reply::ok(json!({ "id": id, "revoked": true })));
+            }
+            let none = format!("no token has the id {id}");
+            Err(Reply::fail(Exit::Failed, "not_found", none).next("peerdrop token list"))
+        }
+    }
+}
+
+fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
+    let (grant, mode) = match (args.into, args.share) {
+        (Some(folder), _) => {
+            std::fs::create_dir_all(&folder)?;
+            (Grant::Push(text(folder)?), Mode::Push)
+        }
+        (None, Some(path)) => {
+            std::fs::metadata(&path)
+                .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))?;
+            (Grant::Pull(text(path)?), Mode::Pull)
+        }
+        (None, None) => unreachable!("clap asks for one"),
+    };
+    let policy = if args.ask {
+        Policy::Ask
+    } else {
+        Policy::AutoAccept
+    };
+    let mut token = Token::new(grant, policy);
+    token.label = args.label;
+    token.max_uses = args.uses;
+    token.expires_ms = args
+        .expires
+        .0
+        .map(|time| now_ms() + time.as_millis() as u64);
+    let serving = home.serving()?;
+    let mut link = Link {
+        peer: crate::peer_id(&home.key()?),
+        mode,
+        relays: Vec::new(),
+        addrs: Vec::new(),
+        token: Some(token.secret.clone()),
+    };
+    let running = serving.is_some();
+    if let Some(serving) = serving {
+        (link.relays, link.addrs) = (serving.relays, serving.addrs);
+    }
+    // First the file: a token whose link nobody has is of no use.
+    write_new(&args.link_file, link.expose().as_bytes()).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            let message = format!("{} is there already", args.link_file.display());
+            return Reply::fail(Exit::Failed, "link_file_exists", message);
+        }
+        e.into()
+    })?;
+    if let Err(error) = home.state()?.issue(&token) {
+        let _ = std::fs::remove_file(&args.link_file);
+        return Err(error.into());
+    }
+    let file = std::path::absolute(&args.link_file)?;
+    let reply =
+        Reply::new(Exit::Ok, describe(&token)).with("link_file", file.display().to_string());
+    if running {
+        return Ok(reply);
+    }
+    let message = "nobody can use the token until `peerdrop serve` runs; a link made while it \
+                   runs also holds this machine's addresses, which peers need without internet";
+    Ok(reply.with("message", message).next("peerdrop serve"))
+}
+
+/// Everything but the secret.
+fn describe(token: &Token) -> Value {
+    let mut line = match &token.grant {
+        Grant::Push(folder) => json!({ "id": token.id(), "allows": "send", "into": folder }),
+        Grant::Pull(path) => json!({ "id": token.id(), "allows": "fetch", "share": path }),
+    };
+    if token.policy == Policy::Ask {
+        line["asks"] = true.into();
+    }
+    if let Some(label) = &token.label {
+        line["label"] = label.clone().into();
+    }
+    if let Some(at) = token.expires_ms {
+        line["expires_ms"] = at.into();
+        if at <= now_ms() {
+            line["expired"] = true.into();
+        }
+    }
+    if let Some(uses) = token.max_uses {
+        line["max_uses"] = uses.into();
+    }
+    line
+}
+
+/// An absolute path, as text: `serve` may run from another folder.
+fn text(path: PathBuf) -> Result<String> {
+    let path = std::path::absolute(path)?;
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| Reply::fail(Exit::Usage, "io", "that path is not plain text"))
+}
