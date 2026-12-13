@@ -8,7 +8,7 @@ Send files and folders between independent apps over iroh. Both peers authentica
 
 The [v1 wire specification](docs/protocol/peerdrop-v1.md) and [conformance cases](docs/protocol/conformance.md) describe the released protocol. Implement one role first. Check its exact messages against the [JSON fixtures](docs/protocol/fixtures), then exchange files with a separate program.
 
-The [next specification](docs/draft.md) is a working proposal. See the [research](docs/research.md) and [work map](docs/roadmap.md). Proposed capabilities do not imply support in v1.
+The [v2 working specification](docs/draft.md) and [v2 wire architecture contract](docs/protocol/v2-architecture.md) describe the planned comprehensive protocol. See the [research](docs/research.md) and [work map](docs/roadmap.md). Proposed v2 capabilities do not imply support in v1.
 
 ## Check a change
 
