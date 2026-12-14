@@ -870,7 +870,7 @@ Without `max_total_bytes`, the limits of §9.2 still hold.
 - **On the local network**, a receiver that shows itself to everyone takes `probe` and `offer` from strangers and asks its person. Otherwise it refuses strangers.
 - **From anywhere else**, it MUST refuse strangers: `"unauthorized"`. A stranger has no token that fits, is not paired, and meets no session that the person opened to receive.
 
-A path is on the **local network** if it is direct, and its remote address is loopback, link-local or private (RFC 1918, or IPv6 ULA), and it belongs to a network that this device is attached to. A relay never is. Nor is a VPN or tunnel, unless its owner says so: `100.64.0.0/10`, `fd7a:115c:a1e0::/48` and tunnel interfaces are not local. A connection can start on another path and find the local one later, so a receiver SHOULD wait up to 6 s before it refuses.
+A path is on the **local network** if it is direct, and its remote address is loopback, link-local or private (RFC 1918, or IPv6 ULA), and it belongs to a network that this device is attached to. A relay never is. Nor is a VPN or tunnel, unless its owner says so: `100.64.0.0/10`, `fd7a:115c:a1e0::/48` and tunnel interfaces are not local. A connection can start on another path and find the local one later, so a receiver SHOULD wait up to 6 s before it refuses. A local path that was open and closed again still counts for that connection: iroh keeps only the path it prefers, and may close the local one within a millisecond.
 
 A receiver bounds the work that strangers can cause, before they prove anything: handshakes at once, open prompts, and streams with an unfinished header. Peers it knows still get through.
 
