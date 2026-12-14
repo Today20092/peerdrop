@@ -6,17 +6,18 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, QuicTransportConfig};
 use n0_future::boxed::BoxFuture;
 use n0_future::time::{Instant, sleep_until, timeout};
 use n0_future::{FuturesUnordered, StreamExt};
+use noq_proto::congestion::Bbr3Config;
 use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 use super::client::protocol_error;
 use super::route::{Ours, is_local};
 use super::serve::{Handled, OFFERS, Serving, opens, status};
 use super::session::{Control, broken};
-use super::streams::{Inboxes, Reader, Streams};
+use super::streams::{Inboxes, Reader, Streams, UNFINISHED};
 use super::{Chosen, Close, Decline, Message, Negotiated, PairedPeer, capability, status as found};
 use crate::client::{Answer, FetchOptions, SendOptions};
 use crate::control::{Error, LAST_WORD, REPLY_TIMEOUT};
@@ -32,10 +33,35 @@ use crate::wire::DeclineReason;
 const OPERATIONS: usize = 10_000;
 /// How long the other peer has to finish a stream that is over.
 const FAREWELL: Duration = Duration::from_secs(5);
-/// What one data stream may hold unread, and how many of them one transfer has
-/// at once.
+/// The most that may be on its way in one stream. noq ends the connection once
+/// a stream holds more than 1024 parts with holes between them, and a burst of
+/// loss makes a hole per two packets of 1200 bytes, so more than about 2.3 MB
+/// is not safe (n0-computer/noq#891). It allows 20 MiB/s at 100 ms.
 const WINDOW: u32 = 2 << 20;
+/// How many data streams one transfer has at once.
 const STREAMS: u32 = 4;
+
+/// What an endpoint needs that carries PeerDrop, for a program that makes its
+/// own. A `Node` has it already.
+///
+/// BBR, not CUBIC, which reads every lost packet as congestion: on a busy PC,
+/// 10 MB over loopback went from 8-40 s to 2-3 s.
+pub fn transport() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        // Stream 0 and the operations of §4.2, with room to see one too many.
+        .max_concurrent_bidi_streams(8u32.into())
+        // As many as may wait with an unfinished header, and more than the four
+        // that bring files at once.
+        .max_concurrent_uni_streams((UNFINISHED as u32).into())
+        .stream_receive_window(WINDOW.into())
+        // Of one transfer. A session makes more room for more of them (§4.2).
+        .receive_window((STREAMS * WINDOW).into())
+        // Keeps peers with larger windows safe too.
+        .send_window(WINDOW.into())
+        .keep_alive_interval(Duration::from_secs(10))
+        .congestion_controller_factory(Arc::new(Bbr3Config::default()))
+        .build()
+}
 
 /// What every operation of a connection shares.
 pub(crate) struct Hub {

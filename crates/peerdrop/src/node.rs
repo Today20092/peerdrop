@@ -8,11 +8,10 @@ use std::time::{Duration, Instant};
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
     BindOpts, Builder, ConnectError, ConnectingError, Connection, ConnectionError, IncomingAddr,
-    PortmapperConfig, QuicTransportConfig, presets,
+    PortmapperConfig, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use n0_future::{StreamExt, join_all};
-use noq_proto::congestion::Bbr3Config;
 use tokio::sync::oneshot;
 
 use crate::ALPN;
@@ -116,7 +115,7 @@ impl Node {
         }
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
-            .transport_config(transport())
+            .transport_config(v2::transport())
             .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
         let lan = (policy == RoutePolicy::LocalOnly).then(|| Lan::now().bindable());
         if let Some(lan) = &lan {
@@ -606,31 +605,6 @@ fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
     Err(std::io::Error::other(
         "a socket can't be kept to its local network, as `local_only` needs",
     ))
-}
-
-/// The most that may be on its way in one stream. noq ends the connection once
-/// a stream holds more than 1024 parts with holes between them, and a burst of
-/// loss makes a hole per two packets of 1200 bytes, so more than about 2.3 MB
-/// is not safe (n0-computer/noq#891). It allows 20 MiB/s at 100 ms.
-const WINDOW: u32 = 2 << 20;
-
-/// BBR, not CUBIC, which reads every lost packet as congestion: on a busy PC,
-/// 10 MB over loopback went from 8-40 s to 2-3 s.
-fn transport() -> QuicTransportConfig {
-    QuicTransportConfig::builder()
-        // Stream 0 and the operations of §4.2, with room to see one too many.
-        .max_concurrent_bidi_streams(8u32.into())
-        // As many as may wait with an unfinished header, and more than the four
-        // that bring files at once.
-        .max_concurrent_uni_streams((v2::UNFINISHED as u32).into())
-        .stream_receive_window(WINDOW.into())
-        // Of one transfer. v2 makes more room for more of them (§4.2).
-        .receive_window((4 * WINDOW).into())
-        // Keeps peers with larger windows safe too.
-        .send_window(WINDOW.into())
-        .keep_alive_interval(Duration::from_secs(10))
-        .congestion_controller_factory(Arc::new(Bbr3Config::default()))
-        .build()
 }
 
 #[cfg(test)]

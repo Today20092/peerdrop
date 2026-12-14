@@ -301,6 +301,8 @@ class AdapterRun(Run):
                         raise Unsupported(FORGETFUL) from None
                     if kind == "hear" and self.restarted and self.storage == "handed_off" and self.forgot(arg, got):
                         raise Unsupported(FORGETFUL) from None
+                    if '"paused"' in json.dumps(arg) and "pause" not in self.hello["capabilities"]:
+                        raise Unsupported("the peer does not announce pause") from None
                     wants = [i.get("ranges") for i in arg.get("items", ())] if kind == "hear" else []
                     if "*" in wants and not any(i.get("ranges") for i in got.get("items", ())):
                         raise Unsupported("it asks for the whole file, as it may (§7.4)") from None

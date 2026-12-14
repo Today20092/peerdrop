@@ -15,6 +15,9 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from peerdrop_py.v2 import link as links
+from playwright.async_api import Error as PlaywrightError
+
+CLICK_MS = 5000
 
 # Each thing that the peer says, also what it said before the page was ready.
 LISTEN = 'addEventListener("peerdrop", ({ detail }) => heard(detail));'
@@ -62,6 +65,7 @@ class WebPeer:
         self.server = serve(site, int(port.read_text()) if port.exists() else 0)
         port.write_text(str(self.server.server_port))
         self.context = self.page = self.pid = None
+        self.mouse = asyncio.Lock()  # a person has one, and two clicks at once miss
 
     async def open(self, **parameters):
         """Starts the browser and waits until the page can be reached. False if it can't start."""
@@ -128,10 +132,16 @@ class WebPeer:
     async def answer(self, question, accept=True, only=None):
         """Clicks, as the person would. `only`: the ids of what they want."""
         card = self.page.locator(f"#question-{question}")
-        if only is not None:
-            for box in await card.get_by_role("checkbox").all():
-                await box.set_checked(await box.input_value() in only)
-        await card.get_by_role("button", name="Receive" if accept else "Decline").click()
+        async with self.mouse:
+            try:
+                if only is not None:
+                    for box in await card.get_by_role("checkbox").all():
+                        await box.set_checked(await box.input_value() in only, timeout=CLICK_MS)
+                await card.get_by_role("button", name="Receive" if accept else "Decline").click(timeout=CLICK_MS)
+            except PlaywrightError:
+                if await card.count():
+                    raise
+                # The sender gave up, so there is nothing left to answer.
 
     def kill(self):
         """Ends the browser at once, as a crash would."""

@@ -10,7 +10,7 @@ mod store;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::endpoint::{QuicTransportConfig, presets};
+use iroh::endpoint::presets;
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
 use js_sys::{Function, JsString};
 use n0_future::time::timeout;
@@ -27,8 +27,6 @@ use store::Store;
 
 /// How long a peer may take to answer a call.
 const DIAL: Duration = Duration::from_secs(30);
-/// As in [`peerdrop::Node`]: a burst of loss must not end the connection.
-const WINDOW: u32 = 2 << 20;
 
 /// Tells the page what happens, as JSON.
 #[derive(Clone)]
@@ -70,13 +68,6 @@ impl Peer {
         tell: Function,
     ) -> Result<Peer, JsError> {
         let key = <[u8; 32]>::try_from(&key[..]).map_err(wrong)?;
-        let transport = QuicTransportConfig::builder()
-            .max_concurrent_bidi_streams(4u32.into())
-            .stream_receive_window(WINDOW.into())
-            .receive_window((4 * WINDOW).into())
-            .send_window(WINDOW.into())
-            .keep_alive_interval(Duration::from_secs(10))
-            .build();
         let builder = match relay {
             Some(relay) => {
                 let relay: RelayUrl = relay.parse().map_err(wrong)?;
@@ -87,7 +78,7 @@ impl Peer {
         let endpoint = builder
             .secret_key(SecretKey::from_bytes(&key))
             .alpns(vec![v2::ALPN.to_vec()])
-            .transport_config(transport)
+            .transport_config(v2::transport())
             .bind()
             .await
             .map_err(wrong)?;
