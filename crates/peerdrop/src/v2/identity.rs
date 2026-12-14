@@ -1,7 +1,9 @@
 //! Who the other peer is (§8.1), and what it says about itself (§4.1).
 
 use iroh::EndpointId;
-use serde::Serialize;
+use serde::de::IntoDeserializer;
+use serde::de::value::Error as ValueError;
+use serde::{Deserialize, Serialize};
 
 use crate::path::clean_text;
 use crate::wire::{DeviceKind, Profile};
@@ -38,9 +40,26 @@ pub struct Labels {
     pub device_kind: Option<DeviceKind>,
 }
 
-/// `text` as it may be shown, or `None` if nothing is left of it.
-pub(super) fn shown(text: Option<&String>) -> Option<String> {
-    text.map(|text| clean_text(text)).filter(|t| !t.is_empty())
+impl Labels {
+    /// Of the app, its version and the device's name as a peer sent them. One
+    /// that has nothing to show is left out.
+    pub(super) fn shown(names: [&Option<String>; 3], kind: Option<&str>) -> Self {
+        let text = |text: &Option<String>| {
+            let text = text.as_ref().map(|text| clean_text(text));
+            text.filter(|text| !text.is_empty())
+        };
+        let [app, app_version, device_name] = names.map(text);
+        let device_kind = kind.map(|kind| {
+            let kind = IntoDeserializer::<ValueError>::into_deserializer(kind);
+            DeviceKind::deserialize(kind).unwrap_or_default()
+        });
+        Self {
+            app,
+            app_version,
+            device_name,
+            device_kind,
+        }
+    }
 }
 
 impl From<Labels> for Profile {

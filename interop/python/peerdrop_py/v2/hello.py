@@ -60,11 +60,12 @@ def _capability(v):
     return v
 
 
-_hello = fields({
+_about = {
     "type": _str, "protocol": _protocol, "capabilities": listed(_capability, 0, 64),
-    "limits": _limits, "route_policy": _policy, "challenge?": _hex64, "app?": short(256),
-    "app_version?": short(256), "device_name?": short(256), "device_kind?": short(64),
-})  # fmt: skip
+    "app?": short(256), "app_version?": short(256), "device_name?": short(256), "device_kind?": short(64),
+}  # fmt: skip
+profile = fields(_about)  # the answer to a `probe` (§10.2)
+_hello = fields(_about | {"limits": _limits, "route_policy": _policy, "challenge?": _hex64})
 
 
 def hello(v):

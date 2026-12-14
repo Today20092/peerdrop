@@ -3,12 +3,13 @@ malformed as an unknown one (§4.3), so it is not here."""
 
 from ..rules import Malformed, _str
 from . import answers, frames, meet
-from .hello import hello
+from .hello import hello, profile
 from .offer import offer
 
 CHECKS = {
     "probe": frames.fields({"type": _str}),
     "refused": frames.fields({"type": _str, "reason": frames.code({"busy"}, "not_discoverable")}),
+    "profile": profile,
     "hello": hello,
     "offer": offer,
     "accept": answers.accept,
