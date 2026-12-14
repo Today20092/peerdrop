@@ -20,6 +20,8 @@
 //! | `progress` | §6.6 |
 //! | `cancel` | §6.7 |
 //! | `complete` | §6.8 results, and what a sender may claim |
+//! | `ranges` | §7.4 which parts of a file are asked for |
+//! | `tree` | §7.5 the hash tree that ties a range to its file |
 //! | `data` | §7.1 the header of a data stream |
 //! | `streams` | §7.1 the one reader of a connection's data streams |
 //! | `send` | §6.2, §7.2, §7.6 the file sender |
@@ -53,6 +55,7 @@ mod message;
 mod negotiated;
 mod offer;
 mod progress;
+pub mod ranges;
 mod receive;
 pub(crate) mod route;
 mod send;
@@ -61,6 +64,7 @@ mod session;
 #[cfg(not(target_family = "wasm"))]
 mod source;
 mod streams;
+pub mod tree;
 
 pub use accept::{Accept, AcceptItem, Decline};
 pub use cancel::{Cancel, CancelReason};
@@ -75,6 +79,7 @@ pub use message::{Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
+pub use ranges::RangeRequest;
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader, from_text};

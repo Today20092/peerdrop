@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::frame::code;
-use super::{Accept, Cancel, Complete, Decline, Hello, Offer, Progress};
+use super::{Accept, Cancel, Complete, Decline, Hello, Offer, Progress, RangeRequest, capability};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -16,6 +16,7 @@ pub enum Message {
     Accept(Accept),
     Decline(Decline),
     Progress(Progress),
+    RangeRequest(RangeRequest),
     Cancel(Cancel),
     Complete(Complete),
 }
@@ -42,6 +43,19 @@ impl Message {
         matches!(self, Self::Offer(_) | Self::Accept(_) | Self::Complete(_))
     }
 
+    /// The capabilities without which it is malformed (§4.3).
+    #[must_use]
+    pub fn needs(&self) -> Vec<&'static str> {
+        let ranges = match self {
+            Self::Accept(accept) => accept.items.iter().any(|item| item.ranges.is_some()),
+            Self::RangeRequest(_) => true,
+            _ => false,
+        };
+        let needs = [(capability::BAO_RANGES, ranges)];
+        let needs = needs.iter().filter(|(_, needed)| *needed);
+        needs.map(|(name, _)| *name).collect()
+    }
+
     /// Whether it keeps the rules that its types do not hold.
     pub(crate) fn valid(&self) -> bool {
         match self {
@@ -51,6 +65,7 @@ impl Message {
             Self::Accept(accept) => accept.valid(),
             Self::Decline(decline) => decline.valid(),
             Self::Progress(progress) => progress.valid(),
+            Self::RangeRequest(request) => request.valid(),
             Self::Cancel(cancel) => cancel.valid(),
             Self::Complete(complete) => complete.valid(),
         }

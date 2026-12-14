@@ -10,6 +10,8 @@ use bao_tree::io::sync::{decode_ranges, encode_ranges_validated};
 use bao_tree::iter::BaoChunk;
 use bao_tree::{BaoTree, BlockSize, ChunkNum, ChunkRanges};
 use data_encoding::HEXLOWER;
+use peerdrop::v2::DataHeader;
+use peerdrop::v2::tree::{Builder, Part, Walk, outboard_len};
 use serde_json::{Value, json};
 
 const GROUP: u64 = 16384;
@@ -233,4 +235,139 @@ fn bao_vectors_are_what_bao_tree_writes() {
         saved, fresh,
         "bao-v2.json is stale: run with PEERDROP_WRITE_VECTORS=1"
     );
+}
+
+fn saved() -> Value {
+    let text = include_str!("../../../docs/protocol/fixtures/bao-v2.json");
+    serde_json::from_str(text).unwrap()
+}
+
+/// The root and the outboard, as this library makes them from `step` bytes at a time.
+fn outboard(data: &[u8], step: usize) -> (blake3::Hash, Vec<u8>) {
+    let mut builder = Builder::new(data.len() as u64);
+    let mut pairs = Vec::new();
+    for chunk in data.chunks(step) {
+        builder.push(chunk, &mut pairs).unwrap();
+    }
+    assert!(builder.push(b"x", &mut pairs).is_err(), "a byte too many");
+    let mut outboard = vec![0; outboard_len(data.len() as u64) as usize];
+    for (at, pair) in pairs {
+        outboard[at as usize..][..64].copy_from_slice(&pair);
+    }
+    (builder.finish().unwrap(), outboard)
+}
+
+/// What a sender writes for a range.
+fn send(data: &[u8], range: (u64, u64)) -> Vec<u8> {
+    let (root, outboard) = outboard(data, 10_000);
+    let mut walk = Walk::new(root, data.len() as u64, range);
+    let mut payload = Vec::new();
+    while let Some(part) = walk.next() {
+        let bytes = match part {
+            Part::Pair(at) => &outboard[at as usize..][..64],
+            Part::Group { offset, len } => &data[offset as usize..][..len],
+        };
+        walk.take(bytes).unwrap();
+        payload.extend_from_slice(bytes);
+    }
+    payload
+}
+
+/// Whether a receiver takes `payload`, and every byte it took before it knew.
+fn receive(root: &str, size: u64, range: (u64, u64), mut payload: &[u8]) -> (bool, Vec<u8>) {
+    let mut walk = Walk::new(root.parse().unwrap(), size, range);
+    let mut written = Vec::new();
+    while let Some(part) = walk.next() {
+        let Some((bytes, rest)) = payload.split_at_checked(part.len()) else {
+            return (false, written);
+        };
+        if walk.take(bytes).is_err() {
+            return (false, written);
+        }
+        if let Part::Group { .. } = part {
+            written.extend_from_slice(bytes);
+        }
+        payload = rest;
+    }
+    (payload.is_empty(), written)
+}
+
+#[test]
+fn ranges_are_sent_and_checked_as_the_vectors_say() {
+    let all = saved();
+    let number = |case: &Value, key: &str| case[key].as_u64().unwrap();
+    let range = |case: &Value| {
+        let end = |n: usize| case["range"][n].as_u64().unwrap();
+        (end(0), end(1))
+    };
+    for case in all["valid"].as_array().unwrap() {
+        let (name, size) = (&case["name"], number(case, "size"));
+        let data = noise(size);
+        let payload = send(&data, range(case));
+        assert_eq!(payload.len() as u64, number(case, "payload_len"), "{name}");
+        let digest = blake3::hash(&payload).to_hex();
+        assert_eq!(digest.as_str(), case["payload_blake3"], "{name}");
+        assert_eq!(outboard_len(size), number(case, "outboard_len"), "{name}");
+        let root = case["root"].as_str().unwrap();
+        let (good, written) = receive(root, size, range(case), &payload);
+        let (offset, len) = (number(case, "offset"), number(case, "body_len"));
+        assert!(
+            good && written == data[offset as usize..][..len as usize],
+            "{name}"
+        );
+        let header = HEXLOWER.decode(case["header_hex"].as_str().unwrap().as_bytes());
+        let (header, _) = DataHeader::parse(&header.unwrap()).unwrap().unwrap();
+        assert_eq!(
+            (header.offset, header.body_len),
+            (offset, Some(len)),
+            "{name}"
+        );
+    }
+    for case in all["invalid"].as_array().unwrap() {
+        let (name, size) = (&case["name"], number(case, "size"));
+        let data = noise(size);
+        let mut payload = send(&data, range(case));
+        let change = &case["change"];
+        if let Some(at) = change["flip"].as_u64() {
+            payload[at as usize] ^= 1;
+        }
+        if let Some(cut) = change["cut"].as_u64() {
+            payload.truncate(payload.len() - cut as usize);
+        }
+        if let Some(more) = change["add_hex"].as_str() {
+            payload.extend(HEXLOWER.decode(more.as_bytes()).unwrap());
+        }
+        let digest = blake3::hash(&payload).to_hex();
+        assert_eq!(digest.as_str(), case["payload_blake3"], "{name}");
+        let (good, written) = receive(case["root"].as_str().unwrap(), size, range(case), &payload);
+        assert!(!good, "{name}");
+        let offset = (range(case).0 * GROUP) as usize;
+        assert!(
+            data[offset..].starts_with(&written),
+            "{name}: unchecked bytes"
+        );
+    }
+    for case in all["claims"].as_array().unwrap() {
+        let data = noise(number(case, "size"));
+        let payload = send(&data, range(case));
+        let root = blake3::hash(&data).to_hex();
+        let (good, _) = receive(&root, number(case, "claimed"), range(case), &payload);
+        assert_eq!(json!(good), case["verifies"], "{}", case["name"]);
+    }
+}
+
+/// Every size up to a few levels, against the crate's own outboard.
+#[test]
+fn outboards_are_what_bao_tree_makes() {
+    for groups in 0..20 {
+        for more in [0, 1, GROUP - 1] {
+            let data = noise(groups * GROUP + more);
+            let theirs = PreOrderMemOutboard::create(&data, BlockSize::from_chunk_log(4));
+            for step in [1000, 16384, 40_000] {
+                let (root, ours) = outboard(&data, step);
+                assert_eq!(root, theirs.root);
+                assert!(ours == theirs.data, "{} bytes", data.len());
+            }
+        }
+    }
 }

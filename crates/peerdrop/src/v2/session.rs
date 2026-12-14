@@ -15,6 +15,8 @@ pub(crate) struct Control {
     recv: RecvStream,
     frames: Frames,
     limits: FrameLimits,
+    /// Once both `hello`s are over.
+    negotiated: Option<Negotiated>,
 }
 
 impl Control {
@@ -34,12 +36,14 @@ impl Control {
             recv,
             frames: Frames::default(),
             limits: GREETING,
+            negotiated: None,
         }
     }
 
     /// The `hello`s are over: their limits count from here on.
     pub(crate) fn greeted(&mut self, negotiated: &Negotiated) {
         self.limits = FrameLimits::of(negotiated.limits());
+        self.negotiated = Some(negotiated.clone());
     }
 
     pub(crate) async fn say(&mut self, message: &Message) -> Result<(), Error> {
@@ -61,6 +65,13 @@ impl Control {
     async fn hear_within(&mut self, limits: FrameLimits) -> Result<Message, Error> {
         loop {
             if let Some(message) = self.frames.next(limits)? {
+                let both = |capability: &&str| {
+                    let negotiated = self.negotiated.as_ref();
+                    negotiated.is_some_and(|n| n.has(capability))
+                };
+                if !message.needs().iter().all(both) {
+                    return Err(WireError::Malformed.into());
+                }
                 return Ok(message);
             }
             // A long frame is read in small steps.

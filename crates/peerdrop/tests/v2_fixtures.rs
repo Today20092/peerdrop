@@ -37,13 +37,12 @@ fn read(frame: &[u8]) -> Result<Message, WireError> {
     Ok(message.expect("a whole frame"))
 }
 
-/// What the baseline does not have (§4.3).
+/// What this peer does not have yet (§4.3).
 fn needs_a_capability(message: &Value) -> bool {
-    const TYPES: [&str; 7] = [
+    const TYPES: [&str; 6] = [
         "profile",
         "manifest_ack",
         "fetch",
-        "range_request",
         "pause",
         "delivery_check",
         "delivery_status",
@@ -56,13 +55,7 @@ fn needs_a_capability(message: &Value) -> bool {
         "total_pages",
         "item_ids",
     ];
-    let ranges = |items: &Value| {
-        let mut items = items.as_array().into_iter().flatten();
-        items.any(|i| !i["ranges"].is_null())
-    };
-    TYPES.contains(&text(message, "type"))
-        || FIELDS.iter().any(|field| !message[field].is_null())
-        || ranges(&message["items"])
+    TYPES.contains(&text(message, "type")) || FIELDS.iter().any(|field| !message[field].is_null())
 }
 
 /// `message` as it is written again: without `null`s and unknown fields, and
@@ -138,6 +131,8 @@ fn control_messages() {
                 assert_eq!(case["result"], "token_invalid");
                 assert!(offer.auth.is_some());
             }
+            // Read, and refused where both did not list its capability.
+            Ok(read) => assert_eq!(read.needs(), [text(case, "capability")], "{message}"),
             // A `fetch` has no answer either, as nothing can be fetched.
             read => assert_eq!(read, Err(WireError::Malformed), "{message}"),
         }
