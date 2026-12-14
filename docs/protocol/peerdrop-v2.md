@@ -115,6 +115,7 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | Wait | Recommended |
 | --- | --- |
 | Connection open to `hello`, and any stream open to its first message | 30 s |
+| In a single session (§4.2), the `hello`s, a `decline` or a `delivery_status` to the next operation | 30 s |
 | `offer` to `accept` or `decline`, or `fetch` to `offer` or `decline`: a person decides. No answer is a no: `"user_declined"` | 5 min |
 | Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
 | The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
@@ -123,6 +124,8 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | `cancel` or `pause` to `complete` | 15 s |
 
 After the data deadline, a receiver settles the items that wait as `"not_received"` and sends `complete`.
+
+A persistent session has no such limit between operations. Either peer MAY end it (§4.2, rule 4) when nothing runs.
 
 ### 3.5 Close codes
 
@@ -444,6 +447,14 @@ An item that is left out gets no data. It is `"skipped"`, unless an earlier atte
 | `"storage_full"` | Not enough room | No |
 | `"unsupported"` | The peer cannot do this, or can take none of the items | No |
 | `"internal"` | Anything else. The fallback for an unknown code | No |
+
+**If several reasons apply to an offer**, the answer is the first of these:
+
+1. `"token_invalid"`, `"token_expired"` or `"token_used_up"`, if its proof shows it
+2. `"unauthorized"`. For a stranger it MAY come later, because it can take 6 s to find out where it is (§9.1), but always before a person is asked
+3. `"manifest_invalid"`. Of an offer in pages, only the last page may show it, so others can come before
+
+The order of the rest is up to the receiver. `"busy"` and `"route_policy"` invite another try, so they SHOULD come after `"too_large"` and `"unsupported"`. A sender reads a reason as one that applies, not as the only one.
 
 ### 6.5 Paged manifests
 
@@ -941,6 +952,8 @@ It stores no names or paths it does not need; a digest of the fields is enough. 
 
 A delivery is the file sender's `peer_id`, its `delivery_id`, and the target: the token's, or none. No other peer can ask about it or continue it.
 
+**Without a token, the folder is not part of the delivery.** If the receiver saves somewhere else by now, the delivery goes on: what was saved counts as saved, where it is, and the rest goes to the new folder. What came by `fetch` (§6.9) is a delivery apart from what was offered without one.
+
 **The items of a delivery are fixed** by its first offer. An item matches if its `id`, `kind`, `path`, `size` and `modified_ms` are equal, and `blake3` too where both are known. The receiver knows the digest of every file it saved.
 
 - A retry without a manifest offers all the items, or only some of them. A retry with a manifest offers all of them, with the same `snapshot_blake3`; the page size may differ.
@@ -964,6 +977,7 @@ The sender answers a request for proof like any other (§7.2). If its file is un
 2. One attempt per delivery runs at a time. Another waits, or is declined with `"busy"`.
 3. If nothing is left that it can take, and nothing to prove, it answers `offer` with `complete` at once, and asks nobody. Every sender MUST take `complete` as an answer to `offer`.
 4. Otherwise it goes on with the rest. `accept` leaves out what it has and needs no proof of, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final, and so is `"cancelled"` for an item that was cancelled by its `item_ids` (§6.7). If only proofs are missing, it asks nobody.
+5. An item that is `"unknown"` after a crash (§9.3) belongs to that rest. The receiver takes it like one that never came. If its file was saved after all, there are then two, under different names (§9.2). So the sender's person decides first, as below.
 
 **When a sender retries by itself:** after a lost connection, or as §6.4 and §6.8 say, with growing waits. It first asks about unconfirmed items (§9.5). If the answer does not settle them, a person decides, with a warning about a second copy. It does not retry what a person declined, cancelled, skipped or paused.
 

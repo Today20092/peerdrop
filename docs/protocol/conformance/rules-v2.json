@@ -102,10 +102,11 @@
     {
       "id": "control.deadlines",
       "section": "§3.4",
-      "rule": "Every wait ends: data that never comes is settled as not_received",
+      "rule": "Every wait ends: data that never comes is settled as not_received, and a session where nothing starts is closed",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
-        "scenario.a_file_that_never_comes"
+        "scenario.a_file_that_never_comes",
+        "scenario.a_session_where_nothing_starts"
       ]
     },
     {
@@ -490,6 +491,15 @@
       "checks": [
         "scenario.nothing_in_it_can_be_taken",
         "scenario.after_a_no_the_sender_may_offer_again"
+      ]
+    },
+    {
+      "id": "answer.first_reason",
+      "section": "§6.4",
+      "rule": "A bad proof is answered before bad items, and items that contradict each other before a cap",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.the_first_reason_is_the_answer"
       ]
     },
     {
@@ -1028,7 +1038,8 @@
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [
         "scenario.a_result_outlives_a_crash",
-        "scenario.what_a_crash_cut_short_is_unknown"
+        "scenario.what_a_crash_cut_short_is_unknown",
+        "scenario.an_unknown_item_is_taken_again"
       ]
     },
     {
