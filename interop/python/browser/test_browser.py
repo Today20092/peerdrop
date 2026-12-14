@@ -8,8 +8,10 @@ but for Chromium.
 """
 
 import asyncio
+import json
 import os
 import subprocess
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -442,3 +444,21 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
             await page.get_by_text("Sending 1 file: 1 file delivered.").wait_for()
 
     asyncio.run(go())
+
+
+# --- The kit ---
+
+
+@pytest.mark.parametrize("storage", ("durable", "handed_off"))
+def test_the_kit_finds_nothing_wrong(storage, site, relay):
+    """A few of its checks. `kit.py --role browser-peer` runs them all, in half an hour."""
+    only = ["storage.*", "scenario.a_file_arrives", "scenario.a_file_is_sent", "scenario.received_is_not_called_saved"]
+    only += ["recovery.*"] if storage == "durable" else []
+    here = Path(__file__).resolve().parents[1]
+    adapter = ["python", here / "adapters/browser_peer.py", site, *(["--downloads"] if storage == "handed_off" else [])]
+    command = [sys.executable, here / "kit.py", "--role", "browser-peer", "--relay", relay, "--jobs", "1"]
+    command += [x for id in only for x in ("--only", id)]
+    run = subprocess.run([*command, "--", *map(str, adapter)], capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+    report = json.loads(run.stdout)
+    assert run.returncode == 0, [c for c in report.get("checks", [report]) if c.get("status") != "pass"]
+    assert report["peer"]["storage"] == storage
