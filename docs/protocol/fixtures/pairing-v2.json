@@ -1,0 +1,926 @@
+{
+ "about": "Pairing (\u00a711.3), an experiment that is off unless a person turns it on. `messages` is its one message. `scenarios` run on two or three devices with the implementation under test, over loopback. Every device hides from strangers and takes nothing from them. `conformance.md` says what each step means.",
+ "messages": {
+  "valid": [
+   {
+    "name": "with all labels",
+    "message": {
+     "type": "x-pair",
+     "app": "Waft",
+     "app_version": "2.0.0",
+     "device_name": "Alex's laptop",
+     "device_kind": "desktop"
+    }
+   },
+   {
+    "name": "without labels",
+    "message": {
+     "type": "x-pair"
+    }
+   },
+   {
+    "name": "a later kind of device",
+    "message": {
+     "type": "x-pair",
+     "app": "Waft",
+     "app_version": "2.0.0",
+     "device_name": "Alex's laptop",
+     "device_kind": "later"
+    }
+   }
+  ],
+  "malformed": [
+   {
+    "name": "a name that is too long",
+    "message": {
+     "type": "x-pair",
+     "app": "Waft",
+     "app_version": "2.0.0",
+     "device_name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "device_kind": "desktop"
+    }
+   },
+   {
+    "name": "a name that is a number",
+    "message": {
+     "type": "x-pair",
+     "app": "Waft",
+     "app_version": "2.0.0",
+     "device_name": 5,
+     "device_kind": "desktop"
+    }
+   }
+  ]
+ },
+ "names": {
+  "a": "Alex's desk",
+  "b": "Sam's phone",
+  "c": "sam's PHONE"
+ },
+ "scenarios": [
+  {
+   "name": "by_code",
+   "steps": [
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    },
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "code",
+     "ends": "paired"
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "b"
+      ],
+      "b": [
+       "a"
+      ]
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "profile"
+    },
+    {
+     "do": "probe",
+     "who": "a",
+     "of": "b",
+     "hears": "profile"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "saved",
+     "asked": true,
+     "says": "yes"
+    },
+    {
+     "do": "offer",
+     "who": "a",
+     "to": "b",
+     "ends": "saved",
+     "asked": true,
+     "says": "yes"
+    }
+   ]
+  },
+  {
+   "name": "by_qr",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "b"
+      ],
+      "b": [
+       "a"
+      ]
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "profile"
+    },
+    {
+     "do": "probe",
+     "who": "a",
+     "of": "b",
+     "hears": "profile"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "saved",
+     "asked": true,
+     "says": "yes"
+    }
+   ]
+  },
+  {
+   "name": "it_gives_no_folder",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "user_declined",
+     "asked": true,
+     "says": "no"
+    },
+    {
+     "do": "files",
+     "who": {
+      "a": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "it_is_kept_after_a_restart",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "restart",
+     "who": "a"
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "b"
+      ],
+      "b": [
+       "a"
+      ]
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "profile"
+    }
+   ]
+  },
+  {
+   "name": "the_one_who_joins_sees_another_number",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "code",
+     "ends": "declined",
+     "says": {
+      "b": "no"
+     }
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [],
+      "b": []
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    }
+   ]
+  },
+  {
+   "name": "the_one_who_shows_the_code_sees_another_number",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "code",
+     "ends": "declined",
+     "says": {
+      "a": "no"
+     }
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [],
+      "b": []
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    }
+   ]
+  },
+  {
+   "name": "a_wrong_fingerprint",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "declined",
+     "says": {
+      "a": "no"
+     }
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [],
+      "b": []
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    }
+   ]
+  },
+  {
+   "name": "a_new_key_is_a_stranger",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "new_key",
+     "who": "b"
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "old b"
+      ],
+      "b": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_new_key_is_never_trusted_for_its_name",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "new_key",
+     "who": "b"
+    },
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "declined",
+     "warned": [
+      "a"
+     ]
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "old b"
+      ],
+      "b": []
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    },
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "code",
+     "ends": "declined",
+     "warned": [
+      "a"
+     ]
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "old b"
+      ],
+      "b": []
+     }
+    }
+   ]
+  },
+  {
+   "name": "the_one_who_joins_never_trusts_a_new_key_either",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "a",
+     "with": "b",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "new_key",
+     "who": "b"
+    },
+    {
+     "do": "pair",
+     "who": "a",
+     "with": "b",
+     "by": "qr",
+     "ends": "key_changed"
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "old b"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_new_key_after_a_person_checked_it",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "new_key",
+     "who": "b"
+    },
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "code",
+     "ends": "paired",
+     "says": {
+      "a": "replace"
+     },
+     "warned": [
+      "a"
+     ]
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "b"
+      ],
+      "b": [
+       "a"
+      ]
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "profile"
+    }
+   ]
+  },
+  {
+   "name": "another_device_of_that_name",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "pair",
+     "who": "c",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired",
+     "label": {
+      "a": "the other one"
+     },
+     "warned": [
+      "a"
+     ]
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "b",
+       "c"
+      ],
+      "c": [
+       "a"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "a_lost_device",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "unpair",
+     "who": "a",
+     "of": "b"
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    },
+    {
+     "do": "new_key",
+     "who": "b"
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    },
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "b"
+      ],
+      "b": [
+       "a"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "both_at_once",
+   "steps": [
+    {
+     "do": "at_once",
+     "steps": [
+      {
+       "do": "pair",
+       "who": "b",
+       "with": "a",
+       "by": "qr",
+       "ends": "paired"
+      },
+      {
+       "do": "pair",
+       "who": "a",
+       "with": "b",
+       "by": "qr",
+       "ends": "paired"
+      }
+     ]
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "b"
+      ],
+      "b": [
+       "a"
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "name": "two_with_one_code",
+   "steps": [
+    {
+     "do": "at_once",
+     "one_code": true,
+     "wins": 1,
+     "steps": [
+      {
+       "do": "pair",
+       "who": "b",
+       "with": "a",
+       "by": "code",
+       "ends": "paired",
+       "label": {
+        "a": "1"
+       }
+      },
+      {
+       "do": "pair",
+       "who": "c",
+       "with": "a",
+       "by": "code",
+       "ends": "paired",
+       "label": {
+        "a": "2"
+       }
+      }
+     ]
+    },
+    {
+     "do": "trusts",
+     "count": {
+      "a": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "two_with_one_name",
+   "steps": [
+    {
+     "do": "at_once",
+     "wins": 1,
+     "steps": [
+      {
+       "do": "pair",
+       "who": "b",
+       "with": "a",
+       "by": "qr",
+       "ends": "paired"
+      },
+      {
+       "do": "pair",
+       "who": "c",
+       "with": "a",
+       "by": "qr",
+       "ends": "paired"
+      }
+     ]
+    },
+    {
+     "do": "trusts",
+     "count": {
+      "a": 1
+     }
+    }
+   ]
+  },
+  {
+   "name": "unpaired",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "unpair",
+     "who": "a",
+     "of": "b"
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [],
+      "b": [
+       "a"
+      ]
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    },
+    {
+     "do": "offer",
+     "who": "a",
+     "to": "b",
+     "ends": "not_paired",
+     "asked": false,
+     "says": "yes"
+    },
+    {
+     "do": "restart",
+     "who": "a"
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    },
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "trusts",
+     "who": {
+      "a": [
+       "b"
+      ],
+      "b": [
+       "a"
+      ]
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "profile"
+    }
+   ]
+  },
+  {
+   "name": "unpaired_while_a_file_arrives",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "cancelled",
+     "asked": true,
+     "says": "yes",
+     "during": {
+      "do": "unpair",
+      "who": "a",
+      "of": "b"
+     }
+    },
+    {
+     "do": "probe",
+     "who": "b",
+     "of": "a",
+     "hears": "refused"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": false,
+     "says": "yes"
+    },
+    {
+     "do": "files",
+     "who": {
+      "a": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "unpaired_while_a_file_leaves",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "offer",
+     "who": "a",
+     "to": "b",
+     "ends": "cancelled",
+     "asked": true,
+     "says": "yes",
+     "during": {
+      "do": "unpair",
+      "who": "a",
+      "of": "b"
+     }
+    },
+    {
+     "do": "files",
+     "who": {
+      "b": 0
+     }
+    }
+   ]
+  },
+  {
+   "name": "unpaired_while_a_person_thinks",
+   "steps": [
+    {
+     "do": "pair",
+     "who": "b",
+     "with": "a",
+     "by": "qr",
+     "ends": "paired"
+    },
+    {
+     "do": "offer",
+     "who": "b",
+     "to": "a",
+     "ends": "unauthorized",
+     "asked": true,
+     "says": "waits",
+     "during": {
+      "do": "unpair",
+      "who": "a",
+      "of": "b"
+     }
+    },
+    {
+     "do": "files",
+     "who": {
+      "a": 0
+     }
+    }
+   ]
+  }
+ ]
+}
