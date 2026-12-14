@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use iroh::endpoint::Connection;
 use n0_future::{FuturesUnordered, StreamExt};
 
-use super::frame::DATA;
+use super::frame::data_deadline;
 use super::session::{Control, Quiet};
 use super::streams::{Arrived, Streams};
 use super::{Accept, CancelReason, Complete, Message, Mode, Offer};
@@ -172,7 +172,7 @@ impl Run<'_> {
                     // shortcut: one clock for the whole transfer, so a file
                     // that stalls beside one that moves waits for that one;
                     // give each its own if that keeps anyone waiting.
-                    if quiet.at(meter.done() + turns) < DATA {
+                    if quiet.at(meter.done() + turns) < data_deadline() {
                         continue;
                     }
                     Stop::Silent
