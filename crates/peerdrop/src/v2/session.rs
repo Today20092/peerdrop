@@ -5,7 +5,7 @@ use std::time::Duration;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use n0_future::time::Instant;
 
-use super::{Close, FrameLimits, Frames, GREETING, Limits, Message};
+use super::{Close, FrameLimits, Frames, GREETING, Message, Negotiated};
 use crate::control::{Error, REPLY_TIMEOUT};
 use crate::wire::WireError;
 
@@ -38,8 +38,8 @@ impl Control {
     }
 
     /// The `hello`s are over: their limits count from here on.
-    pub(crate) fn greeted(&mut self, effective: &Limits) {
-        self.limits = FrameLimits::of(effective);
+    pub(crate) fn greeted(&mut self, negotiated: &Negotiated) {
+        self.limits = FrameLimits::of(negotiated.limits());
     }
 
     pub(crate) async fn say(&mut self, message: &Message) -> Result<(), Error> {

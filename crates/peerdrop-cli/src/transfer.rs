@@ -588,7 +588,7 @@ async fn send_once_v2(
         return Ok(Tried::Forgotten);
     }
     let us = profile("peerdrop");
-    let session = peer.node.connect_v2(&peer.link, CONNECT, &us).await?;
+    let session = peer.node.connect_v2(&peer.link, CONNECT, Some(&us)).await?;
     let options = send_options(home, id, peer, canceller, trying);
     let report = session
         .send(items, peer.link.token.as_ref(), options)

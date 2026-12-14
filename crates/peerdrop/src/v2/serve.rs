@@ -8,9 +8,10 @@ use iroh::endpoint::Connection;
 
 use super::client::protocol_error;
 use super::receive::{self, Run};
+use super::route::{CONTROL_PATH, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
-use super::{Close, Decline, Hello, ItemKind, Limits, Message, Offer, Refused, RefusedReason};
+use super::{Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, Refused, RefusedReason};
 use crate::control::{Cancel, Error, Events, REPLY_TIMEOUT};
 use crate::delivery::{Key, Record, Side};
 use crate::receive::{ReceiveReport, Received};
@@ -137,9 +138,14 @@ impl Serving<'_> {
             return self.decline(None, DeclineReason::RoutePolicy).await;
         }
         // Without labels, as a `probe` gets none either (§4.1).
-        self.control.say(&Message::Hello(Hello::ours(None))).await?;
-        let limits = Limits::OURS.effective(&theirs.limits);
-        self.control.greeted(&limits);
+        let ours = Hello::ours(None);
+        let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
+        let routes = negotiated.routes();
+        if !reached(self.conn, CONTROL_PATH, |path| routes.control_on(path)).await {
+            return self.decline(None, DeclineReason::RoutePolicy).await;
+        }
+        self.control.say(&Message::Hello(ours)).await?;
+        self.control.greeted(&negotiated);
         let mut seen = HashSet::new();
         let mut last = None;
         while seen.len() < OFFERS {
@@ -153,11 +159,11 @@ impl Serving<'_> {
                 Err(Error::Connection(_) | Error::Timeout) => return Ok(()),
                 Err(error) => return Err(error),
             };
-            let too_many = offer.items.len() as u64 > limits.max_items_per_page;
+            let too_many = offer.items.len() as u64 > negotiated.limits().max_items_per_page;
             if too_many || !seen.insert(offer.transfer_id.clone()) {
                 return Err(Error::Unexpected);
             }
-            match self.offer(&offer, &theirs, &limits).await? {
+            match self.offer(&offer, &negotiated).await? {
                 Handled::Over => return Ok(()),
                 Handled::Declined(reason) => {
                     let id = offer.transfer_id;
@@ -178,12 +184,8 @@ impl Serving<'_> {
     }
 
     /// Receives what `offer` holds.
-    async fn offer(
-        &mut self,
-        offer: &Offer,
-        theirs: &Hello,
-        limits: &Limits,
-    ) -> Result<Handled, Error> {
+    async fn offer(&mut self, offer: &Offer, negotiated: &Negotiated) -> Result<Handled, Error> {
+        let limits = negotiated.limits();
         if offer.auth.is_some() {
             // Not negotiated, and never read as an offer without it (§4.3).
             return Ok(Handled::Declined(DeclineReason::TokenInvalid));
@@ -203,7 +205,12 @@ impl Serving<'_> {
         if take.is_empty() {
             return Ok(Handled::Declined(DeclineReason::Unsupported));
         }
-        let peer = self.conn.remote_id().to_string();
+        // Nobody is asked about files that have no way to come (§5.2).
+        let routes = negotiated.routes();
+        if !reached(self.conn, CONTROL_PATH, |path| routes.payload_on(path)).await {
+            return Ok(Handled::Declined(DeclineReason::RoutePolicy));
+        }
+        let peer = negotiated.peer().to_string();
         // One attempt at a delivery runs at a time (§9.4).
         let state = self.host.state().clone();
         let key = Key::new(Side::Receiver, &peer, offer.delivery());
@@ -235,7 +242,7 @@ impl Serving<'_> {
         let accepted = if take.is_empty() {
             None
         } else {
-            match self.take(offer, theirs, &mut take, &here).await? {
+            match self.take(offer, negotiated, &mut take, &here).await? {
                 Asked::Yes(accepted) => Some(accepted),
                 Asked::No(reason) => return Ok(Handled::Declined(reason)),
                 Asked::Withdrawn => return Ok(Handled::Over),
@@ -293,14 +300,14 @@ impl Serving<'_> {
     async fn take(
         &mut self,
         offer: &Offer,
-        theirs: &Hello,
+        negotiated: &Negotiated,
         take: &mut Vec<wire::Item>,
         here: &Here,
     ) -> Result<Asked, Error> {
         find_local_path(self.conn).await;
         let incoming = Incoming {
-            peer: self.conn.remote_id().to_string(),
-            sender: theirs.profile(),
+            peer: negotiated.peer().to_string(),
+            sender: negotiated.labels().into(),
             delivery_id: offer.delivery().to_owned(),
             items: take.clone(),
             already_here: here.settled.len() + here.prove.len(),

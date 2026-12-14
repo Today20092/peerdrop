@@ -16,7 +16,8 @@ use peerdrop::wire::{DeclineReason, FailReason};
 use peerdrop::{Event, Events, Node, SendEnd, SendOptions, SendReport, Source, SourceReader, v2};
 use tokio::io::AsyncReadExt;
 
-const PART: usize = 600_000;
+/// Two whole chunks: the sender holds back a small one until more follows.
+const PART: usize = 512 * 1024;
 
 struct Sender {
     node: Node,
@@ -54,7 +55,11 @@ impl Sender {
             }),
             ..SendOptions::default()
         };
-        let session = self.node.connect_v2(link, SOON, &profile()).await.unwrap();
+        let session = self
+            .node
+            .connect_v2(link, SOON, Some(&profile()))
+            .await
+            .unwrap();
         session.send(items, None, options).await.unwrap()
     }
 

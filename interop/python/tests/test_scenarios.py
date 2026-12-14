@@ -17,6 +17,7 @@ from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
 from peerdrop_py.peer import AskPerson, Declined, Lost, Peer
 from peerdrop_py.v2 import frames as v2
+from peerdrop_py.v2 import route
 from peerdrop_py.v2 import send as v2_send
 from peerdrop_py.v2.data import Header
 from test_fixtures import FOLDER
@@ -41,6 +42,12 @@ async def wait_for(what, ready):
     while not ready():
         assert time.monotonic() < end, f"this never came: {what}"
         await asyncio.sleep(0.02)
+
+
+def on_the_lan(endpoint) -> list[str]:
+    """Where a `local_only` script is, and not its VPN address."""
+    addrs = endpoint.addr().direct_addresses()
+    return [a for a in addrs if route.kind(a, True) == "lan_direct"]
 
 
 class Connection:
@@ -78,6 +85,7 @@ class Run:
         self.names = {}  # what "$name" stands for
         self.tokens = {}
         self.endpoints, self.connections = {}, {}
+        self.offered = set()  # the peers that made an offer
         self.times_asked, self.yes = 0, asyncio.Event()
         self.person = scenario["setup"].get("person", "yes")
         self.peer = self.serving = self.work = None
@@ -286,13 +294,14 @@ class Run:
     async def start(self, on, s):
         endpoint = await self.endpoint(on[0])
         mode = "pull" if s.get("fetch") else "push"
-        addrs = endpoint.addr().direct_addresses()
+        addrs = on_the_lan(endpoint)
         token = rules.new_token() if s.get("token") is True else self.tokens.get(s.get("token"))
         link = rules.Link(await self.id_of(on[0]), mode, [], addrs, token)
         if self.v2:
+            about = {} if s.get("labels", True) else {"about": {}}
             paths = [self.folder / name for name in s["send"]]
             pipe = next(((k, io.BytesIO(content(v))) for k, v in s.get("pipe", {}).items()), None)
-            work = v2_send.push(self.peer, link, paths, pipe=pipe)
+            work = v2_send.push(self.peer, link, paths, pipe=pipe, **about)
         elif s.get("fetch"):
             work = self.peer.fetch(link, self.inbox, s.get("delivery"))
         else:
@@ -332,16 +341,32 @@ class Run:
         ((kind, arg),) = [(k, v) for k, v in step.items() if k != "on"]
         match kind:
             case "connect":
-                addr = self.peer.endpoint.addr().direct_addresses()
+                addr = on_the_lan(self.peer.endpoint)
                 addr = iroh.EndpointAddr(self.peer.endpoint.id(), None, addr)
                 conn = await (await self.endpoint(on[0])).connect(addr, self.alpn())
                 self.connections[on] = Connection(on[0], conn, await conn.open_bi())
             case "start":
                 await self.start(on, arg)
             case "say":
-                await connection.say(await self.value(arg, on))
+                message = await self.value(arg, on)
+                if message["type"] == "offer":
+                    self.offered.add(on[0])
+                await connection.say(message)
             case "hear":
                 message = await self.hear(on)
+                # An attempt may outlive its connection for a moment, so its sender asks again (§3.7).
+                # To any other peer, "active" is a leak.
+                end = time.monotonic() + 20
+                while (
+                    message
+                    and message.get("state") == "active" != arg.get("state")
+                    and on[0] in self.offered
+                    and time.monotonic() < end
+                ):
+                    await asyncio.sleep(0.5)  # a peer may limit the messages on one stream
+                    delivery = message["delivery_id"]
+                    await connection.say({"type": "delivery_check", "delivery_id": delivery})
+                    message = await self.hear(on)
                 assert message, "the end came instead of a message"
                 await self.check(arg, message, on)
             case "closed" if arg is not True:

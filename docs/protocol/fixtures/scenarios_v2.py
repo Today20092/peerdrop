@@ -39,6 +39,8 @@ LIMITS = {
     "max_concurrent_streams": 4,
     "max_path_bytes": 1024,
 }
+# `null`: the field is absent.
+NO_LABELS = dict.fromkeys(("app", "app_version", "device_name", "device_kind"))
 RICH = ["multi_transfer", "pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery", "x-preview", "later"]
 PROOF = {"token_id": "0011223344556677", "mac": "ab" * 32}
 EMPTY = {"text": ""}
@@ -78,9 +80,8 @@ def hello(caps=(), limits=None, policy="auto", on="a", **more):
 
 
 def greeted(on="a"):
-    # `null`: the field is absent. An acceptor keeps its labels to itself (§4.1).
-    labels = dict.fromkeys(("app", "app_version", "device_name", "device_kind"))
-    return hear("hello", on, protocol=2, capabilities="*", limits="*", route_policy="auto", **labels)
+    # An acceptor keeps its labels to itself (§4.1).
+    return hear("hello", on, protocol=2, capabilities="*", limits="*", route_policy="auto", **NO_LABELS)
 
 
 def meet(on="a", **kw):
@@ -131,6 +132,8 @@ acceptor("a_file_over_the_senders_own_cap", "§4.5", meet(limits={"max_file_byte
 acceptor("more_items_than_the_limit", "§4.5", meet(limits={"max_items_per_page": 1}), offer(A, B), BROKEN, {"asked": 0})
 acceptor("a_transfer_id_used_twice", "§4.2", meet(), offer(A), decline("user_declined"), offer(A), BROKEN, {"asked": 1}, person="no")
 acceptor("a_policy_this_peer_cannot_keep", "§5.2", connect(), hello(policy="private_only"), decline("route_policy", transfer_id=None))
+acceptor("a_sender_that_stays_on_the_local_network", "§5.2", meet(policy="local_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
+acceptor("a_sender_that_wants_no_relayed_bytes", "§5.2", meet(policy="direct_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_probe_shows_nothing_to_strangers", "§10.2", connect(), say("probe"), hear("refused", reason="not_discoverable"))
 
 # Malformed: no answer, and the connection closes with code 1.
@@ -243,6 +246,10 @@ initiator("a_minimal_peer_sends_to_a_richer_one", "§4.3", start(hello(RICH, app
 initiator("an_empty_file_is_sent", "§7.2", start(send=["empty"]), offered("empty", 0), yes(), get(EMPTY), told("saved"), DONE, report("saved", "empty"))
 initiator("a_pipe_is_sent", "§7.2", start(send=[], pipe={"pipe": BIG}), offered("pipe", None), yes(), get(BIG, body_len="unknown"), told("saved"), DONE, report("saved", "pipe"))
 initiator("a_token_is_not_dropped_for_a_minimal_peer", "§4.4", start(token=True), DONE, NO)
+initiator("a_token_is_not_dropped_for_a_richer_peer", "§4.4", start(hello(RICH), token=True), DONE, NO)
+initiator("a_meeting_shows_no_labels", "§4.1", {"start": {"send": ["a.txt"], "labels": False}}, hear("hello", protocol=2, capabilities="*", limits="*", route_policy="auto", **NO_LABELS), say("decline", reason="unauthorized"), DONE, report("not_delivered", declined="unauthorized"))
+initiator("a_receiver_that_stays_on_the_local_network", "§5.2", start(hello(policy="local_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
+initiator("a_receiver_that_wants_no_relayed_bytes", "§5.2", start(hello(policy="direct_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
 initiator("a_receiver_may_ask_for_the_rest", "§7.2", start(), offered(), yes({"id": "$i", "offset": 3, "prefix_blake3": {"$digest_of": TEXT, "length": 3}}), get(offset=3, or_whole=True), told("saved"), DONE, report("saved"))
 initiator("a_receiver_may_ask_only_for_the_digest", "§9.4", start(), offered(), yes({"id": "$i", "offset": 5, "prefix_blake3": {"$digest_of": TEXT, "length": 5}}), get(offset=5, or_whole=True), told("saved"), DONE, report("saved"))
 initiator("a_receiver_whose_part_is_damaged", "§7.2", start(), offered(), yes({"id": "$i", "offset": 3, "prefix_blake3": "00" * 32}), get(), told("saved"), DONE, report("saved"))

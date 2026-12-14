@@ -1044,6 +1044,7 @@ number = word mod 1000000, as 6 digits, written 000-000
 | --- | --- |
 | [`control-v2.json`](fixtures/control-v2.json) | Every message and code, malformed messages, and frames that fail before parsing (§3, §6) |
 | [`limits-v2.json`](fixtures/limits-v2.json) | Zero, floor, ceiling, one beyond each, `null` and left out, for every limit (§4.5) |
+| [`hello-v2.json`](fixtures/hello-v2.json) | The capabilities that two lists make, those a request must stop for, and labels fit to show (§4.1, §4.3, §4.4) |
 | [`routes-v2.json`](fixtures/routes-v2.json) | All 16 pairs of policies (§5) |
 | [`manifests-v2.json`](fixtures/manifests-v2.json) | The snapshot digest, for several page sizes, and bad manifests (§6.5) |
 | [`data-v2.json`](fixtures/data-v2.json) | Headers, and mode 0 streams with their results (§7.1 to §7.3) |

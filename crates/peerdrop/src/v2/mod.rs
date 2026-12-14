@@ -8,7 +8,10 @@
 //! | --- | --- |
 //! | `frame` | §3 framing, JSON rules, deadlines, close codes |
 //! | `message` | §3 every message, and which types this peer knows |
-//! | `hello` | §4.1 greeting, §4.3 and §4.4 capabilities |
+//! | `hello` | §4.1 greeting |
+//! | `capability` | §4.3 the registry, and which of it this peer implements |
+//! | `negotiated` | §4.3 to §5.2 what both `hello`s make, §4.4 fail closed |
+//! | `identity` | §8.1 fingerprints, §4.1 labels fit to show |
 //! | `session` | §4.2 control stream 0 |
 //! | `limits` | §4.5 |
 //! | `route` | §5 |
@@ -25,18 +28,27 @@
 //! | `serve` | the acceptor |
 //! | `source` | files on this device as items |
 //!
+//! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
+//! put what it needs in the `hello` in `Hello::ours`, and ask
+//! [`Negotiated::has`] before anything of it is sent or read, or
+//! [`Negotiated::require`] before an operation that can't do without it.
+//! `Negotiated` is at hand on both sides and keeps both `hello`s.
+//!
 //! Only the baseline is here: this peer lists no capability, and a request
 //! that needs one fails before anything is offered (§4.4).
 
 mod accept;
 mod cancel;
+pub mod capability;
 mod client;
 mod complete;
 mod data;
 mod frame;
 mod hello;
+mod identity;
 mod limits;
 mod message;
+mod negotiated;
 mod offer;
 mod progress;
 mod receive;
@@ -55,11 +67,13 @@ pub use complete::Complete;
 pub use data::{DataHeader, Mode};
 pub use frame::{Close, FrameLimits, Frames, GREETING};
 pub use hello::Hello;
-pub use limits::Limits;
+pub use identity::{Labels, fingerprint};
+pub use limits::{BAO_CHUNK_LOG, Limits};
 pub use message::{Message, Refused, RefusedReason};
+pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
-pub use route::RoutePolicy;
+pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader, from_text};
 

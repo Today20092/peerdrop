@@ -6,8 +6,9 @@
 
 mod common;
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
-use peerdrop::wire::{DeclineReason, Status};
+use peerdrop::wire::{DeclineReason, Profile, Status};
 use peerdrop::{
     Canceller, Error, FetchOptions, FolderOptions, Node, SendEnd, SendOptions, SendReport,
     from_paths,
@@ -119,6 +120,15 @@ fn digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// Keeps the addresses where a `local_only` script can be: not those of a VPN.
+fn on_the_lan(mut link: Link) -> Link {
+    link.addrs.retain(|addr| match addr.ip() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    });
+    link
+}
+
 /// One connection of the script's, and its control stream.
 struct Wire {
     conn: Connection,
@@ -166,6 +176,8 @@ struct Script {
     tokens: HashMap<String, Token>,
     peers: HashMap<char, Node>,
     wires: HashMap<String, Wire>,
+    /// The peers that made an offer.
+    offered: HashSet<char>,
     receiver: Option<Receiver>,
     initiator: Option<Initiator>,
 }
@@ -192,6 +204,7 @@ impl Script {
             tokens,
             peers: HashMap::new(),
             wires: HashMap::new(),
+            offered: HashSet::new(),
             receiver: None,
             initiator: None,
         };
@@ -256,15 +269,31 @@ impl Script {
             "connect" => self.connect(on).await,
             "say" => {
                 let message = self.filled(with, on);
-                let payload = serde_json::to_vec(&message).unwrap();
-                let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
-                frame.extend(payload);
-                let wire = self.wires.get_mut(on).unwrap();
-                wire.send.write_all(&frame).await.expect(&self.at);
+                if message["type"] == "offer" {
+                    self.offered.insert(self.wires[on].peer);
+                }
+                self.say(on, &message).await;
             }
             "hear" => {
-                let Some(heard) = self.hear(on).await else {
-                    panic!("the peer hung up at {}", self.at);
+                let start = std::time::Instant::now();
+                let heard = loop {
+                    let Some(heard) = self.hear(on).await else {
+                        panic!("the peer hung up at {}", self.at);
+                    };
+                    // An attempt outlives its connection until its last write
+                    // is on disk, so its sender asks again (§3.7). To any
+                    // other peer, "active" is a leak.
+                    let early = heard["state"] == "active"
+                        && with["state"] != "active"
+                        && self.offered.contains(&self.wires[on].peer);
+                    if !early || start.elapsed() > SOON {
+                        break heard;
+                    }
+                    // Slow enough to stay under the acceptor's message limit.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let id = &heard["delivery_id"];
+                    let ask = json!({ "type": "delivery_check", "delivery_id": id });
+                    self.say(on, &ask).await;
                 };
                 self.compare(with, &heard, on);
             }
@@ -371,6 +400,13 @@ impl Script {
             }
             "forget" => self.receiver().forget_deliveries(),
             "restart" => {
+                // A file is in the inbox a moment before its result is on
+                // disk. A crash in between may forget the item (§3.7), which
+                // is not what these scenarios are about.
+                until(&self.at, || {
+                    self.receiver().remembered() >= self.files().len()
+                })
+                .await;
                 self.wires.clear();
                 let receiver = self.receiver.take().unwrap();
                 self.receiver = Some(receiver.restart().await);
@@ -398,7 +434,7 @@ impl Script {
         if let Entry::Vacant(new) = self.peers.entry(peer) {
             new.insert(node(None).await);
         }
-        let link = self.receiver().link(Mode::Push, None).await;
+        let link = on_the_lan(self.receiver().link(Mode::Push, None).await);
         let mut to = iroh::EndpointAddr::new(link.peer.parse().unwrap());
         for addr in &link.addrs {
             to = to.with_ip_addr(*addr);
@@ -449,6 +485,14 @@ impl Script {
         } else {
             [&b"PDD1"[..], &[number("flags")]].concat()
         }
+    }
+
+    async fn say(&mut self, on: &str, message: &Value) {
+        let payload = serde_json::to_vec(message).unwrap();
+        let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+        frame.extend(payload);
+        let wire = self.wires.get_mut(on).unwrap();
+        wire.send.write_all(&frame).await.expect(&self.at);
     }
 
     async fn hear(&mut self, on: &str) -> Option<Value> {
@@ -655,7 +699,7 @@ impl Script {
         let fetching = with["fetch"] == true;
         let mode = if fetching { Mode::Pull } else { Mode::Push };
         let secret = token.map(|t| t.secret);
-        let link = initiator.script.link(mode, secret).await;
+        let link = on_the_lan(initiator.script.link(mode, secret).await);
         let (me, state) = (initiator.node.clone(), initiator.state.clone());
         let delivery_id = with["delivery"].as_str().map(str::to_owned);
         initiator.canceller = Canceller::default();
@@ -665,6 +709,7 @@ impl Script {
         let v2 = self.v2;
         let pipe = with["pipe"].as_object().cloned().unwrap_or_default();
         let guarded = (with["token"] == true).then(Secret::generate);
+        let labels = (with["labels"] != false).then(profile);
         initiator.run = Some(tokio::spawn(async move {
             if v2 {
                 let paths = names.iter().map(|name| dir.join(name.as_str().unwrap()));
@@ -679,7 +724,7 @@ impl Script {
                     cancel,
                     ..SendOptions::default()
                 };
-                return sent_v2(&me, &link, items, guarded, options).await;
+                return sent_v2(&me, &link, labels, items, guarded, options).await;
             }
             if fetching {
                 let options = FetchOptions {
@@ -747,13 +792,14 @@ async fn sent(
 async fn sent_v2(
     me: &Node,
     link: &Link,
+    labels: Option<Profile>,
     items: Vec<peerdrop::Outgoing>,
     token: Option<Secret>,
     options: SendOptions,
 ) -> Value {
     let names: Vec<_> = items.iter().map(|o| o.item.path.clone().unwrap()).collect();
     let session = async {
-        let session = me.connect_v2(link, SOON, &profile()).await?;
+        let session = me.connect_v2(link, SOON, labels.as_ref()).await?;
         session.send(items, token.as_ref(), options).await
     };
     match session.await {
