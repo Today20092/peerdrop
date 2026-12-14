@@ -611,6 +611,19 @@ fn version_2_sends_with_a_token_and_without_one() {
         let (got, reply) = ended(&sending.wait_with_output().unwrap());
         assert_eq!(got, code, "{word}: {reply}");
     }
+    // As if the sender had died before it heard the answer: it asks, and
+    // nothing is sent or put to the person again.
+    let forget = || {
+        let record = b.path("home/transfers/t-job.json");
+        let text = std::fs::read_to_string(&record).unwrap();
+        std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
+        std::fs::write(b.path("home/say/sent-job"), "").unwrap();
+    };
+    for word in ["check", "retry"] {
+        forget();
+        let (code, reply) = b.run(&[word, "job"]);
+        assert_eq!((code, &reply["state"]), (0, &"arrived".into()), "{reply}");
+    }
     // The same id again makes no second copy.
     assert_eq!(b.run(&asked).1["state"], "arrived");
     assert_eq!(b.run(&["retry", "job"]).0, 0);

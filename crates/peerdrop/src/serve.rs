@@ -383,7 +383,10 @@ impl Serving<'_> {
                     Err(reason) => self.decline(None, reason).await?,
                 },
                 Message::DeliveryCheck { delivery_id } if self.theirs.is_some() => {
-                    let (state, items) = self.host.state().status(&self.peer, &delivery_id)?;
+                    let state = self.host.state().clone();
+                    let key = Key::new(Side::Receiver, &self.peer, &delivery_id);
+                    state.recover_one(&key).await;
+                    let (state, items) = state.status(&self.peer, &delivery_id)?;
                     let status = Message::DeliveryStatus {
                         delivery_id,
                         state,

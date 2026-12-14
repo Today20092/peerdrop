@@ -27,8 +27,8 @@ use crate::state::State;
 use crate::token::{Operation, Token};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
 
-/// The most offers of one connection. Nobody needs more, and each one can cost
-/// a question.
+/// The most offers and checks of one connection. Nobody needs more, and each
+/// one can cost a question or a look at the disk.
 const OFFERS: usize = 64;
 
 /// Serves `conn`, and sets `known` once the host took an offer from this peer.
@@ -212,7 +212,8 @@ impl Serving<'_> {
         // Only the first thing after the `hello`s, and once.
         let may_pair = negotiated.has(capability::X_PAKE_PAIR);
         let mut may_meet = may_pair || negotiated.has(capability::X_SHORT_CODE);
-        while seen.len() < OFFERS {
+        let mut checks = 0;
+        while seen.len() + checks < OFFERS {
             let first = std::mem::take(&mut may_meet);
             let offer = match self.control.reply().await {
                 Ok(Message::PakeShare(share)) if first => {
@@ -239,6 +240,11 @@ impl Serving<'_> {
                     return pair::answer(self.conn, self.control, self.host, None, theirs).await;
                 }
                 Ok(Message::Offer(offer)) => offer,
+                Ok(Message::DeliveryCheck(check)) => {
+                    checks += 1;
+                    self.status(&check.delivery_id, &negotiated).await?;
+                    continue;
+                }
                 // Late word on the offer that was just declined (§6.2).
                 Ok(Message::Cancel(c)) if Some(&c.transfer_id) == last.as_ref() => continue,
                 Ok(Message::Progress(p)) if Some(&p.transfer_id) == last.as_ref() => continue,
@@ -267,6 +273,18 @@ impl Serving<'_> {
                     last = Some(id);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Tells the sender of a delivery what became of it (§9.5). Any peer may ask,
+    /// and hears only of what it sent itself.
+    async fn status(&mut self, delivery: &str, negotiated: &Negotiated) -> Result<(), Error> {
+        let (peer, state) = (negotiated.peer().to_string(), self.host.state().clone());
+        let key = Key::new(Side::Receiver, &peer, delivery);
+        state.recover_one(&key).await;
+        for page in state.delivery_status(&peer, delivery, negotiated.limits())? {
+            self.control.say(&page).await?;
         }
         Ok(())
     }

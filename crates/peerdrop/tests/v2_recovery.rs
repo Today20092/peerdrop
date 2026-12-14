@@ -12,8 +12,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use common::*;
 use peerdrop::link::{Link, Mode};
 use peerdrop::token::Grant;
-use peerdrop::wire::{DeclineReason, FailReason};
-use peerdrop::{Event, Events, Node, SendEnd, SendOptions, SendReport, Source, SourceReader, v2};
+use peerdrop::wire::{DeclineReason, FailReason, Status};
+use peerdrop::{
+    Answer, Event, Events, Node, SendEnd, SendOptions, SendReport, Source, SourceReader, v2,
+};
 use tokio::io::AsyncReadExt;
 
 /// Two whole chunks: the sender holds back a small one until more follows.
@@ -61,6 +63,21 @@ impl Sender {
             .await
             .unwrap();
         session.send(items, None, options).await.unwrap()
+    }
+
+    /// What the receiver knows of the delivery, once it found that out itself.
+    async fn check(&self, link: &Link) -> Answer {
+        loop {
+            let us = profile();
+            let session = self.node.connect_v2(link, SOON, Some(&us)).await;
+            let mut session = session.unwrap();
+            let answer = session.check("d").await.unwrap();
+            session.close();
+            if !matches!(answer, Answer::Active) {
+                return answer;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     /// Sends a part of the file and no more, until `receiver` has it on disk
@@ -164,6 +181,14 @@ async fn a_crash_around_the_final_name_makes_no_second_file() {
         let receiver = receiver.restart().await;
         assert_eq!(receiver.files().len(), saved);
         let link = receiver.link(Mode::Push, None).await;
+        let Answer::Ended(known) = sender.check(&link).await else {
+            panic!("no answer");
+        };
+        // Nothing is said of what can't be proved.
+        let known: Vec<_> = known.iter().map(|r| r.status).collect();
+        assert_eq!(known, vec![Status::Saved; saved]);
+        let stranger = Sender::new().await;
+        assert!(matches!(stranger.check(&link).await, Answer::Unknown));
         assert!(sender.send(&link, None).await.arrived());
         assert_eq!(receiver.names(), ["big"]);
         assert_eq!(receiver.host.offers.lock().unwrap().len(), 1 - saved);
@@ -194,6 +219,36 @@ async fn a_crash_before_many_notes_makes_no_second_files() {
     let after = receiver.names();
     assert_eq!(after.len(), 250);
     assert!(before.iter().all(|name| after.contains(name)));
+}
+
+/// The way to settle a lost `complete`, until nobody remembers it.
+#[tokio::test]
+async fn a_check_settles_what_the_sender_did_not_hear() {
+    let sender = Sender::new().await;
+    std::fs::write(sender.path(), b"hello").unwrap();
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    assert!(matches!(sender.check(&link).await, Answer::Unknown));
+    assert!(sender.send(&link, None).await.arrived());
+    // One session asks, and then sends.
+    let us = profile();
+    let session = sender.node.connect_v2(&link, SOON, Some(&us)).await;
+    let mut session = session.unwrap();
+    let answer = session.check("d").await.unwrap();
+    let Answer::Ended(known) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(known.len(), 1);
+    assert_eq!(known[0].status, Status::Saved);
+    let options = SendOptions {
+        delivery_id: Some("d".into()),
+        ..SendOptions::default()
+    };
+    let items = v2::from_paths(&[sender.path()]).unwrap().items;
+    assert!(session.send(items, None, options).await.unwrap().arrived());
+    assert_eq!(receiver.names(), ["big"]);
+    receiver.forget_deliveries();
+    assert!(matches!(sender.check(&link).await, Answer::Unknown));
 }
 
 #[tokio::test]

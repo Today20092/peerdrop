@@ -7,6 +7,7 @@ import os
 import pytest
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer, Store
+from peerdrop_py.rules import Lost, Malformed
 from peerdrop_py.v2 import hello, send
 from test_peer import run, tree
 from test_v2_pair import until
@@ -166,5 +167,29 @@ def test_a_delivery_that_runs_is_not_forgotten(tmp_path):
             answer.set()
             assert set((await retry).values()) == {"saved"}
             assert set(tree(tmp_path / "in")) == {"a.txt", "b.txt"}
+
+    run(go())
+
+
+def test_good_pages_count_though_a_later_one_is_broken():
+    def page(n, **wrong):
+        head = {"type": "delivery_status", "delivery_id": "d", "state": "ended"}
+        head |= {"snapshot_blake3": "00" * 32, "total_pages": 3, "page_index": n}
+        return head | {"items": [{"id": str(n), "status": "saved"}]} | wrong
+
+    class Says:
+        def __init__(self, *pages):
+            self.pages = list(pages)
+
+        async def hear(self, within):
+            if not self.pages:
+                raise Lost
+            return self.pages.pop(0)
+
+    async def go():
+        for pages in [page(0), page(1)], [page(0), page(1), page(2, total_pages=4)]:
+            assert await send.statuses(Says(*pages), "d") == [page(0), page(1)]
+        with pytest.raises(Malformed):
+            await send.statuses(Says(page(1)), "d")
 
     run(go())

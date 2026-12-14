@@ -912,8 +912,10 @@
       "section": "§9.3",
       "rule": "Each result is stored before it is reported, and unknown if a crash hides it",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
-      "checks": [],
-      "later": "#24"
+      "checks": [
+        "scenario.a_result_outlives_a_crash",
+        "scenario.what_a_crash_cut_short_is_unknown"
+      ]
     },
     {
       "id": "delivery.answered_at_once",
@@ -944,8 +946,9 @@
       "section": "§9.4",
       "rule": "One attempt per delivery runs at a time",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
-      "checks": [],
-      "later": "#24"
+      "checks": [
+        "scenario.two_attempts_at_once_save_one_copy"
+      ]
     },
     {
       "id": "delivery.check",
@@ -953,8 +956,13 @@
       "rule": "delivery_check is answered with the stored results, only for the peer that sent them",
       "capability": "delivery",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
-      "checks": [],
-      "later": "#24"
+      "checks": [
+        "scenario.complete_is_lost_and_the_delivery_is_found",
+        "scenario.a_delivery_in_pages_is_found_in_pages",
+        "scenario.another_peer_learns_nothing",
+        "scenario.a_forgotten_delivery_is_unknown",
+        "scenario.a_check_nobody_agreed_on"
+      ]
     },
     {
       "id": "link.read",

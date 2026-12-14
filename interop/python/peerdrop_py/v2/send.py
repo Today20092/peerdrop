@@ -84,7 +84,7 @@ async def push(
 async def check(peer, link, delivery, about=shared.ABOUT) -> dict:
     """What the receiver knows of a delivery (§9.5): its `state`, and once that is `ended` the
     result of each item in `items`, by id. `unconfirmed` is what the receiver can't prove, and then
-    a person decides about another copy.
+    a person decides about another copy. So is an item that is not there: its page never came.
 
     It raises what went wrong: `Lost`, `Declined`, `Malformed`, or `Unsupported`.
     """
@@ -98,10 +98,7 @@ async def check(peer, link, delivery, about=shared.ABOUT) -> dict:
         negotiated.require("delivery")
         control.greeted(negotiated)
         await control.say({"type": "delivery_check", "delivery_id": delivery})
-        pages = []
-        while not pages or len(pages) < pages[0].get("total_pages", 1):
-            pages.append(await control.hear(frames.FIRST_MESSAGE))
-            answers.check_status(pages, delivery)
+        pages = await statuses(control, delivery)
         items = [i for page in pages for i in page.get("items", ())]
         for item in items:
             if item["status"] == "unknown":
@@ -118,6 +115,21 @@ async def check(peer, link, delivery, about=shared.ABOUT) -> dict:
         if control:
             control.drop()
         conn.close(closing, b"")
+
+
+async def statuses(control, delivery) -> list[dict]:
+    """The pages of an answer. Of one that breaks off, those before that still count (§6.5)."""
+    pages = []
+    while not pages or len(pages) < pages[0].get("total_pages", 1):
+        try:
+            page = await control.hear(frames.FIRST_MESSAGE)
+            answers.check_status([*pages, page], delivery)
+        except (Malformed, Lost, iroh.IrohError):
+            if not pages:
+                raise
+            break
+        pages.append(page)
+    return pages
 
 
 def gather(paths, text, pipe) -> tuple[list[dict], dict]:

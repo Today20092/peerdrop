@@ -32,8 +32,8 @@ To add a capability: say True in its line of `capability.REGISTRY`, put what it 
 in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read, or
 `Negotiated.require` before an operation that cannot do without it.
 
-Beyond the baseline this peer has `pause` and `token`. A request that needs another one fails before
-anything is offered (§4.4).
+Beyond the baseline this peer has `delivery`, `pause` and `token`. A request that needs another one
+fails before anything is offered (§4.4).
 
 The exchange of §11.2 is an experiment, off unless `Peer.short_code` or `push(code=...)` turns it
 on, or `Peer.pairing` or `pair.pair` for pairing (§11.3). Its cryptography has had no outside
