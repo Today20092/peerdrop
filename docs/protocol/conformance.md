@@ -67,6 +67,8 @@ Contents are `{"text": "..."}` or `{"pattern": n}`: `n` bytes, of which byte `i`
 | `silence`           | Sends nothing for this many seconds                                                                                                                                                                                                                                      |
 | `report`            | What your initiator tells its user: for each path an end from §3.2 (`failed:` with the reason), and `declined` and `cancelled`                                                                                                                                           |
 
+**`"active"`.** Your receiver may still write down an attempt after its connection ended, and then `delivery_status` is rightly `"active"`. If a `hear` wants another `state`, and that peer made an offer before, the script waits half a second and sends the `delivery_check` again, for up to 20 seconds. A peer that made no offer must never hear `"active"`.
+
 **Values.** `"*"` is anything that is there. `null` is absent. `"$name"` takes the first value it meets and must equal it from then on; in `say` it stands for that value. `{"$digest_of": content, "length": n}` is the BLAKE3 digest of the first `n` bytes. `{"$prove": ...}` is an `auth` for that token and operation, on the latest `challenge` of that connection or the one it names; `swapped` swaps the two peer ids, and `holder` names another peer. `{"$proof": ...}` is an `auth` that must be right. Items have no order: find one by its `id`, or by its `path` or `text` while the `id` is a name without a value.
 
 In every message, check also that no local path of yours is in it (§3.2).
