@@ -267,11 +267,22 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     let state = a.path("home/state");
     for entry in std::fs::read_dir(&state).unwrap().flatten() {
         let text = std::fs::read_to_string(entry.path()).unwrap();
-        if let Ok(mut record) = serde_json::from_str::<Value>(&text)
-            && record["items"].is_array()
+        // A record, and then a line for each change.
+        let lines = text.lines().map(serde_json::from_str::<Value>);
+        if let Ok(mut lines) = lines.collect::<Result<Vec<_>, _>>()
+            && lines[0]["items"].is_array()
         {
-            record["items"][1].as_object_mut().unwrap().remove("result");
-            std::fs::write(entry.path(), record.to_string()).unwrap();
+            let second = lines[0]["items"][1]["id"].clone();
+            for item in lines
+                .iter_mut()
+                .flat_map(|l| l["items"].as_array_mut().unwrap())
+            {
+                if item["id"] == second {
+                    item["result"] = Value::Null;
+                }
+            }
+            let lines: Vec<_> = lines.iter().map(Value::to_string).collect();
+            std::fs::write(entry.path(), lines.join("\n")).unwrap();
         }
     }
     let record = b.path("home/transfers/t-x.json");

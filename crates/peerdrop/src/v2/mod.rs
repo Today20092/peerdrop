@@ -17,10 +17,13 @@
 //! | `route` | §5 |
 //! | `offer` | §6.1 items, §6.3 paths |
 //! | `accept` | §6.4 `accept` and `decline` |
+//! | `manifest` | §6.5 offers in pages: cutting, checking and keeping them |
+//! | `paging` | §6.5 answers in pages |
 //! | `progress` | §6.6 what each side tells, and hears, of the work |
 //! | `pause` | §6.6, and the selected items of §6.7 |
 //! | `cancel` | §6.7 |
 //! | `complete` | §6.8 results, and what a sender may claim |
+//! | `status` | §9.5 what became of a delivery |
 //! | `data` | §7.1 the header of a data stream |
 //! | `streams` | §7.1 the one reader of a connection's data streams |
 //! | `send` | §6.2, §7.2, §7.6 the file sender |
@@ -61,10 +64,12 @@ mod hello;
 mod identity;
 mod limits;
 pub mod link;
+mod manifest;
 mod meet;
 mod message;
 mod negotiated;
 mod offer;
+mod paging;
 mod pair;
 mod pake;
 mod pause;
@@ -77,6 +82,7 @@ pub(crate) mod serve;
 mod session;
 #[cfg(not(target_family = "wasm"))]
 mod source;
+mod status;
 mod streams;
 mod trust;
 
@@ -92,10 +98,13 @@ pub use frame::{Close, FrameLimits, Frames, GREETING};
 pub use hello::Hello;
 pub use identity::{Labels, fingerprint};
 pub use limits::{BAO_CHUNK_LOG, Limits};
+pub use manifest::Manifest;
+pub(crate) use manifest::prune_manifests;
 pub use meet::{PakeConfirm, PakeShare};
-pub use message::{Message, Refused, RefusedReason};
+pub use message::{ManifestAck, Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
+pub use paging::{Gathered, Paging};
 pub use pair::{Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
 pub use profile::Profile;
@@ -103,6 +112,7 @@ pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader, from_text};
+pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
 pub use trust::{PairAs, PairedPeer, Trust};
 
 /// The iroh binding's protocol name (§2.2).

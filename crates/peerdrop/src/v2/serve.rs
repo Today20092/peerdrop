@@ -8,13 +8,15 @@ use iroh::endpoint::Connection;
 use tokio::sync::watch;
 
 use super::client::protocol_error;
+use super::frame::data_deadline;
+use super::manifest::{Intake, Invalid, Manifest, Pages};
 use super::receive::{self, Run};
 use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
 use super::{
-    Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, PairBy, PairedPeer, Refused,
-    RefusedReason, Trust, capability, meet, pair,
+    Close, Decline, Hello, ItemKind, ManifestAck, Message, Negotiated, Offer, PairBy, PairedPeer,
+    Refused, RefusedReason, Trust, capability, meet, pair,
 };
 use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::delivery::{Key, Record, Side};
@@ -80,12 +82,21 @@ enum Handled {
     Declined(DeclineReason),
     /// Run to its end, or withdrawn: the session is over.
     Over,
+    /// The sender is gone, before it had an answer.
+    Lost,
+}
+
+/// What became of an offer that comes in pages.
+enum Listed {
+    Whole(Offer),
+    Ended(Handled),
 }
 
 enum Asked {
     Yes(Accepted),
     No(DeclineReason),
     Withdrawn,
+    Lost,
 }
 
 /// What of an offer an earlier attempt brought.
@@ -96,6 +107,7 @@ struct Here {
     /// Saved, with the digest. Size and time don't show that the sender's
     /// file is still the same (§9.4).
     prove: Vec<(wire::Item, String)>,
+    proved_ids: HashSet<String>,
 }
 
 impl Here {
@@ -119,6 +131,7 @@ impl Here {
                 here.settled.insert(item.id.clone(), result.clone());
             } else {
                 let digest = digest.filter(|_| item.seekable())?;
+                here.proved_ids.insert(item.id.clone());
                 here.prove.push((plain.clone(), digest.to_owned()));
             }
         }
@@ -126,7 +139,7 @@ impl Here {
     }
 
     fn has(&self, id: &str) -> bool {
-        self.settled.contains_key(id) || self.prove.iter().any(|(item, _)| item.id == id)
+        self.settled.contains_key(id) || self.proved_ids.contains(id)
     }
 
     /// Every offered item's result: this attempt's, an earlier one's, or
@@ -209,14 +222,18 @@ impl Serving<'_> {
                 Err(Error::Connection(_) | Error::Timeout) => return Ok(()),
                 Err(error) => return Err(error),
             };
-            let too_many = offer.items.len() as u64 > negotiated.limits().max_items_per_page;
-            if too_many || !seen.insert(offer.transfer_id.clone()) {
+            let page = offer.page_index.unwrap_or(0);
+            if page > 0 || !seen.insert(offer.transfer_id.clone()) {
                 return Err(Error::Unexpected);
             }
-            match self.offer(&offer, &negotiated).await? {
-                Handled::Over => return Ok(()),
+            let id = offer.transfer_id.clone();
+            let handled = match offer.manifest {
+                Some(_) => self.pages(offer, &negotiated).await?,
+                None => self.offer(&offer, &negotiated).await?,
+            };
+            match handled {
+                Handled::Over | Handled::Lost => return Ok(()),
                 Handled::Declined(reason) => {
-                    let id = offer.transfer_id;
                     self.decline(Some(id.clone()), reason).await?;
                     last = Some(id);
                 }
@@ -253,6 +270,108 @@ impl Serving<'_> {
         self.control.say(&Message::Decline(decline)).await
     }
 
+    /// Takes an offer in pages (§6.5), which starts with `first`.
+    async fn pages(&mut self, first: Offer, negotiated: &Negotiated) -> Result<Handled, Error> {
+        let Some(manifest) = first.manifest.clone() else {
+            return Err(Error::Unexpected);
+        };
+        if first.auth.is_some() {
+            return Ok(Handled::Declined(DeclineReason::TokenInvalid));
+        }
+        if manifest.over_a_cap(negotiated.limits()) {
+            return Ok(Handled::Declined(DeclineReason::TooLarge));
+        }
+        let state = self.host.state().clone();
+        // It could not be taken in the end, so nothing of it is kept.
+        let known = state.peer(&negotiated.peer().to_string())?;
+        if self.number.is_none() && known.is_some_and(|p| p.trust == Trust::Revoked) {
+            return Ok(Handled::Declined(DeclineReason::Unauthorized));
+        }
+        let Ok(_room) = state.manifests.clone().try_acquire_owned() else {
+            return Ok(Handled::Declined(DeclineReason::Busy));
+        };
+        // An attempt that broke off, and did not notice, may still write.
+        let name = Pages::name(&negotiated.peer().to_string(), &first, &manifest);
+        let Some(_turn) = state.attempt(&Key::pages(&name), TURN).await else {
+            return Ok(Handled::Declined(DeclineReason::Busy));
+        };
+        let (mut pages, mut intake) = Pages::open(&state, &name, &manifest)?;
+        let handled = match self.list(first, &manifest, &mut pages, &mut intake).await {
+            Ok(Listed::Whole(offer)) => self.offer(&offer, negotiated).await,
+            Ok(Listed::Ended(handled)) => Ok(handled),
+            Err(error) => Err(error),
+        };
+        // Once it has an answer, nobody comes back for it.
+        if !matches!(handled, Ok(Handled::Lost)) {
+            pages.forget();
+        }
+        handled
+    }
+
+    /// Checks and keeps page after page, until every rule of the whole offer
+    /// was checked too.
+    async fn list(
+        &mut self,
+        first: Offer,
+        manifest: &Manifest,
+        pages: &mut Pages,
+        intake: &mut Intake,
+    ) -> Result<Listed, Error> {
+        let declined = |reason| Ok(Listed::Ended(Handled::Declined(reason)));
+        let mut offer = Offer::new(first.transfer_id.clone(), first.delivery_id.clone(), vec![]);
+        offer.manifest = Some(manifest.clone());
+        let mut page = first;
+        loop {
+            let held = intake.held;
+            let Ok(new) = intake.page(&page) else {
+                return declined(DeclineReason::ManifestInvalid);
+            };
+            if let Err(reason) = pages.add(held, new) {
+                return declined(reason);
+            }
+            let whole = intake.whole();
+            if whole {
+                if intake.finish() == Err(Invalid) {
+                    return declined(DeclineReason::ManifestInvalid);
+                }
+                offer.items = pages.items(manifest.total_items)?;
+                if offer.contradicts_itself() {
+                    return declined(DeclineReason::ManifestInvalid);
+                }
+            }
+            let ack = ManifestAck {
+                transfer_id: offer.transfer_id.clone(),
+                page_index: page.page_index.unwrap_or(0),
+                next_item: intake.held,
+            };
+            if self.control.say(&Message::ManifestAck(ack)).await.is_err() {
+                return Ok(Listed::Ended(Handled::Lost));
+            }
+            if whole {
+                return Ok(Listed::Whole(offer));
+            }
+            page = loop {
+                let heard = n0_future::time::timeout(data_deadline(), self.control.hear());
+                match heard.await.unwrap_or(Err(Error::Timeout)) {
+                    Ok(Message::Offer(next))
+                        if next.transfer_id == offer.transfer_id && next.manifest.is_none() =>
+                    {
+                        break next;
+                    }
+                    Ok(Message::Cancel(c))
+                        if c.transfer_id == offer.transfer_id && c.item_ids.is_none() =>
+                    {
+                        return Ok(Listed::Ended(Handled::Over));
+                    }
+                    Ok(Message::Progress(p)) if p.transfer_id == offer.transfer_id => {}
+                    Ok(_) => return Err(Error::Unexpected),
+                    Err(error) if broken(&error) => return Err(error),
+                    Err(_) => return Ok(Listed::Ended(Handled::Lost)),
+                }
+            };
+        }
+    }
+
     /// Receives what `offer` holds.
     async fn offer(&mut self, offer: &Offer, negotiated: &Negotiated) -> Result<Handled, Error> {
         let limits = negotiated.limits();
@@ -260,7 +379,8 @@ impl Serving<'_> {
             // Not negotiated, and never read as an offer without it (§4.3).
             return Ok(Handled::Declined(DeclineReason::TokenInvalid));
         }
-        if offer.contradicts_itself() {
+        // Of one in pages this is known already.
+        if offer.manifest.is_none() && offer.contradicts_itself() {
             return Ok(Handled::Declined(DeclineReason::ManifestInvalid));
         }
         if offer.over_a_cap(limits) {
@@ -302,7 +422,10 @@ impl Serving<'_> {
         let known = state.record(&key)?;
         // v2 takes no token yet, so a delivery that came with one, over v1, is
         // at another target.
-        let other = |k: &Record| k.scope.is_some() || !k.matches(&offered);
+        let other = |k: &Record| {
+            let same = k.matches(&offered) && k.is_of(offer.snapshot(), offered.len());
+            k.scope.is_some() || !same
+        };
         if known.as_ref().is_some_and(other) {
             return Ok(Handled::Declined(DeclineReason::DeliveryConflict));
         }
@@ -316,7 +439,7 @@ impl Serving<'_> {
         take.retain(|item| !here.has(&item.id));
         if take.is_empty() && here.prove.is_empty() {
             let results = here.results(offer, HashMap::new());
-            receive::tell(self.conn, self.control, offer, results).await?;
+            receive::tell(self.conn, self.control, offer, limits, &results).await?;
             return Ok(Handled::Over);
         }
         // Nobody is asked about a proof: it brings nothing (§9.4).
@@ -328,10 +451,14 @@ impl Serving<'_> {
                 Asked::Yes(accepted) => Some(accepted),
                 Asked::No(reason) => return Ok(Handled::Declined(reason)),
                 Asked::Withdrawn => return Ok(Handled::Over),
+                Asked::Lost => return Ok(Handled::Lost),
             }
         };
         // On disk before `accept` leaves, so a retry matches after a crash.
-        let mut journal = state.journal(&key, &peer, offer.delivery(), &offered, None)?;
+        let snapshot = offer.snapshot().map(str::to_owned);
+        let mut journal =
+            state.journal_of(&key, &peer, offer.delivery(), &offered, None, snapshot)?;
+        drop(offered);
         self.known.store(true, Ordering::Relaxed);
         let (cancel, events) = match &accepted {
             Some(accepted) => (accepted.cancel.clone(), accepted.events.clone()),
@@ -346,6 +473,7 @@ impl Serving<'_> {
             control: self.control,
             streams: &mut self.streams,
             offer,
+            limits: *limits,
             take: &take,
             prove: &here.prove,
             destination: accepted.as_ref().map(|a| &*a.destination),
@@ -381,7 +509,7 @@ impl Serving<'_> {
         if let Some(error) = lost {
             return Err(error);
         }
-        receive::tell(self.conn, self.control, offer, results).await?;
+        receive::tell(self.conn, self.control, offer, limits, &results).await?;
         Ok(Handled::Over)
     }
 
@@ -456,13 +584,13 @@ impl Serving<'_> {
                     Ok(Message::Progress(p)) if p.transfer_id == offer.transfer_id => {}
                     Ok(_) => return Err(Error::Unexpected),
                     Err(error) if broken(&error) => return Err(error),
-                    Err(_) => return Ok(Asked::Withdrawn),
+                    Err(_) => return Ok(Asked::Lost),
                 },
                 // Nothing was accepted yet, so it fits nothing (§7.1).
                 arrived = self.streams.next() => match arrived {
                     Ok(arrived) => arrived.refuse(),
                     Err(error) if broken(&error) => return Err(error),
-                    Err(_) => return Ok(Asked::Withdrawn),
+                    Err(_) => return Ok(Asked::Lost),
                 },
                 () = &mut unpaired => return Ok(Asked::No(DeclineReason::Unauthorized)),
                 answer = &mut asking => return Ok(match answer {

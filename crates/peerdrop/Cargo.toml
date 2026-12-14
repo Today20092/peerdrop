@@ -72,5 +72,10 @@ harness = false
 # `cargo test` runs a short version, which checks the bytes and not the time.
 test = true
 
+[[bench]]
+name = "paging"
+harness = false
+test = true
+
 [lints]
 workspace = true

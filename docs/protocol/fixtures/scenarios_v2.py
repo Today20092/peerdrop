@@ -11,6 +11,7 @@ docs/protocol/conformance.md says what each step means. Scenarios whose name sta
 
 import json
 import re
+import struct
 
 from scenarios import (
     BIG,
@@ -145,7 +146,7 @@ acceptor("an_offer_too_long", "§3.1", meet(), raw("00200001"), BROKEN)
 acceptor("a_list_where_none_may_come", "§3.1", meet(), offer(A), {"asked": 1}, raw("00010001"), BROKEN, NOTHING, person="waits")
 acceptor("not_json", "§3.3", meet(), raw("000000027b7b"), BROKEN)
 acceptor("a_fetch_from_a_peer_that_shares_nothing", "§4.3", meet(caps=RICH), say("fetch", transfer_id="t1"), BROKEN)
-acceptor("a_page_nobody_agreed_on", "§4.3", meet(caps=RICH), offer(A, page_index=1, first_item=2), BROKEN, {"asked": 0})
+acceptor("a_page_nobody_agreed_on", "§4.3", meet(), offer(A, page_index=1, first_item=2), BROKEN, {"asked": 0})
 acceptor("a_cancel_of_one_item_nobody_agreed_on", "§4.3", meet(), offer(A, B), accept("1", "2"), cancel(item_ids=["1"]), BROKEN, NOTHING)
 acceptor("another_transfer_is_cancelled", "§6.2", meet(), offer(A), accept("1"), cancel("t9"), BROKEN, NOTHING)
 acceptor("a_second_control_stream", "§4.2", meet(), offer(A), accept("1"), {"on": "a", "second": 1}, stream("1"), complete(_1="saved"), IN_A)
@@ -392,5 +393,143 @@ initiator("a_pause_the_receiver_may_not_send", "§4.3", start(), offered(), yes(
 huge("a_sender_pauses_one_at_a_minimal_peer", "§4.3", start(send=["huge"]), ALL_HUGE, does("pauses", "$i"), SHORT, report("paused", "huge", cancelled=False))
 huge("a_sender_cancels_one_at_a_minimal_peer", "§4.3", start(send=["huge"]), ALL_HUGE, does("cancels", "$i"), SHORT, report("cancelled", "huge", cancelled=False))
 huge("a_sender_pauses_all_at_a_minimal_peer", "§4.3", start(send=["huge"]), ALL_HUGE, does("pauses"), DONE, report("paused", "huge", cancelled=False))
+
+# --- Offers in pages (§6.5)
+
+PAGED = ["paged_manifest"]
+ONE_EACH = {"caps": PAGED, "limits": {"max_items_per_page": 1}}
+C = {"id": "3", "kind": "dir", "path": "c"}
+E = file("4", "e.txt")
+
+
+def digest_of(items):
+    """The digest of a manifest, as the runner makes it from the bytes that go into it."""
+    data = b"peerdrop/snapshot/v2\0" + struct.pack(">Q", len(items))
+    for item in items:
+        for name in ("id", "kind", "path"):
+            text = item[name].encode()
+            data += struct.pack(">H", len(text)) + text
+        for name in ("size", "modified_ms"):
+            data += b"\0" if item.get(name) is None else b"\1" + struct.pack(">Q", item[name])
+    return {"$digest_of": {"hex": data.hex()}, "length": len(data)}
+
+
+def paged(*items, size=1, t="t1", on="a", **wrong):
+    """One `say` for each page, the first of delivery `d1`. `wrong`: what the manifest says instead."""
+    chunks = [items[i : i + size] for i in range(0, len(items), size)]
+    manifest = {"pages": len(chunks), "total_items": len(items), "total_bytes": sum(i.get("size", 0) for i in items), "snapshot_blake3": digest_of(items)}
+    first = {"delivery_id": "d1", "manifest": manifest | wrong}
+    return [offer(*c, t=t, on=on, **({} if n else first), page_index=n, first_item=n * size) for n, c in enumerate(chunks)]
+
+
+def ack(page, next_item, t="t1", on="a"):
+    return hear("manifest_ack", on, transfer_id=t, page_index=page, next_item=next_item)
+
+
+def in_pages(kind, offered, pages, t="t1", on="a"):
+    """The pages of an answer about the items `offered`."""
+    head = {"transfer_id": t, "delivery_id": "d1", "snapshot_blake3": digest_of(offered), "total_pages": len(pages)}
+    return [hear(kind, on, **head, page_index=n, items=page) for n, page in enumerate(pages)]
+
+
+def want(*items):
+    return [{"id": i, "offset": None} for i in items]
+
+
+def saved(*items):
+    return [{"id": i, "status": "saved"} for i in items]
+
+
+THREE = [A, B, C]
+p = paged(*THREE)
+acceptor(
+    "an_offer_in_pages", "§6.5",
+    meet(**ONE_EACH), p[0], ack(0, 1), say("progress", transfer_id="t1", phase="waiting_consent"), p[1], ack(1, 2), {"asked": 0}, p[2], ack(2, 3),
+    in_pages("accept", THREE, [want("1"), want("2"), want("3")]), {"asked": 1}, stream("1"), stream("2"),
+    in_pages("complete", THREE, [saved("1"), saved("2"), saved("3")]), files(**{"a.txt": TEXT, "b.txt": TEXT}),
+)  # fmt: skip
+acceptor("a_manifest_of_one_page", "§6.5", meet(caps=PAGED), paged(*THREE, size=3), ack(0, 3), in_pages("accept", THREE, [want("1", "2", "3")]), stream("2"), stream("1"), in_pages("complete", THREE, [saved("1", "2", "3")]), files(**{"a.txt": TEXT, "b.txt": TEXT}))
+acceptor("a_later_page_without_the_first", "§6.5", meet(caps=PAGED), p[1], BROKEN, {"asked": 0})
+acceptor("a_page_with_more_items_than_agreed", "§4.5", meet(**ONE_EACH), paged(*THREE, size=2)[0], BROKEN, {"asked": 0})
+acceptor("a_manifest_of_too_many_items", "§6.5", meet(caps=PAGED, limits={"max_total_items": 2}), p[0], decline("too_large", transfer_id="t1"), {"asked": 0})
+acceptor("a_manifest_of_too_many_bytes", "§6.5", meet(caps=PAGED, limits={"max_transfer_bytes": 9}), p[0], decline("too_large", transfer_id="t1"), {"asked": 0})
+acceptor("a_proof_on_a_manifest_is_never_ignored", "§4.3", meet(caps=["token", *PAGED]), {**p[0], "say": p[0]["say"] | {"auth": PROOF}}, decline("token_invalid", transfer_id="t1"), {"asked": 0})
+for name, pages in [
+    ("with_more_items_than_declared", paged(A, B, total_items=1, pages=2)),
+    ("with_fewer_items_than_declared", paged(A, B, total_items=3)),
+    ("with_more_bytes_than_declared", paged(A, B, total_bytes=9)),
+    ("with_fewer_bytes_than_declared", paged(A, B, total_bytes=11)),
+    ("with_an_id_again", paged(A, file("1", "b.txt"))),
+    ("with_an_id_out_of_order", paged(A, file("0", "b.txt"))),
+    ("with_a_path_again", paged(A, file("2", "a.txt"))),
+    ("with_a_file_in_the_place_of_a_folder", paged(A, file("2", "a.txt/b"))),
+    ("with_a_length_nobody_knows", paged(A, {"id": "2", "kind": "file", "path": "b"})),
+    ("that_is_not_in_the_digest", paged(A, B, snapshot_blake3="00" * 32)),
+    ("out_of_turn", [p[0], p[2]]),
+]:
+    # One item too many shows as soon as page 0 says that more pages follow.
+    early = name == "with_more_items_than_declared"
+    steps = [pages[0]] if early else [pages[0], ack(0, 1), pages[1]]
+    acceptor(f"a_later_page_{name}", "§6.5", meet(caps=PAGED), steps, decline("manifest_invalid", transfer_id="t1"), {"asked": 0}, NOTHING)
+acceptor("a_cancel_between_two_pages", "§6.7", meet(caps=PAGED), p[0], ack(0, 1), cancel(), {"on": "a", "closed": True}, {"asked": 0}, NOTHING)
+
+FOUR = [A, B, C, E]
+CUT_LIST = [*meet(caps=PAGED), *(step for n, page in enumerate(paged(*FOUR)[:3]) for step in (page, ack(n, n + 1))), hang_up()]
+again, bigger = paged(*FOUR, t="t2", on="a2"), paged(*FOUR, size=2, t="t2", on="a2")
+ALL_FOUR = [
+    *in_pages("accept", FOUR, [want("1", "2", "3", "4")], t="t2", on="a2"), *(stream(i, t="t2", on="a2") for i in "124"),
+    *in_pages("complete", FOUR, [saved("1", "2", "3", "4")], t="t2", on="a2"), files(**{"a.txt": TEXT, "b.txt": TEXT, "e.txt": TEXT}),
+]  # fmt: skip
+acceptor("a_cut_manifest_goes_on_after_a_restart", "§6.5", CUT_LIST, {"restart": True}, meet("a2", caps=PAGED), again[0], ack(0, 3, "t2", "a2"), again[3], ack(3, 4, "t2", "a2"), ALL_FOUR)
+acceptor("a_cut_manifest_goes_on_in_other_pages", "§6.5", CUT_LIST, {"restart": True}, meet("a2", caps=PAGED), bigger[0], ack(0, 3, "t2", "a2"), bigger[1], ack(1, 4, "t2", "a2"), ALL_FOUR)
+acceptor("another_peer_never_hears_of_a_cut_manifest", "§6.5", CUT_LIST, meet("b", caps=PAGED), paged(*FOUR, t="t2", on="b")[0], ack(0, 1, "t2", "b"))
+acceptor("a_retry_in_pages_names_every_item", "§9.4", meet(caps=PAGED), paged(A, B, size=2), ack(0, 2), in_pages("accept", [A, B], [want("1", "2")]), stream("1"), stream("2"), in_pages("complete", [A, B], [saved("1", "2")]), hang_up(), meet("a2", caps=PAGED), paged(A, t="t2", on="a2"), ack(0, 1, "t2", "a2"), decline("delivery_conflict", "a2", transfer_id="t2"), {"file_count": 2})
+
+TWO = start(hello(PAGED, limits={"max_items_per_page": 1}), send=["a.txt", "big"])
+
+
+def page_of_two(n):
+    path, size, id = [("a.txt", 5, "$i"), ("big", 300_000, "$j")][n]
+    manifest = {"pages": 2, "total_items": 2, "total_bytes": 300_005, "snapshot_blake3": "$s"}
+    first = {"manifest": None} if n else {"manifest": manifest, "delivery_id": "$d"}
+    return hear("offer", transfer_id="$t", auth=None, **first, page_index=n, first_item=n, items=[{"id": id, "kind": "file", "path": path, "size": size}])
+
+
+def acked(page, next_item):
+    return say("manifest_ack", transfer_id="$t", page_index=page, next_item=next_item)
+
+
+def part(kind, n, total, *items, **more):
+    return say(kind, **({"transfer_id": "$t", "delivery_id": "$d", "snapshot_blake3": "$s", "page_index": n, "total_pages": total} | more), items=list(items))
+
+
+def both(a, big, **more):
+    return {"report": {"items": {"a.txt": a, "big": big}, **more}}
+
+
+SENT = [*TWO, page_of_two(0), acked(0, 1), page_of_two(1), acked(1, 2)]
+FIRST, SECOND = {"id": "$i", "status": "saved"}, {"id": "$j", "status": "skipped"}
+NEITHER = both("not_delivered", "not_delivered")
+initiator("files_are_sent_in_pages", "§6.5", SENT, part("accept", 0, 1, {"id": "$i"}), get(), part("complete", 0, 2, FIRST), say("progress", transfer_id="$t", phase="waiting_consent"), part("complete", 1, 2, SECOND), DONE, both("saved", "skipped"))
+initiator("no_page_is_sent_that_the_receiver_has", "§6.5", TWO, page_of_two(0), acked(0, 2), part("complete", 0, 2, FIRST), part("complete", 1, 2, {"id": "$i"} | {"status": "saved"}), BROKEN, both("saved", "unconfirmed"))
+initiator("a_decline_between_two_pages", "§6.5", TWO, page_of_two(0), say("decline", transfer_id="$t", reason="manifest_invalid"), DONE, both("not_delivered", "not_delivered", declined="manifest_invalid"))
+for name, message in [
+    ("of_another_page", acked(1, 2)),
+    ("of_less_than_the_page", acked(0, 0)),
+    ("of_more_than_there_is", acked(0, 3)),
+]:
+    initiator(f"an_acknowledgement_{name}", "§6.5", TWO, page_of_two(0), message, BROKEN, NEITHER)
+for name, message in [
+    ("without_pages", yes()),
+    ("of_other_items", part("accept", 0, 1, {"id": "$i"}, snapshot_blake3="00" * 32)),
+    ("that_starts_with_page_1", part("accept", 1, 2, {"id": "$i"})),
+]:
+    initiator(f"an_accept_{name}", "§6.5", SENT, message, BROKEN, NEITHER)
+initiator("an_accept_out_of_order", "§6.5", SENT, part("accept", 0, 2, {"id": "$j"}), part("accept", 1, 2, {"id": "$i"}), BROKEN, NEITHER)
+initiator("a_page_of_results_that_never_comes", "§6.5", SENT, part("complete", 0, 2, FIRST), {"on": "a", "finish": True}, both("saved", "unconfirmed"))
+# A retry, as an earlier attempt may have brought what nobody speaks of.
+AGAIN = start(hello(PAGED, limits={"max_items_per_page": 1}), send=["a.txt", "big"], delivery="d1")
+initiator("a_result_that_is_not_in_any_page", "§6.5", AGAIN, SENT[len(TWO):], part("accept", 0, 1, {"id": "$i"}), get(), part("complete", 0, 1, FIRST), BROKEN, both("unconfirmed", "unconfirmed"))
+initiator("a_cancel_while_pages_are_sent", "§6.7", TWO, page_of_two(0), STOP, both("cancelled", "cancelled", cancelled=True))
 
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

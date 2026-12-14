@@ -753,6 +753,7 @@ impl Script {
                     peerdrop::v2::from_reader(name, reader)
                 }));
                 let options = SendOptions {
+                    delivery_id,
                     cancel,
                     ..SendOptions::default()
                 };

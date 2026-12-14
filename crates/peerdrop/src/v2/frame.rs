@@ -145,7 +145,7 @@ impl Frames {
     }
 }
 
-/// The value of a field whose capability is not negotiated. There is none, so
+/// The value of a field whose capability this peer does not have. There is none, so
 /// only `null`, or no field, is read: passing over a value would change what
 /// the rest of the message means (§4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
