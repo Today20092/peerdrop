@@ -1,0 +1,183 @@
+"""The verification kit: what it says about good, broken and missing peers, and its matrix."""
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft202012Validator
+from peerdrop_kit import checks, matrix
+from peerdrop_kit.remote import FORGETFUL
+from peerdrop_kit.script import FOLDER
+
+HERE = Path(__file__).resolve().parent
+REPORT = json.loads((FOLDER / "../schema/conformance-report-v1.schema.json").read_text("utf-8"))
+SPEC = (FOLDER / "../peerdrop-v2.md").read_text("utf-8")
+GUIDE = (FOLDER / "../conformance.md").read_text("utf-8")
+
+
+def kit(*args, adapter):
+    command = [sys.executable, HERE.parent / "kit.py", *args, "--", "python", *map(str, adapter)]
+    run = subprocess.run(command, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+    return run.returncode, json.loads(run.stdout)
+
+
+def broken(how, role, *only):
+    only = [x for id in only for x in ("--only", id)]
+    return kit("--role", role, *only, adapter=[HERE / "broken_peer.py", how])
+
+
+@pytest.mark.parametrize(
+    "how, role, test_id, section, expected, actual",
+    [
+        ("wrong_trailer", "minimal-sender", "scenario.a_file_is_sent", "§1.1", "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f", "0" * 64),
+        ("downgrade", "minimal-sender", "scenario.a_token_is_not_dropped_for_a_minimal_peer", "§4.4", "code 0", "offer"),
+        ("false_saved", "minimal-receiver", "scenario.a_file_arrives", "§1.1", "a.txt", "{}"),
+        ("writes_over", "minimal-receiver", "paths.same_place_1", "§6.3", "6f74686572", "5 bytes"),
+        ("claims_a_download", "browser-peer", "scenario.a_file_arrives", "§1.1", "received", "saved"),
+    ],
+)  # fmt: skip
+def test_a_broken_peer_fails_and_the_report_says_how(how, role, test_id, section, expected, actual):
+    code, report = broken(how, role, test_id)
+    Draft202012Validator(REPORT).validate(report)
+    assert (code, report["verdict"]) == (1, "fail")
+    (check,) = report["checks"]
+    assert (check["test_id"], check["status"], check["spec_section"]) == (test_id, "fail", section)
+    assert check["reason"]
+    assert expected in json.dumps(check["expected"])
+    assert actual in json.dumps(check["actual"])
+    assert f"--only {test_id} " in check["next_command"]
+
+
+def test_the_next_command_runs_that_one_check_again():
+    _, report = broken("wrong_trailer", "minimal-sender", "scenario.a_file_is_sent", "scenario.a_declined_hello")
+    assert report["summary"] == {"pass": 1, "fail": 1, "unsupported": 0}
+    command = report["checks"][0]["next_command"]
+    # From another folder, as it is.
+    again = subprocess.run(command, shell=True, cwd=HERE, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+    assert again.returncode == 1, again.stderr
+    (check,) = json.loads(again.stdout)["checks"]
+    assert (check["test_id"], check["status"]) == ("scenario.a_file_is_sent", "fail")
+
+
+def test_a_good_peer_passes_what_it_has_and_the_rest_is_unsupported():
+    only = ("--only", "scenario.a_file_arrives", "--only", "vector.snapshot.*", "--only", "recovery.a_saved*")
+    code, report = kit("--role", "full-peer", *only, adapter=[HERE.parent / "adapters/python_peer.py"])
+    Draft202012Validator(REPORT).validate(report)
+    by_id = {c["test_id"]: c for c in report["checks"]}
+    assert code == (3 if report["summary"]["unsupported"] else 0)
+    assert by_id["scenario.a_file_arrives"]["status"] == "pass"
+    assert by_id["recovery.a_saved_file_is_there_after_a_crash"]["status"] == "pass"
+    assert not report["recovery"]["eligible"]  # only one of the two was run
+    assert report["verdict"] == "partial"
+
+
+def test_a_peer_that_remembers_nothing_is_no_broken_one():
+    lost = ("recovery.a_partial*", "scenario.a_cut_file_goes_on*", "scenario.a_saved_file_is_proved_w*", "scenario.a_changed_item*")
+    code, report = broken("forgetful", "minimal-receiver", *lost, "recovery.a_saved*")
+    assert (code, report["summary"]) == (3, {"pass": 1, "fail": 0, "unsupported": 4})
+    assert {c["reason"] for c in report["checks"] if c["status"] == "unsupported"} == {FORGETFUL}
+
+
+def test_an_adapter_that_does_not_work_is_no_result():
+    code, report = broken("no_adapter", "minimal-sender")
+    assert code == 2 and "it broke" in report["error"]
+
+
+def test_an_unknown_check_names_those_near_it():
+    code, report = broken("wrong_trailer", "minimal-sender", "scenario.a_file_is_snet")
+    assert code == 2 and "scenario.a_file_is_sent" in report["error"]
+
+
+# --- The matrix ---
+
+
+def test_every_rule_has_a_level_for_every_role_and_a_way_to_show_it():
+    assert len({r["id"] for r in matrix.RULES}) == len(matrix.RULES)
+    for rule in matrix.RULES:
+        assert list(rule["levels"]) == list(matrix.ROLES), rule["id"]
+        assert set(rule["levels"].values()) <= {"mandatory", "optional", "inapplicable"}, rule["id"]
+        assert rule["checks"] or "by_hand" in rule or "later" in rule, rule["id"]
+        if rule["checks"]:
+            for role, level in rule["levels"].items():
+                shown = matrix.checks_of(rule, role)
+                assert shown or level == "inapplicable", f"{rule['id']}: no check fits {role}"
+
+
+def test_every_section_with_a_must_has_a_rule():
+    # What is about the kit itself, or says how the rules are written.
+    others = {"3", "4", "5", "6", "7", "8", "9", "10", "12", "1", "1.1", "2"}
+    sections = set(re.findall(r"^#+ ([\d.]+?)\.? ", SPEC, re.M)) - others
+    covered = {r["section"][1:] for r in matrix.RULES}
+    # §11.1 and §11.2 are outside v2.0: the rule of §11 is that they stay off.
+    assert covered == sections - {"11.1", "11.2"}
+
+
+def test_every_check_shows_a_rule_and_every_pattern_finds_a_check():
+    lost = [c.id for c in checks.ALL if not any(matrix.proves(r, c) for r in matrix.RULES)]
+    assert not lost, "name these at the rule they show, in docs/protocol/conformance/rules-v2.json"
+    for rule in matrix.RULES:
+        for pattern in rule["checks"]:
+            one = {**rule, "checks": [pattern]}
+            assert any(matrix.proves(one, c) for c in checks.ALL), f"{rule['id']}: {pattern}"
+    assert len({c.id for c in checks.ALL}) == len(checks.ALL)
+
+
+def test_the_table_of_the_rules_is_fresh():
+    assert matrix.TABLE.read_text("utf-8") == matrix.table(), "run kit.py --write-docs"
+
+
+def test_the_guide_names_every_role_and_every_message_of_an_adapter():
+    ops = {"describe", "open", "answer", "send", "cancel", "unfinished", "forget", "grant", "revoke", "vector", "crash", "asked", "ended"}
+    assert not {n for n in ops | set(matrix.ROLES) if f"`{n}`" not in GUIDE}
+
+
+def test_the_report_can_name_every_section():
+    one = REPORT["$defs"]["section"]["pattern"]
+    assert not [x for x in [r["section"] for r in matrix.RULES] + [c.section for c in checks.ALL] if not re.search(one, x)]
+
+
+def judged(announced=(), **changed):
+    """The verdict on an agent-cli whose every check passed, but for `changed`."""
+    rules = []
+    for rule in matrix.RULES:
+        rule = {k: v for k, v in rule.items() if k != "later"}  # as if the kit were complete
+        results = {c.id: changed.get(rule["id"].replace(".", "_"), "pass") for c in checks.ALL}
+        rules.append(matrix.judge(rule, "agent-cli", set(announced), results))
+    return matrix.verdict(rules, set(announced))
+
+
+def test_what_binds_a_peer():
+    needed = {
+        r["capability"] for r in matrix.RULES
+        if "capability" in r and r["levels"]["agent-cli"] == "mandatory"
+    }  # fmt: skip
+    assert needed == {"token", "fetch", "delivery"}
+    assert judged(needed) == "pass"
+    # A mandatory rule that fails, or is not shown.
+    assert judged(needed, data_checked="fail") == "fail"
+    assert judged(needed, data_checked="unsupported") == "incomplete"
+    # Without a capability that the role must have.
+    assert judged(needed - {"token"}) == "incomplete"
+    # An optional rule may be left out, but not broken.
+    assert judged(needed, offer_pipe="unsupported") == "pass"
+    assert judged(needed, offer_pipe="fail") == "fail"
+    # An optional capability binds once it is announced.
+    assert judged(needed, manifest_digest="unsupported") == "pass"
+    assert judged(needed | {"paged_manifest"}, manifest_digest="unsupported") == "incomplete"
+
+
+def test_a_capability_that_the_kit_cannot_check_yet_is_never_a_pass():
+    for rule in matrix.RULES:
+        if "later" in rule:
+            announced = {rule["capability"]} if "capability" in rule else set()
+            results = dict.fromkeys((c.id for c in checks.ALL), "pass")
+            assert matrix.judge(rule, "full-peer", announced, results)["status"] == "unsupported"
+
+
+def test_a_browser_is_judged_by_the_storage_it_shows():
+    """No rule about recovery is closed to a browser (§6.8)."""
+    levels = {r["id"]: r["levels"] for r in matrix.RULES if r["id"].startswith("recovery.")}
+    assert "inapplicable" not in {v["browser-peer"] for v in levels.values()}

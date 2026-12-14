@@ -10,7 +10,7 @@ The files in [`fixtures/`](fixtures/) say, in JSON, what [the specification](pee
 | [`links.json`](fixtures/links.json), [`paths.json`](fixtures/paths.json) | Links and paths to take and to refuse                              | No              |
 | [`scenarios.json`](fixtures/scenarios.json)                              | Whole conversations, step by step. The script plays the other peer | Loopback only   |
 
-Version 2 has its own files, listed in [§12 of its specification](peerdrop-v2.md#12-vectors). [`scenarios-v2.json`](fixtures/scenarios-v2.json) has its conversations.
+To check a version 2 peer with one command, go to [Check a version 2 peer](#check-a-version-2-peer). Version 2 has its own files, listed in [§12 of its specification](peerdrop-v2.md#12-vectors). [`scenarios-v2.json`](fixtures/scenarios-v2.json) has its conversations.
 
 Everything above is deterministic: the same result each time, with no internet. A **live** test is a transfer between two programs on a real network. Its result also depends on that network, so it is run apart from these.
 
@@ -28,7 +28,7 @@ uv run --project interop/python python interop/python/live_v2.py --peer target/d
 
 ## Write a runner for the scenarios
 
-Each scenario has a `role`, which is what **your** implementation plays, a `setup` and `steps`. The script is the other side: it writes its own frames and streams, so that it can also break the rules. Ours are [`scenarios.rs`](../../crates/peerdrop/tests/scenarios.rs) and [`test_scenarios.py`](../../interop/python/tests/test_scenarios.py), with about 400 lines of Python.
+Each scenario has a `role`, which is what **your** implementation plays, a `setup` and `steps`. The script is the other side: it writes its own frames and streams, so that it can also break the rules. Ours are [`scenarios.rs`](../../crates/peerdrop/tests/scenarios.rs) and [`script.py`](../../interop/python/peerdrop_kit/script.py), with about 400 lines of Python.
 
 **Setup.** Everything is optional.
 
@@ -91,6 +91,102 @@ In every message, check also that no local path of yours is in it (§3.2).
 | `change`      | Writes other content into a file that was offered                                                                                                                                    |
 
 `content` may also be `{"hex": "..."}`. `asked` counts the offers that reached your person.
+
+## Check a version 2 peer
+
+The **verification kit** runs one command against your program, with no internet, and prints one JSON report. It plays the other peer over loopback: the conversations, the malformed frames, the limits and the paths of `fixtures/*-v2.json`, and it checks every message of your peer against the [schema](schema/peerdrop-v2.schema.json). It needs [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv run --project interop/python python interop/python/kit.py --role minimal-receiver -- YOUR_ADAPTER
+```
+
+| To check | Adapter |
+| --- | --- |
+| The `peerdrop` program | `python interop/python/adapters/peerdrop_cli.py target/debug/peerdrop` |
+| The Python implementation | `python interop/python/adapters/python_peer.py` |
+
+`--only TEST_ID` runs one check, or those of a pattern such as `'limits.*'`. `--report FILE` writes the report there and prints only its summary and failures. `--list` prints the checks of a role.
+
+### Roles
+
+| Role | What your peer claims |
+| --- | --- |
+| `minimal-sender` | It connects and sends. No capability is needed |
+| `minimal-receiver` | It is connected to and receives. No capability is needed |
+| `full-peer` | It sends and receives, with all seven capabilities |
+| `browser-peer` | A web page that sends and receives |
+| `agent-cli` | A program that works without a person: `token`, `fetch` and `delivery` are needed |
+
+[The table of rules](conformance/rules-v2.md) says for each rule and role whether it is **mandatory**, **optional** or **inapplicable**. Programs read [`rules-v2.json`](conformance/rules-v2.json). An optional capability that your peer announces binds it like a mandatory one: it has to work.
+
+**Recovery follows from what your peer does, not from its role.** The kit kills your peer and opens it again. `recovery.eligible` in the report is true only if a file that was called `saved` is still there, and a retry went on from the part that was kept. A browser that keeps its files in OPFS can show this like any other peer. A peer that hands its files off says so in `describe`: it has to answer `received`, and shows no recovery.
+
+### The report
+
+[`conformance-report-v1.schema.json`](schema/conformance-report-v1.schema.json) has every field.
+
+| Verdict | Exit | Meaning |
+| --- | --- | --- |
+| `pass` | 0 | Every rule that binds your peer was shown to hold. `by_hand` in `rules` lists what only a person can check |
+| `fail` | 1 | A check failed |
+| – | 2 | The kit could not run: the role, the check or the adapter is wrong |
+| `incomplete` | 3 | Nothing failed, but your peer, its adapter or the kit does not show a rule yet. `reason` says which |
+| `partial` | 0 or 3 | You used `--only`. 3 if a check was unsupported. It says nothing about the role |
+
+Every failed check says what to do next:
+
+```json
+{
+  "test_id": "scenario.a_file_is_sent",
+  "status": "fail",
+  "spec_section": "§1.1",
+  "reason": "the data stream (step 6: {\"on\": \"a\", \"receive\": ...})",
+  "expected": "100 bytes: 50444432...",
+  "actual": "100 bytes: 50444432...",
+  "next_command": "uv run --project ... kit.py --role minimal-sender --only scenario.a_file_is_sent -- ..."
+}
+```
+
+**Version 2 is not finished, so no peer passes yet as `full-peer` or `agent-cli`.** A rule with `later` in the matrix waits for the ticket that builds it, and is `unsupported` until the kit can check it.
+
+### Write an adapter
+
+An adapter is a program that drives your peer. The kit starts it once for each check, writes one JSON object per line on its stdin, and reads one per line from its stdout. Its stderr is shown if a check fails. [`python_peer.py`](../../interop/python/adapters/python_peer.py) is an example for a library, and [`peerdrop_cli.py`](../../interop/python/adapters/peerdrop_cli.py) one for a command.
+
+A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one of `{"result": {...}}`, `{"unsupported": "why"}` or `{"error": "what broke"}`. Say `unsupported` for what your peer cannot do: never make up a result.
+
+| `op` | Fields | What it does, and its result |
+| --- | --- | --- |
+| `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads |
+| `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox`, and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
+| `answer` | `question`, `accept`, `paths` | The person answers an `asked` event. With `paths`, they take only those |
+| `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token. `labels: false`: a meeting by code. Fields that do not apply are null |
+| `cancel` | `delivery_id` | The person stops the transfer |
+| `unfinished` | – | `files` and `bytes` of unfinished files on the disk now |
+| `grant` | `grant`, `target`, `expired`, `max_uses`, `max_total_bytes`, `peer`, `first_peer` | Issues a token, and returns its secret as `token` (`pdt_...`). `grant` is `push` into the folder `target`, or `pull` of the file `target`. The person is still asked about each push. `expired`: its time is over when you answer. The limits are null or false if there are none: uses, bytes, the one peer id, or only the first peer that uses it. Say `unsupported` for a limit that your peer does not have |
+| `revoke` | `token` | Ends that token at once |
+| `forget` | – | Your peer forgets every delivery, as it may do with old ones (§9.3), and keeps its unfinished files |
+| `vector` | `kind`, `input` | Computes one thing: `link`, `link_hints`, `fingerprint`, `labels`, `route`, `snapshot`, `token` or `proof`. [`checks.py`](../../interop/python/peerdrop_kit/checks.py) has the fields. `{"invalid": true}` refuses the input |
+| `crash` | – | Ends your peer and the adapter at once, as a crash would. No answer. The end of stdin means the same |
+
+Two lines come by themselves, `asked` and `ended`:
+
+| Event | Meaning |
+| --- | --- |
+| `{"event": "asked", "question": "..."}` | Your person is asked about an offer. `question` is a name of yours |
+| `{"event": "ended", "items": {"a.txt": "saved"}, "declined": null, "cancelled": false}` | What `send` tells its user. `items` has an end from §6.8 for each path, and `failed:` with the reason. Leave `declined` or `cancelled` out if your peer does not tell it |
+
+The kit reaches a peer only by a direct local address. A peer in a real browser needs a relay, so its adapter has to wait for [#27](https://github.com/Today20092/peerdrop/issues/27).
+
+### Add a check
+
+1. **A conversation:** add it to `scenarios_v2.py`. It is a check named `scenario.NAME` by itself. **A vector:** a new case in a fixture file that the kit reads is a check too. Anything else goes into `checks.py`.
+2. Name the check at the rule it shows, in `checks` of `rules-v2.json`. A test fails until you do.
+3. When a rule is fully covered, delete its `later`. Then run `uv run --project interop/python python interop/python/kit.py --write-docs`.
+4. If the peer has to do something new, such as pause, add an `op` to `remote.py`, to both adapters and to the table above. Until then the check is `unsupported`.
+5. `adapters/python_peer.py` says `unsupported` for every vector that has no v2 code. Add yours to its `vector`.
+
+The kit keeps out of the peer what it should find by itself: capabilities come from the peer's `hello`. `tests/broken_peer.py` breaks a peer on purpose, and `tests/test_kit.py` proves that the kit notices.
 
 ## Which test proves which rule
 
