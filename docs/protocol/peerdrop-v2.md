@@ -1176,4 +1176,6 @@ number = word mod 1000000, as 6 digits, written 000-000
 | [`paths-v2.json`](fixtures/paths-v2.json) | Paths to take and to refuse (§6.3) |
 | [`spake2-v2.json`](fixtures/spake2-v2.json) | The experiment of §11.2: key schedule, points, codes, numbers and messages. Partly published, partly self-generated. Not part of v2.0 |
 
+[`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
+
 The schema cannot compare two fields or two messages. The `semantic` list of `control-v2.json` holds messages that pass the schema and are malformed all the same, and `not_negotiated` those that need a capability. Regenerate everything with `uv run docs/protocol/fixtures/generate_v2.py`, then the conversations with `uv run docs/protocol/fixtures/scenarios_v2.py`, and the Bao file with `PEERDROP_WRITE_VECTORS=1 cargo test -p peerdrop --test v2_bao`.
