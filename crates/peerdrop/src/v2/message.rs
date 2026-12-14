@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::frame::code;
 use super::{
     Accept, Cancel, Complete, Decline, DeliveryCheck, DeliveryStatus, Hello, Offer, PakeConfirm,
-    PakeShare, Progress, capability,
+    PakeShare, Pause, Progress, capability,
 };
 use crate::wire::{MAX_INTEGER, valid_id};
 
@@ -22,6 +22,7 @@ pub enum Message {
     Accept(Accept),
     Decline(Decline),
     Progress(Progress),
+    Pause(Pause),
     Cancel(Cancel),
     Complete(Complete),
     DeliveryCheck(DeliveryCheck),
@@ -98,9 +99,15 @@ impl Message {
             _ => false,
         };
         let delivery = matches!(self, Self::DeliveryCheck(_) | Self::DeliveryStatus(_));
+        let pause = match self {
+            Self::Pause(_) => true,
+            Self::Cancel(cancel) => cancel.item_ids.is_some(),
+            _ => false,
+        };
         let needs = [
             (capability::PAGED_MANIFEST, paged),
             (capability::DELIVERY, delivery),
+            (capability::PAUSE, pause),
         ];
         let needs = needs.iter().filter(|(_, needed)| *needed);
         needs.map(|(name, _)| *name).collect()
@@ -115,6 +122,7 @@ impl Message {
             Self::Accept(accept) => accept.valid(),
             Self::Decline(decline) => decline.valid(),
             Self::Progress(progress) => progress.valid(),
+            Self::Pause(pause) => pause.valid(),
             Self::Cancel(cancel) => cancel.valid(),
             Self::Complete(complete) => complete.valid(),
             Self::ManifestAck(ack) => ack.valid(),

@@ -117,6 +117,10 @@ impl Here {
         for (item, plain) in offer.items.iter().zip(offered) {
             let result = known.result(&item.id).filter(|r| r.arrived());
             let Some(result) = result else {
+                if known.dropped(&item.id) {
+                    let result = ItemResult::new(&item.id, Status::Cancelled);
+                    here.settled.insert(item.id.clone(), result);
+                }
                 continue;
             };
             let digest = known.digest(&item.id);
@@ -319,7 +323,9 @@ impl Serving<'_> {
                     {
                         break next;
                     }
-                    Ok(Message::Cancel(c)) if c.transfer_id == offer.transfer_id => {
+                    Ok(Message::Cancel(c))
+                        if c.transfer_id == offer.transfer_id && c.item_ids.is_none() =>
+                    {
                         return Ok(Listed::Ended(Handled::Over));
                     }
                     Ok(Message::Progress(p)) if p.transfer_id == offer.transfer_id => {}
@@ -473,7 +479,7 @@ impl Serving<'_> {
             sender: negotiated.labels().into(),
             delivery_id: offer.delivery().to_owned(),
             items: take.clone(),
-            already_here: here.settled.len() + here.prove.len(),
+            already_here: here.settled.values().filter(|r| r.arrived()).count() + here.prove.len(),
             token: None,
             met_by_code: self.number.clone(),
             conn: self.conn.clone(),
@@ -507,7 +513,9 @@ impl Serving<'_> {
                 heard = self.control.hear_short() => match heard {
                     // The offer is dropped, and nothing is answered (§6.7,
                     // rule 4).
-                    Ok(Message::Cancel(c)) if c.transfer_id == offer.transfer_id => {
+                    Ok(Message::Cancel(c))
+                        if c.transfer_id == offer.transfer_id && c.item_ids.is_none() =>
+                    {
                         return Ok(Asked::Withdrawn);
                     }
                     Ok(Message::Progress(p)) if p.transfer_id == offer.transfer_id => {}

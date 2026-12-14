@@ -18,7 +18,7 @@ class Control:
     def __init__(self, bi):
         self._send, self._recv, self._next = bi.send(), bi.recv(), None
         self.limits = frames.GREETING
-        self.negotiated = None
+        self.negotiated = None  # until both hellos are over
         self.lists = True  # whether a message with a list may come next (§3.1)
 
     def greeted(self, negotiated):
@@ -33,6 +33,27 @@ class Control:
         except iroh.IrohError as e:
             raise Lost from e
 
+    def has(self, capability) -> bool:
+        """Whether both peers have it (§4.3)."""
+        return bool(self.negotiated) and self.negotiated.has(capability)
+
+    async def say_stop(self, transfer, stop):
+        """Says a stop, in as many messages as it takes."""
+        for message in stop.messages(transfer, self.limits):
+            await self.say(message)
+
+    async def advise(self, board) -> bool:
+        """Says what is new on `board`, if it is time. False for a peer that no longer reads:
+        advice must not hold up the deadlines."""
+        with suppress(Lost):  # a connection that is gone says so itself
+            if progress := board.next():
+                try:
+                    async with asyncio.timeout(frames.FIRST_MESSAGE):
+                        await self.say(progress)
+                except TimeoutError:
+                    return False
+        return True
+
     async def _read(self) -> dict:
         def largest():
             return max(self.limits) if self.lists else self.limits.control
@@ -41,11 +62,11 @@ class Control:
             payload = await frames.read_frame(self._recv.read, largest)
         except (iroh.IrohError, EOFError) as e:
             raise Lost from e
-        message, both = decode(payload, self.limits), self.negotiated
-        if not all(both and both.has(name) for name in needs(message)):
+        message = decode(payload, self.limits)
+        if not all(self.has(name) for name in needs(message)):
             raise Malformed("nobody agreed on this")  # never read as if it were not there (§4.3)
-        if both and message["type"] in frames.LIST_TYPES:
-            if len(message.get("items", ())) > both.limits["max_items_per_page"]:
+        if self.negotiated and message["type"] in frames.LIST_TYPES:
+            if len(message.get("items", ())) > self.negotiated.limits["max_items_per_page"]:
                 raise Malformed("more items than this peer takes")
         return message
 
@@ -140,10 +161,10 @@ async def race(**works):
         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
-async def stands_still(count, seconds):
-    """Returns once `count()` has been the same for this long."""
+async def stands_still(count, patience):
+    """Returns once `count()` has been the same for `patience()` seconds."""
     last, since = count(), time.monotonic()
-    while time.monotonic() - since < seconds:
+    while time.monotonic() - since < patience():
         await asyncio.sleep(1)
         if (now := count()) != last:
             last, since = now, time.monotonic()

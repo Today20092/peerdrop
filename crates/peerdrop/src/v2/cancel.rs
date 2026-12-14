@@ -1,8 +1,9 @@
-//! `cancel` of a whole transfer (§6.7).
+//! `cancel` (§6.7).
 
 use serde::{Deserialize, Serialize};
 
-use super::frame::{Never, code};
+use super::frame::code;
+use super::pause::valid_selection;
 use crate::wire::valid_id;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -10,9 +11,9 @@ pub struct Cancel {
     pub transfer_id: String,
     #[serde(deserialize_with = "code")]
     pub reason: CancelReason,
-    /// Needs `pause`.
-    #[serde(default, skip_serializing)]
-    item_ids: Option<Never>,
+    /// `None` is the whole transfer. Anything else needs `pause`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +37,6 @@ impl Cancel {
     }
 
     pub(crate) fn valid(&self) -> bool {
-        valid_id(&self.transfer_id)
+        valid_id(&self.transfer_id) && valid_selection(self.item_ids.as_deref())
     }
 }

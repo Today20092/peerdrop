@@ -957,6 +957,7 @@ fn result_end(result: &ItemResult) -> (&'static str, Option<String>) {
         Status::Received => "received",
         Status::Skipped => "skipped",
         Status::Cancelled => "cancelled",
+        Status::Paused => "paused",
         _ => "failed",
     };
     (status, result.reason.map(wire_name))

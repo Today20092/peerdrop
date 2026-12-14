@@ -42,21 +42,24 @@ fn needs(message: &Value) -> Vec<&'static str> {
     let kind = text(message, "type");
     let paged = kind == "manifest_ack" || !message["page_index"].is_null();
     let delivery = ["delivery_check", "delivery_status"].contains(&kind);
-    let needs = [("paged_manifest", paged), ("delivery", delivery)];
+    let pause = kind == "pause" || !message["item_ids"].is_null();
+    let needs = [
+        ("paged_manifest", paged),
+        ("delivery", delivery),
+        ("pause", pause),
+    ];
     let needs = needs.into_iter().filter(|(_, needed)| *needed);
     needs.map(|(name, _)| name).collect()
 }
 
 /// What needs a capability that is not here.
 fn is_not_here(message: &Value) -> bool {
-    const TYPES: [&str; 4] = ["profile", "fetch", "range_request", "pause"];
+    const TYPES: [&str; 3] = ["profile", "fetch", "range_request"];
     let ranges = |items: &Value| {
         let mut items = items.as_array().into_iter().flatten();
         items.any(|i| !i["ranges"].is_null())
     };
-    TYPES.contains(&text(message, "type"))
-        || !message["item_ids"].is_null()
-        || ranges(&message["items"])
+    TYPES.contains(&text(message, "type")) || ranges(&message["items"])
 }
 
 /// `message` as it is written again: without `null`s and unknown fields, and
@@ -95,7 +98,7 @@ fn control_messages() {
         let again: Value = serde_json::from_slice(&again[4..]).unwrap();
         // Codes and kinds of a later version read as their fallback.
         let later = message.to_string().contains("later") || name.contains("unknown item kind");
-        if !later && !name.contains("paused") && !name.contains("unknown fields") {
+        if !later && !name.contains("unknown fields") {
             assert_eq!(again, as_written(message), "{name}");
             written += 1;
         }
@@ -133,12 +136,8 @@ fn control_messages() {
                 assert_eq!(case["result"], "token_invalid");
                 assert!(offer.auth.is_some());
             }
-            Ok(message) if case["capability"] == "paged_manifest" => {
-                assert_eq!(message.needs(), ["paged_manifest"]);
-            }
-            Ok(message) if case["capability"] == "delivery" => {
-                assert!(message.needs().contains(&"delivery"));
-            }
+            // This peer knows it, and `session` refuses it from one that does not.
+            Ok(known) => assert!(known.needs().contains(&text(case, "capability"))),
             // A `fetch` has no answer either, as nothing can be fetched.
             read => assert_eq!(read, Err(WireError::Malformed), "{message}"),
         }

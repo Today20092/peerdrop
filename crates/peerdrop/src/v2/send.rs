@@ -13,21 +13,22 @@ use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncReadExt;
 
 use super::complete::Known;
-use super::frame::{NO_CHANGE, data_deadline};
+use super::frame::{HASHING, NO_CHANGE, data_deadline};
 use super::paging::Gathered;
+use super::progress::{Board, Told};
 use super::route::{Ours, Permissions, lost};
 use super::session::{Control, Quiet};
 use super::{
     Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
-    ItemKind, Limits, Message, Mode, Offer,
+    ItemKind, Limits, Message, Mode, Offer, capability,
 };
-use crate::control::{self, Canceller, Error, Event, Events, LAST_WORD, Meter};
+use crate::control::{self, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter, Stop};
 use crate::send::{CHUNK, NotSent, SendEnd, SendReport, Sent, Source, Start};
 use crate::wire::{DeclineReason, FailReason, ItemResult, WireError};
 
 /// How long a withdrawn offer keeps its stream for an `accept` that was
 /// already on its way (§6.7, rule 4).
-const CROSSING: Duration = Duration::from_secs(1);
+pub(super) const CROSSING: Duration = Duration::from_secs(1);
 
 pub(crate) struct Run<'a> {
     pub(crate) conn: &'a Connection,
@@ -83,13 +84,23 @@ enum Answer {
     Declined(DeclineReason),
 }
 
+/// What the receiver says of an accepted transfer.
+enum Word {
+    Ended(Vec<ItemResult>),
+    /// It stopped items, or all, and their results follow.
+    Stop(Stop),
+}
+
 /// What became of the items so far.
 #[derive(Default)]
 struct Ledger {
     /// The accepted items, and whether each was sent whole.
     whole: HashMap<String, bool>,
     results: Vec<ItemResult>,
-    cancelled: bool,
+    /// What either side stopped, and what this side did on its own, as the
+    /// receiver has no `pause`.
+    stops: Canceller,
+    skips: Canceller,
 }
 
 /// The pages of the receiver's answers so far. Kept apart from what reads
@@ -129,30 +140,37 @@ impl Run<'_> {
             Ok(Some(reason)) => return self.declined(reason),
             Err(error) => return self.nothing_sent(SendEnd::NotDelivered, Some(error)),
         }
-        let patience = sleep(self.answer_within);
-        let why = tokio::select! {
-            biased;
-            answer = self.answer() => return match answer {
-                Ok(Answer::Accept(accept)) => {
-                    self.events.emit(Event::Accepted);
-                    self.stream(&accept).await
-                }
-                Ok(Answer::Complete(results)) => self.completed(results),
-                Ok(Answer::Declined(reason)) => self.declined(reason),
-                // Results without an `accept` are of an earlier attempt, and
-                // so are those that got lost.
-                Err(error) if !self.heard.complete.is_empty() => {
-                    self.retry = true;
-                    let ledger = Ledger {
-                        results: std::mem::take(&mut self.heard.complete.entries),
-                        ..Ledger::default()
-                    };
-                    self.report(&ledger, Some(error))
-                }
-                Err(error) => self.nothing_sent(SendEnd::NotDelivered, Some(error)),
-            },
-            () = cancel.cancelled() => Error::Cancelled,
-            () = patience => Error::Timeout,
+        let sizes = self.offer.items.iter().map(|i| (i.id.clone(), i.size));
+        let mut told = Told::of(sizes);
+        let mut until = Instant::now() + self.answer_within;
+        let why = loop {
+            // What it has already may take the receiver longer to hash than a
+            // person gets: that has a clock of its own (§3.4).
+            let before = told.total();
+            let patience = sleep(until.saturating_duration_since(Instant::now()));
+            tokio::select! {
+                biased;
+                answer = self.answer(&mut told) => match answer {
+                    Ok(Some(answer)) => return self.answered(answer).await,
+                    Ok(None) if told.total() > before => {
+                        until = until.max(Instant::now() + HASHING);
+                    }
+                    Ok(None) => {}
+                    // Results without an `accept` are of an earlier attempt,
+                    // and so are those that got lost.
+                    Err(error) if !self.heard.complete.is_empty() => {
+                        self.retry = true;
+                        let ledger = Ledger {
+                            results: std::mem::take(&mut self.heard.complete.entries),
+                            ..Ledger::default()
+                        };
+                        return self.report(&ledger, Some(error));
+                    }
+                    Err(error) => return self.nothing_sent(SendEnd::NotDelivered, Some(error)),
+                },
+                () = cancel.cancelled() => break Error::Cancelled,
+                () = patience => break Error::Timeout,
+            }
         };
         self.withdraw(why).await
     }
@@ -203,30 +221,14 @@ impl Run<'_> {
         Ok(None)
     }
 
-    /// The receiver's answer. A `progress` while a person decides is only
-    /// advice.
-    async fn answer(&mut self) -> Result<Answer, Error> {
-        loop {
-            match self.control.hear().await? {
-                Message::Accept(accept) => {
-                    if let Some(items) = self.accepted(accept)? {
-                        return Ok(Answer::Accept(items));
-                    }
-                }
-                Message::Complete(complete) if self.heard.accept.is_empty() => {
-                    if let Some(results) = self.ended(complete)? {
-                        return Ok(Answer::Complete(results));
-                    }
-                }
-                Message::Decline(decline)
-                    if self.heard.is_empty()
-                        && decline.transfer_id.as_ref() == Some(&self.offer.transfer_id) =>
-                {
-                    return Ok(Answer::Declined(decline.reason));
-                }
-                Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {}
-                _ => return Err(Error::Unexpected),
+    async fn answered(self, answer: Answer) -> SendReport {
+        match answer {
+            Answer::Accept(accept) => {
+                self.events.emit(Event::Accepted);
+                self.stream(&accept).await
             }
+            Answer::Complete(results) => self.completed(results),
+            Answer::Declined(reason) => self.declined(reason),
         }
     }
 
@@ -260,6 +262,28 @@ impl Run<'_> {
         Ok(last.then(|| std::mem::take(&mut heard.entries)))
     }
 
+    /// The receiver's answer, or `None` for a part of it, and for a `progress`,
+    /// which is only advice.
+    async fn answer(&mut self, told: &mut Told) -> Result<Option<Answer>, Error> {
+        match self.control.hear().await? {
+            Message::Accept(accept) => Ok(self.accepted(accept)?.map(Answer::Accept)),
+            Message::Complete(complete) if self.heard.accept.is_empty() => {
+                Ok(self.ended(complete)?.map(Answer::Complete))
+            }
+            Message::Decline(decline)
+                if self.heard.is_empty()
+                    && decline.transfer_id.as_ref() == Some(&self.offer.transfer_id) =>
+            {
+                Ok(Some(Answer::Declined(decline.reason)))
+            }
+            Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {
+                told.hear(&progress);
+                Ok(None)
+            }
+            _ => Err(Error::Unexpected),
+        }
+    }
+
     async fn say_cancel(&mut self, reason: CancelReason) {
         let cancel = Message::Cancel(Cancel::new(&self.offer.transfer_id, reason));
         let said = self.control.say(&cancel);
@@ -273,15 +297,22 @@ impl Run<'_> {
             _ => CancelReason::UserCancelled,
         })
         .await;
-        match timeout(CROSSING, self.answer()).await {
+        let answer = async {
+            loop {
+                if let Some(answer) = self.answer(&mut Told::default()).await? {
+                    return Ok::<_, Error>(answer);
+                }
+            }
+        };
+        match timeout(CROSSING, answer).await {
             // They crossed. No stream is opened, and the receiver still says
             // how each item ended.
             Ok(Ok(Answer::Accept(accept))) => {
                 let mut ledger = self.ledger(&accept);
-                ledger.cancelled = true;
+                ledger.stops.cancel();
                 let results = async {
                     loop {
-                        if let Some(results) = self.word().await? {
+                        if let Word::Ended(results) = self.word(&mut Told::default()).await? {
                             return Ok(results);
                         }
                     }
@@ -322,21 +353,20 @@ impl Run<'_> {
         }
     }
 
-    /// The receiver's next word on an accepted transfer: its results, or
-    /// `None` for a cancel, which they follow. Safe to drop and call again.
-    async fn word(&mut self) -> Result<Option<Vec<ItemResult>>, Error> {
+    /// The receiver's next word on an accepted transfer. Safe to drop and call
+    /// again.
+    async fn word(&mut self, told: &mut Told) -> Result<Word, Error> {
         loop {
             match self.control.hear().await? {
                 Message::Complete(complete) => {
                     if let Some(results) = self.ended(complete)? {
-                        return Ok(Some(results));
+                        return Ok(Word::Ended(results));
                     }
                 }
-                Message::Cancel(cancel) if cancel.transfer_id == self.offer.transfer_id => {
-                    return Ok(None);
+                Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {
+                    told.hear(&progress);
                 }
-                Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {}
-                _ => return Err(Error::Unexpected),
+                stop => return Ok(Word::Stop(Stop::heard(stop, &self.offer)?)),
             }
         }
     }
@@ -358,7 +388,17 @@ impl Run<'_> {
         });
         let total = total.sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
-        let stop = Canceller::default();
+        // The streams of `stops` are reset. Without `pause` no message says why,
+        // so the items of `skips` end like a source that fails (§7.6).
+        let stops = ledger.stops.clone();
+        let skips = ledger.skips.clone();
+        let can_pause = self.control.has(capability::PAUSE);
+        let board = Board::new(&self.offer.transfer_id);
+        let mut told = Told::of(
+            files
+                .iter()
+                .map(|(at, _)| (items[*at].id.clone(), items[*at].size)),
+        );
         let slots = self.limits.max_concurrent_streams as usize;
         let transfer_id = self.offer.transfer_id.clone();
         // Each file starts only when its turn comes: there can be very many.
@@ -366,6 +406,7 @@ impl Run<'_> {
         let mut jobs = FuturesUnordered::new();
         let mut sending = true;
         let mut ended = 0;
+        let mut seen = 0;
         let mut quiet = Quiet::new();
         let mut look = n0_future::time::interval(Quiet::STEP);
         let deadline = sleep(LAST_WORD);
@@ -375,34 +416,39 @@ impl Run<'_> {
         let lost = lost(conn, self.ours, |path| routes.payload_on(path));
         tokio::pin!(lost);
         let error = loop {
-            let stopping = ledger.cancelled;
-            while !stopping && jobs.len() < slots {
+            let stopping = stops.halt();
+            while stopping.is_none() && jobs.len() < slots {
                 let Some((at, want)) = files.next() else {
                     break;
                 };
                 let item = self.offer.items[at].clone();
                 let source = self.sources.get(&item.id).cloned();
-                let (conn, stop, meter) = (self.conn, stop.token(), &meter);
-                let transfer_id = &transfer_id;
+                let (conn, transfer_id) = (self.conn, &transfer_id);
+                let way = Way {
+                    stop: stops.token(),
+                    skip: skips.token(),
+                    meter: &meter,
+                    board: &board,
+                };
                 jobs.push(async move {
-                    let sent =
-                        send_file(conn, transfer_id, &item, want, source, &stop, meter).await;
+                    let sent = send_file(conn, transfer_id, &item, want, source, &way).await;
+                    way.board.ended(&item.id);
                     (item.id, sent.is_ok())
                 });
             }
             tokio::select! {
                 biased;
                 error = &mut lost => break Some(error),
-                heard = self.word() => match heard {
-                    Ok(Some(results)) => {
+                heard = self.word(&mut told) => match heard {
+                    Ok(Word::Ended(results)) => {
                         ledger.results = results;
                         break None;
                     }
-                    Ok(None) if stopping => {}
-                    Ok(None) => {
-                        ledger.cancelled = true;
-                        stop.cancel();
-                        deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                    Ok(Word::Stop(stop)) => {
+                        if stop.items.is_none() && stopping.is_none() {
+                            deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                        }
+                        stops.stop(stop);
                     }
                     Err(error) => break Some(error),
                 },
@@ -416,15 +462,40 @@ impl Run<'_> {
                         self.events.emit(Event::AllSent);
                     }
                 },
-                () = cancel.cancelled(), if !stopping => {
-                    ledger.cancelled = true;
-                    stop.cancel();
-                    self.say_cancel(CancelReason::UserCancelled).await;
-                    deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                stop = cancel.next(&mut seen), if stopping != Some(Halt::Cancel) => {
+                    // Only a cancel still goes behind a pause of it all.
+                    let late = stopping.is_some() && stop.halt != Halt::Cancel;
+                    let Some(stop) = stop.within(&self.offer).filter(|_| !late) else {
+                        continue;
+                    };
+                    let whole = stop.items.is_none();
+                    if !can_pause && stop.halt != Halt::Cancel && whole {
+                        stops.stop(stop);
+                        break Some(Error::Paused);
+                    }
+                    if !can_pause && !whole {
+                        skips.stop(stop);
+                        continue;
+                    }
+                    if whole && stopping.is_none() {
+                        deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                    }
+                    stops.stop(stop.clone());
+                    // A connection that is gone says so itself.
+                    let said = self.control.say_stop(&transfer_id, &stop);
+                    if timeout(LAST_WORD, said).await.is_err() {
+                        break Some(Error::Timeout);
+                    }
                 }
-                () = &mut deadline, if stopping => break Some(Error::Timeout),
-                _ = look.tick(), if !stopping => {
-                    if quiet.at(meter.done() + ended) >= NO_CHANGE {
+                () = &mut deadline, if stopping.is_some() => break Some(Error::Timeout),
+                _ = look.tick(), if stopping.is_none() => {
+                    // A connection that is gone says so itself, after what it
+                    // still brought.
+                    if matches!(self.control.advise(&board).await, Err(Error::Timeout)) {
+                        break Some(Error::Timeout);
+                    }
+                    let changes = meter.done() + ended + board.changes() + told.total();
+                    if quiet.at(changes) >= NO_CHANGE {
                         break Some(Error::Timeout);
                     }
                 }
@@ -457,12 +528,12 @@ impl Run<'_> {
                 item,
                 whole: ledger.whole.get(&item.id).copied(),
                 result: results.get(item.id.as_str()).copied(),
-                cancelled: ledger.cancelled,
+                halt: (ledger.stops.halt_of(&item.id)).or_else(|| ledger.skips.halt_of(&item.id)),
                 retry: self.retry,
             };
             sent.end = known.claim();
         }
-        report.cancelled = ledger.cancelled;
+        report.cancelled = ledger.stops.halt() == Some(Halt::Cancel);
         report
     }
 
@@ -508,22 +579,39 @@ impl Drop for Unfinished {
     }
 }
 
+/// What a file's stream listens to, and what hears of it.
+struct Way<'a> {
+    /// Resets it.
+    stop: control::Cancel,
+    /// Ends it early.
+    skip: control::Cancel,
+    meter: &'a Meter,
+    board: &'a Board,
+}
+
 async fn send_file(
     conn: &Connection,
     transfer_id: &str,
     item: &Item,
     want: &AcceptItem,
     source: Option<Source>,
-    stop: &control::Cancel,
-    meter: &Meter,
+    way: &Way<'_>,
 ) -> Result<(), NotSent> {
+    let meter = way.meter;
     let mut stream = Unfinished(None);
     let sending = async {
         let opened = conn.open_uni().await.map_err(|_| NotSent)?;
         let out = stream.0.insert(opened);
         let prefix = want.prefix_blake3.as_deref();
         let start = match &source {
-            Some(source) => Start::find(source, want.offset.unwrap_or(0), prefix).await,
+            Some(source) => {
+                let hashed = |n| way.board.hashed(&item.id, item.size.unwrap_or(n), n);
+                tokio::select! {
+                    biased;
+                    () = way.skip.halted(&item.id) => Err(NotSent),
+                    start = Start::find(source, want.offset.unwrap_or(0), prefix, &hashed) => start,
+                }
+            }
             None => Err(NotSent),
         };
         let offset = start.as_ref().map_or(0, |start| start.offset);
@@ -541,7 +629,11 @@ async fn send_file(
         let sent = match start {
             Ok(start) => {
                 meter.resumed(offset);
-                send_body(out, body_len, start, meter).await
+                tokio::select! {
+                    biased;
+                    () = way.skip.halted(&item.id) => Err(NotSent),
+                    sent = send_body(out, body_len, start, meter) => sent,
+                }
             }
             Err(not_sent) => Err(not_sent),
         };
@@ -551,7 +643,7 @@ async fn send_file(
     };
     let sent = tokio::select! {
         biased;
-        () = stop.cancelled() => return Err(NotSent),
+        () = way.stop.halted(&item.id) => return Err(NotSent),
         sent = sending => sent,
     };
     // Finished: dropping it now must not reset it.

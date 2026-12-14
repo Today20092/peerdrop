@@ -19,7 +19,8 @@
 //! | `accept` | §6.4 `accept` and `decline` |
 //! | `manifest` | §6.5 offers in pages: cutting, checking and keeping them |
 //! | `paging` | §6.5 answers in pages |
-//! | `progress` | §6.6 |
+//! | `progress` | §6.6 what each side tells, and hears, of the work |
+//! | `pause` | §6.6, and the selected items of §6.7 |
 //! | `cancel` | §6.7 |
 //! | `complete` | §6.8 results, and what a sender may claim |
 //! | `status` | §9.5 what became of a delivery |
@@ -41,8 +42,8 @@
 //! [`Negotiated::require`] before an operation that can't do without it.
 //! `Negotiated` is at hand on both sides and keeps both `hello`s.
 //!
-//! Beyond the baseline, this peer lists `paged_manifest`. A request that needs
-//! another capability fails before anything is offered (§4.4).
+//! Beyond the baseline, this peer has what the registry says `true` to. A
+//! request that needs anything else fails before it is offered (§4.4).
 //!
 //! The exchange of §11.2 is an experiment, off unless `Host::short_code` or
 //! `Node::connect_by_code` turns it on, and its cryptography has had no
@@ -67,6 +68,7 @@ mod negotiated;
 mod offer;
 mod paging;
 mod pake;
+mod pause;
 mod progress;
 mod receive;
 pub(crate) mod route;
@@ -95,6 +97,7 @@ pub use message::{ManifestAck, Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
 pub use paging::{Gathered, Paging};
+pub use pause::{Pause, PauseReason};
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 #[cfg(not(target_family = "wasm"))]

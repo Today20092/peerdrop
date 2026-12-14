@@ -5,8 +5,9 @@ use std::time::Duration;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use n0_future::time::Instant;
 
+use super::progress::Board;
 use super::{Close, FrameLimits, Frames, GREETING, Message, Negotiated};
-use crate::control::{Error, REPLY_TIMEOUT};
+use crate::control::{Error, REPLY_TIMEOUT, Stop};
 use crate::wire::WireError;
 
 /// One end of control stream 0.
@@ -46,6 +47,31 @@ impl Control {
         self.negotiated = Some(negotiated.clone());
     }
 
+    /// Whether both peers have `capability` (§4.3).
+    pub(crate) fn has(&self, capability: &str) -> bool {
+        let negotiated = self.negotiated.as_ref();
+        negotiated.is_some_and(|negotiated| negotiated.has(capability))
+    }
+
+    /// Says a wish to stop, in as many messages as it takes.
+    pub(crate) async fn say_stop(&mut self, transfer_id: &str, stop: &Stop) -> Result<(), Error> {
+        for message in stop.messages(transfer_id, self.limits) {
+            self.say(&message).await?;
+        }
+        Ok(())
+    }
+
+    /// Says what is new on `board`, if it is time. A peer that no longer reads
+    /// gives an [`Error::Timeout`]: advice must not hold up the deadlines.
+    pub(crate) async fn advise(&mut self, board: &Board) -> Result<(), Error> {
+        let Some(progress) = board.next() else {
+            return Ok(());
+        };
+        n0_future::time::timeout(REPLY_TIMEOUT, self.say(&progress))
+            .await
+            .map_err(|_| Error::Timeout)?
+    }
+
     pub(crate) async fn say(&mut self, message: &Message) -> Result<(), Error> {
         let frame = message.frame(self.limits)?;
         self.send.write_all(&frame).await.map_err(Error::connection)
@@ -65,17 +91,11 @@ impl Control {
     async fn hear_within(&mut self, limits: FrameLimits) -> Result<Message, Error> {
         loop {
             if let Some(message) = self.frames.next(limits)? {
-                let both = |capability: &&str| {
-                    let negotiated = self.negotiated.as_ref();
-                    negotiated.is_some_and(|n| n.has(capability))
-                };
-                let most = self
-                    .negotiated
-                    .as_ref()
-                    .map(|n| n.limits().max_items_per_page);
+                let negotiated = self.negotiated.as_ref();
+                let most = negotiated.map(|n| n.limits().max_items_per_page);
                 let too_many = most.is_some_and(|most| message.listed() as u64 > most);
                 // Never read as if it were not there (§4.3).
-                if too_many || !message.needs().iter().all(both) {
+                if too_many || !message.needs().iter().all(|needed| self.has(needed)) {
                     return Err(WireError::Malformed.into());
                 }
                 return Ok(message);
@@ -136,7 +156,7 @@ pub(crate) struct Quiet {
 
 impl Quiet {
     /// How often to look.
-    pub(crate) const STEP: Duration = Duration::from_secs(1);
+    pub(crate) const STEP: Duration = Duration::from_millis(250);
 
     pub(crate) fn new() -> Self {
         Self {
