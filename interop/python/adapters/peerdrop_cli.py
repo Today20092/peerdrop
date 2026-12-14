@@ -12,7 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from peerdrop_kit.adapter import Unsupported, event, serve
+from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 
 SENT = "kit"  # the id of the one transfer that it starts
@@ -92,6 +92,7 @@ class Adapter:
         for item in items.get("not_arrived", ()):
             why = f":{item['reason']}" if item["status"] == "failed" else ""
             ends[item["path"]] = item["status"] + why
+        ends |= dict.fromkeys(said.get("unconfirmed", ()), "unconfirmed")
         more = {}
         if sending.returncode == 7:
             more["cancelled"] = True
@@ -103,8 +104,7 @@ class Adapter:
         self.tasks.append(asyncio.create_task(self.command("cancel", delivery_id or self.sent)))
 
     async def unfinished(self):
-        parts = [p.stat().st_size for p in self.inbox.rglob(f"{rules.PARTIALS}/*")]
-        return {"files": len(parts), "bytes": sum(parts)}
+        return unfinished(self.inbox)
 
     async def vector(self, kind, input):
         raise Unsupported(f"the `peerdrop` command does not show how it computes a `{kind}`")

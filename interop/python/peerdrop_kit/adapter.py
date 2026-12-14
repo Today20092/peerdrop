@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import threading
+from contextlib import suppress
 
 
 class Unsupported(Exception):
@@ -17,6 +18,16 @@ class Unsupported(Exception):
 
 def event(name, **more):
     print(json.dumps({"event": name, **more}), flush=True)
+
+
+def unfinished(inbox) -> dict:
+    """Both implementations here keep unfinished files in folders of this name."""
+    sizes = []
+    for part in inbox.rglob(".peerdrop-partial/**/*"):
+        with suppress(FileNotFoundError):  # it just got its final name
+            if part.is_file():
+                sizes.append(part.stat().st_size)
+    return {"files": len(sizes), "bytes": sum(sizes)}
 
 
 async def serve(adapter):

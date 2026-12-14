@@ -4,6 +4,7 @@ import asyncio
 import json
 import shutil
 import subprocess
+import time
 from contextlib import suppress
 
 from iroh import iroh_ffi as iroh
@@ -12,7 +13,7 @@ from peerdrop_py import rules
 from peerdrop_py.v2 import route
 
 from .adapter import Unsupported
-from .script import FOLDER, PATIENCE, Connection, Mismatch, Run, content, on_the_lan, same, wait_for
+from .script import FOLDER, PATIENCE, Connection, Mismatch, Run, content, on_the_lan, same
 
 SCHEMA = json.loads((FOLDER / "../schema/peerdrop-v2.schema.json").read_text("utf-8"))
 MESSAGE = Draft202012Validator(SCHEMA)
@@ -56,7 +57,9 @@ class Adapter:
                 if "event" in message:
                     self._heard(message)
                 else:
-                    self._waiting.pop(message["id"]).set_result(message)
+                    waiting = self._waiting.pop(message["id"])
+                    if not waiting.done():  # nobody waits for it any more
+                        waiting.set_result(message)
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             why = f"it wrote a line that is no answer and no event: {line[:200]!r} ({e!r})"
         for waiting in self._waiting.values():
@@ -251,27 +254,14 @@ class AdapterRun(Run):
                 await super().step(step)
 
     async def unfinished_now(self, want):
-        async def now():
-            return (await self.adapter.ask("unfinished"))["bytes" if want else "files"]
-
-        latest = await now()
-
-        async def watch():
-            nonlocal latest
-            while True:
-                latest = await now()
-                await asyncio.sleep(0.05)
-
-        watching = asyncio.create_task(watch())
-        try:
-            await wait_for(
-                "unfinished bytes" if want else "unfinished files", want, lambda: latest,
-                lambda n: watching.done() or (n >= want if want else n == 0),
-            )  # fmt: skip
-            if watching.done():
-                watching.result()
-        finally:
-            watching.cancel()
+        what, end = "bytes" if want else "files", time.monotonic() + PATIENCE
+        while True:
+            got = (await self.adapter.ask("unfinished"))[what]
+            if got >= want if want else got == 0:
+                return
+            if time.monotonic() >= end:
+                raise Mismatch(f"unfinished {what} within {PATIENCE} s", want, got)
+            await asyncio.sleep(0.05)
 
     async def goes_on(self, on, s):
         """Answers an `accept` after a crash, whether or not the peer kept a part."""

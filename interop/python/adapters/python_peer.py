@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from peerdrop_kit.adapter import Unsupported, event, serve
+from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import identity, route
@@ -62,8 +62,7 @@ class Adapter:
         self.peer.cancel()
 
     async def unfinished(self):
-        parts = [p.stat().st_size for p in self.inbox.rglob(f"{rules.PARTIALS}/*")]
-        return {"files": len(parts), "bytes": sum(parts)}
+        return unfinished(self.inbox)
 
     async def vector(self, kind, input):
         match kind:

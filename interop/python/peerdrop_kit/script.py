@@ -40,6 +40,10 @@ class Mismatch(AssertionError):
         self.what, self.expected, self.actual = what, expected, actual
 
 
+class Unheard(Mismatch):
+    """The connection went away without the peer's close code: lost in the network, or never sent."""
+
+
 def same(what, want, got):
     if got != want:
         raise Mismatch(what, want, got)
@@ -392,6 +396,8 @@ class Run:
                 message = await self.hear(on)
                 if not message:
                     raise Mismatch("message", arg, f"the end: {await self.why_closed(on)}")
+                if arg.get("type") not in (None, "*", message["type"]):
+                    raise Mismatch("message", arg, message)
                 await self.check(arg, message, on)
             case "closed" if arg is not True:
                 if message := await self.hear(on):
@@ -401,7 +407,9 @@ class Run:
                     reason = await connection.conn.closed()
                 # "closed by peer: 0", or with a reason "closed by peer: why (code 0)"
                 code = re.search(r"(\d+)\)?$", reason)
-                same("the close code", str(arg), code[1] if code else reason)
+                if not code:
+                    raise Unheard("the close code", str(arg), reason)
+                same("the close code", str(arg), code[1])
             case "closed":
                 if message := await self.hear(on):
                     raise Mismatch("the control stream", "its end, and no message before it", message)

@@ -24,12 +24,11 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from blake3 import blake3
-from iroh import iroh_ffi as iroh
 from jsonschema import Draft202012Validator
 from peerdrop_kit import checks, matrix
 from peerdrop_kit.adapter import Unsupported
 from peerdrop_kit.remote import Adapter, AdapterFailed, AdapterRun
-from peerdrop_kit.script import FOLDER, Mismatch, shown
+from peerdrop_kit.script import FOLDER, Mismatch, Unheard, shown
 
 VERSION = "1.0.0"
 LIMIT = 150  # seconds for one check; one of them waits 60 s by itself
@@ -129,10 +128,13 @@ class Kit:
         out = {"test_id": check.id, "status": "pass", "spec_section": check.section}
         started = time.monotonic()
         try:
-            await (self.compute(check) if check.vector else self.play(check))
+            try:
+                await (self.compute(check) if check.vector else self.play(check))
+            except Unheard:  # a lost close proves nothing; twice is a failure
+                await self.play(check)
         except Unsupported as e:
             out |= {"status": "unsupported", "reason": str(e)}
-        except (Mismatch, AdapterFailed, TimeoutError, iroh.IrohError) as e:
+        except Exception as e:  # one broken answer must not cost the report of all the others
             out |= {"status": "fail", **self.why(check, e)}
         return out | {"seconds": round(time.monotonic() - started, 1)}
 
@@ -147,7 +149,7 @@ class Kit:
             case TimeoutError():
                 said = {"reason": "the peer did nothing in time" + where, "expected": step or "its next step", "actual": "nothing"}
             case _:
-                said = {"reason": "the connection failed" + where, "expected": "an open connection", "actual": str(error)}
+                said = {"reason": "the conversation broke off" + where, "expected": step or "its next step", "actual": f"{type(error).__name__}: {error}"}
         log = getattr(error, "log", None)
         if log and (text := log.read_text("utf-8", "replace").strip()):
             said["peer_log"] = text[-2000:]
