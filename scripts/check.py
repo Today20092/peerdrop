@@ -133,6 +133,9 @@ def main():
 
     start = time.monotonic()
     ok = step("format", "cargo", "fmt", "--check")
+    if markers := subprocess.run(["git", "grep", "-nE", "^(<{7}|>{7}) "], cwd=ROOT, text=True, capture_output=True).stdout:
+        print(f"FAIL conflict markers of a merge\n{markers}", flush=True)
+        ok = False
     with ThreadPoolExecutor() as pool:  # Python needs nothing from the Rust build.
         python = pool.submit(step, "python tests", "uv", "run", "--frozen", "pytest", "-q", "-n", "8", cwd=PYTHON)
         ok &= step("python lint", "uv", "run", "--frozen", "ruff", "check", ".", cwd=PYTHON)
