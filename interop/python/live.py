@@ -43,12 +43,12 @@ def check(what, good, detail=""):
 class Run:
     """A process whose stdout (JSON, one per line) and stderr go to files."""
 
-    def __init__(self, home, *command, stdin=subprocess.DEVNULL):
+    def __init__(self, home, *command, stdin=subprocess.DEVNULL, env=ENV, cwd=None):
         home.mkdir(exist_ok=True)
         self.log = Path(tempfile.mkdtemp(prefix="log-", dir=home))
         with open(self.log / "out", "wb") as out, open(self.log / "err", "wb") as err:
             self.process = subprocess.Popen(
-                [str(c) for c in command], env=ENV, stdin=stdin, stdout=out, stderr=err
+                [str(c) for c in command], env=env, cwd=cwd, stdin=stdin, stdout=out, stderr=err
             )
         self.started = time.monotonic()
         running.append(self)
