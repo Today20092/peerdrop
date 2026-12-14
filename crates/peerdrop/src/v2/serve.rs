@@ -795,8 +795,8 @@ impl Serving<'_> {
         };
         let (outcome, path) = unless(&cancel, over, &canceller, running).await;
         // Saved, remembered, then told (§9.3).
-        let written = journal.finish();
         let results = here.results(offer, outcome.results);
+        let written = journal.close(&results);
         let lost = outcome.lost.or(written.err().map(Error::from));
         if accepted.is_some() || self.fetching {
             self.host.received(ReceiveReport {
