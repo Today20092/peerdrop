@@ -12,6 +12,7 @@ from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import identity, link, route
+from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
 
@@ -88,6 +89,11 @@ class Adapter:
                 shown = identity.labels(input["sent"])
                 names = ("app", "app_version", "device_name", "device_kind")
                 return {name: shown.get(name) for name in names}
+            case "snapshot":
+                snapshot = Snapshot(len(input["items"]))
+                for item in sorted(input["items"], key=lambda i: i["id"]):
+                    snapshot.add(item)
+                return {"snapshot_blake3": snapshot.digest()}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
                 lists = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}

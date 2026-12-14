@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use common::{Receiver, SOON, node, profile, send, until};
 use peerdrop::link::{Link, Mode};
 use peerdrop::token::Grant;
-use peerdrop::wire::DeclineReason;
-use peerdrop::{Node, SendOptions, SendReport, v2};
+use peerdrop::wire::{DeclineReason, ItemKind};
+use peerdrop::{Node, Outgoing, SendOptions, SendReport, v2};
 use tokio::net::UdpSocket;
 
 async fn send_v2(node: &Node, link: &Link, paths: &[&Path], delivery: &str) -> SendReport {
@@ -209,4 +209,54 @@ async fn a_flood_of_fresh_keys_keeps_no_token_or_known_peer_out() {
         "the waves got through the stalled handshakes"
     );
     flood.shutdown().await;
+}
+
+/// Too many items for one frame. Nobody has to make them all.
+fn large_list() -> Vec<Outgoing> {
+    let folder = |n| {
+        let mut folder = v2::from_text("");
+        folder.item.id = format!("{n}");
+        folder.item.kind = ItemKind::Dir;
+        folder.item.path = Some(format!("d{n:05}"));
+        (folder.item.size, folder.item.mime) = (None, None);
+        folder
+    };
+    (0..10_001).map(folder).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn large_lists_of_strangers_leave_room_for_a_known_peer() {
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let offer = async |node: &Node| {
+        let options = SendOptions {
+            delivery_id: Some("large".into()),
+            ..SendOptions::default()
+        };
+        let session = node.connect_v2(&link, SOON, Some(&profile())).await;
+        let sent = session.unwrap().send(large_list(), None, options).await;
+        sent.unwrap()
+    };
+    let known = node(None).await;
+    *receiver.host.takes.lock().unwrap() = Some(vec!["d00000".into()]);
+    assert_eq!(offer(&known).await.declined, None);
+    receiver.host.offers.lock().unwrap().clear();
+    receiver.host.answer.send_replace(None);
+
+    let asked = || receiver.host.offers.lock().unwrap().len();
+    let strangers = n0_future::join_all((0..4).map(|_| async { offer(&node(None).await).await }));
+    let others = async {
+        until("strangers have all their places", || asked() == 4).await;
+        let refused = offer(&node(None).await).await;
+        assert_eq!(refused.declined, Some(DeclineReason::Busy));
+        let asked = until("the known peer is asked about", || asked() == 5);
+        tokio::select! {
+            () = asked => {}
+            report = offer(&known) => panic!("nobody answered: {report:?}"),
+        }
+    };
+    tokio::select! {
+        _ = strangers => panic!("nobody answered"),
+        () = others => {}
+    }
 }

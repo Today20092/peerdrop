@@ -118,7 +118,7 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | `offer` to `accept` or `decline`: a person decides | 5 min |
 | Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
 | The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
-| Data that should arrive but does not | 60 s |
+| Data that should arrive but does not, also the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
 | No change in any item, whatever `progress` says | 10 min |
 | `cancel` or `pause` to `complete` | 15 s |
 
@@ -152,7 +152,7 @@ The first message on control stream 0, once from each side. The initiator sends 
     "max_control_bytes": 65536,
     "max_list_bytes": 2097152,
     "max_items_per_page": 10000,
-    "max_total_items": 10000,
+    "max_total_items": 250000,
     "max_concurrent_streams": 4,
     "max_path_bytes": 1024,
     "max_file_bytes": null
@@ -496,15 +496,16 @@ opt(n) = 0x00 if the field is left out or null, else 0x01 || u64(n)
 
 - `next_item` is how many items, from the first one, it holds now. Usually that is the end of this page.
 - The sender waits for each `manifest_ack`. Then it sends the page that holds item `next_item`, and skips any before it. At `next_item` = `total_items` there are no more pages, and the state is **Offered**.
+- `page_index` names the page in this attempt. After an ack that jumps ahead, the next page is not `page_index` + 1. Only the ack of page 0 may jump.
 - **Resuming a manifest:** a receiver that holds items of the same `peer_id`, `delivery_id`, `snapshot_blake3` and `total_items` from an attempt that broke off MAY answer page 0 with a larger `next_item`. A page may then start before `next_item`, also because the page size changed; the receiver passes over the items it has. The manifest is still checked against the digest as a whole.
 - `decline` is allowed in place of any `manifest_ack`, and `cancel` from the sender at any time.
 
 **Check everything before you ask anyone.** The receiver checks all pages before it asks a person, reserves room or sends `accept`. It keeps pages in bounded temporary storage, not all in memory. On any of these it answers `decline` with `"manifest_invalid"`: ids out of order, a gap or a page out of turn, a file without `size`, more or fewer items, bytes or pages than declared, a path conflict (§6.3), or another digest. Declared totals over a limit are `"too_large"` at once, on page 0.
 
-**Results come in pages too.** If the offer had a `manifest`, every `accept`, `complete` and `delivery_status` for it carries `delivery_id`, `snapshot_blake3`, `page_index` and `total_pages`, also when there is one page. If it had none, they carry none of the last three. The page size is the receiver's choice, within the limits. Pages go out in order, from 0 to `total_pages - 1`, and all name the same `total_pages`. Entries are in canonical order, without repeats over all pages. `page_index` MUST be below `total_pages`.
+**Results come in pages too.** If the offer had a `manifest`, every `accept`, `complete` and `delivery_status` for it carries `delivery_id`, `snapshot_blake3`, `page_index` and `total_pages`, also when there is one page. If it had none, they carry none of the last three. The page size is the receiver's choice, within the limits. Pages go out in order, from 0 to `total_pages - 1`, and all name the same `total_pages`. Between the pages of one answer only `progress` may come. Entries are in canonical order, without repeats over all pages. `page_index` MUST be below `total_pages`.
 
 - The file sender MAY start data streams as soon as the `accept` page that names the item arrives.
-- `complete` and `delivery_status` name **every** offered item exactly once over their pages. There is no default result. If a page is missing or an item is not named, the sender knows nothing about those items and shows them as unconfirmed.
+- `complete` and `delivery_status` name **every** offered item exactly once over their pages. There is no default result. If a page is missing or breaks a rule, the results of the good pages before it still count. The sender knows nothing about the other items and shows them as unconfirmed.
 
 ### 6.6 `progress` and `pause`
 
@@ -893,9 +894,10 @@ A receiver bounds the work that strangers can cause, before they prove anything:
 
 - **Handshakes:** nobody has proved a key yet, so no peer is known. Keep a fixed number, and when there are more, end the oldest one of the address that has the most. Refusing new ones instead lets a few that never end lock everyone out. Connections of strangers make room in the same way. Count an IPv6 address by its first 64 bits.
 - **Prompts:** strangers share a fixed number, and the next one gets `"busy"`. One that holds a token, or that goes on with a delivery that was accepted before, does not count.
+- **Offers in pages** (§6.5): strangers get only a part of the places, until their offer has an answer.
 - **Headers:** bound the data streams that the other peer may have open.
 
-The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts and 8 streams.
+The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts, 8 streams, and 8 offers in pages, 4 of them for strangers.
 
 ### 9.2 Writing files
 

@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::Offer;
 use super::frame::{Never, code_text, objects};
+use super::paging::Paging;
+use super::{Item, Offer};
 use crate::wire::{DeclineReason, MAX_INTEGER, WireError, valid_digest, valid_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -14,13 +15,15 @@ pub struct Accept {
     pub transfer_id: String,
     #[serde(deserialize_with = "objects")]
     pub items: Vec<AcceptItem>,
-    /// These three need `paged_manifest`.
-    #[serde(default, skip_serializing)]
-    snapshot_blake3: Option<Never>,
-    #[serde(default, skip_serializing)]
-    page_index: Option<Never>,
-    #[serde(default, skip_serializing)]
-    total_pages: Option<Never>,
+    /// Of an answer in pages, which needs `paged_manifest` (§6.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot_blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page_index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_pages: Option<u64>,
 }
 
 /// One item the receiver wants, and where its bytes start.
@@ -36,20 +39,55 @@ pub struct AcceptItem {
     ranges: Option<Never>,
 }
 
-impl Accept {
-    /// Asks for these items, whole.
-    pub fn new<'a>(transfer_id: &str, ids: impl IntoIterator<Item = &'a str>) -> Self {
-        let item = |id: &str| AcceptItem {
+impl AcceptItem {
+    /// Asks for the whole item.
+    #[must_use]
+    pub fn whole(id: &str) -> Self {
+        Self {
             id: id.to_owned(),
-            ..AcceptItem::default()
-        };
+            ..Self::default()
+        }
+    }
+
+    /// Whether `item` has the bytes that it asks for.
+    pub(crate) fn fits(&self, item: &Item) -> bool {
+        let offset = self.offset.unwrap_or(0);
+        let inside = item.seekable() && item.size.is_some_and(|size| offset <= size);
+        offset == 0 || inside
+    }
+}
+
+impl Accept {
+    #[must_use]
+    pub fn new(transfer_id: &str, items: Vec<AcceptItem>) -> Self {
         Self {
             transfer_id: transfer_id.to_owned(),
-            items: ids.into_iter().map(item).collect(),
+            items,
+            delivery_id: None,
             snapshot_blake3: None,
             page_index: None,
             total_pages: None,
         }
+    }
+
+    pub(crate) fn paging(&self) -> Result<Option<Paging>, WireError> {
+        Paging::read(
+            self.delivery_id.as_ref(),
+            self.snapshot_blake3.as_ref(),
+            self.page_index,
+            self.total_pages,
+        )
+    }
+
+    /// This as a page of its answer.
+    pub(crate) fn paged(mut self, paging: Option<Paging>) -> Self {
+        if let Some(paging) = paging {
+            self.delivery_id = Some(paging.delivery_id);
+            self.snapshot_blake3 = Some(paging.snapshot_blake3);
+            self.page_index = Some(paging.page_index);
+            self.total_pages = Some(paging.total_pages);
+        }
+        self
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -61,21 +99,20 @@ impl Accept {
                 && (offset == 0 || digest.is_some())
                 && digest.is_none_or(valid_digest)
         };
-        valid_id(&self.transfer_id) && !self.items.is_empty() && self.items.iter().all(item)
+        valid_id(&self.transfer_id)
+            && self.paging().is_ok()
+            && !self.items.is_empty()
+            && self.items.iter().all(item)
     }
 
-    /// Whether it asks only for what `offer` has, once each.
+    /// Whether it asks only for what `offer` has, once each. For one that is
+    /// not in pages.
     pub fn check(&self, offer: &Offer) -> Result<(), WireError> {
         let offered: HashMap<_, _> = offer.items.iter().map(|i| (&i.id, i)).collect();
         let mut seen = HashSet::new();
-        let fits = |want: &AcceptItem| {
-            let offset = want.offset.unwrap_or(0);
-            offered.get(&want.id).is_some_and(|item| {
-                let inside = item.seekable() && item.size.is_some_and(|size| offset <= size);
-                offset == 0 || inside
-            })
-        };
+        let fits = |want: &AcceptItem| offered.get(&want.id).is_some_and(|item| want.fits(item));
         let good = self.transfer_id == offer.transfer_id
+            && self.paging() == Ok(None)
             && self.items.iter().all(|i| seen.insert(&i.id) && fits(i));
         good.then_some(()).ok_or(WireError::Malformed)
     }

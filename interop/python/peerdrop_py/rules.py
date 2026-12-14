@@ -265,11 +265,12 @@ def fold(name: str) -> str:
 def without_clashes(paths: list[str]) -> list[str]:
     """Gives a path that some system takes for an earlier one a name of its own. Where a folder
     has a file's name, `Peer._move` finds another one on the disk."""
-    taken, out = set(), []
+    taken, out, last = set(), [], {}
     for path in paths:
-        n = 1
+        n = last.get(fold(path), 1)
         while fold(numbered(path, n)) in taken:
             n += 1
+        last[fold(path)] = n
         out.append(numbered(path, n))
         taken.add(fold(out[-1]))
     return out

@@ -1,5 +1,6 @@
 //! The side that connects.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +10,8 @@ use super::route::{CONTROL_PATH, Ours, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
 use super::{
-    Close, Code, Hello, Item, Message, Negotiated, Offer, PairedPeer, PathKind, capability, meet,
+    Close, Code, Hello, Item, Message, Negotiated, Offer, PairedPeer, PathKind, capability,
+    manifest, meet,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::client::Probed;
@@ -133,8 +135,8 @@ impl Session {
     ) -> Result<SendReport, Error> {
         let ready = self.ready(token).await;
         let offer = ready.and_then(|()| self.offer(&items, options.delivery_id.clone()));
-        let offer = match offer {
-            Ok(offer) => offer,
+        let (offer, pages) = match offer {
+            Ok(ready) => ready,
             Err(error) => return Err(close(&self.conn, error)),
         };
         let canceller = Canceller::default();
@@ -143,6 +145,7 @@ impl Session {
             conn: &self.conn,
             control: &mut self.control,
             offer,
+            pages,
             sources: sources(items),
             limits: *self.negotiated.limits(),
             routes: self.negotiated.routes(),
@@ -151,6 +154,7 @@ impl Session {
             answer_within: options.answer_within,
             cancel: canceller.token(),
             events: options.events,
+            heard: send::Heard::default(),
         }
         .go();
         let running = Box::pin(follow(&self.conn, &events, running));
@@ -185,16 +189,27 @@ impl Session {
         .await
     }
 
-    fn offer(&self, items: &[Outgoing], delivery_id: Option<String>) -> Result<Offer, Error> {
+    /// The offer, and where its pages are if it takes more than one frame.
+    fn offer(
+        &self,
+        items: &[Outgoing],
+        delivery_id: Option<String>,
+    ) -> Result<(Offer, Vec<Range<usize>>), Error> {
         let invalid = || Error::Invalid("these items can't be offered as they are".into());
         let items = items.iter().map(|outgoing| Item::try_from(&outgoing.item));
         let items = items.collect::<Result<Vec<_>, ()>>();
-        let offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
+        let mut offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
         if !offer.valid() || offer.contradicts_itself() {
             return Err(invalid());
         }
-        send::fits(&offer, self.negotiated.limits())?;
-        Ok(offer)
+        let limits = self.negotiated.limits();
+        match send::fits(&offer, limits) {
+            Err(Error::Invalid(_)) if self.negotiated.has(capability::PAGED_MANIFEST) => {
+                let pages = manifest::paged(&mut offer, limits)?;
+                Ok((offer, pages))
+            }
+            fits => fits.map(|()| (offer, Vec::new())),
+        }
     }
 }
 
