@@ -26,7 +26,7 @@ CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS = (
 )
 OURS = hello.frame_limits(hello.OURS)
 # What the baseline does not have (§4.3).
-TYPES = {"profile", "manifest_ack", "fetch", "range_request", "delivery_check", "delivery_status"}  # fmt: skip
+TYPES = {"manifest_ack", "fetch", "range_request", "delivery_check", "delivery_status"}
 FIELDS = {"manifest", "page_index", "first_item", "snapshot_blake3", "total_pages"}
 
 

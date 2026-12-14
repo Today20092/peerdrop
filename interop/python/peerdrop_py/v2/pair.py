@@ -1,0 +1,131 @@
+"""Pairing (§11.3): two people let their devices know each other from now on. The devices first prove
+who they are, by spoken code (`meet`) or by a link that one person scanned from the other's screen.
+Then each person says yes. Experimental, like the cryptography behind the code."""
+
+import asyncio
+from contextlib import asynccontextmanager, suppress
+
+from iroh import iroh_ffi as iroh
+
+from ..rules import Declined, Lost, Malformed
+from . import capability, frames, hello, identity, meet, pake, route
+from . import link as links
+from .negotiated import greet
+from .session import Control, race, refuse_others
+from .trust import KeyChanged
+
+FOR = capability.X_PAKE_PAIR
+NO = {"type": "decline", "reason": "user_declined"}
+
+
+@asynccontextmanager
+async def _dialled(peer, link):
+    reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
+    conn = await peer._connect(reachable, frames.ALPN)
+    others, control, closing = (
+        asyncio.create_task(refuse_others(conn)),
+        None,
+        frames.DONE,
+    )
+    try:
+        control = Control(await conn.open_bi())
+        yield conn, control
+    except Malformed:
+        closing = frames.PROTOCOL_ERROR
+        raise
+    except iroh.IrohError as e:
+        raise Lost from e
+    finally:
+        others.cancel()
+        if control:
+            control.drop()
+        conn.close(closing, b"")
+
+
+async def probe(peer, link) -> dict | None:
+    """What the peer behind `link` shows of itself, unproven, or None if it hides (§10.2)."""
+    async with _dialled(peer, link) as (_, control):
+        await control.say({"type": "probe"})
+        answer = await control.hear(frames.FIRST_MESSAGE)
+        if answer["type"] not in ("profile", "refused"):
+            raise Malformed("no answer to a probe")
+        return identity.labels(answer) if answer["type"] == "profile" else None
+
+
+async def _hear(control) -> dict | None:
+    """The other side's `x-pair`, once its person decided, or None if that was a no."""
+    message = await control.hear(frames.ANSWER)
+    if message["type"] == "decline" and "transfer_id" not in message:
+        return None
+    if message["type"] != "x-pair":
+        raise Malformed("not expected in a pairing")
+    return message
+
+
+async def pair(peer, link, confirm, code=None) -> dict:
+    """Pairs with the peer behind `link`: with the `code` that it shows, or without one if this
+    person scanned `link` from its screen. Returns the record that `peer.trust` keeps.
+
+    `confirm(number, fingerprint)` asks this side's person, who compares the number if there is one.
+    It returns None for a no, or a dict with `label` and `replace` as in `Trust.pin`. It raises
+    `Declined` for a no from either side, and `KeyChanged` if another key has the peer's name.
+
+    An experiment without an outside review of its cryptography: only a person turns it on.
+    """
+    w = await asyncio.to_thread(pake.password, FOR, code.text) if code else None
+    async with _dialled(peer, link) as (conn, control):
+        ours = meet.greeting(hello.ours(route_policy=peer.route_policy), FOR)
+        negotiated = await greet(conn, control, ours)
+        negotiated.require(FOR)
+        them, number = negotiated.peer_id, None
+        if code:
+            number = await meet.join(control, peer.codes, peer.id, them, code, w)
+        control.limits, control.lists = hello.frame_limits(negotiated.limits), False
+        how = await confirm(number, identity.fingerprint(them))
+        if how is None:
+            await control.say(NO)
+            await control.finish()
+            # Gone before the other side read it, it would learn nothing.
+            with suppress(TimeoutError):
+                async with asyncio.timeout(5):
+                    await conn.closed()
+            raise Declined("user_declined")
+        await control.say({"type": "x-pair", **peer.about})
+        message = await control.hear(frames.ANSWER)
+        if message["type"] == "decline" and "transfer_id" not in message:
+            raise Declined(message["reason"])
+        if message["type"] != "x-pair":
+            raise Malformed("not expected in a pairing")
+        name = identity.labels(message).get("device_name", "")
+        return peer.trust.pin(them, link.addrs, name, **how)
+
+
+async def answer(peer, conn, control, number, theirs=None):
+    """The acceptor's side, once the other peer proved what it has to. `theirs` is its `x-pair`, if
+    that came already."""
+    control.lists = False
+    from_id = conn.remote_id().to_bytes().hex()
+    if number:
+        peer.report({"event": "pairing", "from": from_id, "number": number})
+    if not theirs and not (theirs := await _hear(control)):
+        return conn.close(frames.DONE, b"")  # it waits for that
+    claims = identity.labels(theirs)
+    name = claims.get("device_name", "")
+    request = {
+        "peer": from_id, "fingerprint": identity.fingerprint(from_id), "claims": claims,
+        "number": number, "key_changed": peer.trust.key_changed(name, from_id),
+    }  # fmt: skip
+    who, said = await race(no=_hear(control), said=peer.confirm(request))
+    if who == "no":
+        if said:
+            raise Malformed("a second x-pair")
+        return conn.close(frames.DONE, b"")
+    if said is None:
+        return await control.say(NO)
+    addrs = [p.remote_addr for p in conn.paths() if p.is_ip]
+    try:
+        record = peer.trust.pin(from_id, addrs, name, **said)
+    except KeyChanged:
+        return await control.say({"type": "decline", "reason": "unauthorized"})
+    peer.report({"event": "paired", "from": from_id, "label": record["label"]})
+    await control.say({"type": "x-pair", **peer.about})

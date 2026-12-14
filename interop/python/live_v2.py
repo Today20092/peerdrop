@@ -4,7 +4,7 @@
 
 Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
 a token that the other side can't check, streams that break the rules, a killed
-process, and spoken codes. The own side runs in
+process, spoken codes, and pairing with the `pair` example. The own side runs in
 this process, the other one as separate processes. `live.py` has the checks of version 1.
 """
 
@@ -22,7 +22,9 @@ from live import check, digests, exe, exe_serves, exe_token, same, until
 from peerdrop_py import nearby, rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import capability, code, frames, hello, route
+from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
+from peerdrop_py.v2.pair import pair, probe
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
 
@@ -422,6 +424,84 @@ async def the_peer_says_owns_code():
     await own.endpoint.close()
 
 
+def example(home, *args):
+    """The `pair` example of the Rust crate, which says yes to everything."""
+    folder = live.EXE.parent / "examples"
+    return live.Run(live.WORK / home, folder / f"pair{live.EXE.suffix}", live.WORK / home, *args)
+
+
+async def says(home, *args):
+    run = await asyncio.to_thread(example(home, *args).wait)
+    return run.lines()[-1] if run.code == 0 else (run.log / "err").read_text("utf-8")
+
+
+async def own_pairs_with_the_peer(by):
+    """An experiment that is off by default (§11.3)."""
+    home, what, numbers = f"v2-pair-exe-{by}", f"v2: own pairs with the peer by {by}", []
+    serve = example(home, "listen", by)
+    shown = (await asyncio.to_thread(until, serve.lines, "a link"))[0]
+    me = await Peer.open(live.WORK / f"v2-pair-own-{by}")
+    link = links.parse(shown["link"])
+    check(f"{what}: hidden before", await probe(me, link) is None)
+
+    async def yes(number, _):
+        numbers.append(number)
+        return {}
+
+    said = code.parse(shown["code"]) if shown["code"] else None
+    record = await pair(me, link, yes, said)
+    asked = next(e for e in serve.lines() if "asked" in e)
+    good = record["label"] == "the example" and asked["asked"] == me.id
+    check(what, good and (numbers[0] is None) == (by == "qr"), record)
+    check(f"{what}: one number", [asked["number"]] == numbers, numbers)
+    kept = me.trust.link(link.peer)
+    seen = await probe(me, kept)
+    check(f"{what}: a private probe", seen and seen["device_name"] == "the example", seen)
+    out = await push(me, kept, text="hi")
+    check(f"{what}: an offer", ends(out) == {"message.txt": "saved"}, out)
+    # Another process of the same home ends it.
+    gone = await says(home, "unpair", me.id)
+    out = await push(me, kept, text="hi again")
+    good = out.get("declined") == "unauthorized" and await probe(me, kept) is None
+    check(f"{what}: unpaired", good and gone == {"unpaired": True}, out)
+    await me.endpoint.close()
+    serve.stop()
+
+
+async def the_peer_pairs_with_own(by):
+    home, what, requests = f"v2-pair-exe-to-{by}", f"v2: the peer pairs with own by {by}", []
+    own = await Peer.open(live.WORK / f"v2-pair-own-r-{by}", True)
+
+    async def ask(offer):
+        return True
+
+    async def confirm(request):
+        requests.append(request)
+        return {}
+
+    own.inbox, own.ask, own.contacts_only = live.WORK / f"v2-pair-in-{by}", ask, True
+    own.pairing, own.confirm = by, confirm
+    serving = asyncio.create_task(own.serve())
+    link = links.write(without_a_token(own))
+    said = [own.codes.open(capability.X_PAKE_PAIR, 600).text] if by == "code" else []
+    out = await says(home, "with", link, *said)
+    good = len(requests) == 1 and requests[0]["claims"]["device_name"] == "the example"
+    good = good and out["paired"] == own.id and out["number"] == requests[0]["number"]
+    check(what, good and (out["number"] is None) == (by == "qr"), out)
+    seen = await says(home, "probe", own.id)
+    check(f"{what}: a private probe", seen == {"name": own.about["device_name"]}, seen)
+    out = await says(home, "send", own.id)
+    check(f"{what}: an offer", out == {"arrived": True, "declined": None}, out)
+    own.trust.unpair(requests[0]["peer"])
+    out = await says(home, "send", own.id)
+    good = out == {"arrived": False, "declined": "unauthorized"}
+    good = good and await says(home, "probe", own.id) == {"name": None}
+    check(f"{what}: unpaired", good, out)
+    serving.cancel()
+    await asyncio.gather(serving, *own.serving, return_exceptions=True)
+    await own.endpoint.close()
+
+
 def both_ways():
     async def one_by_one():
         await own_dials_the_peer()
@@ -430,6 +510,9 @@ def both_ways():
         await the_peers_sender_dies()
         await own_says_the_peers_code()
         await the_peer_says_owns_code()
+        for by in ("code", "qr"):
+            await own_pairs_with_the_peer(by)
+            await the_peer_pairs_with_own(by)
 
     asyncio.run(one_by_one())
 

@@ -39,8 +39,7 @@ fn read(frame: &[u8]) -> Result<Message, WireError> {
 
 /// What this peer does not have (§4.3).
 fn needs_a_capability(message: &Value) -> bool {
-    const TYPES: [&str; 6] = [
-        "profile",
+    const TYPES: [&str; 5] = [
         "manifest_ack",
         "fetch",
         "range_request",

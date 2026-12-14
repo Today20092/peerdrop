@@ -19,9 +19,10 @@ REGISTRY = {
     "delivery": False,
 }
 
-# An experiment (§11.2), so it is not in the registry: only a peer whose person turned it on lists
-# it.
+# Experiments (§11.2, §11.3), so they are not in the registry: only a peer whose person turned one on
+# lists it.
 X_SHORT_CODE = "x-short-code"
+X_PAKE_PAIR = "x-pake-pair"
 
 
 def ours() -> list[str]:

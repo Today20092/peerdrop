@@ -38,6 +38,12 @@ pub enum Error {
     /// The route policies (v2 §5) leave no way to go, or none any more.
     #[error("no route that both devices allow: {0}")]
     NoRoute(&'static str),
+    /// Another key than the one that was paired has this name. Nothing was
+    /// paired: a person has to check which one is right (v2 §11.3).
+    #[error(
+        "`{0}` is paired with another key: that device was set up anew, or another one pretends to be it"
+    )]
+    KeyChanged(String),
     /// The share behind this link changed or forgot the delivery asked for, so
     /// taking what it offers now may make second copies (§3.7).
     #[error("the sender no longer has that delivery")]
@@ -214,6 +220,32 @@ impl Cancel {
             return now.clone();
         }
         std::future::pending().await
+    }
+}
+
+/// Runs `transfer`, which holds a [`Cancel`] of `canceller`. It hears every wish
+/// of `cancel`, and is cancelled once `unpaired` resolves. It comes boxed, as it
+/// is so large that a few nested ones overflow the main thread's stack, which is
+/// 1 MiB on Windows.
+pub(crate) async fn unless<T>(
+    cancel: &Cancel,
+    unpaired: impl Future<Output = ()>,
+    canceller: &Canceller,
+    mut transfer: std::pin::Pin<Box<impl Future<Output = T>>>,
+) -> T {
+    tokio::pin!(unpaired);
+    let (mut seen, mut trusted) = (0, true);
+    loop {
+        tokio::select! {
+            // A wish from before the start is there before the transfer looks.
+            biased;
+            stop = cancel.next(&mut seen) => canceller.stop((*stop).clone()),
+            () = &mut unpaired, if trusted => {
+                trusted = false;
+                canceller.cancel();
+            }
+            done = &mut transfer => return done,
+        }
     }
 }
 
