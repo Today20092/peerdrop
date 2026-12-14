@@ -1,15 +1,17 @@
 //! The side that was connected to (spec §2.3, §3.2, §3.4, §3.7): greets,
 //! checks proofs, and runs whichever transfer the other peer starts.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use iroh::TransportAddr;
 use iroh::endpoint::{Connection, PathEvent};
+use iroh::{EndpointId, TransportAddr};
 use n0_future::boxed::BoxFuture;
+use n0_future::time::Instant;
 use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT, follow};
@@ -69,19 +71,24 @@ pub struct Incoming {
 
 impl Incoming {
     /// Whether the sender is on this network: one of its paths is or was a
-    /// direct one to an address on a network that this device is attached to.
-    /// A relay or a VPN never counts. An app whose person trusts a VPN goes by
-    /// `conn` and `peer` instead.
+    /// direct one to an address on a network that this device is attached to,
+    /// or one of an earlier connection was some seconds ago. A relay or a VPN
+    /// never counts. An app whose person trusts a VPN goes by `conn` and `peer`
+    /// instead.
+    ///
+    /// Over v2 only a stranger's offer waits until such a path is found. For one
+    /// that is paired, met by code or holds a token, `false` may only mean "not
+    /// yet".
     #[must_use]
     pub fn is_nearby(&self) -> bool {
         self.nearby
     }
 }
 
-/// Sets `nearby` once `conn` has a local path, and never ends. It has to run
-/// from the start: iroh may keep another path, such as a VPN's, and close the
-/// local one within a millisecond.
-async fn watch_paths(conn: &Connection, nearby: &watch::Sender<bool>) {
+/// Waits until `conn` has a local path. `false`: it ended without one. It has to
+/// run from the start: iroh may keep another path, such as a VPN's, and close
+/// the local one within a millisecond.
+async fn had_local_path(conn: &Connection) -> bool {
     use n0_future::StreamExt;
     use v2::route::is_local;
     let mut events = conn.path_events();
@@ -98,8 +105,7 @@ async fn watch_paths(conn: &Connection, nearby: &watch::Sender<bool>) {
             None => break,
         };
     }
-    nearby.send_replace(found);
-    std::future::pending().await
+    found
 }
 
 /// Whether the peer is on this network. Waits a moment for a local path: a
@@ -225,6 +231,9 @@ const QUESTIONS: usize = 8;
 pub struct Server {
     served: Arc<Mutex<Vec<Served>>>,
     questions: Questions,
+    /// When each peer was last found on this network. iroh looks for the paths
+    /// to a peer only every 5 s, so the next connection may not show it in time.
+    nearby: Arc<Mutex<HashMap<EndpointId, Instant>>>,
     route: v2::route::Ours,
 }
 
@@ -233,6 +242,7 @@ impl Default for Server {
         Self {
             served: Arc::default(),
             questions: Questions(Arc::new(Semaphore::new(QUESTIONS))),
+            nearby: Arc::default(),
             route: v2::route::Ours::default(),
         }
     }
@@ -298,7 +308,15 @@ impl Server {
             turn_away(&conn);
             return Ok(());
         };
-        let (found, nearby) = watch::channel(false);
+        let peer = conn.remote_id();
+        let (found, nearby) = watch::channel(self.was_nearby(&peer));
+        let watching = async {
+            if had_local_path(&conn).await {
+                lock(&self.nearby).insert(peer, Instant::now());
+                found.send_replace(true);
+            }
+            std::future::pending::<()>().await;
+        };
         let serving = async {
             if conn.alpn() == v2::ALPN {
                 return v2::serve::serve(conn.clone(), me, host, &slot, nearby, &self.route).await;
@@ -307,9 +325,17 @@ impl Server {
         };
         tokio::select! {
             biased;
-            () = watch_paths(&conn, &found) => unreachable!("it never ends"),
+            () = watching => unreachable!("it never ends"),
             served = serving => served,
         }
+    }
+
+    /// Whether `peer` was on this network a moment ago, and forgets who was there
+    /// before that.
+    fn was_nearby(&self, peer: &EndpointId) -> bool {
+        let mut nearby = lock(&self.nearby);
+        nearby.retain(|_, found| found.elapsed() < LOCAL_PATH);
+        nearby.contains_key(peer)
     }
 
     /// A place for `conn`, or `None`. When every place is taken, a stranger

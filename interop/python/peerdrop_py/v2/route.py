@@ -77,8 +77,12 @@ def kind(address: str, is_ip: bool) -> str:
     return "lan_direct" if local else "other_direct"
 
 
+def _kinds(conn) -> list[str]:
+    return [kind(p.remote_addr, p.is_ip) for p in conn.paths()]
+
+
 def _runs_on(conn, allowed) -> bool:
-    return any(allowed(kind(p.remote_addr, p.is_ip)) for p in conn.paths())
+    return any(map(allowed, _kinds(conn)))
 
 
 async def reached(conn, within, allowed) -> bool:
@@ -95,6 +99,7 @@ async def reached(conn, within, allowed) -> bool:
 async def lost(conn, allowed):
     """Returns once the connection has lost its last path that `allowed` takes. By then it is
     closed, so nothing more is sent on any path (§5.2, step 3)."""
-    while _runs_on(conn, allowed) or conn.close_reason() is not None:
+    # With no path at all it is between two of them: QUIC ends it if none follows.
+    while not (now := _kinds(conn)) or any(map(allowed, now)) or conn.close_reason() is not None:
         await asyncio.sleep(0.1)
     conn.close(0, b"")

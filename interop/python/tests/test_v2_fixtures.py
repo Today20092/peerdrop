@@ -227,6 +227,37 @@ def test_a_connection_without_an_allowed_path_is_closed_at_once():
         asyncio.run(lost(conn, lambda path: False))
 
 
+def test_a_connection_that_changes_its_paths_stays_open():
+    """iroh lists none of them for some milliseconds, between the old and the new one."""
+    local = [SimpleNamespace(remote_addr="192.168.1.2:1", is_ip=True)]
+    other = [SimpleNamespace(remote_addr="192.0.2.7:1", is_ip=True)]
+
+    class Conn:
+        def __init__(self, *changes):
+            self.changes, self.closed = list(changes), None
+
+        def paths(self):
+            return self.changes.pop(0) if len(self.changes) > 1 else self.changes[0]
+
+        def close_reason(self):
+            return self.closed
+
+        def close(self, code, reason):
+            self.closed = code
+
+    async def lost(conn):
+        async with asyncio.timeout(0.5):
+            await route.lost(conn, lambda path: path == "lan_direct")
+
+    conn = Conn(local, [], local)
+    with pytest.raises(TimeoutError):
+        asyncio.run(lost(conn))
+    assert conn.closed is None
+    conn = Conn(local, [], other)
+    asyncio.run(lost(conn))
+    assert conn.closed == 0
+
+
 def test_a_policy_this_peer_cannot_enforce_is_refused_before_there_is_an_endpoint(tmp_path):
     with pytest.raises(ValueError):
         asyncio.run(Peer.open(tmp_path / "home", route_policy="local_only"))

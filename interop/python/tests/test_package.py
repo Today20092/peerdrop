@@ -1,0 +1,63 @@
+"""The release archive: the same files give the same bytes, and a damaged one is refused."""
+
+import hashlib
+import importlib.util
+import os
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+spec = importlib.util.spec_from_file_location("package", ROOT / "scripts" / "package.py")
+package = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(package)
+
+
+@pytest.mark.parametrize("system", ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"])
+def test_the_same_files_give_the_same_bytes(tmp_path, system):
+    made = []
+    for n, name in enumerate(["first", "second"]):
+        program = tmp_path / name / "peerdrop"
+        program.parent.mkdir()
+        program.write_bytes(b"a program")
+        os.utime(program, (10**9 + n * 10**6,) * 2)
+        made.append(package.pack(program, system, "1.2.3", 1_700_000_000, tmp_path / name / "out"))
+    assert made[0].read_bytes() == made[1].read_bytes()
+
+    windows = "windows" in system
+    top = f"peerdrop-1.2.3-{system}/"
+    if windows:
+        with zipfile.ZipFile(made[0]) as file:
+            names, skill = file.namelist(), file.read(top + "SKILL.md")
+    else:
+        with tarfile.open(made[0]) as file:
+            names, skill = file.getnames(), file.extractfile(top + "SKILL.md").read()
+            assert file.getmember(top + "peerdrop").mode == 0o755
+    program = "peerdrop.exe" if windows else "peerdrop"
+    assert names == [top + name for name in ["LICENSE-APACHE", "LICENSE-MIT", "SKILL.md", program]]
+    assert skill == (ROOT / "crates/peerdrop-cli/skill/SKILL.md").read_bytes()
+
+    # What `sha256sum -c` reads.
+    line = Path(f"{made[0]}.sha256").read_bytes().decode()
+    assert line == f"{hashlib.sha256(made[0].read_bytes()).hexdigest()}  {made[0].name}\n"
+
+
+def test_a_damaged_archive_is_refused(tmp_path):
+    program = tmp_path / "peerdrop"
+    program.write_bytes(b"a program")
+    archive = package.pack(program, "x86_64-unknown-linux-gnu", "1.2.3", 1_700_000_000, tmp_path)
+    assert (package.unpack(archive, tmp_path / "good") / "peerdrop").read_bytes() == b"a program"
+    archive.write_bytes(archive.read_bytes()[:-1] + b"?")
+    with pytest.raises(SystemExit, match="checksum"):
+        package.unpack(archive, tmp_path / "bad")
+    assert not (tmp_path / "bad").exists()
+
+
+def test_the_smoke_test_runs_what_the_guides_show():
+    shown = package.quickstart()
+    for start in ["serve", "token create --into", "send", "token create --share", "fetch", "doctor"]:
+        assert any(command.startswith(f"peerdrop {start}") for command in shown), start
+    readme = (ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+    assert {line for line in readme if line.startswith("peerdrop ")} <= set(shown)
