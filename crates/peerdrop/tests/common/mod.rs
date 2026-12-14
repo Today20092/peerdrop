@@ -210,6 +210,18 @@ impl Receiver {
         self.home.path()
     }
 
+    /// How many items the records on disk call saved.
+    pub fn remembered(&self) -> usize {
+        let state = std::fs::read_dir(self.home.path().join("state")).unwrap();
+        let records = state.flatten().filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("got-") && name.ends_with(".json")
+        });
+        let texts = records.flat_map(|entry| std::fs::read_to_string(entry.path()));
+        texts.map(|text| text.matches(r#""saved""#).count()).sum()
+    }
+
     /// As if the deliveries were so old that they were dropped.
     pub fn forget_deliveries(&self) {
         let state = std::fs::read_dir(self.home.path().join("state")).unwrap();
