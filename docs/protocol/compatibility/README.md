@@ -33,7 +33,7 @@ uv run --frozen --project interop/python python interop/python/compatibility.py
 git diff docs/protocol/compatibility
 ```
 
-It takes about five minutes after the build. The new reports replace the old ones, so `git diff` shows every difference. Only these fields may differ:
+It takes about eight minutes after the build. The new reports replace the old ones, so `git diff` shows every difference. Only these fields may differ:
 
 - `peer.commit`: the commit that you have checked out
 - `environment`: the system and the time
