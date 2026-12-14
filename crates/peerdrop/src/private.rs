@@ -1,350 +1,286 @@
-//! Files and folders that only this user can read, from the moment they exist
-//! (v2 §8.2): tokens, keys, links with a secret, and what is written to
-//! replace them.
-//!
-//! Do not receive files through a folder made here: on Windows a file that is
-//! moved out of it stays private.
+//! The relays and lookup services on this peer's own list: all that
+//! `private_only` uses (v2 §5.1).
 
-use std::fs::File;
-use std::io;
-use std::path::Path;
+use std::borrow::Cow;
+use std::fmt;
+use std::net::{IpAddr, SocketAddr};
+use std::str::FromStr;
+use std::sync::Arc;
 
-/// Makes a folder for secrets, and what is missing above it. What is made in
-/// it later is private too. One that is there already becomes private, with
-/// what it holds.
-pub fn create_dir(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    match sys::create_dir(path) {
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => protect(path),
-        made => made,
-    }
+use iroh::address_lookup::{
+    AddrFilter, AddressLookup, AddressLookupBuilder, DnsAddressLookup, EndpointData,
+    Error as LookupError, Item, PkarrPublisher, PkarrResolver,
+};
+use iroh::dns::{DnsResolver, NameserverConfig};
+use iroh::endpoint::Builder;
+use iroh::endpoint_info::EndpointInfo;
+use iroh::tls::CaTlsConfig;
+use iroh::{Endpoint, EndpointId, RelayMap, RelayMode, RelayUrl, TransportAddr};
+use iroh_mainline_address_lookup::DhtAddressLookup;
+use n0_future::StreamExt;
+use n0_future::boxed::BoxStream;
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
+
+use crate::control::Error;
+
+/// What `private_only` may use. Whatever is not in it is never contacted: a
+/// relay from a link or a lookup is left out, and there is no public fallback.
+/// Empty, it leaves the addresses in a link.
+#[derive(Debug, Clone, Default)]
+pub struct Private {
+    /// Relays, such as `https://relay.example`.
+    pub relays: Vec<String>,
+    /// Where peers publish and look up addresses.
+    pub lookup: Vec<Lookup>,
+    /// Certificates in PEM of authorities that these servers use, on top of
+    /// the well-known ones.
+    pub authorities: Vec<u8>,
 }
 
-/// Makes a new file for a secret, open for writing. Never opens one that is
-/// there.
-pub fn create_file(path: &Path) -> io::Result<File> {
-    sys::create_file(path)
+/// One lookup service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lookup {
+    /// A pkarr server, such as `https://dns.example/pkarr`. This peer
+    /// publishes its IP addresses there too, as the server is its owner's.
+    Pkarr(String),
+    /// A DNS server, instead of those of the system, for every name: of a
+    /// relay, of a pkarr server and in a link. With a `domain`, it also has
+    /// the addresses of peers, under that domain.
+    Dns {
+        server: SocketAddr,
+        domain: Option<String>,
+    },
+    /// The BitTorrent Mainline DHT, which strangers run. This peer publishes
+    /// only its relays there.
+    Dht,
 }
 
-/// Takes everybody else's access to a file or folder away, if they have any.
-pub fn protect(path: &Path) -> io::Result<()> {
-    if is_private(path)? {
-        return Ok(());
-    }
-    sys::protect(path)
-}
-
-/// Whether nobody else was given access. An administrator can still take it.
-pub fn is_private(path: &Path) -> io::Result<bool> {
-    sys::is_private(path)
-}
-
-#[cfg(unix)]
-mod sys {
-    use std::fs::{DirBuilder, File, OpenOptions, Permissions};
-    use std::io;
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-    use std::path::Path;
-
-    pub(super) fn create_dir(path: &Path) -> io::Result<()> {
-        DirBuilder::new().mode(0o700).create(path)
+impl Private {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.relays.is_empty() && self.lookup.is_empty() && self.authorities.is_empty()
     }
 
-    pub(super) fn create_file(path: &Path) -> io::Result<File> {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true).mode(0o600).open(path)
+    /// The relays, checked.
+    pub(crate) fn relays(&self) -> Result<Arc<[RelayUrl]>, Error> {
+        let parse = |text: &String| {
+            let url = text.parse::<RelayUrl>().ok();
+            let url = url.filter(|url| url.scheme() == "https" && url.host().is_some());
+            url.ok_or_else(|| Error::Invalid(format!("{text} is not the https address of a relay")))
+        };
+        self.relays.iter().map(parse).collect()
     }
 
-    pub(super) fn protect(path: &Path) -> io::Result<()> {
-        let mode = if path.is_dir() { 0o700 } else { 0o600 };
-        std::fs::set_permissions(path, Permissions::from_mode(mode))
+    pub(crate) fn certificates(&self) -> Result<Vec<CertificateDer<'static>>, Error> {
+        let found =
+            CertificateDer::pem_slice_iter(&self.authorities).collect::<Result<Vec<_>, _>>();
+        let found = found
+            .ok()
+            .filter(|all| all.is_empty() == self.authorities.is_empty());
+        found.ok_or_else(|| Error::Invalid("the authorities are not certificates in PEM".into()))
     }
 
-    pub(super) fn is_private(path: &Path) -> io::Result<bool> {
-        Ok(std::fs::metadata(path)?.permissions().mode() & 0o077 == 0)
+    /// Whether names may be looked up: the system's DNS is on nobody's list.
+    pub(crate) fn has_dns(&self) -> bool {
+        self.servers().next().is_some()
     }
-}
 
-#[cfg(windows)]
-mod sys {
-    use std::fs::File;
-    use std::io;
-    use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use std::path::Path;
-    use std::ptr::{null, null_mut};
+    fn servers(&self) -> impl Iterator<Item = SocketAddr> {
+        self.lookup.iter().filter_map(|lookup| match lookup {
+            Lookup::Dns { server, .. } => Some(*server),
+            _ => None,
+        })
+    }
 
-    use windows_sys::Win32::Foundation::{
-        ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree,
-    };
-    use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertSidToStringSidW,
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, GetNamedSecurityInfoW,
-        SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
-    };
-    use windows_sys::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetTokenInformation,
-        PROTECTED_DACL_SECURITY_INFORMATION, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-        TokenUser,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        CREATE_NEW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE,
-        FILE_SHARE_READ, FILE_SHARE_WRITE,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-
-    /// A block that Windows gave, and wants back.
-    struct Local(*mut core::ffi::c_void);
-
-    impl Drop for Local {
-        fn drop(&mut self) {
-            // SAFETY: each one comes from a call that asks for `LocalFree`.
-            unsafe { LocalFree(self.0) };
+    /// Sets up an endpoint that has nothing yet.
+    pub(crate) fn apply(&self, builder: Builder, relays: &[RelayUrl]) -> Result<Builder, Error> {
+        let mut dns = DnsResolver::builder();
+        if self.has_dns() {
+            let servers = self.servers();
+            dns = dns.add_nameserver_configs(
+                servers.map(|at| NameserverConfig::udp(at.ip()).with_port(at.port())),
+            );
+        } else {
+            dns = dns.with_system_defaults();
         }
+        // Otherwise iroh asks public DNS servers when these don't answer.
+        let dns = dns.disable_fallback().build();
+        let relays = match relays {
+            [] => RelayMode::Disabled,
+            relays => RelayMode::Custom(RelayMap::from_iter(relays.iter().cloned())),
+        };
+        Ok(builder
+            .relay_mode(relays)
+            .dns_resolver(dns)
+            .ca_tls_config(CaTlsConfig::embedded().with_extra_roots(self.certificates()?)))
     }
 
-    fn check(ok: i32) -> io::Result<()> {
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
+    /// Starts the lookup services on `endpoint`.
+    pub(crate) fn look_up(
+        &self,
+        endpoint: &Endpoint,
+        relays: &Arc<[RelayUrl]>,
+    ) -> Result<(), Error> {
+        for lookup in &self.lookup {
+            match lookup {
+                Lookup::Pkarr(url) => {
+                    let url: RelayUrl = url.parse().map_err(|_| bad_lookup(url))?;
+                    let publisher = PkarrPublisher::builder(url.clone().into());
+                    add(endpoint, relays, publisher.addr_filter(the_best()))?;
+                    add(endpoint, relays, PkarrResolver::builder(url.into()))?;
+                }
+                Lookup::Dns {
+                    domain: Some(domain),
+                    ..
+                } => add(endpoint, relays, DnsAddressLookup::builder(domain.clone()))?,
+                Lookup::Dns { domain: None, .. } => {}
+                Lookup::Dht => add(endpoint, relays, DhtAddressLookup::builder())?,
+            }
         }
         Ok(())
     }
+}
 
-    fn check_code(code: u32) -> io::Result<()> {
-        if code == 0 {
-            return Ok(());
+fn add(
+    endpoint: &Endpoint,
+    relays: &Arc<[RelayUrl]>,
+    lookup: impl AddressLookupBuilder,
+) -> Result<(), Error> {
+    let lookup = lookup
+        .into_address_lookup(endpoint)
+        .map_err(Error::connection)?;
+    let listed = Listed {
+        lookup,
+        relays: relays.clone(),
+    };
+    let services = endpoint.address_lookup().map_err(Error::connection)?;
+    services.add(listed);
+    Ok(())
+}
+
+/// Relays first, and no more than fit in a pkarr record of 1000 bytes.
+fn the_best() -> AddrFilter {
+    AddrFilter::new(|addrs| {
+        let mut addrs = addrs.clone();
+        addrs.sort_by_key(|addr| !addr.is_relay());
+        addrs.truncate(10);
+        Cow::Owned(addrs)
+    })
+}
+
+/// A lookup service whose answers only bring relays on the list. iroh would
+/// dial any other as well: the relays it is given are no limit to it.
+#[derive(Debug)]
+pub(crate) struct Listed<T> {
+    pub(crate) lookup: T,
+    pub(crate) relays: Arc<[RelayUrl]>,
+}
+
+impl<T: AddressLookup> AddressLookup for Listed<T> {
+    fn publish(&self, data: &EndpointData) {
+        self.lookup.publish(data);
+    }
+
+    fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, LookupError>>> {
+        let relays = self.relays.clone();
+        let found = self.lookup.resolve(id)?;
+        Some(Box::pin(found.map(move |item| {
+            item.map(|item| {
+                let on = |addr: &&TransportAddr| match addr {
+                    TransportAddr::Relay(url) => relays.contains(url),
+                    addr => addr.is_ip(),
+                };
+                let left = item.addrs().filter(on).cloned().collect();
+                let info = EndpointInfo::from_parts(item.endpoint_id(), EndpointData::new(left));
+                Item::new(info, item.provenance(), item.last_updated())
+            })
+        })))
+    }
+}
+
+fn bad_lookup(text: &str) -> Error {
+    Error::Invalid(format!(
+        "{text} is not a lookup service: give the https address of a pkarr server, \
+         dns://IP:PORT/DOMAIN, dns://IP or dht"
+    ))
+}
+
+impl FromStr for Lookup {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self, Error> {
+        if text == "dht" {
+            return Ok(Self::Dht);
         }
-        Err(io::Error::from_raw_os_error(code as i32))
-    }
-
-    /// Takes a text that Windows allocated.
-    fn text(from: *mut u16) -> String {
-        let _free = Local(from.cast());
-        // SAFETY: a wide string that ends in 0, and lives until `_free` goes.
-        unsafe {
-            let len = (0..).take_while(|n| *from.add(*n) != 0).count();
-            String::from_utf16_lossy(std::slice::from_raw_parts(from, len))
+        if let Some(rest) = text.strip_prefix("dns://") {
+            let (server, domain) = rest.split_once('/').unwrap_or((rest, ""));
+            let ip = || server.trim_matches(['[', ']']).parse::<IpAddr>().ok();
+            let server = server.parse::<SocketAddr>().ok();
+            let server = server.or_else(|| Some((ip()?, 53).into()));
+            return Ok(Self::Dns {
+                server: server.ok_or_else(|| bad_lookup(text))?,
+                domain: (!domain.is_empty()).then(|| domain.to_owned()),
+            });
         }
+        // What a pkarr server says is signed, so plain http can't forge it.
+        let url = text.parse::<RelayUrl>().ok();
+        let url = url.filter(|u| matches!(u.scheme(), "https" | "http") && u.host().is_some());
+        url.map(|_| Self::Pkarr(text.to_owned()))
+            .ok_or_else(|| bad_lookup(text))
     }
+}
 
-    /// The SID of the user this process runs as.
-    fn me() -> io::Result<String> {
-        // Room for a `TOKEN_USER` and the longest SID, and aligned for both.
-        let mut buffer = [0u64; 16];
-        let (mut token, mut len, mut sid) = (null_mut(), 0, null_mut());
-        // SAFETY: the buffer is as long as it says, and outlives the pointer
-        // into it that `user` holds.
-        unsafe {
-            check(OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_QUERY,
-                &mut token,
-            ))?;
-            let token = OwnedHandle::from_raw_handle(token);
-            check(GetTokenInformation(
-                token.as_raw_handle(),
-                TokenUser,
-                buffer.as_mut_ptr().cast(),
-                size_of_val(&buffer) as u32,
-                &mut len,
-            ))?;
-            let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
-            check(ConvertSidToStringSidW(user.User.Sid, &mut sid))?;
-        }
-        Ok(text(sid))
-    }
-
-    /// This user and nobody else, and nothing from the folder above. In a
-    /// folder, also for what is made there later.
-    fn only_me(folder: bool) -> io::Result<Local> {
-        let inherit = if folder { "OICI" } else { "" };
-        let sddl = format!("D:P(A;{inherit};FA;;;{})", me()?);
-        let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
-        let mut descriptor = null_mut();
-        // SAFETY: `sddl` ends in 0.
-        check(unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                null_mut(),
-            )
-        })?;
-        Ok(Local(descriptor))
-    }
-
-    /// Unlike std, these calls take no path over the old limit as it is.
-    fn wide(path: &Path) -> io::Result<Vec<u16>> {
-        let mut path = std::path::absolute(path)?;
-        if path.as_os_str().encode_wide().count() >= 248
-            && let (Some(parent), Some(name)) = (path.parent(), path.file_name())
-        {
-            path = std::fs::canonicalize(parent)?.join(name);
-        }
-        Ok(path.as_os_str().encode_wide().chain([0]).collect())
-    }
-
-    fn attributes(descriptor: &Local) -> SECURITY_ATTRIBUTES {
-        SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: descriptor.0,
-            bInheritHandle: 0,
-        }
-    }
-
-    pub(super) fn create_dir(path: &Path) -> io::Result<()> {
-        let (path, only_me) = (wide(path)?, only_me(true)?);
-        // SAFETY: the path ends in 0, and the descriptor lives until the end.
-        check(unsafe { CreateDirectoryW(path.as_ptr(), &attributes(&only_me)) })
-    }
-
-    pub(super) fn create_file(path: &Path) -> io::Result<File> {
-        let (path, only_me) = (wide(path)?, only_me(false)?);
-        // SAFETY: as above, and the handle is new and nobody else's.
-        unsafe {
-            let handle = CreateFileW(
-                path.as_ptr(),
-                GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                &attributes(&only_me),
-                CREATE_NEW,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            );
-            if handle == INVALID_HANDLE_VALUE {
-                return Err(io::Error::last_os_error());
+impl fmt::Display for Lookup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pkarr(url) => f.write_str(url),
+            Self::Dns { server, domain } => {
+                write!(f, "dns://{server}/{}", domain.as_deref().unwrap_or(""))
             }
-            Ok(File::from_raw_handle(handle))
+            Self::Dht => f.write_str("dht"),
         }
-    }
-
-    pub(super) fn protect(path: &Path) -> io::Result<()> {
-        let only_me = only_me(path.is_dir())?;
-        let path = wide(path)?;
-        let (mut present, mut defaulted) = (0, 0);
-        let mut list: *mut ACL = null_mut();
-        // SAFETY: `list` points into the descriptor, which lives until the end.
-        let code = unsafe {
-            check(GetSecurityDescriptorDacl(
-                only_me.0,
-                &mut present,
-                &mut list,
-                &mut defaulted,
-            ))?;
-            SetNamedSecurityInfoW(
-                path.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                list,
-                null(),
-            )
-        };
-        match code {
-            // A drive such as FAT, which has no permissions at all.
-            ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED => Ok(()),
-            code => check_code(code),
-        }
-    }
-
-    /// The access list in text, such as `D:P(A;OICI;FA;;;S-1-5-21-...)`.
-    fn access(descriptor: &Local) -> io::Result<String> {
-        let mut sddl = null_mut();
-        // SAFETY: the descriptor lives until the end.
-        check(unsafe {
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor.0,
-                SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
-                &mut sddl,
-                null_mut(),
-            )
-        })?;
-        Ok(text(sddl))
-    }
-
-    pub(super) fn is_private(path: &Path) -> io::Result<bool> {
-        let folder = path.is_dir();
-        let path = wide(path)?;
-        let mut found = null_mut();
-        // SAFETY: the path ends in 0, and `Local` frees what was found.
-        check_code(unsafe {
-            GetNamedSecurityInfoW(
-                path.as_ptr(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                &mut found,
-            )
-        })?;
-        let found = access(&Local(found))?;
-        // Both as Windows writes them: it has short names for some users.
-        let wanted = access(&only_me(folder)?)?;
-        let user = |list: &str| list.rsplit(';').next().map(str::to_owned);
-        let alone = found.matches('(').count() == 1 && user(&found) == user(&wanted);
-        // A file may have it from its folder, which must not take it from above
-        // and must pass it on.
-        Ok(alone && (!folder || found.starts_with("D:P") && found.contains("OICI")))
     }
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     #[test]
-    fn what_is_made_here_is_private_at_once() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("a").join("home");
-        create_dir(&home).unwrap();
-        assert!(is_private(&home).unwrap());
-        // Outside of it too, as an exported link is.
-        let link = dir.path().join("a.secret");
-        create_file(&link).unwrap().write_all(b"x").unwrap();
-        assert!(is_private(&link).unwrap());
-        assert_eq!(std::fs::read(&link).unwrap(), b"x");
-        let again = create_file(&link).unwrap_err();
-        assert_eq!(again.kind(), io::ErrorKind::AlreadyExists);
-    }
-
-    #[test]
-    fn what_an_earlier_version_made_becomes_private() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join("home");
-        std::fs::create_dir(&home).unwrap();
-        let token = home.join("token");
-        std::fs::write(&token, "x").unwrap();
-        #[cfg(unix)]
-        for (path, mode) in [(&home, 0o755), (&token, 0o644)] {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    fn a_lookup_service_is_read_as_it_is_written() {
+        let dns = |server: &str, domain: Option<&str>| Lookup::Dns {
+            server: server.parse().unwrap(),
+            domain: domain.map(Into::into),
+        };
+        for (text, want) in [
+            ("dht", Lookup::Dht),
+            (
+                "https://dns.example/pkarr",
+                Lookup::Pkarr("https://dns.example/pkarr".into()),
+            ),
+            ("dns://10.0.0.53", dns("10.0.0.53:53", None)),
+            (
+                "dns://10.0.0.53:5300/p2p.example",
+                dns("10.0.0.53:5300", Some("p2p.example")),
+            ),
+            (
+                "dns://[fd00::1]/p2p.example",
+                dns("[fd00::1]:53", Some("p2p.example")),
+            ),
+        ] {
+            let read: Lookup = text.parse().unwrap();
+            assert_eq!(read, want);
+            assert_eq!(read.to_string().parse::<Lookup>().unwrap(), want);
         }
-        assert!(!is_private(&home).unwrap() && !is_private(&token).unwrap());
-        create_dir(&home).unwrap();
-        assert!(is_private(&home).unwrap());
-        // On Windows that reaches what is in there.
-        #[cfg(unix)]
-        protect(&token).unwrap();
-        assert!(is_private(&token).unwrap());
-        assert_eq!(std::fs::read(&token).unwrap(), b"x");
-    }
-
-    #[test]
-    fn a_long_path_is_private_too() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut deep = dir.path().to_path_buf();
-        for _ in 0..8 {
-            deep.push("n".repeat(40));
+        for wrong in [
+            "",
+            "dns.example",
+            "dns://dns.example",
+            "ftp://dns.example",
+            "DHT!",
+        ] {
+            assert!(wrong.parse::<Lookup>().is_err(), "{wrong}");
         }
-        create_dir(&deep).unwrap();
-        drop(create_file(&deep.join("key")).unwrap());
-        assert!(is_private(&deep.join("key")).unwrap());
     }
 }

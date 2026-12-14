@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use iroh::TransportAddr;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
+use n0_future::StreamExt;
 use tokio::sync::watch;
 
 use crate::state::StateError;
@@ -113,6 +115,9 @@ impl Cancel {
 pub enum Event {
     /// The offer is with the other peer, whose person may have to answer.
     Offered,
+    /// The bytes take this way now. It comes first, and again when iroh finds a
+    /// better way or loses this one.
+    Path(ActivePath),
     /// Bytes move from here on.
     Accepted,
     /// A file goes on from an earlier attempt: this many bytes are not sent
@@ -125,6 +130,52 @@ pub enum Event {
     },
     /// Every byte is over; the receiver still saves.
     AllSent,
+}
+
+/// The way a connection's bytes take.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivePath {
+    /// Straight to this address of the other peer, or of its router.
+    Direct(std::net::SocketAddr),
+    /// Over the relay with this URL.
+    Relay(String),
+}
+
+impl ActivePath {
+    /// `None` while `conn` has no path, or one of another kind.
+    fn of(conn: &Connection) -> Option<Self> {
+        let paths = conn.paths();
+        match paths.iter().find(|path| path.is_selected())?.remote_addr() {
+            TransportAddr::Ip(addr) => Some(Self::Direct(*addr)),
+            TransportAddr::Relay(url) => Some(Self::Relay(url.to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// Runs `work` and tells `events` which way `conn` takes meanwhile. Also
+/// returns the last one.
+pub(crate) async fn follow<T>(
+    conn: &Connection,
+    events: &Events,
+    work: impl Future<Output = T>,
+) -> (T, Option<ActivePath>) {
+    let mut changes = conn.path_events();
+    let mut last = None;
+    tokio::pin!(work);
+    loop {
+        let now = ActivePath::of(conn);
+        if now.is_some() && now != last {
+            last.clone_from(&now);
+            now.into_iter()
+                .for_each(|path| events.emit(Event::Path(path)));
+        }
+        tokio::select! {
+            done = &mut work => return (done, last),
+            Some(_) = changes.next() => {}
+        }
+    }
 }
 
 /// Where a transfer's [`Event`]s go. Called from the transfer: return fast.

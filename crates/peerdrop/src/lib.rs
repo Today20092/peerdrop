@@ -24,9 +24,11 @@ pub mod link;
 pub mod nearby;
 #[cfg(not(target_family = "wasm"))]
 mod node;
+#[cfg(not(target_family = "wasm"))]
+pub mod owner_only;
 pub mod path;
 #[cfg(not(target_family = "wasm"))]
-pub mod private;
+mod private;
 mod receive;
 mod send;
 mod serve;
@@ -38,11 +40,13 @@ pub mod v2;
 pub mod wire;
 
 pub use client::{Answer, FetchOptions, Probed, SendOptions, Session, check_id};
-pub use control::{Cancel, Canceller, Error, Event, Events};
+pub use control::{ActivePath, Cancel, Canceller, Error, Event, Events};
 #[cfg(not(target_family = "wasm"))]
 pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
 #[cfg(not(target_family = "wasm"))]
 pub use node::{Node, NodeOptions};
+#[cfg(not(target_family = "wasm"))]
+pub use private::{Lookup, Private};
 pub use receive::{Destination, ItemWriter, ReceiveReport, Received};
 pub use send::{Outgoing, SendEnd, SendReport, Sent, Source, SourceReader};
 pub use serve::{Accepted, Host, Incoming, Server};

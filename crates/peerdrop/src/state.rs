@@ -76,7 +76,7 @@ impl Files {
     /// half-written.
     pub fn open(dir: impl Into<std::path::PathBuf>) -> Result<Self> {
         let dir = dir.into();
-        crate::private::create_dir(&dir).map_err(StateError::new)?;
+        crate::owner_only::create_dir(&dir).map_err(StateError::new)?;
         for entry in std::fs::read_dir(&dir).map_err(StateError::new)?.flatten() {
             let half = entry.path().extension().is_some_and(|e| e == "tmp");
             let written = entry.metadata().and_then(|m| m.modified());
@@ -114,7 +114,7 @@ impl Storage for Files {
         let temporary = self.0.join(name);
         let write = || {
             use std::io::Write;
-            let mut file = crate::private::create_file(&temporary)?;
+            let mut file = crate::owner_only::create_file(&temporary)?;
             file.write_all(value.as_bytes())?;
             // On disk before the rename, or a power cut can leave it empty.
             file.sync_all()?;

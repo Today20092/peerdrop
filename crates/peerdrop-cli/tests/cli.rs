@@ -2,14 +2,18 @@
 //! exit codes.
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../peerdrop/tests/common/private.rs"]
+mod servers;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
-use peerdrop::private;
+use peerdrop::owner_only;
 use serde_json::Value;
+use servers::PrivateServers;
 
 const SOON: Duration = Duration::from_secs(60);
 
@@ -40,7 +44,11 @@ impl Machine {
     }
 
     fn serve(&self, args: &[&str]) -> Serve {
-        let all = [&["serve", "--local"], args].concat();
+        self.serve_on(&[&["--local"], args].concat())
+    }
+
+    fn serve_on(&self, args: &[&str]) -> Serve {
+        let all = [&["serve"], args].concat();
         let mut child = self.command(&all).stdout(Stdio::piped()).spawn().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = mpsc::channel();
@@ -533,7 +541,7 @@ fn only_this_user_can_read_what_holds_a_secret() {
         assert_eq!(code, 0, "{reply}");
     }
     link(&a, &b, &["--share", "album", "--max-total-bytes", "9"]);
-    assert!(private::is_private(&b.path("peer.link")).unwrap());
+    assert!(owner_only::is_private(&b.path("peer.link")).unwrap());
     assert_eq!(
         b.run(&["fetch", "--from", "peer.link", "--into", "got", "--local"])
             .0,
@@ -542,13 +550,13 @@ fn only_this_user_can_read_what_holds_a_secret() {
     drop(serve);
     let mut checked = Vec::new();
     for home in [a.path("home"), b.path("home")] {
-        assert!(private::is_private(&home).unwrap());
+        assert!(owner_only::is_private(&home).unwrap());
         for path in all_in(&home) {
             let name = path.file_name().unwrap().to_str().unwrap().to_owned();
             assert!(!name.contains("tmp"), "left over: {name}");
             // The port is in every link, and no secret.
             if !empty(&path) && name != "port" {
-                assert!(private::is_private(&path).unwrap(), "{path:?}");
+                assert!(owner_only::is_private(&path).unwrap(), "{path:?}");
                 checked.push(name);
             }
         }
@@ -561,7 +569,7 @@ fn only_this_user_can_read_what_holds_a_secret() {
         );
     }
     // What was received is like every other file here.
-    assert!(!private::is_private(&a.path("inbox/a.txt")).unwrap());
+    assert!(!owner_only::is_private(&a.path("inbox/a.txt")).unwrap());
 }
 
 #[test]
@@ -570,14 +578,14 @@ fn a_home_of_an_earlier_version_becomes_private() {
     std::fs::create_dir_all(a.path("home/transfers")).unwrap();
     std::fs::write(a.path("home/key"), "11".repeat(32)).unwrap();
     std::fs::write(a.path("home/mine"), "x").unwrap();
-    assert!(!private::is_private(&a.path("home/key")).unwrap());
+    assert!(!owner_only::is_private(&a.path("home/key")).unwrap());
     assert_eq!(a.run(&["token", "list"]).0, 0);
     for ours in ["key", "transfers", "state"] {
         let path = a.path("home").join(ours);
-        assert!(private::is_private(&path).unwrap(), "{ours}");
+        assert!(owner_only::is_private(&path).unwrap(), "{ours}");
     }
     // The folder was there before, with things of the user's own in it.
-    assert!(!private::is_private(&a.path("home/mine")).unwrap());
+    assert!(!owner_only::is_private(&a.path("home/mine")).unwrap());
 }
 
 #[test]
@@ -644,6 +652,81 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
             .0,
         2
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_network_is_enough_and_no_other_is_used() {
+    let here = std::net::IpAddr::from([127, 0, 0, 1]);
+    let servers = PrivateServers::start(here, None).await;
+    let (a, b) = (Machine::new(), Machine::new());
+    for machine in [&a, &b] {
+        std::fs::write(machine.path("ca.pem"), &servers.certificate).unwrap();
+    }
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    let private = [
+        "--route",
+        "private_only",
+        "--ca",
+        "ca.pem",
+        "--lookup",
+        &servers.pkarr,
+        "--relay",
+        &servers.relay,
+    ];
+    let mut serve = a.serve_on(&[&private[..], &["--inbox", "inbox"]].concat());
+    while servers.published() == 0 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    link(&a, &b, &["--into", "inbox"]);
+    let full = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    assert!(full.contains("&r=https"), "the private relay is in it");
+    let (code, reply) = b.run(&[&["send", "a.txt", "--to", "peer.link"], &private[..]].concat());
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["path"].is_object(), "{reply}");
+    assert!(serve.until("received")["path"].is_object());
+
+    // The relay alone, and then one that nobody runs. No public one steps in.
+    let peer = full.split('?').next().unwrap();
+    let relayed = |relay: &str| format!("{peer}?m=push&r={}", relay.replace(':', "%3A"));
+    let nobody = "https://127.0.0.1:9/";
+    let send = ["send", "a.txt", "--protocol", "2", "--attempts", "1"];
+    let asked = |to: &str, relay: &str, id: &str| {
+        std::fs::write(b.path("over.link"), relayed(to)).unwrap();
+        let on = ["--to", "over.link", "--id", id, "--relay", relay];
+        b.command(&[&send[..], &on, &private[..4]].concat())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let before = servers.relayed();
+    let sending = asked(&servers.relay, &servers.relay, "over");
+    let offer = serve.until("asked");
+    a.run(&["approve", offer["id"].as_str().unwrap()]);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!(code, 0, "{reply}");
+    assert!(servers.relayed() > before);
+    // Not serving, or the local network would lead there too.
+    drop(serve);
+    for (to, id) in [(nobody, "down"), (&*servers.relay, "not-listed")] {
+        let (code, reply) = ended(&asked(to, nobody, id).wait_with_output().unwrap());
+        assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+    }
+    // The list is kept with the transfer.
+    let (code, reply) = b.run(&["retry", "not-listed", "--attempts", "1"]);
+    assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+
+    // Never with a policy that would add public ones.
+    for wrong in [
+        &["--relay", "https://relay.example"][..],
+        &["--route", "direct_only", "--lookup", "dht"],
+        &["--route", "private_only", "--lookup", "dns.example"],
+        &["--route", "private_only", "--relay", "http://relay.example"],
+        &["--route", "private_only", "--ca", "a.txt"],
+        &["--route", "private_only", "--local", "--lookup", "dht"],
+    ] {
+        let (code, reply) = b.run(&[&["send", "a.txt", "--to", "peer.link"], wrong].concat());
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+    }
 }
 
 #[test]

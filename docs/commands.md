@@ -109,12 +109,29 @@ Make a link to a folder of yours, as [above](#send-files-to-a-program), and give
 
 A link to files you share goes in the same place, and Waft fetches them.
 
+## Use only your own servers
+
+By default PeerDrop finds devices and gets past routers with the public servers of [n0](https://n0.computer). With `--route private_only` it never contacts those. Name your own instead, on both machines:
+
+```sh
+peerdrop serve --route private_only --relay https://relay.example --lookup https://dns.example/pkarr
+peerdrop send ./report.pdf --to inbox.secret --route private_only --relay https://relay.example --lookup https://dns.example/pkarr
+```
+
+- `--relay`: an [iroh relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay). Encrypted bytes pass through it when there is no direct way.
+- `--lookup`: where devices publish and find addresses. It takes a pkarr server (such as [iroh-dns-server](https://github.com/n0-computer/iroh/tree/main/iroh-dns-server)), `dns://IP:PORT/DOMAIN`, `dns://IP` for names only, or `dht`. The DHT is public: strangers can look up the relay of a device whose id they know.
+- `--ca FILE`: the certificate of your own authority, if your servers use one.
+
+All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
+
+In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
+
 ## When it did not arrive
 
 The reply has a `reason` that never changes its name, and the `id` of the transfer. Go on with that id. What arrived is not sent again.
 
 - `connection_lost`, `timeout` or `items_failed`: run `peerdrop retry ID`.
-- `no_route`: the `--route` of one side allows no connection between these two. Get both on the same network, or choose another route.
+- `no_route`: the `--route` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route.
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
 - `user_declined`: a person said no. Stop.
