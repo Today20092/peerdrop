@@ -50,14 +50,14 @@ Each JSON file has the [format of the kit's report](../schema/conformance-report
 
 ## Results
 
-Kit 1.0.0, rules 2.0-draft.1, contract `37f651ebb58b`. Commit `60e71ab1a25d`, Windows 11, 2026-12-14.
+Kit 1.0.0, rules 2.0-draft.1, contract `9a8325318ef2`. Commit `228cc7566c6d`, Windows 11, 2026-12-14.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 598 | 0 | 122 | 74 | 0 | 15 | 10 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **incomplete** | 717 | 0 | 3 | 88 | 0 | 1 | 10 |
-| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **pass** | 256 | 0 | 78 | 39 | 0 | 12 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **pass** | 359 | 0 | 128 | 54 | 0 | 17 | 9 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 603 | 0 | 122 | 76 | 0 | 15 | 10 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **incomplete** | 722 | 0 | 3 | 90 | 0 | 1 | 10 |
+| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **pass** | 257 | 0 | 78 | 40 | 0 | 12 | 5 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **pass** | 362 | 0 | 129 | 56 | 0 | 17 | 9 |
 
 ### What peerdrop-cli did not show
 

@@ -18,7 +18,7 @@ The first attempt does not count, but it found a fault in the kit that no peer w
 | The agent's own verdict, `minimal-sender` | `fail`: 1 check | `pass` |
 | The agent's own verdict, `minimal-receiver` | `fail`: 5 checks | `pass` |
 
-Judged afterwards, not by what the agent said, with the kit as it is now:
+Judged afterwards, not by what the agent said, with the kit of that day. [The newest reports](compatibility/README.md) are made again when the kit or the contract changes.
 
 | Trial 2's client | Result |
 | --- | --- |

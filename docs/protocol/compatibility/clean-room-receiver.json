@@ -3,9 +3,9 @@
  "verdict": "pass",
  "role": "minimal-receiver",
  "summary": {
-  "pass": 359,
+  "pass": 362,
   "fail": 0,
-  "unsupported": 128
+  "unsupported": 129
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -21,18 +21,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "60e71ab1a25d0edd00990decaede8e1cc19480bf"
+  "commit": "228cc7566c6d4f168e838b47f0976bee2ab7c48d"
  },
  "kit": {
   "version": "1.0.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "37f651ebb58bcc3c3f70ab79b4c811a465d80faf85b5ca71b4e1f9a58001c1b3"
+  "contract_blake3": "9a8325318ef26c332ffbad1787b41f7c21b67aa46fab82ce3a81e5d34a8839b7"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-14T23:28:44Z"
+  "started": "2026-12-14T23:42:44Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -188,6 +188,12 @@
    "status": "pass"
   },
   {
+   "id": "capability.fits_storage",
+   "spec_section": "§4.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
    "id": "capability.not_negotiated",
    "spec_section": "§4.3",
    "level": "mandatory",
@@ -324,6 +330,12 @@
   },
   {
    "id": "answer.decline_said",
+   "spec_section": "§6.4",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "answer.first_reason",
    "spec_section": "§6.4",
    "level": "mandatory",
    "status": "pass"
@@ -1183,6 +1195,12 @@
    "reason": "the peer does not announce the capability that this is about"
   },
   {
+   "test_id": "scenario.an_unknown_item_is_taken_again",
+   "status": "unsupported",
+   "spec_section": "§9.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
    "test_id": "scenario.two_attempts_at_once_save_one_copy",
    "status": "unsupported",
    "spec_section": "§9.4",
@@ -1501,6 +1519,11 @@
    "spec_section": "§6.3"
   },
   {
+   "test_id": "scenario.the_first_reason_is_the_answer",
+   "status": "pass",
+   "spec_section": "§6.4"
+  },
+  {
    "test_id": "scenario.a_proof_is_never_ignored",
    "status": "pass",
    "spec_section": "§4.3"
@@ -1632,6 +1655,11 @@
   },
   {
    "test_id": "scenario.a_file_that_never_comes",
+   "status": "pass",
+   "spec_section": "§3.4"
+  },
+  {
+   "test_id": "scenario.a_session_where_nothing_starts",
    "status": "pass",
    "spec_section": "§3.4"
   },
@@ -2789,6 +2817,11 @@
    "test_id": "experiments.acceptor",
    "status": "pass",
    "spec_section": "§4.4"
+  },
+  {
+   "test_id": "storage.acceptor",
+   "status": "pass",
+   "spec_section": "§4.3"
   },
   {
    "test_id": "files.a_taken_name",
