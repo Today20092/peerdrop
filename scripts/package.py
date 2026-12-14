@@ -49,6 +49,10 @@ def build(source, target, system):
     if "windows" in system:
         # Windows itself has no vcruntime140.dll. Without /Brepro the linker writes the time into the file.
         flags += ["-Ctarget-feature=+crt-static", "-Clink-arg=/Brepro"]
+    if "apple" in system:
+        # The linker makes the UUID of the file from where it is and where its parts were, otherwise. macOS needs one
+        # for the permission to use the local network. Cargo takes out the debug notes (-S) anyway, but only later.
+        flags += ["-Clink-arg=-Wl,-reproducible", "-Clink-arg=-Wl,-S"]
     env = os.environ | {
         "CARGO_TARGET_DIR": str(target),
         "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags),
