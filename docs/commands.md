@@ -10,11 +10,20 @@
 
 ## Install the command
 
-You need [Rust](https://rustup.rs). Then:
+You need [Rust](https://rustup.rs) and a C compiler. Then:
 
 ```sh
 cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
 ```
+
+No release has been published yet, so there is nothing to download. If somebody gives you an [archive](#build-an-archive), you need neither Rust nor a compiler. Compare its checksum, unpack it, and put the folder on your `PATH`:
+
+```sh
+sha256sum -c peerdrop-*.sha256          # on macOS: shasum -a 256 -c
+tar -xzf peerdrop-*.tar.gz
+```
+
+On Windows, `Get-FileHash FILE` in PowerShell shows the checksum, and File Explorer unpacks the `.zip`. The checksum proves that the file is whole, not who made it: the archives are not signed, so Windows and macOS may warn you. On Linux you need glibc 2.35 or later, as in Ubuntu 22.04.
 
 Every command prints one JSON object and exits when it knows how the transfer ended. Act on `ok`, `reason` and `next`: `next` holds the commands that go on from there. `serve` and `pair` keep running, and print one JSON object on a line for each event.
 
@@ -202,6 +211,18 @@ peerdrop skill --into ~/.claude/skills
 ```
 
 Give the agent the name of a link file, not the link. The command refuses a secret link on its command line, so it stays out of logs and prompts.
+
+## Build an archive
+
+```sh
+python scripts/package.py
+```
+
+It needs Rust, a C compiler and Python 3.11, and writes an archive for the system it runs on to `dist`, with the checksum beside it. Inside are the program, the skill that belongs to it, and the licences. Then it unpacks the archive in an empty folder and runs the commands of this guide with it, as two new users. It does this over the normal network, so the computer needs an address there.
+
+Commit first and add `--twice`, and it builds the commit again in another folder and compares every byte. The same commit gives the same archive if the rest is the same too: the Rust version, the linker and system libraries, and the Python version, which compresses the archive. It prints the commit and the Rust version. Another Python may pack the same program into another archive.
+
+On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, aarch64) and macOS (arm64, x86_64), and keeps the archives with the run. It publishes nothing.
 
 ## Write your own
 
