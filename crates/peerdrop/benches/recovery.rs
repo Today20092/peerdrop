@@ -27,8 +27,8 @@ use peerdrop::state::{Files, State};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
     Accepted, Canceller, Destination, Error, Event, Events, Folder, FolderDelivery, FolderOptions,
-    Host, Incoming, ItemWriter, Node, NodeOptions, ReceiveReport, SendOptions, SendReport, Source,
-    SourceReader,
+    Host, Incoming, Intent, ItemWriter, Node, NodeOptions, ReceiveReport, SendOptions, SendReport,
+    Source, SourceReader,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
@@ -761,12 +761,12 @@ impl ItemWriter for WatchedWriter {
         })
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
             if self.at_eof {
                 held(self.go).await;
             }
-            self.inner.commit().await
+            self.inner.commit(intent).await
         })
     }
 

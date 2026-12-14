@@ -2,7 +2,7 @@
 //! connected.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use bytes::{Bytes, BytesMut};
 use iroh::endpoint::{Connection, RecvStream};
@@ -13,7 +13,7 @@ use tokio::io::AsyncReadExt;
 use crate::control::{
     ActivePath, Cancel, Canceller, Control, Count, Error, Event, Events, LAST_WORD, Meter,
 };
-use crate::delivery::Journal;
+use crate::delivery::{Intent, Intents, Journal};
 use crate::path;
 use crate::send::SourceReader;
 use crate::state::lock;
@@ -55,7 +55,10 @@ pub trait ItemWriter: Send {
     fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>>;
     /// The bytes are checked: gives the file its final name. Runs to its end
     /// even when the transfer is cancelled meanwhile.
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult>;
+    ///
+    /// `intent` hears the name first. A destination that does not tell it
+    /// leaves the file unknown after a crash at the wrong moment.
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult>;
     /// The stream was cut off: a later attempt may carry on from here.
     fn keep(self: Box<Self>) -> BoxFuture<()>;
     fn discard(self: Box<Self>) -> BoxFuture<()>;
@@ -227,6 +230,7 @@ impl Run<'_> {
         let mut waiting: HashSet<String> = plans.keys().cloned().collect();
         let plans = Mutex::new(plans);
         let stop = Canceller::default();
+        let intents = self.journal.intents.clone();
         let mut jobs = FuturesUnordered::new();
         let mut ended = 0;
         let mut outcome = Outcome::default();
@@ -245,6 +249,7 @@ impl Run<'_> {
                         &self.offer.transfer_id,
                         &plans,
                         self.destination,
+                        &intents,
                         stop.token(),
                         &meter,
                     )),
@@ -393,6 +398,7 @@ async fn receive_file(
     transfer_id: &str,
     plans: &Mutex<HashMap<String, Plan>>,
     destination: &dyn Destination,
+    intents: &Arc<Intents>,
     stop: Cancel,
     meter: &Meter,
 ) -> Option<ItemResult> {
@@ -440,7 +446,7 @@ async fn receive_file(
                 writer.discard().await;
                 return Some(ItemResult::failed(&id, FailReason::HashMismatch));
             }
-            let mut result = writer.commit().await;
+            let mut result = writer.commit(intents.of(&id, digest)).await;
             result.id = id;
             result
         }

@@ -15,8 +15,8 @@ use peerdrop::wire::{
     DataHeader, DeclineReason, FailReason, Item, ItemResult, Message, Offer, Status,
 };
 use peerdrop::{
-    Answer, Canceller, Destination, Event, Events, FetchOptions, FolderOptions, ItemWriter, Node,
-    SendEnd, SendOptions, SourceReader, from_paths, from_reader,
+    Answer, Canceller, Destination, Event, Events, FetchOptions, FolderOptions, Intent, ItemWriter,
+    Node, SendEnd, SendOptions, SourceReader, from_paths, from_reader,
 };
 use tokio::sync::watch;
 
@@ -430,7 +430,7 @@ impl ItemWriter for SlowWriter {
         Box::pin(async { Ok(()) })
     }
 
-    fn commit(mut self: Box<Self>) -> BoxFuture<ItemResult> {
+    fn commit(mut self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
             self.reached.send_replace(true);
             self.go.wait_for(|go| *go).await.unwrap();

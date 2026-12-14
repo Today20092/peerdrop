@@ -38,6 +38,7 @@ pub mod wire;
 
 pub use client::{Answer, FetchOptions, Probed, SendOptions, Session, check_id};
 pub use control::{ActivePath, Cancel, Canceller, Error, Event, Events};
+pub use delivery::Intent;
 #[cfg(not(target_family = "wasm"))]
 pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
 #[cfg(not(target_family = "wasm"))]

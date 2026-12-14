@@ -1,6 +1,7 @@
 //! The file receiver's side of a transfer (§6.2, §7.3), whoever connected.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use bytes::BytesMut;
@@ -15,7 +16,7 @@ use super::session::{Control, Quiet};
 use super::streams::{Arrived, Streams};
 use super::{Accept, AcceptItem, Complete, Limits, Message, Mode, Offer, capability, paging};
 use crate::control::{self, Cancel, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter};
-use crate::delivery::Journal;
+use crate::delivery::{Intents, Journal};
 use crate::receive::{Body, Cut, Destination, kept};
 use crate::wire::{FailReason, Item, ItemKind, ItemResult, Status, TRAILER};
 
@@ -262,6 +263,7 @@ impl<'a> Run<'a> {
         let lost = lost(conn, self.ours, |path| routes.payload_on(path));
         tokio::pin!(lost);
         let mut stopped = None;
+        let intents = self.journal.intents.clone();
         let mut jobs = FuturesUnordered::new();
         // What each running stream moves, and each one that starts or ends,
         // breaks the silence.
@@ -289,7 +291,8 @@ impl<'a> Run<'a> {
                         told.forget(item);
                         match ours.then(|| waiting.remove(item)).flatten() {
                             Some(plan) => {
-                                jobs.push(receive_file(arrived, plan, stops.token(), &meter, board));
+                                let stop = stops.token();
+                                jobs.push(receive_file(arrived, plan, &intents, stop, &meter, board));
                             }
                             None => arrived.refuse(),
                         }
@@ -449,6 +452,7 @@ struct Ended {
 async fn receive_file(
     arrived: Arrived,
     plan: Plan<'_>,
+    intents: &Arc<Intents>,
     stop: Cancel,
     meter: &Meter,
     board: &Board,
@@ -514,7 +518,7 @@ async fn receive_file(
         Ok(digest) => {
             let offered = item.blake3.as_deref();
             if offered.is_none_or(|b| b == digest.to_hex().as_str()) {
-                let mut result = writer.commit().await;
+                let mut result = writer.commit(intents.of(&item.id, digest)).await;
                 result.id.clone_from(&item.id);
                 return ended(Some(result), Some(digest));
             }

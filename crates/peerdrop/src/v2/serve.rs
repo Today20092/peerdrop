@@ -487,7 +487,7 @@ impl Serving<'_> {
         let unpaired = state.unpaired(paired.as_ref());
         let (outcome, path) = unless(&cancel, unpaired, &canceller, running).await;
         // Saved, remembered, then told (§9.3).
-        let written = journal.write();
+        let written = journal.finish();
         let results = here.results(offer, outcome.results);
         let lost = outcome.lost.or(written.err().map(Error::from));
         if accepted.is_some() {

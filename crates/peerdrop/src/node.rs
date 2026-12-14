@@ -368,6 +368,7 @@ impl Node {
 
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
+        tokio::spawn(host.state().clone().recover());
         let server = Server::on(self.route.clone());
         while let Some(incoming) = self.endpoint.accept().await {
             // Not even a refusal leaves the local network.

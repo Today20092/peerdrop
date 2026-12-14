@@ -607,8 +607,12 @@ impl Serving<'_> {
                 }
             }
         };
-        // Saved, remembered, then told (§3.7).
-        journal.write()?;
+        // Saved, remembered, then told (§3.7). On an error, files may still be
+        // on their way.
+        match &outcome {
+            Ok(_) => journal.finish()?,
+            Err(_) => journal.write()?,
+        }
         let results = receive::results(offer, &journal, &take);
         let mut report = ReceiveReport::new(&self.peer, offer, &results);
         report.path = path;

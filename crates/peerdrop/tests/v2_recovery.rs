@@ -130,6 +130,72 @@ async fn a_cut_file_resumes_and_is_saved_once() {
     assert!(receiver.host.offers.lock().unwrap().is_empty(), "not asked");
 }
 
+/// Where a receiver can die around the final name of a file (§9.3).
+const BEFORE_THE_NAME: Fault = Fault {
+    key: "will-",
+    nth: 1,
+    after: true,
+};
+/// The first write makes the record, and the second has the results.
+const BEFORE_THE_NOTE: Fault = Fault {
+    key: "got-",
+    nth: 2,
+    after: false,
+};
+const AFTER_THE_NOTE: Fault = Fault {
+    after: true,
+    ..BEFORE_THE_NOTE
+};
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_around_the_final_name_makes_no_second_file() {
+    for (fault, saved) in [
+        (BEFORE_THE_NAME, 0),
+        (BEFORE_THE_NOTE, 1),
+        (AFTER_THE_NOTE, 1),
+    ] {
+        let sender = Sender::new().await;
+        let whole = noise(100_000);
+        std::fs::write(sender.path(), &whole).unwrap();
+        let receiver = Receiver::start(true).await.restart_to_die(fault).await;
+        let link = receiver.link(Mode::Push, None).await;
+        let report = sender.send(&link, None).await;
+        assert_eq!(report.items[0].end, SendEnd::Unconfirmed, "never told");
+        let receiver = receiver.restart().await;
+        assert_eq!(receiver.files().len(), saved);
+        let link = receiver.link(Mode::Push, None).await;
+        assert!(sender.send(&link, None).await.arrived());
+        assert_eq!(receiver.names(), ["big"]);
+        assert_eq!(receiver.host.offers.lock().unwrap().len(), 1 - saved);
+        assert_eq!(receiver.state_keys("will-"), 0, "names do not stay");
+        if saved == 1 {
+            assert_eq!(sender.resumed.load(Relaxed) as usize, whole.len());
+        }
+    }
+}
+
+/// With so many items, results are not written one by one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_before_many_notes_makes_no_second_files() {
+    let sender = Sender::new().await;
+    std::fs::create_dir(sender.path()).unwrap();
+    for n in 0..250 {
+        std::fs::write(sender.path().join(n.to_string()), n.to_string()).unwrap();
+    }
+    let receiver = Receiver::start(true).await;
+    let receiver = receiver.restart_to_die(BEFORE_THE_NOTE).await;
+    let link = receiver.link(Mode::Push, None).await;
+    assert!(!sender.send(&link, None).await.arrived());
+    let receiver = receiver.restart().await;
+    let before = receiver.names();
+    assert!(!before.is_empty());
+    let link = receiver.link(Mode::Push, None).await;
+    assert!(sender.send(&link, None).await.arrived());
+    let after = receiver.names();
+    assert_eq!(after.len(), 250);
+    assert!(before.iter().all(|name| after.contains(name)));
+}
+
 #[tokio::test]
 async fn an_edit_behind_the_saved_part_arrives_as_edited() {
     let sender = Sender::new().await;
