@@ -281,63 +281,75 @@ impl Hub {
         tokio::pin!(done);
         let mut since = Instant::now();
         let mut roomy = false;
-        while ours || theirs || !serving.is_empty() {
-            let idle = serving.is_empty();
-            // One who started nothing yet may not stay for long, and one who
-            // has to say goodbye neither.
-            let stranger = idle && ours && !self.slot.kept();
-            let left = idle && !ours;
-            let patience = since + if ours { REPLY_TIMEOUT } else { FAREWELL };
-            tokio::select! {
-                // What is over counts as over before the next one is counted.
-                biased;
-                Some(good) = serving.next() => {
-                    since = Instant::now();
-                    refused += usize::from(!good);
-                    if refused >= OFFERS || started >= OPERATIONS {
+        let ran = async {
+            while ours || theirs || !serving.is_empty() {
+                let idle = serving.is_empty();
+                // One who started nothing yet may not stay for long, and one who
+                // has to say goodbye neither.
+                let stranger = idle && ours && !self.slot.kept();
+                let left = idle && !ours;
+                let patience = since + if ours { REPLY_TIMEOUT } else { FAREWELL };
+                tokio::select! {
+                    // What is over counts as over before the next one is counted.
+                    biased;
+                    Some(good) = serving.next() => {
+                        since = Instant::now();
+                        refused += usize::from(!good);
+                        if refused >= OFFERS || started >= OPERATIONS {
+                            self.end();
+                        }
+                    }
+                    () = &mut done, if ours => {
+                        since = Instant::now();
+                        control.finish();
+                        ours = false;
+                    }
+                    // Nothing more may come on it (§4.2, rule 1).
+                    ended = control.ended(), if theirs => {
+                        ended?;
+                        theirs = false;
                         self.end();
                     }
-                }
-                () = &mut done, if ours => {
-                    since = Instant::now();
-                    control.finish();
-                    ours = false;
-                }
-                // Nothing more may come on it (§4.2, rule 1).
-                ended = control.ended(), if theirs => {
-                    ended?;
-                    theirs = false;
-                    self.end();
-                }
-                opened = self.conn.accept_bi() => {
-                    let (send, recv) = opened.map_err(Error::connection)?;
-                    let mut control = Control::new(send, recv);
-                    if serving.len() >= most {
-                        control.refuse();
-                        continue;
+                    opened = self.conn.accept_bi() => {
+                        let (send, recv) = opened.map_err(Error::connection)?;
+                        let mut control = Control::new(send, recv);
+                        if serving.len() >= most {
+                            control.refuse();
+                            continue;
+                        }
+                        started += 1;
+                        serving.push(self.serve(control, side));
                     }
-                    started += 1;
-                    serving.push(self.serve(control, side));
-                }
-                // A header that breaks the rules could be for any of them.
-                arrived = reader.next() => {
-                    let arrived = arrived?;
-                    if !roomy && self.slot.kept() {
-                        roomy = true;
-                        self.make_room(most);
+                    // A header that breaks the rules could be for any of them.
+                    arrived = reader.next() => {
+                        let arrived = arrived?;
+                        if !roomy && self.slot.kept() {
+                            roomy = true;
+                            self.make_room(most);
+                        }
+                        self.inboxes.pass_on(arrived);
                     }
-                    self.inboxes.pass_on(arrived);
-                }
-                () = sleep_until(patience), if stranger || left => {
-                    if left {
-                        break;
+                    () = sleep_until(patience), if stranger || left => {
+                        if left {
+                            break;
+                        }
+                        self.end();
+                        since = Instant::now();
                     }
-                    self.end();
-                    since = Instant::now();
                 }
             }
+            Ok(())
         }
-        Ok(())
+        .await;
+        if let Err(error) = &ran {
+            // What runs hears that nothing more comes, and notes how it ended.
+            match broken(error) {
+                true => protocol_error(&self.conn),
+                false => self.conn.close(Close::Done.into(), b""),
+            }
+            while serving.next().await.is_some() {}
+        }
+        ran
     }
 }
 
