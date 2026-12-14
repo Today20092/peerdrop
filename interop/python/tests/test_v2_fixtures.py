@@ -80,7 +80,7 @@ def test_not_negotiated(case):
     if case["message"]["type"] == "offer" and case["result"] == "token_invalid":
         # Known, so that it can be answered: never as an offer without it.
         assert "auth" in parse(case["message"])
-    elif case["capability"] in capability.ours():
+    elif case["message"]["type"] in messages.CHECKS and case["capability"] in capability.ours():
         # This peer knows it, and `session` refuses it from a peer that does not.
         assert messages.needs(parse(case["message"])) == [case["capability"]]
     else:  # a `fetch` has no answer either, as nothing can be fetched
