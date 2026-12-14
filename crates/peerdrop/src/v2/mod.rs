@@ -18,7 +18,8 @@
 //! | `route` | §5 |
 //! | `offer` | §6.1 items, §6.3 paths |
 //! | `accept` | §6.4 `accept` and `decline` |
-//! | `progress` | §6.6 |
+//! | `progress` | §6.6 what each side tells, and hears, of the work |
+//! | `pause` | §6.6, and the selected items of §6.7 |
 //! | `cancel` | §6.7 |
 //! | `complete` | §6.8 results, and what a sender may claim |
 //! | `data` | §7.1 the header of a data stream |
@@ -39,8 +40,8 @@
 //! [`Negotiated::require`] before an operation that can't do without it.
 //! `Negotiated` is at hand on both sides and keeps both `hello`s.
 //!
-//! Only the baseline is here: this peer lists no capability, and a request
-//! that needs one fails before anything is offered (§4.4).
+//! Beyond the baseline, this peer has what the registry says `true` to. A
+//! request that needs anything else fails before it is offered (§4.4).
 //!
 //! The exchange of §11.2 is an experiment, off unless `Host::short_code` or
 //! `Node::connect_by_code` turns it on, and its cryptography has had no
@@ -63,6 +64,7 @@ mod message;
 mod negotiated;
 mod offer;
 mod pake;
+mod pause;
 mod profile;
 mod progress;
 mod receive;
@@ -90,6 +92,7 @@ pub use meet::{PakeConfirm, PakeShare};
 pub use message::{Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
+pub use pause::{Pause, PauseReason};
 pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};

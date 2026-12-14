@@ -13,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Semaphore;
 
 use crate::control::{
-    ActivePath, Cancel, Canceller, Control, Error, Event, Events, LAST_WORD, Meter,
+    ActivePath, Cancel, Canceller, Control, Count, Error, Event, Events, LAST_WORD, Meter,
 };
 use crate::wire::{
     AcceptItem, DataHeader, DeclineReason, FailReason, Item, ItemKind, ItemResult, MAX_ITEMS,
@@ -56,6 +56,8 @@ pub enum SendEnd {
     Received,
     Skipped,
     Cancelled,
+    /// Stopped for now: the same delivery goes on with it (v2 §6.6).
+    Paused,
     Failed(FailReason),
     /// Sent whole, and no answer came: it may have arrived, or it may not.
     Unconfirmed,
@@ -354,7 +356,8 @@ impl Run<'_> {
                     Status::Received => SendEnd::Received,
                     Status::Skipped => SendEnd::Skipped,
                     Status::Cancelled => SendEnd::Cancelled,
-                    Status::Failed => {
+                    // v1 has no pause, so that is a status it does not know.
+                    Status::Failed | Status::Paused => {
                         SendEnd::Failed(result.reason.unwrap_or(FailReason::NotSaved))
                     }
                 },
@@ -428,7 +431,7 @@ async fn send_file(
     let sending = async {
         let source = source.ok_or(NotSent)?;
         let prefix = want.prefix_blake3.as_deref();
-        let start = Start::find(&source, want.offset.unwrap_or(0), prefix).await?;
+        let start = Start::find(&source, want.offset.unwrap_or(0), prefix, &|_| {}).await?;
         let Start {
             mut reader,
             mut hasher,
@@ -496,11 +499,12 @@ impl Start {
         source: &Source,
         offset: u64,
         prefix: Option<&str>,
+        hashed: Count<'_>,
     ) -> Result<Self, NotSent> {
         let mut reader = source.open().await.map_err(|_| NotSent)?;
         let mut hasher = blake3::Hasher::new();
         if offset > 0 {
-            let same = hash_prefix(&mut reader, &mut hasher, offset).await?
+            let same = hash_prefix(&mut reader, &mut hasher, offset, hashed).await?
                 && prefix == Some(hasher.finalize().to_hex().as_str());
             if !same {
                 reader = source.open().await.map_err(|_| NotSent)?;
@@ -525,6 +529,7 @@ async fn hash_prefix(
     reader: &mut SourceReader,
     hasher: &mut blake3::Hasher,
     len: u64,
+    hashed: Count<'_>,
 ) -> Result<bool, NotSent> {
     let mut prefix = reader.take(len);
     let mut buf = vec![0; CHUNK];
@@ -535,6 +540,7 @@ async fn hash_prefix(
             n => {
                 hasher.update(&buf[..n]);
                 read += n as u64;
+                hashed(read);
             }
         }
     }

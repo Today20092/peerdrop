@@ -1,5 +1,6 @@
 """Every control message this peer knows. The type of a capability that it does not have is as
-malformed as an unknown one (§4.3), so it is not here."""
+malformed as an unknown one (§4.3), so it is not here. One that only the other peer lacks is refused
+by `session`."""
 
 from ..rules import Malformed, _str
 from . import answers, frames, meet
@@ -15,12 +16,19 @@ CHECKS = {
     "accept": answers.accept,
     "decline": answers.decline,
     "progress": answers.progress,
+    "pause": answers.pause,
     "cancel": answers.cancel,
     "complete": answers.complete,
     # Only with an experiment of §11.2. Elsewhere they are out of place.
     "x-pake-share": meet.share,
     "x-pake-confirm": meet.confirm,
 }
+
+
+def needs(message: dict) -> list[str]:
+    """The capabilities without which it is malformed (§4.3)."""
+    stops_items = message["type"] == "cancel" and "item_ids" in message
+    return ["pause"] if message["type"] == "pause" or stops_items else []
 
 
 def decode(payload: bytes, limits: frames.FrameLimits) -> dict:

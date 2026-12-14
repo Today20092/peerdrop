@@ -280,6 +280,8 @@ pub enum Status {
     Received,
     Skipped,
     Cancelled,
+    /// Stopped, and what arrived was kept. Only v2 has it (v2 §6.8).
+    Paused,
     /// Also what a status this version does not know reads as.
     #[serde(other)]
     Failed,

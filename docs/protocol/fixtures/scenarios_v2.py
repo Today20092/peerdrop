@@ -149,7 +149,7 @@ acceptor("a_list_where_none_may_come", "§3.1", meet(), offer(A), {"asked": 1}, 
 acceptor("not_json", "§3.3", meet(), raw("000000027b7b"), BROKEN)
 acceptor("a_fetch_from_a_peer_that_shares_nothing", "§4.3", meet(caps=RICH), say("fetch", transfer_id="t1"), BROKEN)
 acceptor("a_page_nobody_agreed_on", "§4.3", meet(caps=RICH), offer(A, page_index=1, first_item=2), BROKEN, {"asked": 0})
-acceptor("a_cancel_of_one_item_nobody_agreed_on", "§4.3", meet(caps=RICH), offer(A, B), accept("1", "2"), cancel(item_ids=["1"]), BROKEN, NOTHING)
+acceptor("a_cancel_of_one_item_nobody_agreed_on", "§4.3", meet(), offer(A, B), accept("1", "2"), cancel(item_ids=["1"]), BROKEN, NOTHING)
 acceptor("another_transfer_is_cancelled", "§6.2", meet(), offer(A), accept("1"), cancel("t9"), BROKEN, NOTHING)
 acceptor("a_second_control_stream", "§4.2", meet(), offer(A), accept("1"), {"on": "a", "second": 1}, stream("1"), complete(_1="saved"), IN_A)
 
@@ -300,5 +300,100 @@ initiator("a_cancel_that_crosses_the_accept", "§6.7", start(), offered(), STOP,
 initiator("a_cancel_that_came_too_late", "§6.7", start(), offered(), yes(), get(), STOP, told("saved"), DONE, report("saved", cancelled=True))
 initiator("a_cancel_nobody_answers", "§6.7", start(), offered(), yes(), get(), STOP, {"silence": 15}, DONE, report("unconfirmed", cancelled=True))
 initiator("the_receiver_cancels", "§6.7", start(), offered(), yes(), get(), say("cancel", transfer_id="$t", reason="later"), told("cancelled"), DONE, report("cancelled", cancelled=True))
+
+# Pause, and cancel of some items (§6.6, §6.7).
+P = ["pause"]
+TWO = [file("1", "big", 300_000), B]
+OPEN = [stream("1", BIG, send=250_000, end="open"), {"unfinished": 1}]
+THREE = [file("1", "big", 300_000), file("2", "big2", 300_000)]
+
+
+def pause(*ids, t="t1", reason="user_paused"):
+    return say("pause", transfer_id=t, reason=reason, **({"item_ids": list(ids)} if ids else {}))
+
+
+def does(what, *ids):
+    return {"on": "a", "person": {what: list(ids)} if ids else what}
+
+
+def again(*items):
+    """The same delivery, after a restart of the receiver."""
+    return [hang_up(), {"restart": True}, meet("a2", caps=P), offer(*items, t="t2", on="a2", **D)]
+
+
+def both(**results):
+    return complete(t="t2", on="a2", **results)
+
+
+GO_ON = [rest("1", BIG, "$offset"), stream("1", BIG, t="t2", on="a2", offset="$offset")]
+KNOWN_B = file("2", "b.txt", blake3=WHOLE)
+
+acceptor(
+    "one_is_paused_one_cancelled_and_one_saved", "§6.7",
+    meet(caps=P), offer(*THREE, file("3", "c.txt"), **D), accept("1", "2", "3"),
+    stream("1", BIG, send=250_000, end="open"), stream("2", BIG, send=250_000, end="open"), {"unfinished": 250_001},
+    pause("1"), cancel(item_ids=["2"]), stopped(), stopped(), stream("3"), complete(_1="paused", _2="cancelled", _3="saved"),
+    *again(*THREE, file("3", "c.txt", blake3=WHOLE)),
+    GO_ON, both(_1="saved", _2="cancelled", _3="saved"),
+    files(**{"big": BIG, "c.txt": TEXT}), {"unfinished": 0},
+)  # fmt: skip
+acceptor("a_pause_of_it_all_keeps_what_arrived", "§6.6", meet(caps=P), offer(*TWO, **D), accept("1", "2"), OPEN, pause(reason="later"), complete(_1="paused", _2="paused"), *again(file("1", "big", 300_000)), GO_ON, both(_1="saved"), IN_BIG, {"unfinished": 0})
+acceptor("a_cancel_wins_over_an_earlier_pause", "§6.7", meet(caps=P), offer(*TWO, **D), accept("1", "2"), OPEN, pause("1", "1"), cancel(item_ids=["1", "1"]), stopped(), {"unfinished": 0}, stream("2"), complete(_1="cancelled", _2="saved"), files(**{"b.txt": TEXT}))
+acceptor("a_pause_never_brings_back_what_was_cancelled", "§6.7", meet(caps=P), offer(*TWO, **D), accept("1", "2"), OPEN, cancel(item_ids=["1"]), pause("1"), stopped(), stream("2"), complete(_1="cancelled", _2="saved"), *again(file("1", "big", 300_000), KNOWN_B), both(_1="cancelled", _2="saved"), {"unfinished": 0})
+acceptor("a_cancel_of_it_all_wins_over_a_paused_item", "§6.7", meet(caps=P), offer(*TWO, **D), accept("1", "2"), OPEN, pause("1"), stopped(), cancel(), complete(_1="cancelled", _2="cancelled"), NOTHING, {"unfinished": 0})
+acceptor("a_saved_item_stays_when_it_is_cancelled", "§6.7", meet(caps=P), offer(A, B), accept("1", "2"), stream("1"), {"has_file": {"a.txt": TEXT}}, cancel(item_ids=["1"]), pause("1"), stream("2"), complete(_1="saved", _2="saved"), files(**{"a.txt": TEXT, "b.txt": TEXT}))
+acceptor("an_item_is_cancelled_before_its_stream", "§6.7", meet(caps=P), offer(A, B), accept("1", "2"), cancel(item_ids=["1"]), stream("2"), complete(_1="cancelled", _2="saved"), files(**{"b.txt": TEXT}))
+acceptor("a_receiver_pauses_one", "§6.6", meet(caps=P), offer(*TWO, **D), accept("1", "2"), OPEN, does("pauses", "1"), hear("pause", transfer_id="t1", reason="user_paused", item_ids=["1"]), stopped(), stream("2"), complete(_1="paused", _2="saved"), *again(file("1", "big", 300_000), KNOWN_B), GO_ON, both(_1="saved", _2="saved"), files(**{"big": BIG, "b.txt": TEXT}))
+acceptor("a_pause_and_a_cancel_cross", "§6.7", meet(caps=P), offer(*TWO, **D), accept("1", "2"), OPEN, does("pauses", "1"), cancel(item_ids=["1"]), hear("pause", item_ids=["1"]), stopped(), {"unfinished": 0}, stream("2"), complete(_1="cancelled", _2="saved"), files(**{"b.txt": TEXT}))
+acceptor("a_pause_nobody_agreed_on", "§4.3", meet(), offer(A, B), accept("1", "2"), pause("1"), BROKEN, NOTHING)
+acceptor("a_pause_of_no_items", "§6.7", meet(caps=P), offer(A, B), accept("1", "2"), say("pause", transfer_id="t1", reason="user_paused", item_ids=[]), BROKEN, NOTHING)
+acceptor("a_cancel_of_no_items", "§6.7", meet(caps=P), offer(A, B), accept("1", "2"), cancel(item_ids=[]), BROKEN, NOTHING)
+acceptor("a_pause_of_an_item_never_offered", "§6.7", meet(caps=P), offer(A, B), accept("1", "2"), pause("1", "9"), BROKEN, NOTHING)
+
+# A sender without `pause` (§4.3).
+acceptor("a_receiver_pauses_one_of_a_minimal_peer", "§4.3", meet(), offer(*TWO, **D), accept("1", "2"), OPEN, does("pauses", "1"), stopped(), stream("2"), complete(_1="paused", _2="saved"), *again(file("1", "big", 300_000), KNOWN_B), GO_ON, both(_1="saved", _2="saved"), files(**{"big": BIG, "b.txt": TEXT}))
+acceptor("a_receiver_cancels_one_of_a_minimal_peer", "§4.3", meet(), offer(*TWO, **D), accept("1", "2"), OPEN, does("cancels", "1"), stopped(), {"unfinished": 0}, stream("2"), complete(_1="cancelled", _2="saved"), files(**{"b.txt": TEXT}))
+acceptor("a_receiver_pauses_all_of_a_minimal_peer", "§4.3", meet(), offer(CUT_FILE, **D), accept("1"), OPEN, does("pauses"), {"on": "a", "closed": True}, *again(CUT_FILE), GO_ON, both(_1="saved"), IN_BIG)
+
+
+# The other side hashes what is there, and tells how far it is (§3.4).
+def hashed(n):
+    return say("progress", "a2", transfer_id="t2", items=[{"id": "1", "phase": "verifying_existing", "bytes_done": 250_000, "bytes_verified": n}])
+
+
+LONG = {"silence": 40}
+acceptor("a_sender_that_tells_how_far_it_is_gets_time", "§3.4", CUT, meet("a2"), offer(CUT_FILE, t="t2", on="a2", **D), rest("1", BIG, "$offset"), hashed(1), LONG, hashed(2), LONG, stream("1", BIG, t="t2", on="a2", offset="$offset"), both(_1="saved"), IN_BIG)
+acceptor("a_sender_that_tells_nothing_new_gets_none", "§6.6", CUT, meet("a2"), offer(CUT_FILE, t="t2", on="a2", **D), rest("1", BIG, "$offset"), hashed(1), LONG, hashed(1), LONG, stream("1", BIG, t="t2", on="a2", offset="$offset"), both(_1=NOT_RECEIVED), NOTHING)
+
+HUGE = {"pattern": 8_000_000}  # more than waits on the way when nobody reads it
+PAIR = [hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "a.txt"}, {"id": "$j", "path": "big"}]), yes({"id": "$i"}, {"id": "$j"}), get()]
+
+
+def ends(**pair):
+    return say("complete", transfer_id="$t", items=[{"id": f"${k}", "status": v} for k, v in pair.items()])
+
+
+def pair(big):
+    return {"report": {"items": {"a.txt": "saved", "big": big}, "cancelled": False}}
+
+
+def huge(name, rule, *steps):
+    scenario(name, "initiator", rule, steps, files={"huge": HUGE})
+
+
+ALL_HUGE = [offered("huge", 8_000_000), yes()]
+SHORT = [get(HUGE, short=True), told("failed", reason="not_received"), DONE]
+initiator("the_receiver_pauses_one", "§6.6", start(hello(P), send=["a.txt", "big"]), PAIR, say("pause", transfer_id="$t", reason="storage_pressure", item_ids=["$j"]), ends(i="saved", j="paused"), DONE, pair("paused"))
+initiator("the_receiver_cancels_one", "§6.7", start(hello(P), send=["a.txt", "big"]), PAIR, say("cancel", transfer_id="$t", reason="user_cancelled", item_ids=["$j"]), ends(i="saved", j="cancelled"), DONE, pair("cancelled"))
+initiator("a_sender_pauses_one", "§6.6", start(hello(P), send=["a.txt", "big"]), PAIR, does("pauses", "$j"), hear("pause", transfer_id="$t", reason="user_paused", item_ids=["$j"]), ends(i="saved", j="paused"), DONE, pair("paused"))
+initiator("a_sender_cancels_one", "§6.7", start(hello(P), send=["a.txt", "big"]), PAIR, does("cancels", "$j"), hear("cancel", transfer_id="$t", reason="user_cancelled", item_ids=["$j"]), ends(i="saved", j="cancelled"), DONE, pair("cancelled"))
+huge("a_sender_pauses_it_all", "§6.6", start(hello(P), send=["huge"]), ALL_HUGE, does("pauses"), hear("pause", transfer_id="$t", reason="user_paused", item_ids=None), told("paused"), DONE, report("paused", "huge", cancelled=False))
+huge("a_sender_cancels_what_it_paused", "§6.7", start(hello(P), send=["huge"]), ALL_HUGE, does("pauses"), hear("pause", transfer_id="$t", item_ids=None), does("cancels"), hear("cancel", transfer_id="$t", item_ids=None), told("cancelled"), DONE, report("cancelled", "huge", cancelled=True))
+initiator("a_pause_the_receiver_may_not_send", "§4.3", start(), offered(), yes(), get(), say("pause", transfer_id="$t", reason="user_paused"), BROKEN, report("unconfirmed"))
+
+# A receiver without `pause` (§4.3).
+huge("a_sender_pauses_one_at_a_minimal_peer", "§4.3", start(send=["huge"]), ALL_HUGE, does("pauses", "$i"), SHORT, report("paused", "huge", cancelled=False))
+huge("a_sender_cancels_one_at_a_minimal_peer", "§4.3", start(send=["huge"]), ALL_HUGE, does("cancels", "$i"), SHORT, report("cancelled", "huge", cancelled=False))
+huge("a_sender_pauses_all_at_a_minimal_peer", "§4.3", start(send=["huge"]), ALL_HUGE, does("pauses"), DONE, report("paused", "huge", cancelled=False))
 
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")
