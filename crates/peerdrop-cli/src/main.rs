@@ -71,10 +71,24 @@ enum Command {
         #[command(flatten)]
         trying: Trying,
     },
-    /// Stop a running transfer. Finished files stay
+    /// Stop a running transfer for good. Finished files stay
     Cancel {
         /// The `id` of the transfer
         id: String,
+        /// Cancel only this item, by its path as `send` and `serve` show it.
+        /// The others go on. Can be given more than once
+        #[arg(long = "item", value_name = "PATH")]
+        items: Vec<String>,
+    },
+    /// Stop a running transfer, and keep what arrived: `retry` on the sending
+    /// side goes on from there
+    Pause {
+        /// The `id` of the transfer
+        id: String,
+        /// Pause only this item, by its path as `send` and `serve` show it. The
+        /// others go on. Can be given more than once
+        #[arg(long = "item", value_name = "PATH")]
+        items: Vec<String>,
     },
     /// Show the transfers started here, newest first
     List {
@@ -174,7 +188,9 @@ async fn run(cli: Cli) -> Result<Reply> {
             accept_copy,
             trying,
         } => transfer::retry(&home, &id, accept_copy, &trying).await,
-        Command::Cancel { id } => transfer::cancel(&home, &id).await,
+        Command::Cancel { id, items } if items.is_empty() => transfer::cancel(&home, &id).await,
+        Command::Cancel { id, items } => transfer::stop(&home, &id, false, items).await,
+        Command::Pause { id, items } => transfer::stop(&home, &id, true, items).await,
         Command::List { limit } => transfer::list(&home, limit),
         Command::Serve(args) => serve::serve(&home, args).await,
         Command::Token(command) => tokens::run(&home, command),

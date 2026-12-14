@@ -7,7 +7,7 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::token::{Grant, Policy, Token};
 use serde_json::{Value, json};
 
-use crate::home::{Home, now_ms, write_new};
+use crate::home::{Home, now_ms, write_link, write_new};
 use crate::reply::{Exit, Reply, Result};
 
 #[derive(Debug, clap::Subcommand)]
@@ -61,6 +61,10 @@ pub struct CreateArgs {
     /// retries
     #[arg(long)]
     pub first_peer: bool,
+    /// The PeerDrop version of the link: 1 for a program that cannot read links
+    /// of version 2, such as Waft
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=2))]
+    pub protocol: u8,
     /// A note for yourself
     #[arg(long)]
     pub label: Option<String>,
@@ -155,7 +159,8 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
         (link.relays, link.addrs) = (serving.relays, serving.addrs);
     }
     // First the file: a token whose link nobody has is of no use.
-    write_new(&args.link_file, link.expose().as_bytes()).map_err(|e| {
+    let written = write_link(&link, args.protocol);
+    write_new(&args.link_file, written.as_bytes()).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             let message = format!("{} is there already", args.link_file.display());
             return Reply::fail(Exit::Failed, "link_file_exists", message);

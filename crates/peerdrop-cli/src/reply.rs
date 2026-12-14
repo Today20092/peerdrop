@@ -56,7 +56,7 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 22] = [
+pub const REASONS: [(&str, &str); 24] = [
     ("already_serving", "another `serve` runs in this home"),
     ("busy", "this transfer is running already"),
     ("cancelled", "the transfer was cancelled"),
@@ -81,11 +81,16 @@ pub const REASONS: [(&str, &str); 22] = [
     ),
     ("not_found", "nothing here has that id"),
     (
+        "not_pausable",
+        "it speaks PeerDrop 1, which cannot pause, nor stop single items",
+    ),
+    (
         "not_repeatable",
         "it came from stdin, which cannot be read twice, or went by a code, which works once",
     ),
     ("not_serving", "no `serve` runs in this home"),
     ("nothing_to_send", "no file was found"),
+    ("paused", "it was paused; what arrived is kept"),
     ("protocol", "the other peer broke the protocol"),
     (
         "secret_on_command_line",
@@ -165,6 +170,26 @@ impl Reply {
 
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.body.get(key)
+    }
+
+    /// For a transfer that ended without an error, though not every item
+    /// arrived: what became of those says why.
+    pub fn incomplete(all: &[Ended]) -> Self {
+        let has = |wanted: &str| all.iter().any(|(_, status, _)| *status == wanted);
+        let only = |wanted: &str| {
+            let there = |status| matches!(status, "saved" | "received");
+            (all.iter()).all(|(_, status, _)| *status == wanted || there(*status))
+        };
+        let reply = if has("paused") && !has("failed") {
+            let message = "it was paused; what arrived is kept";
+            Self::fail(Exit::Partial, "paused", message)
+        } else if only("cancelled") {
+            let message = "some items were cancelled for good; the others arrived";
+            Self::fail(Exit::Cancelled, "cancelled", message)
+        } else {
+            Self::fail(Exit::Partial, "items_failed", "some items did not arrive")
+        };
+        reply.with("state", "partial")
     }
 
     /// The line for stdout.

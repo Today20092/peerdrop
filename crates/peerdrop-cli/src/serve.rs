@@ -9,8 +9,9 @@ use std::time::Duration;
 use n0_future::boxed::BoxFuture;
 use peerdrop::state::State;
 use peerdrop::token::{Grant, Policy, Token, new_id};
+use peerdrop::v2;
 use peerdrop::v2::capability::X_SHORT_CODE;
-use peerdrop::wire::{DeclineReason, Profile};
+use peerdrop::wire::{DeclineReason, Item, Profile};
 use peerdrop::{
     Accepted, Budget, Canceller, Events, Folder, FolderDelivery, FolderOptions, Host, Incoming,
     Outgoing, ReceiveReport, SendReport, from_paths,
@@ -18,7 +19,7 @@ use peerdrop::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::home::{self, Home, Network, POLL, Pending, Serving};
+use crate::home::{self, Home, Items, Network, POLL, Pending, Serving, write_link};
 use crate::reply::{Exit, Reply, Result};
 use crate::transfer::{lock, profile, received_reply, saved, sent_reply};
 
@@ -109,7 +110,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         "ready",
         &Reply::ok(json!({
             "peer": link.peer,
-            "link": link.expose(),
+            "link": write_link(&link, 2),
             "tokens": host.state.tokens()?.len(),
         })),
     );
@@ -272,13 +273,26 @@ impl Host for CliHost {
             }
             let canceller = Canceller::default();
             let cancel = canceller.token();
+            let items = (offer.conn.alpn() == v2::ALPN).then(|| {
+                let items = offer.items.iter();
+                items.map(|i| (name(i), i.id.clone())).collect()
+            });
+            let begun = Reply::ok(json!({
+                "id": offer.delivery_id,
+                "peer": offer.peer,
+                "items": offer.items.len(),
+                "names": offer.items.iter().take(5).map(name).collect::<Vec<_>>(),
+                "into": into.display().to_string(),
+            }));
             let key = (offer.peer, offer.delivery_id);
             let now = Running {
                 conn: offer.conn.clone(),
                 folder: Some(delivery.clone()),
             };
             lock(&running).insert(key.clone(), now);
-            tokio::spawn(watch(home, running, key, offer.conn, canceller));
+            let _ = home.forget_words(&key.1);
+            let _ = tell.send(("receiving", begun));
+            tokio::spawn(watch(home, running, key, offer.conn, items, canceller));
             Ok(Accepted {
                 items: None,
                 destination: Box::new(delivery),
@@ -340,6 +354,10 @@ impl Host for CliHost {
     }
 }
 
+fn name(item: &Item) -> String {
+    item.path.clone().unwrap_or_else(|| item.id.clone())
+}
+
 /// Waits for `approve` or `decline` from another process.
 async fn ask(
     home: &Home,
@@ -394,15 +412,15 @@ async fn ask(
 }
 
 /// Keeps a delivery in `all` while its connection lives, and lets
-/// `peerdrop cancel <id>` stop it.
+/// `peerdrop cancel` and `peerdrop pause` stop it, or some of its `items`.
 async fn watch(
     home: Home,
     all: Arc<Mutex<HashMap<(String, String), Running>>>,
     key: (String, String),
     conn: iroh::endpoint::Connection,
+    items: Items,
     canceller: Canceller,
 ) {
-    let _ = home.take_word("cancel", &key.1);
     let over = conn.closed();
     tokio::pin!(over);
     loop {
@@ -410,9 +428,7 @@ async fn watch(
             _ = &mut over => break,
             () = tokio::time::sleep(POLL) => {}
         }
-        if home.take_word("cancel", &key.1).unwrap_or(false) {
-            canceller.cancel();
-        }
+        home.hear_stop(&key.1, &items, &canceller);
     }
     // What it saved last may still have to be noted.
     let start = std::time::Instant::now();

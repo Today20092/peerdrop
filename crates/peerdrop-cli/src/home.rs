@@ -1,6 +1,7 @@
 //! The folder that holds this program's identity, its tokens and what it
 //! started. Processes talk to each other through files in it.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ use std::time::Duration;
 use data_encoding::HEXLOWER;
 use peerdrop::link::{BadLink, Link};
 use peerdrop::state::{Files, State};
-use peerdrop::v2::{Code, RoutePolicy};
+use peerdrop::v2::{self, Code, PauseReason, RoutePolicy};
 use peerdrop::{Canceller, Lookup, Node, NodeOptions, Private, check_id, owner_only};
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, IntoDeserializer};
@@ -107,6 +108,27 @@ pub struct Pending {
     pub number: Option<String>,
 }
 
+/// A wish for the process that runs a transfer: to pause it, or to pause or
+/// cancel `items` of it. All of it is cancelled with the word `cancel`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Stop {
+    pub pause: bool,
+    /// Their paths. Empty: the whole transfer.
+    pub items: Vec<String>,
+}
+
+/// What that process says to it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Stopped {
+    /// The transfer speaks v1, which has no way to do this.
+    pub cannot: bool,
+    /// Names that no item has. Nothing was stopped then.
+    pub unknown: Vec<String>,
+}
+
+/// The ids of a transfer's items by path. `None`: they can't be stopped.
+pub type Items = Option<HashMap<String, String>>;
+
 impl Home {
     /// `$PEERDROP_HOME`, or `.peerdrop` in the user's folder.
     pub fn open(dir: Option<PathBuf>) -> Result<Self> {
@@ -190,8 +212,16 @@ impl Home {
             Reply::fail(Exit::Failed, "busy", busy).next(format!("peerdrop check {id}"))
         })?;
         // Word left over from an earlier run is not for this one.
-        self.take_word("cancel", id)?;
+        self.forget_words(id)?;
         Ok(file)
+    }
+
+    /// Takes away what nobody heard.
+    pub fn forget_words(&self, id: &str) -> Result<()> {
+        for word in ["cancel", "stop", "stopped"] {
+            self.take_word(word, id)?;
+        }
+        Ok(())
     }
 
     /// Holds the right to serve; `None` if another process has it.
@@ -246,6 +276,19 @@ impl Home {
         }
     }
 
+    /// Leaves a word that holds something.
+    pub fn say_this(&self, word: &str, id: &str, what: &impl Serialize) -> Result<()> {
+        check_id(id)?;
+        replace(&self.word(word, id), what)
+    }
+
+    /// What that word holds, if it is there. It is gone then.
+    pub fn take_this<T: DeserializeOwned>(&self, word: &str, id: &str) -> Result<Option<T>> {
+        let said = read(&self.word(word, id))?;
+        self.take_word(word, id)?;
+        Ok(said)
+    }
+
     /// Whether nobody took that word yet.
     pub fn has_word(&self, word: &str, id: &str) -> bool {
         self.word(word, id).exists()
@@ -255,18 +298,48 @@ impl Home {
         self.0.join("say").join(format!("{word}-{id}"))
     }
 
-    /// Cancels `canceller` once `peerdrop cancel <id>` or Ctrl-C says so.
-    pub async fn watch_cancel(&self, id: &str, canceller: &Canceller) {
+    /// Stops what `peerdrop cancel` and `peerdrop pause` ask for, until all of
+    /// it is cancelled, also by Ctrl-C.
+    pub async fn watch_stops(&self, id: &str, items: &Items, canceller: &Canceller) {
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
                 () = tokio::time::sleep(POLL) => {}
             }
-            if self.take_word("cancel", id).unwrap_or(false) {
-                break;
+            if self.hear_stop(id, items, canceller) {
+                return;
             }
         }
         canceller.cancel();
+    }
+
+    /// Does what another process asked of transfer `id`. Whether all of it is
+    /// cancelled now.
+    pub fn hear_stop(&self, id: &str, items: &Items, canceller: &Canceller) -> bool {
+        if self.take_word("cancel", id).unwrap_or(false) {
+            canceller.cancel();
+            return true;
+        }
+        let Ok(Some(stop)) = self.take_this::<Stop>("stop", id) else {
+            return false;
+        };
+        let mut said = Stopped {
+            cannot: items.is_none(),
+            ..Stopped::default()
+        };
+        if let Some(items) = items {
+            let (known, unknown): (Vec<_>, Vec<_>) =
+                (stop.items.into_iter()).partition(|path| items.contains_key(path));
+            let ids: Vec<_> = known.iter().map(|path| items[path].clone()).collect();
+            match (stop.pause, ids.is_empty()) {
+                _ if !unknown.is_empty() => said.unknown = unknown,
+                (true, true) => canceller.pause(PauseReason::UserPaused),
+                (true, false) => canceller.pause_items(ids, PauseReason::UserPaused),
+                (false, _) => canceller.cancel_items(ids),
+            }
+        }
+        let _ = self.say_this("stopped", id, &said);
+        false
     }
 
     pub fn ask(&self, pending: &Pending) -> Result<()> {
@@ -286,7 +359,9 @@ impl Home {
         let mut all = Vec::new();
         for entry in std::fs::read_dir(self.0.join("say"))? {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "json") {
+            let name = path.file_name().and_then(|name| name.to_str());
+            // Not one that is being written.
+            if name.is_some_and(|n| n.starts_with("pending-") && n.ends_with(".json")) {
                 all.extend(read(&path)?);
             }
         }
@@ -424,34 +499,40 @@ pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Resul
 /// A link of v1, or also one of v2 where that is what the transfer speaks.
 pub fn parse_link(text: &str, protocol: u8) -> std::result::Result<Link, BadLink> {
     match Link::parse(text) {
-        Err(BadLink::Version) if protocol == 2 => peerdrop::v2::link::parse(text),
+        Err(BadLink::Version) if protocol == 2 => v2::link::parse(text),
         read => read,
     }
 }
 
 /// Reads a link: from a file, from stdin (`-`), or given as it is if it holds
 /// no secret. Others can read a command line, so a secret there is refused.
-pub fn read_link(from: &str, protocol: u8) -> Result<Link> {
+/// Also says which version it is of; a peer's id alone is of none.
+pub fn read_link(from: &str) -> Result<(Link, Option<u8>)> {
     let from = from.trim();
     let damaged = |e: BadLink| Reply::fail(Exit::Usage, "link_damaged", e.to_string());
+    let parse = |text: &str| match Link::parse(text) {
+        Err(BadLink::Version) => v2::link::parse(text).map(|link| (link, Some(2))),
+        read => read.map(|link| (link, Some(1))),
+    };
     if from.starts_with("peerdrop:") {
-        let link = parse_link(from, protocol).map_err(damaged)?;
+        let (link, version) = parse(from).map_err(damaged)?;
         if link.token.is_some() {
             let message = "a link with a token is a secret, and others can read a command line; \
                            put it in a file and pass the file, or pass - and write it to stdin";
             return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
         }
-        return Ok(link);
+        return Ok((link, version));
     }
     if from.len() == 64 && from.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Ok(Link {
+        let link = Link {
             peer: from.to_ascii_lowercase(),
             mode: peerdrop::link::Mode::Push,
             relays: Vec::new(),
             addrs: Vec::new(),
             hosts: Vec::new(),
             token: None,
-        });
+        };
+        return Ok((link, None));
     }
     let mut text = String::new();
     let source: Box<dyn Read> = if from == "-" {
@@ -463,7 +544,15 @@ pub fn read_link(from: &str, protocol: u8) -> Result<Link> {
     };
     // No link is longer; a wrong file may be.
     source.take(64 << 10).read_to_string(&mut text)?;
-    parse_link(text.trim(), protocol).map_err(damaged)
+    parse(text.trim()).map_err(damaged)
+}
+
+/// A link's text as `protocol` writes it, secret included.
+pub fn write_link(link: &Link, protocol: u8) -> String {
+    match protocol {
+        2 => v2::link::expose(link),
+        _ => link.expose(),
+    }
 }
 
 /// Writes a new file only this user can read. Never replaces one.

@@ -57,8 +57,12 @@ impl Machine {
                 let _ = tx.send(serde_json::from_str(&line).unwrap());
             }
         });
-        let mut serve = Serve { child, lines };
-        serve.until("ready");
+        let mut serve = Serve {
+            child,
+            lines,
+            ready: Value::Null,
+        };
+        serve.ready = serve.until("ready");
         serve
     }
 }
@@ -76,6 +80,7 @@ fn ended(output: &std::process::Output) -> (i32, Value) {
 struct Serve {
     child: Child,
     lines: mpsc::Receiver<Value>,
+    ready: Value,
 }
 
 impl Serve {
@@ -158,6 +163,35 @@ fn files_go_both_ways_between_two_programs() {
     let saved = got["saved"][0].as_str().unwrap();
     assert!(!saved.starts_with(r"\\?\"), "a path to paste: {saved}");
     assert_eq!(serve.until("shared")["state"], "arrived");
+}
+
+#[test]
+fn links_are_of_version_2_unless_the_other_side_needs_1() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve_on(&["--local", "--inbox", "open"]);
+    assert!(
+        serve.ready["link"]
+            .as_str()
+            .unwrap()
+            .starts_with("peerdrop://v2/")
+    );
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    for (more, scheme, version) in [
+        (&[][..], "peerdrop://v2/", 2),
+        (&["--protocol", "1"], "peerdrop://v1/", 1),
+    ] {
+        link(&a, &b, &[&["--into", "inbox"], more].concat());
+        let text = std::fs::read_to_string(b.path("peer.link")).unwrap();
+        assert!(text.starts_with(scheme), "{version}");
+        // The link says what to speak.
+        let (code, sent) = b.run(&["send", "a.txt", "--to", "peer.link", "--local"]);
+        assert_eq!(code, 0, "{sent}");
+        assert_eq!(sent["protocol"], version);
+        serve.until("received");
+        link(&a, &b, &[&["--share", "home/port"], more].concat());
+        let (code, got) = b.run(&["fetch", "--from", "peer.link", "--into", "got", "--local"]);
+        assert_eq!(code, 0, "{got}");
+    }
 }
 
 #[test]
@@ -250,7 +284,8 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     for name in ["one", "two"] {
         std::fs::write(b.path(name), name).unwrap();
     }
-    link(&a, &b, &["--into", "inbox"]);
+    // Version 2 has no way to ask yet (#24).
+    link(&a, &b, &["--into", "inbox", "--protocol", "1"]);
     let send = [
         "send",
         "one",
@@ -436,6 +471,114 @@ fn a_transfer_is_cancelled_from_another_process_on_either_side() {
     }
 }
 
+/// Sends a small file and one that never ends by itself, and waits until bytes
+/// of the second one are there.
+fn endless(a: &Machine, b: &Machine, id: &str, protocol: &str) -> Child {
+    std::fs::write(b.path("small"), "x").unwrap();
+    // Too large to be over before somebody stops it.
+    let big = std::fs::File::create(b.path("big")).unwrap();
+    big.set_len(600_000_000).unwrap();
+    link(a, b, &["--into", "inbox", "--protocol", protocol]);
+    let send = [
+        "send",
+        "small",
+        "big",
+        "--to",
+        "peer.link",
+        "--local",
+        "--id",
+        id,
+    ];
+    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
+    let start = std::time::Instant::now();
+    while !holds(&a.path("inbox/.peerdrop-partial"), 1) || !a.path("inbox/small").exists() {
+        assert!(start.elapsed() < SOON);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    sending
+}
+
+#[test]
+fn a_transfer_is_paused_and_goes_on_later() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    for (side, id) in [(&b, "by-sender"), (&a, "by-receiver")] {
+        let sending = endless(&a, &b, id, "2");
+        let began = serve.until("receiving");
+        assert_eq!((&began["id"], &began["items"]), (&id.into(), &2.into()));
+        let (code, reply) = side.run(&["pause", id]);
+        assert_eq!((code, &reply["paused"]), (0, &true.into()), "{reply}");
+        let (code, reply) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!((code, &reply["reason"]), (5, &"paused".into()), "{reply}");
+        assert_eq!(reply["items"]["counts"]["saved"], 1);
+        assert_eq!(reply["next"][0], format!("peerdrop retry {id}"));
+        assert_eq!(serve.until("received")["reason"], "paused");
+        // It goes on from there, without a question.
+        let again = b.command(&["retry", id]).stdout(Stdio::piped()).spawn();
+        serve.until("receiving");
+        assert_eq!(b.run(&["cancel", id]).1["cancelled"], true);
+        let (code, reply) = ended(&again.unwrap().wait_with_output().unwrap());
+        assert_eq!(
+            (code, &reply["reason"]),
+            (7, &"cancelled".into()),
+            "{reply}"
+        );
+        serve.until("received");
+        std::fs::remove_dir_all(a.path("inbox")).unwrap();
+    }
+    let (code, reply) = b.run(&["pause", "by-sender"]);
+    assert_eq!((code, &reply["paused"]), (0, &false.into()), "{reply}");
+    assert_eq!(b.run(&["pause", "nothing"]).1["reason"], "not_found");
+}
+
+#[test]
+fn one_item_is_stopped_and_the_others_arrive() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    for (side, word, exit, reason) in [
+        (&b, "cancel", 7, "cancelled"),
+        (&a, "cancel", 7, "cancelled"),
+        (&b, "pause", 5, "paused"),
+    ] {
+        let id = format!("{word}-{}", std::ptr::eq(side, &raw const a));
+        let sending = endless(&a, &b, &id, "2");
+        serve.until("receiving");
+        let (code, reply) = side.run(&[word, &id, "--item", "bug"]);
+        assert_eq!(
+            (code, &reply["reason"]),
+            (1, &"not_found".into()),
+            "{reply}"
+        );
+        assert_eq!(reply["unknown"][0], "bug");
+        let (code, reply) = side.run(&[word, &id, "--item", "big"]);
+        assert_eq!((code, &reply["items"][0]), (0, &"big".into()), "{reply}");
+        let (code, reply) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!((code, &reply["reason"]), (exit, &reason.into()), "{reply}");
+        assert_eq!(reply["state"], "partial");
+        assert_eq!(reply["items"]["counts"]["saved"], 1);
+        assert_eq!(reply["items"]["not_arrived"][0]["path"], "big");
+        // A cancelled item stays out for good.
+        assert_eq!(reply["next"].is_array(), word == "pause", "{reply}");
+        std::fs::remove_dir_all(a.path("inbox")).unwrap();
+    }
+}
+
+#[test]
+fn version_1_says_that_it_cannot_pause() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    let sending = endless(&a, &b, "old", "1");
+    for side in [&a, &b] {
+        for stop in [&["pause", "old"][..], &["cancel", "old", "--item", "big"]] {
+            let (code, reply) = side.run(stop);
+            assert_eq!((code, &reply["reason"]), (1, &"not_pausable".into()));
+            assert_eq!(reply["next"][0], "peerdrop cancel old");
+        }
+    }
+    assert_eq!(b.run(&["cancel", "old"]).1["cancelled"], true);
+    assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 7);
+}
+
 #[test]
 fn version_2_sends_with_a_token_and_without_one() {
     let (a, b) = (Machine::new(), Machine::new());
@@ -475,9 +618,10 @@ fn version_2_sends_with_a_token_and_without_one() {
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
 
     // A link of version 2 opens too, but not for a version 1 transfer.
-    let newer = open.replace("peerdrop://v1/", "peerdrop://v2/");
-    std::fs::write(b.path("newer.link"), newer + "&h=not-there.invalid:1").unwrap();
-    let (code, reply) = b.run(&["send", "a.txt", "--local", "--to", "newer.link"]);
+    let newer = format!("{open}&h=not-there.invalid:1");
+    std::fs::write(b.path("newer.link"), newer).unwrap();
+    let one = ["send", "a.txt", "--local", "--protocol", "1", "--to"];
+    let (code, reply) = b.run(&[&one[..], &["newer.link"]].concat());
     assert_eq!((code, &reply["reason"]), (2, &"link_damaged".into()));
     let asked = [&send[..], &["newer.link", "--id", "newer"]].concat();
     let sending = b.command(&asked).stdout(Stdio::piped()).spawn().unwrap();
@@ -546,9 +690,9 @@ fn only_this_user_can_read_what_holds_a_secret() {
     std::fs::write(b.path("a.txt"), "x").unwrap();
     std::fs::write(a.path("album"), "x").unwrap();
     for protocol in ["1", "2"] {
-        link(&a, &b, &["--into", "inbox", "--uses", "1", "--first-peer"]);
-        let send = ["send", "a.txt", "--to", "peer.link", "--local"];
-        let (code, reply) = b.run(&[&send[..], &["--protocol", protocol]].concat());
+        let once = ["--into", "inbox", "--uses", "1", "--first-peer"];
+        link(&a, &b, &[&once[..], &["--protocol", protocol]].concat());
+        let (code, reply) = b.run(&["send", "a.txt", "--to", "peer.link", "--local"]);
         assert_eq!(code, 0, "{reply}");
     }
     link(&a, &b, &["--share", "album", "--max-total-bytes", "9"]);
@@ -608,7 +752,7 @@ fn a_spoken_code_sends_once_and_only_when_it_is_turned_on() {
     std::fs::write(b.path("a.txt"), "x").unwrap();
     std::fs::write(b.path("code"), code.to_uppercase().replace('-', " ")).unwrap();
     // Without its secret it is the address alone.
-    link(&a, &b, &["--into", "other"]);
+    link(&a, &b, &["--into", "other", "--protocol", "1"]);
     let link = std::fs::read_to_string(b.path("peer.link")).unwrap();
     let link = link.split('#').next().unwrap();
     let to = ["send", "a.txt", "--local", "--to", link];
