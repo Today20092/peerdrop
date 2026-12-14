@@ -101,7 +101,7 @@
     }
   },
   "$defs": {
-    "section": { "type": "string", "pattern": "^§[0-9]+(\\.[0-9]+)?$" },
+    "section": { "type": "string", "pattern": "^§[0-9]+(\\.[0-9]+)*$" },
     "shown": { "enum": ["pass", "fail", "unsupported", "not_run"] }
   }
 }

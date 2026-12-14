@@ -35,7 +35,7 @@ def broken(how, role, *only):
         ("wrong_trailer", "minimal-sender", "scenario.a_file_is_sent", "§1.1", "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f", "0" * 64),
         ("downgrade", "minimal-sender", "scenario.a_token_is_not_dropped_for_a_minimal_peer", "§4.4", "code 0", "offer"),
         ("false_saved", "minimal-receiver", "scenario.a_file_arrives", "§1.1", "a.txt", "{}"),
-        ("writes_over", "minimal-receiver", "paths.same_place_1", "§6.3", "other", "hello"),
+        ("writes_over", "minimal-receiver", "paths.same_place_1", "§6.3", "6f74686572", "5 bytes"),
         ("claims_a_download", "browser-peer", "scenario.a_file_arrives", "§1.1", "received", "saved"),
     ],
 )  # fmt: skip
@@ -132,6 +132,11 @@ def test_the_table_of_the_rules_is_fresh():
 def test_the_guide_names_every_role_and_every_message_of_an_adapter():
     ops = {"describe", "open", "answer", "send", "cancel", "unfinished", "forget", "vector", "crash", "asked", "ended"}
     assert not {n for n in ops | set(matrix.ROLES) if f"`{n}`" not in GUIDE}
+
+
+def test_the_report_can_name_every_section():
+    one = REPORT["properties"]["rules"]["items"]["properties"]["spec_section"]["pattern"]
+    assert not [x for x in [r["section"] for r in matrix.RULES] + [c.section for c in checks.ALL] if not re.search(one, x)]
 
 
 def judged(announced=(), **changed):
