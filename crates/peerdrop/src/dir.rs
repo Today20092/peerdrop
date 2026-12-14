@@ -116,7 +116,8 @@ impl Unpublished {
 }
 
 /// The room that a file takes on its disk, which holes make less than its
-/// length.
+/// length. It may grow by itself, as APFS fills short holes some time after
+/// the write, and that room is then gone from the disk as well.
 pub(crate) fn taken(file: &File) -> io::Result<u64> {
     #[cfg(unix)]
     return Ok(std::os::unix::fs::MetadataExt::blocks(&file.metadata()?) * 512);

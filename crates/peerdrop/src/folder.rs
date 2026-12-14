@@ -1207,7 +1207,9 @@ mod tests {
 
     #[tokio::test]
     async fn the_holes_of_an_unfinished_file_still_need_room() {
-        let size = 8 << 20;
+        // APFS fills a hole of less than 16 MiB when it writes the file back,
+        // and then it needs no room.
+        let size = 64 << 20;
         let item = file("1", "a", Some(size));
         let (dir, whole) = folder(size, None);
         let to = whole.delivery("p", "d");
