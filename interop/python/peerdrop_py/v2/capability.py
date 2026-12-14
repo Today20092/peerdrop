@@ -6,7 +6,7 @@ REGISTRY = {
     # §4.2
     "multi_transfer": False,
     # §6.6, §6.7
-    "pause": False,
+    "pause": True,
     # §7.4, §7.5
     "bao_ranges": False,
     # §6.5

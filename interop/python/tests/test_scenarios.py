@@ -224,8 +224,11 @@ class Run:
         else:
             assert got == await self.value(want, on)
 
-    async def hear(self, on):
+    async def hear(self, on, type=None):
+        # It may come at any time, so it only counts for a step that waits for it.
         message = await self.connections[on].hear()
+        while message and message["type"] == "progress" != type:
+            message = await self.connections[on].hear()
         assert self.folder.name not in json.dumps(message), "a local path in a message"
         return message
 
@@ -353,7 +356,7 @@ class Run:
                     self.offered.add(on[0])
                 await connection.say(message)
             case "hear":
-                message = await self.hear(on)
+                message = await self.hear(on, arg["type"])
                 # An attempt may outlive its connection for a moment, so its sender asks again (§3.7).
                 # To any other peer, "active" is a leak.
                 end = time.monotonic() + 20
@@ -419,7 +422,13 @@ class Run:
             case "unfinished":
                 await wait_for("unfinished bytes", lambda: self.unfinished() >= arg if arg else not self.parts())
             case "person":
-                if arg == "yes":
+                if isinstance(arg, dict):
+                    ((does, ids),) = arg.items()
+                    ids = await self.value(ids, on)
+                    self.peer.pause(ids) if does == "pauses" else self.peer.cancel_items(ids)
+                elif arg == "pauses":
+                    self.peer.pause()
+                elif arg == "yes":
                     self.person = "yes"
                     self.yes.set()
                 else:

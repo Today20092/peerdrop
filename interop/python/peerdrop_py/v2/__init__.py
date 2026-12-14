@@ -15,7 +15,8 @@ Each file holds one part of it:
 | route | §5 route policy |
 | link | §10.1 links, and which of their hints may be used |
 | offer | §6.1 items, §6.3 paths |
-| answers | §6.4 accept and decline, §6.6 progress, §6.7 cancel, §6.8 complete |
+| answers | §6.4 accept and decline, §6.6 progress and pause, §6.7 cancel, §6.8 complete |
+| pause | §6.6, §6.7 what stops items, and what is told of them |
 | data | §7.1 header of a data stream |
 | session | §4.2 control stream 0, §7.1 the one reader of data streams |
 | receive | the side that is connected to, and receives |
@@ -25,6 +26,6 @@ To add a capability: say True in its line of `capability.REGISTRY`, put what it 
 in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read, or
 `Negotiated.require` before an operation that cannot do without it.
 
-Only the baseline is here: this peer lists no capability, and a request that needs one fails
-before anything is offered (§4.4).
+Beyond the baseline this peer has `pause`. A request that needs another one fails before anything
+is offered (§4.4).
 """

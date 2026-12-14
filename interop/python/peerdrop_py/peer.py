@@ -22,6 +22,7 @@ from . import rules
 from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
 from .v2 import receive as receive_v2
+from .v2.pause import Stop, Stops
 from .v2.route import enforced
 
 FINAL = {"saved", "received"}
@@ -52,13 +53,14 @@ def short_hash(*parts) -> str:
     return blake3(json.dumps(parts).encode()).hexdigest()[:32]
 
 
-def hash_start(file: Path, length: int):
-    """A hasher that has read the first `length` bytes."""
-    hasher = blake3()
+def hash_start(file: Path, length: int, hashed=lambda n: None):
+    """A hasher that has read the first `length` bytes. `hashed` hears how many so far."""
+    hasher, total = blake3(), length
     with open(file, "rb") as f:
         while length and (data := f.read(min(length, 1 << 20))):
             hasher.update(data)
             length -= len(data)
+            hashed(total - length)
     return hasher
 
 
@@ -281,6 +283,7 @@ class Peer:
         self.attempts = 6
         self.free = free_space
         self.cancelled = asyncio.Event()
+        self._stopping = weakref.WeakSet()  # the stops of each transfer that runs over v2
         self.serving = set()
         self._stops = {}  # token id -> set when that token is revoked
         self._room_held = {}
@@ -327,6 +330,30 @@ class Peer:
         """Cancels every transfer that runs. Finished files stay."""
         for stop in (self.cancelled, *self._stops.values()):
             stop.set()
+        self._stop_items(Stop("cancel"))
+
+    def cancel_items(self, ids):
+        """Over v2: stops these items for good, and deletes what arrived of them."""
+        if ids:
+            self._stop_items(Stop("cancel", frozenset(ids)))
+
+    def pause(self, ids=None, reason="user_paused"):
+        """Over v2: stops these items, or all, and keeps what arrived. To go on, send them again
+        with the same delivery id."""
+        if ids is None or ids:
+            self._stop_items(Stop("pause", None if ids is None else frozenset(ids), reason))
+
+    def _stop_items(self, stop):
+        for stops in self._stopping:
+            stops.add(stop)
+
+    def _wishes(self) -> Stops:
+        """Hears what the person stops from now on."""
+        stops = Stops()
+        self._stopping.add(stops)
+        if self.cancelled.is_set():
+            stops.add(Stop("cancel"))
+        return stops
 
     def _stop(self, token) -> asyncio.Event:
         return self._stops.setdefault(token, asyncio.Event()) if token else self.cancelled
@@ -502,6 +529,8 @@ class Peer:
             # v2 notes the digest of what it saved: a later offer must not differ from it.
             if digest := line.pop("blake3", None):
                 lines[0]["items"][line["id"]][1] = digest
+            if line.pop("dropped", None):  # cancelled by its name, for good (v2 §6.7)
+                lines[0].setdefault("dropped", []).append(line["id"])
             if results.get(line["id"], {}).get("status") not in FINAL:
                 results[line["id"]] = line
         return (lines[0] if lines else {}), results

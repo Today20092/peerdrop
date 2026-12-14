@@ -16,6 +16,7 @@ from peerdrop_py.v2 import answers, capability, frames, hello, identity, message
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header, read_header
 from peerdrop_py.v2.negotiated import Negotiated, Unsupported
+from peerdrop_py.v2.pause import Stops
 from peerdrop_py.v2.send import push
 from test_fixtures import FOLDER, cases, reader
 
@@ -25,8 +26,8 @@ CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS = (
 )
 OURS = hello.frame_limits(hello.OURS)
 # What the baseline does not have (§4.3).
-TYPES = {"profile", "manifest_ack", "fetch", "range_request", "pause", "delivery_check", "delivery_status"}  # fmt: skip
-FIELDS = {"manifest", "page_index", "first_item", "snapshot_blake3", "total_pages", "item_ids"}
+TYPES = {"profile", "manifest_ack", "fetch", "range_request", "delivery_check", "delivery_status"}  # fmt: skip
+FIELDS = {"manifest", "page_index", "first_item", "snapshot_blake3", "total_pages"}
 
 
 def read(frame: bytes, limits=OURS) -> dict:
@@ -56,7 +57,7 @@ def test_valid(case):
     got = read(frame)
     assert read(frames.encode(got, OURS)) == got
     # Codes and kinds of a later version read as their fallback.
-    later = "later" in json.dumps(message) or "unknown" in case["name"] or "paused" in case["name"]
+    later = "later" in json.dumps(message) or "unknown" in case["name"]
     assert later or got == without_nulls(message)
 
 
@@ -79,6 +80,9 @@ def test_not_negotiated(case):
     if case["message"]["type"] == "offer" and case["result"] == "token_invalid":
         # Known, so that it can be answered: never as an offer without it.
         assert "auth" in parse(case["message"])
+    elif case["capability"] in capability.ours():
+        # This peer knows it, and `session` refuses it from a peer that does not.
+        assert messages.needs(parse(case["message"])) == [case["capability"]]
     else:  # a `fetch` has no answer either, as nothing can be fetched
         with pytest.raises(Malformed):
             parse(case["message"])
@@ -400,7 +404,7 @@ def test_a_name_is_looked_up_only_if_the_policy_allows(policy, monkeypatch):
         dialled.extend(link.addrs)
         raise Lost
 
-    peer = SimpleNamespace(route_policy=policy, _connect=connect)
+    peer = SimpleNamespace(route_policy=policy, _connect=connect, _wishes=Stops)
     asyncio.run(push(peer, link, [], text="hello"))
     assert asked == (["gone.example", "nas.example"] if looks else [])
     assert dialled == got.addrs
