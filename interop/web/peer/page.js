@@ -169,9 +169,18 @@ function ended({ delivery, items, declined, cancelled, error }) {
 
 // --- Files ---
 
+const rows = new Map();
+
+/** Leaves the rows that stay alone: the person may be at one of them. */
 function showFiles(files) {
   $("saved").hidden = !files.length;
-  const rows = files.map((file) => {
+  const names = new Set(files.map((file) => file.name));
+  for (const [name, row] of rows) {
+    if (names.has(name)) continue;
+    row.remove();
+    rows.delete(name);
+  }
+  for (const file of files.filter((file) => !rows.has(file.name))) {
     const button = (word, onclick) => {
       const made = make("button", word, { type: "button", onclick });
       made.setAttribute("aria-label", `${word} ${file.path}`);
@@ -182,9 +191,9 @@ function showFiles(files) {
     actions.append(button("Remove", () => remove(file)));
     const row = make("li");
     row.append(make("div", `${file.path} (${file.folder ? "folder" : bytes(file.size)})`), actions);
-    return row;
-  });
-  $("files").replaceChildren(...rows);
+    rows.set(file.name, row);
+    $("files").append(row);
+  }
 }
 
 async function remove({ name, path }) {

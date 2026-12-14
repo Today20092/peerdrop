@@ -144,7 +144,8 @@ class Log {
         this.#copy();
       } catch {} // No room for a copy. The long list is still good.
     }
-  }}
+  }
+}
 
 /** One file that may be open several times: the browser opens it only once. */
 class Part {
@@ -191,10 +192,12 @@ export class Opfs {
   #log;
   #open = new Map();
   #lost;
+  #kept;
   #gone = false;
 
-  /** `lost` is called if the browser takes the storage away. */
-  static async start(lost) {
+  /** `lost` is called if the browser takes the storage away, and `kept` with
+   * each file that is whole. */
+  static async start(lost, kept) {
     const store = new Opfs();
     const logs = [];
     try {
@@ -208,6 +211,7 @@ export class Opfs {
       await probe(store.#folder);
       store.#log = new Log(logs);
       store.#lost = lost;
+      store.#kept = kept;
       await store.#tidy();
       return store;
     } catch (error) {
@@ -354,6 +358,7 @@ export class Opfs {
       file.path = this.#freePath(file.path);
       file.at = Date.now();
       this.#log.change({ file: exact, to: file });
+      this.#kept();
     } catch (error) {
       this.#failed(error);
     }

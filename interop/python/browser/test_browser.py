@@ -453,7 +453,8 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
 def test_the_kit_finds_nothing_wrong(storage, site, relay):
     """A few of its checks. `kit.py --role browser-peer` runs them all, in half an hour."""
     only = ["storage.*", "scenario.a_file_arrives", "scenario.a_file_is_sent", "scenario.received_is_not_called_saved"]
-    only += ["recovery.*"] if storage == "durable" else []
+    only += ["scenario.a_declined_hello"]
+    only += ["recovery.*", "scenario.a_sender_cancels"] if storage == "durable" else []
     here = Path(__file__).resolve().parents[1]
     adapter = ["python", here / "adapters/browser_peer.py", site, *(["--downloads"] if storage == "handed_off" else [])]
     command = [sys.executable, here / "kit.py", "--role", "browser-peer", "--relay", relay, "--jobs", "1"]

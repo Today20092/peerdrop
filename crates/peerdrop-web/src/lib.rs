@@ -17,6 +17,7 @@ use n0_future::time::timeout;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::State;
 use peerdrop::v2::{self, PauseReason};
+use peerdrop::wire::DeclineReason;
 use peerdrop::{Canceller, SendEnd, SendOptions, Server};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
@@ -149,14 +150,15 @@ impl Peer {
         }
         let items = files.into_iter().map(source::outgoing);
         let items = items.collect::<Result<Vec<_>, _>>()?;
+        let paths: Vec<_> = items.iter().filter_map(|o| o.item.path.clone()).collect();
         let canceller = Canceller::default();
         self.host.running(&delivery, canceller.clone());
         let (endpoint, host, tell) = (self.endpoint.clone(), self.host.clone(), self.tell.clone());
         n0_future::task::spawn(async move {
             let sending = async {
                 let conn = timeout(DIAL, endpoint.connect(addr, v2::ALPN)).await;
-                let conn = conn.map_err(|_| "timeout".to_owned())?;
-                let conn = conn.map_err(|e| e.to_string())?;
+                let conn = conn.map_err(|_| ("timeout".to_owned(), None))?;
+                let conn = conn.map_err(|e| (e.to_string(), None))?;
                 let profile = named.then(|| host.shown());
                 let (me, profile) = (endpoint.id().to_string(), profile.as_ref());
                 let session = match host.store.durable() {
@@ -169,9 +171,9 @@ impl Peer {
                     events: progress(&tell, &delivery),
                     ..SendOptions::default()
                 };
-                let session = session.map_err(|e| e.to_string())?;
+                let session = session.map_err(refusal)?;
                 let sent = session.send(items, link.token.as_ref(), options).await;
-                sent.map_err(|e| e.to_string())
+                sent.map_err(refusal)
             };
             let mut said = match sending.await {
                 Ok(report) => {
@@ -186,7 +188,17 @@ impl Peer {
                         "error": report.error.map(|e| e.to_string()),
                     })
                 }
-                Err(error) => json!({ "items": [], "error": error }),
+                // Not even an offer was made.
+                Err((error, declined)) => {
+                    let items = paths
+                        .iter()
+                        .map(|path| json!({ "path": path, "end": end(SendEnd::NotDelivered) }));
+                    json!({
+                        "items": items.collect::<Vec<_>>(),
+                        "declined": declined,
+                        "error": error,
+                    })
+                }
             };
             host.over(&delivery);
             said["delivery"] = delivery.into();
@@ -227,6 +239,15 @@ async fn serve(endpoint: Endpoint, host: Arc<WebHost>) {
             }
         });
     }
+}
+
+/// What went wrong, and the reason if the other peer declined.
+fn refusal(error: peerdrop::Error) -> (String, Option<DeclineReason>) {
+    let declined = match error {
+        peerdrop::Error::Declined(reason) => Some(reason),
+        _ => None,
+    };
+    (error.to_string(), declined)
 }
 
 /// How an item ended, in the words of v2 §6.8.

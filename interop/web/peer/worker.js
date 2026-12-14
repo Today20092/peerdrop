@@ -10,18 +10,27 @@ const hex = (bytes) => [...bytes].map((byte) => byte.toString(16).padStart(2, "0
 const unhex = (text) => Uint8Array.from(text.match(/../g), (byte) => parseInt(byte, 16));
 const fresh = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 const lost = () => postMessage({ event: "storage_lost" });
+/** A transfer of many small files must not draw the list for each of them. */
+const LIST_MS = 250;
 const show = (download, port) => postMessage({ event: "download", download, port }, [port]);
 
 let peer;
 let store;
 let engine;
+let listing;
+
+function list() {
+  clearTimeout(listing);
+  listing = undefined;
+  postMessage({ event: "files", files: store.files() });
+}
 
 const can = {
   async start({ relay, name, open, downloads, key, maxBytes }) {
     const loading = init({ module_or_path: new URL("peerdrop_web_bg.wasm", import.meta.url) });
     if (!downloads) {
       try {
-        store = await Opfs.start(lost);
+        store = await Opfs.start(lost, () => (listing ??= setTimeout(list, LIST_MS)));
       } catch (error) {
         if (error instanceof InUse) throw error;
       }
@@ -36,7 +45,7 @@ const can = {
     const tell = (said) => {
       const event = JSON.parse(said);
       postMessage(event);
-      if (event.event === "received") postMessage({ event: "files", files: store.files() });
+      if (event.event === "received") list();
     };
     peer = await Peer.start(unhex(key), relay, store, name, open, maxBytes, tell);
     // Only a page without storage has to remember who it is, for a reload.
