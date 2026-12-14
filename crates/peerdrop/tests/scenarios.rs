@@ -8,7 +8,6 @@ mod common;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -119,15 +118,6 @@ fn hex(text: &Value) -> Vec<u8> {
 
 fn digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
-}
-
-/// Keeps the addresses where a `local_only` script can be: not those of a VPN.
-fn on_the_lan(mut link: Link) -> Link {
-    link.addrs.retain(|addr| match addr.ip() {
-        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-    });
-    link
 }
 
 /// One connection of the script's, and its control stream.

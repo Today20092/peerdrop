@@ -71,7 +71,8 @@ async fn send(
 #[tokio::test(flavor = "multi_thread")]
 async fn only_the_paused_item_comes_again() {
     let receiver = Receiver::start(true).await;
-    let link = receiver.link(Mode::Push, None).await;
+    // Over a VPN, the receiver would first look for a local path.
+    let link = on_the_lan(receiver.link(Mode::Push, None).await);
     let inbox = receiver.host.inbox.clone();
     let (sender, dir) = (node(None).await, tempfile::tempdir().unwrap());
     let paths = ["a", "b", "c"].map(|name| dir.path().join(name));
@@ -117,7 +118,8 @@ async fn only_the_paused_item_comes_again() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_beside_the_commit_tells_what_is_there() {
     let receiver = Receiver::start(true).await;
-    let link = receiver.link(Mode::Push, None).await;
+    // Over a VPN, the receiver would first look for a local path.
+    let link = on_the_lan(receiver.link(Mode::Push, None).await);
     let (sender, dir) = (node(None).await, tempfile::tempdir().unwrap());
     for n in 0..12 {
         *receiver.host.canceller.lock().unwrap() = Canceller::default();
