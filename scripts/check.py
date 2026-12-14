@@ -100,7 +100,12 @@ def rust(args):
     if not args.no_live and cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build pair", "build", "--locked", "-p", "peerdrop", "--example", "pair"):
         target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
         peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
-        ok &= step("live", "uv", "run", "--frozen", "python", "live_v2.py", "--peer", str(peer), cwd=PYTHON)
+        python = ["python"]
+        if sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS"):
+            # Since macOS 15, programs under GitHub's runner may not use multicast, so no mDNS; root may. Terminal may
+            # too: developer.apple.com/documentation/technotes/tn3179, github.com/actions/runner-images/issues/10924
+            python = ["sudo", "-n", str(PYTHON / ".venv" / "bin" / "python")]
+        ok &= step("live", "uv", "run", "--frozen", *python, "live_v2.py", "--peer", str(peer), cwd=PYTHON)
     return ok and (args.no_live or peer.exists())
 
 

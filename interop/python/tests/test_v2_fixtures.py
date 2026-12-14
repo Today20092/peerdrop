@@ -12,7 +12,9 @@ from peerdrop_py import peer as shared
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.rules import Lost, Malformed
-from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, receive, route
+from peerdrop_py.v2 import (
+    answers, capability, frames, hello, identity, messages, offer, receive, route, token,
+)  # fmt: skip
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header, read_header
 from peerdrop_py.v2.manifest import Gathered, Intake, Invalid, Paged, answer
@@ -343,6 +345,18 @@ def test_a_file_is_marked(tmp_path):
     (tmp_path / "part").write_text("x")
     shared.Peer._move(tmp_path / "part", tmp_path, "setup.exe")
     assert "ZoneId=3" in open(f"{tmp_path / 'setup.exe'}:Zone.Identifier").read()
+
+
+def test_token_proofs():
+    tokens = json.loads((FOLDER / "tokens-v2.json").read_text("utf-8"))
+    secret = rules.token_secret(tokens["token"])
+    assert token.token_id(secret) == tokens["token_id"]
+    fields = "challenge issuer holder direction operation stream_id transfer_id".split()
+    assert all(token.mac(secret, *(c[k] for k in fields)) == c["mac"] for c in tokens["proofs"])
+    assert all(token.mac(secret, *(c[k] for k in fields)) != c["mac"] for c in tokens["wrong"])
+    first = tokens["proofs"][0]
+    plain = (first[k] for k in ("challenge", "issuer", "holder", "transfer_id"))
+    assert token.auth(tokens["token"], *plain)["mac"] == first["mac"]
 
 
 # --- offers in pages (§6.5) ---

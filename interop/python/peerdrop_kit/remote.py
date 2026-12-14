@@ -18,7 +18,7 @@ from .script import FOLDER, PATIENCE, Connection, Mismatch, Run, content, on_the
 SCHEMA = json.loads((FOLDER / "../schema/peerdrop-v2.schema.json").read_text("utf-8"))
 MESSAGE = Draft202012Validator(SCHEMA)
 # What an adapter can be told. A scenario that needs more is reported as unsupported.
-SETUP = {"files", "unknown_peers", "person", "takes", "max_bytes"}
+SETUP = {"files", "unknown_peers", "person", "takes", "max_bytes", "tokens", "share"}
 FORGETFUL = "it takes the retry as a new delivery, so it shows no memory of the first attempt"
 START = {"send", "pipe", "token", "labels", "delivery", "digests"}
 
@@ -150,8 +150,20 @@ class AdapterRun(Run):
         if self.adapter and not self.trouble.done():
             self.trouble.set_exception(error)
 
-    def make_tokens(self):
-        pass  # `start_peer` refused a setup with tokens
+    async def issue(self, token, target, text, number):
+        peer = token.get("peer")
+        answer = await self.adapter.ask(
+            "grant", grant=token["grant"], target=str(target), expired=token.get("expired", False),
+            max_uses=token.get("max_uses"), max_total_bytes=token.get("max_total_bytes"),
+            peer=peer and await self.id_of(peer), first_peer=token.get("first_peer", False),
+        )  # fmt: skip
+        return answer["token"]
+
+    async def revoke(self, token):
+        await self.adapter.ask("revoke", token=token)
+
+    def tested(self, connection):
+        return connection.conn.remote_id().to_bytes().hex()
 
     def heard(self, event):
         match event["event"]:
@@ -195,7 +207,7 @@ class AdapterRun(Run):
         if more := s.keys() - START:
             raise Unsupported(f"the kit cannot start a peer with {sorted(more)} through an adapter yet")
         endpoint = await self.endpoint(on[0])
-        token = rules.new_token() if s.get("token") is True else s.get("token")
+        token = rules.new_token() if s.get("token") is True else self.tokens.get(s.get("token"))
         pipe = None
         for name, value in s.get("pipe", {}).items():
             file = self.folder / f"behind-{name}"
@@ -250,8 +262,6 @@ class AdapterRun(Run):
                 await self.unfinished_now(arg)
             case "forget":
                 await self.adapter.ask("forget")
-            case "revoke":
-                self.peer.revoke
             case "no_experiments":
                 found = [c for c in self.hello["capabilities"] if c.startswith("x-")]
                 same("experiments that nobody turned on", [], found)

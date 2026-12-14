@@ -206,6 +206,33 @@ def own_conversations():
     )  # fmt: skip
 
 
+def tokens():
+    """Limits of a token that `scenarios-v2.json` leaves out, because an issuer need not offer them."""
+
+    def check(name, *steps, **limits):
+        token = {"grant": "push", "target": "in", **limits}
+        return acceptor(f"tokens.{name}", "§8.4", *steps, unknown_peers="refuse", tokens={"token": token})
+
+    def proved(on, t, content=TEXT, size=5):
+        auth = {"$prove": {"token": "token", "operation": "offer", "transfer_id": t}}
+        return offer(file(size=size), on=on, t=t, auth=auth), content
+
+    def taken(on, t, *what):
+        said, content = proved(on, t, *what)
+        saved = hear("complete", on, transfer_id=t, items=[{"id": "1", "status": "saved"}])
+        return [said, hear("accept", on, transfer_id=t), stream(content, on, t), saved]
+
+    def refused(on, t, reason, *what):
+        return [proved(on, t, *what)[0], hear("decline", on, transfer_id=t, reason=reason)]
+
+    meets, again = lambda on: meet(["token"], on), {"restart": True}
+    yield check("only_its_peer", *meets("a"), *refused("a", "t1", "token_invalid"), *meets("b"), *taken("b", "t2"), {"file_count": 1}, peer="b")
+    yield check("only_the_first_peer", *meets("a"), *taken("a", "t1"), again, *meets("b"), *refused("b", "t2", "token_invalid"), *meets("a2"), *taken("a2", "t3"), {"file_count": 2}, first_peer=True)
+    # 5 of 8 bytes are spent, so 5 more are too many, and 3 fit exactly.
+    three = {"text": "abc"}, 3
+    yield check("bytes", *meets("a"), *taken("a", "t1"), again, *meets("a2"), *refused("a2", "t2", "token_used_up"), *taken("a2", "t3", *three), {"file_count": 2}, max_total_bytes=8)
+
+
 def vectors():
     """What a peer computes. An adapter answers `vector` with the same, or cannot show it."""
 
@@ -213,7 +240,7 @@ def vectors():
         return Check(f"vector.{kind}.{name}", None, section, vector={"kind": kind, "input": input, "expected": expected})
 
     wrong = {"invalid": True}
-    links, tokens = load("links"), load("tokens")
+    links, proofs = load("links"), load("tokens")
     for number, case in enumerate(links["valid"], 1):
         read = {k: v for k, v in case.items() if k not in ("link", "name")}
         yield vector("link", f"valid_{number}", "§10.1", {"link": case["link"]}, read)
@@ -232,12 +259,12 @@ def vectors():
         yield vector("labels", slug(case["name"]), "§4.1", {"sent": case["sent"]}, case["show"])
     for case in load("manifests")["valid"]:
         yield vector("snapshot", slug(case["name"]), "§6.5", {"items": case["items"]}, {"snapshot_blake3": case["snapshot_blake3"]})
-    yield vector("token", "id", "§8.2", {"token": tokens["token"]}, {"token_id": tokens["token_id"]})
-    for number, token in enumerate(tokens["not_tokens"], 1):
+    yield vector("token", "id", "§8.2", {"token": proofs["token"]}, {"token_id": proofs["token_id"]})
+    for number, token in enumerate(proofs["not_tokens"], 1):
         yield vector("token", f"not_{number}", "§8.2", {"token": token}, wrong)
-    for number, case in enumerate(tokens["proofs"], 1):
+    for number, case in enumerate(proofs["proofs"], 1):
         input = {k: v for k, v in case.items() if k != "mac"}
-        yield vector("proof", str(number), "§8.3", {"token": tokens["token"], **input}, {"mac": case["mac"]})
+        yield vector("proof", str(number), "§8.3", {"token": proofs["token"], **input}, {"mac": case["mac"]})
 
 
 def scenarios():
@@ -247,6 +274,6 @@ def scenarios():
 
 ALL = [
     check
-    for group in (scenarios, broken_messages, raw_frames, good_messages, not_negotiated, limits, paths, own_conversations, vectors)
+    for group in (scenarios, broken_messages, raw_frames, good_messages, not_negotiated, limits, paths, own_conversations, tokens, vectors)
     for check in group()
 ]  # fmt: skip

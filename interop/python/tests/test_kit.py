@@ -131,7 +131,7 @@ def test_the_table_of_the_rules_is_fresh():
 
 
 def test_the_guide_names_every_role_and_every_message_of_an_adapter():
-    ops = {"describe", "open", "answer", "send", "cancel", "pause", "unfinished", "forget", "vector", "crash", "asked", "ended"}
+    ops = {"describe", "open", "answer", "send", "cancel", "pause", "unfinished", "forget", "grant", "revoke", "vector", "crash", "asked", "ended"}
     assert not {n for n in ops | set(matrix.ROLES) if f"`{n}`" not in GUIDE}
 
 

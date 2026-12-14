@@ -20,7 +20,7 @@ pub const REGISTRY: [(&str, bool); 7] = [
     // §6.5
     (PAGED_MANIFEST, true),
     // §8.2, §8.3
-    (TOKEN, false),
+    (TOKEN, true),
     // §6.9
     (FETCH, false),
     // §9.5

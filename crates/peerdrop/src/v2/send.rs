@@ -192,7 +192,7 @@ impl Run<'_> {
             let page = Offer {
                 transfer_id: self.offer.transfer_id.clone(),
                 delivery_id: self.offer.delivery_id.clone().filter(|_| index == 0),
-                auth: None,
+                auth: self.offer.auth.clone().filter(|_| index == 0),
                 items: self.offer.items[range].to_vec(),
                 manifest: self.offer.manifest.clone().filter(|_| index == 0),
                 page_index: Some(index as u64),

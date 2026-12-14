@@ -4,14 +4,16 @@ import asyncio
 import errno
 import os
 from contextlib import suppress
+from pathlib import Path
 
 from blake3 import blake3
 from iroh import iroh_ffi as iroh
 
 from .. import peer as shared
 from .. import rules
-from ..rules import UNKNOWN_LENGTH, ItemFailed, Lost, Malformed
+from ..rules import UNKNOWN_LENGTH, Declined, ItemFailed, Lost, Malformed
 from . import capability, frames, hello, meet, pair, route
+from . import token as proofs
 from .fetch import Fetch, outboard_of
 from .manifest import Intake, Invalid, answer
 from .negotiated import Negotiated
@@ -166,13 +168,8 @@ class Serving:
     async def _pages(self, page) -> tuple[dict | None, str | None]:
         """Takes an offer in pages, which starts with `page`. Returns the whole of it, or why it is
         declined, or neither when the sender is gone."""
-        if "auth" in page:
-            return None, "token_invalid"
-        if not self.peer.inbox or not self.peer.ask:
-            return None, "unauthorized"
-        paired = self.peer.trust.paired(self.from_id)
-        if not (self.number or paired or self.peer.open_to(self.from_id)):
-            return None, "unauthorized"
+        if reason := self._refused(page)[2]:
+            return None, reason
         manifest, transfer = page["manifest"], page["transfer_id"]
         most = self.limits.get("max_transfer_bytes", UNKNOWN_LENGTH)
         if manifest["total_items"] > self.limits["max_total_items"] or manifest["total_bytes"] > most:
@@ -232,15 +229,30 @@ class Serving:
             if message["type"] != "progress":
                 raise Malformed("not a page")
 
+    def _refused(self, offer) -> tuple:
+        """The id and the record of the token that lets `offer` in, if one does, and why nothing
+        does. Of an offer in pages, the first one is enough (§6.5)."""
+        peer, token, record = self.peer, None, None
+        if "auth" in offer:
+            try:
+                token, record = self._check_proof(offer)
+            except Declined as e:
+                return None, None, e.reason
+        elif not peer.inbox or not peer.ask:
+            return None, None, "unauthorized"
+        self.paired = peer.trust.paired(self.from_id)
+        # A token and a pairing each let a peer in by itself (§11.3).
+        if not (token or self.number or self.paired or peer.open_to(self.from_id)):
+            return None, None, "unauthorized"
+        return token, record, None
+
     async def _offer(self, offer) -> str | None:
         """Receives what `offer` holds. Returns why it is declined, or None when it is over."""
-        if "auth" in offer:
-            return "token_invalid"  # not negotiated, and never read as an offer without it (§4.3)
-        if not self.peer.inbox or not self.peer.ask:
-            return "unauthorized"
-        self.paired = self.peer.trust.paired(self.from_id)
-        if not (self.number or self.paired or self.peer.open_to(self.from_id)):
-            return "unauthorized"
+        peer = self.peer
+        # Once more for one that came in pages: the token may have gone or run out meanwhile.
+        token, record, reason = self._refused(offer)
+        if reason:
+            return reason
         if "manifest" not in offer and contradicts_itself(offer["items"]):
             return "manifest_invalid"
         if over_a_cap(offer["items"], self.limits):
@@ -249,8 +261,9 @@ class Serving:
         routes = self.negotiated.routes
         if not await route.reached(self.conn, route.CONTROL_PATH, routes.payload_on):
             return "route_policy"
-        self.peer.inbox.mkdir(parents=True, exist_ok=True)
-        root = self.peer.inbox.resolve()
+        into = Path(record["target"]) if record else peer.inbox
+        into.mkdir(parents=True, exist_ok=True)
+        root = into.resolve()
         take = [
             i for i in offer["items"]
             if acceptable(i, self.limits)
@@ -260,50 +273,81 @@ class Serving:
             return "unsupported"
         # One attempt at a delivery runs at a time (§9.4).
         delivery = offer.get("delivery_id", offer["transfer_id"])
-        lock = self.peer._lock(self.from_id, delivery)
+        lock = peer._lock(self.from_id, delivery)
         try:
             async with asyncio.timeout(TURN):
                 await lock.acquire()
         except TimeoutError:
             return "busy"
         try:
-            place = shared.short_hash(str(root), False)
-            marks = {i["id"]: [rules.item_digest(i), i.get("blake3")] for i in offer["items"]}
-            known, before = self.peer._remembered(self.from_id, delivery)
-            snapshot = offer.get("manifest", {}).get("snapshot_blake3")
-            if known and not self.peer._same_delivery(known, place, marks, snapshot):
-                return "delivery_conflict"
-            here = what_is_here(offer["items"], known, before)
-            if not here:
-                return "delivery_conflict"
-            settled, prove = here
-            take = [i for i in take if i["id"] not in settled | prove]
-            if not take:  # nobody is asked about a proof: it brings nothing
-                if not prove:
-                    await self._tell(offer, settled)
-                    return None
-                return await self._receive(offer, [], root, delivery, None, settled, prove)
-            who, answer = await race(
-                cancelled=self._cancelled(offer),
-                unpaired=self.peer.trust.unpaired(self.paired),
-                answer=self.peer.ask(offer),
-                never=self._refuse_streams(),
-                stopped=self.peer.cancelled.wait(),
-            )
-            if who == "cancelled":
-                return None  # dropped, and not answered (§6.7, rule 4)
-            if who == "unpaired":
-                return "unauthorized"
-            if who == "stopped" or not answer:
-                return "user_declined"
-            if answer is not True:
-                take = [i for i in take if i["id"] in answer]
-                if not take:
-                    return "user_declined"
-            first = None if known else (place, marks, snapshot)
-            return await self._receive(offer, take, root, delivery, first, settled, prove)
+            with peer._use(token, record, self.from_id, delivery) as spend:
+                return await self._answer(offer, take, root, token, delivery, spend)
+        except Declined as e:
+            return e.reason
         finally:
             lock.release()
+
+    def _check_proof(self, offer) -> tuple:
+        """The id and the record of the token that `offer` proves (§8.3)."""
+        auth, peer = offer["auth"], self.peer
+        if not self.negotiated.has("token"):
+            raise Declined("token_invalid")  # never read as an offer without it (§4.3)
+        # shortcut: the store goes by the v1 id, so this reads every token.
+        records = [lines[0] for lines in peer.store.all("tokens") if lines]
+        known = {proofs.token_id(rules.token_secret(r["token"])): r for r in records}
+        record = known.get(auth["token_id"])
+        if not record:
+            raise Declined("token_invalid")
+        secret, challenge = rules.token_secret(record["token"]), self.negotiated.ours["challenge"]
+        mac = proofs.of_offer(secret, challenge, peer.id, self.from_id, offer["transfer_id"])
+        if not rules.same_mac(mac, auth["mac"]):
+            raise Declined("token_invalid")
+        peer._admit(record, "offer")
+        return rules.token_id(secret), record
+
+    async def _answer(self, offer, take, root, token, delivery, spend) -> str | None:
+        """Answers an offer whose turn has come. `spend` spends a use of `token`."""
+        peer = self.peer
+        if token and not peer.store.read("tokens", token):
+            return "token_invalid"  # gone while this waited for its turn
+        place = shared.short_hash(str(root), bool(token))
+        marks = {i["id"]: [rules.item_digest(i), i.get("blake3")] for i in offer["items"]}
+        known, before = peer._remembered(self.from_id, delivery)
+        snapshot = offer.get("manifest", {}).get("snapshot_blake3")
+        if known and not peer._same_delivery(known, place, marks, snapshot):
+            return "delivery_conflict"
+        here = what_is_here(offer["items"], known, before)
+        if not here:
+            return "delivery_conflict"
+        settled, prove = here
+        take = [i for i in take if i["id"] not in settled | prove]
+        stop = peer._stop(token)
+        if not take:  # nobody is asked about a proof: it brings nothing
+            if not prove:
+                await self._tell(offer, settled)
+                return None
+            return await self._receive(offer, [], root, delivery, None, settled, prove, spend, stop)
+        who, answer = await race(
+            cancelled=self._cancelled(offer),
+            unpaired=peer.trust.unpaired(self.paired),
+            answer=peer.ask(offer) if peer.ask else asyncio.sleep(0, True),
+            never=self._refuse_streams(),
+            stopped=stop.wait(),
+        )
+        if who == "cancelled":
+            return None  # dropped, and not answered (§6.7, rule 4)
+        if who == "unpaired":
+            return "unauthorized"
+        if who == "stopped" and token and not peer.store.read("tokens", token):
+            return "token_invalid"  # revoked meanwhile
+        if who == "stopped" or not answer:
+            return "user_declined"
+        if answer is not True:
+            take = [i for i in take if i["id"] in answer]
+            if not take:
+                return "user_declined"
+        first = None if known else (place, marks, snapshot)
+        return await self._receive(offer, take, root, delivery, first, settled, prove, spend, stop)
 
     async def _cancelled(self, offer):
         """Returns once the sender cancels the open offer."""
@@ -331,10 +375,13 @@ class Serving:
             _, stream = await self.streams.next()
             await stop(stream)
 
-    async def _receive(self, offer, take, root, delivery, first, settled, prove) -> str | None:
+    async def _receive(
+        self, offer, take, root, delivery, first, settled, prove, spend, over
+    ) -> str | None:
         """Takes the items of `take`. `prove`: the digests of files that an earlier attempt saved
         and that the sender must show to be the same. `settled`: results that stand. `first`: what to
-        remember of a delivery that is new."""
+        remember of a delivery that is new.
+        `spend` runs before `accept` leaves, and `over` ends it."""
         peer, transfer = self.peer, offer["transfer_id"]
         wishes, seen, can_pause = peer._wishes(), 0, self.control.has("pause")
         stops, board = Stops(), Board(transfer)
@@ -388,6 +435,10 @@ class Serving:
         hashes |= {id: i["size"] for id, i in proofs.items()}
         self.told = Told(hashes)
 
+        async def cancel_when_over():
+            await over.wait()
+            wishes.add(Stop("cancel"))
+
         async def end_jobs(ids):
             ended = [job for id in ids for job in jobs.get(id, ())]
             for job in ended:
@@ -421,6 +472,7 @@ class Serving:
         if first:  # on disk before `accept` leaves, so that a retry matches after a crash
             peer._remember(self.from_id, delivery, *first)
         try:
+            spend()
             wants = [{"id": i["id"]} for i in take]
             for want in wants:
                 if want["id"] in starts:
@@ -450,8 +502,11 @@ class Serving:
                     "silent": stands_still(lambda: (self.moved, self.told.total), patience),
                 }
                 works = {name: asyncio.create_task(work) for name, work in works.items()}
-                tasks.extend(works.values())
-                tasks.append(asyncio.create_task(peer._cancel_unpaired(self.paired, wishes)))
+                tasks += [
+                    *works.values(),
+                    asyncio.create_task(cancel_when_over()),
+                    asyncio.create_task(peer._cancel_unpaired(self.paired, wishes)),
+                ]
             while files or prove:
                 who, stop = await race(
                     done=all_there.wait(),

@@ -21,6 +21,7 @@ Each file holds one part of it:
 | session | §4.2 control stream 0, §7.1 the one reader of data streams |
 | receive | the side that is connected to, and receives |
 | send | the side that connects, and sends |
+| token | §8.2, §8.3 proofs; the records and uses of §8.4 are the peer's |
 | code | §11.2 spoken codes, and the limit on guesses |
 | pake | §11.2 SPAKE2 and the number people compare |
 | meet | §11.2 the exchange over the control stream |
@@ -31,8 +32,8 @@ To add a capability: say True in its line of `capability.REGISTRY`, put what it 
 in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read, or
 `Negotiated.require` before an operation that cannot do without it.
 
-Beyond the baseline this peer has `pause`. A request that needs another one fails before anything
-is offered (§4.4).
+Beyond the baseline this peer has `pause` and `token`. A request that needs another one fails before
+anything is offered (§4.4).
 
 The exchange of §11.2 is an experiment, off unless `Peer.short_code` or `push(code=...)` turns it
 on, or `Peer.pairing` or `pair.pair` for pairing (§11.3). Its cryptography has had no outside

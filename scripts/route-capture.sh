@@ -175,7 +175,20 @@ interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the mid
     sleep 2
     block up
     part="$(find b-inbox -type f -size +1M | head -1)"
-    stop_serve; stop_capture
+    early="$([ -e b-inbox/big ] && echo yes || true)"
+    stop_capture
+    if [ "$1" != relay ]; then
+        # The direct way is back: the rest arrives, and makes no second copy.
+        (
+            until [ "$(grep -c '"asked"' "$1.log")" -gt 1 ]; do sleep 0.1; done
+            b approve "$(grep '"asked"' "$1.log" | tail -1 | sed 's/.*"id":"\([^"]*\)".*/\1/')" > /dev/null
+        ) &
+        a retry "$(sed 's/.*"id":"\([^"]*\)".*/\1/' "$1.out")" > "$1.again" 2>/dev/null || cat "$1.again"
+        check "$1: back on the direct way the file arrives" cmp -s big b-inbox/big
+        check "$1: with what was there before" grep -q '"resumed_bytes"' "$1.again"
+        check "$1: and once" [ "$(find b-inbox -type f | wc -l)" = 1 ]
+    fi
+    stop_serve
     sent="$(bytes_away "$1-a.pcap")"
     echo "      a sent $sent bytes to the internet, b $(bytes_away "$1-b.pcap")"
 }
@@ -197,7 +210,7 @@ for pair in "direct_only direct_only" "auto direct_only" "direct_only auto" "loc
             *local_only) check "$1 to $2: ${side% *} sent nothing outside" [ "$(packets_out "$1-$2-${side% *}.pcap")" = 0 ] ;;
         esac
     done
-    check "$1 to $2: the file did not arrive" [ ! -e b-inbox/big ]
+    check "$1 to $2: the file did not arrive" [ -z "$early" ]
     check "$1 to $2: the unfinished file stayed" [ -n "$part" ]
 done
 
@@ -228,10 +241,10 @@ capture private
 servers
 serve private.log private_only $private
 # The other device's id and a token are all that a knows; the direct way is
-# blocked. Only v1 takes a token yet, and v2 asks for one from far away.
+# blocked. v2 asks for a token from far away.
 sed -i 's/?[^#]*#/?m=push#/' b.secret
 sleep 3
-sends private.out small --to b.secret $private || cat private.out
+sends private.out small --to b.secret --protocol 2 $private || cat private.out
 check "private_only: the file arrived" cmp -s small b-token/small
 check "private_only: it says which relay" grep -q '"path":{"relay":"https://relay.example:4443/"}' private.out
 stop_serve; stop_capture
