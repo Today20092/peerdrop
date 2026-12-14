@@ -99,7 +99,7 @@ block() { # up|down: the direct way between a and b, also by the router
 }
 
 serve() { # log policy options...: b takes every offer into b-inbox
-    rm -rf b-inbox home-b home-a
+    rm -rf b-inbox b-token b.secret home-b home-a
     b serve --route "${@:2}" --inbox b-inbox > "$1" 2>/dev/null &
     until grep -q '"ready"' "$1"; do sleep 0.1; done
     (
@@ -109,7 +109,6 @@ serve() { # log policy options...: b takes every offer into b-inbox
     ) &
     b token create --into b-token --link-file b.secret > /dev/null
     sed 's/#.*//' b.secret | tr -d '\n' > b.link
-    rm b.secret
 }
 stop_serve() {
     ip netns pids b | xargs -r -n1 sh -c 'grep -q peerdrop /proc/$0/comm && kill $0' || true
@@ -220,7 +219,7 @@ silent() { # name
 by_name="--relay https://relay.example:4443/ --lookup dns://$lan.1:4446"
 private="--ca ca.pem --lookup http://$lan.1:4445/pkarr $by_name"
 sends() { # out file options...
-    a send "$2" --protocol 2 --attempts 1 --route private_only "${@:3}" > "$1" 2>/dev/null
+    a send "$2" --attempts 1 --route private_only "${@:3}" > "$1" 2>/dev/null
 }
 
 echo "== private_only goes over its own relay"
@@ -228,32 +227,43 @@ block down
 capture private
 servers
 serve private.log private_only $private
-# The other device's id is all that a knows. The direct way is blocked.
-peer="$(sed 's/?.*//; s/.*v1.//' b.link)"
+# The other device's id and a token are all that a knows; the direct way is
+# blocked. Only v1 takes a token yet, and v2 asks for one from far away.
+sed -i 's/?[^#]*#/?m=push#/' b.secret
 sleep 3
-sends private.out small --to "$peer" $private || cat private.out
-check "private_only: the file arrived" cmp -s small b-inbox/small
+sends private.out small --to b.secret $private || cat private.out
+check "private_only: the file arrived" cmp -s small b-token/small
 check "private_only: it says which relay" grep -q '"path":{"relay":"https://relay.example:4443/"}' private.out
 stop_serve; stop_capture
 silent private
+block up
 
-echo "== private_only, and the relay goes in the middle"
+echo "== private_only goes on over its own relay, and then that goes too"
+arrived() { du -sb b-inbox 2>/dev/null | cut -f1 || echo 0; }
+until_arrived() { # bytes
+    until [ "$(arrived)" -gt "$1" ]; do
+        kill -0 $sending 2>/dev/null || { cat cut.out; echo "FAIL  cut: it ended before $1 bytes"; exit 1; }
+        sleep 0.02
+    done
+}
 capture cut
 serve cut.log private_only $private
 sleep 3
-sends cut.out big --to b.link --timeout 90s $private &
+sends cut.out big --to b.link --protocol 2 --timeout 90s $private &
 sending=$!
-until [ "$(du -sb b-inbox 2>/dev/null | cut -f1 || echo 0)" -gt 5000000 ]; do
-    kill -0 $sending 2>/dev/null || { cat cut.out; echo "FAIL  cut: it never began"; exit 1; }
-    sleep 0.02
-done
+until_arrived 20000000
+block down
+sleep 1
+over=$(($(arrived) + 5000000))
+until_arrived $over
+echo "ok    private_only: the file goes on over the private relay"
 stop_servers
 wait $sending || true
 check "private_only: the file did not arrive" [ ! -e b-inbox/big ]
 check "private_only: it failed" grep -q '"ok":false' cut.out
 
 echo "== private_only, and no server of its own answers"
-sends down.out small --to b.link $private || true
+sends down.out small --to b.link --protocol 2 $private || true
 check "private_only: no way was found" grep -q '"no_route"' down.out
 sleep 3
 stop_serve; stop_capture
