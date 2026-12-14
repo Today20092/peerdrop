@@ -159,6 +159,8 @@ pub struct State {
     /// shortcut: it holds off this process only, so one process answers for a
     /// store; lock the store itself if several ever have to.
     pub(crate) reserved: Mutex<HashMap<String, Vec<Held>>>,
+    /// Held while a guess at a spoken code is counted (v2 §11.2).
+    pub(crate) codes: Mutex<()>,
 }
 
 impl std::fmt::Debug for State {
@@ -173,6 +175,7 @@ impl State {
             storage: Box::new(storage),
             running: Mutex::default(),
             reserved: Mutex::default(),
+            codes: Mutex::default(),
         }
     }
 

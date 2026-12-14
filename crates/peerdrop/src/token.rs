@@ -278,7 +278,7 @@ impl State {
     /// What a right proof still has to pass, in both versions: the operation,
     /// the peer and the time. A token that waits for its first peer then
     /// belongs to this one.
-    pub(crate) fn admit(
+    pub(crate) fn admit_holder(
         &self,
         token: Token,
         holder: &str,
@@ -326,7 +326,7 @@ impl State {
         if token.secret.mac(&challenge, issuer, holder, operation) != given {
             return Err(invalid);
         }
-        self.admit(token, holder, operation)
+        self.admit_holder(token, holder, operation)
     }
 }
 

@@ -21,6 +21,9 @@ Each file holds one part of it:
 | receive | the side that is connected to, and receives |
 | send | the side that connects, and sends |
 | token | §8.2, §8.3 proofs; the records and uses of §8.4 are the peer's |
+| code | §11.2 spoken codes, and the limit on guesses |
+| pake | §11.2 SPAKE2 and the number people compare |
+| meet | §11.2 the exchange over the control stream |
 
 To add a capability: say True in its line of `capability.REGISTRY`, put what it needs in the hello
 in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read, or
@@ -28,4 +31,7 @@ in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read,
 
 Beyond the baseline this peer has `token`. A request that needs anything else fails before it is
 offered (§4.4).
+
+The exchange of §11.2 is an experiment, off unless `Peer.short_code` or `push(code=...)` turns it
+on, and its cryptography has had no outside review.
 """

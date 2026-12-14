@@ -541,7 +541,7 @@
       ]
     },
     "decline": {
-      "description": "Refuses a hello, an offer or a fetch. transfer_id is omitted only for a hello.",
+      "description": "Refuses a hello, an offer or a fetch. transfer_id is omitted only for a hello, and in a meeting by code (section 11.2).",
       "frame_limit": "max_control_bytes",
       "type": "object",
       "required": ["type", "reason"],

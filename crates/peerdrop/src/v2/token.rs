@@ -91,7 +91,7 @@ impl Proof<'_> {
         if self.mac(&token.secret).is_none_or(|mac| mac != given) {
             return Err(invalid);
         }
-        state.admit(token, self.holder, self.operation)
+        state.admit_holder(token, self.holder, self.operation)
     }
 }
 

@@ -14,7 +14,7 @@ use super::session::{Control, alone, broken};
 use super::streams::Streams;
 use super::{
     Close, Decline, Direction, Hello, ItemKind, Message, Negotiated, Offer, Proof, Refused,
-    RefusedReason, capability,
+    RefusedReason, capability, meet,
 };
 use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT};
 use crate::counted::Counted;
@@ -46,6 +46,7 @@ pub(crate) async fn serve(
         me,
         host,
         known,
+        number: None,
         nearby,
         route,
     };
@@ -69,6 +70,9 @@ struct Serving<'a> {
     me: &'a str,
     host: &'a dyn Host,
     known: &'a AtomicBool,
+    /// What the people may compare, once this peer proved that it knows the
+    /// host's code (§11.2).
+    number: Option<String>,
     /// Whether a local path was found yet.
     nearby: watch::Receiver<bool>,
     route: Ours,
@@ -156,6 +160,9 @@ impl Serving<'_> {
         }
         // Without labels, as a `probe` gets none either (§4.1).
         let mut ours = Hello::ours(None);
+        if self.host.short_code() {
+            ours.capabilities.push(capability::X_SHORT_CODE.into());
+        }
         ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
@@ -166,8 +173,21 @@ impl Serving<'_> {
         self.control.greeted(&negotiated);
         let mut seen = HashSet::new();
         let mut last = None;
+        // Only the first thing after the `hello`s, and once.
+        let mut may_meet = negotiated.has(capability::X_SHORT_CODE);
         while seen.len() < OFFERS {
+            let first = std::mem::take(&mut may_meet);
             let offer = match self.control.reply().await {
+                Ok(Message::PakeShare(share)) if first => {
+                    let state = self.host.state();
+                    let met = meet::answer(&negotiated, self.me, self.control, state, &share);
+                    self.number = met.await?;
+                    if self.number.is_none() {
+                        return self.decline(None, DeclineReason::Unauthorized).await;
+                    }
+                    self.known.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 Ok(Message::Offer(offer)) => offer,
                 // Late word on the offer that was just declined (§6.2).
                 Ok(Message::Cancel(c)) if Some(&c.transfer_id) == last.as_ref() => continue,
@@ -368,6 +388,7 @@ impl Serving<'_> {
             items: take.clone(),
             already_here: here.settled.len() + here.prove.len(),
             token: token.cloned(),
+            met_by_code: self.number.clone(),
             conn: self.conn.clone(),
             nearby,
         };
