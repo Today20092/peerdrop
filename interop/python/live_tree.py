@@ -14,9 +14,9 @@ import time
 import live
 from live import check, digests, exe, exe_serves
 from live_v2 import Person, ends, without_a_token
-from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import frames
+from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.send import push
 
 # Deeper folders would not fit a path on Windows, below a temporary folder (§6.3).
@@ -56,7 +56,7 @@ async def both():
     serve = await asyncio.to_thread(exe_serves, home, "--inbox", into)
     me = await Peer.open(live.WORK / "tree-own-s")
     start = time.monotonic()
-    link = rules.parse_link(serve.lines()[0]["link"])
+    link = links.parse(serve.lines()[0]["link"])
     sending = asyncio.create_task(push(me, link, paths=[tree]))
     await Person(home, serve).says("approve", sending)
     out = await sending
@@ -79,7 +79,7 @@ async def both():
     own.inbox, own.ask = into, ask
     serving = asyncio.create_task(own.serve())
     link = live.WORK / "tree.link"
-    link.write_text(rules.format_link(without_a_token(own)))
+    link.write_text(links.write(without_a_token(own)))
     run = exe("tree-exe-s", "send", tree, "--to", link, "--local", "--protocol", "2")
     await asyncio.to_thread(run.wait)
     good = run.code == 0 and digests(into) == want

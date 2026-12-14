@@ -93,7 +93,7 @@ async def own_dials_the_peer():
     into = live.WORK / "v2-exe-in"
     serve = await asyncio.to_thread(exe_serves, "v2-exe-r", "--inbox", into)
     person = Person("v2-exe-r", serve)
-    link = rules.parse_link(serve.lines()[0]["link"])
+    link = links.parse(serve.lines()[0]["link"])
     me = await Peer.open(live.WORK / "v2-own-s")
 
     async def send(word, **what):
@@ -143,10 +143,10 @@ async def own_dials_the_peer():
         check(f"v2: own -> peer, {who} cancels", good and not partial_bytes(into), out)
         await sender.endpoint.close()
 
-    secret = await asyncio.to_thread(exe_token, "v2-exe-r", "--into", into)
+    secret = await asyncio.to_thread(exe_token, "v2-exe-r", "--into", into, "2")
     asked = len(person.questions())
     (live.WORK / "by-token.txt").write_text("from own")
-    out = await push(me, rules.parse_link(secret.read_text()), paths=[live.WORK / "by-token.txt"])
+    out = await push(me, links.parse(secret.read_text()), paths=[live.WORK / "by-token.txt"])
     good = ends(out) == {"by-token.txt": "saved"} and len(person.questions()) == asked
     good = good and (into / "by-token.txt").read_text() == "from own"
     check("v2: own -> peer, a token opens its folder", good, out)
@@ -306,7 +306,7 @@ async def the_peer_dials_own():
         for own.route_policy in route.ENFORCED:
             name = f"{policy}-{own.route_policy}"
             (live.WORK / name).write_text(name)
-            run = await sent(True, live.WORK / name, "--route", policy)
+            run = await sent(True, live.WORK / name, "--route-policy", policy)
             good = run.code == 0 and (into / name).read_text() == name
             check(f"v2: peer {policy} -> own {own.route_policy}", good, run.text())
     own.route_policy = "auto"
@@ -332,7 +332,7 @@ async def the_peers_receiver_dies():
 
     async def starts():
         serve = await asyncio.to_thread(exe_serves, home, "--inbox", into)
-        return serve, Person(home, serve), rules.parse_link(serve.lines()[0]["link"])
+        return serve, Person(home, serve), links.parse(serve.lines()[0]["link"])
 
     def again(link):
         return push(me, link, paths=[source], delivery="big")
@@ -543,6 +543,13 @@ async def the_peer_fetches_from_own(how):
         check("v2: the peer has used the token up", out == {"declined": "token_used_up"}, out)
         out = await get(replace(link, token=None))
         check("v2: the peer fetches without the token", out == {"declined": "unauthorized"}, out)
+        file, into = live.WORK / "v2-own-share.link", live.WORK / "v2-fetched-command"
+        token = own.issue("pull", live.ALBUM, None, 1, time.time() + 600).token
+        file.write_text(links.write(replace(link, token=token)))
+        run = exe(home, "fetch", "--from", file, "--into", into, "--local")
+        await asyncio.to_thread(run.wait)
+        good = run.code == 0 and digests(into) == digests(live.ALBUM.parent)
+        check("v2: the command fetches from own", good, run.text()[:300])
     serving.cancel()
     await asyncio.gather(serving, *own.serving, return_exceptions=True)
     await own.endpoint.close()

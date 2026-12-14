@@ -99,7 +99,7 @@ ip_bytes() { # file filter
 serve() { # log policy options...: b takes every offer into b-inbox
     rm -rf b-inbox home-a home-b
     # Not through b: that would be a shell of its own, and outlive this one.
-    ip netns exec b env PEERDROP_HOME="$room/home-b" "$peerdrop" serve --route "${@:2}" \
+    ip netns exec b env PEERDROP_HOME="$room/home-b" "$peerdrop" serve --route-policy "${@:2}" \
         --inbox b-inbox > "$1" 2>"$1.err" &
     serving=$!
     until grep -q '"ready"' "$1"; do sleep 0.1; done
@@ -145,7 +145,7 @@ for pair in "local_only local_only" "local_only auto" "auto local_only"; do
     up a vpn
     capture $name
     serve $name.log $2 --local
-    a send big --to b.link --protocol 2 --local --route $1 --attempts 1 --id d > $name.out 2>$name.err &
+    a send big --to b.link --protocol 2 --local --route-policy $1 --attempts 1 --id d > $name.out 2>$name.err &
     sending=$!
     until_arrived 20000000 $name.out
     down a eth
@@ -173,7 +173,7 @@ done
 
 echo "== local_only: the receiver comes back with another address"
 serve moved.log local_only --local
-a send big --to b.link --protocol 2 --local --route local_only --attempts 1 --id m > moved.out 2>/dev/null &
+a send big --to b.link --protocol 2 --local --route-policy local_only --attempts 1 --id m > moved.out 2>/dev/null &
 sending=$!
 until_arrived 20000000 moved.out
 down b eth
@@ -188,7 +188,7 @@ for _ in $(seq 100); do
 done
 link_of moved.log
 check "local_only: b shows its new address" grep -q 192.168.50.13 b.link
-a send big --to b.link --protocol 2 --local --route local_only --id m > moved.out 2>/dev/null || cat moved.out
+a send big --to b.link --protocol 2 --local --route-policy local_only --id m > moved.out 2>/dev/null || cat moved.out
 stop_serve
 check "local_only: the file arrived, and once" one_copy
 

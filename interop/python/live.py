@@ -100,9 +100,9 @@ def exe_serves(home, *args):
     return run
 
 
-def exe_token(home, what, target):
+def exe_token(home, what, target, protocol="1"):
     link = WORK / f"{home}-{target.name}.link"
-    run = exe(home, "token", "create", what, target, "--link-file", link).wait()
+    run = exe(home, "token", "create", what, target, "--link-file", link, "--protocol", protocol).wait()
     if run.code:
         raise RuntimeError(run.text())
     return link

@@ -1,5 +1,5 @@
 //! A whole program on the library: fetches what a link shares, or sends a
-//! file to a link.
+//! file to a link, over version 2.
 //!
 //! ```text
 //! swap send  LINK_FILE FILE
@@ -11,12 +11,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use peerdrop::link::Link;
 use peerdrop::state::{Files, State};
 use peerdrop::wire::Profile;
-use peerdrop::{
-    Destination, FetchOptions, Folder, FolderOptions, Node, NodeOptions, SendOptions, from_paths,
-};
+use peerdrop::{FetchOptions, Folder, FolderOptions, Incoming, Node, NodeOptions, SendOptions, v2};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -24,33 +21,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let [command, link_file, path] = args.as_slice() else {
         return Err("usage: swap send|fetch LINK_FILE PATH".into());
     };
-    let link = Link::parse(std::fs::read_to_string(link_file)?.trim())?;
+    let link = v2::link::parse(&std::fs::read_to_string(link_file)?)?;
     let path = PathBuf::from(path);
     let node = Node::start(NodeOptions::default()).await?;
-    let mut session = node.connect(&link, Duration::from_secs(20)).await?;
     let me = Profile {
         app: "swap-example".into(),
         ..Profile::default()
     };
-    session.greet(&me).await?;
+    let soon = Duration::from_secs(20);
+    let session = node.connect_v2(&link, soon, Some(&me)).await?;
     let token = link.token.as_ref();
     let arrived = if command == "send" {
-        let items = from_paths(&[path])?.items;
+        let items = v2::from_paths(&[path])?.items;
         let report = session.send(items, token, SendOptions::default()).await?;
         report.arrived()
     } else {
         // Keep this folder to carry a fetch on after a restart.
         let state = Arc::new(State::new(Files::open(path.join(".state"))?));
         let folder = Folder::open(&path, FolderOptions::default())?;
-        let choose = async |offer: &peerdrop::wire::Offer, items| {
-            let to: Box<dyn Destination> = Box::new(folder.delivery(&link.peer, offer.delivery()));
-            Ok((items, to))
-        };
         let options = FetchOptions::default();
-        session
-            .fetch(&state, token, options, choose)
-            .await?
-            .arrived()
+        let fetching = session.fetch(&state, token, options, move |offer: Incoming| {
+            let to = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
+            Box::pin(async move { Ok((offer.items, to as _)) })
+        });
+        fetching.await?.arrived()
     };
     node.close().await;
     println!("arrived: {arrived}");
