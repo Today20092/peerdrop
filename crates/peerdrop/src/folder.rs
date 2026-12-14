@@ -24,6 +24,11 @@ const PARTIALS: &str = ".peerdrop-partial";
 /// How many deliveries' unfinished files are kept, and how long (§3.6).
 const KEEP: usize = 32;
 const KEEP_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Ends the name of an unfinished file of unknown length.
+const PIPE: &str = ".pipe";
+/// How long one stays after its last byte. Nobody can go on
+/// with it, but another process may still be writing it.
+const PIPE_FOR: Duration = Duration::from_secs(60 * 60);
 /// How much room a file of unknown length takes at a time.
 const STEP: u64 = 8 << 20;
 
@@ -224,7 +229,9 @@ impl FolderDelivery {
 
 /// An unfinished file's name.
 fn partial_name(item: &Item) -> String {
-    blake3::hash(item.identity().as_bytes()).to_hex()[..32].to_owned()
+    let name = &blake3::hash(item.identity().as_bytes()).to_hex()[..32];
+    let end = if item.size.is_some() { "" } else { PIPE };
+    format!("{name}{end}")
 }
 
 /// How much of `item` an unfinished file has, as far as `prepare` counts on it.
@@ -480,7 +487,7 @@ impl Destination for FolderDelivery {
         Box::pin(blocking(move || {
             {
                 let _folders = lock(&FOLDERS);
-                clear(&delivery.dir, &delivery.root, &delivery.key);
+                clear(&delivery.dir, &delivery.root, &delivery.key, |_| true);
             }
             delivery.tidy();
         }))
@@ -594,20 +601,38 @@ fn prune(dir: &Dir, root: &Path) {
     for (n, (at, key)) in deliveries.into_iter().enumerate() {
         let old = now.duration_since(at).is_ok_and(|age| age > KEEP_FOR);
         let this = (root.to_owned(), key);
-        if (n >= KEEP || old) && !live.contains_key(&this) {
-            clear(dir, root, &this.1);
+        if live.contains_key(&this) {
+            continue;
+        }
+        let all = n >= KEEP || old;
+        let mut files = fs::read_dir(root.join(PARTIALS).join(&this.1))
+            .into_iter()
+            .flatten()
+            .flatten();
+        // Left alone otherwise: another process may be about to use the folder.
+        if all || files.any(|file| dead_pipe(&file.path(), now)) {
+            clear(dir, root, &this.1, |file| all || dead_pipe(file, now));
         }
     }
 }
 
-/// Deletes the unfinished files of one delivery.
-fn clear(dir: &Dir, root: &Path, key: &str) {
+fn dead_pipe(file: &Path, now: SystemTime) -> bool {
+    let modified = || fs::metadata(file).and_then(|m| m.modified()).ok();
+    let age = || now.duration_since(modified()?).ok();
+    file.extension().is_some_and(|end| end == &PIPE[1..]) && age().is_some_and(|age| age > PIPE_FOR)
+}
+
+/// Deletes those unfinished files of one delivery that `goes` says.
+fn clear(dir: &Dir, root: &Path, key: &str, goes: impl Fn(&Path) -> bool) {
     let Ok(partials) = dir.enter(PARTIALS, false) else {
         return;
     };
     if let Ok(folder) = partials.enter(key, false) {
         let names = fs::read_dir(root.join(PARTIALS).join(key));
         for entry in names.into_iter().flatten().flatten() {
+            if !goes(&entry.path()) {
+                continue;
+            }
             if let Some(name) = entry.file_name().to_str() {
                 let _ = folder.remove_file(name);
             }
@@ -1087,7 +1112,10 @@ mod tests {
 
     async fn fits(folder: &Folder, size: u64) -> bool {
         let other = folder.delivery("p", "other");
-        other.prepare(&[file("1", "other", Some(size))]).await.is_ok()
+        other
+            .prepare(&[file("1", "other", Some(size))])
+            .await
+            .is_ok()
     }
 
     #[tokio::test]
@@ -1257,6 +1285,43 @@ mod tests {
         Folder::open(dir.path(), FolderOptions::default()).unwrap();
         let left = fs::read_dir(dir.path().join(PARTIALS)).unwrap().count();
         assert_eq!(left, KEEP);
+    }
+
+    #[tokio::test]
+    async fn a_crash_leaves_no_part_of_a_pipe() {
+        let (dir, folder) = folder(1 << 20, None);
+        let items = [file("1", "known", Some(3)), file("2", "pipe", None)];
+        let parts = || all_parts(&dir.path().join(PARTIALS));
+        let to = folder.delivery("p", "d");
+        for item in &items {
+            cut_off(&to, item, b"on").await;
+        }
+        let long_ago = SystemTime::now() - PIPE_FOR - PIPE_FOR;
+        for part in parts() {
+            let file = fs::File::options().write(true).open(part).unwrap();
+            file.set_modified(long_ago).unwrap();
+        }
+        let reopen = || Folder::open(dir.path(), FolderOptions::default()).unwrap();
+        reopen();
+        assert_eq!(parts().len(), 2, "it runs");
+        // As a crash does, as far as another process can see.
+        drop(to);
+        cut_off(&folder.delivery("p", "new"), &items[1], b"on").await;
+        reopen();
+        assert_eq!(
+            parts().len(),
+            2,
+            "the known one, and one that may still run"
+        );
+        let to = folder.delivery("p", "d");
+        assert!(to.partial(&items[0]).await.is_some());
+    }
+
+    /// Every unfinished file in the folders of `partials`.
+    fn all_parts(partials: &Path) -> Vec<PathBuf> {
+        let deliveries = fs::read_dir(partials).unwrap().flatten();
+        let files = deliveries.flat_map(|d| fs::read_dir(d.path()).unwrap().flatten());
+        files.map(|f| f.path()).collect()
     }
 
     #[tokio::test]
