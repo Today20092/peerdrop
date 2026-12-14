@@ -1,0 +1,393 @@
+//! Meeting by spoken code (v2 §11.2), over loopback: who gets in, who does
+//! not, and what a stranger can learn.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use common::*;
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Memory, State};
+use peerdrop::v2::capability::X_SHORT_CODE;
+use peerdrop::v2::{self, Code, FrameLimits, Frames, Hello, Limits, Message, PakeShare};
+use peerdrop::wire::DeclineReason;
+use peerdrop::{Error, Node, SendOptions};
+
+const MINUTE: Duration = Duration::from_secs(60);
+/// What `profile` and the test host call themselves, and the fields for it.
+const NAMES: [&str; 6] = [
+    "sender",
+    "receiver",
+    "\"app\"",
+    "app_version",
+    "device_name",
+    "device_kind",
+];
+
+async fn listening() -> Receiver {
+    let receiver = Receiver::start(false).await;
+    receiver.host.short_code.store(true, Ordering::Relaxed);
+    receiver
+}
+
+fn open_code(receiver: &Receiver, lifetime: Duration) -> Code {
+    let state = &receiver.host.state;
+    state
+        .open_code(X_SHORT_CODE, lifetime, &HashSet::new())
+        .unwrap()
+}
+
+/// The same slot with other words.
+fn wrong(code: &Code) -> Code {
+    let text = format!("{}-able-able-able", code.slot());
+    Code::parse(&text).unwrap()
+}
+
+async fn join(link: &Link, code: &Code) -> Result<v2::Session, Error> {
+    let state = State::new(Memory::default());
+    let node = node(None).await;
+    node.connect_by_code(link, SOON, &state, code).await
+}
+
+fn refused(joined: &Result<v2::Session, Error>) -> bool {
+    matches!(joined, Err(Error::Declined(DeclineReason::Unauthorized)))
+}
+
+#[tokio::test]
+async fn a_spoken_code_lets_one_peer_send() {
+    let mut receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    // As a person types it.
+    let typed = Code::parse(&code.expose().to_uppercase().replace('-', " ")).unwrap();
+    let state = State::new(Memory::default());
+    let joiner = node(None).await;
+    let session = joiner.connect_by_code(&link, SOON, &state, &typed).await;
+    let session = session.unwrap();
+    let number = session.number().unwrap().to_owned();
+    assert_eq!(number.len(), 7, "{number}");
+    let items = vec![v2::from_text("hello")];
+    let report = session.send(items, None, SendOptions::default()).await;
+    assert!(report.unwrap().arrived());
+    assert!(receiver.report().await.arrived());
+    {
+        let offers = receiver.host.offers.lock().unwrap();
+        assert_eq!(offers[0].met_by_code.as_ref(), Some(&number));
+    }
+    assert!(refused(&join(&link, &code).await), "used twice");
+
+    // Without a code this host takes nothing from a stranger.
+    let session = joiner.connect_v2(&link, SOON, None).await;
+    let items = vec![v2::from_text("hello")];
+    let report = session.unwrap().send(items, None, SendOptions::default());
+    let declined = report.await.unwrap();
+    assert!(!declined.arrived());
+    assert_eq!(receiver.names().len(), 1);
+}
+
+#[tokio::test]
+async fn it_is_off_until_the_host_turns_it_on() {
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    let joined = join(&link, &code).await;
+    assert!(matches!(joined, Err(Error::Unsupported(X_SHORT_CODE))));
+    // Whoever sends the messages all the same breaks the protocol.
+    let mut raw = Raw2::dial(&link).await;
+    raw.greet(&[X_SHORT_CODE]).await;
+    raw.say(&share(code.slot())).await;
+    assert_eq!(raw.hear().await, None);
+    assert_eq!(raw.closed().await, 1);
+    receiver.host.short_code.store(true, Ordering::Relaxed);
+    assert!(join(&link, &code).await.is_ok(), "no guess was counted");
+}
+
+#[tokio::test]
+async fn guesses_of_many_peers_at_once_share_three_tries() {
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    let mut guessing = tokio::task::JoinSet::new();
+    for _ in 0..10 {
+        let link = link.clone();
+        let slot = code.slot();
+        guessing.spawn(async move {
+            let mut raw = Raw2::dial(&link).await;
+            raw.greet(&[X_SHORT_CODE]).await;
+            raw.say(&share(slot)).await;
+            matches!(raw.hear().await, Some(Message::PakeShare(_)))
+        });
+    }
+    let answered = guessing.join_all().await;
+    assert_eq!(answered.iter().filter(|got| **got).count(), 3);
+    assert!(refused(&join(&link, &code).await), "it is burnt");
+    let receiver = receiver.restart().await;
+    receiver.host.short_code.store(true, Ordering::Relaxed);
+    let link = receiver.link(Mode::Push, None).await;
+    assert!(refused(&join(&link, &code).await), "also after a restart");
+}
+
+#[tokio::test]
+async fn wrong_old_and_unknown_codes_are_refused() {
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    for _ in 0..2 {
+        assert!(refused(&join(&link, &wrong(&code)).await));
+    }
+    // A restart leaves one try, which the right code may still use.
+    let receiver = receiver.restart().await;
+    receiver.host.short_code.store(true, Ordering::Relaxed);
+    let link = receiver.link(Mode::Push, None).await;
+    assert!(join(&link, &code).await.is_ok());
+    let expired = open_code(&receiver, Duration::ZERO);
+    assert!(refused(&join(&link, &expired).await));
+    let slot = (1..).find(|s| *s != code.slot() && *s != expired.slot());
+    let nobody = format!("{}-able-able-able", slot.unwrap());
+    assert!(refused(&join(&link, &Code::parse(&nobody).unwrap()).await));
+}
+
+#[tokio::test]
+async fn messages_of_an_earlier_meeting_are_worth_nothing() {
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    // Both are what somebody says who knows this very code.
+    let said = said_by_a_joiner(&code).await;
+    for _ in 0..2 {
+        let mut raw = Raw2::dial(&link).await;
+        raw.say(&said[0]).await;
+        assert!(matches!(raw.hear().await, Some(Message::Hello(_))));
+        raw.say(&said[1]).await;
+        assert!(matches!(raw.hear().await, Some(Message::PakeShare(_))));
+        raw.say(&said[2]).await;
+        assert_eq!(raw.hear().await, Some(unauthorized()));
+    }
+    assert!(join(&link, &code).await.is_ok());
+    let mut raw = Raw2::dial(&link).await;
+    raw.greet(&[X_SHORT_CODE]).await;
+    raw.say(&said[1]).await;
+    assert_eq!(raw.hear().await, Some(unauthorized()), "its code is used");
+    assert!(receiver.host.offers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn nobody_is_named_before_the_code_is_confirmed() {
+    // This host shows its name to everyone who probes it over v1.
+    let receiver = Receiver::start(true).await;
+    receiver.host.short_code.store(true, Ordering::Relaxed);
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    let mut transcript = said_by_a_joiner(&code).await;
+    let mut raw = Raw2::dial(&link).await;
+    raw.greet(&[X_SHORT_CODE]).await;
+    raw.say(&share(code.slot())).await;
+    assert!(matches!(raw.hear().await, Some(Message::PakeShare(_))));
+    let mac = "00".repeat(32);
+    raw.say(&Message::PakeConfirm(v2::PakeConfirm { mac }))
+        .await;
+    assert_eq!(raw.hear().await, Some(unauthorized()));
+    transcript.extend(raw.heard);
+    assert_eq!(transcript.len(), 3 + 3);
+    for message in transcript {
+        let json = serde_json::to_string(&message).unwrap();
+        for name in NAMES {
+            assert!(!json.contains(name), "{name} in {json}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_joiner_gives_a_false_host_three_guesses_at_most() {
+    let host = node(None).await;
+    let link = host.link(Mode::Push, None).await;
+    let code = Code::parse("1-able-able-zoo").unwrap();
+    let state = State::new(Memory::default());
+    let joiner = node(None).await;
+    let shares = tokio::spawn(async move {
+        let mut shares = 0;
+        for _ in 0..5 {
+            let mut raw = Raw2::accept(&host).await;
+            raw.hear().await.unwrap();
+            raw.say(&greeting()).await;
+            // And it hangs up, as if the network broke.
+            shares += usize::from(matches!(raw.hear().await, Some(Message::PakeShare(_))));
+            raw.conn.close(0u32.into(), b"");
+        }
+        shares
+    });
+    for _ in 0..5 {
+        let joined = joiner.connect_by_code(&link, SOON, &state, &code).await;
+        assert!(joined.is_err());
+    }
+    assert_eq!(shares.await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn bad_points_and_orders_break_the_protocol() {
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let slot = open_code(&receiver, MINUTE).slot();
+    let with = |slot, share: &str| {
+        Message::PakeShare(PakeShare {
+            slot,
+            share: share.into(),
+        })
+    };
+    let identity = format!("01{}", "00".repeat(31));
+    let confirm = v2::PakeConfirm {
+        mac: "00".repeat(32),
+    };
+    for first in [
+        with(None, &identity),
+        Message::PakeConfirm(confirm),
+        with(Some(slot), &identity),
+    ] {
+        let mut raw = Raw2::dial(&link).await;
+        raw.greet(&[X_SHORT_CODE]).await;
+        raw.say(&first).await;
+        assert_eq!(raw.hear().await, None, "{first:?}");
+        assert_eq!(raw.closed().await, 1, "{first:?}");
+    }
+}
+
+fn share(slot: u16) -> Message {
+    // Any good point: the base point of the curve.
+    let share = format!("58{}", "66".repeat(31));
+    Message::PakeShare(PakeShare {
+        slot: Some(slot),
+        share,
+    })
+}
+
+fn unauthorized() -> Message {
+    Message::Decline(v2::Decline {
+        transfer_id: None,
+        reason: DeclineReason::Unauthorized,
+    })
+}
+
+fn greeting() -> Message {
+    let mut hello = Hello::ours(None);
+    hello.capabilities = vec![X_SHORT_CODE.into()];
+    Message::Hello(hello)
+}
+
+/// All that this library sends as the joiner with `code`, up to its proof.
+async fn said_by_a_joiner(code: &Code) -> Vec<Message> {
+    let host = node(None).await;
+    let link = host.link(Mode::Push, None).await;
+    let heard = async {
+        let mut raw = Raw2::accept(&host).await;
+        raw.hear().await;
+        raw.say(&greeting()).await;
+        raw.hear().await;
+        let mut theirs = share(1);
+        if let Message::PakeShare(share) = &mut theirs {
+            share.slot = None;
+        }
+        raw.say(&theirs).await;
+        raw.hear().await;
+        // It proves nothing in return.
+        raw.say(&Message::PakeConfirm(v2::PakeConfirm {
+            mac: "00".repeat(32),
+        }))
+        .await;
+        assert_eq!(raw.hear().await, None);
+        assert_eq!(raw.closed().await, 1);
+        raw.heard
+    };
+    // Its last word gets out only while its endpoint lives.
+    let (joiner, state) = (node(None).await, State::new(Memory::default()));
+    let joined = joiner.connect_by_code(&link, SOON, &state, code);
+    let (heard, joined) = tokio::join!(heard, joined);
+    assert!(matches!(joined, Err(Error::Unexpected)));
+    assert_eq!(heard.len(), 3, "{heard:?}");
+    heard
+}
+
+/// A v2 peer that writes its own messages.
+struct Raw2 {
+    /// The connection ends with its endpoint.
+    _node: Node,
+    conn: Connection,
+    send: SendStream,
+    recv: RecvStream,
+    frames: Frames,
+    heard: Vec<Message>,
+}
+
+impl Raw2 {
+    /// From a new device with a fresh id.
+    async fn dial(link: &Link) -> Self {
+        let node = node(None).await;
+        let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
+        for ip in &link.addrs {
+            addr = addr.with_ip_addr(*ip);
+        }
+        let conn = node.endpoint().connect(addr, v2::ALPN).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        Self::new(node.clone(), conn, send, recv)
+    }
+
+    async fn accept(node: &Node) -> Self {
+        let conn = node.endpoint().accept().await.unwrap().await.unwrap();
+        let (send, recv) = conn.accept_bi().await.unwrap();
+        Self::new(node.clone(), conn, send, recv)
+    }
+
+    fn new(node: Node, conn: Connection, send: SendStream, recv: RecvStream) -> Self {
+        Self {
+            _node: node,
+            conn,
+            send,
+            recv,
+            frames: Frames::default(),
+            heard: Vec::new(),
+        }
+    }
+
+    async fn say(&mut self, message: &Message) {
+        let frame = message.frame(FrameLimits::of(&Limits::OURS)).unwrap();
+        // The other side may have hung up already.
+        let _ = self.send.write_all(&frame).await;
+    }
+
+    /// `None` once the peer hung up.
+    async fn hear(&mut self) -> Option<Message> {
+        let limits = FrameLimits::of(&Limits::OURS);
+        let next = async {
+            loop {
+                if let Some(message) = self.frames.next(limits).unwrap() {
+                    return Some(message);
+                }
+                let chunk = self.recv.read_chunk(1 << 16).await.ok().flatten()?;
+                self.frames.push(&chunk);
+            }
+        };
+        let next = tokio::time::timeout(SOON, next).await;
+        let next = next.expect("an answer");
+        self.heard.extend(next.clone());
+        next
+    }
+
+    async fn greet(&mut self, capabilities: &[&str]) {
+        let mut hello = Hello::ours(None);
+        hello.capabilities = capabilities.iter().map(ToString::to_string).collect();
+        self.say(&Message::Hello(hello)).await;
+        assert!(matches!(self.hear().await, Some(Message::Hello(_))));
+    }
+
+    /// The code the peer closed the connection with.
+    async fn closed(&self) -> u64 {
+        let closed = tokio::time::timeout(SOON, self.conn.closed()).await;
+        match closed.unwrap() {
+            iroh::endpoint::ConnectionError::ApplicationClosed(close) => close.error_code.into(),
+            other => panic!("{other:?}"),
+        }
+    }
+}
