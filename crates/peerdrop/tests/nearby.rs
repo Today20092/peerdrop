@@ -1,0 +1,280 @@
+//! Peers on one network: who is there, how they are reached without multicast
+//! or the internet, and what strangers there can't use up (v2 §9.1, §10).
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use common::{Receiver, SOON, fetch_v2, node, profile, send, until};
+use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Memory, State};
+use peerdrop::token::Grant;
+use peerdrop::wire::{DeclineReason, ItemKind};
+use peerdrop::{Error, FetchOptions, Node, Outgoing, SendOptions, SendReport, v2};
+use tokio::net::UdpSocket;
+
+async fn send_v2(node: &Node, link: &Link, paths: &[&Path], delivery: &str) -> SendReport {
+    let paths: Vec<_> = paths.iter().map(|p| p.to_path_buf()).collect();
+    let items = v2::from_paths(&paths).unwrap().items;
+    let options = SendOptions {
+        delivery_id: Some(delivery.into()),
+        ..SendOptions::default()
+    };
+    let session = node.connect_v2(link, SOON, Some(&profile())).await.unwrap();
+    session.send(items, None, options).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_peer_that_shows_itself_says_who_it_is() {
+    for open in [true, false] {
+        let receiver = Receiver::start(open).await;
+        let link = receiver.link(Mode::Push, None).await;
+        let probed = node(None).await.probe_v2(&link, SOON).await.unwrap();
+        let name = probed.map(|probed| probed.profile.device_name);
+        assert_eq!(name.as_deref(), open.then_some("receiver"));
+    }
+}
+
+/// As on a hotspot: there is no lookup, no relay, and nobody runs mDNS.
+#[tokio::test]
+async fn an_address_in_a_link_is_enough() {
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let text = v2::link::expose(&link);
+    assert!(text.contains("&a=") && !text.contains("&r="), "{text}");
+    let link = v2::link::parse(&text).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    std::fs::write(&a, "x").unwrap();
+    assert!(
+        send_v2(&node(None).await, &link, &[&a], "d")
+            .await
+            .arrived()
+    );
+    assert_eq!(receiver.names(), ["a"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_open_only_so_many_questions() {
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::write(&a, "x").unwrap();
+    std::fs::write(&b, "y").unwrap();
+    // One peer is known: it brought a part of this delivery before.
+    let known = node(None).await;
+    *receiver.host.takes.lock().unwrap() = Some(vec!["a".into()]);
+    send_v2(&known, &link, &[&a, &b], "known").await;
+    *receiver.host.takes.lock().unwrap() = None;
+    receiver.host.offers.lock().unwrap().clear();
+    receiver.host.answer.send_replace(None);
+
+    let busy = Arc::new(AtomicUsize::new(0));
+    let mut strangers = tokio::task::JoinSet::new();
+    for n in 0..20 {
+        let (link, a, busy) = (link.clone(), a.clone(), busy.clone());
+        strangers.spawn(async move {
+            let stranger = node(None).await;
+            let report = match n % 2 {
+                0 => send(&stranger, &link, &[&a], "d").await,
+                _ => send_v2(&stranger, &link, &[&a], "d").await,
+            };
+            if report.declined == Some(DeclineReason::Busy) {
+                busy.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+    }
+    let asked = || receiver.host.offers.lock().unwrap().len();
+    until("the rest was told to wait", || {
+        busy.load(Ordering::Relaxed) == 12
+    })
+    .await;
+    assert_eq!(asked(), 8);
+    // To ask for files is a question too.
+    let (to, state) = (
+        dir.path().join("got"),
+        Arc::new(State::new(Memory::default())),
+    );
+    let stranger = node(None).await;
+    let options = FetchOptions::default();
+    let fetched = fetch_v2(&stranger, &link, None, &state, &to, options).await;
+    assert!(matches!(fetched, Err(Error::Declined(DeclineReason::Busy))));
+
+    let token = receiver.token(Grant::Push("mine".into()), None);
+    let push = receiver.link(Mode::Push, Some(&token)).await;
+    let holder = node(None).await;
+    let questions = async {
+        until("all three were asked about", || asked() == 11).await;
+        receiver.host.answer.send_replace(Some(Ok(())));
+    };
+    let (one, both): ([&Path; 1], [&Path; 2]) = ([&a], [&a, &b]);
+    let over_v2 = async {
+        let items = v2::from_paths(std::slice::from_ref(&b)).unwrap().items;
+        let session = holder.connect_v2(&link, SOON, Some(&profile())).await;
+        let token = Some(&token.secret);
+        let sending = session.unwrap().send(items, token, SendOptions::default());
+        sending.await.unwrap()
+    };
+    let (with_token, again, over_v2, ()) = tokio::join!(
+        send(&holder, &push, &one, "d"),
+        send_v2(&known, &link, &both, "known"),
+        over_v2,
+        questions
+    );
+    assert!(with_token.arrived() && again.arrived() && over_v2.arrived());
+    // Every answer makes room for another question.
+    while strangers.join_next().await.is_some() {}
+    assert!(send(&node(None).await, &link, &[&a], "d").await.arrived());
+}
+
+/// Passes packets on to `to`, and drops every answer, so that no handshake
+/// through it ends.
+async fn one_way(to: SocketAddr) -> SocketAddr {
+    let outside = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let inside = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let at = outside.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut packet = vec![0; 1 << 16];
+        loop {
+            // Windows tells of a port that is gone as an error to receive.
+            if let Ok((len, _)) = outside.recv_from(&mut packet).await {
+                let _ = inside.send_to(&packet[..len], to).await;
+            }
+        }
+    });
+    at
+}
+
+/// Three waves, each with as many connections as there are places, so that
+/// every one pushes out the one before. It is no endless loop: the order is
+/// what matters, and not the load.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flood_of_fresh_keys_keeps_no_token_or_known_peer_out() {
+    let mut receiver = Receiver::start(true).await;
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    std::fs::write(&a, "x").unwrap();
+    let link = receiver.link(Mode::Push, None).await;
+    let token = receiver.token(Grant::Push("mine".into()), None);
+    let push = receiver.link(Mode::Push, Some(&token)).await;
+    let (holder, known) = (node(None).await, node(None).await);
+    assert!(send_v2(&known, &link, &[&a], "known").await.arrived());
+    receiver.report().await;
+
+    // More handshakes than there are places, and none of them ends.
+    let sockets = receiver.node.endpoint().bound_sockets();
+    let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+    let mut stalled = link.clone();
+    stalled.addrs = vec![one_way(([127, 0, 0, 1], port).into()).await];
+    let mut flood = tokio::task::JoinSet::new();
+    let stalling = node(None).await;
+    for _ in 0..80 {
+        let (stalling, stalled) = (stalling.clone(), stalled.clone());
+        flood.spawn(async move {
+            let _ = stalling.connect_v2(&stalled, 3 * SOON, None).await;
+        });
+    }
+    // Strangers hold every question.
+    receiver.host.answer.send_replace(None);
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let (stranger, link, a) = (node(None).await, link.clone(), a.clone());
+        flood.spawn(async move {
+            send_v2(&stranger, &link, &[&a], "d").await;
+        });
+    }
+    let asked = || receiver.host.offers.lock().unwrap().len();
+    until("every question is taken", || asked() == 1 + 8).await;
+
+    for n in 0..3 {
+        let wave = async {
+            for _ in 0..8 {
+                let stranger = node(None).await;
+                let connections = (0..8).map(|_| stranger.connect_v2(&link, SOON, None));
+                let connections = n0_future::join_all(connections).await;
+                held.push((stranger.clone(), connections));
+            }
+        };
+        // The person's yes comes when the whole wave is there.
+        let before = asked();
+        let sent = async {
+            let (delivery, files): (_, [&Path; 1]) = (format!("d{n}"), [&a]);
+            tokio::join!(
+                send(&holder, &push, &files, &delivery),
+                send_v2(&known, &link, &files, "known"),
+            )
+        };
+        let answered = async {
+            wave.await;
+            until("the holder is asked about", || asked() > before).await;
+            receiver.host.answer.send_replace(Some(Ok(())));
+        };
+        let ((with_token, again), ()) = tokio::join!(sent, answered);
+        assert!(with_token.arrived(), "wave {n}: {with_token:?}");
+        assert!(again.arrived(), "wave {n}: {again:?}");
+        receiver.host.answer.send_replace(None);
+    }
+    // Nobody else was let in to ask, or pushed the holder out.
+    assert_eq!(held.len(), 24);
+    let open = held.iter().flat_map(|(_, all)| all).flatten();
+    assert!(
+        open.count() > 0,
+        "the waves got through the stalled handshakes"
+    );
+    flood.shutdown().await;
+}
+
+/// Too many items for one frame. Nobody has to make them all.
+fn large_list() -> Vec<Outgoing> {
+    let folder = |n| {
+        let mut folder = v2::from_text("");
+        folder.item.id = format!("{n}");
+        folder.item.kind = ItemKind::Dir;
+        folder.item.path = Some(format!("d{n:05}"));
+        (folder.item.size, folder.item.mime) = (None, None);
+        folder
+    };
+    (0..10_001).map(folder).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn large_lists_of_strangers_leave_room_for_a_known_peer() {
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let offer = async |node: &Node| {
+        let options = SendOptions {
+            delivery_id: Some("large".into()),
+            ..SendOptions::default()
+        };
+        let session = node.connect_v2(&link, SOON, Some(&profile())).await;
+        let sent = session.unwrap().send(large_list(), None, options).await;
+        sent.unwrap()
+    };
+    let known = node(None).await;
+    *receiver.host.takes.lock().unwrap() = Some(vec!["d00000".into()]);
+    assert_eq!(offer(&known).await.declined, None);
+    receiver.host.offers.lock().unwrap().clear();
+    receiver.host.answer.send_replace(None);
+
+    let asked = || receiver.host.offers.lock().unwrap().len();
+    let strangers = n0_future::join_all((0..4).map(|_| async { offer(&node(None).await).await }));
+    let others = async {
+        until("strangers have all their places", || asked() == 4).await;
+        let refused = offer(&node(None).await).await;
+        assert_eq!(refused.declined, Some(DeclineReason::Busy));
+        let asked = until("the known peer is asked about", || asked() == 5);
+        tokio::select! {
+            () = asked => {}
+            report = offer(&known) => panic!("nobody answered: {report:?}"),
+        }
+    };
+    tokio::select! {
+        _ = strangers => panic!("nobody answered"),
+        () = others => {}
+    }
+}

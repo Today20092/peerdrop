@@ -94,6 +94,68 @@ async def offering(peer, paths, text, pipe, delivery, digests) -> "Sending":
     return Sending(peer, offer, sources, retry=delivery is not None)
 
 
+async def check(peer, link, delivery, about=shared.ABOUT) -> dict:
+    """What the receiver knows of a delivery (§9.5): its `state`, and once that is `ended` the
+    result of each item in `items`, by id. `unconfirmed` is what the receiver can't prove, and then
+    a person decides about another copy. So is an item that is not there: its page never came.
+
+    It raises what went wrong: `Lost`, `Declined`, `Malformed`, or `Unsupported`.
+    """
+    reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
+    conn = await peer._connect(reachable, frames.ALPN)
+    control = others = None
+    closing = frames.DONE
+    try:
+        control = Control(await conn.open_bi())
+        negotiated = await greet(conn, control, hello.ours(about, peer.route_policy))
+        negotiated.require("delivery")
+        control.greeted(negotiated)
+        if negotiated.has("multi_transfer"):
+            async with one_of(Session(peer, conn, control, negotiated, True, takes=False)) as s:
+                return await s.check(delivery)
+        others = asyncio.create_task(refuse_others(conn))
+        answer = await asked(control, delivery)
+        await control.finish()
+        return answer
+    except Malformed:
+        closing = frames.PROTOCOL_ERROR
+        raise
+    except iroh.IrohError as e:
+        raise Lost from e
+    finally:
+        if others:
+            others.cancel()
+        if control:
+            control.drop()
+        conn.close(closing, b"")
+
+
+async def asked(control, delivery) -> dict:
+    """Asks on `control`, and puts the answer together."""
+    await control.say({"type": "delivery_check", "delivery_id": delivery})
+    pages = await statuses(control, delivery)
+    items = [i for page in pages for i in page.get("items", ())]
+    for item in items:
+        if item["status"] == "unknown":
+            item["status"] = "unconfirmed"
+    return {"state": pages[0]["state"], "items": {i["id"]: i for i in items}}
+
+
+async def statuses(control, delivery) -> list[dict]:
+    """The pages of an answer. Of one that breaks off, those before that still count (§6.5)."""
+    pages = []
+    while not pages or len(pages) < pages[0].get("total_pages", 1):
+        try:
+            page = await control.hear(frames.FIRST_MESSAGE)
+            answers.check_status([*pages, page], delivery)
+        except (Malformed, Lost, iroh.IrohError):
+            if not pages:
+                raise
+            break
+        pages.append(page)
+    return pages
+
+
 def gather(paths, text, pipe) -> tuple[list[dict], dict]:
     """The items to offer, and behind each id what opens its content."""
     most = hello.OURS["max_total_items"]

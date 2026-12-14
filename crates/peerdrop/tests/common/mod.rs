@@ -11,7 +11,7 @@ use std::time::Duration;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
-use peerdrop::state::{Files, State};
+use peerdrop::state::{self, Files, State, StateError, Storage};
 use peerdrop::token::{Grant, Policy, Secret, Token};
 use peerdrop::v2::{Chosen, Persistent, RoutePolicy};
 use peerdrop::wire::{
@@ -147,6 +147,97 @@ impl Host for TestHost {
     }
 }
 
+/// Where a receiver can die around the final name of a file (§9.3).
+pub const BEFORE_THE_NAME: Fault = Fault {
+    key: "will-",
+    nth: 1,
+    after: true,
+};
+/// The first write makes the record, and the second has the results.
+pub const BEFORE_THE_NOTE: Fault = Fault {
+    key: "got-",
+    nth: 2,
+    after: false,
+};
+pub const AFTER_THE_NOTE: Fault = Fault {
+    after: true,
+    ..BEFORE_THE_NOTE
+};
+
+/// The state write at which a process dies: the `nth` one to a key that starts
+/// with `key`, right before it or right after.
+#[derive(Clone, Copy)]
+pub struct Fault {
+    pub key: &'static str,
+    pub nth: usize,
+    pub after: bool,
+}
+
+/// State of a process that dies: from then on it writes nothing.
+struct Dying {
+    files: Files,
+    fault: Fault,
+    seen: Mutex<usize>,
+}
+
+impl Dying {
+    fn write(&self, key: &str, write: impl FnOnce() -> state::Result<()>) -> state::Result<()> {
+        let seen = {
+            let mut seen = self.seen.lock().unwrap();
+            *seen += usize::from(key.starts_with(self.fault.key) || *seen >= self.fault.nth);
+            *seen
+        };
+        match seen.cmp(&self.fault.nth) {
+            std::cmp::Ordering::Less => write(),
+            std::cmp::Ordering::Equal => {
+                if self.fault.after {
+                    write()?;
+                }
+                panic!("the process dies here, as the test wants");
+            }
+            std::cmp::Ordering::Greater => Err(StateError::new("the process is dead")),
+        }
+    }
+}
+
+impl Storage for Dying {
+    fn load(&self, key: &str) -> state::Result<Option<String>> {
+        self.files.load(key)
+    }
+
+    fn save(&self, key: &str, value: &str) -> state::Result<()> {
+        self.write(key, || self.files.save(key, value))
+    }
+
+    fn append(&self, key: &str, line: &str) -> state::Result<()> {
+        if self.files.load(key)?.is_none() {
+            return Err(StateError::new("nothing to append to"));
+        }
+        self.write(key, || self.files.append(key, line))
+    }
+
+    fn remove(&self, key: &str) -> state::Result<()> {
+        self.write(key, || self.files.remove(key))
+    }
+
+    fn list(&self, prefix: &str) -> state::Result<Vec<String>> {
+        self.files.list(prefix)
+    }
+}
+
+/// What a process finds in `dir`, until it dies at `fault`.
+pub fn state_in(dir: &Path, fault: Option<Fault>) -> State {
+    let files = Files::open(dir).unwrap();
+    match fault {
+        None => State::new(files),
+        Some(fault) => State::new(Dying {
+            files,
+            fault,
+            seen: Mutex::default(),
+        }),
+    }
+}
+
 impl Receiver {
     pub async fn start(open: bool) -> Self {
         Self::with(open, FolderOptions::default()).await
@@ -167,7 +258,7 @@ impl Receiver {
     pub async fn as_peer(mut peer: NodeOptions, open: bool, options: FolderOptions) -> Self {
         let home = tempfile::tempdir().unwrap();
         peer.key = Some(*blake3::hash(Secret::generate().expose().as_bytes()).as_bytes());
-        Self::on(home, peer, open, options, Vec::new()).await
+        Self::on(home, peer, open, options, Vec::new(), None).await
     }
 
     async fn on(
@@ -176,10 +267,12 @@ impl Receiver {
         open: bool,
         options: FolderOptions,
         share: Vec<PathBuf>,
+        fault: Option<Fault>,
     ) -> Self {
         let (tx, reports) = mpsc::unbounded_channel();
+        let state = state_in(&home.path().join("state"), fault);
         let host = Arc::new(TestHost {
-            state: Arc::new(State::new(Files::open(home.path().join("state")).unwrap())),
+            state: Arc::new(state),
             inbox: home.path().join("inbox"),
             options,
             open,
@@ -214,6 +307,11 @@ impl Receiver {
 
     /// The same device after its process died.
     pub async fn restart(self) -> Self {
+        self.restart_to_die(None).await
+    }
+
+    /// And that dies again at `fault`.
+    pub async fn restart_to_die(self, fault: impl Into<Option<Fault>>) -> Self {
         self.task.abort();
         self.node.close().await;
         // Each connection runs in a task of its own, which that does not stop.
@@ -224,7 +322,7 @@ impl Receiver {
         .await;
         let (open, options) = (self.host.open, self.host.options.clone());
         let share = self.host.share.lock().unwrap().clone();
-        Self::on(self.home, self.peer, open, options, share).await
+        Self::on(self.home, self.peer, open, options, share, fault.into()).await
     }
 
     pub async fn link(&self, mode: Mode, token: Option<&Token>) -> Link {
@@ -265,6 +363,12 @@ impl Receiver {
         });
         let texts = records.flat_map(|entry| std::fs::read_to_string(entry.path()));
         texts.map(|text| text.matches(r#""saved""#).count()).sum()
+    }
+
+    /// How many keys of its state start with `prefix`.
+    pub fn state_keys(&self, prefix: &str) -> usize {
+        let files = Files::open(self.home.path().join("state")).unwrap();
+        files.list(prefix).unwrap().len()
     }
 
     /// As if the deliveries were so old that they were dropped.

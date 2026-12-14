@@ -3,7 +3,6 @@
 //! stops leaves the others alone.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,16 +14,16 @@ use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 use super::client::protocol_error;
 use super::route::{Ours, is_local};
-use super::serve::{Handled, OFFERS, Serving, opens};
+use super::serve::{Handled, OFFERS, Serving, opens, status};
 use super::session::{Control, broken};
 use super::streams::{Inboxes, Reader, Streams};
-use super::{Chosen, Close, Decline, Message, Negotiated, PairedPeer, capability};
-use crate::client::{FetchOptions, SendOptions};
+use super::{Chosen, Close, Decline, Message, Negotiated, PairedPeer, capability, status as found};
+use crate::client::{Answer, FetchOptions, SendOptions};
 use crate::control::{Error, LAST_WORD, REPLY_TIMEOUT};
 use crate::receive::ReceiveReport;
 use crate::send::{Outgoing, SendReport};
-use crate::serve::{Host, Incoming};
-use crate::state::{State, lock};
+use crate::serve::{Host, Incoming, Slot};
+use crate::state::{Memory, State, lock};
 use crate::token::Secret;
 use crate::wire::DeclineReason;
 
@@ -51,9 +50,9 @@ pub(crate) struct Hub {
     pub(super) paired: Option<(Arc<State>, PairedPeer)>,
     /// Whether this side connected.
     pub(super) initiator: bool,
-    /// Whether this side took, gave or started anything, so that the other peer
+    /// Kept once this side took, gave or started anything: then the other peer
     /// is no stranger who may have to make room.
-    pub(super) known: Arc<AtomicBool>,
+    pub(super) slot: Slot,
     /// The `transfer_id` of every operation so far, from either side (§4.2).
     used: Mutex<HashSet<String>>,
     inboxes: Inboxes,
@@ -80,7 +79,7 @@ impl Hub {
             number: None,
             paired: None,
             initiator,
-            known: Arc::default(),
+            slot: Slot::alone(),
             used: Mutex::default(),
             inboxes: Inboxes::default(),
             ending: watch::channel(false).0,
@@ -122,13 +121,23 @@ impl Hub {
         if self.is_ending() {
             return Err(over());
         }
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         let mut control = Control::open(&self.conn).await?;
         control.greeted(&self.negotiated);
         Ok(Operation {
             control,
             _slot: slot,
         })
+    }
+
+    /// Asks what became of a delivery (§9.5).
+    pub(super) async fn check(&self, delivery_id: &str) -> Result<Answer, Error> {
+        self.negotiated.require(capability::DELIVERY)?;
+        let mut operation = self.open().await?;
+        let limits = self.negotiated.limits();
+        let answer = found::ask(&mut operation.control, delivery_id, limits).await;
+        operation.over(answer.as_ref().err()).await;
+        answer
     }
 
     /// Runs what the other peer starts on one control stream. Whether the host
@@ -145,6 +154,13 @@ impl Hub {
 
     async fn handle(&self, control: &mut Control, side: &Answers<'_>) -> Result<Handled, Error> {
         let message = control.reply().await?;
+        if let Message::DeliveryCheck(check) = &message {
+            let state = side.host.map(|host| host.state().clone());
+            // Without a host it takes nothing, so it knows of nothing.
+            let state = state.unwrap_or_else(|| Arc::new(State::new(Memory::default())));
+            status(control, &state, check, &self.negotiated).await?;
+            return Ok(Handled::Refused);
+        }
         let id = opens(&message)?.to_owned();
         if !self.claim(&id) {
             return Err(Error::Unexpected);
@@ -157,7 +173,7 @@ impl Hub {
                     streams: self.streams(&id),
                     me: &self.me,
                     host,
-                    known: &self.known,
+                    slot: &self.slot,
                     number: self.number.clone(),
                     nearby: side.nearby.clone(),
                     route: &self.ours,
@@ -243,7 +259,7 @@ impl Hub {
             let idle = serving.is_empty();
             // One who started nothing yet may not stay for long, and one who
             // has to say goodbye neither.
-            let stranger = idle && ours && !self.known.load(Ordering::Relaxed);
+            let stranger = idle && ours && !self.slot.kept();
             let left = idle && !ours;
             let patience = since + if ours { REPLY_TIMEOUT } else { FAREWELL };
             tokio::select! {
@@ -280,7 +296,7 @@ impl Hub {
                 // A header that breaks the rules could be for any of them.
                 arrived = reader.next() => {
                     let arrived = arrived?;
-                    if !roomy && self.known.load(Ordering::Relaxed) {
+                    if !roomy && self.slot.kept() {
                         roomy = true;
                         self.make_room(most);
                     }
@@ -366,7 +382,7 @@ impl Persistent {
     pub(super) fn start(hub: Hub, control: Control, host: Option<Arc<dyn Host>>) -> Self {
         let hub = Arc::new(hub);
         // Its own person chose this peer.
-        hub.known.store(true, Ordering::Relaxed);
+        hub.slot.keep();
         let paths = hub.conn.paths();
         let nearby = paths.iter().any(|path| is_local(path.remote_addr()));
         let running = hub.clone();
@@ -440,6 +456,12 @@ impl Persistent {
         let error = fetched.as_ref().map_or_else(Some, |r| r.error.as_ref());
         operation.over(error).await;
         fetched
+    }
+
+    /// Asks what became of a delivery, as [`Session::check`](super::Session::check)
+    /// does. It may be one that this connection carries.
+    pub async fn check(&self, delivery_id: &str) -> Result<Answer, Error> {
+        self.hub.check(delivery_id).await
     }
 
     /// Ends the session once every transfer is over. Nothing new starts on

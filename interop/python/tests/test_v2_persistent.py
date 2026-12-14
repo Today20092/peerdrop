@@ -60,6 +60,10 @@ def test_transfers_at_once_after_another_and_from_both_sides(tmp_path):
             )
             assert [statuses(out) for out in outs] == [{"saved"}] * 3
             assert statuses(await ours.push([later])) == {"saved"}
+            for out in outs[:2]:  # each has a receipt of its own, for the side that sent it
+                found = await ours.check(out["delivery_id"])
+                assert [i["status"] for i in found["items"].values()] == ["saved"]
+                assert (await theirs.check(out["delivery_id"]))["state"] == "unknown"
             assert names(tmp_path / "at-a") == ["later", "one", "two"]
             assert names(tmp_path / "at-b") == ["back"]
             assert len(pair.a.serving) == 1

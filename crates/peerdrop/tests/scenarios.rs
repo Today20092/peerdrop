@@ -671,7 +671,9 @@ impl Script {
                 holder: &holder,
                 direction,
                 operation,
-                stream: how["stream"].as_u64().unwrap_or(self.wires[on].send.id().into()),
+                stream: how["stream"]
+                    .as_u64()
+                    .unwrap_or(self.wires[on].send.id().into()),
                 transfer_id: transfer.as_str().unwrap(),
             };
             return serde_json::to_value(proof.auth(&token.secret).unwrap()).unwrap();

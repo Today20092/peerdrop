@@ -5,6 +5,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -69,8 +70,10 @@ impl Answer {
     }
 }
 
-/// An app that hides from strangers and takes nothing from them.
+/// An app that takes nothing from strangers.
 struct Person {
+    /// Whether strangers see it. It hides from them at first.
+    visible: AtomicBool,
     name: String,
     state: Arc<State>,
     home: Arc<tempfile::TempDir>,
@@ -100,8 +103,9 @@ impl Host for Person {
     }
 
     fn profile(&self, peer: &str, _: bool) -> Option<Profile> {
-        let paired = self.state.paired(peer).unwrap();
-        paired.map(|_| Person::profile(self))
+        let visible = self.visible.load(Ordering::Relaxed);
+        let shown = visible || self.state.paired(peer).unwrap().is_some();
+        shown.then(|| Person::profile(self))
     }
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
@@ -139,6 +143,7 @@ impl Host for Person {
         Box::pin(async move {
             match answer.says.as_str() {
                 "no" => Err(DeclineReason::UserDeclined),
+                "waits" => std::future::pending().await,
                 _ => Ok((profile, answer.how())),
             }
         })
@@ -182,6 +187,7 @@ impl Device {
         };
         let node = tokio::time::timeout(SOON, start()).await.unwrap();
         let person = Arc::new(Person {
+            visible: AtomicBool::new(false),
             name: name.into(),
             state: Arc::new(State::new(Files::open(home.path().join("state")).unwrap())),
             home,
@@ -577,12 +583,47 @@ async fn an_unpaired_peer_stays_out_over_v1_as_well() {
     host.state().issue(&token).unwrap();
     assert!(host.state().unpair(&id).unwrap());
     assert!(!host.state().unpair(&id).unwrap(), "once");
+    // Also where every stranger sees the host.
+    host.person.visible.store(true, Ordering::Relaxed);
     assert!(probe().await.unwrap().is_none());
+    assert!(guest.node.probe_v2(&link, SOON).await.unwrap().is_none());
+    let stranger = common::node(None).await;
+    assert!(stranger.probe_v2(&link, SOON).await.unwrap().is_some());
     assert!(host.state().token(&token.id()).unwrap().is_some());
     assert!(guest.state().unpair(&paired.peer).unwrap());
     let known = guest.state().peer(&paired.peer).unwrap().unwrap();
     assert_eq!(known.trust, Trust::Revoked);
     assert!(known.revoked_ms.unwrap() >= known.paired_ms);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn strangers_open_only_so_many_pairing_questions() {
+    let host = Device::new("host").await;
+    host.open(PairBy::Qr);
+    let link = host.link().await;
+    let confirm = async |guest: Device| {
+        let waits = Answer {
+            says: "waits".into(),
+            label: None,
+        };
+        let id = guest.node.id();
+        host.person.answers.lock().unwrap().insert(id, waits);
+        let pairing = guest.node.pair(&link, SOON, guest.state(), None).await;
+        let (profile, how) = (guest.person.profile(), PairAs::default());
+        pairing.unwrap().confirm(guest.state(), &profile, how).await
+    };
+    let asked = || host.person.requests.lock().unwrap().len();
+    let waiting = join_all((0..8).map(|_| async { confirm(Device::new("guest").await).await }));
+    let one_more = async {
+        until("eight questions are open", || asked() == 8).await;
+        confirm(Device::new("guest").await).await
+    };
+    let refused = tokio::select! {
+        _ = waiting => panic!("the person has not answered"),
+        refused = one_more => refused,
+    };
+    assert!(matches!(refused, Err(Error::Declined(DeclineReason::Busy))));
+    assert_eq!(asked(), 8);
 }
 
 /// A peer that is paired and holds a token: each lets it in, and each ends, by

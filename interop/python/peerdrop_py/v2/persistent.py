@@ -247,10 +247,13 @@ class Session:
         return taken
 
     async def _handle(self, control) -> bool:
-        from .receive import Serving, opens  # they need this module
+        from .receive import Serving, opens, tell_status  # they need this module
 
         control.greeted(self.negotiated)
         message = await control.hear(frames.FIRST_MESSAGE)
+        if message["type"] == "delivery_check":
+            await tell_status(self.peer, control, self.negotiated.peer_id, message)
+            return False
         transfer = opens(message)
         self._claim(transfer)
         reason = "busy"
@@ -313,6 +316,15 @@ class Session:
             sending.control = control
             await sending.prepare(token)
             await sending.run()
+
+    async def check(self, delivery) -> dict:
+        """What the other side knows of a delivery, like `send.check`. It may be one that this
+        connection carries."""
+        from . import send
+
+        self.negotiated.require("delivery")
+        async with self._operation() as control:
+            return await send.asked(control, delivery)
 
     async def fetch(
         self, into, token=None, delivery=None, accept_new=False, choose=None, wishes=None

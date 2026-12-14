@@ -193,7 +193,7 @@ A session runs in one of two ways. Both peers know which after the two `hello`s.
 1. Control stream 0 carries the two `hello`s, then the messages of an experiment of §11 if one runs, and then nothing. It stays open as long as the session. A further message on it is malformed.
 2. Either peer starts an operation by opening a new control stream. Its first message is `offer`, `fetch` or `delivery_check`. One stream carries **one** operation, also when it is declined. Then both sides finish the stream, and nobody closes the connection.
 3. Each peer has at most effective `max_concurrent_transfers` unfinished operations that **it** opened. More than that is a protocol error on the new stream. An operation is unfinished until its opener has read the end of the other side's stream. So the other side counts it as over **before** it finishes, and the opener waits for that end before it opens one in its place.
-4. A peer that wants to end the session starts nothing new, waits until the operations that it opened are over, and finishes its side of stream 0. The other does the same when it reads that end. A peer that is ending the session, or that takes nothing over it, answers an operation that still comes with `decline` and `"busy"`. When both sides are finished and no operation runs, the initiator closes with code `0`. It need not wait longer than 5 s for the other side's end once nothing runs.
+4. A peer that wants to end the session starts nothing new, waits until the operations that it opened are over, and finishes its side of stream 0. The other does the same when it reads that end. A peer that is ending the session, or that takes nothing over it, answers an operation that still comes with `decline` and `"busy"`, and a `delivery_check` with what it knows, or `unknown`. When both sides are finished and no operation runs, the initiator closes with code `0`. It need not wait longer than 5 s for the other side's end once nothing runs.
 5. Losing one control stream ends only its transfer. Losing stream 0, or the connection, ends them all.
 
 **More files while a transfer runs** go in another `offer`, on a control stream of their own. That is a transfer like any other: it needs its own answer and its own proof (§8.3), and has its own `delivery_id` and results. Nothing on the wire ties it to the first one. An app that shows them as one group does that by itself.
@@ -903,14 +903,21 @@ A path is on the **local network** if it is direct, and its remote address is lo
 
 A receiver bounds the work that strangers can cause, before they prove anything: handshakes at once, open prompts, and streams with an unfinished header. Peers it knows still get through.
 
+- **Handshakes:** nobody has proved a key yet, so no peer is known. Keep a fixed number, and when there are more, end the oldest one of the address that has the most. Refusing new ones instead lets a few that never end lock everyone out. Connections of strangers make room in the same way. Count an IPv6 address by its first 64 bits.
+- **Prompts:** strangers share a fixed number, and the next one gets `"busy"`. One that holds a token, or that goes on with a delivery that was accepted before, does not count.
+- **Offers in pages** (§6.5): strangers get only a part of the places, until their offer has an answer.
+- **Headers:** bound the data streams that the other peer may have open.
+
+The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts, 8 streams, and 8 offers in pages, 4 of them for strangers. A peer that it knows gets 4 streams for each transfer that may run (§4.2).
+
 ### 9.2 Writing files
 
-1. **Reserve first.** Before `accept`, the receiver reserves what it will write: the accepted sizes, plus proofs (§7.5), plus any second copy, less the bytes of partial files that it has **verified**. The length of a sparse file is not proof of its contents. Transfers that share a drive share one budget. Too little room: `"storage_full"`, or accept fewer items. Every end of a transfer frees its room. Free space that the system cannot report is no reason to decline.
+1. **Reserve first.** Before `accept`, the receiver reserves what it will write: the accepted sizes, plus proofs (§7.5), plus any second copy, less the bytes of partial files that it has **verified**. The length of a sparse file is not proof of its contents. A file that starts again from `0` needs all its room again. Transfers that share a drive share one budget. Too little room: `"storage_full"`, or accept fewer items. Every end of a transfer frees its room. Free space that the system cannot report is no reason to decline.
 2. **Never write past the offered `size`.** For an unknown length, take room in steps, and stop at the cap or when the room is gone. A file exactly at the cap is fine. One byte more is not. The 32-byte digest does not count.
 3. **Stay inside the destination.** Check this when the file is opened, created and renamed, not only beforehand, so that a folder swapped for a link cannot lead outside. The same goes for the place of partial files. Hold the destination open and go below it one name at a time, through no link (`openat` with `O_NOFOLLOW`, `NtCreateFile` with a root handle and `FILE_OPEN_REPARSE_POINT`). A sender reads a chosen folder in the same way.
 4. **Never overwrite silently.** The default is another name, or to skip. Replacing needs a person's choice. Where a folder of the item's path is taken by a file or a link, the folder gets another name too. A failure would tell the sender that something is there.
 5. **Mark files from others** as downloaded (`Zone.Identifier` on Windows, `com.apple.quarantine` on macOS) **before** they get their final name (§9.2.1).
-6. **Partial files** never look finished, and are bounded in number and age (recommended: 32 transfers, 7 days), also after a crash. Delete one that cannot be used again: unknown length, cancelled, or failed.
+6. **Partial files** never look finished, and are bounded in number and age (recommended: 32 transfers, 7 days), also after a crash. Delete one that cannot be used again: unknown length, cancelled, or failed. A crash can leave one of unknown length: delete it once nobody can still be writing it.
 
 #### 9.2.1 The mark of a download
 
@@ -1061,7 +1068,11 @@ Optional. A peer that shows itself advertises with DNS-SD over mDNS:
 - **TXT:** `user-data=v=2 rev=<r>`: the major version, and up to 8 characters that change when the labels or capabilities change. `relay=<url>` is optional and follows the route policy. `slot=<n>` belongs to the experiment of §11.2. Readers ignore parts they do not know.
 - **No names in the clear:** no label of a person or device is in these records.
 
-One peer is one `EndpointId`, however many addresses and interfaces announce it. Dial its local addresses first.
+A peer that speaks version 1 too has the same one record, with the newest version that it speaks. A link-local IPv6 address comes without a zone, so a reader tries it on each of its local networks.
+
+One peer is one `EndpointId`, however many addresses and interfaces announce it. Dial its local addresses first: those on a network that this device is attached to (§9.1).
+
+**Without mDNS** (a network that blocks multicast, a system that does not permit it, or a hotspot that a phone opens), a link with an `a=` or `h=` hint is enough, as text or as a QR code. It needs no internet.
 
 **`probe`** asks such a peer for its labels. It is alone on its connection: the initiator opens control stream 0, sends `probe` without any `hello`, reads one answer and closes with code `0`. A `probe` after a `hello`, or the reverse, is malformed.
 

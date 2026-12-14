@@ -7,7 +7,7 @@ use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 use tokio::io::{AsyncRead, ReadBuf};
 
-use crate::delivery::Allowance;
+use crate::delivery::{Allowance, Intent};
 use crate::parts::Opened;
 use crate::receive::{Destination, ItemWriter};
 use crate::send::{Source, SourceReader};
@@ -123,8 +123,8 @@ impl ItemWriter for Counting {
         }
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
-        self.inner.commit()
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        self.inner.commit(intent)
     }
 
     fn keep(self: Box<Self>) -> BoxFuture<()> {

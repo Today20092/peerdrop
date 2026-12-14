@@ -1,7 +1,6 @@
 //! The peer that a `fetch` asks for files (§6.9), and what it counts (§8.4).
 
 use std::collections::HashSet;
-use std::sync::atomic::Ordering;
 
 use super::route::{CONTROL_PATH, reached};
 use super::send::{self, Run};
@@ -45,6 +44,11 @@ impl Serving<'_> {
             token,
             paired: paired.as_ref(),
         };
+        let stranger = self.stranger(token, paired.as_ref());
+        let question = match self.slot.questions().ask(stranger) {
+            Ok(question) => question,
+            Err(reason) => return declined(reason),
+        };
         let sharing = self.host.share(peer.clone(), token.cloned());
         let mut outgoing = match self.ask(id, sharing, ways).await? {
             Asked::Yes(outgoing) => outgoing,
@@ -52,8 +56,9 @@ impl Serving<'_> {
             Asked::Withdrawn => return Ok(Handled::Over),
             Asked::Lost => return Ok(Handled::Lost),
         };
+        drop(question);
         // Strangers can't push it out.
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         texts_as_files(&mut outgoing);
         let items: Vec<wire::Item> = outgoing.iter().map(|o| o.item.clone()).collect();
         let offered = items.iter().map(Item::try_from).collect::<Result<_, _>>();

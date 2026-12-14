@@ -154,14 +154,13 @@ impl Hub {
         };
         let paths = self.conn.paths();
         let nearby = paths.iter().any(|path| is_local(path.remote_addr()));
-        let known = AtomicBool::new(true);
         let mut serving = Serving {
             conn: &self.conn,
             control,
             streams: self.streams(&fetch.transfer_id),
             me: &self.me,
             host: &host,
-            known: &known,
+            slot: &self.slot,
             number: self.number.clone(),
             nearby: watch::channel(nearby).1,
             route: &self.ours,

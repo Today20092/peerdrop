@@ -13,8 +13,8 @@ use peerdrop::token::{Grant, Secret};
 use peerdrop::v2::{Chosen, Persistent, from_paths, from_reader};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Status};
 use peerdrop::{
-    Canceller, Destination, Error, FetchOptions, Folder, FolderOptions, Incoming, ItemWriter, Node,
-    Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, SourceReader,
+    Answer, Canceller, Destination, Error, FetchOptions, Folder, FolderOptions, Incoming, Intent,
+    ItemWriter, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, SourceReader,
 };
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -134,6 +134,17 @@ async fn two_transfers_run_at_once_over_one_connection() {
     saved(other);
     assert_eq!(two.there.names(), ["one", "two"]);
     let offers = host.offers.lock().unwrap().clone();
+    // Each has a receipt of its own, for the side that sent it.
+    for offer in &offers {
+        let answer = two.ours.check(&offer.delivery_id).await.unwrap();
+        let Answer::Ended(items) = answer else {
+            panic!("{answer:?}");
+        };
+        let statuses: Vec<_> = items.iter().map(|item| item.status).collect();
+        assert_eq!(statuses, [Status::Saved]);
+        let theirs = two.theirs.check(&offer.delivery_id).await.unwrap();
+        assert!(matches!(theirs, Answer::Unknown), "{theirs:?}");
+    }
     assert_eq!(offers[0].conn.stable_id(), offers[1].conn.stable_id());
     assert_ne!(offers[0].delivery_id, offers[1].delivery_id);
     two.part().await;
@@ -162,7 +173,11 @@ async fn more_files_go_beside_a_transfer_that_stands_still() {
     saved(slow);
     assert_eq!(two.there.names().len(), 7);
     assert_eq!(two.here.names().len(), 6);
-    assert!(two.there.files().contains(&("slow".into(), b"it goes on".to_vec())));
+    assert!(
+        two.there
+            .files()
+            .contains(&("slow".into(), b"it goes on".to_vec()))
+    );
     two.part().await;
 }
 
@@ -223,8 +238,7 @@ async fn one_that_is_stopped_leaves_the_others_alone() {
         until("both offers", || host.offers.lock().unwrap().len() == 2).await;
         canceller.cancel();
     };
-    let (good, stopped, ()) =
-        tokio::join!(send(&two.ours, two.file("yes", b"y")), stopped, asked);
+    let (good, stopped, ()) = tokio::join!(send(&two.ours, two.file("yes", b"y")), stopped, asked);
     saved(good);
     assert_eq!(stopped.unwrap().items[0].end, SendEnd::Cancelled);
     assert_eq!(two.there.names(), ["yes"]);
@@ -298,8 +312,8 @@ impl ItemWriter for StalledFile {
         })
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
-        self.inner.commit()
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        self.inner.commit(intent)
     }
 
     fn keep(self: Box<Self>) -> BoxFuture<()> {

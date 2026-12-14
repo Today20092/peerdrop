@@ -94,8 +94,7 @@ def what_is_here(items, known, before) -> tuple[dict, dict] | None:
 
 
 def delivery_status(peer, from_id, delivery, limits) -> list[dict]:
-    """The answer to a `delivery_check` of `from_id` (§9.5), a message for each page. Nothing asks
-    for it yet: this peer does not say that it has `delivery` (#24)."""
+    """The answer to a `delivery_check` of `from_id` (§9.5), a message for each page."""
     head = {"type": "delivery_status", "delivery_id": delivery}
     lock = peer._locks.get((from_id, delivery))
     if lock and lock.locked():
@@ -105,6 +104,14 @@ def delivery_status(peer, from_id, delivery, limits) -> list[dict]:
         return [head | {"state": "unknown"}]
     ends = [results.get(id, {"id": id, "status": "unknown"}) for id in sorted(known["items"])]
     return answer(head | {"state": "ended"}, ends, delivery, known.get("snapshot"), limits)
+
+
+async def tell_status(peer, control, from_id, message):
+    """Answers a `delivery_check`. Any peer may ask, and hears only of what it sent itself."""
+    delivery = message["delivery_id"]
+    await peer._recover_one(from_id, delivery)
+    for page in delivery_status(peer, from_id, delivery, control.negotiated.limits):
+        await control.say(page)
 
 
 class Serving:
@@ -129,15 +136,14 @@ class Serving:
         """None when the session is over already."""
         first = await self.control.hear(frames.FIRST_MESSAGE)
         if first["type"] == "probe":
-            # shortcut: shows itself to paired peers alone; to strangers too once v2 peers find each
-            # other on the local network (#12).
-            if self.peer.trust.paired(self.from_id):
+            visible = self.peer.inbox and self.peer.open_to(self.from_id)
+            if visible or self.peer.trust.paired(self.from_id):
                 return await self.control.say(hello.profile_of(self.peer.about))
             return await self.control.say({"type": "refused", "reason": "not_discoverable"})
         if first["type"] != "hello":
             raise Malformed("no hello")
         no_route = {"type": "decline", "reason": "route_policy"}
-        # Without labels, as a probe gets none either (§4.1).
+        # Without labels: who wants them sends a probe (§4.1).
         ours = hello.ours(route_policy=self.peer.route_policy)
         if self.peer.short_code:
             ours = meet.greeting(ours)
@@ -202,11 +208,15 @@ class Serving:
     async def single(self):
         """A session that carries one transfer, on control stream 0 (§4.2)."""
         over, first = await self.first()
-        seen, last = set(), None
-        while not over and len(seen) < OFFERS:
+        seen, last, checks = set(), None, 0
+        while not over and len(seen) + checks < OFFERS:
             message, first = first or await self._heard(), None
             if not message:
                 return
+            if message["type"] == "delivery_check":
+                checks += 1
+                await tell_status(self.peer, self.control, self.from_id, message)
+                continue
             transfer = message.get("transfer_id")
             if message["type"] in ("cancel", "progress") and transfer == last:
                 continue  # late word on what was just declined (§6.2)
@@ -353,12 +363,16 @@ class Serving:
         except TimeoutError:
             return "busy"
         try:
+            await peer._reconcile(self.from_id, delivery)
             with peer._use(token, record, self.from_id, delivery) as spend:
                 return await self._answer(offer, take, root, token, delivery, spend)
         except Declined as e:
             return e.reason
         finally:
-            lock.release()
+            try:
+                await peer._reconcile(self.from_id, delivery)
+            finally:
+                lock.release()
 
     async def _check_proof(self, message) -> tuple:
         """The id and the record of the token that this `offer` or `fetch` proves (§8.3)."""
@@ -465,20 +479,25 @@ class Serving:
         if total > limit:
             return "too_large"
         peer._prune_partials(root)
-        partials = {id: peer._partial(root, self.from_id, delivery, id) for id in files}
-        starts, fetches = {}, {}
+        partials = {id: peer._partial(root, self.from_id, delivery, i) for id, i in files.items()}
+        starts, parts, fetches = {}, {}, {}
+        held = {id: i.get("size", 0) for id, i in files.items()}  # what each file still needs
         for id, item in files.items():
             if self.negotiated.has("bao_ranges") and Fetch.can_take(item):
                 fetches[id] = fetch = Fetch(item, partials[id])
                 await asyncio.to_thread(fetch.look, not first)
+                held[id] += fetch.outboard_len - fetch.here
                 continue
             have = partials[id].stat().st_size if partials[id].exists() else 0
             # Only a delivery that is remembered has the same target for sure.
             if not first and 0 < have <= item.get("size", 0):
-                starts[id] = have, await self._hash(board, id, partials[id], have)
-        here = sum(have for have, _ in starts.values()) + sum(f.here for f in fetches.values())
-        need = total - here + sum(f.outboard_len for f in fetches.values())
-        if files and need > peer._room(root):
+                parts[id] = have
+                held[id] -= shared.on_disk(partials[id])
+        if not peer._fits(root, held):
+            return "storage_full"
+        for id, have in parts.items():
+            starts[id] = have, await self._hash(board, id, partials[id], have)
+        if not peer._fits(root, held):  # that may have taken a while
             return "storage_full"
         results, all_there = {}, asyncio.Event()
         unsettled = files.keys() | prove.keys()
@@ -486,6 +505,7 @@ class Serving:
         def settle(id, status, reason=None, digest=None, dropped=False):
             results[id] = {"id": id, "status": status} | ({"reason": reason} if reason else {})
             board.ended(id)
+            held.pop(id, None)
             if id not in prove:
                 line = results[id] | ({"blake3": digest} if digest else {})
                 line |= {"dropped": True} if dropped else {}
@@ -498,8 +518,9 @@ class Serving:
         names = rules.without_clashes([i["path"] for i in take])
         names = {i["id"]: name for i, name in zip(take, names)}
         inc = shared.Incoming(
-            transfer, root, files, partials, starts, names, [root.drive, need], limit - total, settle
-        )
+            transfer, root, files, partials, starts, names, held, limit - total, settle,
+            [self.from_id, delivery],
+        )  # fmt: skip
         # The files that still wait for their stream, and the work on the others.
         proofs = {i["id"]: i for i in offer["items"] if i["id"] in prove}
         waiting = {id: i for id, i in (files | proofs).items() if id not in fetches}
@@ -542,7 +563,7 @@ class Serving:
             return frames.HASHING if mute else frames.DATA
 
         key, who, tasks = object(), "done", []
-        peer._room_held[key] = inc.held
+        peer._room_held[key] = root.stat().st_dev, held
         if first:  # on disk before `accept` leaves, so that a retry matches after a crash
             peer._remember(self.from_id, delivery, *first)
         try:
@@ -719,7 +740,7 @@ class Serving:
 
         def wrote(length):
             self.moved += 1
-            inc.held[1] = max(0, inc.held[1] - length)
+            inc.held[id] = max(0, inc.held.get(id, 0) - length)
 
         try:
             shared.partials_in(inc.root)
@@ -735,8 +756,11 @@ class Serving:
             if not fetch.whole():
                 return
             await asyncio.to_thread(fetch.sync)
+            if fetch.over:
+                return  # a range that ended beside this one has saved it
             # Nothing from here on waits, so a cancel cannot come in between.
-            self.peer._move(fetch.partial, inc.root, inc.names[id])
+            intend = self.peer._intend(inc, id, fetch.item["blake3"])
+            self.peer._move(fetch.partial, inc.root, inc.names[id], intend)
             fetch.over = True
             inc.settle(id, "saved", digest=fetch.item["blake3"])
         except ItemFailed as e:
@@ -790,6 +814,8 @@ class Serving:
             if offset != start or (header.body_len is None) != ("size" not in item):
                 raise ItemFailed("not_received")
             shared.partials_in(inc.root)
+            if not offset:  # the old part goes, if there was one
+                inc.held[id] = item.get("size", 0)
             with open(partial, "r+b" if offset else "wb", buffering=0) as f:
                 f.seek(offset)
                 save = self.peer._writer(f, inc, item)
@@ -803,8 +829,9 @@ class Serving:
                 await rules.read_file_body(stream.read, length, item, offset, hasher, write)
                 await asyncio.to_thread(os.fsync, f.fileno())
             # Nothing from here to the return waits, so a cancel cannot come in between.
-            self.peer._move(partial, inc.root, inc.names[id])
-            return inc.settle(id, "saved", digest=hasher.hexdigest())
+            digest = hasher.hexdigest()
+            self.peer._move(partial, inc.root, inc.names[id], self.peer._intend(inc, id, digest))
+            return inc.settle(id, "saved", digest=digest)
         except ItemFailed as e:
             reason = e.reason
         except iroh.IrohError:

@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iroh::endpoint::Connection;
@@ -18,28 +17,29 @@ use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::{Reader, Streams};
 use super::{
-    Auth, Close, Decline, Direction, Hello, ItemKind, ManifestAck, Message, Negotiated, Offer,
-    PairBy, PairedPeer, Proof, Refused, RefusedReason, Trust, capability, meet, pair,
+    Auth, Close, Decline, DeliveryCheck, Direction, Hello, ItemKind, ManifestAck, Message,
+    Negotiated, Offer, PairBy, PairedPeer, Proof, Refused, RefusedReason, Trust, capability, meet,
+    pair,
 };
 use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::counted::Counted;
 use crate::delivery::{Key, Record, Reservation, Side};
 use crate::receive::{Destination, ReceiveReport, Received};
-use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path, revoked};
+use crate::serve::{Accepted, Host, Incoming, PROMPT, Slot, TURN, find_local_path, revoked};
 use crate::state::State;
 use crate::token::{Operation, Token};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
 
-/// The most offers of one connection. Nobody needs more, and each one can cost
-/// a question.
+/// The most offers and checks of one connection that come to nothing. Nobody
+/// needs more, and each one can cost a question or a look at the disk.
 pub(super) const OFFERS: usize = 64;
 
-/// Serves `conn`, and sets `known` once the host took an offer from this peer.
+/// Serves `conn`, and keeps its slot once the host took an offer from this peer.
 pub(crate) async fn serve(
     conn: Connection,
     me: &str,
     host: &dyn Host,
-    known: &Arc<AtomicBool>,
+    slot: &Slot,
     nearby: watch::Receiver<bool>,
     route: &Ours,
 ) -> Result<(), Error> {
@@ -51,7 +51,7 @@ pub(crate) async fn serve(
         streams: Streams::Alone(Reader::new(&conn)),
         me,
         host,
-        known,
+        slot,
         number: None,
         nearby,
         route,
@@ -62,7 +62,7 @@ pub(crate) async fn serve(
         Ok(Some((negotiated, first))) => {
             let (number, nearby) = (serving.number.take(), serving.nearby.clone());
             let mut hub = Hub::new(conn, me.into(), negotiated, route.clone(), false);
-            (hub.number, hub.known) = (number, known.clone());
+            (hub.number, hub.slot) = (number, slot.share());
             let hub = Arc::new(hub);
             host.connected(Persistent::of(&hub));
             let side = Answers {
@@ -92,7 +92,7 @@ pub(super) struct Serving<'a> {
     /// This endpoint's own id, which token proofs bind.
     pub(super) me: &'a str,
     pub(super) host: &'a dyn Host,
-    pub(super) known: &'a AtomicBool,
+    pub(super) slot: &'a Slot,
     /// What the people may compare, once this peer proved that it knows the
     /// host's code (§11.2).
     pub(super) number: Option<String>,
@@ -111,9 +111,9 @@ enum First {
     /// Nothing that was looked at yet.
     Open,
     /// A message on control stream 0.
-    Message(Message),
+    Message(Box<Message>),
     /// A control stream of its own.
-    Stream(Control),
+    Stream(Box<Control>),
     /// The session is over.
     Over,
 }
@@ -126,6 +126,23 @@ pub(super) fn opens(message: &Message) -> Result<&str, Error> {
         Message::Fetch(fetch) => Ok(&fetch.transfer_id),
         _ => Err(Error::Unexpected),
     }
+}
+
+/// Tells the sender of a delivery what became of it (§9.5). Any peer may ask,
+/// and hears only of what it sent itself.
+pub(super) async fn status(
+    control: &mut Control,
+    state: &Arc<State>,
+    check: &DeliveryCheck,
+    negotiated: &Negotiated,
+) -> Result<(), Error> {
+    let peer = negotiated.peer().to_string();
+    let key = Key::new(Side::Receiver, &peer, &check.delivery_id);
+    state.recover_one(&key).await;
+    for page in state.delivery_status(&peer, &check.delivery_id, negotiated.limits())? {
+        control.say(&page).await?;
+    }
+    Ok(())
 }
 
 /// What became of an offer, or of a `fetch`.
@@ -260,7 +277,7 @@ impl Serving<'_> {
         }
         Ok(match self.first(&negotiated).await? {
             First::Open => Some((negotiated, None)),
-            First::Stream(control) => Some((negotiated, Some(control))),
+            First::Stream(control) => Some((negotiated, Some(*control))),
             First::Over => None,
             // Stream 0 only says how long the session lasts (§4.2, rule 1).
             First::Message(_) => return Err(Error::Unexpected),
@@ -277,7 +294,7 @@ impl Serving<'_> {
             let declined = self.decline(None, DeclineReason::RoutePolicy).await;
             return declined.map(|()| None);
         }
-        // Without labels, as a `probe` gets none either (§4.1).
+        // Without labels: who wants them sends a `probe` (§4.1).
         let mut ours = Hello::ours(None);
         if self.host.short_code() {
             ours.capabilities.push(capability::X_SHORT_CODE.into());
@@ -306,12 +323,13 @@ impl Serving<'_> {
             return Ok(First::Open);
         }
         let several = negotiated.has(capability::MULTI_TRANSFER);
+        let questions = self.slot.questions();
         let heard = tokio::select! {
             biased;
             heard = self.control.reply() => heard,
             opened = self.conn.accept_bi(), if several => {
                 let (send, recv) = opened.map_err(Error::connection)?;
-                return Ok(First::Stream(Control::new(send, recv)));
+                return Ok(First::Stream(Control::new(send, recv).into()));
             }
         };
         match heard {
@@ -322,10 +340,10 @@ impl Serving<'_> {
                     self.decline(None, DeclineReason::Unauthorized).await?;
                     return Ok(First::Over);
                 };
-                self.known.store(true, Ordering::Relaxed);
+                self.slot.keep();
                 if extension == capability::X_PAKE_PAIR {
                     let (host, number) = (self.host, Some(number));
-                    pair::answer(self.conn, self.control, host, number, None).await?;
+                    pair::answer(self.conn, self.control, host, questions, number, None).await?;
                     return Ok(First::Over);
                 }
                 self.number = Some(number);
@@ -334,13 +352,14 @@ impl Serving<'_> {
             Ok(Message::Pair(theirs)) if may_pair => {
                 // Where a code is asked for, nobody gets around it.
                 if self.host.pairing() == Some(PairBy::Qr) {
-                    pair::answer(self.conn, self.control, self.host, None, Some(theirs)).await?;
+                    let (host, theirs) = (self.host, Some(theirs));
+                    pair::answer(self.conn, self.control, host, questions, None, theirs).await?;
                 } else {
                     self.decline(None, DeclineReason::Unauthorized).await?;
                 }
                 Ok(First::Over)
             }
-            Ok(message) => Ok(First::Message(message)),
+            Ok(message) => Ok(First::Message(message.into())),
             // It said all it had to, or fell silent.
             Err(Error::Connection(_) | Error::Timeout) => Ok(First::Over),
             Err(error) => Err(error),
@@ -350,18 +369,24 @@ impl Serving<'_> {
     /// A session that carries one transfer, on control stream 0 (§4.2).
     async fn single(&mut self, negotiated: &Negotiated) -> Result<(), Error> {
         let mut first = match self.first(negotiated).await? {
-            First::Message(message) => Some(message),
+            First::Message(message) => Some(*message),
             First::Open => None,
             First::Over | First::Stream(_) => return Ok(()),
         };
         let mut seen = HashSet::new();
         let mut last = None;
-        while seen.len() < OFFERS {
+        let mut checks = 0;
+        while seen.len() + checks < OFFERS {
             let heard = match first.take() {
                 Some(message) => Ok(message),
                 None => self.control.reply().await,
             };
             let message = match heard {
+                Ok(Message::DeliveryCheck(check)) => {
+                    checks += 1;
+                    status(self.control, self.host.state(), &check, negotiated).await?;
+                    continue;
+                }
                 Ok(Message::Cancel(c)) if Some(&c.transfer_id) == last.as_ref() => continue,
                 // Late word on what was just declined (§6.2).
                 Ok(Message::Progress(p)) if Some(&p.transfer_id) == last.as_ref() => continue,
@@ -406,16 +431,14 @@ impl Serving<'_> {
         }
     }
 
-    /// shortcut: shows itself to paired peers alone; ask the host about
-    /// strangers too once v2 peers find each other on the local network (#12).
     async fn probe(&mut self) -> Result<(), Error> {
+        let nearby = find_local_path(&mut self.nearby).await;
         let peer = self.conn.remote_id().to_string();
-        let shown = match self.host.state().paired(&peer)? {
-            Some(_) => {
-                let nearby = find_local_path(&mut self.nearby).await;
-                self.host.profile(&peer, nearby)
-            }
-            None => None,
+        // One that was unpaired is kept out, also where a stranger is not.
+        let trusted = self.host.state().peer(&peer)?;
+        let shown = match trusted.is_some_and(|p| p.trust == Trust::Revoked) {
+            true => None,
+            false => self.host.profile(&peer, nearby),
         };
         let answer = match shown {
             Some(profile) => Message::Profile(Hello::ours(Some(&profile)).into()),
@@ -468,6 +491,12 @@ impl Serving<'_> {
         Ok(Ok(known.filter(|p| !revoked(p))))
     }
 
+    /// Whether nothing lets the peer in but a person's answer. What this side
+    /// asked for itself is no stranger's either.
+    pub(super) fn stranger(&self, token: Option<&Token>, paired: Option<&PairedPeer>) -> bool {
+        !self.fetching && self.number.is_none() && token.is_none() && paired.is_none()
+    }
+
     /// Why `token` is no good any more: it may have gone, or run out, while
     /// something was waited for.
     pub(super) fn gone(
@@ -502,14 +531,23 @@ impl Serving<'_> {
         }
         let state = self.host.state().clone();
         // It could not be taken in the end, so nothing of it is kept.
-        if let Err(reason) = self.trust(&negotiated.peer().to_string(), token.as_ref())? {
-            return Ok(Handled::Declined(reason));
-        }
+        let peer = negotiated.peer().to_string();
+        let paired = match self.trust(&peer, token.as_ref())? {
+            Ok(paired) => paired,
+            Err(reason) => return Ok(Handled::Declined(reason)),
+        };
+        // As for the questions: one whose offer was taken before is no stranger.
+        let before = state.record(&Key::new(Side::Receiver, &peer, first.delivery()))?;
+        let stranger = before.is_none() && self.stranger(token.as_ref(), paired.as_ref());
+        let place = stranger.then(|| state.manifests_of_strangers.try_acquire());
+        let Ok(_place) = place.transpose() else {
+            return Ok(Handled::Declined(DeclineReason::Busy));
+        };
         let Ok(_room) = state.manifests.clone().try_acquire_owned() else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
         // An attempt that broke off, and did not notice, may still write.
-        let name = Pages::name(&negotiated.peer().to_string(), &first, &manifest);
+        let name = Pages::name(&peer, &first, &manifest);
         let Some(_turn) = state.attempt(&Key::pages(&name), TURN).await else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
@@ -629,7 +667,7 @@ impl Serving<'_> {
         };
         if paired.is_some() {
             // Strangers can't push it out.
-            self.known.store(true, Ordering::Relaxed);
+            self.slot.keep();
         }
         let key = Key::new(Side::Receiver, &peer, offer.delivery());
         let Some(_turn) = state.attempt(&key, TURN).await else {
@@ -679,7 +717,16 @@ impl Serving<'_> {
                 token: token.as_ref(),
                 paired: paired.as_ref(),
             };
-            match self.take(offer, negotiated, ways, &mut take, &here).await? {
+            // One whose offer was taken before is no stranger.
+            let stranger = known.is_none() && self.stranger(token.as_ref(), paired.as_ref());
+            let question = match self.slot.questions().ask(stranger) {
+                Ok(question) => question,
+                Err(reason) => return Ok(Handled::Declined(reason)),
+            };
+            let taking = self.take(offer, negotiated, ways, &mut take, &here);
+            let asked = taking.await?;
+            drop(question);
+            match asked {
                 Asked::Yes(accepted) => Some(accepted),
                 Asked::No(reason) => return Ok(Handled::Declined(reason)),
                 Asked::Withdrawn => return Ok(Handled::Over),
@@ -699,7 +746,7 @@ impl Serving<'_> {
             inner: &*accepted.destination,
             allowance: reserved.as_ref().and_then(Reservation::allowance),
         });
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         let (cancel, events) = match &accepted {
             Some(accepted) => (accepted.cancel.clone(), accepted.events.clone()),
             None => (Cancel::never(), Events::default()),
@@ -733,7 +780,7 @@ impl Serving<'_> {
         };
         let (outcome, path) = unless(&cancel, over, &canceller, running).await;
         // Saved, remembered, then told (§9.3).
-        let written = journal.write();
+        let written = journal.finish();
         let results = here.results(offer, outcome.results);
         let lost = outcome.lost.or(written.err().map(Error::from));
         if accepted.is_some() || self.fetching {
@@ -828,7 +875,7 @@ impl Serving<'_> {
         };
         let token = proof.check(auth, self.host.state())?;
         // Strangers can't push out one who waits for a person's answer.
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         Ok(Some(token))
     }
 

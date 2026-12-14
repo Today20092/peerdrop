@@ -24,7 +24,7 @@ pub const REGISTRY: [(&str, bool); 7] = [
     // §6.9
     (FETCH, true),
     // §9.5
-    (DELIVERY, false),
+    (DELIVERY, true),
 ];
 
 /// An experiment (§11.2), so it is not in the registry: only a peer whose
