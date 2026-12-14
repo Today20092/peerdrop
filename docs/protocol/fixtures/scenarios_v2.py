@@ -318,11 +318,11 @@ for name, change, means in [
     ("cut_short", {"cut": 1}, LOST),
     ("with_bytes_after_it", {"add_hex": "00"}, LOST),
 ]:
-    acceptor(f"a_range_{name}_is_asked_for_again", "§7.5", ranged(), send_ranges(group=5, times=1, **change), complete(_1="saved"), IN_BIG)
-    acceptor(f"a_range_{name}_twice_ends_the_file", "§7.5", ranged(), send_ranges(group=5, times=2, **change), complete(_1=means), NOTHING)
+    acceptor(f"a_range_{name}_is_asked_for_again", "§7.5", ranged(), send_ranges(group=18, times=1, **change), complete(_1="saved"), IN_BIG)
+    acceptor(f"a_range_{name}_twice_ends_the_file", "§7.5", ranged(), send_ranges(group=18, times=2, **change), complete(_1=means), NOTHING)
 acceptor("ranges_of_another_file", "§7.5", ranged(item=file("1", "big", 300_000, blake3="00" * 32)), send_ranges(), complete(_1=DIFFERS), NOTHING)
 acceptor("a_size_that_is_not_the_files", "§7.5", ranged(item=BIG_ITEM | {"size": 299_999}), send_ranges({"pattern": 299_999}), complete(_1=DIFFERS), NOTHING)
-acceptor("what_came_in_ranges_stays_for_the_next_attempt", "§7.4", ranged(), send_ranges(group=5, times=2, flip=True), complete(_1=DIFFERS), hang_up(), {"restart": True}, ranged("t2", "a2"), send_ranges(t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), IN_BIG, {"unfinished": 0})
+acceptor("what_came_in_ranges_stays_for_the_next_attempt", "§7.4", ranged(), send_ranges(group=18, times=2, flip=True), complete(_1=DIFFERS), hang_up(), {"restart": True}, ranged("t2", "a2"), send_ranges(t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), IN_BIG, {"unfinished": 0})
 acceptor(
     "streams_that_are_no_open_range_are_stopped", "§7.4", ranged(),
     # Inside a group, up to inside a group, past the end, and the whole file.

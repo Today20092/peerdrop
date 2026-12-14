@@ -90,21 +90,25 @@ pub(super) async fn send(
     let mut walk = Walk::new(root, size, range);
     let mut stock = Stock::new(file, size, range);
     let mut ready = BytesMut::new();
-    while let Some(part) = walk.next() {
-        let bytes = stock.part(part).await.map_err(|_| NotSent)?;
-        if walk.take(&bytes).is_err() {
-            file.differs();
-            return Err(NotSent);
+    let mut sent = Ok(());
+    while let (Some(part), Ok(())) = (walk.next(), sent) {
+        match stock.part(part).await {
+            Ok(bytes) if walk.take(&bytes).is_ok() => ready.extend_from_slice(&bytes),
+            Ok(_) => {
+                file.differs();
+                sent = Err(NotSent);
+            }
+            Err(_) => sent = Err(NotSent),
         }
-        ready.extend_from_slice(&bytes);
-        if ready.len() >= CHUNK || walk.next().is_none() {
+        // What was right still goes out when the rest can't.
+        if ready.len() >= CHUNK || walk.next().is_none() || sent.is_err() {
             let chunk = ready.split().freeze();
             let len = chunk.len() as u64;
             out.write_chunk(chunk).await.map_err(|_| NotSent)?;
             meter.add(len);
         }
     }
-    Ok(())
+    sent
 }
 
 /// What of `range` the file does not hold as its digest says: never written,

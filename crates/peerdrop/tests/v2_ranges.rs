@@ -196,8 +196,7 @@ async fn streams_share_a_file_and_put_it_together() {
 async fn what_arrived_around_a_hole_is_not_sent_again() {
     let file = Memory::new(noise(8 * MIB));
     let receiver = Receiver::start(true).await;
-    let bad = 100 * GROUP..130 * GROUP;
-    *file.broken.lock().unwrap() = bad;
+    *file.broken.lock().unwrap() = 100 * GROUP..101 * GROUP;
     let sender = node(key()).await;
     let link = receiver.link(Mode::Push, None).await;
     let report = give(&sender, &link, vec![ranged(&file)]).await;
@@ -207,22 +206,24 @@ async fn what_arrived_around_a_hole_is_not_sent_again() {
     file.read.lock().unwrap().clear();
 
     *file.broken.lock().unwrap() = 0..0;
-    // And one byte goes bad meanwhile, far from the hole.
+    // And one byte goes bad meanwhile, before the hole.
     let path = part(&receiver);
     let mut bytes = std::fs::read(&path).unwrap();
-    bytes[7 * MIB] ^= 1;
-    std::fs::write(&path, bytes).unwrap();
+    bytes[MIB] ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    bytes.resize(8 * MIB, 0);
+    // The other pieces stopped wherever they were when the file was lost.
+    let groups = bytes.chunks(GROUP as usize);
+    let groups = groups.zip(file.bytes.chunks(GROUP as usize)).zip(0..);
+    let lacks = groups.filter(|((here, right), _)| here != right);
+    let lacks: Vec<u64> = lacks.map(|(_, group)| group).collect();
+    assert!(lacks.starts_with(&[64, 96]), "{lacks:?}");
     let receiver = receiver.restart().await;
     let link = receiver.link(Mode::Push, None).await;
     let report = give(&sender, &link, vec![ranged(&file)]).await;
     assert!(report.arrived(), "{report:?}");
     assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
-    let sent = file.read();
-    assert!(sent.contains(&100) && sent.contains(&129));
-    assert!(sent.contains(&(7 * MIB as u64 / GROUP)));
-    // The four pieces run side by side, and the one with the hole is lost from
-    // there on.
-    assert!(sent.len() < 2 * 128 + 2, "{sent:?}");
+    assert_eq!(file.read(), lacks);
 }
 
 #[tokio::test]
@@ -345,7 +346,9 @@ async fn an_outboard_of_an_older_file_is_dropped() {
         items[0].item.blake3,
         Some(blake3::hash(&bytes).to_hex().to_string())
     );
-    let report = give(&sender, &link, items).await;
+    // Another file now, so it is no retry of that delivery: here, of a peer
+    // that never made it.
+    let report = give(&node(None).await, &link, items).await;
     assert!(report.arrived(), "{report:?}");
     assert!(receiver.files() == [("a".to_owned(), bytes)]);
 }

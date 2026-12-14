@@ -1303,7 +1303,7 @@
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}},
    {"on": "a", "say": {"type": "offer", "transfer_id": "t1", "items": [{"id": "1", "kind": "file", "path": "big", "size": 300000, "blake3": {"$digest_of": {"pattern": 300000}, "length": 300000}}], "delivery_id": "d1"}},
    {"on": "a", "hear": {"type": "accept", "transfer_id": "t1", "items": [{"id": "1", "offset": null, "prefix_blake3": null, "ranges": "*"}]}},
-   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 5, "times": 1, "flip": true}}},
+   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 18, "times": 1, "flip": true}}},
    {"on": "a", "hear": {"type": "complete", "transfer_id": "t1", "items": [{"id": "1", "status": "saved", "reason": null}]}},
    {"files": {"big": {"pattern": 300000}}}]},
   {"name": "a_range_that_differs_twice_ends_the_file", "role": "acceptor", "rule": "§7.5", "setup": {}, "steps": [
@@ -1312,7 +1312,7 @@
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}},
    {"on": "a", "say": {"type": "offer", "transfer_id": "t1", "items": [{"id": "1", "kind": "file", "path": "big", "size": 300000, "blake3": {"$digest_of": {"pattern": 300000}, "length": 300000}}], "delivery_id": "d1"}},
    {"on": "a", "hear": {"type": "accept", "transfer_id": "t1", "items": [{"id": "1", "offset": null, "prefix_blake3": null, "ranges": "*"}]}},
-   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 5, "times": 2, "flip": true}}},
+   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 18, "times": 2, "flip": true}}},
    {"on": "a", "hear": {"type": "complete", "transfer_id": "t1", "items": [{"id": "1", "status": "failed", "reason": "hash_mismatch"}]}},
    {"files": {}}]},
   {"name": "a_range_cut_short_is_asked_for_again", "role": "acceptor", "rule": "§7.5", "setup": {}, "steps": [
@@ -1321,7 +1321,7 @@
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}},
    {"on": "a", "say": {"type": "offer", "transfer_id": "t1", "items": [{"id": "1", "kind": "file", "path": "big", "size": 300000, "blake3": {"$digest_of": {"pattern": 300000}, "length": 300000}}], "delivery_id": "d1"}},
    {"on": "a", "hear": {"type": "accept", "transfer_id": "t1", "items": [{"id": "1", "offset": null, "prefix_blake3": null, "ranges": "*"}]}},
-   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 5, "times": 1, "cut": 1}}},
+   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 18, "times": 1, "cut": 1}}},
    {"on": "a", "hear": {"type": "complete", "transfer_id": "t1", "items": [{"id": "1", "status": "saved", "reason": null}]}},
    {"files": {"big": {"pattern": 300000}}}]},
   {"name": "a_range_cut_short_twice_ends_the_file", "role": "acceptor", "rule": "§7.5", "setup": {}, "steps": [
@@ -1330,7 +1330,7 @@
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}},
    {"on": "a", "say": {"type": "offer", "transfer_id": "t1", "items": [{"id": "1", "kind": "file", "path": "big", "size": 300000, "blake3": {"$digest_of": {"pattern": 300000}, "length": 300000}}], "delivery_id": "d1"}},
    {"on": "a", "hear": {"type": "accept", "transfer_id": "t1", "items": [{"id": "1", "offset": null, "prefix_blake3": null, "ranges": "*"}]}},
-   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 5, "times": 2, "cut": 1}}},
+   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 18, "times": 2, "cut": 1}}},
    {"on": "a", "hear": {"type": "complete", "transfer_id": "t1", "items": [{"id": "1", "status": "failed", "reason": "not_received"}]}},
    {"files": {}}]},
   {"name": "a_range_with_bytes_after_it_is_asked_for_again", "role": "acceptor", "rule": "§7.5", "setup": {}, "steps": [
@@ -1339,7 +1339,7 @@
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}},
    {"on": "a", "say": {"type": "offer", "transfer_id": "t1", "items": [{"id": "1", "kind": "file", "path": "big", "size": 300000, "blake3": {"$digest_of": {"pattern": 300000}, "length": 300000}}], "delivery_id": "d1"}},
    {"on": "a", "hear": {"type": "accept", "transfer_id": "t1", "items": [{"id": "1", "offset": null, "prefix_blake3": null, "ranges": "*"}]}},
-   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 5, "times": 1, "add_hex": "00"}}},
+   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 18, "times": 1, "add_hex": "00"}}},
    {"on": "a", "hear": {"type": "complete", "transfer_id": "t1", "items": [{"id": "1", "status": "saved", "reason": null}]}},
    {"files": {"big": {"pattern": 300000}}}]},
   {"name": "a_range_with_bytes_after_it_twice_ends_the_file", "role": "acceptor", "rule": "§7.5", "setup": {}, "steps": [
@@ -1348,7 +1348,7 @@
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}},
    {"on": "a", "say": {"type": "offer", "transfer_id": "t1", "items": [{"id": "1", "kind": "file", "path": "big", "size": 300000, "blake3": {"$digest_of": {"pattern": 300000}, "length": 300000}}], "delivery_id": "d1"}},
    {"on": "a", "hear": {"type": "accept", "transfer_id": "t1", "items": [{"id": "1", "offset": null, "prefix_blake3": null, "ranges": "*"}]}},
-   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 5, "times": 2, "add_hex": "00"}}},
+   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 18, "times": 2, "add_hex": "00"}}},
    {"on": "a", "hear": {"type": "complete", "transfer_id": "t1", "items": [{"id": "1", "status": "failed", "reason": "not_received"}]}},
    {"files": {}}]},
   {"name": "ranges_of_another_file", "role": "acceptor", "rule": "§7.5", "setup": {}, "steps": [
@@ -1375,7 +1375,7 @@
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}},
    {"on": "a", "say": {"type": "offer", "transfer_id": "t1", "items": [{"id": "1", "kind": "file", "path": "big", "size": 300000, "blake3": {"$digest_of": {"pattern": 300000}, "length": 300000}}], "delivery_id": "d1"}},
    {"on": "a", "hear": {"type": "accept", "transfer_id": "t1", "items": [{"id": "1", "offset": null, "prefix_blake3": null, "ranges": "*"}]}},
-   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 5, "times": 2, "flip": true}}},
+   {"on": "a", "send_ranges": {"transfer_id": "t1", "item": "1", "content": {"pattern": 300000}, "change": {"group": 18, "times": 2, "flip": true}}},
    {"on": "a", "hear": {"type": "complete", "transfer_id": "t1", "items": [{"id": "1", "status": "failed", "reason": "hash_mismatch"}]}},
    {"on": "a", "hang_up": true},
    {"restart": true},

@@ -5,7 +5,7 @@
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use bytes::Bytes;
@@ -16,6 +16,7 @@ use super::tree::{Builder, outboard_len};
 use crate::folder::free_space;
 use crate::parts::{PartReader, Stored, read_at, write_at, write_pairs};
 use crate::send::{OnDisk, Outgoing};
+use crate::state::lock;
 use crate::token::new_id;
 
 /// The digest comes first in each file, and the pairs behind it.
@@ -28,8 +29,13 @@ pub struct Outboards(Arc<Cache>);
 struct Cache {
     dir: PathBuf,
     max_bytes: u64,
-    free: Box<dyn Fn(&Path) -> Option<u64> + Send + Sync>,
+    free: Box<Free>,
+    /// One is made at a time, so that they fit together, and that ranges of
+    /// one file do not each make it.
+    making: Mutex<()>,
 }
+
+type Free = dyn Fn(&Path) -> Option<u64> + Send + Sync;
 
 impl Outboards {
     /// Keeps them in `dir`, and drops those that were used longest ago before
@@ -50,6 +56,7 @@ impl Outboards {
             dir,
             max_bytes,
             free: Box::new(free),
+            making: Mutex::default(),
         })))
     }
 
@@ -112,6 +119,7 @@ impl Cache {
         // An edit that keeps both is noticed when the file is read for a range.
         let key = format!("{:?}\0{size}\0{modified:?}", on_disk.path);
         let path = self.dir.join(&blake3::hash(key.as_bytes()).to_hex()[..32]);
+        let _making = lock(&self.making);
         let outboard = match File::options().read(true).write(true).open(&path) {
             Ok(outboard) => outboard,
             Err(_) => match self.make(&file, size, &path)? {
