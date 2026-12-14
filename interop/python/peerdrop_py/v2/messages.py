@@ -4,12 +4,13 @@ by `session`."""
 
 from ..rules import Malformed, _str
 from . import answers, frames, meet
-from .hello import hello
+from .hello import hello, pair, profile
 from .offer import manifest_ack, offer
 
 CHECKS = {
     "probe": frames.fields({"type": _str}),
     "refused": frames.fields({"type": _str, "reason": frames.code({"busy"}, "not_discoverable")}),
+    "profile": profile,
     "hello": hello,
     "offer": offer,
     "manifest_ack": manifest_ack,
@@ -24,6 +25,7 @@ CHECKS = {
     # Only with an experiment of §11.2. Elsewhere they are out of place.
     "x-pake-share": meet.share,
     "x-pake-confirm": meet.confirm,
+    "x-pair": pair,  # §11.3
 }
 
 

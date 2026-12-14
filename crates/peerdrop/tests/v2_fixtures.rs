@@ -54,7 +54,7 @@ fn needs(message: &Value) -> Vec<&'static str> {
 
 /// What needs a capability that is not here.
 fn is_not_here(message: &Value) -> bool {
-    const TYPES: [&str; 3] = ["profile", "fetch", "range_request"];
+    const TYPES: [&str; 2] = ["fetch", "range_request"];
     let ranges = |items: &Value| {
         let mut items = items.as_array().into_iter().flatten();
         items.any(|i| !i["ranges"].is_null())

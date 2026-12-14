@@ -196,6 +196,8 @@ pub struct State {
     pub(crate) manifests: Arc<tokio::sync::Semaphore>,
     /// Held while a guess at a spoken code is counted (v2 §11.2).
     pub(crate) codes: Mutex<()>,
+    /// Held while it changes who is paired (v2 §11.3).
+    pub(crate) peers: Mutex<()>,
 }
 
 /// How many paged offers may run at once.
@@ -218,6 +220,7 @@ impl State {
             reserved: Mutex::default(),
             manifests: Arc::new(tokio::sync::Semaphore::new(MANIFESTS)),
             codes: Mutex::default(),
+            peers: Mutex::default(),
         };
         // They hold names, so they go also if no large offer ever comes again.
         let _ = crate::v2::prune_manifests(&state);

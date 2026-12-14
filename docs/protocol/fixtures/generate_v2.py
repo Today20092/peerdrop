@@ -1228,6 +1228,109 @@ FILES["spake2-v2.json"] = {
 }
 
 
+# --- pairing (§11.3) ----------------------------------------------------------
+
+# Devices that run the implementation under test, and what their people do. conformance.md explains
+# the steps.
+
+
+def pairs(who, with_, by="code", ends="paired", says=None, label=None, warned=()):
+    step = {"do": "pair", "who": who, "with": with_, "by": by, "ends": ends}
+    step |= {"says": says} if says else {}
+    step |= {"label": label} if label else {}
+    return step | ({"warned": list(warned)} if warned else {})
+
+
+def probes(who, of, hears):
+    return {"do": "probe", "who": who, "of": of, "hears": hears}
+
+
+def offers(who, to, ends, asked=True, says="yes", **more):
+    return {"do": "offer", "who": who, "to": to, "ends": ends, "asked": asked, "says": says, **more}
+
+
+def trusts(**who):
+    return {"do": "trusts", "who": who}
+
+
+def unpair(who, of):
+    return {"do": "unpair", "who": who, "of": of}
+
+
+NEW_KEY_B = {"do": "new_key", "who": "b"}
+BOTH = trusts(a=["b"], b=["a"])
+STRANGER = [probes("b", "a", "refused"), offers("b", "a", "unauthorized", asked=False)]
+PAIR_SCENARIOS = {
+    "by_code": [
+        *STRANGER, pairs("b", "a"), BOTH, probes("b", "a", "profile"), probes("a", "b", "profile"),
+        offers("b", "a", "saved"), offers("a", "b", "saved"),
+    ],
+    "by_qr": [pairs("b", "a", "qr"), BOTH, probes("b", "a", "profile"), probes("a", "b", "profile"), offers("b", "a", "saved")],
+    "it_gives_no_folder": [pairs("b", "a", "qr"), offers("b", "a", "user_declined", says="no"), {"do": "files", "who": {"a": 0}}],
+    "it_is_kept_after_a_restart": [pairs("b", "a", "qr"), {"do": "restart", "who": "a"}, BOTH, probes("b", "a", "profile")],
+    "the_one_who_joins_sees_another_number": [pairs("b", "a", ends="declined", says={"b": "no"}), trusts(a=[], b=[]), *STRANGER],
+    "the_one_who_shows_the_code_sees_another_number": [pairs("b", "a", ends="declined", says={"a": "no"}), trusts(a=[], b=[]), *STRANGER],
+    "a_wrong_fingerprint": [pairs("b", "a", "qr", ends="declined", says={"a": "no"}), trusts(a=[], b=[]), *STRANGER],
+    "a_new_key_is_a_stranger": [pairs("b", "a", "qr"), NEW_KEY_B, *STRANGER, trusts(a=["old b"], b=[])],
+    "a_new_key_is_never_trusted_for_its_name": [
+        pairs("b", "a", "qr"), NEW_KEY_B,
+        pairs("b", "a", "qr", ends="declined", warned=["a"]), trusts(a=["old b"], b=[]), *STRANGER,
+        pairs("b", "a", "code", ends="declined", warned=["a"]), trusts(a=["old b"], b=[]),
+    ],
+    "the_one_who_joins_never_trusts_a_new_key_either": [
+        pairs("a", "b", "qr"), NEW_KEY_B, pairs("a", "b", "qr", ends="key_changed"), trusts(a=["old b"]),
+    ],
+    "a_new_key_after_a_person_checked_it": [
+        pairs("b", "a", "qr"), NEW_KEY_B, pairs("b", "a", says={"a": "replace"}, warned=["a"]), BOTH, probes("b", "a", "profile"),
+    ],
+    "another_device_of_that_name": [
+        pairs("b", "a", "qr"), pairs("c", "a", "qr", label={"a": "the other one"}, warned=["a"]), trusts(a=["b", "c"], c=["a"]),
+    ],
+    "a_lost_device": [
+        pairs("b", "a", "qr"), unpair("a", "b"), *STRANGER, NEW_KEY_B, *STRANGER, pairs("b", "a", "qr"), BOTH,
+    ],
+    "both_at_once": [{"do": "at_once", "steps": [pairs("b", "a", "qr"), pairs("a", "b", "qr")]}, BOTH],
+    "two_with_one_code": [
+        {"do": "at_once", "one_code": True, "wins": 1, "steps": [pairs("b", "a", label={"a": "1"}), pairs("c", "a", label={"a": "2"})]},
+        {"do": "trusts", "count": {"a": 1}},
+    ],
+    "two_with_one_name": [
+        {"do": "at_once", "wins": 1, "steps": [pairs("b", "a", "qr"), pairs("c", "a", "qr")]}, {"do": "trusts", "count": {"a": 1}},
+    ],
+    "unpaired": [
+        pairs("b", "a", "qr"), unpair("a", "b"), trusts(a=[], b=["a"]), *STRANGER, offers("a", "b", "not_paired", asked=False),
+        {"do": "restart", "who": "a"}, *STRANGER, pairs("b", "a", "qr"), BOTH, probes("b", "a", "profile"),
+    ],
+    "unpaired_while_a_file_arrives": [
+        pairs("b", "a", "qr"), offers("b", "a", "cancelled", during=unpair("a", "b")), *STRANGER, {"do": "files", "who": {"a": 0}},
+    ],
+    "unpaired_while_a_file_leaves": [
+        pairs("b", "a", "qr"), offers("a", "b", "cancelled", during=unpair("a", "b")), {"do": "files", "who": {"b": 0}},
+    ],
+    "unpaired_while_a_person_thinks": [
+        pairs("b", "a", "qr"), offers("b", "a", "unauthorized", says="waits", during=unpair("a", "b")), {"do": "files", "who": {"a": 0}},
+    ],
+}  # fmt: skip
+pair_message = {"type": "x-pair", "app": "Waft", "app_version": "2.0.0", "device_name": "Alex's laptop", "device_kind": "desktop"}
+
+FILES["pairing-v2.json"] = {
+    "about": "Pairing (§11.3), an experiment that is off unless a person turns it on. `messages` is its one message. `scenarios` run on two or three devices with the implementation under test, over loopback. Every device hides from strangers and takes nothing from them. `conformance.md` says what each step means.",
+    "messages": {
+        "valid": [
+            {"name": "with all labels", "message": pair_message},
+            {"name": "without labels", "message": {"type": "x-pair"}},
+            {"name": "a later kind of device", "message": change(pair_message, "device_kind", "later")},
+        ],
+        "malformed": [
+            {"name": "a name that is too long", "message": change(pair_message, "device_name", "x" * 257)},
+            {"name": "a name that is a number", "message": change(pair_message, "device_name", 5)},
+        ],
+    },
+    "names": {"a": "Alex's desk", "b": "Sam's phone", "c": "sam's PHONE"},
+    "scenarios": [{"name": name, "steps": steps} for name, steps in PAIR_SCENARIOS.items()],
+}
+
+
 def text_of(name):
     return json.dumps(FILES[name], indent=1, ensure_ascii=True) + "\n"
 

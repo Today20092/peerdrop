@@ -26,7 +26,7 @@ CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS, MANIFESTS = (
     for n in ("control", "data", "limits", "paths", "hello", "fingerprints", "routes", "links", "manifests")
 )
 OURS = hello.frame_limits(hello.OURS)
-TYPES = {"profile", "fetch", "range_request"}  # of capabilities that are not here (§4.3)
+TYPES = {"fetch", "range_request"}  # of capabilities that are not here (§4.3)
 
 
 def needs(message) -> list[str]:

@@ -1,0 +1,174 @@
+//! Pairs two devices (v2 §11.3), and shows what that is good for. Its person
+//! says yes to everything, so it is for trying out and for the live checks, not
+//! for use. Every answer is one line of JSON.
+//!
+//! ```text
+//! cargo run --example pair -- HOME listen code|qr|off
+//! cargo run --example pair -- HOME with LINK [CODE]
+//! cargo run --example pair -- HOME probe|send|unpair PEER
+//! ```
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use n0_future::boxed::BoxFuture;
+use peerdrop::link::Mode;
+use peerdrop::state::{Files, State};
+use peerdrop::v2::capability::X_PAKE_PAIR;
+use peerdrop::v2::{self, Code, PairAs, PairBy, PairRequest, PairedPeer};
+use peerdrop::wire::{DeclineReason, Profile};
+use peerdrop::{
+    Accepted, Cancel, Events, Folder, FolderOptions, Host, Incoming, Node, NodeOptions,
+    ReceiveReport, SendOptions,
+};
+use serde_json::json;
+
+const SOON: Duration = Duration::from_secs(20);
+const TEN_MINUTES: Duration = Duration::from_secs(600);
+
+struct App {
+    state: Arc<State>,
+    inbox: PathBuf,
+    pairing: Option<PairBy>,
+}
+
+fn profile() -> Profile {
+    Profile {
+        app: "pair example".into(),
+        device_name: "the example".into(),
+        ..Profile::default()
+    }
+}
+
+impl Host for App {
+    fn state(&self) -> &Arc<State> {
+        &self.state
+    }
+
+    fn profile(&self, peer: &str, _: bool) -> Option<Profile> {
+        // It hides from everybody else.
+        let paired = self.state.paired(peer).ok().flatten();
+        paired.map(|_| profile())
+    }
+
+    fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        let folder = Folder::open(&self.inbox, FolderOptions::default());
+        Box::pin(async move {
+            offer.paired.ok_or(DeclineReason::Unauthorized)?;
+            let folder = folder.map_err(|_| DeclineReason::StorageFull)?;
+            Ok(Accepted {
+                items: None,
+                destination: Box::new(folder.delivery(&offer.peer, &offer.delivery_id)),
+                cancel: Cancel::never(),
+                events: Events::default(),
+            })
+        })
+    }
+
+    fn received(&self, report: ReceiveReport) {
+        println!("{}", json!({ "received": report.arrived() }));
+    }
+
+    fn pairing(&self) -> Option<PairBy> {
+        self.pairing
+    }
+
+    fn pair(&self, request: PairRequest) -> BoxFuture<Result<(Profile, PairAs), DeclineReason>> {
+        let asked = json!({
+            "asked": request.peer,
+            "fingerprint": request.fingerprint,
+            "number": request.number,
+            "key_changed": request.key_changed.is_some(),
+        });
+        println!("{asked}");
+        Box::pin(async { Ok((profile(), PairAs::default())) })
+    }
+
+    fn paired(&self, peer: PairedPeer) {
+        println!("{}", json!({ "paired": peer.peer, "label": peer.label }));
+    }
+}
+
+/// The same identity each time.
+fn key(home: &Path) -> std::io::Result<[u8; 32]> {
+    let file = home.join("key");
+    if let Ok(bytes) = std::fs::read(&file)
+        && let Ok(key) = bytes.try_into()
+    {
+        return Ok(key);
+    }
+    let key = iroh::SecretKey::generate().to_bytes();
+    std::fs::write(&file, key)?;
+    Ok(key)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [home, verb, rest @ ..] = &args[..] else {
+        return Err("see the top of examples/pair.rs".into());
+    };
+    let home = PathBuf::from(home);
+    std::fs::create_dir_all(&home)?;
+    let state = Arc::new(State::new(Files::open(home.join("state"))?));
+    let options = NodeOptions {
+        key: Some(key(&home)?),
+        ..NodeOptions::default()
+    };
+    let node = Node::start(options).await?;
+    let said = match (verb.as_str(), rest) {
+        ("listen", [by]) => {
+            let pairing = match by.as_str() {
+                "code" => Some(PairBy::Code),
+                "qr" => Some(PairBy::Qr),
+                _ => None,
+            };
+            let code = match pairing {
+                Some(PairBy::Code) => {
+                    Some(state.open_code(X_PAKE_PAIR, TEN_MINUTES, &HashSet::new())?)
+                }
+                _ => None,
+            };
+            let link = node.link(Mode::Push, None).await;
+            let shown = json!({
+                "link": v2::link::expose(&link),
+                "code": code.as_ref().map(Code::expose),
+            });
+            println!("{shown}");
+            let inbox = home.join("in");
+            let app = App {
+                state,
+                inbox,
+                pairing,
+            };
+            node.serve(Arc::new(app)).await;
+            return Ok(());
+        }
+        ("with", [link, code @ ..]) => {
+            let code = code.first().map(|code| Code::parse(code)).transpose()?;
+            let link = v2::link::parse(link)?;
+            let pairing = node.pair(&link, SOON, &state, code.as_ref()).await?;
+            let (number, print) = (pairing.number().map(str::to_owned), pairing.fingerprint());
+            let (ours, how) = (profile(), PairAs::default());
+            let label = pairing.confirm(&state, &ours, how).await?.label;
+            json!({ "paired": link.peer, "label": label, "number": number, "fingerprint": print })
+        }
+        ("probe", [peer]) => {
+            let found = node.probe_paired(&state, peer, SOON).await?;
+            json!({ "name": found.map(|found| found.profile.device_name) })
+        }
+        ("send", [peer]) => {
+            let session = node.connect_paired(&state, peer, SOON, &profile()).await?;
+            let items = vec![v2::from_text("from the example")];
+            let report = session.send(items, None, SendOptions::default()).await?;
+            json!({ "arrived": report.arrived(), "declined": report.declined })
+        }
+        ("unpair", [peer]) => json!({ "unpaired": state.unpair(peer)? }),
+        _ => return Err("see the top of examples/pair.rs".into()),
+    };
+    println!("{said}");
+    node.close().await;
+    Ok(())
+}
