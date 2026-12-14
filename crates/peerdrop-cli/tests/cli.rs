@@ -199,7 +199,77 @@ fn links_are_of_version_2_unless_the_other_side_needs_1() {
         link(&a, &b, &[&["--share", "home/port"], more].concat());
         let (code, got) = b.run(&["fetch", "--from", "peer.link", "--into", "got", "--local"]);
         assert_eq!(code, 0, "{got}");
+        assert_eq!(got["protocol"], version);
+        assert_eq!(serve.until("shared")["state"], "arrived");
     }
+}
+
+#[test]
+fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    std::fs::create_dir(a.path("album")).unwrap();
+    std::fs::write(a.path("album/small"), "x").unwrap();
+    for name in ["big", "other"] {
+        let big = std::fs::File::create(a.path("album").join(name)).unwrap();
+        big.set_len(600_000_000).unwrap();
+    }
+    // One use: going on is not another one.
+    link(&a, &b, &["--share", "album", "--uses", "1"]);
+    let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
+    let start = |args: &[&str]| {
+        let running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
+        let begun = std::time::Instant::now();
+        while !holds(&b.path("got/.peerdrop-partial"), 1) {
+            assert!(begun.elapsed() < SOON);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        running
+    };
+    let fetching = start(&[&fetch[..], &["--id", "album"]].concat());
+    let (code, reply) = b.run(&["pause", "album"]);
+    assert_eq!((code, &reply["paused"]), (0, &true.into()), "{reply}");
+    let (code, reply) = ended(&fetching.wait_with_output().unwrap());
+    assert_eq!((code, &reply["reason"]), (5, &"paused".into()), "{reply}");
+    assert_eq!(reply["next"][0], "peerdrop retry album");
+    assert_eq!(serve.until("shared")["reason"], "paused");
+
+    let fetching = start(&["retry", "album"]);
+    let (code, reply) = b.run(&["cancel", "album", "--item", "album/none"]);
+    assert_eq!((code, &reply["reason"]), (1, &"not_found".into()));
+    let both = ["--item", "album/big", "--item", "album/other"];
+    let (code, reply) = b.run(&[&["cancel", "album"][..], &both].concat());
+    assert_eq!(code, 0, "{reply}");
+    let (code, reply) = ended(&fetching.wait_with_output().unwrap());
+    assert_eq!(
+        (code, &reply["state"]),
+        (7, &"partial".into()),
+        "what is there stays: {reply}"
+    );
+    assert_eq!(names(&b.path("got/album")), ["small"]);
+    assert_eq!(a.run(&["token", "list"]).1["tokens"][0]["used"], 1);
+}
+
+#[test]
+fn a_share_can_bring_a_text() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(a.path("a.txt"), "x").unwrap();
+    let token = link(&a, &b, &["--share", "a.txt", "--text", "read me first"]);
+    let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
+    let (code, got) = b.run(&fetch);
+    assert_eq!(code, 0, "{got}");
+    assert_eq!(names(&b.path("got")), ["a.txt", "message.txt"]);
+    let text = std::fs::read_to_string(b.path("got/message.txt")).unwrap();
+    assert_eq!(text, "read me first");
+    // It goes with its token.
+    let kept = |a: &Machine| names(&a.path("home/say")).len();
+    assert_eq!(kept(&a), 1);
+    a.run(&["token", "revoke", token["id"].as_str().unwrap()]);
+    assert_eq!(kept(&a), 0);
+    let alone = ["token", "create", "--into", "in", "--text", "x"];
+    let alone = [&alone[..], &["--link-file", "x.secret"]].concat();
+    assert_eq!(a.run(&alone).0, 2);
 }
 
 #[test]
@@ -782,6 +852,30 @@ fn version_2_sends_with_a_token_and_without_one() {
     let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!(code, 0, "{reply}");
     assert_eq!(b.run(&["check", "newer"]).1["state"], "arrived");
+}
+
+#[test]
+fn a_file_that_was_sent_before_is_offered_with_its_digest() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--inbox", "inbox"]);
+    std::fs::write(b.path("big"), noise(100_000)).unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let open = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    std::fs::write(b.path("open.link"), open.split('#').next().unwrap()).unwrap();
+    let send = ["send", "big", "--local", "--protocol", "2", "--id", "job"];
+    let send = [&send[..], &["--to", "open.link"]].concat();
+    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
+    let offer = serve.until("asked");
+    a.run(&["approve", offer["id"].as_str().unwrap()]);
+    assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 0);
+    // As if this side had died before it heard the answer.
+    let record = b.path("home/transfers/t-job.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
+    let (code, reply) = b.run(&["retry", "job", "--accept-copy"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["big"]);
+    assert_eq!(names(&b.path("home/outboards")).len(), 1);
 }
 
 #[test]

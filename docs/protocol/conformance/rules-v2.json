@@ -231,10 +231,11 @@
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
         "unagreed.*",
-        "scenario.a_fetch_from_a_peer_that_shares_nothing",
+        "scenario.a_fetch_nobody_agreed_on",
         "scenario.a_page_nobody_agreed_on",
         "scenario.a_cancel_of_one_item_nobody_agreed_on",
         "scenario.an_accept_of_ranges_nobody_agreed_on",
+        "scenario.a_range_request_nobody_agreed_on",
         "scenario.a_pause_nobody_agreed_on",
         "scenario.a_pause_the_receiver_may_not_send"
       ]
@@ -529,6 +530,9 @@
         "scenario.a_saved_item_stays_when_it_is_cancelled",
         "scenario.an_item_is_cancelled_before_its_stream",
         "scenario.a_receiver_pauses_one",
+        "scenario.a_file_in_ranges_is_paused",
+        "scenario.a_file_in_ranges_is_cancelled",
+        "scenario.ranges_asked_for_after_a_pause_are_not_sent",
         "scenario.a_pause_and_a_cancel_cross",
         "scenario.a_pause_of_no_items",
         "scenario.a_cancel_of_no_items",
@@ -640,8 +644,45 @@
       "rule": "fetch is answered with an offer of the same transfer_id",
       "capability": "fetch",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
-      "checks": [],
-      "later": "`fetch` over v2 is not built, and no ticket has it yet"
+      "checks": [
+        "scenario.a_share_is_fetched_with_its_token",
+        "scenario.a_share_is_not_open_without_its_token",
+        "scenario.a_share_is_offered_in_pages",
+        "scenario.a_fetch_by_token",
+        "scenario.a_fetch_of_an_open_share",
+        "scenario.a_fetch_that_waits_for_a_person",
+        "scenario.a_fetch_that_is_declined",
+        "scenario.a_fetch_is_answered_in_pages",
+        "scenario.an_answer_to_a_fetch_*",
+        "scenario.a_fetch_from_a_peer_that_shares_nothing"
+      ]
+    },
+    {
+      "id": "fetch.fail_closed",
+      "section": "§4.4",
+      "rule": "A peer without fetch, or without the token that a share needs, is not asked. A fetch with a proof is never read as one without it",
+      "capability": "fetch",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_peer_without_fetch_is_not_asked",
+        "scenario.a_minimal_peer_is_not_asked",
+        "scenario.a_fetch_never_drops_its_token",
+        "scenario.a_fetch_with_a_proof_nobody_agreed_on"
+      ]
+    },
+    {
+      "id": "fetch.delivery",
+      "section": "§6.9",
+      "rule": "A fetch with a delivery_id goes on with that delivery. The receiver asks its person before it takes another one",
+      "capability": "fetch",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_cut_fetch_goes_on_for_the_same_use",
+        "scenario.a_changed_share_is_another_delivery",
+        "scenario.a_fetch_that_gets_another_delivery",
+        "scenario.a_fetch_goes_on_where_it_stopped",
+        "scenario.a_fetch_that_has_everything_says_so"
+      ]
     },
     {
       "id": "data.header",
@@ -698,8 +739,24 @@
       "rule": "Ranges of a file are checked against its digest before a byte is written",
       "capability": "bao_ranges",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
-      "checks": [],
-      "later": "#22"
+      "checks": [
+        "scenario.a_file_comes_in_ranges",
+        "scenario.what_came_in_ranges_stays_for_the_next_attempt",
+        "scenario.streams_that_are_no_open_range_are_stopped",
+        "scenario.a_file_is_sent_in_ranges",
+        "scenario.one_group_is_sent_again",
+        "scenario.a_file_with_a_digest_may_go_whole",
+        "scenario.an_accept_of_ranges_past_the_end",
+        "scenario.an_accept_of_ranges_of_nothing",
+        "scenario.an_accept_of_ranges_over_each_other",
+        "scenario.an_accept_of_ranges_out_of_order",
+        "scenario.a_range_request_past_the_end",
+        "scenario.a_range_request_over_each_other",
+        "scenario.a_range_request_for_an_item_never_offered",
+        "scenario.a_range_request_for_another_transfer",
+        "scenario.a_range_request_for_a_file_that_goes_whole",
+        "scenario.a_range_request_before_the_answer"
+      ]
     },
     {
       "id": "ranges.payload",
@@ -707,8 +764,19 @@
       "rule": "A range has the pre-order encoding with 16 KiB chunk groups, and ends where the range ends",
       "capability": "bao_ranges",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
-      "checks": [],
-      "later": "#22"
+      "checks": [
+        "scenario.a_range_that_differs_is_asked_for_again",
+        "scenario.a_range_that_differs_twice_ends_the_file",
+        "scenario.a_range_cut_short_is_asked_for_again",
+        "scenario.a_range_cut_short_twice_ends_the_file",
+        "scenario.a_range_with_bytes_after_it_is_asked_for_again",
+        "scenario.a_range_with_bytes_after_it_twice_ends_the_file",
+        "scenario.ranges_of_another_file",
+        "scenario.a_size_that_is_not_the_files",
+        "scenario.a_file_that_changed_is_not_sent_in_ranges",
+        "scenario.a_file_is_sent_in_ranges",
+        "scenario.a_file_comes_in_ranges"
+      ]
     },
     {
       "id": "data.short_stream",
@@ -767,7 +835,10 @@
         "scenario.a_token_is_not_dropped_for_a_richer_peer",
         "scenario.a_proof_is_for_one_operation",
         "scenario.a_proof_is_not_good_twice",
-        "scenario.a_pull_token_does_not_push"
+        "scenario.a_pull_token_does_not_push",
+        "scenario.a_proof_is_for_one_fetch",
+        "scenario.a_fetch_is_not_good_twice",
+        "scenario.a_push_token_does_not_fetch"
       ]
     },
     {
@@ -778,6 +849,12 @@
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [
         "scenario.a_token_opens_its_folder",
+        "scenario.an_expired_pull_token",
+        "scenario.a_revoked_pull_token",
+        "scenario.a_use_is_one_fetched_delivery",
+        "scenario.a_lost_offer_is_made_again",
+        "scenario.a_share_that_is_declined_gives_the_use_back",
+        "scenario.a_changed_share_needs_another_use",
         "scenario.an_expired_token",
         "scenario.a_revoked_token",
         "scenario.a_token_revoked_between_two_pages",

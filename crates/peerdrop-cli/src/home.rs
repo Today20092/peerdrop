@@ -5,13 +5,13 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
 use peerdrop::link::{BadLink, Link};
 use peerdrop::state::{Files, State};
-use peerdrop::v2::{self, Code, PauseReason, RoutePolicy};
+use peerdrop::v2::{self, Code, Outboards, PauseReason, RoutePolicy};
 use peerdrop::{Canceller, Lookup, Node, NodeOptions, Private, check_id, owner_only};
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, IntoDeserializer};
@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::reply::{Exit, Reply, Result};
+use crate::transfer::lock;
 
 /// How often a process looks for word from another one.
 pub const POLL: Duration = Duration::from_millis(300);
@@ -28,7 +29,7 @@ pub struct Home(PathBuf);
 
 /// What `send` and `fetch` keep, so that a later process can check, retry or
 /// cancel it. It holds the link's secret and the transfer's own key.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
     pub id: String,
     pub kind: Kind,
@@ -139,8 +140,9 @@ pub struct Stopped {
     pub unknown: Vec<String>,
 }
 
-/// The ids of a transfer's items by path. `None`: they can't be stopped.
-pub type Items = Option<HashMap<String, String>>;
+/// The ids of a transfer's items by path. `None`: they can't be stopped. One
+/// that fetches hears of them only with the offer.
+pub type Items = Mutex<Option<HashMap<String, String>>>;
 
 impl Home {
     /// `$PEERDROP_HOME`, or `.peerdrop` in the user's folder.
@@ -174,6 +176,12 @@ impl Home {
 
     pub fn state(&self) -> Result<Arc<State>> {
         Ok(Arc::new(State::new(Files::open(self.0.join("state"))?)))
+    }
+
+    /// The digests of files that were sent, so that each is read once for them.
+    pub fn outboards(&self) -> Result<Outboards> {
+        // Those of 256 GB of files.
+        Ok(Outboards::open(self.0.join("outboards"), 1 << 30)?)
     }
 
     /// This machine's lasting identity, made on first use.
@@ -364,14 +372,23 @@ impl Home {
         let Ok(Some(stop)) = self.take_this::<Stop>("stop", id) else {
             return false;
         };
+        let items = lock(items);
         let mut said = Stopped {
             cannot: items.is_none(),
             ..Stopped::default()
         };
-        if let Some(items) = items {
-            let (known, unknown): (Vec<_>, Vec<_>) =
-                (stop.items.into_iter()).partition(|path| items.contains_key(path));
-            let ids: Vec<_> = known.iter().map(|path| items[path].clone()).collect();
+        if let Some(items) = &*items {
+            let (mut ids, mut unknown) = (Vec::new(), Vec::new());
+            for item in stop.items {
+                // By its path, or by its id.
+                let id = items
+                    .get(&item)
+                    .or_else(|| items.values().find(|id| **id == item));
+                match id {
+                    Some(id) => ids.push(id.clone()),
+                    None => unknown.push(item),
+                }
+            }
             match (stop.pause, ids.is_empty()) {
                 _ if !unknown.is_empty() => said.unknown = unknown,
                 (true, true) => canceller.pause(PauseReason::UserPaused),
@@ -381,6 +398,12 @@ impl Home {
         }
         let _ = self.say_this("stopped", id, &said);
         false
+    }
+
+    /// The text that goes with the share of a token, if it has one.
+    pub fn shared_text(&self, token: &str) -> Result<Option<String>> {
+        check_id(token)?;
+        Ok(read(&self.word("text", token))?)
     }
 
     pub fn ask(&self, id: &str, question: &Value) -> Result<()> {

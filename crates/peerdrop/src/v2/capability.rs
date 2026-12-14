@@ -16,13 +16,13 @@ pub const REGISTRY: [(&str, bool); 7] = [
     // §6.6, §6.7
     (PAUSE, true),
     // §7.4, §7.5
-    (BAO_RANGES, false),
+    (BAO_RANGES, true),
     // §6.5
     (PAGED_MANIFEST, true),
     // §8.2, §8.3
     (TOKEN, true),
     // §6.9
-    (FETCH, false),
+    (FETCH, true),
     // §9.5
     (DELIVERY, false),
 ];

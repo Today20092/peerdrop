@@ -7,15 +7,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::nearby::{Nearby, Sighting};
 use peerdrop::state::State;
 use peerdrop::token::new_id;
-use peerdrop::wire::{DeviceKind, ItemResult, Offer, Profile, Status};
+use peerdrop::wire::{DeclineReason, DeviceKind, Item, ItemResult, Offer, Profile, Status};
 use peerdrop::{
     ActivePath, Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery,
-    FolderOptions, LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport,
-    Session, from_paths, from_reader, from_text, v2,
+    FolderOptions, Incoming, LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions,
+    SendReport, Session, from_paths, from_reader, from_text, v2,
 };
 use serde_json::json;
 
@@ -24,6 +25,7 @@ use crate::home::{
     read_link, write_link,
 };
 use crate::reply::{self, Exit, Reply, Result, send_end, wire_name};
+use crate::serve::by_name;
 use crate::trace::Trace;
 
 /// The time one connection gets to come about.
@@ -235,8 +237,9 @@ pub async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
 
 pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
     args.network.check()?;
-    let (link, _) = read_link(&args.from)?;
-    if link.token.is_none() || link.mode != Mode::Pull {
+    let (link, protocol) = read_link(&args.from)?;
+    let protocol = protocol.unwrap_or(1);
+    if link.mode != Mode::Pull {
         let wrong =
             "that link is not one to fetch from; ask for one made with `token create --share`";
         return Err(Reply::fail(Exit::Usage, "link_damaged", wrong));
@@ -244,11 +247,9 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
     let mut record = Record {
         id: args.id.clone().unwrap_or_else(new_id),
         kind: Kind::Fetch,
-        link: write_link(&link, 1),
+        link: write_link(&link, protocol),
         network: args.network,
-        // shortcut: v2 cannot fetch yet, so this needs a peer that also speaks
-        // v1, as `serve` does (#51).
-        protocol: 1,
+        protocol,
         key: home::new_key(),
         paired: false,
         created_ms: now_ms(),
@@ -265,7 +266,9 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
     if let Some(earlier) = home.load(&record.id)? {
         let same = earlier.kind == Kind::Fetch
             && earlier.into == record.into
-            && Link::parse(&earlier.link).is_ok_and(|l| l.peer == link.peer);
+            // Each version has deliveries of its own.
+            && earlier.protocol == protocol
+            && parse_link(&earlier.link, protocol).is_ok_and(|l| l.peer == link.peer);
         if !same {
             return Err(in_use(&record.id));
         }
@@ -641,7 +644,11 @@ async fn run_send(
     // Items that may have arrived though nobody said so. An earlier process
     // that died after the first byte leaves all of them in doubt.
     let mut doubt = HashSet::new();
-    if home.has_word("sent", &id) && !accept_copy {
+    let sent_before = home.has_word("sent", &id);
+    // Without it, files still go as before.
+    let again = v2 && sent_before;
+    let outboards = again.then(|| home.outboards().ok()).flatten();
+    if sent_before && !accept_copy {
         doubt.extend(record.files.iter().map(|f| f.id.clone()));
     }
     // Whether the receiver may hold a finished file of this transfer already.
@@ -659,7 +666,14 @@ async fn run_send(
     let work = async |late: &AtomicBool| {
         let mut attempt = 1;
         loop {
-            let items = items()?;
+            let mut items = items()?;
+            if let Some(outboards) = &outboards {
+                // The receiver may have all of a file, or a part with damage.
+                // With the digest it asks only for what it lacks.
+                for item in &mut items {
+                    let _ = outboards.digest(item).await;
+                }
+            }
             let tried = if v2 {
                 send_once_v2(home, &id, &peer, items, &mut doubt, &canceller, trying).await
             } else {
@@ -684,7 +698,7 @@ async fn run_send(
     };
     let files = record.files.iter();
     let files = v2.then(|| files.map(|f| (f.path.clone(), f.id.clone())).collect());
-    let stops = (&files, &canceller);
+    let stops = (&Mutex::new(files), &canceller);
     let (tried, late) = bounded(home, &id, stops, trying.timeout, &peer, work).await?;
     peer.close().await;
     landed |= tried.is_none();
@@ -859,9 +873,10 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
         replace: record.replace,
         ..FolderOptions::default()
     };
-    let folder = Folder::open(&into, options)?;
+    let folder = Arc::new(Folder::open(&into, options)?);
     let state = home.state()?;
     let canceller = Canceller::default();
+    let items: Arc<Items> = Arc::new(Mutex::new((record.protocol == 2).then(HashMap::new)));
     // What the offer said, for the record, and where its files went.
     let offered: Arc<Mutex<Option<(String, FolderDelivery)>>> = Arc::default();
     let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
@@ -879,25 +894,44 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                 cancel: canceller.token(),
                 events: Events::new(progress(trying.progress, &peer)),
             };
-            let (folder, offered_to, from) = (&folder, offered.clone(), &peer.link.peer);
-            let record_now = &mut record;
-            let choose = async move |offer: &Offer, items: Vec<peerdrop::wire::Item>| {
-                let delivery = folder.delivery(from, offer.delivery());
-                *lock(&offered_to) = Some((offer.delivery().to_owned(), delivery.clone()));
+            let (folder, offered_to, from) =
+                (folder.clone(), offered.clone(), peer.link.peer.clone());
+            let (home, mut now, known) = (home.clone(), record.clone(), items.clone());
+            let mut choose = move |id: &str, items: Vec<Item>| {
+                let delivery = folder.delivery(&from, id);
+                *lock(&offered_to) = Some((id.to_owned(), delivery.clone()));
                 // Kept before the first byte, so a crash loses nothing.
-                record_now.delivery = Some(offer.delivery().to_owned());
-                if home.save(record_now).is_err() {
-                    return Err(peerdrop::wire::DeclineReason::Internal);
+                now.delivery = Some(id.to_owned());
+                if home.save(&now).is_err() {
+                    return Err(DeclineReason::Internal);
+                }
+                if let Some(known) = &mut *lock(&known) {
+                    *known = by_name(&items);
                 }
                 let to: Box<dyn peerdrop::Destination> = Box::new(delivery);
                 Ok((items, to))
             };
+            let token = peer.link.token.as_ref();
             let got = async {
-                let session = peer.dial().await?;
-                let token = peer.link.token.as_ref();
-                session.fetch(&state, token, options, choose).await
+                if record.protocol == 2 {
+                    let us = profile("peerdrop");
+                    let node = peer.node();
+                    let session = node.connect_v2(&peer.link, CONNECT, Some(&us)).await?;
+                    let choose = |offer: Incoming| -> BoxFuture<v2::Chosen> {
+                        Box::pin(async move { choose(&offer.delivery_id, offer.items) })
+                    };
+                    return session.fetch(&state, token, options, choose).await;
+                }
+                let choose = async |offer: &Offer, items| choose(offer.delivery(), items);
+                peer.dial()
+                    .await?
+                    .fetch(&state, token, options, choose)
+                    .await
             };
             let got = got.await;
+            if let Some((id, _)) = &*lock(&offered) {
+                record.delivery = Some(id.clone());
+            }
             let broken = match &got {
                 Ok(report) if report.arrived() => None,
                 Ok(report) => report.error.as_ref(),
@@ -912,7 +946,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
             peer.follow().await;
         }
     };
-    let stops = (&None, &canceller);
+    let stops = (&*items, &canceller);
     let (got, late) = bounded(home, &id, stops, trying.timeout, &peer, work).await?;
     peer.close().await;
     let mut reply = match got {

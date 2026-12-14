@@ -20,7 +20,7 @@ MESSAGE = Draft202012Validator(SCHEMA)
 # What an adapter can be told. A scenario that needs more is reported as unsupported.
 SETUP = {"files", "unknown_peers", "person", "takes", "max_bytes", "tokens", "share"}
 FORGETFUL = "it takes the retry as a new delivery, so it shows no memory of the first attempt"
-START = {"send", "pipe", "token", "labels", "delivery"}
+START = {"send", "pipe", "token", "labels", "delivery", "fetch", "digests"}
 
 
 class AdapterFailed(Exception):
@@ -151,7 +151,7 @@ class AdapterRun(Run):
         answer = await self.adapter.ask(
             "grant", grant=token["grant"], target=str(target), expired=token.get("expired", False),
             max_uses=token.get("max_uses"), max_total_bytes=token.get("max_total_bytes"),
-            peer=peer and await self.id_of(peer), first_peer=token.get("first_peer", False),
+            peer=peer and await self.id_of(peer), first_peer=token.get("first_peer", False), text=text,
         )  # fmt: skip
         return answer["token"]
 
@@ -210,10 +210,13 @@ class AdapterRun(Run):
             file.write_bytes(content(value))
             pipe = {"name": name, "file": str(file)}
         self.ended = asyncio.get_running_loop().create_future()
+        more = {} if s.get("fetch") else {
+            "paths": [str(self.folder / name) for name in s["send"]], "pipe": pipe,
+            "labels": s.get("labels", True), "digests": s.get("digests", False),
+        }  # fmt: skip
         await self.adapter.ask(
-            "send", peer_id=await self.id_of(on[0]), addresses=on_the_lan(endpoint), token=token,
-            paths=[str(self.folder / name) for name in s["send"]], pipe=pipe,
-            delivery_id=s.get("delivery"), labels=s.get("labels", True),
+            "fetch" if s.get("fetch") else "send", peer_id=await self.id_of(on[0]),
+            addresses=on_the_lan(endpoint), token=token, delivery_id=s.get("delivery"), **more,
         )  # fmt: skip
         try:
             async with asyncio.timeout(PATIENCE):
@@ -233,7 +236,7 @@ class AdapterRun(Run):
             return
         same("how each item ended, for the user", want.get("items", {}), event["items"])
         # An adapter leaves out what its peer does not tell.
-        for key, default in (("declined", None), ("cancelled", False)):
+        for key, default in (("declined", None), ("cancelled", False), ("other_delivery", False)):
             if key in event:
                 same(f"{key}, for the user", want.get(key, default), event[key])
 
@@ -279,6 +282,9 @@ class AdapterRun(Run):
                     got = self.last or {}
                     if kind == "hear" and self.retry and got.get("type") == "accept" and not any(i.get("offset") for i in got["items"]):
                         raise Unsupported(FORGETFUL) from None
+                    wants = [i.get("ranges") for i in arg.get("items", ())] if kind == "hear" else []
+                    if "*" in wants and not any(i.get("ranges") for i in got.get("items", ())):
+                        raise Unsupported("it asks for the whole file, as it may (§7.4)") from None
                     raise
 
     async def unfinished_now(self, want):
@@ -297,7 +303,8 @@ class AdapterRun(Run):
         await self.check({"type": "accept", "transfer_id": s["transfer_id"]}, accept, on)
         (entry,) = accept["items"]
         if entry.get("ranges"):
-            raise Unsupported("it asks for ranges, which the kit cannot send yet (#22)")
+            ids = {"transfer_id": s["transfer_id"], "item": entry["id"]}
+            return await self.send_ranges(on, {**ids, "content": s["content"]})
         if not entry.get("offset"):
             raise Unsupported(FORGETFUL)
         want = await self.value({"$digest_of": s["content"], "length": entry["offset"]}, on)

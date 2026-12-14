@@ -35,6 +35,9 @@ pub struct CreateArgs {
     /// Let the holder fetch this file or folder, and nothing else
     #[arg(long, value_name = "PATH", group = "grant")]
     pub share: Option<PathBuf>,
+    /// Also share this short text. Version 2 brings it as `message.txt`
+    #[arg(long, conflicts_with = "into")]
+    pub text: Option<String>,
     /// The new file to write the link to
     #[arg(long, value_name = "FILE")]
     pub link_file: PathBuf,
@@ -109,6 +112,7 @@ pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
         }
         TokenCommand::Revoke { id } => {
             if home.state()?.revoke(&id)? {
+                home.take_word("text", &id)?;
                 return Ok(Reply::ok(json!({ "id": id, "revoked": true })));
             }
             let none = format!("no token has the id {id}");
@@ -118,6 +122,11 @@ pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
 }
 
 fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
+    if let Some(text) = &args.text {
+        // Says now what it would say at the first fetch.
+        peerdrop::from_text(text)
+            .map_err(|e| Reply::fail(Exit::Usage, "too_large", e.to_string()))?;
+    }
     let (grant, mode) = match (args.into, args.share) {
         (Some(folder), _) => {
             std::fs::create_dir_all(&folder)?;
@@ -167,9 +176,16 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
         }
         e.into()
     })?;
-    if let Err(error) = home.state()?.issue(&token) {
+    let shared = args
+        .text
+        .map(|text| home.say_this("text", &token.id(), &text));
+    let issued = shared
+        .transpose()
+        .and_then(|_| Ok(home.state()?.issue(&token)?));
+    if let Err(error) = issued {
         let _ = std::fs::remove_file(&args.link_file);
-        return Err(error.into());
+        let _ = home.take_word("text", &token.id());
+        return Err(error);
     }
     let file = std::path::absolute(&args.link_file)?;
     let reply =

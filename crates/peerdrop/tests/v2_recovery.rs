@@ -89,9 +89,11 @@ impl Sender {
     }
 }
 
-/// The one unfinished file.
+/// The one unfinished file, beside its outboard.
 fn part(inbox: &Path) -> (PathBuf, Vec<u8>) {
-    let path = partials(inbox).pop().unwrap_or_default();
+    let mut all = partials(inbox).into_iter();
+    let path = all.find(|path| path.extension().is_none());
+    let path = path.unwrap_or_default();
     let bytes = std::fs::read(&path).unwrap_or_default();
     (path, bytes)
 }

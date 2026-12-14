@@ -79,7 +79,7 @@ enum Command {
     Cancel {
         /// The `id` of the transfer
         id: String,
-        /// Cancel only this item, by its path as `send` and `serve` show it.
+        /// Cancel only this item, by its path as `send` and `serve` show it, or its id.
         /// The others go on. Can be given more than once
         #[arg(long = "item", value_name = "PATH")]
         items: Vec<String>,
@@ -89,7 +89,7 @@ enum Command {
     Pause {
         /// The `id` of the transfer
         id: String,
-        /// Pause only this item, by its path as `send` and `serve` show it. The
+        /// Pause only this item, by its path as `send` and `serve` show it, or its id. The
         /// others go on. Can be given more than once
         #[arg(long = "item", value_name = "PATH")]
         items: Vec<String>,

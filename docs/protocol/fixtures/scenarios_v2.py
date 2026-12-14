@@ -155,7 +155,8 @@ acceptor("a_hello_too_long", "§3.1", connect(), raw("00001001"), BROKEN)
 acceptor("an_offer_too_long", "§3.1", meet(), raw("00200001"), BROKEN)
 acceptor("a_list_where_none_may_come", "§3.1", meet(), offer(A), {"asked": 1}, raw("00010001"), BROKEN, NOTHING, person="waits")
 acceptor("not_json", "§3.3", meet(), raw("000000027b7b"), BROKEN)
-acceptor("a_fetch_from_a_peer_that_shares_nothing", "§4.3", meet(caps=RICH), say("fetch", transfer_id="t1"), BROKEN)
+acceptor("a_fetch_from_a_peer_that_shares_nothing", "§4.3", meet(caps=RICH), say("fetch", transfer_id="t1"), decline("unauthorized", transfer_id="t1"))
+acceptor("a_fetch_nobody_agreed_on", "§4.3", meet(), say("fetch", transfer_id="t1"), BROKEN)
 acceptor("a_page_nobody_agreed_on", "§4.3", meet(), offer(A, page_index=1, first_item=2), BROKEN, {"asked": 0})
 acceptor("a_cancel_of_one_item_nobody_agreed_on", "§4.3", meet(), offer(A, B), accept("1", "2"), cancel(item_ids=["1"]), BROKEN, NOTHING)
 acceptor("another_transfer_is_cancelled", "§6.2", meet(), offer(A), accept("1"), cancel("t9"), BROKEN, NOTHING)
@@ -309,6 +310,74 @@ initiator("a_cancel_that_came_too_late", "§6.7", start(), offered(), yes(), get
 initiator("a_cancel_nobody_answers", "§6.7", start(), offered(), yes(), get(), STOP, {"silence": 15}, DONE, report("unconfirmed", cancelled=True))
 initiator("the_receiver_cancels", "§6.7", start(), offered(), yes(), get(), say("cancel", transfer_id="$t", reason="later"), told("cancelled"), DONE, report("cancelled", cancelled=True))
 
+# Ranges (§7.4, §7.5). `BIG` has 19 chunk groups, and 300,000 bytes.
+BAO = ["bao_ranges"]
+BIG_ITEM = file("1", "big", 300_000, blake3={"$digest_of": BIG, "length": 300_000})
+
+
+def ranged(t="t1", on="a", item=BIG_ITEM):
+    return [*meet(on, caps=BAO), offer(item, t=t, on=on, **D), hear("accept", on, transfer_id=t, items=[{"id": "1", "offset": None, "prefix_blake3": None, "ranges": "*"}])]
+
+
+def send_ranges(content=BIG, t="t1", on="a", **change):
+    return {"on": on, "send_ranges": {"transfer_id": t, "item": "1", "content": content, **({"change": change} if change else {})}}
+
+
+LOST, DIFFERS = end("failed", "not_received"), end("failed", "hash_mismatch")
+acceptor("a_file_comes_in_ranges", "§7.4", ranged(), send_ranges(), complete(_1="saved"), IN_BIG, {"unfinished": 0})
+for name, change, means in [
+    ("that_differs", {"flip": True}, DIFFERS),
+    ("cut_short", {"cut": 1}, LOST),
+    ("with_bytes_after_it", {"add_hex": "00"}, LOST),
+]:
+    acceptor(f"a_range_{name}_is_asked_for_again", "§7.5", ranged(), send_ranges(group=18, times=1, **change), complete(_1="saved"), IN_BIG)
+    acceptor(f"a_range_{name}_twice_ends_the_file", "§7.5", ranged(), send_ranges(group=18, times=2, **change), complete(_1=means), NOTHING)
+acceptor("ranges_of_another_file", "§7.5", ranged(item=file("1", "big", 300_000, blake3="00" * 32)), send_ranges(), complete(_1=DIFFERS), NOTHING)
+acceptor("a_size_that_is_not_the_files", "§7.5", ranged(item=BIG_ITEM | {"size": 299_999}), send_ranges({"pattern": 299_999}), complete(_1=DIFFERS), NOTHING)
+acceptor("what_came_in_ranges_stays_for_the_next_attempt", "§7.4", ranged(), send_ranges(group=18, times=2, flip=True), complete(_1=DIFFERS), hang_up(), {"restart": True}, ranged("t2", "a2"), send_ranges(t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), IN_BIG, {"unfinished": 0})
+acceptor(
+    "streams_that_are_no_open_range_are_stopped", "§7.4", ranged(),
+    # Inside a group, up to inside a group, past the end, and the whole file.
+    stream("1", BIG, mode=1, body_len=16_383, send=0, end="open"), stopped(),
+    stream("1", BIG, mode=1, body_len=16_385, send=0, end="open"), stopped(),
+    stream("1", BIG, mode=1, body_len=311_296, send=0, end="open"), stopped(),
+    stream("1", BIG, end="open"), stopped(),
+    send_ranges(), complete(_1="saved"), IN_BIG,
+)  # fmt: skip
+
+
+def offer_ranges(caps=BAO):
+    return [*start(hello(caps), send=["big"], digests=True), hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "big", "size": 300_000, "blake3": {"$digest_of": BIG, "length": 300_000}}])]
+
+
+def more(*ranges, **other):
+    return say("range_request", **({"transfer_id": "$t", "item_id": "$i", "ranges": list(ranges)} | other))
+
+
+LAST = yes({"id": "$i", "ranges": [[18, 19]]})
+initiator("a_file_is_sent_in_ranges", "§7.4", offer_ranges(), LAST, get(BIG, range=[18, 19]), more([0, 11]), get(BIG, range=[0, 11]), more([11, 18]), get(BIG, range=[11, 18]), told("saved"), DONE, report("saved", "big"))
+initiator("one_group_is_sent_again", "§7.4", offer_ranges(), yes({"id": "$i", "ranges": [[7, 8]]}), get(BIG, range=[7, 8]), more([7, 8]), get(BIG, range=[7, 8]), told("saved"), DONE, report("saved", "big"))
+initiator("a_file_with_a_digest_may_go_whole", "§7.4", offer_ranges(), yes(), get(BIG), told("saved"), DONE, report("saved", "big"))
+initiator("a_file_that_changed_is_not_sent_in_ranges", "§7.6", offer_ranges(), {"change": {"big": {"pattern": 300_001}}}, LAST, get(BIG, short=True, range=[18, 19]), told("failed", reason="not_received"), DONE, report("failed:not_received", "big"))
+BIG_NO = report("not_delivered", "big")
+for name, ranges in [
+    ("past_the_end", [[18, 20]]),
+    ("of_nothing", [[3, 3]]),
+    ("over_each_other", [[0, 2], [1, 3]]),
+    ("out_of_order", [[2, 3], [0, 1]]),
+]:
+    initiator(f"an_accept_of_ranges_{name}", "§7.4", offer_ranges(), yes({"id": "$i", "ranges": ranges}), BROKEN, BIG_NO)
+for name, request in [
+    ("past_the_end", more([18, 20])),
+    ("over_each_other", more([0, 2], [1, 3])),
+    ("for_an_item_never_offered", more([0, 1], item_id="nope")),
+    ("for_another_transfer", more([0, 1], transfer_id="t9")),
+]:
+    initiator(f"a_range_request_{name}", "§7.4", offer_ranges(), LAST, get(BIG, range=[18, 19]), request, BROKEN, report("unconfirmed", "big"))
+initiator("a_range_request_for_a_file_that_goes_whole", "§7.4", offer_ranges(), yes(), get(BIG), more([0, 1]), BROKEN, report("unconfirmed", "big"))
+initiator("a_range_request_nobody_agreed_on", "§4.3", start(hello(["x-preview"])), offered(), yes(), get(), more([0, 1]), BROKEN, report("unconfirmed"))
+initiator("a_range_request_before_the_answer", "§7.4", offer_ranges(), more([0, 1]), BROKEN, BIG_NO)
+
 # Pause, and cancel of some items (§6.6, §6.7).
 P = ["pause"]
 TWO = [file("1", "big", 300_000), B]
@@ -403,6 +472,13 @@ initiator("a_pause_the_receiver_may_not_send", "§4.3", start(), offered(), yes(
 huge("a_sender_pauses_one_at_a_minimal_peer", "§4.3", start(send=["huge"]), ALL_HUGE, does("pauses", "$i"), SHORT, report("paused", "huge", cancelled=False))
 huge("a_sender_cancels_one_at_a_minimal_peer", "§4.3", start(send=["huge"]), ALL_HUGE, does("cancels", "$i"), SHORT, report("cancelled", "huge", cancelled=False))
 huge("a_sender_pauses_all_at_a_minimal_peer", "§4.3", start(send=["huge"]), ALL_HUGE, does("pauses"), DONE, report("paused", "huge", cancelled=False))
+
+# Both with ranges (§7.4).
+P_BAO = [*BAO, *P]
+HELD = [*meet(caps=P_BAO), offer(BIG_ITEM, B, **D), hear("accept", transfer_id="t1", items=[{"id": "1", "ranges": "*"}, {"id": "2"}]), send_ranges(group=5, times=1, cut=40_000, hold=True), {"unfinished": 1}]
+acceptor("a_file_in_ranges_is_paused", "§6.6", HELD, pause("1"), stopped(), stream("2"), complete(_1="paused", _2="saved"), hang_up(), {"restart": True}, ranged("t2", "a2"), send_ranges(t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), files(**{"big": BIG, "b.txt": TEXT}), {"unfinished": 0})
+acceptor("a_file_in_ranges_is_cancelled", "§6.7", HELD, cancel(item_ids=["1"]), stopped(), {"unfinished": 0}, stream("2"), complete(_1="cancelled", _2="saved"), files(**{"b.txt": TEXT}))
+initiator("ranges_asked_for_after_a_pause_are_not_sent", "§6.6", offer_ranges(P_BAO), LAST, get(BIG, range=[18, 19]), say("pause", transfer_id="$t", reason="user_paused", item_ids=["$i"]), more([0, 18]), told("paused"), DONE, report("paused", "big", cancelled=False))
 
 # Tokens (§8). A bad path loses the item, so a good proof gets as far as "unsupported".
 NONE_FITS = file("1", "../a")
@@ -605,5 +681,145 @@ initiator("a_page_of_results_that_never_comes", "§6.5", SENT, part("complete", 
 AGAIN = start(hello(PAGED, limits={"max_items_per_page": 1}), send=["a.txt", "big"], delivery="d1")
 initiator("a_result_that_is_not_in_any_page", "§6.5", AGAIN, SENT[len(TWO):], part("accept", 0, 1, {"id": "$i"}), get(), part("complete", 0, 1, FIRST), BROKEN, both("unconfirmed", "unconfirmed"))
 initiator("a_cancel_while_pages_are_sent", "§6.7", TWO, page_of_two(0), STOP, both("cancelled", "cancelled", cancelled=True))
+
+# --- Fetching (§6.9)
+
+ASKS = ["token", "fetch"]
+
+
+def shares(**limits):
+    """Setup: `token` opens a share of one file."""
+    return {"tokens": {"token": {"grant": "pull", "target": "album"} | limits}, "share": {"album": {"files": {"a.txt": TEXT}}}}
+
+
+def fetch(t="t1", on="a", **more):
+    return say("fetch", on, transfer_id=t, **more)
+
+
+def by_token(t="t1", on="a", **more):
+    return fetch(t, on, auth=prove(t, operation="fetch"), **more)
+
+
+def given(t="t1", on="a", d="$d", path="a.txt", size=5):
+    """The `offer` that answers a `fetch`. The proof of that covers it."""
+    return hear("offer", on, transfer_id=t, delivery_id=d, auth=None, manifest=None, items=[{"id": "$i", "kind": "file", "path": path, "size": size}])
+
+
+def taken(t="t1", on="a", content=TEXT):
+    """The script takes it all, and the file sender ends the session (§4.2)."""
+    return [
+        say("accept", on, transfer_id=t, items=[{"id": "$i"}]),
+        {"on": on, "receive": {"transfer_id": t, "item": "$i", "content": content}},
+        say("complete", on, transfer_id=t, items=[{"id": "$i", "status": "saved"}]), closed(on, 0),
+    ]  # fmt: skip
+
+
+def asks(on):
+    return meet(on, caps=ASKS)
+
+
+def no(reason, t="t1", on="a"):
+    return decline(reason, on, transfer_id=t)
+
+
+acceptor("a_share_is_fetched_with_its_token", "§6.9", asks("a"), by_token(), given(), taken(), {"asked": 0}, **shares())
+acceptor("a_share_is_not_open_without_its_token", "§6.9", asks("a"), fetch(), no("unauthorized"), by_token("t2"), given("t2"), taken("t2"), **shares())
+acceptor(
+    "a_proof_is_for_one_fetch", "§8.3", asks("a"),
+    fetch(auth=prove("t2", operation="fetch")), no("token_invalid"),
+    fetch("t2", auth=prove("t2")), no("token_invalid", "t2"),
+    fetch("t3", auth=prove("t3", operation="fetch", stream=4)), no("token_invalid", "t3"),
+    fetch("t4", auth=prove("t4", operation="fetch", swapped=True)), no("token_invalid", "t4"),
+    fetch("t5", auth=prove("t5", operation="fetch", challenge="5f" * 32)), no("token_invalid", "t5"),
+    fetch("t6", auth=prove("t6", operation="fetch", direction="acceptor_to_initiator")), no("token_invalid", "t6"),
+    fetch("t7", auth=PROOF), no("token_invalid", "t7"),
+    by_token("t8"), given("t8"), taken("t8"), **shares(),
+)  # fmt: skip
+NOT_WANTED = say("decline", transfer_id="t1", reason="user_declined")
+acceptor("a_fetch_is_not_good_twice", "§8.3", asks("a"), by_token(), given(), NOT_WANTED, fetch("t2", auth=prove("t1", operation="fetch")), no("token_invalid", "t2"), by_token(), BROKEN, **shares())
+acceptor("a_fetch_with_a_proof_nobody_agreed_on", "§4.3", meet(caps=["fetch"]), by_token(), no("token_invalid"), **shares())
+acceptor("a_push_token_does_not_fetch", "§8.3", asks("a"), by_token(), no("token_invalid"), **pushes())
+acceptor("an_expired_pull_token", "§8.3", asks("a"), by_token(), no("token_expired"), **shares(expired=True))
+acceptor("a_revoked_pull_token", "§8.4", asks("a"), {"revoke": "token"}, by_token(), no("token_invalid"), **shares())
+acceptor("revoking_takes_back_what_was_offered", "§8.4", asks("a"), by_token(), given(), {"revoke": "token"}, hear("cancel", transfer_id="t1", item_ids=None), DONE, **shares())
+acceptor(
+    "a_use_is_one_fetched_delivery", "§8.4",
+    asks("a"), by_token(), given(), taken(), {"restart": True},
+    # Again, as after a lost receipt: no new use.
+    asks("a2"), by_token("t2", "a2", delivery_id="$d"), given("t2", "a2"), say("complete", "a2", transfer_id="t2", items=[{"id": "$i", "status": "saved"}]), closed("a2", 0),
+    # Its use pays for no other delivery, and for no other peer.
+    asks("a3"), by_token("t3", "a3"), no("token_used_up", "t3", "a3"),
+    asks("b"), by_token("t4", "b", delivery_id="$d"), no("token_used_up", "t4", "b"), **shares(max_uses=1),
+)  # fmt: skip
+acceptor(
+    "a_cut_fetch_goes_on_for_the_same_use", "§6.9",
+    asks("a"), by_token(), given(), say("accept", transfer_id="t1", items=[{"id": "$i"}]), {"on": "a", "receive": {"transfer_id": "t1", "item": "$i", "content": TEXT}}, hang_up(), {"restart": True},
+    asks("a2"), by_token("t2", "a2", delivery_id="$d"), given("t2", "a2"),
+    say("accept", "a2", transfer_id="t2", items=[{"id": "$i", "offset": 3, "prefix_blake3": {"$digest_of": TEXT, "length": 3}}]),
+    {"on": "a2", "receive": {"transfer_id": "t2", "item": "$i", "content": TEXT, "offset": 3, "or_whole": True}},
+    say("complete", "a2", transfer_id="t2", items=[{"id": "$i", "status": "saved"}]), closed("a2", 0),
+    asks("a3"), by_token("t3", "a3"), no("token_used_up", "t3", "a3"), **shares(max_uses=1),
+)  # fmt: skip
+acceptor("a_lost_offer_is_made_again", "§8.4", asks("a"), by_token(), given(), hang_up(), {"restart": True}, asks("a2"), by_token("t2", "a2", delivery_id="$d"), given("t2", "a2"), taken("t2", "a2"), **shares(max_uses=1))
+acceptor("a_share_that_is_declined_gives_the_use_back", "§8.4", asks("a"), by_token(), given(), NOT_WANTED, fetch("t2"), no("unauthorized", "t2"), asks("b"), by_token(on="b"), given(on="b", d="$e"), taken(on="b"), **shares(max_uses=1))
+CHANGED = [asks("a"), by_token(), given(), taken(), {"change": {"a.txt": {"text": "hello!"}}}, asks("a2"), by_token("t2", "a2", delivery_id="$d")]
+acceptor("a_changed_share_is_another_delivery", "§6.9", *CHANGED, given("t2", "a2", d="$e", size=6), taken("t2", "a2", {"text": "hello!"}), **shares())
+acceptor("a_changed_share_needs_another_use", "§8.4", *CHANGED, no("token_used_up", "t2", "a2"), **shares(max_uses=1))
+acceptor(
+    "a_share_is_offered_in_pages", "§6.9", meet(caps=[*ASKS, *PAGED], limits={"max_items_per_page": 1}), by_token(),
+    hear("offer", transfer_id="t1", delivery_id="$d", auth=None, page_index=0, first_item=0, manifest={"pages": 2, "total_items": 2, "total_bytes": 7, "snapshot_blake3": "$s"}, items=[{"id": "$i"}]), say("manifest_ack", transfer_id="t1", page_index=0, next_item=1),
+    hear("offer", transfer_id="t1", auth=None, page_index=1, first_item=1, manifest=None, items=[{"id": "$j"}]), say("manifest_ack", transfer_id="t1", page_index=1, next_item=2),
+    NOT_WANTED, by_token("t2"), hear("offer", transfer_id="t2", page_index=0, items=[{"id": "$i"}]),
+    **shares() | {"share": {"album": {"files": {"a.txt": TEXT}, "text": "hi"}}},
+)  # fmt: skip
+
+
+def fetches(*caps, token="token", **more):
+    return start(hello(caps), send=[], fetch=True, token=token, **more)
+
+
+def fetched(d=None, auth=True):
+    proof = {"token": "token", "operation": "fetch", "transfer_id": "$t", "challenge": "5f" * 32}
+    return hear("fetch", transfer_id="$t", delivery_id=d, auth={"$proof": proof} if auth else None)
+
+
+def puller(name, rule, *steps):
+    initiator(name, rule, *steps, tokens=shares()["tokens"])
+
+
+GOT = [accept("1", t="$t"), stream("1", t="$t"), complete(t="$t", _1="saved"), hang_up()]
+puller("a_fetch_by_token", "§6.9", fetches(*ASKS), fetched(), offer(A, t="$t", **D), GOT, IN_A, report("saved"))
+puller("a_fetch_of_an_open_share", "§6.9", fetches(*ASKS, token=None), fetched(auth=False), offer(A, t="$t"), GOT, IN_A, report("saved"))
+puller("a_fetch_that_waits_for_a_person", "§6.9", fetches(*RICH[1:]), fetched(), say("progress", transfer_id="$t", phase="waiting_consent"), offer(A, t="$t", **D), GOT, IN_A, report("saved"))
+puller("a_fetch_that_is_declined", "§6.9", fetches(*ASKS), fetched(), say("decline", transfer_id="$t", reason="token_used_up"), DONE, {"report": {"items": {}, "declined": "token_used_up"}})
+NOTHING_ASKED = [DONE, {"report": {"items": {}}}]
+puller("a_peer_without_fetch_is_not_asked", "§4.4", fetches("token"), NOTHING_ASKED)
+puller("a_minimal_peer_is_not_asked", "§4.4", fetches(token=None), NOTHING_ASKED)
+puller("a_fetch_never_drops_its_token", "§4.4", fetches("fetch"), NOTHING_ASKED)
+puller("a_fetch_that_gets_another_delivery", "§6.9", fetches(*ASKS, delivery="d1"), fetched("d1"), offer(A, t="$t", delivery_id="d2"), no("user_declined", "$t"), {"on": "a", "finish": True}, {"report": {"items": {}, "other_delivery": True}}, NOTHING)
+puller(
+    "a_fetch_goes_on_where_it_stopped", "§6.9",
+    fetches(*ASKS), fetched(), offer(CUT_FILE, t="$t", **D), accept("1", t="$t"), stream("1", BIG, t="$t", send=250_000, end="open"), {"unfinished": 1}, hang_up(), {"report": {}},
+    *(json.loads(json.dumps(step).replace("$t", "$u")) for step in [
+        *fetches(*ASKS, delivery="d1"), fetched("d1"), offer(CUT_FILE, t="$t", **D), rest("1", BIG, "$offset", "$t", "a"),
+        stream("1", BIG, t="$t", offset="$offset"), complete(t="$t", _1="saved"), hang_up(), IN_BIG, report("saved", "big"),
+    ]),
+)  # fmt: skip
+puller(
+    "a_fetch_that_has_everything_says_so", "§9.4",
+    fetches(*ASKS), fetched(), offer(A, t="$t", **D), GOT, report("saved"),
+    *(json.loads(json.dumps(step).replace("$t", "$u")) for step in [
+        *fetches(*ASKS, delivery="d1"), fetched("d1"), offer(file("1", "a.txt", blake3=WHOLE), t="$t", **D), complete(t="$t", _1="saved"), hang_up(), IN_A, report("saved"),
+    ]),
+)  # fmt: skip
+for name, answer in [
+    ("for_another_request", offer(A, t="t9", **D)),
+    ("with_a_proof_of_its_own", offer(A, t="$t", auth=PROOF, **D)),
+    ("that_starts_with_page_1", offer(A, t="$t", page_index=1, first_item=1)),
+    ("that_is_no_offer", say("accept", transfer_id="$t", items=[{"id": "1"}])),
+]:
+    puller(f"an_answer_to_a_fetch_{name}", "§6.9", fetches(*ASKS, *PAGED), fetched(), answer, BROKEN, {"report": {"items": {}}}, NOTHING)
+q = paged(A, B, t="$t")
+puller("a_fetch_is_answered_in_pages", "§6.9", fetches(*ASKS, *PAGED), fetched(), q[0], ack(0, 1, "$t"), q[1], ack(1, 2, "$t"), in_pages("accept", [A, B], [want("1", "2")], t="$t"), stream("1", t="$t"), stream("2", t="$t"), in_pages("complete", [A, B], [saved("1", "2")], t="$t"), hang_up(), files(**{"a.txt": TEXT, "b.txt": TEXT}), {"report": {"items": {"a.txt": "saved", "b.txt": "saved"}}})
 
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

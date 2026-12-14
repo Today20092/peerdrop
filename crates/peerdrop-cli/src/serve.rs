@@ -16,7 +16,7 @@ use peerdrop::v2::capability::X_SHORT_CODE;
 use peerdrop::wire::{DeclineReason, Item, Profile};
 use peerdrop::{
     Accepted, Budget, Canceller, Events, Folder, FolderDelivery, FolderOptions, Host, Incoming,
-    Node, Outgoing, ReceiveReport, SendReport, from_paths,
+    Node, Outgoing, ReceiveReport, SendReport, from_paths, from_text,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -321,10 +321,7 @@ impl Host for CliHost {
             }
             let canceller = Canceller::default();
             let cancel = canceller.token();
-            let items = (offer.conn.alpn() == v2::ALPN).then(|| {
-                let items = offer.items.iter();
-                items.map(|i| (name(i), i.id.clone())).collect()
-            });
+            let items = (offer.conn.alpn() == v2::ALPN).then(|| by_name(&offer.items));
             let begun = Reply::ok(json!({
                 "id": offer.delivery_id,
                 "peer": offer.peer,
@@ -340,6 +337,7 @@ impl Host for CliHost {
             lock(&running).insert(key.clone(), now);
             let _ = home.forget_words(&key.1);
             let _ = tell.send(("receiving", begun));
+            let items = Mutex::new(items);
             tokio::spawn(watch(home, running, key, offer.conn, items, canceller));
             Ok(Accepted {
                 items: None,
@@ -373,6 +371,7 @@ impl Host for CliHost {
         _: String,
         token: Option<Token>,
     ) -> BoxFuture<std::result::Result<Vec<Outgoing>, DeclineReason>> {
+        let text = token.as_ref().map(|t| self.home.shared_text(&t.id()));
         Box::pin(async move {
             let Some(Token {
                 grant: Grant::Pull(path),
@@ -381,9 +380,16 @@ impl Host for CliHost {
             else {
                 return Err(DeclineReason::Unauthorized);
             };
-            let read = move || from_paths(&[PathBuf::from(path)]);
+            let text = text.transpose().map_err(|_| DeclineReason::Internal)?;
+            let read = move || {
+                let mut items = from_paths(&[PathBuf::from(path)])?.items;
+                if let Some(text) = text.flatten() {
+                    items.push(from_text(&text)?);
+                }
+                std::io::Result::Ok(items)
+            };
             match tokio::task::spawn_blocking(read).await {
-                Ok(Ok(found)) => Ok(found.items),
+                Ok(Ok(items)) => Ok(items),
                 Ok(Err(error)) => {
                     eprintln!("the share cannot be read: {error}");
                     Err(DeclineReason::Internal)
@@ -404,6 +410,11 @@ impl Host for CliHost {
 
 fn name(item: &Item) -> String {
     item.path.clone().unwrap_or_else(|| item.id.clone())
+}
+
+/// The ids of `items`, to stop some of them by name.
+pub fn by_name(items: &[Item]) -> HashMap<String, String> {
+    items.iter().map(|i| (name(i), i.id.clone())).collect()
 }
 
 /// Asks about an offer.
