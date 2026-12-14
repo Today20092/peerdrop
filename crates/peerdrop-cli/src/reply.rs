@@ -229,6 +229,14 @@ pub fn declined(reason: DeclineReason) -> Reply {
         DeclineReason::TooLarge => (Exit::Declined, "it is more than the peer takes"),
         DeclineReason::StorageFull => (Exit::Declined, "the peer has no room for it"),
         DeclineReason::Unsupported => (Exit::Declined, "the peer cannot do this"),
+        DeclineReason::ManifestInvalid => (
+            Exit::Declined,
+            "the peer says that the list of files is wrong",
+        ),
+        DeclineReason::RoutePolicy => (
+            Exit::Declined,
+            "the peer does not allow this kind of connection",
+        ),
         DeclineReason::Internal => (Exit::Declined, "the peer had a problem of its own"),
     };
     let reply = Reply::fail(exit, wire_name(reason), message);

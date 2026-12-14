@@ -1,5 +1,6 @@
-//! Holds this crate to `docs/protocol/fixtures/scenarios.json`: the script
-//! plays the other peer, with frames and streams of its own making.
+//! Holds this crate to `docs/protocol/fixtures/scenarios.json` and
+//! `scenarios-v2.json`: the script plays the other peer, with frames and
+//! streams of its own making.
 //! `docs/protocol/conformance.md` says what each step means.
 #![allow(clippy::unwrap_used)]
 
@@ -8,25 +9,34 @@ mod common;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{Receiver, SOON, fetch, node, partials, profile, until};
 use data_encoding::HEXLOWER;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
-use peerdrop::token::{Grant, Operation, Policy, Token};
-use peerdrop::wire::{DeclineReason, FailReason, Status};
+use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
+use peerdrop::wire::{DeclineReason, Status};
 use peerdrop::{
-    Canceller, Error, FetchOptions, FolderOptions, Node, SendEnd, SendOptions, from_paths,
+    Canceller, Error, FetchOptions, FolderOptions, Node, SendEnd, SendOptions, SendReport,
+    from_paths,
 };
 use serde_json::{Map, Value, json};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_scenario_goes_as_written() {
-    let file = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/protocol/fixtures/scenarios.json"
-    );
+    play_all("scenarios.json", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_v2_scenario_goes_as_written() {
+    play_all("scenarios-v2.json", true).await;
+}
+
+async fn play_all(file: &str, v2: bool) {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/protocol/fixtures/");
+    let file = format!("{dir}{file}");
     let all: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
     let only = std::env::var("SCENARIO").ok();
     let mut waiting = all["scenarios"].as_array().unwrap().clone();
@@ -41,7 +51,7 @@ async fn every_scenario_goes_as_written() {
             running.spawn(async move {
                 let name = scenario["name"].as_str().unwrap().to_owned();
                 // Its own task, so that one panic does not end them all.
-                (name, tokio::spawn(play(scenario)).await.is_ok())
+                (name, tokio::spawn(play(scenario, v2)).await.is_ok())
             });
         }
         match running.join_next().await {
@@ -83,8 +93,8 @@ fn the_guide_names_every_scenario() {
     }
 }
 
-async fn play(scenario: Value) {
-    let mut script = Script::new(&scenario).await;
+async fn play(scenario: Value, v2: bool) {
+    let mut script = Script::new(&scenario, v2).await;
     for (n, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
         script.at = format!("{} step {n}: {step}", scenario["name"]);
         script.step(step).await;
@@ -96,8 +106,13 @@ fn content(of: &Value) -> Vec<u8> {
     match (&of["text"], of["pattern"].as_u64()) {
         (Value::String(text), _) => text.clone().into_bytes(),
         (_, Some(len)) => (0..len).map(|i| ((i * 7 + i / 251) % 256) as u8).collect(),
-        _ => panic!("no content: {of}"),
+        _ => hex(&of["hex"]),
     }
+}
+
+fn hex(text: &Value) -> Vec<u8> {
+    let text = text.as_str().unwrap().as_bytes();
+    HEXLOWER.decode(text).unwrap()
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -145,6 +160,7 @@ struct Initiator {
 }
 
 struct Script {
+    v2: bool,
     at: String,
     vars: HashMap<String, Value>,
     tokens: HashMap<String, Token>,
@@ -155,7 +171,7 @@ struct Script {
 }
 
 impl Script {
-    async fn new(scenario: &Value) -> Self {
+    async fn new(scenario: &Value, v2: bool) -> Self {
         let setup = &scenario["setup"];
         let mut tokens = HashMap::new();
         for (name, wanted) in setup["tokens"].as_object().into_iter().flatten() {
@@ -170,6 +186,7 @@ impl Script {
             tokens.insert(name.clone(), token);
         }
         let mut script = Self {
+            v2,
             at: String::new(),
             vars: HashMap::new(),
             tokens,
@@ -211,6 +228,10 @@ impl Script {
             *receiver.host.share.lock().unwrap() = paths;
             *receiver.host.text.lock().unwrap() = share.1["text"].as_str().map(str::to_owned);
         }
+        *receiver.host.takes.lock().unwrap() = setup["takes"].as_array().map(|paths| {
+            let paths = paths.iter().map(|path| path.as_str().unwrap().to_owned());
+            paths.collect()
+        });
         match setup["person"].as_str() {
             Some("waits") => receiver.host.answer.send_replace(None),
             Some("no") => {
@@ -246,6 +267,43 @@ impl Script {
                     panic!("the peer hung up at {}", self.at);
                 };
                 self.compare(with, &heard, on);
+            }
+            "raw" => {
+                let wire = self.wires.get_mut(on).unwrap();
+                wire.send.write_all(&hex(with)).await.expect(&self.at);
+            }
+            "closed" if with.is_number() => {
+                let closed = self.wires[on].conn.closed();
+                let closed = tokio::time::timeout(SOON * 2, closed).await;
+                let iroh::endpoint::ConnectionError::ApplicationClosed(closed) =
+                    closed.expect(&self.at)
+                else {
+                    panic!("the connection was lost at {}", self.at);
+                };
+                let code = closed.error_code.into_inner();
+                assert_eq!(code, with.as_u64().unwrap(), "{}", self.at);
+                let heard = self.hear(on).await;
+                assert!(heard.is_none(), "{heard:?} at {}", self.at);
+            }
+            "second" => {
+                let (mut send, _recv) = self.wires[on].conn.open_bi().await.unwrap();
+                send.write_all(&[0]).await.unwrap();
+                self.stopped(send, with).await;
+            }
+            "stopped" => {
+                let stream = self.wires.get_mut(on).unwrap().open.pop().unwrap();
+                self.stopped(stream, with).await;
+            }
+            "stop" => {
+                let code = with.as_u64().unwrap() as u32;
+                let mut stream = self.coming(on).await;
+                stream.stop(code.into()).unwrap();
+            }
+            "change" => {
+                let dir = &self.initiator.as_ref().unwrap().dir;
+                for (name, what) in with.as_object().unwrap() {
+                    std::fs::write(dir.path().join(name), content(what)).unwrap();
+                }
             }
             "closed" => {
                 let heard = self.hear(on).await;
@@ -319,7 +377,10 @@ impl Script {
             }
             "start" => self.start(with).await,
             // The report that follows waits longer than that.
-            "silence" => {}
+            "silence" if !self.v2 => {}
+            "silence" => {
+                tokio::time::sleep(Duration::from_secs(with.as_u64().unwrap())).await;
+            }
             "report" => self.report(with).await,
             other => panic!("unknown step {other}"),
         }
@@ -343,7 +404,12 @@ impl Script {
             to = to.with_ip_addr(*addr);
         }
         let endpoint = self.peers[&peer].endpoint();
-        let conn = endpoint.connect(to, peerdrop::ALPN).await.unwrap();
+        let alpn = if self.v2 {
+            peerdrop::v2::ALPN
+        } else {
+            peerdrop::ALPN
+        };
+        let conn = endpoint.connect(to, alpn).await.unwrap();
         let (send, recv) = conn.open_bi().await.unwrap();
         self.wire(on, conn, send, recv);
     }
@@ -359,6 +425,30 @@ impl Script {
             challenge: Value::Null,
         };
         self.wires.insert(on.to_owned(), wire);
+    }
+
+    /// The other side asked the script to stop `stream`, with this code.
+    async fn stopped(&self, stream: SendStream, code: &Value) {
+        let stopped = tokio::time::timeout(SOON, stream.stopped()).await;
+        let stopped = stopped.expect(&self.at).unwrap().map(|c| c.into_inner());
+        assert_eq!(stopped, code.as_u64(), "{}", self.at);
+    }
+
+    /// The next data stream that the implementation opens.
+    async fn coming(&self, on: &str) -> RecvStream {
+        let coming = self.wires[on].conn.accept_uni();
+        let coming = tokio::time::timeout(SOON, coming).await;
+        coming.expect(&self.at).unwrap()
+    }
+
+    /// The start of a data stream, up to its ids.
+    fn magic(&self, with: &Value) -> Vec<u8> {
+        let number = |key: &str| with[key].as_u64().unwrap_or(0) as u8;
+        if self.v2 {
+            [&b"PDD2"[..], &[number("mode"), number("flags")]].concat()
+        } else {
+            [&b"PDD1"[..], &[number("flags")]].concat()
+        }
     }
 
     async fn hear(&mut self, on: &str) -> Option<Value> {
@@ -477,6 +567,13 @@ impl Script {
 
     /// Sends one data stream (§3.3), as wrong as the step says.
     async fn stream(&mut self, on: &str, with: &Value) {
+        if with["hex"].is_string() {
+            let mut out = self.wires[on].conn.open_uni().await.unwrap();
+            // The peer may stop it before its end.
+            let _ = out.write_all(&hex(&with["hex"])).await;
+            let _ = out.finish();
+            return;
+        }
         let bytes = content(&with["content"]);
         let offset = self.filled(&with["offset"], on).as_u64().unwrap_or(0);
         let body = &bytes[offset as usize..];
@@ -486,8 +583,7 @@ impl Script {
             Value::String(_) => u64::MAX,
             other => other.as_u64().unwrap_or(body.len() as u64),
         };
-        let mut header = b"PDD1".to_vec();
-        header.push(with["flags"].as_u64().unwrap_or(0) as u8);
+        let mut header = self.magic(with);
         for text in [&transfer, &id] {
             let text = text.as_str().unwrap().as_bytes();
             header.extend((text.len() as u16).to_be_bytes());
@@ -503,7 +599,7 @@ impl Script {
             // The peer may stop reading a stream that breaks a rule.
             let _ = out.write_all(&header).await;
             let _ = out.write_all(&body[..part]).await;
-            if end == "finish" {
+            if end == "finish" && with["send"].is_null() {
                 let trailer = match with["trailer"].as_str() {
                     Some(_) => [0; 32],
                     None => *blake3::hash(&bytes).as_bytes(),
@@ -520,27 +616,36 @@ impl Script {
 
     /// Reads one data stream to its end and checks every part of it.
     async fn receive(&mut self, on: &str, with: &Value) {
-        let mut stream = {
-            let coming = self.wires[on].conn.accept_uni();
-            let coming = tokio::time::timeout(SOON, coming).await;
-            coming.expect(&self.at).unwrap()
-        };
+        let mut stream = self.coming(on).await;
         let all = tokio::time::timeout(SOON, stream.read_to_end(1 << 24)).await;
         let all = all.expect(&self.at).unwrap();
         let bytes = content(&with["content"]);
         let offset = with["offset"].as_u64().unwrap_or(0);
-        let mut want = b"PDD1\0".to_vec();
+        let mut start = self.magic(&Value::Null);
         for name in ["transfer_id", "item"] {
             let text = self.filled(&with[name], on);
             let text = text.as_str().unwrap().as_bytes();
-            want.extend((text.len() as u16).to_be_bytes());
-            want.extend(text);
+            start.extend((text.len() as u16).to_be_bytes());
+            start.extend(text);
         }
-        want.extend(offset.to_be_bytes());
-        want.extend((bytes.len() as u64 - offset).to_be_bytes());
-        want.extend(&bytes[offset as usize..]);
-        want.extend(blake3::hash(&bytes).as_bytes());
-        assert!(all == want, "another stream at {}", self.at);
+        let header = |offset: u64| {
+            let length = match &with["body_len"] {
+                Value::String(_) => u64::MAX,
+                _ => bytes.len() as u64 - offset,
+            };
+            [&start[..], &offset.to_be_bytes(), &length.to_be_bytes()].concat()
+        };
+        let whole = |offset: u64| {
+            let body = &bytes[offset as usize..];
+            [&header(offset)[..], body, blake3::hash(&bytes).as_bytes()].concat()
+        };
+        let good = if with["short"] == true {
+            // Ended, not reset, and the receiver can tell.
+            all.starts_with(&header(0)) && all.len() < whole(0).len()
+        } else {
+            all == whole(offset) || (with["or_whole"] == true && all == whole(0))
+        };
+        assert!(good, "another stream at {}", self.at);
     }
 
     /// Starts the implementation, and answers its connection.
@@ -557,7 +662,25 @@ impl Script {
         let cancel = initiator.canceller.token();
         let dir = initiator.dir.path().to_path_buf();
         let names = with["send"].as_array().cloned().unwrap_or_default();
+        let v2 = self.v2;
+        let pipe = with["pipe"].as_object().cloned().unwrap_or_default();
+        let guarded = (with["token"] == true).then(Secret::generate);
         initiator.run = Some(tokio::spawn(async move {
+            if v2 {
+                let paths = names.iter().map(|name| dir.join(name.as_str().unwrap()));
+                let found = peerdrop::v2::from_paths(&paths.collect::<Vec<_>>());
+                // A pipe alone leaves no path to send.
+                let mut items = found.map(|f| f.items).unwrap_or_default();
+                items.extend(pipe.iter().map(|(name, what)| {
+                    let reader = Box::pin(std::io::Cursor::new(content(what)));
+                    peerdrop::v2::from_reader(name, reader)
+                }));
+                let options = SendOptions {
+                    cancel,
+                    ..SendOptions::default()
+                };
+                return sent_v2(&me, &link, items, guarded, options).await;
+            }
             if fetching {
                 let options = FetchOptions {
                     delivery_id,
@@ -618,18 +741,51 @@ async fn sent(
             return json!({ "items": ends, "error": error.to_string() });
         }
     };
+    told(&report)
+}
+
+async fn sent_v2(
+    me: &Node,
+    link: &Link,
+    items: Vec<peerdrop::Outgoing>,
+    token: Option<Secret>,
+    options: SendOptions,
+) -> Value {
+    let names: Vec<_> = items.iter().map(|o| o.item.path.clone().unwrap()).collect();
+    let session = async {
+        let session = me.connect_v2(link, SOON, &profile()).await?;
+        session.send(items, token.as_ref(), options).await
+    };
+    match session.await {
+        Ok(report) => told(&report),
+        // Nothing was offered.
+        Err(error) => {
+            let ends = names.into_iter().map(|n| (n, "not_delivered".into()));
+            let declined = match &error {
+                Error::Declined(reason) => json!(reason),
+                _ => Value::Null,
+            };
+            json!({
+                "items": ends.collect::<Map<_, _>>(),
+                "declined": declined,
+                "error": error.to_string(),
+            })
+        }
+    }
+}
+
+fn told(report: &SendReport) -> Value {
     let ends = report.items.iter().map(|item| {
         let end = match item.end {
-            SendEnd::Saved => "saved",
-            SendEnd::Received => "received",
-            SendEnd::Skipped => "skipped",
-            SendEnd::Cancelled => "cancelled",
-            SendEnd::Unconfirmed => "unconfirmed",
-            SendEnd::NotDelivered => "not_delivered",
-            SendEnd::Failed(FailReason::StorageFull) => "failed:storage_full",
-            SendEnd::Failed(FailReason::TooLarge) => "failed:too_large",
-            SendEnd::Failed(FailReason::NotSaved) => "failed:not_saved",
-            SendEnd::Failed(_) => "failed",
+            SendEnd::Saved => "saved".to_owned(),
+            SendEnd::Received => "received".to_owned(),
+            SendEnd::Skipped => "skipped".to_owned(),
+            SendEnd::Cancelled => "cancelled".to_owned(),
+            SendEnd::Unconfirmed => "unconfirmed".to_owned(),
+            SendEnd::NotDelivered => "not_delivered".to_owned(),
+            SendEnd::Failed(reason) => {
+                format!("failed:{}", json!(reason).as_str().unwrap())
+            }
         };
         (item.path.clone().unwrap(), end.into())
     });
@@ -637,6 +793,7 @@ async fn sent(
         "items": ends.collect::<Map<_, _>>(),
         "declined": report.declined,
         "cancelled": report.cancelled,
+        "error": report.error.as_ref().map(ToString::to_string),
     })
 }
 

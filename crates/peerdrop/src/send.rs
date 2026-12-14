@@ -32,7 +32,7 @@ impl Source {
         Self(Arc::new(open))
     }
 
-    async fn open(&self) -> std::io::Result<SourceReader> {
+    pub(crate) async fn open(&self) -> std::io::Result<SourceReader> {
         (self.0)().await
     }
 }
@@ -95,7 +95,7 @@ impl SendReport {
 
 /// How many files travel at once (§3.3).
 const PARALLEL: usize = 4;
-const CHUNK: usize = 256 * 1024;
+pub(crate) const CHUNK: usize = 256 * 1024;
 
 /// Whether one message can list what is offered (§3.1).
 pub(crate) fn fits(offer: &Offer) -> Result<(), Error> {

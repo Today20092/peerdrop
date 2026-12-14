@@ -1,0 +1,136 @@
+"""Control stream 0 of a session that carries one transfer (§4.2), and the one reader of its data
+streams (§7.1)."""
+
+import asyncio
+import time
+from contextlib import suppress
+
+from iroh import iroh_ffi as iroh
+
+from ..rules import Lost
+from . import frames
+from .data import read_header
+from .messages import decode
+
+
+class Control:
+    def __init__(self, bi):
+        self._send, self._recv, self._next = bi.send(), bi.recv(), None
+        self.limits = frames.GREETING
+        self.lists = True  # whether a message with a list may come next (§3.1)
+
+    async def say(self, message: dict):
+        frame = frames.encode(message, self.limits)
+        try:
+            await self._send.write_all(frame)
+        except iroh.IrohError as e:
+            raise Lost from e
+
+    async def _read(self) -> dict:
+        def largest():
+            return max(self.limits) if self.lists else self.limits.control
+
+        try:
+            payload = await frames.read_frame(self._recv.read, largest)
+        except (iroh.IrohError, EOFError) as e:
+            raise Lost from e
+        return decode(payload, self.limits)
+
+    async def hear(self, within=None) -> dict:
+        """The next message. Safe to cancel and call again: what was read stays."""
+        if not self._next:
+            self._next = asyncio.ensure_future(self._read())
+            self._next.add_done_callback(lambda t: t.cancelled() or t.exception())
+        done, _ = await asyncio.wait({self._next}, timeout=within)
+        if not done:
+            raise Lost
+        heard, self._next = self._next, None
+        return heard.result()
+
+    async def finish(self):
+        with suppress(iroh.IrohError):
+            await self._send.finish()
+
+    def drop(self):
+        if self._next:
+            self._next.cancel()
+
+
+async def refuse_others(conn):
+    """Resets every further control stream (§4.2, rule 4)."""
+    with suppress(iroh.IrohError):
+        while True:
+            bi = await conn.accept_bi()
+            with suppress(iroh.IrohError):
+                await bi.send().reset(frames.PROTOCOL_ERROR)
+            with suppress(iroh.IrohError):
+                await bi.recv().stop(frames.PROTOCOL_ERROR)
+
+
+class Streams:
+    """Hands out the data streams of a connection, each once its header is there.
+
+    `set_max_concurrent_uni_streams` bounds how many wait with an unfinished header.
+    """
+
+    def __init__(self, conn):
+        self._ready, self._tasks = asyncio.Queue(), set()
+        self._start(self._accept(conn))
+
+    def _start(self, work):
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _accept(self, conn):
+        try:
+            while True:
+                self._start(self._read(await conn.accept_uni()))
+        except iroh.IrohError:
+            self._ready.put_nowait(Lost())
+
+    async def _read(self, stream):
+        try:
+            self._ready.put_nowait((await read_header(stream.read), stream))
+        except iroh.IrohError:
+            pass  # reset before its header: it tells nothing (§7.6)
+        except Exception as e:
+            self._ready.put_nowait(e)
+
+    async def next(self):
+        """A header and its stream. It raises what ends the connection."""
+        ready = await self._ready.get()
+        if isinstance(ready, Exception):
+            raise ready
+        return ready
+
+    def drop(self):
+        for task in self._tasks:
+            task.cancel()
+
+
+async def stop(stream):
+    with suppress(iroh.IrohError):
+        await stream.stop(frames.DONE)
+
+
+async def race(**works):
+    """The name and the result of the first of `works` to end. The others are cancelled. When
+    several have ended, the one named first wins."""
+    tasks = {name: asyncio.ensure_future(work) for name, work in works.items()}
+    try:
+        await asyncio.wait(tasks.values(), return_when=asyncio.FIRST_COMPLETED)
+        return next((name, task.result()) for name, task in tasks.items() if task.done())
+    finally:
+        for task in tasks.values():
+            task.cancel()
+        await asyncio.gather(*tasks.values(), return_exceptions=True)
+
+
+async def stands_still(count, seconds):
+    """Returns once `count()` has been the same for this long."""
+    last, since = count(), time.monotonic()
+    while time.monotonic() - since < seconds:
+        await asyncio.sleep(1)
+        if (now := count()) != last:
+            last, since = now, time.monotonic()

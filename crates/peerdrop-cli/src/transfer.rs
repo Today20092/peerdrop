@@ -14,7 +14,7 @@ use peerdrop::wire::{DeviceKind, ItemResult, Offer, Profile, Status};
 use peerdrop::{
     Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery, FolderOptions,
     Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, from_paths,
-    from_reader, from_text,
+    from_reader, from_text, v2,
 };
 use serde_json::json;
 
@@ -64,6 +64,10 @@ pub struct SendArgs {
     /// Use only the addresses in the link: no relay, no lookup
     #[arg(long)]
     pub local: bool,
+    /// The PeerDrop version to speak. 2 is a draft: it can't use a link that
+    /// allows access, and can't go on with a transfer that broke
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
+    pub protocol: u8,
     #[command(flatten)]
     pub trying: Trying,
 }
@@ -95,8 +99,11 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     let link = read_link(&args.to)?;
     let once = match &args.stdin {
         Some(name) => {
-            let stdin = from_reader(name, Box::pin(tokio::io::stdin()));
-            Some(vec![stdin.map_err(nothing)?])
+            let stdin = Box::pin(tokio::io::stdin());
+            Some(vec![match args.protocol {
+                2 => v2::from_reader(name, stdin),
+                _ => from_reader(name, stdin).map_err(nothing)?,
+            }])
         }
         None => None,
     };
@@ -105,6 +112,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
         kind: Kind::Send,
         link: link.expose(),
         local: args.local,
+        protocol: args.protocol,
         key: home::new_key(),
         created_ms: now_ms(),
         once: false,
@@ -119,6 +127,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     if let Some(earlier) = home.load(&record.id)? {
         let same = earlier.kind == Kind::Send
             && !earlier.once
+            && earlier.protocol == record.protocol
             && earlier.paths == record.paths
             && earlier.text == record.text
             && Link::parse(&earlier.link).is_ok_and(|l| l.peer == link.peer);
@@ -162,6 +171,7 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
         kind: Kind::Fetch,
         link: link.expose(),
         local: args.local,
+        protocol: 1,
         key: home::new_key(),
         created_ms: now_ms(),
         once: false,
@@ -226,11 +236,17 @@ pub async fn check(home: &Home, id: &str) -> Result<Reply> {
         // This side is the receiver: it knows by itself.
         return Ok(reply(Exit::Partial, "not_arrived").next(again));
     }
-    let peer = Peer::start(&record).await?;
-    let mut session = peer.dial().await?;
-    let answer = session.check(id).await?;
-    session.close();
-    peer.close().await;
+    let answer = if record.protocol == 2 {
+        // shortcut: v2 has no way to ask yet, until `deliveries` is here (#24).
+        Answer::Unknown
+    } else {
+        let peer = Peer::start(&record).await?;
+        let mut session = peer.dial().await?;
+        let answer = session.check(id).await?;
+        session.close();
+        peer.close().await;
+        answer
+    };
     Ok(match answer {
         Answer::Ended(results) => {
             let (all, unknown) = outcomes(&record, &results);
@@ -427,6 +443,11 @@ async fn run_send(
     trying: &Trying,
 ) -> Result<Reply> {
     let id = record.id.clone();
+    let v2 = record.protocol == 2;
+    if v2 && !accept_copy && record.outcome.as_deref() == Some("arrived") {
+        // A v1 receiver knows this by itself.
+        return Ok(Reply::ok(json!({ "id": id, "state": "arrived" })));
+    }
     let canceller = Canceller::default();
     let attempts = if once.is_some() { 1 } else { trying.attempts };
     let mut items = || -> Result<Vec<Outgoing>> {
@@ -453,8 +474,12 @@ async fn run_send(
     let work = async |late: &AtomicBool| {
         let mut attempt = 1;
         loop {
-            let tried = send_once(home, &id, &peer, items()?, &mut doubt, &canceller, trying);
-            let tried = tried.await;
+            let items = items()?;
+            let tried = if v2 {
+                send_once_v2(home, &id, &peer, items, &mut doubt, &canceller, trying).await
+            } else {
+                send_once(home, &id, &peer, items, &mut doubt, &canceller, trying).await
+            };
             let broken = match &tried {
                 Ok(Tried::Sent(report)) => report.error.as_ref(),
                 Ok(Tried::Forgotten) => None,
@@ -487,7 +512,11 @@ async fn run_send(
         None => timed_out(),
     };
     if doubt.is_empty() {
-        home.take_word("sent", &id)?;
+        // A v2 receiver can't say later what it saved of these, so that they
+        // were sent once is kept.
+        if !v2 {
+            home.take_word("sent", &id)?;
+        }
         return finish(home, &mut record, last);
     }
     // Whatever went wrong last, these may have arrived before it.
@@ -537,9 +566,47 @@ async fn send_once(
             Err(error) => return Err(error),
         }
     }
+    let options = send_options(home, id, peer, canceller, trying);
+    let report = session
+        .send(items, peer.link.token.as_ref(), options)
+        .await?;
+    doubt.extend(unsure(&report));
+    Ok(Tried::Sent(report))
+}
+
+/// One attempt over v2, where nobody can be asked about items in `doubt`.
+async fn send_once_v2(
+    home: &Home,
+    id: &str,
+    peer: &Peer,
+    items: Vec<Outgoing>,
+    doubt: &mut HashSet<String>,
+    canceller: &Canceller,
+    trying: &Trying,
+) -> std::result::Result<Tried, Error> {
+    if !doubt.is_empty() {
+        return Ok(Tried::Forgotten);
+    }
+    let us = profile("peerdrop");
+    let session = peer.node.connect_v2(&peer.link, CONNECT, &us).await?;
+    let options = send_options(home, id, peer, canceller, trying);
+    let report = session
+        .send(items, peer.link.token.as_ref(), options)
+        .await?;
+    doubt.extend(unsure(&report));
+    Ok(Tried::Sent(report))
+}
+
+fn send_options(
+    home: &Home,
+    id: &str,
+    peer: &Peer,
+    canceller: &Canceller,
+    trying: &Trying,
+) -> SendOptions {
     let (marked, told) = (home.clone(), id.to_owned());
     let show = progress(trying.progress, peer.kept.clone());
-    let options = SendOptions {
+    SendOptions {
         delivery_id: Some(id.to_owned()),
         answer_within: trying.answer_timeout,
         cancel: canceller.token(),
@@ -550,16 +617,14 @@ async fn send_once(
             }
             show(event);
         }),
-    };
-    let report = session
-        .send(items, peer.link.token.as_ref(), options)
-        .await?;
-    let unsure = report
-        .items
-        .iter()
-        .filter(|i| i.end == SendEnd::Unconfirmed);
-    doubt.extend(unsure.map(|i| i.id.clone()));
-    Ok(Tried::Sent(report))
+    }
+}
+
+/// The items that may have arrived though nobody said so.
+fn unsure(report: &SendReport) -> impl Iterator<Item = String> {
+    let unsure = report.items.iter();
+    let unsure = unsure.filter(|i| i.end == SendEnd::Unconfirmed);
+    unsure.map(|i| i.id.clone())
 }
 
 async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<Reply> {
@@ -813,11 +878,18 @@ fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<PathBuf>)> {
     let mut items = Vec::new();
     let mut skipped = Vec::new();
     if !record.paths.is_empty() {
-        let found = from_paths(&record.paths).map_err(nothing)?;
+        let found = match record.protocol {
+            2 => v2::from_paths(&record.paths),
+            _ => from_paths(&record.paths),
+        };
+        let found = found.map_err(nothing)?;
         (items, skipped) = (found.items, found.skipped);
     }
     if let Some(text) = &record.text {
-        items.push(from_text(text)?);
+        items.push(match record.protocol {
+            2 => v2::from_text(text),
+            _ => from_text(text)?,
+        });
     }
     Ok((items, skipped))
 }

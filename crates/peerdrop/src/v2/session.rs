@@ -1,0 +1,138 @@
+//! Control stream 0 of a session that carries one transfer (§4.2).
+
+use std::time::Duration;
+
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use n0_future::time::Instant;
+
+use super::{Close, FrameLimits, Frames, GREETING, Limits, Message};
+use crate::control::{Error, REPLY_TIMEOUT};
+use crate::wire::WireError;
+
+/// One end of control stream 0.
+pub(crate) struct Control {
+    send: SendStream,
+    recv: RecvStream,
+    frames: Frames,
+    limits: FrameLimits,
+}
+
+impl Control {
+    pub(crate) async fn open(conn: &Connection) -> Result<Self, Error> {
+        let (send, recv) = conn.open_bi().await.map_err(Error::connection)?;
+        Ok(Self::new(send, recv))
+    }
+
+    pub(crate) async fn accept(conn: &Connection) -> Result<Self, Error> {
+        let (send, recv) = conn.accept_bi().await.map_err(Error::connection)?;
+        Ok(Self::new(send, recv))
+    }
+
+    fn new(send: SendStream, recv: RecvStream) -> Self {
+        Self {
+            send,
+            recv,
+            frames: Frames::default(),
+            limits: GREETING,
+        }
+    }
+
+    /// The `hello`s are over: their limits count from here on.
+    pub(crate) fn greeted(&mut self, effective: &Limits) {
+        self.limits = FrameLimits::of(effective);
+    }
+
+    pub(crate) async fn say(&mut self, message: &Message) -> Result<(), Error> {
+        let frame = message.frame(self.limits)?;
+        self.send.write_all(&frame).await.map_err(Error::connection)
+    }
+
+    /// The next message, where an `offer`, `accept` or `complete` may come.
+    /// Safe to drop and call again: what was read stays.
+    pub(crate) async fn hear(&mut self) -> Result<Message, Error> {
+        self.hear_within(self.limits).await
+    }
+
+    /// The next message, where none with a list may come (§3.1).
+    pub(crate) async fn hear_short(&mut self) -> Result<Message, Error> {
+        self.hear_within(self.limits.without_lists()).await
+    }
+
+    async fn hear_within(&mut self, limits: FrameLimits) -> Result<Message, Error> {
+        loop {
+            if let Some(message) = self.frames.next(limits)? {
+                return Ok(message);
+            }
+            // A long frame is read in small steps.
+            let chunk = self.recv.read_chunk(16 * 1024).await;
+            match chunk.map_err(Error::connection)? {
+                Some(bytes) => self.frames.push(&bytes),
+                None if self.frames.is_empty() => {
+                    return Err(Error::Connection("the other peer hung up".into()));
+                }
+                None => return Err(WireError::Malformed.into()),
+            }
+        }
+    }
+
+    /// [`hear`](Self::hear), where no person is asked (§3.4).
+    pub(crate) async fn reply(&mut self) -> Result<Message, Error> {
+        n0_future::time::timeout(REPLY_TIMEOUT, self.hear())
+            .await
+            .map_err(|_| Error::Timeout)?
+    }
+
+    /// No more messages from this end.
+    pub(crate) fn finish(&mut self) {
+        let _ = self.send.finish();
+    }
+}
+
+/// Runs `work`, and meanwhile refuses every further control stream (§4.2,
+/// rule 4).
+pub(crate) async fn alone<T>(conn: &Connection, work: impl Future<Output = T>) -> T {
+    let refuse = async {
+        while let Ok((mut send, mut recv)) = conn.accept_bi().await {
+            let _ = send.reset(Close::ProtocolError.into());
+            let _ = recv.stop(Close::ProtocolError.into());
+        }
+        std::future::pending().await
+    };
+    tokio::select! {
+        biased;
+        done = work => done,
+        never = refuse => never,
+    }
+}
+
+/// Whether the other peer broke the protocol, which ends the connection with
+/// code 1 and without an answer (§3.3).
+pub(crate) fn broken(error: &Error) -> bool {
+    matches!(error, Error::Unexpected | Error::Protocol(_))
+}
+
+/// How long a count has stood still.
+pub(crate) struct Quiet {
+    count: u64,
+    since: Instant,
+}
+
+impl Quiet {
+    /// How often to look.
+    pub(crate) const STEP: Duration = Duration::from_secs(1);
+
+    pub(crate) fn new() -> Self {
+        Self {
+            count: 0,
+            since: Instant::now(),
+        }
+    }
+
+    pub(crate) fn at(&mut self, count: u64) -> Duration {
+        if count != self.count {
+            self.count = count;
+            self.since = Instant::now();
+        }
+        self.since.elapsed()
+    }
+}

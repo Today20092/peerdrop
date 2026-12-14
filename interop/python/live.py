@@ -43,12 +43,12 @@ def check(what, good, detail=""):
 class Run:
     """A process whose stdout (JSON, one per line) and stderr go to files."""
 
-    def __init__(self, home, *command):
+    def __init__(self, home, *command, stdin=subprocess.DEVNULL):
         home.mkdir(exist_ok=True)
         self.log = Path(tempfile.mkdtemp(prefix="log-", dir=home))
         with open(self.log / "out", "wb") as out, open(self.log / "err", "wb") as err:
             self.process = subprocess.Popen(
-                [str(c) for c in command], env=ENV, stdin=subprocess.DEVNULL, stdout=out, stderr=err
+                [str(c) for c in command], env=ENV, stdin=stdin, stdout=out, stderr=err
             )
         self.started = time.monotonic()
         running.append(self)
@@ -74,8 +74,8 @@ def py(home, *args):
     return Run(WORK / home, *PY, "--home", WORK / home, *args)
 
 
-def exe(home, *args):
-    return Run(WORK / home, EXE, *args, "--home", WORK / home)
+def exe(home, *args, **kw):
+    return Run(WORK / home, EXE, *args, "--home", WORK / home, **kw)
 
 
 def until(test, what, seconds=40):
@@ -94,8 +94,8 @@ def py_listens(home, *args):
     return run, link
 
 
-def exe_serves(home):
-    run = exe(home, "serve", "--local")
+def exe_serves(home, *args):
+    run = exe(home, "serve", "--local", *args)
     until(run.text, "serve")
     return run
 
@@ -419,7 +419,7 @@ def stop_all():
         run.stop()
 
 
-def main():
+def main(cases):
     global EXE, WORK, ALBUM, LARGE
     sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -440,8 +440,8 @@ def main():
         overtime = threading.Timer(LIMIT, stop_all)  # every wait then ends, and its check fails
         overtime.start()
         try:
-            with ThreadPoolExecutor(len(CASES)) as pool:
-                list(pool.map(run_case, CASES))
+            with ThreadPoolExecutor(len(cases)) as pool:
+                list(pool.map(run_case, cases))
         finally:
             overtime.cancel()
             stop_all()
@@ -452,4 +452,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(CASES))

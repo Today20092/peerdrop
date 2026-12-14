@@ -1,0 +1,262 @@
+# /// script
+# requires-python = ">=3.11"
+# ///
+"""Writes scenarios-v2.json: conversations over /peerdrop/2 that a peer must hold its side of.
+
+    uv run docs/protocol/fixtures/scenarios_v2.py
+
+docs/protocol/conformance.md says what each step means. Scenarios whose name starts with
+`stream_` or `header_` are the cases of data-v2.json, sent to a live receiver.
+"""
+
+import json
+import re
+
+from scenarios import (
+    BIG,
+    FOLDER,
+    NOT_RECEIVED,
+    TEXT,
+    closed,
+    complete,
+    connect,
+    decline,
+    end,
+    file,
+    files,
+    hang_up,
+    hear,
+    say,
+    stream,
+    write,
+)
+
+LIMITS = {
+    "max_control_bytes": 65_536,
+    "max_list_bytes": 2_097_152,
+    "max_items_per_page": 10_000,
+    "max_total_items": 10_000,
+    "max_concurrent_streams": 4,
+    "max_path_bytes": 1024,
+}
+RICH = ["multi_transfer", "pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery", "x-preview", "later"]
+PROOF = {"token_id": "0011223344556677", "mac": "ab" * 32}
+EMPTY = {"text": ""}
+A = file("1", "a.txt")
+B = file("2", "b.txt")
+IN_A = {"files": {"a.txt": TEXT}}
+NOTHING = {"files": {}}
+BROKEN = closed(code=1)
+DONE = closed(code=0)
+
+scenarios = []
+
+
+def scenario(name, role, rule, steps, **setup):
+    flat = []
+    for step in steps:
+        flat.extend(step if isinstance(step, list) else [step])
+    scenarios.append({"name": name, "role": role, "rule": rule, "setup": setup, "steps": flat})
+
+
+def acceptor(name, rule, *steps, **setup):
+    scenario(name, "acceptor", rule, steps, **setup)
+
+
+def initiator(name, rule, *steps, **setup):
+    scenario(name, "initiator", rule, steps, files={"a.txt": TEXT, "big": BIG, "empty": EMPTY}, **setup)
+
+
+# --- The script connects
+
+
+def hello(caps=(), limits=None, policy="auto", **more):
+    """As a richer peer, which needs a challenge and one more limit, when `caps` says so."""
+    more |= {"challenge": "5f" * 32} if "token" in caps else {}
+    limits = LIMITS | (limits or {}) | ({"max_concurrent_transfers": 4} if "multi_transfer" in caps else {})
+    return say("hello", **({"protocol": 2} | more), capabilities=list(caps), limits=limits, route_policy=policy)
+
+
+def greeted():
+    # `null`: the field is absent. An acceptor keeps its labels to itself (§4.1).
+    labels = dict.fromkeys(("app", "app_version", "device_name", "device_kind"))
+    return hear("hello", protocol=2, capabilities="*", limits="*", route_policy="auto", **labels)
+
+
+def meet(**kw):
+    return [connect(), hello(**kw), greeted()]
+
+
+def offer(*items, t="t1", **more):
+    return say("offer", transfer_id=t, items=list(items), **more)
+
+
+def accept(*ids, t="t1"):
+    return hear("accept", transfer_id=t, items=[{"id": i, "offset": None} for i in ids])
+
+
+def cancel(t="t1", reason="user_cancelled", **more):
+    return say("cancel", transfer_id=t, reason=reason, **more)
+
+
+def stopped(code=0):
+    """The receiver asked the script to stop the last stream it left open."""
+    return {"on": "a", "stopped": code}
+
+
+def raw(hex):
+    """Bytes on the control stream, as they are."""
+    return {"on": "a", "raw": hex}
+
+
+acceptor("a_file_arrives", "§1.1", meet(), offer(A), accept("1"), stream("1"), complete(_1="saved"), hang_up(), IN_A)
+acceptor("a_richer_peer_sends_to_a_minimal_one", "§4.3", meet(caps=RICH, app="script", device_name="script", device_kind="fridge"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
+acceptor("empty_files_and_folders_arrive", "§7.2", meet(), offer(file("1", "in/empty", 0), {"id": "2", "kind": "dir", "path": "in/none"}), accept("1", "2"), stream("1", EMPTY), complete(_1="saved", _2="saved"), files(in__empty=EMPTY))
+acceptor("a_length_nobody_knows", "§7.2", meet(), offer({"id": "1", "kind": "file", "path": "pipe", "seekable": False}), accept("1"), stream("1", BIG, body_len="unknown"), complete(_1="saved"), files(pipe=BIG))
+acceptor("only_some_items_are_taken", "§6.4", meet(), offer(A, B), accept("2"), stream("2"), complete(_1="skipped", _2="saved"), files(**{"b.txt": TEXT}), takes=["b.txt"])
+acceptor("a_bad_path_loses_only_that_item", "§6.3", meet(), offer(A, file("2", "../b.txt")), accept("1"), stream("1"), complete(_1="saved", _2="skipped"), IN_A)
+acceptor("a_kind_nobody_knows_is_left_out", "§6.1", meet(), offer(A, {"id": "2", "kind": "text", "path": "b", "text": "hi"}), accept("1"), stream("1"), complete(_1="saved", _2="skipped"), IN_A)
+acceptor("after_a_no_the_sender_may_offer_again", "§4.2", meet(), offer(A), decline("user_declined", transfer_id="t1"), cancel(), offer(B, t="t2"), decline("user_declined", transfer_id="t2"), {"asked": 2}, NOTHING, person="no")
+acceptor("nothing_in_it_can_be_taken", "§6.4", meet(), offer(file("1", "../a")), decline("unsupported", transfer_id="t1"), {"asked": 0})
+acceptor("strangers_are_refused", "§9.1", meet(), offer(A), decline("unauthorized", transfer_id="t1"), NOTHING, unknown_peers="refuse")
+acceptor("two_items_at_one_path", "§6.3", meet(), offer(A, file("2", "a.txt")), decline("manifest_invalid", transfer_id="t1"), {"asked": 0})
+acceptor("a_file_that_is_also_a_folder", "§6.3", meet(), offer(A, file("2", "a.txt/b")), decline("manifest_invalid", transfer_id="t1"), {"asked": 0})
+acceptor("a_proof_is_never_ignored", "§4.3", meet(caps=["token"]), offer(A, auth=PROOF), decline("token_invalid", transfer_id="t1"), {"asked": 0}, NOTHING)
+acceptor("a_file_over_the_senders_own_cap", "§4.5", meet(limits={"max_file_bytes": 4}), offer(A), decline("too_large", transfer_id="t1"), {"asked": 0})
+acceptor("more_items_than_the_limit", "§4.5", meet(limits={"max_items_per_page": 1}), offer(A, B), BROKEN, {"asked": 0})
+acceptor("a_transfer_id_used_twice", "§4.2", meet(), offer(A), decline("user_declined"), offer(A), BROKEN, {"asked": 1}, person="no")
+acceptor("a_policy_this_peer_cannot_keep", "§5.2", connect(), hello(policy="private_only"), decline("route_policy", transfer_id=None))
+acceptor("a_probe_shows_nothing_to_strangers", "§10.2", connect(), say("probe"), hear("refused", reason="not_discoverable"))
+
+# Malformed: no answer, and the connection closes with code 1.
+acceptor("the_v1_protocol_number", "§4.1", connect(), hello(protocol=1), BROKEN)
+acceptor("an_offer_before_the_hello", "§4.1", connect(), offer(A), BROKEN, {"asked": 0})
+acceptor("a_second_hello", "§4.1", meet(), hello(), BROKEN)
+acceptor("a_hello_too_long", "§3.1", connect(), raw("00001001"), BROKEN)
+acceptor("an_offer_too_long", "§3.1", meet(), raw("00200001"), BROKEN)
+acceptor("a_list_where_none_may_come", "§3.1", meet(), offer(A), {"asked": 1}, raw("00010001"), BROKEN, NOTHING, person="waits")
+acceptor("not_json", "§3.3", meet(), raw("000000027b7b"), BROKEN)
+acceptor("a_fetch_from_a_peer_that_shares_nothing", "§4.3", meet(caps=RICH), say("fetch", transfer_id="t1"), BROKEN)
+acceptor("a_page_nobody_agreed_on", "§4.3", meet(caps=RICH), offer(A, page_index=1, first_item=2), BROKEN, {"asked": 0})
+acceptor("a_cancel_of_one_item_nobody_agreed_on", "§4.3", meet(caps=RICH), offer(A, B), accept("1", "2"), cancel(item_ids=["1"]), BROKEN, NOTHING)
+acceptor("another_transfer_is_cancelled", "§6.2", meet(), offer(A), accept("1"), cancel("t9"), BROKEN, NOTHING)
+acceptor("a_second_control_stream", "§4.2", meet(), offer(A), accept("1"), {"on": "a", "second": 1}, stream("1"), complete(_1="saved"), IN_A)
+
+# Data streams.
+acceptor(
+    "streams_that_fit_nothing_are_stopped", "§7.1",
+    meet(), offer(A), accept("1"),
+    stream("9", end="open"), stopped(), stream("1", t="t9", end="open"), stopped(), stream("1", mode=1, body_len=5, end="open"), stopped(),
+    stream("1"), complete(_1="saved"), IN_A,
+)  # fmt: skip
+acceptor("a_second_stream_for_one_file", "§7.1", meet(), offer(A, B), accept("1", "2"), stream("1"), {"has_file": {"a.txt": TEXT}}, stream("1", end="open"), stopped(), stream("2"), complete(_1="saved", _2="saved"))
+acceptor("a_sender_that_cannot_go_on", "§7.6", meet(), offer(A, file("2", "big", 300_000)), accept("1", "2"), stream("2", BIG, send=200_000), stream("1"), complete(_1="saved", _2=NOT_RECEIVED), IN_A, {"unfinished": 0})
+acceptor("a_file_that_never_comes", "§3.4", meet(), offer(A, B), accept("1", "2"), stream("1"), {"silence": 60}, complete(_1="saved", _2=NOT_RECEIVED), IN_A)
+
+# Cancel (§6.7).
+acceptor("a_cancel_before_the_answer_is_not_answered", "§6.7", meet(), offer(A), {"asked": 1}, say("progress", transfer_id="t1", phase="waiting_consent"), cancel(), {"on": "a", "closed": True}, NOTHING, person="waits")
+acceptor("a_sender_cancels", "§6.7", meet(), offer(A, file("2", "big", 300_000)), accept("1", "2"), stream("1"), {"has_file": {"a.txt": TEXT}}, stream("2", BIG, send=200_000, end="open"), {"unfinished": 1}, cancel(), complete(_1="saved", _2="cancelled"), IN_A, {"unfinished": 0})
+acceptor("a_receiver_cancels", "§6.7", meet(), offer(file("1", "big", 300_000)), accept("1"), stream("1", BIG, send=200_000, end="open"), {"unfinished": 1}, {"person": "cancels"}, hear("cancel", transfer_id="t1", reason="user_cancelled", item_ids=None), complete(_1="cancelled"), NOTHING, {"unfinished": 0})
+acceptor("a_cancel_after_the_results", "§6.7", meet(), offer(A), accept("1"), stream("1"), complete(_1="saved"), cancel(), hang_up(), IN_A)
+
+DATA = json.loads((FOLDER / "data-v2.json").read_text("utf-8"))
+
+
+def slug(name):
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+for case in DATA["cases"]:
+    if case["accepted_offset"]:
+        continue  # only for a receiver that asks for the rest of a file
+    known = {"size": case["offered_size"], "blake3": case["offered_blake3"]}
+    item = {"id": DATA["item_id"], "kind": "file", "path": "f", **{k: v for k, v in known.items() if v is not None}}
+    result = "saved" if case["result"] == "saved" else end("failed", case["result"])
+    kept = {"f": {"hex": case["whole_hex"]}} if result == "saved" else {}
+    acceptor(f"stream_{slug(case['name'])}", "§7.3", meet(), offer(item, t=DATA["transfer_id"]), accept(item["id"], t=DATA["transfer_id"]), {"on": "a", "stream": {"hex": case["stream_hex"]}}, complete(t=DATA["transfer_id"], _1=result), {"files": kept}, {"unfinished": 0})  # fmt: skip
+for case in DATA["bad_headers"]:
+    acceptor(f"header_{slug(case['name'])}", "§7.1", meet(), offer(A, t=DATA["transfer_id"]), accept("1", t=DATA["transfer_id"]), {"on": "a", "stream": {"hex": case["stream_hex"]}}, BROKEN, NOTHING)  # fmt: skip
+
+# --- The implementation connects
+
+
+def start(answer=None, **what):
+    """The implementation connects and greets; the script answers."""
+    what = {"send": ["a.txt"]} | what
+    return [{"start": what}, hear("hello", protocol=2, capabilities="*", limits="*", route_policy="auto"), answer or hello()]
+
+
+def offered(path="a.txt", size=5):
+    return hear("offer", transfer_id="$t", auth=None, manifest=None, items=[{"id": "$i", "kind": "file", "path": path, "size": size}])
+
+
+def yes(*items):
+    return say("accept", transfer_id="$t", items=list(items) or [{"id": "$i"}])
+
+
+def get(content=TEXT, item="$i", **more):
+    return {"on": "a", "receive": {"transfer_id": "$t", "item": item, "content": content, **more}}
+
+
+def told(status, **more):
+    return say("complete", transfer_id="$t", items=[{"id": "$i", "status": status, **more}])
+
+
+def report(end, path="a.txt", **more):
+    return {"report": {"items": {path: end}, **more}}
+
+
+NO = report("not_delivered")
+
+initiator("a_file_is_sent", "§1.1", start(), offered(), yes(), get(), told("saved"), DONE, report("saved"))
+initiator("a_minimal_peer_sends_to_a_richer_one", "§4.3", start(hello(RICH, app="script")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
+initiator("an_empty_file_is_sent", "§7.2", start(send=["empty"]), offered("empty", 0), yes(), get(EMPTY), told("saved"), DONE, report("saved", "empty"))
+initiator("a_pipe_is_sent", "§7.2", start(send=[], pipe={"pipe": BIG}), offered("pipe", None), yes(), get(BIG, body_len="unknown"), told("saved"), DONE, report("saved", "pipe"))
+initiator("a_token_is_not_dropped_for_a_minimal_peer", "§4.4", start(token=True), DONE, NO)
+initiator("a_receiver_may_ask_for_the_rest", "§7.2", start(), offered(), yes({"id": "$i", "offset": 3, "prefix_blake3": {"$digest_of": TEXT, "length": 3}}), get(offset=3, or_whole=True), told("saved"), DONE, report("saved"))
+initiator("a_receiver_leaves_one_out", "§6.4", start(send=["a.txt", "big"]), hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "a.txt"}, {"id": "$j", "path": "big"}]), yes(), get(), say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}, {"id": "$j", "status": "skipped"}]), DONE, {"report": {"items": {"a.txt": "saved", "big": "skipped"}}})  # fmt: skip
+initiator("progress_is_only_advice", "§6.6", start(), offered(), say("progress", transfer_id="$t", phase="waiting_consent"), yes(), say("progress", transfer_id="$t", items=[{"id": "$i", "phase": "committing", "bytes_done": 5}]), get(), told("saved"), DONE, report("saved"))
+initiator("complete_may_answer_an_offer", "§9.4", start(), offered(), told("saved"), DONE, report("saved"))
+for name, status, more, means in [
+    ("received_is_not_called_saved", "received", {}, "received"),
+    ("a_full_disk", "failed", {"reason": "storage_full"}, "failed:storage_full"),
+    ("a_status_nobody_knows", "teleported", {}, "failed:not_saved"),
+    ("a_reason_nobody_knows", "failed", {"reason": "gremlins"}, "failed:not_saved"),
+]:
+    initiator(name, "§6.8", start(), offered(), yes(), get(), told(status, **more), DONE, report(means))
+initiator("a_receiver_stops_a_stream", "§7.6", start(send=["big"]), offered("big", 300_000), yes(), {"on": "a", "stop": 0}, told("failed", reason="storage_full"), DONE, report("failed:storage_full", "big"))
+initiator("a_file_that_changed_is_cut_short", "§7.6", start(), offered(), {"change": {"a.txt": {"text": "hello again"}}}, yes(), get(short=True), told("failed", reason="not_received"), DONE, report("failed:not_received"))
+initiator("no_word_after_the_last_byte", "§6.8", start(), offered(), yes(), get(), hang_up(), report("unconfirmed"))
+initiator("no_answer_to_the_offer", "§6.8", start(), offered(), hang_up(), NO)
+for reason, means in [("user_declined", "user_declined"), ("manifest_invalid", "manifest_invalid"), ("gremlins", "internal")]:
+    initiator(f"a_decline_{reason}", "§6.4", start(), offered(), say("decline", transfer_id="$t", reason=reason), DONE, report("not_delivered", declined=means))
+initiator("a_declined_hello", "§4.1", start(say("decline", reason="busy")), DONE, report("not_delivered", declined="busy"))
+initiator("a_receiver_whose_policy_this_peer_cannot_keep", "§5.2", start(hello(policy="private_only")), DONE, NO)
+initiator("a_file_over_the_receivers_cap", "§4.5", start(hello(limits={"max_file_bytes": 4})), DONE, report("not_delivered", declined="too_large"))
+initiator("more_files_than_the_receiver_lists", "§4.5", start(hello(limits={"max_items_per_page": 1}), send=["a.txt", "big"]), DONE, {"report": {"items": {"a.txt": "not_delivered", "big": "not_delivered"}}})
+
+# Malformed.
+initiator("an_acceptor_with_the_v1_number", "§4.1", start(hello(protocol=1)), BROKEN, NO)
+initiator("an_acceptor_without_limits", "§4.5", start(say("hello", protocol=2, capabilities=[], route_policy="auto")), BROKEN, NO)
+initiator("a_greeting_too_long", "§3.1", start(raw("00001001")), BROKEN, NO)
+initiator("an_answer_too_long", "§3.1", start(), offered(), raw("00200001"), BROKEN, NO)
+for name, items in [
+    ("an_accept_of_nothing", []),
+    ("an_accept_of_an_item_never_offered", [{"id": "nope"}]),
+    ("an_accept_given_twice", [{"id": "$i"}, {"id": "$i"}]),
+    ("an_accept_past_the_end", [{"id": "$i", "offset": 6, "prefix_blake3": "00" * 32}]),
+    ("an_accept_with_no_digest", [{"id": "$i", "offset": 2}]),
+    ("an_accept_of_ranges_nobody_agreed_on", [{"id": "$i", "ranges": [[0, 1]]}]),
+]:
+    initiator(name, "§6.4", start(hello(RICH)), offered(), say("accept", transfer_id="$t", items=items), BROKEN, NO)
+initiator("a_result_for_another_item", "§6.8", start(), offered(), yes(), get(), say("complete", transfer_id="$t", items=[{"id": "nope", "status": "saved"}]), BROKEN, report("unconfirmed"))
+
+# Cancel (§6.7).
+STOP = [{"person": "cancels"}, hear("cancel", transfer_id="$t", reason="user_cancelled", item_ids=None)]
+initiator("a_cancel_of_an_open_offer_is_at_once", "§6.7", start(), offered(), STOP, report("cancelled", cancelled=True))
+initiator("a_cancel_that_crosses_the_accept", "§6.7", start(), offered(), STOP, yes(), told("cancelled"), DONE, report("cancelled", cancelled=True))
+initiator("a_cancel_that_came_too_late", "§6.7", start(), offered(), yes(), get(), STOP, told("saved"), DONE, report("saved", cancelled=True))
+initiator("a_cancel_nobody_answers", "§6.7", start(), offered(), yes(), get(), STOP, {"silence": 15}, DONE, report("unconfirmed", cancelled=True))
+initiator("the_receiver_cancels", "§6.7", start(), offered(), yes(), get(), say("cancel", transfer_id="$t", reason="later"), told("cancelled"), DONE, report("cancelled", cancelled=True))
+
+write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

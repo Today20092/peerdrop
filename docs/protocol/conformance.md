@@ -10,6 +10,8 @@ The files in [`fixtures/`](fixtures/) say, in JSON, what [the specification](pee
 | [`links.json`](fixtures/links.json), [`paths.json`](fixtures/paths.json) | Links and paths to take and to refuse                              | No              |
 | [`scenarios.json`](fixtures/scenarios.json)                              | Whole conversations, step by step. The script plays the other peer | Loopback only   |
 
+Version 2 has its own files, listed in [§12 of its specification](peerdrop-v2.md#12-vectors). [`scenarios-v2.json`](fixtures/scenarios-v2.json) has its conversations.
+
 Everything above is deterministic: the same result each time, with no internet. A **live** test is a transfer between two programs on a real network. Its result also depends on that network, so it is run apart from these.
 
 ## Run them on this repository
@@ -19,6 +21,7 @@ cargo test -p peerdrop          # the fixtures and scenarios against the Rust SD
 SCENARIO=a_wrong_trailer cargo test -p peerdrop --test scenarios    # one scenario
 uv run --project interop/python pytest interop/python    # the same files against the Python implementation
 uv run --project interop/python python interop/python/live.py --peer target/debug/peerdrop    # live: Python and the Rust program, both ways
+uv run --project interop/python python interop/python/live_v2.py --peer target/debug/peerdrop    # the same for version 2
 ```
 
 CI runs all of them on every change to the protocol.
@@ -67,6 +70,23 @@ Contents are `{"text": "..."}` or `{"pattern": n}`: `n` bytes, of which byte `i`
 **Values.** `"*"` is anything that is there. `null` is absent. `"$name"` takes the first value it meets and must equal it from then on; in `say` it stands for that value. `{"$digest_of": content, "length": n}` is the BLAKE3 digest of the first `n` bytes. `{"$prove": ...}` is an `auth` for that token and operation, on the latest `challenge` of that connection or the one it names; `swapped` swaps the two peer ids, and `holder` names another peer. `{"$proof": ...}` is an `auth` that must be right. Items have no order: find one by its `id`, or by its `path` or `text` while the `id` is a name without a value.
 
 In every message, check also that no local path of yours is in it (§3.2).
+
+**Version 2** (`scenarios-v2.json`) uses the same setup and steps over `/peerdrop/2`, and these:
+
+| Setup or step | Meaning                                                                                                                                                                            |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `takes`       | Setup: the paths your person wants. The rest is left out of `accept`                                                                                                                 |
+| `start`       | Also `pipe`: files by name whose length your initiator does not know. `token: true`: the link has a token, which no baseline peer can check                                          |
+| `closed`      | With a number: the connection closes with this code (§3.5), and no message comes before that                                                                                        |
+| `raw`         | Sends these bytes, in hex, on the control stream                                                                                                                                     |
+| `second`      | Opens another control stream and sends a byte. Your peer must stop it with this code                                                                                                |
+| `stream`      | Also `hex`: the whole stream, as it is. `mode` replaces the mode byte                                                                                                              |
+| `stopped`     | Your receiver stopped the stream that was left `open` last, with this code                                                                                                          |
+| `stop`        | Takes the next data stream and stops it with this code                                                                                                                              |
+| `receive`     | Also `body_len: "unknown"`. `or_whole`: the whole file from `0` is right too. `short`: the header, then a normal end before the file is complete                                    |
+| `change`      | Writes other content into a file that was offered                                                                                                                                    |
+
+`content` may also be `{"hex": "..."}`. `asked` counts the offers that reached your person.
 
 ## Which test proves which rule
 

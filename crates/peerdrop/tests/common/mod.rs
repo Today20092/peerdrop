@@ -42,6 +42,8 @@ pub struct TestHost {
     pub open: bool,
     /// Offers wait here until it holds an answer.
     pub answer: watch::Sender<Option<Result<(), DeclineReason>>>,
+    /// The paths it wants of an offer; `None` takes all of it.
+    pub takes: Mutex<Option<Vec<String>>>,
     pub offers: Mutex<Vec<Incoming>>,
     pub canceller: Mutex<Canceller>,
     pub share: Mutex<Vec<PathBuf>>,
@@ -76,12 +78,17 @@ impl Host for TestHost {
         let folder = Folder::open(root, self.options.clone()).unwrap();
         let destination = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
         let cancel = self.canceller.lock().unwrap().token();
+        let takes = self.takes.lock().unwrap().clone().map(|paths| {
+            let wanted = |item: &Item| item.path.as_ref().is_some_and(|p| paths.contains(p));
+            let items = offer.items.iter().filter(|i| wanted(i));
+            items.map(|i| i.id.clone()).collect()
+        });
         let mut answer = self.answer.subscribe();
         Box::pin(async move {
             let answer = *answer.wait_for(Option::is_some).await.unwrap();
             answer.unwrap()?;
             Ok(Accepted {
-                items: None,
+                items: takes,
                 destination,
                 cancel,
                 events: Events::default(),
@@ -142,6 +149,7 @@ impl Receiver {
             options,
             open,
             answer: watch::channel(Some(Ok(()))).0,
+            takes: Mutex::default(),
             offers: Mutex::default(),
             canceller: Mutex::default(),
             share: Mutex::new(share),

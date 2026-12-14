@@ -43,6 +43,8 @@ pub fn describe(root: &Command, only: &str) -> Result<Reply> {
         R::TooLarge,
         R::StorageFull,
         R::Unsupported,
+        R::ManifestInvalid,
+        R::RoutePolicy,
         R::Internal,
     ];
     for reason in all {

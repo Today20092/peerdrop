@@ -251,6 +251,11 @@ pub enum DeclineReason {
     TooLarge,
     StorageFull,
     Unsupported,
+    /// Only v2 has this and the next: v1 reads them as `Internal`.
+    #[serde(skip_deserializing)]
+    ManifestInvalid,
+    #[serde(skip_deserializing)]
+    RoutePolicy,
     /// Also what a reason this version does not know reads as.
     #[serde(other)]
     Internal,

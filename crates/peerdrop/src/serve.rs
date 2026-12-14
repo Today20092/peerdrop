@@ -15,6 +15,7 @@ use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
 use crate::state::{State, lock};
 use crate::token::{Operation, Token, new_id, random};
+use crate::v2;
 use crate::wire::{
     Auth, DeclineReason, Hello, Item, ItemKind, ItemResult, MAX_CONTROL_MESSAGE, MAX_LIST_MESSAGE,
     Message, Offer, PROTOCOL, Profile, Status, capability,
@@ -79,7 +80,7 @@ pub(crate) fn is_local(addr: &iroh::TransportAddr) -> bool {
 
 /// Waits a moment for [`is_nearby`] to become true: a connection opens on the
 /// first path that answers, such as a VPN's, and finds the others after.
-async fn find_local_path(conn: &Connection) {
+pub(crate) async fn find_local_path(conn: &Connection) {
     use n0_future::StreamExt;
     let found = async {
         let mut events = conn.path_events();
@@ -139,8 +140,8 @@ pub trait Host: Send + Sync + 'static {
 const CONNECTIONS: usize = 64;
 const PER_PEER: usize = 8;
 
-/// Serves the connections an endpoint accepts on [`ALPN`](crate::ALPN), held
-/// to the caps of §3.5. Clones share them.
+/// Serves the connections an endpoint accepts on [`ALPN`](crate::ALPN) or
+/// [`v2::ALPN`], held to the caps of §3.5. Clones share them.
 #[derive(Clone, Default)]
 pub struct Server(Arc<Mutex<Vec<Served>>>);
 
@@ -161,9 +162,12 @@ impl Server {
     /// Serves one connection to its end. `me` is this endpoint's own id.
     pub async fn serve(&self, conn: Connection, me: &str, host: &dyn Host) -> Result<(), Error> {
         let Some(slot) = self.take(&conn) else {
-            conn.close(1u32.into(), b"busy");
+            turn_away(&conn);
             return Ok(());
         };
+        if conn.alpn() == v2::ALPN {
+            return v2::serve::serve(conn, host, &slot.known).await;
+        }
         serve_known(conn, me, host, &slot.known).await
     }
 
@@ -179,7 +183,7 @@ impl Server {
             let stranger = |s: &&Served| !s.known.load(Ordering::Relaxed);
             let oldest = served.iter().filter(stranger).min_by_key(|s| s.since)?;
             let id = oldest.conn.stable_id();
-            oldest.conn.close(1u32.into(), b"busy");
+            turn_away(&oldest.conn);
             served.retain(|s| s.conn.stable_id() != id);
         }
         let known = Arc::new(AtomicBool::new(false));
@@ -194,6 +198,12 @@ impl Server {
             known,
         })
     }
+}
+
+/// In v2 code 1 would say that the peer broke the protocol (v2 §3.5).
+fn turn_away(conn: &Connection) {
+    let code = u32::from(conn.alpn() != v2::ALPN);
+    conn.close(code.into(), b"busy");
 }
 
 struct Slot {
