@@ -1,9 +1,10 @@
 //! Which paths a peer allows (§5), and whether a connection has one.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::TransportAddr;
 use iroh::endpoint::Connection;
+use iroh::{RelayUrl, TransportAddr};
 use n0_future::StreamExt;
 use serde::{Deserialize, Serialize};
 
@@ -27,23 +28,44 @@ pub enum RoutePolicy {
 
 /// What this end of a connection keeps to. The default is `auto` on an endpoint
 /// that this crate did not make, which may have relays.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct Ours {
     pub(crate) policy: RoutePolicy,
     /// The endpoint has no relay transport.
     pub(crate) relayless: bool,
+    /// The relays on this peer's own list.
+    pub(crate) relays: Arc<[RelayUrl]>,
+    /// A DNS server is on that list.
+    pub(crate) dns: bool,
 }
 
 impl Ours {
     /// Whether this peer can keep a session with `theirs`. `direct_only` and
     /// `local_only` are promises: that end has no relay, and a connection has
-    /// two ends (§5.2).
-    ///
-    /// shortcut: with relays of its own, this peer refuses `private_only`, as
-    /// it has no list of private ones to judge by; allow it once there is one
-    /// (#14).
-    pub(crate) fn honours(self, theirs: &Hello) -> bool {
-        self.relayless || theirs.route_policy != RoutePolicy::PrivateOnly
+    /// two ends (§5.2). `private_only` is no such promise, so this end needs to
+    /// be without relays that are not on its own list.
+    pub(crate) fn honours(&self, theirs: &Hello) -> bool {
+        self.relayless
+            || self.policy == RoutePolicy::PrivateOnly
+            || theirs.route_policy != RoutePolicy::PrivateOnly
+    }
+
+    /// Whether this peer may dial `relay`. iroh dials any that it is given,
+    /// also one that its endpoint was not set up with.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn dials(&self, relay: &RelayUrl) -> bool {
+        let listed = self.policy != RoutePolicy::PrivateOnly || self.relays.contains(relay);
+        !self.relayless && listed
+    }
+
+    pub(crate) fn kind(&self, addr: &TransportAddr) -> PathKind {
+        match addr {
+            addr if is_local(addr) => PathKind::LanDirect,
+            TransportAddr::Ip(_) => PathKind::OtherDirect,
+            TransportAddr::Relay(url) if self.relays.contains(url) => PathKind::PrivateRelay,
+            // What this peer does not know is trusted no more than a public relay.
+            _ => PathKind::PublicRelay,
+        }
     }
 }
 
@@ -140,18 +162,6 @@ impl Permissions {
     }
 }
 
-impl PathKind {
-    pub(super) fn of(addr: &TransportAddr) -> Self {
-        match addr {
-            addr if is_local(addr) => Self::LanDirect,
-            TransportAddr::Ip(_) => Self::OtherDirect,
-            // Without a list of private ones every relay is public, and what
-            // this peer does not know is trusted no more than that.
-            _ => Self::PublicRelay,
-        }
-    }
-}
-
 /// Whether `addr` is on a network of this device (§9.1). A browser has only
 /// relays.
 #[cfg_attr(target_family = "wasm", expect(unused_variables))]
@@ -163,20 +173,24 @@ pub(crate) fn is_local(addr: &TransportAddr) -> bool {
 }
 
 /// Whether `conn` has a path now that `allowed` takes.
-pub(crate) fn runs_on(conn: &Connection, allowed: impl Fn(PathKind) -> bool) -> bool {
+pub(crate) fn runs_on(conn: &Connection, ours: &Ours, allowed: impl Fn(PathKind) -> bool) -> bool {
     let paths = conn.paths();
-    let mut kinds = paths.iter().map(|p| PathKind::of(p.remote_addr()));
+    let mut kinds = paths.iter().map(|p| ours.kind(p.remote_addr()));
     kinds.any(allowed)
 }
 
 /// Resolves once `conn` has lost its last path that `allowed` takes, with the
 /// reason. By then the connection is closed, so nothing more is sent or sent
 /// again, on any path (§5.2, step 3).
-pub(crate) async fn lost(conn: &Connection, allowed: impl Fn(PathKind) -> bool) -> Error {
+pub(crate) async fn lost(
+    conn: &Connection,
+    ours: &Ours,
+    allowed: impl Fn(PathKind) -> bool,
+) -> Error {
     let mut events = conn.path_events();
     // A connection that ends says so itself.
     while conn.close_reason().is_none() {
-        if !runs_on(conn, &allowed) && conn.close_reason().is_none() {
+        if !runs_on(conn, ours, &allowed) && conn.close_reason().is_none() {
             conn.close(Close::Done.into(), b"");
             return Error::NoRoute("the last one was lost");
         }
@@ -191,13 +205,14 @@ pub(crate) async fn lost(conn: &Connection, allowed: impl Fn(PathKind) -> bool) 
 /// time, or the connection ended.
 pub(crate) async fn reached(
     conn: &Connection,
+    ours: &Ours,
     within: Duration,
     allowed: impl Fn(PathKind) -> bool,
 ) -> bool {
     let found = async {
         let mut events = conn.path_events();
         loop {
-            if runs_on(conn, &allowed) {
+            if runs_on(conn, ours, &allowed) {
                 return true;
             }
             if events.next().await.is_none() {
@@ -235,33 +250,41 @@ mod tests {
     async fn a_session_waits_only_so_long_for_a_path_it_may_use() {
         let (dialled, _accepted, _nodes) = pair().await;
         let direct = |p| matches!(p, PathKind::LanDirect | PathKind::OtherDirect);
-        assert!(reached(&dialled, CONTROL_PATH, direct).await);
+        assert!(reached(&dialled, &Ours::default(), CONTROL_PATH, direct).await);
         let relay = |p| p == PathKind::PrivateRelay;
-        assert!(!reached(&dialled, Duration::from_millis(100), relay).await);
+        let short = Duration::from_millis(100);
+        assert!(!reached(&dialled, &Ours::default(), short, relay).await);
     }
 
     #[test]
-    fn a_relay_is_public_and_an_address_is_as_near_as_it_is() {
-        let of = |addr: TransportAddr| PathKind::of(&addr);
+    fn a_relay_is_public_unless_listed_and_an_address_is_as_near_as_it_is() {
+        let ours = Ours {
+            relays: ["https://mine.example".parse().unwrap()].into(),
+            ..Ours::default()
+        };
+        let of = |addr: TransportAddr| ours.kind(&addr);
         let ip = |text: &str| of(TransportAddr::Ip(text.parse().unwrap()));
         assert_eq!(ip("127.0.0.1:1"), PathKind::LanDirect);
         assert_eq!(ip("192.0.2.7:1"), PathKind::OtherDirect);
         assert_eq!(ip("100.64.0.1:1"), PathKind::OtherDirect);
-        let relay = TransportAddr::Relay("https://relay.example/".parse().unwrap());
-        assert_eq!(of(relay), PathKind::PublicRelay);
+        let relay = |url: &str| of(TransportAddr::Relay(url.parse().unwrap()));
+        assert_eq!(relay("https://relay.example/"), PathKind::PublicRelay);
+        assert_eq!(relay("https://mine.example/"), PathKind::PrivateRelay);
     }
 
     #[test]
     fn only_a_policy_this_peer_can_keep_is_honoured() {
-        let honours = |relayless, theirs| {
+        let honours_as = |policy, relayless, theirs| {
             let mut hello = Hello::ours(None);
             hello.route_policy = theirs;
             let ours = Ours {
+                policy,
                 relayless,
                 ..Ours::default()
             };
             ours.honours(&hello)
         };
+        let honours = |relayless, theirs| honours_as(RoutePolicy::Auto, relayless, theirs);
         for policy in [
             RoutePolicy::Auto,
             RoutePolicy::DirectOnly,
@@ -271,16 +294,19 @@ mod tests {
         }
         assert!(!honours(false, RoutePolicy::PrivateOnly));
         assert!(honours(true, RoutePolicy::PrivateOnly), "no relay at all");
+        let private = RoutePolicy::PrivateOnly;
+        assert!(honours_as(private, false, private), "only its own relays");
     }
 
     #[tokio::test]
     async fn a_connection_without_an_allowed_path_is_closed_at_once() {
         let (dialled, accepted, _nodes) = pair().await;
-        let gone = lost(&accepted, |path| path == PathKind::PrivateRelay);
+        let ours = Ours::default();
+        let gone = lost(&accepted, &ours, |path| path == PathKind::PrivateRelay);
         assert!(matches!(gone.await, Error::NoRoute(_)));
         assert!(accepted.open_uni().await.is_err());
         dialled.closed().await;
-        let over = lost(&dialled, |_| false);
+        let over = lost(&dialled, &ours, |_| false);
         let over = n0_future::time::timeout(Duration::from_millis(100), over).await;
         assert!(over.is_err(), "it ended for another reason");
     }

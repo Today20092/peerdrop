@@ -20,7 +20,7 @@ description: Send files directly to another machine, or fetch or receive them, w
 1. `peerdrop send ./report.pdf ./photos --to inbox.secret`
 2. Done when `state` is `arrived`: the receiver has checked and saved every item. An item is one file, text or empty folder. Anything else is not delivered.
 
-Add `--local` when the transfer must stay on this network: it goes straight to the addresses in the link, with no relay. A link can name a VPN address: `--route local_only` refuses that too. `--route direct_only` allows other networks but never a relay. `fetch` and `serve` have both options.
+Add `--local` when the transfer must stay on this network: it goes straight to the addresses in the link, with no relay. A link can name a VPN address: `--route local_only` refuses that too. `--route direct_only` allows other networks but never a relay. `--route private_only` allows only the servers named with `--relay` and `--lookup`, never a public one. `fetch` and `serve` have these options too. `path` in the reply says which way it went.
 
 The command blocks until the end, up to `--timeout` (1h). Run it once and wait. If your shell stops commands sooner, give a shorter time, such as `--timeout 9m`, and go on with `retry`.
 
