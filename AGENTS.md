@@ -13,6 +13,7 @@ An open protocol that sends files straight between two programs, with a Rust lib
 | Change a command | `crates/peerdrop-cli/src/`, then the guide in `docs/commands.md` |
 | See what is built and what waits | `docs/roadmap.md` |
 | Try the command and its skill on agents | `docs/protocol/agent-trials.md` |
+| Have a fresh agent build a peer from the documents | `docs/protocol/agent-build-trial.md` |
 
 ## The check
 

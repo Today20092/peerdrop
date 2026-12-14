@@ -155,7 +155,7 @@ Every failed check says what to do next:
 }
 ```
 
-**Version 2 is not finished, so no peer passes yet as `full-peer` or `agent-cli`.** A rule with `later` in the matrix waits for the ticket that builds it, and is `unsupported` until the kit can check it.
+A rule with `later` in the matrix waits for the ticket that builds it, and is `unsupported` until the kit can check it.
 
 ### Write an adapter
 

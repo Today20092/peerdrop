@@ -81,6 +81,11 @@ def test_a_peer_that_remembers_nothing_is_no_broken_one():
     assert {c["reason"] for c in report["checks"] if c["status"] == "unsupported"} == {FORGETFUL}
 
 
+def test_a_peer_may_come_back_on_another_port():
+    code, report = broken("moves", "minimal-receiver", "recovery.a_partial*")
+    assert (code, report["summary"]["pass"]) == (0, 1), report["checks"]
+
+
 def test_a_token_may_be_refused_before_the_peer_dials():
     code, report = broken("refuses_a_token", "minimal-sender", "scenario.a_token_is_not_dropped_for_a_minimal_peer")
     assert (code, report["summary"]["pass"]) == (0, 1), report["checks"]

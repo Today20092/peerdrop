@@ -141,6 +141,8 @@ class AdapterRun(Run):
         if self.adapter:
             adapter, self.adapter = self.adapter, None
             await adapter.crash()
+            for connection in self.connections.values():  # or iroh looks for a new port only after 30 s
+                connection.conn.close(0, b"")
 
     def fail(self, error):
         if self.adapter and not self.trouble.done():

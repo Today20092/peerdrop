@@ -220,10 +220,10 @@ This is the whole v2.0 registry. A capability is **negotiated** if both lists ho
 
 A peer MUST NOT send a message or field of a capability that is not negotiated. The receiver does not ignore one, because the rest would then mean something else: a `cancel` of one item would stop them all.
 
-- `auth` in an `offer` or `fetch`: `decline` with `"token_invalid"`. **It is never read as a request without `auth`.**
+- `auth` in an `offer`, or in a `fetch` where `fetch` is negotiated: `decline` with `"token_invalid"`. **It is never read as a request without `auth`.**
 - `manifest`, `page_index`, `first_item`, `snapshot_blake3`, `total_pages`, `item_ids` and `ranges`: malformed. So is a message type of that capability.
 
-A minimal peer checks for these fields too. In `hello`, `challenge` and `max_concurrent_transfers` without their capability are ignored.
+A minimal peer checks for these fields too. In `hello`, `challenge` and `max_concurrent_transfers` without their capability are ignored, but a value that the schema forbids is still malformed.
 
 ### 4.4 Fail closed, and experiments
 
@@ -590,7 +590,7 @@ The receiver sends `complete` when every offered item has a result. After `accep
 }
 ```
 
-It names every offered item exactly once. A missing, repeated or foreign item is malformed. In a paged result, §6.5 says the same over all pages.
+It names every offered item exactly once. A missing, repeated or foreign item is malformed. In a paged result, §6.5 says the same over all pages. Without pages, the sender offers only what leaves room for the longest `complete`, with every item `"failed"` as `"hash_mismatch"`, in effective `max_list_bytes`. A receiver MAY decline more with `"too_large"`.
 
 | `status` | Meaning |
 | --- | --- |

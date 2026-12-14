@@ -55,6 +55,17 @@ def forgetful():
     Adapter.open = open
 
 
+def moves():
+    """Not broken: it comes back on another port."""
+    opened = Adapter.open
+
+    async def open(self, side, home, **more):
+        (Path(home) / "port").unlink(missing_ok=True)
+        return await opened(self, side, home, **more)
+
+    Adapter.open = open
+
+
 def claims_a_download():
     """It hands its files to a browser, and still says `saved` (§6.8)."""
 
@@ -81,5 +92,5 @@ def no_adapter():
 
 
 if __name__ == "__main__":
-    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, writes_over, forgetful, claims_a_download, refuses_a_token, no_adapter)}[sys.argv[1]]()
+    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, writes_over, forgetful, moves, claims_a_download, refuses_a_token, no_adapter)}[sys.argv[1]]()
     asyncio.run(serve(Adapter()))
