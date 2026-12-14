@@ -4,6 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::wire::MAX_INTEGER;
 
+/// The chunk group of every Bao tree is 16 KiB, for good: no limit, and not
+/// negotiated.
+pub const BAO_CHUNK_LOG: u8 = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
     pub max_control_bytes: u64,

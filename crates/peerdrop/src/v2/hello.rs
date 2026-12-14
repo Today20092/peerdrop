@@ -1,11 +1,12 @@
-//! The greeting, and what both peers can do (§4.1, §4.3).
+//! The greeting (§4.1).
 
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as ValueError;
 use serde::{Deserialize, Serialize};
 
 use super::frame::object;
-use super::{Limits, PROTOCOL, RoutePolicy};
+use super::identity::shown;
+use super::{Labels, Limits, PROTOCOL, RoutePolicy, capability};
 use crate::wire::{DeviceKind, Profile, valid_digest};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,8 +30,9 @@ pub struct Hello {
 }
 
 impl Hello {
-    /// This peer's own. An acceptor gives no profile, unless it would also
-    /// answer this peer's `probe` with one.
+    /// This peer's own. `None` leaves every label out: an acceptor does, unless
+    /// it would also answer this peer's `probe` with a profile, and so do both
+    /// sides of a meeting by code until the code is confirmed.
     #[must_use]
     pub fn ours(profile: Option<&Profile>) -> Self {
         let label = |text: &String| text.chars().take(256).collect();
@@ -40,7 +42,7 @@ impl Hello {
             app_version: None,
             device_name: profile.map(|p| label(&p.device_name)),
             device_kind: profile.map(|p| kind_name(p.device_kind).to_owned()),
-            capabilities: Vec::new(),
+            capabilities: capability::ours(),
             limits: Limits::OURS,
             route_policy: RoutePolicy::Auto,
             challenge: None,
@@ -49,15 +51,17 @@ impl Hello {
 
     /// How the peer describes itself, fit to show.
     #[must_use]
-    pub fn profile(&self) -> Profile {
-        let kind = self.device_kind.as_deref().unwrap_or_default();
-        let kind = DeviceKind::deserialize(IntoDeserializer::<ValueError>::into_deserializer(kind));
-        Profile {
-            app: self.app.clone().unwrap_or_default(),
-            device_name: self.device_name.clone().unwrap_or_default(),
-            device_kind: kind.unwrap_or_default(),
+    pub fn labels(&self) -> Labels {
+        let kind = |kind: &str| {
+            let kind = IntoDeserializer::<ValueError>::into_deserializer(kind);
+            DeviceKind::deserialize(kind).unwrap_or_default()
+        };
+        Labels {
+            app: shown(self.app.as_ref()),
+            app_version: shown(self.app_version.as_ref()),
+            device_name: shown(self.device_name.as_ref()),
+            device_kind: self.device_kind.as_deref().map(kind),
         }
-        .cleaned()
     }
 
     pub(crate) fn valid(&self) -> bool {
@@ -76,8 +80,8 @@ impl Hello {
             && self.capabilities.iter().all(capability)
             && self.limits.valid()
             && self.challenge.as_deref().is_none_or(valid_digest)
-            && (!has("token") || self.challenge.is_some())
-            && (!has("multi_transfer") || self.limits.max_concurrent_transfers.is_some())
+            && (!has(capability::TOKEN) || self.challenge.is_some())
+            && (!has(capability::MULTI_TRANSFER) || self.limits.max_concurrent_transfers.is_some())
     }
 }
 

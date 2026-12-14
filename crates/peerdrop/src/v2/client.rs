@@ -1,10 +1,13 @@
 //! The side that connects.
 
+use std::time::Duration;
+
 use iroh::endpoint::Connection;
 
+use super::route::{CONTROL_PATH, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
-use super::{Close, Hello, Item, Limits, Message, Offer};
+use super::{Close, Hello, Item, Message, Negotiated, Offer, PathKind, capability};
 use crate::client::SendOptions;
 use crate::control::Error;
 use crate::send::{Outgoing, SendReport, sources};
@@ -16,29 +19,27 @@ use crate::wire::Profile;
 pub struct Session {
     conn: Connection,
     control: Control,
-    theirs: Hello,
-    /// What binds both peers (§4.5).
-    limits: Limits,
+    negotiated: Negotiated,
 }
 
 impl Session {
-    /// Greets the other peer. `profile` is how this one shows itself.
+    /// Greets the other peer. `profile` is how this one shows itself. `None`
+    /// names neither it nor its device, as a meeting by code needs (§4.1).
     pub async fn open(conn: Connection, profile: Option<&Profile>) -> Result<Self, Error> {
         match alone(&conn, greet(&conn, profile)).await {
-            Ok((control, theirs)) => Ok(Self {
+            Ok((control, negotiated)) => Ok(Self {
                 conn,
                 control,
-                limits: Limits::OURS.effective(&theirs.limits),
-                theirs,
+                negotiated,
             }),
             Err(error) => Err(close(&conn, error)),
         }
     }
 
-    /// What the other peer said about itself and what it can do.
+    /// Who the other peer is, and what both can do, take and allow.
     #[must_use]
-    pub fn theirs(&self) -> &Hello {
-        &self.theirs
+    pub fn negotiated(&self) -> &Negotiated {
+        &self.negotiated
     }
 
     /// Offers `items` and sends what the receiver takes.
@@ -55,10 +56,8 @@ impl Session {
         token: Option<&Secret>,
         options: SendOptions,
     ) -> Result<SendReport, Error> {
-        if token.is_some() {
-            return Err(close(&self.conn, Error::Unsupported("access by token")));
-        }
-        let offer = self.offer(&items, options.delivery_id.clone());
+        let ready = self.ready(token).await;
+        let offer = ready.and_then(|()| self.offer(&items, options.delivery_id.clone()));
         let offer = match offer {
             Ok(offer) => offer,
             Err(error) => return Err(close(&self.conn, error)),
@@ -68,7 +67,7 @@ impl Session {
             control: &mut self.control,
             offer,
             sources: sources(items),
-            limits: self.limits,
+            limits: *self.negotiated.limits(),
             retry: options.delivery_id.is_some(),
             answer_within: options.answer_within,
             cancel: options.cancel,
@@ -86,6 +85,15 @@ impl Session {
         Ok(report)
     }
 
+    /// Whether the session can do all that the operation needs (§4.4).
+    async fn ready(&self, token: Option<&Secret>) -> Result<(), Error> {
+        if token.is_some() {
+            self.negotiated.require(capability::TOKEN)?;
+        }
+        let routes = self.negotiated.routes();
+        route(&self.conn, PAYLOAD_PATH, |path| routes.payload_on(path)).await
+    }
+
     fn offer(&self, items: &[Outgoing], delivery_id: Option<String>) -> Result<Offer, Error> {
         let invalid = || Error::Invalid("these items can't be offered as they are".into());
         let items = items.iter().map(|outgoing| Item::try_from(&outgoing.item));
@@ -94,15 +102,18 @@ impl Session {
         if !offer.valid() || offer.contradicts_itself() {
             return Err(invalid());
         }
-        send::fits(&offer, &self.limits)?;
+        send::fits(&offer, self.negotiated.limits())?;
         Ok(offer)
     }
 }
 
-async fn greet(conn: &Connection, profile: Option<&Profile>) -> Result<(Control, Hello), Error> {
+async fn greet(
+    conn: &Connection,
+    profile: Option<&Profile>,
+) -> Result<(Control, Negotiated), Error> {
     let mut control = Control::open(conn).await?;
-    let hello = Message::Hello(Hello::ours(profile));
-    control.say(&hello).await?;
+    let ours = Hello::ours(profile);
+    control.say(&Message::Hello(ours.clone())).await?;
     let theirs = match control.reply().await? {
         Message::Hello(theirs) => theirs,
         Message::Decline(decline) if decline.transfer_id.is_none() => {
@@ -111,10 +122,27 @@ async fn greet(conn: &Connection, profile: Option<&Profile>) -> Result<(Control,
         _ => return Err(Error::Unexpected),
     };
     if !theirs.route_policy.honoured() {
-        return Err(Error::Unsupported("a route that both devices allow"));
+        return Err(NO_ROUTE);
     }
-    control.greeted(&Limits::OURS.effective(&theirs.limits));
-    Ok((control, theirs))
+    let negotiated = Negotiated::new(conn.remote_id(), ours, theirs);
+    let routes = negotiated.routes();
+    route(conn, CONTROL_PATH, |path| routes.control_on(path)).await?;
+    control.greeted(&negotiated);
+    Ok((control, negotiated))
+}
+
+const NO_ROUTE: Error = Error::Unsupported("a route that both devices allow");
+
+async fn route(
+    conn: &Connection,
+    within: Duration,
+    allowed: impl Fn(PathKind) -> bool,
+) -> Result<(), Error> {
+    if reached(conn, within, allowed).await {
+        return Ok(());
+    }
+    // It may be that there is no connection at all any more.
+    Err(conn.close_reason().map_or(NO_ROUTE, Error::connection))
 }
 
 /// Ends the connection for `error`, and returns it.

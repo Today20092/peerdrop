@@ -94,16 +94,17 @@ impl Node {
         Session::open(conn, self.id()).await
     }
 
-    /// [`connect`](Self::connect) over PeerDrop v2, and greets as `profile`.
+    /// [`connect`](Self::connect) over PeerDrop v2, and greets as `profile`,
+    /// or without any label if that is `None`.
     /// A peer that speaks only v1 can't be reached this way.
     pub async fn connect_v2(
         &self,
         link: &Link,
         within: Duration,
-        profile: &Profile,
+        profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
         let conn = self.dial(link, within, v2::ALPN).await?;
-        v2::Session::open(conn, Some(profile)).await
+        v2::Session::open(conn, profile).await
     }
 
     async fn dial(&self, link: &Link, within: Duration, alpn: &[u8]) -> Result<Connection, Error> {

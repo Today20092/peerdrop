@@ -8,6 +8,7 @@ mod common;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
-use peerdrop::wire::{DeclineReason, Status};
+use peerdrop::wire::{DeclineReason, Profile, Status};
 use peerdrop::{
     Canceller, Error, FetchOptions, FolderOptions, Node, SendEnd, SendOptions, SendReport,
     from_paths,
@@ -117,6 +118,15 @@ fn hex(text: &Value) -> Vec<u8> {
 
 fn digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
+}
+
+/// Keeps the addresses where a `local_only` script can be: not those of a VPN.
+fn on_the_lan(mut link: Link) -> Link {
+    link.addrs.retain(|addr| match addr.ip() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    });
+    link
 }
 
 /// One connection of the script's, and its control stream.
@@ -424,7 +434,7 @@ impl Script {
         if let Entry::Vacant(new) = self.peers.entry(peer) {
             new.insert(node(None).await);
         }
-        let link = self.receiver().link(Mode::Push, None).await;
+        let link = on_the_lan(self.receiver().link(Mode::Push, None).await);
         let mut to = iroh::EndpointAddr::new(link.peer.parse().unwrap());
         for addr in &link.addrs {
             to = to.with_ip_addr(*addr);
@@ -689,7 +699,7 @@ impl Script {
         let fetching = with["fetch"] == true;
         let mode = if fetching { Mode::Pull } else { Mode::Push };
         let secret = token.map(|t| t.secret);
-        let link = initiator.script.link(mode, secret).await;
+        let link = on_the_lan(initiator.script.link(mode, secret).await);
         let (me, state) = (initiator.node.clone(), initiator.state.clone());
         let delivery_id = with["delivery"].as_str().map(str::to_owned);
         initiator.canceller = Canceller::default();
@@ -699,6 +709,7 @@ impl Script {
         let v2 = self.v2;
         let pipe = with["pipe"].as_object().cloned().unwrap_or_default();
         let guarded = (with["token"] == true).then(Secret::generate);
+        let labels = (with["labels"] != false).then(profile);
         initiator.run = Some(tokio::spawn(async move {
             if v2 {
                 let paths = names.iter().map(|name| dir.join(name.as_str().unwrap()));
@@ -713,7 +724,7 @@ impl Script {
                     cancel,
                     ..SendOptions::default()
                 };
-                return sent_v2(&me, &link, items, guarded, options).await;
+                return sent_v2(&me, &link, labels, items, guarded, options).await;
             }
             if fetching {
                 let options = FetchOptions {
@@ -781,13 +792,14 @@ async fn sent(
 async fn sent_v2(
     me: &Node,
     link: &Link,
+    labels: Option<Profile>,
     items: Vec<peerdrop::Outgoing>,
     token: Option<Secret>,
     options: SendOptions,
 ) -> Value {
     let names: Vec<_> = items.iter().map(|o| o.item.path.clone().unwrap()).collect();
     let session = async {
-        let session = me.connect_v2(link, SOON, &profile()).await?;
+        let session = me.connect_v2(link, SOON, labels.as_ref()).await?;
         session.send(items, token.as_ref(), options).await
     };
     match session.await {
