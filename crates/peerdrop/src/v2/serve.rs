@@ -432,10 +432,14 @@ impl Serving<'_> {
     }
 
     async fn probe(&mut self) -> Result<(), Error> {
-        let nearby = find_local_path(&mut self.nearby).await;
         let peer = self.conn.remote_id().to_string();
         // One that was unpaired is kept out, also where a stranger is not.
         let trusted = self.host.state().peer(&peer)?;
+        // A paired one is shown the host from anywhere (§9.1).
+        let nearby = match trusted.as_ref().is_some_and(|p| p.trust == Trust::Paired) {
+            true => *self.nearby.borrow(),
+            false => find_local_path(&mut self.nearby).await,
+        };
         let shown = match trusted.is_some_and(|p| p.trust == Trust::Revoked) {
             true => None,
             false => self.host.profile(&peer, nearby),
@@ -810,9 +814,10 @@ impl Serving<'_> {
     ) -> Result<Asked<Accepted>, Error> {
         let peer = negotiated.peer().to_string();
         let name = negotiated.labels().device_name.unwrap_or_default();
-        let nearby = match ways.token {
-            None if !self.fetching => find_local_path(&mut self.nearby).await,
-            _ => *self.nearby.borrow(),
+        // Only a stranger may be refused for being elsewhere (§9.1).
+        let nearby = match self.stranger(ways.token, ways.paired) {
+            true => find_local_path(&mut self.nearby).await,
+            false => *self.nearby.borrow(),
         };
         let incoming = Incoming {
             key_changed: self.host.state().key_changed(&name, &peer)?,

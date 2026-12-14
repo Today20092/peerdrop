@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{SOON, files_in, until};
+use common::{Receiver, SOON, files_in, until};
+use iroh::endpoint::{Connection, RelayMode, presets};
+use iroh::{Endpoint, EndpointAddr, RelayUrl, SecretKey};
+use iroh_relay::server::{RelayConfig, ServerConfig};
 use n0_future::boxed::BoxFuture;
 use n0_future::future::FutureExt;
 use n0_future::join_all;
@@ -24,7 +27,7 @@ use peerdrop::v2::{
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
     Accepted, Error, Events, Folder, FolderOptions, Host, Incoming, Node, NodeOptions, Outgoing,
-    ReceiveReport, SendOptions, SendReport,
+    ReceiveReport, SendOptions, SendReport, Server,
 };
 use serde_json::Value;
 
@@ -725,5 +728,126 @@ async fn a_pairing_and_a_token_are_two_ways_in() {
         let before = asked();
         assert!(unauthorized(&hi(None).await) && invalid(&hi(Some(&token)).await));
         assert_eq!(asked(), before);
+    }
+}
+
+/// Faster than iroh looks for paths again.
+const PROMPTLY: Duration = Duration::from_secs(3);
+
+/// An endpoint with `key` that has only a relay, so nothing of it is ever local,
+/// or only its sockets.
+async fn endpoint(key: [u8; 32], relay: Option<&RelayUrl>) -> Endpoint {
+    let builder = Endpoint::builder(presets::Minimal)
+        .secret_key(SecretKey::from_bytes(&key))
+        .alpns(vec![v2::ALPN.to_vec()]);
+    let builder = match relay {
+        Some(relay) => builder
+            .relay_mode(RelayMode::custom([relay.clone()]))
+            .clear_ip_transports(),
+        None => builder.relay_mode(RelayMode::Disabled),
+    };
+    builder.bind().await.unwrap()
+}
+
+async fn relay() -> (iroh_relay::server::Server, RelayUrl) {
+    let mut config = ServerConfig::default();
+    config.relay = Some(RelayConfig::new(([127, 0, 0, 1], 0)));
+    let server = iroh_relay::server::Server::spawn(config).await.unwrap();
+    let url = format!("http://{}", server.http_addr().unwrap());
+    (server, url.parse().unwrap())
+}
+
+/// Both ends of a connection from `guest` to `host`.
+async fn join(guest: &Endpoint, host: &Endpoint, relay: Option<&RelayUrl>) -> [Connection; 2] {
+    let mut to = EndpointAddr::new(host.id());
+    match relay {
+        Some(relay) => to = to.with_relay_url(relay.clone()),
+        None => {
+            let sockets = host.bound_sockets();
+            let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+            to = to.with_ip_addr(([127, 0, 0, 1], port).into());
+        }
+    }
+    let accepted = async { host.accept().await.unwrap().await.unwrap() };
+    let (dialled, accepted) = tokio::join!(guest.connect(to, v2::ALPN), accepted);
+    [dialled.unwrap(), accepted]
+}
+
+/// Sends a text over `conn`, whose other end `server` serves for `host`.
+async fn say_hi([dialled, accepted]: [Connection; 2], server: &Server, host: &dyn Host) {
+    let (me, them) = (accepted.remote_id(), dialled.remote_id().to_string());
+    let sending = async {
+        let session = v2::Session::open(dialled, me.to_string(), Some(&common::profile())).await;
+        let items = vec![v2::from_text("hi")];
+        let sent = session.unwrap().send(items, None, SendOptions::default());
+        assert!(sent.await.unwrap().arrived());
+    };
+    let (served, ()) = tokio::join!(server.serve(accepted, &them, host), sending);
+    served.unwrap();
+}
+
+/// Where it is decides nothing for it, so its person isn't kept waiting.
+#[tokio::test]
+async fn the_person_is_asked_at_once_about_a_paired_peer_that_is_far_away() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    let id = guest.node.id();
+    host.open(PairBy::Qr);
+    let answers = &host.person.answers;
+    answers
+        .lock()
+        .unwrap()
+        .insert(id.clone(), Answer::default());
+    let link = host.link().await;
+    let pairing = guest.node.pair(&link, SOON, guest.state(), None).await;
+    let (profile, how) = (guest.person.profile(), PairAs::default());
+    let paired = pairing.unwrap().confirm(guest.state(), &profile, how).await;
+    paired.unwrap();
+    until("the host knows", || host.trusts().contains(&id)).await;
+    tokio::join!(host.node.close(), guest.node.close());
+
+    let (_relay, url) = relay().await;
+    let (near, far) = tokio::join!(
+        endpoint(host.key, Some(&url)),
+        endpoint(guest.key, Some(&url))
+    );
+    *host.person.to_offers.lock().unwrap() = "yes".into();
+    let conn = join(&far, &near, Some(&url)).await;
+    let server = Server::default();
+    let hi = say_hi(conn, &server, &*host.person);
+    tokio::time::timeout(PROMPTLY, hi).await.expect("no wait");
+    assert!(!host.person.asked.lock().unwrap()[0].is_nearby());
+    tokio::join!(near.close(), far.close());
+}
+
+/// iroh looks for the local path only every 5 s, so a person who sends again
+/// would wait for the rest of them.
+#[tokio::test]
+async fn a_peer_that_was_here_a_moment_ago_is_nearby_at_once_and_no_other_is() {
+    let receiver = Receiver::start(true).await;
+    let host = &receiver.host;
+    let (_relay, url) = relay().await;
+    let (key, server) = (fresh_key(), Server::default());
+    let (home, guest) = tokio::join!(endpoint(fresh_key(), None), endpoint(key, None));
+    say_hi(join(&guest, &home, None).await, &server, &**host).await;
+    assert!(host.offers.lock().unwrap()[0].is_nearby());
+
+    let (home_far, guest_far, other) = tokio::join!(
+        endpoint(fresh_key(), Some(&url)),
+        endpoint(key, Some(&url)),
+        endpoint(fresh_key(), Some(&url)),
+    );
+    let again = say_hi(
+        join(&guest_far, &home_far, Some(&url)).await,
+        &server,
+        &**host,
+    );
+    tokio::time::timeout(PROMPTLY, again)
+        .await
+        .expect("no wait");
+    assert!(host.offers.lock().unwrap()[1].is_nearby());
+    say_hi(join(&other, &home_far, Some(&url)).await, &server, &**host).await;
+    assert!(!host.offers.lock().unwrap()[2].is_nearby());
+    for endpoint in [home, guest, home_far, guest_far, other] {
+        endpoint.close().await;
     }
 }
