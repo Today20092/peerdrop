@@ -79,6 +79,17 @@ struct Kept {
     /// Cancelled by name (v2 §6.7): no later attempt takes it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dropped: bool,
+    /// Where it was saved ([`place`]), so that no later file of the delivery
+    /// replaces it. Records of earlier versions have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
+}
+
+/// What a path is remembered by. Two that some system takes for one have the
+/// same.
+fn place(path: &Path) -> String {
+    let path = crate::path::fold(&path.to_string_lossy());
+    data_encoding::HEXLOWER.encode(&blake3::hash(path.as_bytes()).as_bytes()[..16])
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,6 +127,8 @@ struct Noted {
     blake3: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dropped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
 }
 
 impl Record {
@@ -175,6 +188,7 @@ impl Record {
                     kept.result = noted.result;
                     kept.blake3 = noted.blake3.or(kept.blake3.take());
                     kept.dropped |= noted.dropped;
+                    kept.place = noted.place;
                 }
             }
         }
@@ -260,6 +274,10 @@ pub(crate) struct Intents {
     waiting: Mutex<(Vec<String>, u64)>,
     /// How many are on disk. Held while writing.
     written: Mutex<u64>,
+    /// The [`place`]s of what earlier attempts saved, and the last one that each
+    /// item of this attempt was about to get.
+    before: HashSet<String>,
+    now: Mutex<HashMap<String, String>>,
 }
 
 impl Intents {
@@ -328,7 +346,16 @@ impl Intent {
             blake3: digest.to_hex().to_string(),
             path: path.to_string_lossy().into_owned(),
         });
+        lock(&intents.now).insert(id.clone(), place(path));
         intents.add(line.map_err(StateError::new)?)
+    }
+
+    /// Whether an earlier attempt at this delivery saved another of its files
+    /// under this name. Then it must not be replaced (v2 §6.3).
+    #[must_use]
+    pub fn saved_before(&self, path: &Path) -> bool {
+        let before = self.0.as_ref().map(|(intents, ..)| &intents.before);
+        before.is_some_and(|before| !before.is_empty() && before.contains(&place(path)))
     }
 }
 
@@ -346,6 +373,7 @@ pub(crate) struct Journal {
 
 impl Journal {
     fn new(state: &Arc<State>, key: &Key, record: Record) -> Self {
+        let places = record.items.iter().filter_map(|kept| kept.place.clone());
         Self {
             state: state.clone(),
             key: key.clone(),
@@ -354,6 +382,8 @@ impl Journal {
                 key: key.intents(),
                 waiting: Mutex::default(),
                 written: Mutex::default(),
+                before: places.collect(),
+                now: Mutex::default(),
             }),
             record,
             unwritten: Vec::new(),
@@ -370,7 +400,11 @@ impl Journal {
             return Ok(());
         }
         kept.result = Some(result.clone());
+        kept.place = lock(&self.intents.now)
+            .remove(&result.id)
+            .filter(|_| result.arrived());
         self.unwritten.push(Noted {
+            place: kept.place.clone(),
             id: result.id.clone(),
             result: kept.result.clone(),
             blake3: kept.blake3.clone(),
@@ -618,7 +652,9 @@ impl State {
                 continue;
             }
             let saved = ItemResult::new(&intended.id, Status::Saved);
+            let place = place(Path::new(&intended.path));
             if intended.done().await {
+                lock(&journal.intents.now).insert(saved.id.clone(), place);
                 journal.note_file(&saved, &digest)?;
             }
         }
@@ -706,6 +742,7 @@ impl State {
                             id: item.id.clone(),
                             result: None,
                             dropped: false,
+                            place: None,
                         })
                         .collect(),
                 }
