@@ -11,11 +11,11 @@ use super::send::{self, Run};
 use super::session::{Control, alone, broken};
 use super::{
     Auth, Close, Code, Direction, Hello, Item, Message, Negotiated, Offer, PairedPeer, PathKind,
-    Proof, capability, meet,
+    Proof, capability, meet, status,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::client::Probed;
-use crate::client::SendOptions;
+use crate::client::{Answer, SendOptions};
 use crate::control::{Canceller, Error, follow, unless};
 use crate::send::{Outgoing, SendReport, sources};
 use crate::state::State;
@@ -127,6 +127,25 @@ impl Session {
     #[must_use]
     pub fn negotiated(&self) -> &Negotiated {
         &self.negotiated
+    }
+
+    /// Asks what became of a delivery (§9.5). It changes nothing, costs nobody a
+    /// question, and leaves the session free for a [`send`](Self::send).
+    ///
+    /// An item that the answer leaves out is one that the receiver can't prove:
+    /// it stays unconfirmed, and a person decides about a second copy.
+    pub async fn check(&mut self, delivery_id: &str) -> Result<Answer, Error> {
+        self.negotiated.require(capability::DELIVERY)?;
+        let limits = *self.negotiated.limits();
+        let asking = status::ask(&mut self.control, delivery_id, &limits);
+        let answer = alone(&self.conn, asking).await;
+        answer.map_err(|error| close(&self.conn, error))
+    }
+
+    /// Ends a session that has nothing to send.
+    pub fn close(mut self) {
+        self.control.finish();
+        self.conn.close(Close::Done.into(), b"");
     }
 
     /// Offers `items` and sends what the receiver takes.

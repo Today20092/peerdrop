@@ -372,7 +372,11 @@ impl Session {
         }
         .go();
         let (outcome, path) = follow(&self.conn, &events, running).await;
-        journal.write()?;
+        // On an error, files may still be on their way.
+        match &outcome {
+            Ok(_) => journal.finish()?,
+            Err(_) => journal.write()?,
+        }
         let results = receive::results(&offer, &journal, &take);
         let mut report = ReceiveReport::new(&peer, &offer, &results);
         report.path = path;

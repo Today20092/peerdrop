@@ -270,3 +270,32 @@ async fn another_delivery_needs_the_persons_word() {
     assert_eq!(pair.got(), [file("a", b"edited")]);
     assert_eq!(uses(), 2);
 }
+
+/// The peer that fetches dies around the final name of the file (§9.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fetch_after_a_crash_makes_no_second_file_and_is_paid_once() {
+    let content = noise(100_000);
+    for fault in [BEFORE_THE_NAME, BEFORE_THE_NOTE, AFTER_THE_NOTE] {
+        let mut pair = Pair::new(&[("a", &content)]).await;
+        let token = pair.token(|t| {
+            (t.max_uses, t.max_total_bytes) = (Some(1), Some(100_000));
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let (me, link) = (pair.me.clone(), pair.link(Some(&token)).await);
+        let (state, to) = (
+            Arc::new(state_in(dir.path(), Some(fault))),
+            pair.to.path().to_owned(),
+        );
+        let died = tokio::spawn(async move {
+            let secret = link.token.as_ref();
+            fetch_v2(&me, &link, secret, &state, &to, carried_on()).await
+        });
+        assert!(!matches!(died.await, Ok(Ok(report)) if report.arrived()));
+        pair.state = Arc::new(state_in(dir.path(), None));
+        let report = pair.fetch(Some(&token), carried_on()).await.unwrap();
+        assert!(report.arrived(), "{report:?}");
+        assert_eq!(pair.got(), [file("a", &content)]);
+        assert_eq!(pair.sharer.host.state.uses(&token.id()).unwrap(), 1);
+        assert_eq!(pair.bytes_used(&token), 100_000);
+    }
+}

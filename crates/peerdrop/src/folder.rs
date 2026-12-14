@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 
+use crate::delivery::Intent;
 use crate::dir::{Dir, Unpublished, taken};
 use crate::parts::{Opened, PartReader, PartWriter, Stored, read_at, write_at, write_pairs};
 use crate::path::{fit, fold, local_parts, numbered};
@@ -322,7 +323,13 @@ impl Delivery {
     }
 
     /// Gives a finished file its name, or "name (2)" when that is taken.
-    fn publish(&self, from: &Unpublished, item: &Item, path: &str) -> io::Result<()> {
+    fn publish(
+        &self,
+        from: &Unpublished,
+        item: &Item,
+        path: &str,
+        intent: &Intent,
+    ) -> io::Result<()> {
         let mut parts = self.names(path, true)?;
         let name = parts.pop().ok_or_else(|| io::Error::other("no name"))?;
         let (folder, below) = self.folders(&parts)?;
@@ -335,22 +342,35 @@ impl Delivery {
             if !lock(&self.taken).insert(fold(&to.to_string_lossy())) {
                 continue;
             }
+            let replace = n == 1 && replace;
+            let target = self.root.join(to);
+            // Only saves a write for each name that is taken: publishing tells.
+            if !replace && fs::symlink_metadata(&target).is_ok() {
+                continue;
+            }
+            intent.publish_as(&target).map_err(io::Error::other)?;
             // Fails where a folder has the name.
-            let replaced = n == 1 && replace && from.publish(folder, &name, true).is_ok();
+            let replaced = replace && from.publish(folder, &name, true).is_ok();
             if !replaced {
                 match from.publish(folder, &name, false) {
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                     done => done?,
                 }
             }
-            lock(&self.saved).insert(item.id.clone(), self.root.join(to));
+            lock(&self.saved).insert(item.id.clone(), target);
             return Ok(());
         }
         Err(io::ErrorKind::AlreadyExists.into())
     }
 
     /// Everything from the last byte to the final name.
-    fn finish(&self, file: &Unpublished, item: &Item, path: &str) -> io::Result<()> {
+    fn finish(
+        &self,
+        file: &Unpublished,
+        item: &Item,
+        path: &str,
+        intent: &Intent,
+    ) -> io::Result<()> {
         // First, as it changes the time. Nobody sees the file without it.
         if !file.mark()? {
             self.unmarked.store(true, Ordering::Relaxed);
@@ -362,15 +382,17 @@ impl Delivery {
         }
         // "Saved" lets the sender delete its copy: it must be on disk.
         file.file.sync_all()?;
-        self.publish(file, item, path)
+        self.publish(file, item, path, intent)
     }
 
+    /// shortcut: a crash in here leaves the text unknown; give it an
+    /// [`Intent`] if v1 texts, the only ones, still matter then.
     fn save_text(&self, item: &Item) -> io::Result<()> {
         let file = self.open_partial(item, 0)?;
         let text = item.text.as_deref().unwrap_or_default();
         let done = (&file.file)
             .write_all(text.as_bytes())
-            .and_then(|()| self.finish(&file, item, "message.txt"));
+            .and_then(|()| self.finish(&file, item, "message.txt", &Intent::default()));
         if done.is_err() {
             let _ = file.remove();
         }
@@ -621,11 +643,11 @@ impl ItemWriter for Writer {
         }))
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(blocking(move || {
             let Self { file, item, .. } = &*self;
             let path = item.path.as_deref().unwrap_or_default();
-            let done = self.delivery.finish(file, item, path);
+            let done = self.delivery.finish(file, item, path, &intent);
             if done.is_err() {
                 let _ = file.remove();
             }
@@ -744,7 +766,7 @@ impl PartWriter for Parts {
         }))
     }
 
-    fn commit(self: Arc<Self>) -> BoxFuture<ItemResult> {
+    fn commit(self: Arc<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         let this = self.0.clone();
         // Closed before the sender hears of it.
         drop(self);
@@ -752,7 +774,7 @@ impl PartWriter for Parts {
             let PartsOf { file, item, .. } = &*this;
             file.sparse(false);
             let path = item.path.as_deref().unwrap_or_default();
-            let done = this.delivery.finish(file, item, path);
+            let done = this.delivery.finish(file, item, path, &intent);
             if done.is_err() {
                 let _ = file.remove();
             }
@@ -945,7 +967,7 @@ mod tests {
             Err(reason) => return ItemResult::failed(&item.id, reason),
         };
         match writer.write(Bytes::copy_from_slice(bytes)).await {
-            Ok(()) => writer.commit().await,
+            Ok(()) => writer.commit(Intent::default()).await,
             Err(reason) => {
                 writer.discard().await;
                 ItemResult::failed(&item.id, reason)
@@ -1231,7 +1253,10 @@ mod tests {
         let mut held = fs::File::options();
         let held = held.write(true).create(true).truncate(false).share_mode(4);
         let held = held.open(stream).unwrap();
-        assert_eq!(writer.commit().await.reason, Some(FailReason::NotSaved));
+        assert_eq!(
+            writer.commit(Intent::default()).await.reason,
+            Some(FailReason::NotSaved)
+        );
         drop(held);
         assert!(!dir.path().join("two.exe").exists());
     }
@@ -1399,7 +1424,7 @@ mod tests {
         let mut writer = to.open(&item, 0).await.unwrap();
         writer.write(Bytes::from_static(b"x")).await.unwrap();
         assert!(!fits(&folder, STEP).await, "it has taken a step");
-        assert_eq!(writer.commit().await.status, Status::Saved);
+        assert_eq!(writer.commit(Intent::default()).await.status, Status::Saved);
         assert!(fits(&folder, STEP + 1).await);
     }
 
