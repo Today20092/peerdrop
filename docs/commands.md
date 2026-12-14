@@ -51,6 +51,24 @@ It is done when `state` is `arrived`: the receiver has checked and saved every f
 
 That is a shortened reply. The real one also lists every item.
 
+## Send with a spoken code (experiment)
+
+**Nobody outside this project has reviewed the cryptography of this yet.** It is off unless you turn it on, and the options may change. Use a link for anything that matters.
+
+On the machine that receives:
+
+```sh
+peerdrop serve --inbox ./inbox --experimental-code
+```
+
+It prints a code such as `417-abandon-zebra-useful`. Say it to the other person, for example on the phone. It works once, for ten minutes, and for three tries. On the other machine, on the same network, type the code after this starts:
+
+```sh
+peerdrop send ./report.pdf --experimental-code -
+```
+
+Both machines then show the same six-digit `number`. Compare it, and answer with `peerdrop approve ID` on the machine that receives.
+
 ## Share files for a program to fetch
 
 This link allows one thing as well: to fetch `album`.
