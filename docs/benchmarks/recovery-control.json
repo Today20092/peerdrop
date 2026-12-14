@@ -1,0 +1,626 @@
+{
+  "baselines": {
+    "v1-prefix-resume": [
+      {
+        "blake3_equal": true,
+        "cut": "none",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 0
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "none",
+        "peak_ram_bytes": {
+          "receiver": 24735744,
+          "sender": 23703552
+        },
+        "recovery_seconds": null,
+        "udp_sent_bytes": 107524224,
+        "wall_seconds": 1.376,
+        "wire_retransmitted_bytes": 0
+      },
+      {
+        "blake3_equal": true,
+        "cut": "1%",
+        "disk_reread_bytes": {
+          "receiver": 1048544,
+          "sender": 1048576
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 24952832,
+          "sender": 25153536
+        },
+        "recovery_seconds": 31.13,
+        "udp_sent_bytes": 107715184,
+        "wall_seconds": 31.341,
+        "wire_retransmitted_bytes": 32
+      },
+      {
+        "blake3_equal": true,
+        "cut": "1%",
+        "disk_reread_bytes": {
+          "receiver": 1048544,
+          "sender": 1048576
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 24489984,
+          "sender": 25051136
+        },
+        "recovery_seconds": 36.994,
+        "udp_sent_bytes": 107636132,
+        "wall_seconds": 37.087,
+        "wire_retransmitted_bytes": 32
+      },
+      {
+        "blake3_equal": true,
+        "cut": "1%",
+        "disk_reread_bytes": {
+          "receiver": 1048544,
+          "sender": 1048576
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 23683072,
+          "sender": 23830528
+        },
+        "recovery_seconds": 1.501,
+        "udp_sent_bytes": 107644048,
+        "wall_seconds": 1.574,
+        "wire_retransmitted_bytes": 32
+      },
+      {
+        "blake3_equal": true,
+        "cut": "50%",
+        "disk_reread_bytes": {
+          "receiver": 52428768,
+          "sender": 52428800
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 24203264,
+          "sender": 24297472
+        },
+        "recovery_seconds": 35.702,
+        "udp_sent_bytes": 107626127,
+        "wall_seconds": 36.378,
+        "wire_retransmitted_bytes": 32
+      },
+      {
+        "blake3_equal": true,
+        "cut": "50%",
+        "disk_reread_bytes": {
+          "receiver": 52428768,
+          "sender": 52428800
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 24084480,
+          "sender": 25202688
+        },
+        "recovery_seconds": 31.23,
+        "udp_sent_bytes": 107646989,
+        "wall_seconds": 32.161,
+        "wire_retransmitted_bytes": 32
+      },
+      {
+        "blake3_equal": true,
+        "cut": "50%",
+        "disk_reread_bytes": {
+          "receiver": 52428768,
+          "sender": 52428800
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 24154112,
+          "sender": 23662592
+        },
+        "recovery_seconds": 0.891,
+        "udp_sent_bytes": 107655629,
+        "wall_seconds": 1.429,
+        "wire_retransmitted_bytes": 32
+      },
+      {
+        "blake3_equal": true,
+        "cut": "99%",
+        "disk_reread_bytes": {
+          "receiver": 103808992,
+          "sender": 103809024
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 24162304,
+          "sender": 24088576
+        },
+        "recovery_seconds": 35.255,
+        "udp_sent_bytes": 107662889,
+        "wall_seconds": 36.162,
+        "wire_retransmitted_bytes": 32
+      },
+      {
+        "blake3_equal": true,
+        "cut": "99%",
+        "disk_reread_bytes": {
+          "receiver": 103808992,
+          "sender": 103809024
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 23875584,
+          "sender": 23801856
+        },
+        "recovery_seconds": 30.656,
+        "udp_sent_bytes": 107686774,
+        "wall_seconds": 31.586,
+        "wire_retransmitted_bytes": 32
+      },
+      {
+        "blake3_equal": true,
+        "cut": "99%",
+        "disk_reread_bytes": {
+          "receiver": 103808992,
+          "sender": 103809024
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 23572480,
+          "sender": 23752704
+        },
+        "recovery_seconds": 1.095,
+        "udp_sent_bytes": 107680025,
+        "wall_seconds": 2.263,
+        "wire_retransmitted_bytes": 32
+      },
+      {
+        "blake3_equal": true,
+        "cut": "eof-before-save",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 0
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 23576576,
+          "sender": 24113152
+        },
+        "recovery_seconds": 15.744,
+        "udp_sent_bytes": 107651369,
+        "wall_seconds": 16.833,
+        "wire_retransmitted_bytes": 0
+      },
+      {
+        "blake3_equal": true,
+        "cut": "eof-before-save",
+        "disk_reread_bytes": {
+          "receiver": 104857600,
+          "sender": 104857600
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 23396352,
+          "sender": 24875008
+        },
+        "recovery_seconds": 30.565,
+        "udp_sent_bytes": 107631529,
+        "wall_seconds": 31.442,
+        "wire_retransmitted_bytes": 0
+      },
+      {
+        "blake3_equal": true,
+        "cut": "eof-before-save",
+        "disk_reread_bytes": {
+          "receiver": 104857600,
+          "sender": 104857600
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 24133632,
+          "sender": 25034752
+        },
+        "recovery_seconds": 0.473,
+        "udp_sent_bytes": 107693500,
+        "wall_seconds": 1.433,
+        "wire_retransmitted_bytes": 0
+      },
+      {
+        "blake3_equal": true,
+        "cut": "saved-before-complete",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 0
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 23801856,
+          "sender": 23937024
+        },
+        "recovery_seconds": 15.21,
+        "udp_sent_bytes": 107651842,
+        "wall_seconds": 17.322,
+        "wire_retransmitted_bytes": 0
+      },
+      {
+        "blake3_equal": true,
+        "cut": "saved-before-complete",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 0
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 23556096,
+          "sender": 24018944
+        },
+        "recovery_seconds": 34.358,
+        "udp_sent_bytes": 107604315,
+        "wall_seconds": 35.534,
+        "wire_retransmitted_bytes": 0
+      },
+      {
+        "blake3_equal": true,
+        "cut": "saved-before-complete",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 0
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 23556096,
+          "sender": 23838720
+        },
+        "recovery_seconds": 0.338,
+        "udp_sent_bytes": 107681454,
+        "wall_seconds": 2.659,
+        "wire_retransmitted_bytes": 0
+      }
+    ],
+    "v2-restart-from-zero": [
+      {
+        "blake3_equal": true,
+        "cut": "none",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 0
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "none",
+        "peak_ram_bytes": {
+          "receiver": 23674880,
+          "sender": 25055232
+        },
+        "recovery_seconds": null,
+        "udp_sent_bytes": 107569021,
+        "wall_seconds": 1.511,
+        "wire_retransmitted_bytes": 0
+      },
+      {
+        "blake3_equal": true,
+        "cut": "1%",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 1048576
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 23879680,
+          "sender": 25419776
+        },
+        "recovery_seconds": 31.164,
+        "udp_sent_bytes": 108824808,
+        "wall_seconds": 31.745,
+        "wire_retransmitted_bytes": 1048576
+      },
+      {
+        "blake3_equal": true,
+        "cut": "1%",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 1048576
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 24252416,
+          "sender": 25034752
+        },
+        "recovery_seconds": 36.183,
+        "udp_sent_bytes": 108692035,
+        "wall_seconds": 36.293,
+        "wire_retransmitted_bytes": 1048576
+      },
+      {
+        "blake3_equal": true,
+        "cut": "1%",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 1048576
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 23703552,
+          "sender": 23814144
+        },
+        "recovery_seconds": 1.075,
+        "udp_sent_bytes": 108746730,
+        "wall_seconds": 1.185,
+        "wire_retransmitted_bytes": 1048576
+      },
+      {
+        "blake3_equal": true,
+        "cut": "50%",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 52428800
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 25493504,
+          "sender": 24313856
+        },
+        "recovery_seconds": 31.843,
+        "udp_sent_bytes": 161441987,
+        "wall_seconds": 32.395,
+        "wire_retransmitted_bytes": 52428800
+      },
+      {
+        "blake3_equal": true,
+        "cut": "50%",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 52428800
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 24551424,
+          "sender": 25346048
+        },
+        "recovery_seconds": 31.209,
+        "udp_sent_bytes": 161392700,
+        "wall_seconds": 31.813,
+        "wire_retransmitted_bytes": 52428800
+      },
+      {
+        "blake3_equal": true,
+        "cut": "50%",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 52428800
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 25739264,
+          "sender": 23908352
+        },
+        "recovery_seconds": 1.281,
+        "udp_sent_bytes": 161361427,
+        "wall_seconds": 1.729,
+        "wire_retransmitted_bytes": 52428800
+      },
+      {
+        "blake3_equal": true,
+        "cut": "99%",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 103809024
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 24014848,
+          "sender": 25063424
+        },
+        "recovery_seconds": 36.188,
+        "udp_sent_bytes": 214094186,
+        "wall_seconds": 37.252,
+        "wire_retransmitted_bytes": 103809024
+      },
+      {
+        "blake3_equal": true,
+        "cut": "99%",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 103809024
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 25874432,
+          "sender": 25264128
+        },
+        "recovery_seconds": 39.865,
+        "udp_sent_bytes": 214132422,
+        "wall_seconds": 41.007,
+        "wire_retransmitted_bytes": 103809024
+      },
+      {
+        "blake3_equal": true,
+        "cut": "99%",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 103809024
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 25317376,
+          "sender": 23842816
+        },
+        "recovery_seconds": 2.043,
+        "udp_sent_bytes": 214011080,
+        "wall_seconds": 3.031,
+        "wire_retransmitted_bytes": 103809024
+      },
+      {
+        "blake3_equal": true,
+        "cut": "eof-before-save",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 104857600
+        },
+        "duplicate_files": 1,
+        "files": 2,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 26226688,
+          "sender": 24952832
+        },
+        "recovery_seconds": 18.166,
+        "udp_sent_bytes": 215165982,
+        "wall_seconds": 19.361,
+        "wire_retransmitted_bytes": 104857600
+      },
+      {
+        "blake3_equal": true,
+        "cut": "eof-before-save",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 104857600
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 26263552,
+          "sender": 23826432
+        },
+        "recovery_seconds": 34.527,
+        "udp_sent_bytes": 215079378,
+        "wall_seconds": 36.621,
+        "wire_retransmitted_bytes": 104857600
+      },
+      {
+        "blake3_equal": true,
+        "cut": "eof-before-save",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 104857600
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 24666112,
+          "sender": 25268224
+        },
+        "recovery_seconds": 1.201,
+        "udp_sent_bytes": 215083049,
+        "wall_seconds": 2.451,
+        "wire_retransmitted_bytes": 104857600
+      },
+      {
+        "blake3_equal": true,
+        "cut": "saved-before-complete",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 104857600
+        },
+        "duplicate_files": 1,
+        "files": 2,
+        "killed": "sender",
+        "peak_ram_bytes": {
+          "receiver": 26165248,
+          "sender": 25141248
+        },
+        "recovery_seconds": 16.437,
+        "udp_sent_bytes": 215151234,
+        "wall_seconds": 17.787,
+        "wire_retransmitted_bytes": 104857600
+      },
+      {
+        "blake3_equal": true,
+        "cut": "saved-before-complete",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 104857600
+        },
+        "duplicate_files": 1,
+        "files": 2,
+        "killed": "receiver",
+        "peak_ram_bytes": {
+          "receiver": 26337280,
+          "sender": 24653824
+        },
+        "recovery_seconds": 44.011,
+        "udp_sent_bytes": 215150246,
+        "wall_seconds": 45.22,
+        "wire_retransmitted_bytes": 104857600
+      },
+      {
+        "blake3_equal": true,
+        "cut": "saved-before-complete",
+        "disk_reread_bytes": {
+          "receiver": 0,
+          "sender": 104857600
+        },
+        "duplicate_files": 1,
+        "files": 2,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 25079808,
+          "sender": 25108480
+        },
+        "recovery_seconds": 6.723,
+        "udp_sent_bytes": 215163165,
+        "wall_seconds": 10.163,
+        "wire_retransmitted_bytes": 104857600
+      }
+    ]
+  },
+  "build": {
+    "arch": "x86_64",
+    "optimised": true,
+    "os": "windows"
+  },
+  "input": {
+    "blake3": "a1a2b3eeebbab3b8b7b36a2da438131d817a6e692d7a0f9dfa8fa232f8392f68",
+    "bytes": 104857600,
+    "files": 1
+  }
+}

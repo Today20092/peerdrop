@@ -32,7 +32,7 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 
 | Issue | Ticket | Blocked by | Track / Gate | Outcome |
 |---|---|---|---|---|
-| `#20` | Build a recovery benchmark | `#8` | v2.0 · Agent | Deterministic fault-injection harness comparing existing v1 prefix-resume control vs. v2 restart-from-zero baseline, measuring wire bytes and disk reread bytes separately. |
+| `#20` | Build a recovery benchmark | `#8` | v2.0 · Agent | Deterministic fault-injection harness comparing existing v1 prefix-resume control vs. v2 restart-from-zero baseline, measuring wire bytes and disk reread bytes separately. [Results](benchmarks/recovery.md). |
 | `#21` | Resume across desktop restarts | `#20` | v2.0 · Agent | Durable atomic checkpoints bound to strong content identity (detecting same-length edits), sparse-extent storage checks, startup disk validation, and bounded crash retention cleanup. |
 | `#22` | Verify and repair ranges | `#9`, `#21` | v2.0 · Agent | `PDD2` `mode=1` `bao-tree` (`chunk_log=4`) verified ranges, honest two-path recovery (committed-root Bao vs. uncommitted first-pass), streamed ~0.39% outboard (~195 MB/50 GB) budgeted in storage, sparse repair, and concurrent range streams. |
 | `#23` | Pause, cancel and retry selected items | `#9`, `#13`, `#21` | v2.0 · Agent | Wire `pause` (preserving partials) and `cancel` with bounded multi-frame `item_ids`, fresh-attempt resume via `delivery_id`, commit/cancel precedence, and session-rate-limited `progress` with separate deadlines. |
