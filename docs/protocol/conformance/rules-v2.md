@@ -92,7 +92,7 @@ Made from [`rules-v2.json`](rules-v2.json) by `kit.py --write-docs`. [The guide]
 | `delivery.no_second_copy` | 9.4 | A retry of a delivery saves no second copy, and a changed item is a conflict. Needs `delivery` | – | may | **must** | may | **must** | Not yet: #24 |
 | `delivery.check` | 9.5 | delivery_check is answered with the stored results, only for the peer that sent them. Needs `delivery` | may | may | **must** | may | **must** | Not yet: #24 |
 | `link.read` | 10.1 | A link is read exactly, and a broken one is refused | **must** | may | **must** | **must** | **must** | `vector.link.*` |
-| `link.policy` | 10.1 | Only the hints that the route policy allows are used | **must** | may | **must** | **must** | **must** | By hand: Capture the traffic for a link with r, a and h hints (#13) |
+| `link.policy` | 10.1 | Only the hints that the route policy allows are used | **must** | may | **must** | **must** | **must** | `vector.link_hints.*`, By hand: Capture the traffic for a link with r, a and h hints (#13) |
 | `nearby.private` | 10.2 | A peer that does not show itself answers a probe with not_discoverable | – | **must** | **must** | – | **must** | `scenario.a_probe_shows_nothing_to_strangers` |
 | `nearby.advertise` | 10.2 | A peer that shows itself advertises v=2 without names, and answers probe with its profile | may | may | may | – | may | Not yet: #12 |
 | `extensions.off` | 11 | Extensions stay off unless a user turns them on, and are never claimed in a report | **must** | **must** | **must** | **must** | **must** | `experiments.*` |

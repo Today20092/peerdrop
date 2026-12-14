@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
+from peerdrop_py.v2 import link as v2
 
 SENT = "kit"  # the id of the one transfer that it starts
 
@@ -50,7 +51,8 @@ class Adapter:
         serving = await self.start("serve", "--local", *show, *cap)
         ready = json.loads(await serving.stdout.readline())
         self.tasks.append(asyncio.create_task(self.listen(serving)))
-        link = rules.parse_link(ready["link"])
+        link = ready["link"]
+        link = v2.parse(link) if link.startswith("peerdrop://v2/") else rules.parse_link(link)
         return {"peer_id": link.peer, "addresses": link.addrs}
 
     async def listen(self, serving):
@@ -70,7 +72,7 @@ class Adapter:
         if pipe and paths:
             raise Unsupported("`peerdrop send` takes a pipe or files, not both")
         link = Path(self.home).with_name("kit.link")
-        link.write_text(rules.format_link(rules.Link(peer_id, "push", [], addresses, token)))
+        link.write_text(v2.write(rules.Link(peer_id, "push", [], addresses, token)))
         what = ["--stdin", pipe["name"]] if pipe else paths
         with open(pipe["file"] if pipe else os.devnull, "rb") as stdin:
             self.sent = delivery_id or SENT

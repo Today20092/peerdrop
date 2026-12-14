@@ -860,7 +860,9 @@
       "section": "§10.1",
       "rule": "Only the hints that the route policy allows are used",
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
-      "checks": [],
+      "checks": [
+        "vector.link_hints.*"
+      ],
       "by_hand": "Capture the traffic for a link with r, a and h hints (#13)"
     },
     {

@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+from dataclasses import asdict
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -9,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import identity, route
+from peerdrop_py.v2 import identity, link, route
 from peerdrop_py.v2.send import push
 
 
@@ -44,12 +45,12 @@ class Adapter:
             answer.set_result(accept)
 
     async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels):
-        link = rules.Link(peer_id, "push", [], addresses, token)
+        to = rules.Link(peer_id, "push", [], addresses, token)
         pipe = pipe and (pipe["name"], open(pipe["file"], "rb", buffering=0))
         about = {} if labels else {"about": {}}
 
         async def work():
-            out = await push(self.peer, link, paths, pipe=pipe, delivery=delivery_id, **about)
+            out = await push(self.peer, to, paths, pipe=pipe, delivery=delivery_id, **about)
             ends = {
                 i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "")
                 for i in out["items"]
@@ -66,6 +67,14 @@ class Adapter:
 
     async def vector(self, kind, input):
         match kind:
+            case "link":
+                try:
+                    return asdict(link.parse(input["link"]))
+                except ValueError:
+                    return {"invalid": True}
+            case "link_hints":
+                mine = link.allowed(link.parse(input["link"]), route.POLICIES[input["policy"]])
+                return {k: getattr(mine, k) for k in ("relays", "addrs", "hosts")}
             case "fingerprint":
                 return {"fingerprint": identity.fingerprint(input["peer_id"])}
             case "labels":

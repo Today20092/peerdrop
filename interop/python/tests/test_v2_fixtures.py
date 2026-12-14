@@ -7,13 +7,14 @@ import struct
 import pytest
 from peerdrop_py.rules import Malformed
 from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, route
+from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header, read_header
 from peerdrop_py.v2.negotiated import Negotiated, Unsupported
 from test_fixtures import FOLDER, cases, reader
 
-CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES = (
+CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS = (
     json.loads((FOLDER / f"{n}-v2.json").read_text("utf-8"))
-    for n in ("control", "data", "limits", "paths", "hello", "fingerprints", "routes")
+    for n in ("control", "data", "limits", "paths", "hello", "fingerprints", "routes", "links")
 )
 OURS = hello.frame_limits(hello.OURS)
 # What the baseline does not have (§4.3).
@@ -226,3 +227,65 @@ def test_paths():
 def test_contradictions(one, other, wrong):
     items = [{"kind": kind, "path": path} for kind, path in (one, other)]
     assert offer.contradicts_itself(items) == wrong
+
+
+# --- links (§10.1) ---
+
+
+def hints(link) -> dict:
+    return {k: vars(link)[k] for k in ("relays", "addrs", "hosts")}
+
+
+@cases(LINKS["valid"])
+def test_link(case):
+    link = links.parse(case["link"])
+    assert vars(link) == {k: v for k, v in case.items() if k != "link"}
+    assert links.parse(links.write(link)) == link
+
+
+@cases(LINKS["invalid"])
+def test_bad_link(case):
+    with pytest.raises(ValueError):
+        links.parse(case["link"])
+
+
+@cases(LINKS["qr"])
+def test_link_for_a_qr_code(case):
+    link = links.parse(case["link"])
+    assert links.write(link) == case["link"]
+    assert links.qr(link) == case["qr"]
+    assert case["qr"] is None or len(case["qr"]) <= links.QR_BYTES
+
+
+@pytest.mark.parametrize("case", LINKS["routes"], ids=lambda c: c["policy"])
+def test_hints_that_a_policy_allows(case):
+    link = links.allowed(links.parse(case["link"]), route.POLICIES[case["policy"]])
+    assert hints(link) == {k: case[k] for k in ("relays", "addrs", "hosts")}
+
+
+def test_a_link_leaves_out_what_no_reader_takes():
+    bare = links.write(links.parse("peerdrop://v2/" + "ab" * 32))
+    mine = links.parse(bare)
+    mine.relays, mine.hosts = ["http://relay.example/"], ["192.0.2.7:4000"]
+    mine.addrs = ["[fe80::1%eth0]:4000"]
+    assert links.write(mine) == links.qr(mine) == bare
+
+
+@pytest.mark.parametrize("policy", route.POLICIES)
+def test_a_name_is_looked_up_only_if_the_policy_allows(policy, monkeypatch):
+    asked = []
+
+    async def getaddrinfo(self, name, port, **kw):
+        asked.append(name)
+        if name == "gone.example":
+            raise OSError
+        return [(0, 0, 0, "", ("192.168.1.9", port)), (0, 0, 0, "", ("2001:db8::9", port, 0, 0))]
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", getaddrinfo)
+    names = ["gone.example:1", "nas.example:4000"]
+    link = links.Link("ab" * 32, "push", [], ["192.168.1.5:1"], None, names)
+    got = asyncio.run(links.reachable(link, route.POLICIES[policy]))
+    looks = policy in ("auto", "direct_only")
+    assert asked == (["gone.example", "nas.example"] if looks else [])
+    found = ["192.168.1.9:4000", "[2001:db8::9]:4000"] if looks else []
+    assert got.addrs == ["192.168.1.5:1", *found]

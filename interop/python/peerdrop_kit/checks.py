@@ -209,6 +209,10 @@ def vectors():
         yield vector("link", f"valid_{number}", "§10.1", {"link": case["link"]}, read)
     for case in links["invalid"]:
         yield vector("link", slug(case["name"]), "§10.1", {"link": case["link"]}, wrong)
+    for number, case in enumerate(links["routes"], 1):
+        input = {k: case[k] for k in ("link", "policy")}
+        hints = {k: case[k] for k in ("relays", "addrs", "hosts")}
+        yield vector("link_hints", f"{number}_{case['policy']}", "§10.1", input, hints)
     for case in load("fingerprints")["cases"]:
         yield vector("fingerprint", case["peer_id"][:8], "§8.1", {"peer_id": case["peer_id"]}, {"fingerprint": case["fingerprint"]})
     for case in load("routes")["pairs"]:

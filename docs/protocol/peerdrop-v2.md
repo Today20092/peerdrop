@@ -951,15 +951,54 @@ peerdrop://v2/<endpoint_id>?m=<push|pull>&r=<relay>&a=<ip:port>&h=<host:port>#<t
 | `v2` | Any other version is refused |
 | `<endpoint_id>` | 64 lowercase hex characters |
 | `m` | `push` (default): the reader offers. `pull`: the reader fetches. At most once, also if both say the same |
-| `r` | Relay, an `https` URL. Repeatable |
-| `a` | IP address and port, such as `192.0.2.7:4000` or `[2001:db8::1]:4000`. Repeatable |
-| `h` | Host name and port. Repeatable. It is resolved only if the route policy allows (§5.1) |
+| `r` | Relay, an `https` URL in printable ASCII, without a user name. Repeatable |
+| `a` | IP address and port, such as `192.0.2.7:4000` or `[2001:db8::1]:4000`, without an IPv6 zone. Repeatable |
+| `h` | Host name and port, such as `nas.example:4000`. Repeatable. It is resolved only if the route policy allows (§5.1) |
 | `#<token>` | Token secret (§8.2). Its grant fits `m`. In the fragment, so that web servers and logs do not see it |
 
-- Values are percent-encoded UTF-8. A broken escape makes the link invalid. `+` is a plus sign. Ports are 1 to 65535.
+- Values are percent-encoded UTF-8, decoded once. A broken escape, or a value that is not UTF-8, makes the link invalid, also in a parameter the reader does not know. `+` is a plus sign. A writer leaves letters, digits and `-._~:/` as they are and encodes every other byte.
+- Names of parameters are never encoded. A `%` in a name makes the link invalid, because some readers would take `%6D` for a second `m`.
+- Ports are 1 to 65535, in digits, without a sign or a leading zero.
+- A host name has at most 253 characters: labels of 1 to 63 ASCII letters, digits and inner hyphens, with dots between them. Other scripts are written in their `xn--` form. The last label starts with a letter, so that nothing that a system could read as an IP address passes for a name.
 - Unknown parameters are ignored. Every `r`, `a` and `h` is a hint, and the reader uses only those that its route policy allows. A link without hints is valid.
-- **QR codes:** aim for 250 bytes or less. Keep the best one or two addresses and at most one relay. If the peer needs more hints than that, give the full link as text or a file.
-- **The whole link is a secret if it has a token.** Any app on a device can register the `peerdrop` scheme and read it (RFC 8252 §8.1). For access that matters, use an app link verified by the system, or import the link from a file. A web page that carries a link in its own fragment MUST load no script of others, and removes the fragment at once.
+- **Policy comes first.** A reader drops the hints that its own policy forbids **before** it resolves a name or dials, and then checks the addresses that the names gave in the same way. The DNS of the system is public lookup, so only `auto` and `direct_only` resolve an `h=` name with it. A name that is not found is no error while other hints are left. A reader SHOULD bound how many names it resolves and how long it waits.
+
+#### Links in a QR code
+
+A link in a QR code has at most 250 bytes. It keeps at most one relay and the best one or two direct hints, which are the `a` and `h` values. This order is recommended, and [`links-v2.json`](fixtures/links-v2.json) follows it:
+
+1. The best public hint: a name, or else a public address.
+2. The best private address.
+3. The other public and private ones, in turns.
+4. Addresses in `172.16.0.0/12` and `100.64.0.0/10`, which often belong to a container or a VPN.
+5. Loopback and link-local addresses.
+
+Take the first direct hint that fits, then the first relay that fits, then one more direct hint that fits. **If the peer has direct hints or relays and not one of each kind fits, there is no QR code.** Then give the full link as text or as a file. The full link always keeps every hint.
+
+#### Who can read a link
+
+**The whole link is a secret if it has a token.** Whoever reads it can use the grant.
+
+- **The `peerdrop` scheme proves nothing about the app that opens it.** Any app on a device can register the scheme, and the system may hand the link to that app without a word (RFC 8252 §8.1). The proof of §8.3 does not help here, because that app holds the secret.
+- **For access that matters**, use a link that the system ties to one app (Android App Links, iOS Universal Links), or save the link to a file, such as `inbox.secret`, and import it in the app. Short expiry and a single use limit the damage in every case.
+- Do not put a link with a token on a command line, in a log or in a diagnostic report.
+
+#### Links behind a web page
+
+```text
+https://example.app/receive#<encoded>
+```
+
+`<encoded>` is the whole `peerdrop://v2/...` link, percent-encoded once, with only letters, digits and `-._~` left as they are. A browser does not send the fragment to the server. The page that opens it:
+
+- MUST load no script, style, image or font of others, and no analytics. Its Content Security Policy starts from `default-src 'none'`.
+- MUST read the fragment and remove it from its address in its first script, before the rest of the page. It does the same when the fragment changes later.
+- MUST check that the result is a `peerdrop://v2/` link before it makes a button or an address of it, and MUST NOT store it or send it anywhere.
+- SHOULD open the app only when the person asks for it, as the scheme is as open here as anywhere else.
+
+[`receive.html`](../../interop/web/receive.html) is such a page in one file. Send `Content-Security-Policy: frame-ancestors 'none'` with it, which a page cannot say for itself, and make sure that your host adds no script.
+
+**What this does not protect:** whoever controls the site can change the page and read every later link. Extensions, the browser's own history and its synchronisation may have seen the address before the page removed the fragment. The app in which the link was sent has it too.
 
 ### 10.2 The local network
 
@@ -1040,7 +1079,8 @@ number = word mod 1000000, as 6 digits, written 000-000
 | [`fingerprints-v2.json`](fixtures/fingerprints-v2.json) | Fingerprints, with words that are passed over (§8.1) |
 | [`tokens-v2.json`](fixtures/tokens-v2.json) | `token_id`, proofs, and proofs used in the wrong place (§8) |
 | [`scenarios-v2.json`](fixtures/scenarios-v2.json) | Conversations of the baseline, for both roles: orders, cancels, close codes, and the streams of `data-v2.json` over a connection (§3 to §7). [The guide](conformance.md#write-a-runner-for-the-scenarios) explains the steps |
-| [`links-v2.json`](fixtures/links-v2.json), [`paths-v2.json`](fixtures/paths-v2.json) | §10.1 and §6.3 |
+| [`links-v2.json`](fixtures/links-v2.json) | Links to take and to refuse, the short link for a QR code or none, the hints that each policy leaves, and links behind a web page (§10.1) |
+| [`paths-v2.json`](fixtures/paths-v2.json) | Paths to take and to refuse (§6.3) |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

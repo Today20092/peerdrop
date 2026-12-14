@@ -24,7 +24,7 @@ uv run --project interop/python python interop/python/live.py --peer target/debu
 uv run --project interop/python python interop/python/live_v2.py --peer target/debug/peerdrop    # the same for version 2
 ```
 
-CI runs all of them on every change to the protocol.
+`python scripts/check.py` runs all of them except the version 1 `live.py`, and CI runs that command on every pull request.
 
 ## Write a runner for the scenarios
 
@@ -162,7 +162,7 @@ A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one o
 | `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token. `labels: false`: a meeting by code. Fields that do not apply are null |
 | `cancel` | `delivery_id` | The person stops the transfer |
 | `unfinished` | – | `files` and `bytes` of unfinished files on the disk now |
-| `vector` | `kind`, `input` | Computes one thing: `link`, `fingerprint`, `labels`, `route`, `snapshot`, `token` or `proof`. [`checks.py`](../../interop/python/peerdrop_kit/checks.py) has the fields. `{"invalid": true}` refuses the input |
+| `vector` | `kind`, `input` | Computes one thing: `link`, `link_hints`, `fingerprint`, `labels`, `route`, `snapshot`, `token` or `proof`. [`checks.py`](../../interop/python/peerdrop_kit/checks.py) has the fields. `{"invalid": true}` refuses the input |
 | `crash` | – | Ends your peer and the adapter at once, as a crash would. No answer. The end of stdin means the same |
 
 Two lines come by themselves, `asked` and `ended`:
