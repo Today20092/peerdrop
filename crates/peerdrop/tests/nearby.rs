@@ -99,16 +99,24 @@ async fn strangers_open_only_so_many_questions() {
     let push = receiver.link(Mode::Push, Some(&token)).await;
     let holder = node(None).await;
     let questions = async {
-        until("both were asked about", || asked() == 10).await;
+        until("all three were asked about", || asked() == 11).await;
         receiver.host.answer.send_replace(Some(Ok(())));
     };
     let (one, both): ([&Path; 1], [&Path; 2]) = ([&a], [&a, &b]);
-    let (with_token, again, ()) = tokio::join!(
+    let over_v2 = async {
+        let items = v2::from_paths(std::slice::from_ref(&b)).unwrap().items;
+        let session = holder.connect_v2(&link, SOON, Some(&profile())).await;
+        let token = Some(&token.secret);
+        let sending = session.unwrap().send(items, token, SendOptions::default());
+        sending.await.unwrap()
+    };
+    let (with_token, again, over_v2, ()) = tokio::join!(
         send(&holder, &push, &one, "d"),
         send_v2(&known, &link, &both, "known"),
+        over_v2,
         questions
     );
-    assert!(with_token.arrived() && again.arrived());
+    assert!(with_token.arrived() && again.arrived() && over_v2.arrived());
     // Every answer makes room for another question.
     while strangers.join_next().await.is_some() {}
     assert!(send(&node(None).await, &link, &[&a], "d").await.arrived());

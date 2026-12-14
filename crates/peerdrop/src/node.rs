@@ -184,7 +184,7 @@ impl Node {
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
-        v2::Session::open_on(conn, profile, self.route.clone()).await
+        v2::Session::open_on(conn, self.id(), profile, self.route.clone()).await
     }
 
     async fn dial_v2(&self, link: &Link, within: Duration) -> Result<Connection, Error> {

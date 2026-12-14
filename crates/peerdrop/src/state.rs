@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::delivery::Held;
+
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("the saved state could not be read or written: {0}")]
 pub struct StateError(pub String);
@@ -91,13 +93,7 @@ impl Files {
     /// half-written.
     pub fn open(dir: impl Into<std::path::PathBuf>) -> Result<Self> {
         let dir = dir.into();
-        std::fs::create_dir_all(&dir).map_err(StateError::new)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                .map_err(StateError::new)?;
-        }
+        crate::owner_only::create_dir(&dir).map_err(StateError::new)?;
         for entry in std::fs::read_dir(&dir).map_err(StateError::new)?.flatten() {
             let half = entry.path().extension().is_some_and(|e| e == "tmp");
             let written = entry.metadata().and_then(|m| m.modified());
@@ -136,11 +132,7 @@ impl Storage for Files {
         let temporary = self.0.join(name);
         let write = || {
             use std::io::Write;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options.open(&temporary)?;
+            let mut file = crate::owner_only::create_file(&temporary)?;
             file.write_all(value.as_bytes())?;
             // On disk before the rename, or a power cut can leave it empty.
             file.sync_all()?;
@@ -190,8 +182,12 @@ pub struct State {
     storage: Box<dyn Storage>,
     /// The deliveries an attempt is running for (§3.7).
     pub(crate) running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Token uses promised to a delivery that is not accepted yet (§3.4).
-    pub(crate) reserved: Mutex<HashMap<String, Vec<String>>>,
+    /// What is promised of each token to deliveries that are not accepted yet
+    /// (§3.4). Whoever counts or binds a token holds this meanwhile.
+    ///
+    /// shortcut: it holds off this process only, so one process answers for a
+    /// store; lock the store itself if several ever have to.
+    pub(crate) reserved: Mutex<HashMap<String, Vec<Held>>>,
     /// Held by each paged offer, which can be large (v2 §6.5).
     pub(crate) manifests: Arc<tokio::sync::Semaphore>,
     /// Held as well by those of strangers, so that some places stay free.

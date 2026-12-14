@@ -152,7 +152,9 @@ peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 
 ## Take access away
 
-`peerdrop token list` shows the permissions you gave. `peerdrop token revoke ID` ends one, and stops what it is transferring. In Waft, use **Settings > App access > Remove**.
+Give less in the first place. When you create a token, add `--uses 1`, `--max-total-bytes 1000000000`, `--first-peer` (a copy of the link is of no use once somebody used it) or `--peer PEER_ID`. The `peerdrop` command has a new id for each transfer. So from it, `--first-peer` allows one transfer and its retries, and `--peer` is for other programs.
+
+`peerdrop token list` shows the permissions you gave, and what is used of them. `peerdrop token revoke ID` ends one, and stops what it is transferring. In Waft, use **Settings > App access > Remove**.
 
 ## Give it to an AI agent
 

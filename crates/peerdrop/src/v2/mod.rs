@@ -31,6 +31,7 @@
 //! | `receive` | §6.2, §7.3 the file receiver |
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
+//! | `token` | §8.2, §8.3 proofs; the records and limits of §8.4 are `crate::token` |
 //! | `link` | §10.1 links, and which of their hints may be used |
 //! | `source` | files on this device as items |
 //! | `code` | §11.2 spoken codes, and the limit on guesses |
@@ -85,6 +86,7 @@ mod session;
 mod source;
 mod status;
 mod streams;
+mod token;
 mod trust;
 
 pub use accept::{Accept, AcceptItem, Decline};
@@ -116,6 +118,7 @@ pub use source::{from_paths, from_reader, from_text};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use streams::UNFINISHED;
+pub use token::{Direction, Proof, token_id};
 pub use trust::{PairAs, PairedPeer, Trust};
 
 /// The iroh binding's protocol name (§2.2).
