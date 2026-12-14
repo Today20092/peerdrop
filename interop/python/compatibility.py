@@ -94,8 +94,10 @@ def results(reports) -> str:
             # A rule may wait for the kit itself, and then no check of it says why.
             why = "; ".join(why) or rule["reason"]
             passed = sum(c["status"] == "pass" for c in mine)
+            # What a peer announces binds it, whatever its role.
+            level = "optional, announced" if capability and rule["level"] == "optional" else rule["level"]
             rows.append(
-                f"| `{rule['id']}` | {rules[rule['id']]['rule']} | {rule['level']} "
+                f"| `{rule['id']}` | {rules[rule['id']]['rule']} | {level} "
                 f"| **{rule['status']}** | {passed} of {len(mine)} | {why} |"
             )
         if rows:
