@@ -4,7 +4,10 @@
 use serde::{Deserialize, Serialize};
 
 use super::frame::code;
-use super::{Accept, Cancel, Complete, Decline, Hello, Offer, Progress, RangeRequest, capability};
+use super::{
+    Accept, Cancel, Complete, Decline, Hello, Offer, PakeConfirm, PakeShare, Progress,
+    RangeRequest, capability,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -19,6 +22,11 @@ pub enum Message {
     RangeRequest(RangeRequest),
     Cancel(Cancel),
     Complete(Complete),
+    /// Only with an experiment of §11.2. Elsewhere it is out of place.
+    #[serde(rename = "x-pake-share")]
+    PakeShare(PakeShare),
+    #[serde(rename = "x-pake-confirm")]
+    PakeConfirm(PakeConfirm),
 }
 
 /// The answer to a `probe`, of a peer that does not show itself (§10.2).
@@ -68,6 +76,8 @@ impl Message {
             Self::RangeRequest(request) => request.valid(),
             Self::Cancel(cancel) => cancel.valid(),
             Self::Complete(complete) => complete.valid(),
+            Self::PakeShare(share) => share.valid(),
+            Self::PakeConfirm(confirm) => confirm.valid(),
         }
     }
 }

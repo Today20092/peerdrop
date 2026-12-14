@@ -1,4 +1,6 @@
-"""Every conversation of scenarios.json and scenarios-v2.json. The script plays the other peer, and may break the rules."""
+"""Plays the conversations of scenarios.json and scenarios-v2.json. The script plays the other peer,
+and may break the rules. `Run` has this implementation as the peer under test, in this process.
+`remote.AdapterRun` puts any other program in its place."""
 
 import asyncio
 import io
@@ -10,8 +12,8 @@ import shutil
 import struct
 import time
 from contextlib import suppress
+from pathlib import Path
 
-import pytest
 from blake3 import blake3
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
@@ -20,13 +22,31 @@ from peerdrop_py.v2 import bao, route
 from peerdrop_py.v2 import frames as v2
 from peerdrop_py.v2 import send as v2_send
 from peerdrop_py.v2.data import Header
-from test_fixtures import FOLDER
 
+PROJECT = Path(__file__).resolve().parents[1]
+FOLDER = Path(os.environ.get("PEERDROP_FIXTURES") or PROJECT / "../../docs/protocol/fixtures")
 SCENARIOS, SCENARIOS_V2 = (
     json.loads((FOLDER / f"{n}.json").read_text("utf-8"))["scenarios"]
     for n in ("scenarios", "scenarios-v2")
 )
 PATIENCE = 40  # seconds; a dead connection takes 30 to notice
+
+
+class Mismatch(AssertionError):
+    """The peer did something else than the rule wants."""
+
+    def __init__(self, what, expected, actual):
+        super().__init__(f"{what}: expected {expected!r}, got {actual!r}")
+        self.what, self.expected, self.actual = what, expected, actual
+
+
+class Unheard(Mismatch):
+    """The connection went away without the peer's close code: lost in the network, or never sent."""
+
+
+def same(what, want, got):
+    if got != want:
+        raise Mismatch(what, want, got)
 
 
 def content(value) -> bytes:
@@ -37,10 +57,13 @@ def content(value) -> bytes:
     return bytes((i * 7 + i // 251) % 256 for i in range(value["pattern"]))
 
 
-async def wait_for(what, ready):
+async def wait_for(what, want, now, enough=None):
+    """Until `now()` is `want`, or `enough` takes it."""
+    enough = enough or (lambda got: got == want)
     end = time.monotonic() + PATIENCE
-    while not ready():
-        assert time.monotonic() < end, f"this never came: {what}"
+    while not enough(got := now()):
+        if time.monotonic() >= end:
+            raise Mismatch(f"{what} within {PATIENCE} s", want, got)
         await asyncio.sleep(0.02)
 
 
@@ -48,6 +71,13 @@ def on_the_lan(endpoint) -> list[str]:
     """Where a `local_only` script is, and not its VPN address."""
     addrs = endpoint.addr().direct_addresses()
     return [a for a in addrs if route.kind(a, True) == "lan_direct"]
+
+
+def shown(stream: bytes) -> str:
+    """A data stream in hex, without the middle of a long one."""
+    text = stream.hex()
+    short = text if len(text) < 400 else f"{text[:200]}...{text[-128:]}"
+    return f"{len(stream)} bytes: {short}"
 
 
 class Connection:
@@ -207,32 +237,39 @@ class Run:
             return await self.proof(self.connections[on], want, await self.id_of(on[0]))
         return {k: await self.value(i, on) for k, i in v.items()}
 
-    async def check(self, want, got, on):
+    async def check(self, want, got, on, at="message"):
         if want == "*":
-            assert got is not None
+            if got is None:
+                raise Mismatch(at, "any value", got)
         elif isinstance(want, str) and want.startswith("$"):
-            assert got is not None and self.names.setdefault(want[1:], got) == got
+            if got is None:
+                raise Mismatch(at, "any value", got)
+            same(at, self.names.setdefault(want[1:], got), got)
         elif isinstance(want, list) and want and isinstance(want[0], dict):
-            assert isinstance(got, list) and len(got) == len(want)
+            if not isinstance(got, list) or len(got) != len(want):
+                raise Mismatch(at, want, got)
             for item in want:
                 id = self.names.get(item["id"][1:], item["id"])
                 if id.startswith("$"):  # not met yet, so what it holds must tell
                     keys = {k: item[k] for k in ("path", "text") if k in item}
                 else:
                     keys = {"id": id}
-                same = [g for g in got if keys.items() <= g.items()]
-                assert len(same) == 1, f"not one item with {keys}"
-                await self.check(item, same[0], on)
+                alike = [g for g in got if keys.items() <= g.items()]
+                if len(alike) != 1:
+                    raise Mismatch(f"{at}, one item with {keys}", want, got)
+                await self.check(item, alike[0], on, f"{at} with {keys}")
         elif isinstance(want, dict) and not any(k.startswith("$") for k in want):
-            assert isinstance(got, dict)
+            if not isinstance(got, dict):
+                raise Mismatch(at, want, got)
             for key, field in want.items():
-                await self.check(field, got.get(key), on)
+                await self.check(field, got.get(key), on, f"{at}.{key}")
         else:
-            assert got == await self.value(want, on)
+            same(at, await self.value(want, on), got)
 
     async def hear(self, on):
         message = await self.connections[on].hear()
-        assert self.folder.name not in json.dumps(message), "a local path in a message"
+        if self.folder.name in json.dumps(message):
+            raise Mismatch("what a message tells", "no path of this device", message)
         return message
 
     async def stream(self, on, s):
@@ -306,9 +343,12 @@ class Run:
                 with suppress(iroh.IrohError):  # the receiver may stop it
                     await stream.write_all(bytes(out))
                     await stream.finish()
-            heard = await self.hear(on)
+            if not (heard := await self.hear(on)):
+                raise Mismatch("the word after the ranges", "a message", "the end")
             if heard["type"] == "range_request":
-                assert (heard["transfer_id"], heard["item_id"]) == (transfer, s["item"])
+                got = heard["transfer_id"], heard["item_id"]
+                if got != (transfer, s["item"]):
+                    raise Mismatch("what a range_request is for", [transfer, s["item"]], list(got))
                 asked = heard["ranges"]
             elif heard["type"] == "progress":
                 asked = []
@@ -337,14 +377,16 @@ class Run:
             want = self.range_stream(*ids, data, s["range"])
             if s.get("short"):
                 header = Header(*ids, *bao.span(s["range"], len(data)), 1).encode()
-                assert got.startswith(header) and len(got) < len(want)
-            else:
-                assert got == want
+                if not got.startswith(header) or len(got) >= len(want):
+                    raise Mismatch("a range cut short", f"{header.hex()}, then too little", shown(got))
+            elif got != want:
+                raise Mismatch("a range", shown(want), shown(got))
         elif s.get("short"):  # ended, not reset, and the receiver can tell
             start = self.header(*ids, 0, len(data))
-            assert got.startswith(start) and len(got) < len(whole(0))
-        elif not (s.get("or_whole") and got == whole(0)):
-            assert got == whole(s.get("offset", 0))
+            if not got.startswith(start) or len(got) >= len(whole(0)):
+                raise Mismatch("a stream cut short", f"{start.hex()}, then too little", shown(got))
+        elif got != whole(s.get("offset", 0)) and not (s.get("or_whole") and got == whole(0)):
+            raise Mismatch("the data stream", shown(whole(s.get("offset", 0))), shown(got))
 
     async def start(self, on, s):
         endpoint = await self.endpoint(on[0])
@@ -382,14 +424,20 @@ class Run:
             i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "")
             for i in out.get("items", ())
         }
-        assert ends == want.get("items", {})
-        assert out.get("declined") == want.get("declined"), out
-        assert out.get("cancelled", False) == want.get("cancelled", False)
+        same("how each item ended", want.get("items", {}), ends)
+        same("declined", want.get("declined"), out.get("declined"))
+        same("cancelled", want.get("cancelled", False), out.get("cancelled", False))
+
+    async def why_closed(self, on) -> str:
+        with suppress(TimeoutError):
+            async with asyncio.timeout(2):
+                return await self.connections[on].conn.closed()
+        return "of the control stream, with the connection still open"
 
     @staticmethod
     async def stopped(stream, code):
         async with asyncio.timeout(PATIENCE):
-            assert await stream.stopped() == code
+            same("the code a stream was stopped with", code, await stream.stopped())
 
     async def step(self, step):
         on = step.get("on", "a")
@@ -405,7 +453,7 @@ class Run:
                 await self.start(on, arg)
             case "say":
                 message = await self.value(arg, on)
-                if message["type"] == "offer":
+                if message.get("type") == "offer":
                     self.offered.add(on[0])
                 await connection.say(message)
             case "hear":
@@ -423,16 +471,25 @@ class Run:
                     delivery = message["delivery_id"]
                     await connection.say({"type": "delivery_check", "delivery_id": delivery})
                     message = await self.hear(on)
-                assert message, "the end came instead of a message"
+                if not message:
+                    raise Mismatch("message", arg, f"the end: {await self.why_closed(on)}")
+                if arg.get("type") not in (None, "*", message["type"]):
+                    raise Mismatch("message", arg, message)
                 await self.check(arg, message, on)
             case "closed" if arg is not True:
+                if message := await self.hear(on):
+                    want = f"the end, with code {arg}, and no message before it"
+                    raise Mismatch("the connection", want, message)
                 async with asyncio.timeout(PATIENCE):
                     reason = await connection.conn.closed()
                 # "closed by peer: 0", or with a reason "closed by peer: why (code 0)"
-                assert re.search(r"(\d+)\)?$", reason)[1] == str(arg), reason
-                assert await self.hear(on) is None
+                code = re.search(r"(\d+)\)?$", reason)
+                if not code:
+                    raise Unheard("the close code", str(arg), reason)
+                same("the close code", str(arg), code[1])
             case "closed":
-                assert await self.hear(on) is None
+                if message := await self.hear(on):
+                    raise Mismatch("the control stream", "its end, and no message before it", message)
             case "raw":
                 await connection.send.write_all(bytes.fromhex(arg))
             case "second":
@@ -448,7 +505,8 @@ class Run:
                     (self.folder / name).write_bytes(content(value))
             case "refused":
                 message = await self.hear(on)
-                assert message is None or message["type"] in ("decline", "cancel")
+                if message and message["type"] not in ("decline", "cancel"):
+                    raise Mismatch("message", "the end, a decline or a cancel", message)
             case "stream":
                 await self.stream(on, arg)
             case "receive":
@@ -465,17 +523,24 @@ class Run:
                 connection.conn.close(0, b"")
             case "files":
                 want = {k: content(v) for k, v in arg.items()}
-                await wait_for(list(want), lambda: self.found() == want)
+                await wait_for("the files in the inbox", want, self.found)
             case "has_file":
                 want = {k: content(v) for k, v in arg.items()}
-                await wait_for(list(want), lambda: want.items() <= self.found().items())
+                await wait_for(
+                    "files in the inbox", want, self.found, lambda now: want.items() <= now.items()
+                )
             case "file_count":
-                await wait_for(f"{arg} files", lambda: len(self.found()) == arg)
+                await wait_for("the number of files", arg, lambda: len(self.found()))
             case "asked":
-                await wait_for(f"question {arg}", lambda: self.times_asked >= arg)
-                assert self.times_asked == arg
+                await wait_for(
+                    "questions to the person", arg, lambda: self.times_asked, lambda now: now >= arg
+                )
+                same("questions to the person", arg, self.times_asked)
             case "unfinished":
-                await wait_for("unfinished bytes", lambda: self.unfinished() >= arg if arg else not self.parts())
+                if arg:
+                    await wait_for("unfinished bytes", arg, self.unfinished, lambda now: now >= arg)
+                else:
+                    await wait_for("unfinished files", 0, lambda: len(self.parts()))
             case "person":
                 if arg == "yes":
                     self.person = "yes"
@@ -513,16 +578,6 @@ class Run:
             await self.stop_peer()
             for endpoint in self.endpoints.values():
                 await endpoint.close()
-
-
-@pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s["name"])
-def test_scenario(scenario, tmp_path):
-    play(scenario, tmp_path, v2=False)
-
-
-@pytest.mark.parametrize("scenario", SCENARIOS_V2, ids=lambda s: s["name"])
-def test_v2_scenario(scenario, tmp_path):
-    play(scenario, tmp_path, v2=True)
 
 
 def play(scenario, tmp_path, v2):

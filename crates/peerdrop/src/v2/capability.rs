@@ -27,6 +27,10 @@ pub const REGISTRY: [(&str, bool); 7] = [
     (DELIVERY, false),
 ];
 
+/// An experiment (§11.2), so it is not in the registry: only a peer whose
+/// person turned it on lists it.
+pub const X_SHORT_CODE: &str = "x-short-code";
+
 /// What this peer lists in its `hello`.
 pub(crate) fn ours() -> Vec<String> {
     let implemented = REGISTRY.iter().filter(|(_, implemented)| *implemented);

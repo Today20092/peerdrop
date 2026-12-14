@@ -59,6 +59,8 @@ def main():
     parser.add_argument("--no-live", action="store_true", help="skip the live exchange, which needs a LAN address")
     args = parser.parse_args()
 
+    # Windows gives a redirected stdout the ANSI code page, which cannot print most failure logs.
+    sys.stdout.reconfigure(encoding="utf-8")
     tree, clean = git("rev-parse", "HEAD^{tree}"), not git("status", "--porcelain")
     passed = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "peerdrop-checked"
     if clean and not args.force and passed.exists() and tree in passed.read_text().split():

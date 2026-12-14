@@ -9,6 +9,7 @@ use std::time::Duration;
 use n0_future::boxed::BoxFuture;
 use peerdrop::state::State;
 use peerdrop::token::{Grant, Policy, Token, new_id};
+use peerdrop::v2::capability::X_SHORT_CODE;
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
     Accepted, Budget, Canceller, Events, Folder, FolderDelivery, FolderOptions, Host, Incoming,
@@ -23,6 +24,8 @@ use crate::transfer::{lock, profile, received_reply, saved, sent_reply};
 
 /// The time a person has to answer an offer.
 const ANSWER: Duration = Duration::from_secs(270);
+/// How long a spoken code works.
+const CODE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, clap::Args)]
 pub struct ServeArgs {
@@ -44,6 +47,12 @@ pub struct ServeArgs {
     /// The most bytes one transfer may bring
     #[arg(long, value_name = "BYTES")]
     pub max_bytes: Option<u64>,
+    /// An experiment whose cryptography nobody outside the project has
+    /// reviewed: print a code for one sender, good for ten minutes and three
+    /// tries. Say it to them. While this is on, --inbox takes offers from that
+    /// sender alone, and each one still waits for `approve`
+    #[arg(long, requires = "inbox")]
+    pub experimental_code: bool,
     #[command(flatten)]
     pub network: Network,
     /// The UDP port. By default the one used last time, so links keep working
@@ -66,7 +75,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         },
         None => home::start(home.key()?, args.network, None).await?,
     };
-    let _nearby = match args.inbox {
+    let nearby = match args.inbox {
         Some(_) => Some(node.nearby(true)?),
         None => None,
     };
@@ -87,6 +96,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         state: home.state()?,
         inbox: args.inbox.as_ref().map(std::path::absolute).transpose()?,
         name: args.name,
+        by_code: args.experimental_code,
         options: FolderOptions {
             max_bytes: args.max_bytes,
             budget: Some(Arc::new(Budget::default())),
@@ -103,6 +113,18 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
             "tokens": host.state.tokens()?.len(),
         })),
     );
+    if let Some(nearby) = nearby.as_ref().filter(|_| args.experimental_code) {
+        let taken = nearby.slots(Duration::from_secs(2)).await;
+        // One of a run that crashed is over, though its time is not.
+        host.state.close_codes(X_SHORT_CODE)?;
+        let code = host.state.open_code(X_SHORT_CODE, CODE, &taken);
+        let code = code.map_err(|e| Reply::fail(Exit::Failed, "io", e.to_string()))?;
+        nearby.show_slot(Some(code.slot()));
+        say(
+            "code",
+            &Reply::ok(json!({ "code": code.expose(), "expires_in_s": CODE.as_secs() })),
+        );
+    }
     let until = async {
         match args.timeout {
             Some(time) => tokio::time::sleep(time).await,
@@ -137,6 +159,9 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
             }
         }
     };
+    if args.experimental_code {
+        host.state.close_codes(X_SHORT_CODE)?;
+    }
     let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
     // A file that is being saved now must also be remembered, or its sender
     // would send a second copy.
@@ -163,6 +188,8 @@ struct CliHost {
     state: Arc<State>,
     inbox: Option<PathBuf>,
     name: String,
+    /// Only a sender that knows the code may use the inbox.
+    by_code: bool,
     options: FolderOptions,
     tell: mpsc::UnboundedSender<(&'static str, Reply)>,
     /// The deliveries whose connection is still there, by peer and delivery.
@@ -198,7 +225,8 @@ impl CliHost {
             Some(_) => Err(DeclineReason::TokenInvalid),
             // Over the internet a stranger is refused unasked (§3.5).
             None => match &self.inbox {
-                Some(inbox) if offer.is_nearby() => Ok(inbox.clone()),
+                Some(inbox) if offer.met_by_code.is_some() => Ok(inbox.clone()),
+                Some(inbox) if !self.by_code && offer.is_nearby() => Ok(inbox.clone()),
                 _ => Err(DeclineReason::Unauthorized),
             },
         }
@@ -211,8 +239,12 @@ impl Host for CliHost {
     }
 
     fn profile(&self, _: &str, nearby: bool) -> Option<Profile> {
-        let shown = self.inbox.is_some() && nearby;
+        let shown = self.inbox.is_some() && !self.by_code && nearby;
         shown.then(|| profile(&self.name))
+    }
+
+    fn short_code(&self) -> bool {
+        self.by_code
     }
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<std::result::Result<Accepted, DeclineReason>> {
@@ -337,6 +369,7 @@ async fn ask(
             .collect(),
         into: into.display().to_string(),
         token: offer.token.as_ref().map(Token::id),
+        number: offer.met_by_code.clone(),
     };
     home.ask(&pending).map_err(|_| DeclineReason::Internal)?;
     let asked = Asked(home, pending.id.clone());

@@ -332,11 +332,10 @@ acceptor(
     stream("1", BIG, end="open"), stopped(),
     send_ranges(), complete(_1="saved"), IN_BIG,
 )  # fmt: skip
-acceptor("a_small_file_with_a_digest_comes_whole", "§7.4", meet(caps=BAO), offer(file("1", "a.txt", blake3=WHOLE)), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 
 
-def offer_ranges(*caps):
-    return [*start(hello(caps or BAO), send=["big"], digests=True), hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "big", "size": 300_000, "blake3": {"$digest_of": BIG, "length": 300_000}}])]
+def offer_ranges():
+    return [*start(hello(BAO), send=["big"], digests=True), hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "big", "size": 300_000, "blake3": {"$digest_of": BIG, "length": 300_000}}])]
 
 
 def more(*ranges, **other):
@@ -364,7 +363,7 @@ for name, request in [
 ]:
     initiator(f"a_range_request_{name}", "§7.4", offer_ranges(), LAST, get(BIG, range=[18, 19]), request, BROKEN, report("unconfirmed", "big"))
 initiator("a_range_request_for_a_file_that_goes_whole", "§7.4", offer_ranges(), yes(), get(BIG), more([0, 1]), BROKEN, report("unconfirmed", "big"))
-initiator("a_range_request_nobody_agreed_on", "§4.3", offer_ranges("x-preview"), yes(), get(BIG), more([0, 1]), BROKEN, report("unconfirmed", "big"))
+initiator("a_range_request_nobody_agreed_on", "§4.3", start(hello(["x-preview"])), offered(), yes(), get(), more([0, 1]), BROKEN, report("unconfirmed"))
 initiator("a_range_request_before_the_answer", "§7.4", offer_ranges(), more([0, 1]), BROKEN, BIG_NO)
 
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

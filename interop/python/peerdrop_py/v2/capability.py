@@ -19,6 +19,10 @@ REGISTRY = {
     "delivery": False,
 }
 
+# An experiment (§11.2), so it is not in the registry: only a peer whose person turned it on lists
+# it.
+X_SHORT_CODE = "x-short-code"
+
 
 def ours() -> list[str]:
     return [name for name, implemented in REGISTRY.items() if implemented]
