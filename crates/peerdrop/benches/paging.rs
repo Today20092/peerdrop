@@ -22,7 +22,7 @@ use peerdrop::state::{Files, State};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Profile, Status};
 use peerdrop::{
     Accepted, Cancel, Destination, Events, Host, Incoming, ItemWriter, Node, NodeOptions, Outgoing,
-    SendEnd, SendOptions, SourceReader,
+    ReceiveReport, SendEnd, SendOptions, SourceReader,
 };
 
 /// Bytes that are allocated now, and the most there were.
@@ -93,6 +93,7 @@ impl Host for Anyone {
             })
         })
     }
+    fn received(&self, _: ReceiveReport) {}
 }
 
 /// Seconds, and the most memory on top of what the input takes.
