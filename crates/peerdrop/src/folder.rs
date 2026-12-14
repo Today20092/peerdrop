@@ -65,8 +65,10 @@ impl Folder {
         let name = blake3::hash(format!("{peer}\0{delivery_id}").as_bytes());
         let shared = LazyLock::force(&SHARED).clone();
         let budget = self.options.budget.clone().unwrap_or(shared);
+        let partials = self.root.join(PARTIALS).join(&name.to_hex()[..32]);
+        *lock(&LIVE).entry(partials.clone()).or_default() += 1;
         FolderDelivery(Arc::new(Delivery {
-            partials: self.root.join(PARTIALS).join(&name.to_hex()[..32]),
+            partials,
             room: Room {
                 drive: drive_of(&self.root),
                 at: self.root.clone(),
@@ -80,6 +82,10 @@ impl Folder {
         }))
     }
 }
+
+/// The partial folders of running deliveries, and how many use each: `prune`
+/// leaves them alone.
+static LIVE: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Mutex::default);
 
 static SHARED: LazyLock<Arc<Budget>> = LazyLock::new(Arc::default);
 
@@ -178,6 +184,18 @@ impl FolderDelivery {
     #[must_use]
     pub fn saved(&self) -> HashMap<String, PathBuf> {
         lock(&self.0.saved).clone()
+    }
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        let mut live = lock(&LIVE);
+        if let Some(users) = live.get_mut(&self.partials) {
+            *users -= 1;
+            if *users == 0 {
+                live.remove(&self.partials);
+            }
+        }
     }
 }
 
@@ -349,6 +367,8 @@ impl Destination for FolderDelivery {
     fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
         let (delivery, items) = (self.0.clone(), items.to_vec());
         Box::pin(blocking(move || {
+            // Here too: a peer that runs for months opens its folder once.
+            prune(&delivery.root.join(PARTIALS));
             let files = items.iter().filter(|i| i.kind == ItemKind::File);
             let (mut total, mut needed) = (0u64, 0u64);
             for item in files {
@@ -506,6 +526,8 @@ impl ItemWriter for Writer {
 
 /// Deletes unfinished files nobody came back for.
 fn prune(partials: &Path) {
+    let _folders = lock(&FOLDERS);
+    let live = lock(&LIVE);
     let Ok(entries) = fs::read_dir(partials) else {
         return;
     };
@@ -517,7 +539,7 @@ fn prune(partials: &Path) {
     let now = SystemTime::now();
     for (n, (at, path)) in deliveries.into_iter().enumerate() {
         let old = now.duration_since(at).is_ok_and(|age| age > KEEP_FOR);
-        if n >= KEEP || old {
+        if (n >= KEEP || old) && !live.contains_key(&path) {
             let _ = fs::remove_dir_all(path);
         }
     }
@@ -779,5 +801,28 @@ mod tests {
         Folder::open(dir.path(), FolderOptions::default()).unwrap();
         let left = fs::read_dir(dir.path().join(PARTIALS)).unwrap().count();
         assert_eq!(left, KEEP);
+    }
+
+    #[tokio::test]
+    async fn an_open_folder_drops_old_parts_but_not_one_in_use() {
+        let (dir, folder) = folder(1 << 20, None);
+        let item = file("1", "a", Some(3));
+        let mut old = Vec::new();
+        for name in ["abandoned", "running"] {
+            let to = folder.delivery("p", name);
+            let mut writer = to.open(&item, 0).await.unwrap();
+            writer.write(Bytes::from_static(b"on")).await.unwrap();
+            writer.keep().await;
+            old.push((to.0.partial(&item), to));
+        }
+        for n in 0..KEEP {
+            fs::create_dir(dir.path().join(PARTIALS).join(n.to_string())).unwrap();
+        }
+        let (abandoned, ended) = old.remove(0);
+        drop(ended);
+        let next = folder.delivery("p", "next");
+        next.prepare(std::slice::from_ref(&item)).await.unwrap();
+        assert!(old[0].0.exists(), "in use");
+        assert!(!abandoned.exists());
     }
 }

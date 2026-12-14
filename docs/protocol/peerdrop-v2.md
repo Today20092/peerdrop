@@ -670,8 +670,8 @@ The sender opens exactly one stream for each file that was accepted without `ran
 **The rest of a file.** This needs no capability, because the sender may always answer with the whole file. A receiver that kept a partial file asks with `offset` and `prefix_blake3`, the digest of **all** of the first `offset` bytes.
 
 - `offset` is at most `size`. It may equal `size` if only the final check is missing. An `offset` above `0` is malformed for a `dir`, for a file without `size`, and with `"seekable": false`.
-- The receiver computes `prefix_blake3` from the bytes on its disk at that moment. A digest saved earlier does not show later damage.
-- It asks only with a partial file that came from this `peer_id`, `delivery_id` and item `id`. Another peer's file would tell this one about it.
+- The receiver computes `prefix_blake3` from the bytes on its disk at that moment. A digest saved earlier does not show later damage. The one exception is a file it has saved, where it asks for a proof and not for bytes (§9.4).
+- It asks only with a partial file that came from this `peer_id`, `delivery_id` and item `id`, for the same target. Another peer's file would tell this one about it. It checks this with what it remembers of the delivery (§9.3). A partial file of a delivery that it forgot is not used.
 - The sender hashes the first `offset` bytes of its file. If the digests match, it sends from `offset`. If not, or if it does not support this, it sends from `0`. The receiver goes by the `offset` in the header: the one it asked for, or `0`, which means that it throws its partial file away.
 
 ### 7.3 Checking mode 0
@@ -682,6 +682,7 @@ The sender opens exactly one stream for each file that was accepted without `ran
 | `body_len` is not what §7.2 says | `"not_received"`, before any byte is written |
 | The stream ends early, is reset, or goes on after the digest | `"not_received"` |
 | The file's digest is not the 32 bytes at the end, or not the offered `blake3` | `"hash_mismatch"`. The partial file is deleted |
+| A file that it asked to prove (§9.4) has another digest | `"hash_mismatch"`. What was saved stays |
 | All good | The file gets its final name, then `"saved"` or `"received"` |
 
 Until then the file keeps a temporary name. A receiver that cannot hold it back, such as a browser that pipes into a download, makes the download fail.
@@ -897,14 +898,25 @@ A delivery is the file sender's `peer_id`, its `delivery_id`, and the target: th
 
 - A retry without a manifest offers all the items, or only some of them. A retry with a manifest offers all of them, with the same `snapshot_blake3`; the page size may differ.
 - An item that does not match, or a known `delivery_id` at another target: `"delivery_conflict"`. The receiver never reports a changed file as delivered.
-- **A sender whose file changed uses a new `delivery_id`.** Size and time are not proof: a file can change and keep both. So if an earlier attempt may have delivered the item, the sender hashes its file again and gives `blake3` in the retry.
+- **A sender whose file changed uses a new `delivery_id`.** Size and time are not proof: a file can change and keep both. So a receiver MUST NOT answer for a saved file on the strength of these. A sender that knows the digest of its file as it is now SHOULD give `blake3` in the retry.
+
+**A saved file is offered again:**
+
+| The offer | The receiver |
+| --- | --- |
+| Has the `blake3` of the file that it saved | Answers with the stored result |
+| Has another `blake3` | `"delivery_conflict"` |
+| Has no `blake3` | Asks for proof: `accept` names the item with `offset` = `size`, and `prefix_blake3` = the digest of the file that it saved |
+| Has no `blake3`, and an `offset` is not allowed for it (no `size`, or `"seekable": false`), or the receiver does not know the digest | `"delivery_conflict"`: this cannot be proved |
+
+The sender answers a request for proof like any other (§7.2). If its file is unchanged, the stream holds no file bytes, only the digest, and the result is the stored one. If the sender starts from `0` instead, the receiver hashes the bytes and writes nothing. Another digest is `"hash_mismatch"`, and the stored result stays. A `dir`, and a file with `size` `0`, need no proof.
 
 **How the receiver answers a retry:**
 
 1. It checks it like any offer, with its token.
 2. One attempt per delivery runs at a time. Another waits, or is declined with `"busy"`.
-3. If nothing is left that it can take, it answers `offer` with `complete` at once, and asks nobody. Every sender MUST take `complete` as an answer to `offer`.
-4. Otherwise it goes on with the rest. `accept` leaves out what it has, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final.
+3. If nothing is left that it can take, and nothing to prove, it answers `offer` with `complete` at once, and asks nobody. Every sender MUST take `complete` as an answer to `offer`.
+4. Otherwise it goes on with the rest. `accept` leaves out what it has and needs no proof of, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final. If only proofs are missing, it asks nobody.
 
 **When a sender retries by itself:** after a lost connection, or as §6.4 and §6.8 say, with growing waits. It first asks about unconfirmed items (§9.5). If the answer does not settle them, a person decides, with a warning about a second copy. It does not retry what a person declined, cancelled, skipped or paused.
 

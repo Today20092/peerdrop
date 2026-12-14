@@ -424,9 +424,21 @@ class Peer:
         lines = self.store.read("deliveries", [peer, delivery])
         results = {}
         for line in lines[1:]:
+            # v2 notes the digest of what it saved: a later offer must not differ from it.
+            if digest := line.pop("blake3", None):
+                lines[0]["items"][line["id"]][1] = digest
             if results.get(line["id"], {}).get("status") not in FINAL:
                 results[line["id"]] = line
         return (lines[0] if lines else {}), results
+
+    @staticmethod
+    def _same_delivery(known, place, marks) -> bool:
+        """Whether these are items of the delivery in `known`, unchanged, and for one target."""
+        firsts = {id: known["items"].get(id) for id in marks}
+        return known["place"] == place and all(
+            first and first[0] == digest and not (b3 and first[1] and b3 != first[1])
+            for first, (digest, b3) in zip(firsts.values(), marks.values())
+        )
 
     def _remember(self, peer, delivery, place, marks):
         self.store.append("deliveries", [peer, delivery], {"place": place, "items": marks})
@@ -470,13 +482,8 @@ class Peer:
         transfer, items = offer["transfer_id"], {i["id"]: i for i in offer["items"]}
         marks = {id: [rules.item_digest(i), i.get("blake3")] for id, i in items.items()}
         known, before = self._remembered(peer, delivery)
-        if known:
-            if known["place"] != place:
-                raise Declined("delivery_conflict")
-            for id, (digest, b3) in marks.items():
-                first = known["items"].get(id)
-                if not first or first[0] != digest or (b3 and first[1] and b3 != first[1]):
-                    raise Declined("delivery_conflict")
+        if known and not self._same_delivery(known, place, marks):
+            raise Declined("delivery_conflict")
         results = {id: before[id] for id in items if before.get(id, {}).get("status") in FINAL}
 
         def settle(id, status, reason=None):

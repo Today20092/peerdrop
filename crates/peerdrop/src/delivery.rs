@@ -98,6 +98,12 @@ impl Record {
             .and_then(|k| k.result.as_ref())
     }
 
+    /// The digest an item was offered with, or was saved with over v2.
+    pub(crate) fn digest(&self, id: &str) -> Option<&str> {
+        let kept = self.items.iter().find(|k| k.id == id)?;
+        kept.blake3.as_deref()
+    }
+
     fn results(&self) -> Vec<ItemResult> {
         self.items.iter().filter_map(|k| k.result.clone()).collect()
     }
@@ -148,6 +154,16 @@ impl Journal {
             return Ok(());
         }
         self.write()
+    }
+
+    /// [`note`](Self::note) for a file that arrived with this digest. A later
+    /// offer of other content then does not match (v2 §9.4).
+    pub(crate) fn note_file(&mut self, result: &ItemResult, digest: &blake3::Hash) -> Result<()> {
+        let kept = self.record.items.iter_mut().find(|k| k.id == result.id);
+        if let Some(kept) = kept.filter(|_| result.arrived()) {
+            kept.blake3 = Some(digest.to_hex().to_string());
+        }
+        self.note(result)
     }
 
     /// Takes back an item's arrival: its destination never handed it over.
