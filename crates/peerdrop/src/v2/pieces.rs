@@ -91,7 +91,9 @@ pub(super) async fn send(
     let mut stock = Stock::new(file, size, range);
     let mut ready = BytesMut::new();
     let mut sent = Ok(());
-    while let (Some(part), Ok(())) = (walk.next(), sent) {
+    while sent.is_ok()
+        && let Some(part) = walk.next()
+    {
         match stock.part(part).await {
             Ok(bytes) if walk.take(&bytes).is_ok() => ready.extend_from_slice(&bytes),
             Ok(_) => {
