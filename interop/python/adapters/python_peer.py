@@ -1,0 +1,105 @@
+"""The kit's adapter for `peerdrop_py`."""
+
+import asyncio
+import shutil
+import sys
+from dataclasses import asdict
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
+from peerdrop_py import rules
+from peerdrop_py.peer import Peer
+from peerdrop_py.v2 import identity, link, route
+from peerdrop_py.v2.send import push
+
+
+class Adapter:
+    def __init__(self):
+        self.peer, self.inbox, self.questions, self.tasks = None, None, {}, []
+
+    async def describe(self):
+        return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable"}
+
+    async def open(self, side, home, inbox, strangers, max_bytes):
+        self.inbox, self.home = Path(inbox), Path(home)
+        self.peer = peer = await Peer.open(Path(home), side == "acceptor")
+        peer.attempts, peer.max_bytes, peer.ask = 1, max_bytes, self.ask
+        if strangers == "ask":
+            peer.inbox = self.inbox
+        if side == "acceptor":
+            self.tasks.append(asyncio.create_task(peer.serve()))
+        return {"peer_id": peer.id, "addresses": peer.endpoint.addr().direct_addresses()}
+
+    async def ask(self, offer):
+        question = str(len(self.questions))
+        self.questions[question] = offer, asyncio.get_running_loop().create_future()
+        event("asked", question=question)
+        return await self.questions[question][1]
+
+    async def answer(self, question, accept, paths=None):
+        offer, answer = self.questions[question]
+        if accept and paths is not None:
+            accept = {i["id"] for i in offer["items"] if i["path"] in paths}
+        if not answer.done():  # the offer may be gone
+            answer.set_result(accept)
+
+    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels):
+        to = rules.Link(peer_id, "push", [], addresses, token)
+        pipe = pipe and (pipe["name"], open(pipe["file"], "rb", buffering=0))
+        about = {} if labels else {"about": {}}
+
+        async def work():
+            out = await push(self.peer, to, paths, pipe=pipe, delivery=delivery_id, **about)
+            ends = {
+                i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "")
+                for i in out["items"]
+            }
+            event("ended", items=ends, declined=out.get("declined"), cancelled=out["cancelled"])
+
+        self.tasks.append(asyncio.create_task(work()))
+
+    async def cancel(self, delivery_id):
+        self.peer.cancel()
+
+    async def unfinished(self):
+        return unfinished(self.inbox)
+
+    async def forget(self):
+        shutil.rmtree(self.home / "deliveries", ignore_errors=True)
+
+    async def vector(self, kind, input):
+        match kind:
+            case "link":
+                try:
+                    return asdict(link.parse(input["link"]))
+                except ValueError:
+                    return {"invalid": True}
+            case "link_hints":
+                mine = link.allowed(link.parse(input["link"]), route.POLICIES[input["policy"]])
+                return {k: getattr(mine, k) for k in ("relays", "addrs", "hosts")}
+            case "fingerprint":
+                return {"fingerprint": identity.fingerprint(input["peer_id"])}
+            case "labels":
+                shown = identity.labels(input["sent"])
+                names = ("app", "app_version", "device_name", "device_kind")
+                return {name: shown.get(name) for name in names}
+            case "route":
+                both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
+                lists = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}
+                lists["direct_paths"] = "any" if both.direct_paths == route.ANY else "lan"
+                where = ("lan_direct", "other_direct", "private_relay", "public_relay")
+                return {
+                    "permissions": lists,
+                    "control_on": {w: both.control_on(w) for w in where},
+                    "payload_on": {w: both.payload_on(w) for w in where},
+                }
+        raise Unsupported(f"peerdrop_py has no v2 code for `{kind}` yet")
+
+    def crash(self):
+        pass
+
+
+if __name__ == "__main__":
+    asyncio.run(serve(Adapter()))
