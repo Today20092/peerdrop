@@ -13,7 +13,7 @@ use n0_future::boxed::BoxStream;
 
 use crate::control::Error;
 use crate::link::{Link, Mode};
-use crate::serve::is_local;
+use crate::serve::is_private;
 use crate::state::lock;
 use crate::token::random;
 use crate::wire::PROTOCOL;
@@ -194,8 +194,8 @@ fn link(addr: EndpointAddr) -> Link {
 /// one for a stranger from the internet (§3.5).
 #[must_use]
 pub fn on_this_network(mut addr: EndpointAddr) -> EndpointAddr {
-    if addr.addrs.iter().any(is_local) {
-        addr.addrs.retain(is_local);
+    if addr.addrs.iter().any(is_private) {
+        addr.addrs.retain(is_private);
     }
     addr
 }

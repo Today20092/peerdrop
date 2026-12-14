@@ -2,14 +2,21 @@
 
 import asyncio
 import json
+import os
 import struct
+import subprocess
+from types import SimpleNamespace
 
 import pytest
-from peerdrop_py.rules import Malformed
+from peerdrop_py import peer as shared
+from peerdrop_py import rules
+from peerdrop_py.peer import Peer
+from peerdrop_py.rules import Lost, Malformed
 from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, route
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header, read_header
 from peerdrop_py.v2.negotiated import Negotiated, Unsupported
+from peerdrop_py.v2.send import push
 from test_fixtures import FOLDER, cases, reader
 
 CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS = (
@@ -170,7 +177,7 @@ def test_every_pair_of_route_policies(case):
 def test_where_a_path_runs():
     for address in ("192.168.1.2:1", "127.0.0.1:1", "[fe80::1]:1", "[::ffff:10.0.0.1]:1"):
         assert route.kind(address, True) == "lan_direct"
-    for address in ("192.0.2.7:1", "100.64.0.1:1", "[2001:db8::1]:1"):
+    for address in ("192.0.2.7:1", "100.64.0.1:1", "[2001:db8::1]:1", "[fd7a:115c:a1e0::1]:1"):
         assert route.kind(address, True) == "other_direct"
     assert route.kind("https://relay.example/", False) == "public_relay"
 
@@ -181,6 +188,38 @@ def test_a_session_waits_only_so_long_for_a_path():
             return []
 
     assert not asyncio.run(route.reached(Conn(), 0.05, lambda _: True))
+
+
+def test_a_connection_without_an_allowed_path_is_closed_at_once():
+    class Conn:
+        closed = None
+
+        def paths(self):
+            return [SimpleNamespace(remote_addr="192.0.2.7:1", is_ip=True)]
+
+        def close_reason(self):
+            return self.closed
+
+        def close(self, code, reason):
+            self.closed = code
+
+    async def lost(conn, allowed):
+        async with asyncio.timeout(0.3):
+            await route.lost(conn, allowed)
+
+    conn = Conn()
+    with pytest.raises(TimeoutError):
+        asyncio.run(lost(conn, lambda path: path == "other_direct"))
+    asyncio.run(lost(conn, lambda path: path == "lan_direct"))
+    assert conn.closed == 0
+    with pytest.raises(TimeoutError):  # it ended for another reason
+        asyncio.run(lost(conn, lambda path: False))
+
+
+def test_a_policy_this_peer_cannot_enforce_is_refused_before_there_is_an_endpoint(tmp_path):
+    with pytest.raises(ValueError):
+        asyncio.run(Peer.open(tmp_path / "home", route_policy="local_only"))
+    assert not (tmp_path / "home").exists()
 
 
 def header(data: bytes) -> Header:
@@ -213,20 +252,83 @@ def test_paths():
     assert not fine("a", "unknown")
 
 
-@pytest.mark.parametrize(
-    "one, other, wrong",
-    [
-        (("file", "a"), ("file", "a"), True),
-        (("file", "a"), ("file", "a/b"), True),
-        (("dir", "x/a/b"), ("file", "x/a"), True),
-        (("dir", "a"), ("file", "a/b"), False),
-        (("file", "a"), ("file", "A"), False),
-        (("file", "a"), ("file", "ab/c"), False),
-    ],
-)
-def test_contradictions(one, other, wrong):
-    items = [{"kind": kind, "path": path} for kind, path in (one, other)]
-    assert offer.contradicts_itself(items) == wrong
+def test_contradictions():
+    for key, wrong in ("contradictions", True), ("no_contradictions", False):
+        for pair in PATHS[key]:
+            items = [{"kind": kind, "path": path} for kind, path in pair]
+            assert offer.contradicts_itself(items) == wrong, pair
+            assert offer.contradicts_itself(items[::-1]) == wrong, pair
+
+
+@pytest.mark.parametrize("pair", PATHS["same_place"] + PATHS["file_and_folder"], ids=ascii)
+@pytest.mark.parametrize("turn", [1, -1])
+def test_two_names_for_one_place(tmp_path, pair, turn):
+    paths = pair[::turn]
+    for n, name in enumerate(rules.without_clashes(paths)):
+        part = tmp_path / f"part{n}"
+        part.write_text(paths[n], "utf-8")
+        shared.Peer._move(part, tmp_path, name)
+    saved = [p.read_text("utf-8") for p in tmp_path.rglob("*") if p.is_file()]
+    assert sorted(saved) == sorted(paths)
+
+
+def test_chosen_names(tmp_path):
+    for number, case in enumerate(PATHS["roots"]):
+        chosen = [tmp_path / str(number) / name for name in case["chosen"]]
+        for path in chosen:
+            (path.parent if path.suffix else path).mkdir(parents=True, exist_ok=True)
+            if path.suffix:
+                path.touch()
+        items, _ = shared.collect(chosen)
+        assert [i["path"] for i in items] == case["offered"]
+
+
+def test_a_name_that_is_not_unicode_is_reported(tmp_path, monkeypatch):
+    # What Python makes of such bytes on POSIX, and of half a surrogate pair on Windows.
+    names = [bytes.fromhex(h).decode("utf-8", "surrogateescape") for h in PATHS["not_unicode_hex"]]
+    for name in names:
+        monkeypatch.setattr(os, "walk", lambda path, name=name: [(path, [], [name])])
+        with pytest.raises(ValueError, match="not Unicode"):
+            shared.collect([tmp_path])
+
+
+def test_a_path_too_long_for_windows():
+    for prefix in "", "\\\\?\\":
+        assert not [c for c in PATHS["windows_fits"] if rules.too_long(prefix + c["root"], c["path"])]
+        assert all(rules.too_long(prefix + c["root"], c["path"]) for c in PATHS["windows_too_long"])
+
+
+def lead(at, to):
+    """A folder that leads elsewhere. A junction needs no rights, unlike a symlink."""
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", at, to], check=True, capture_output=True)
+    else:
+        at.symlink_to(to)
+
+
+def test_no_link_leads_outside(tmp_path):
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    lead(root / "docs", outside)
+    part = root / "part"
+    part.write_text("x")
+    shared.Peer._move(part, root, "docs/a")
+    assert (root / "docs (2)" / "a").read_text() == "x"
+    lead(root / rules.PARTIALS, outside)
+    with pytest.raises(OSError):
+        shared.partials_in(root)
+    (outside / "a").write_text("secret")
+    with pytest.raises(OSError):
+        shared.still_there(root / "docs" / "a")
+    assert os.listdir(outside) == ["a"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the mark of Windows")
+def test_a_file_is_marked(tmp_path):
+    (tmp_path / "part").write_text("x")
+    shared.Peer._move(tmp_path / "part", tmp_path, "setup.exe")
+    assert "ZoneId=3" in open(f"{tmp_path / 'setup.exe'}:Zone.Identifier").read()
 
 
 # --- links (§10.1) ---
@@ -289,3 +391,16 @@ def test_a_name_is_looked_up_only_if_the_policy_allows(policy, monkeypatch):
     assert asked == (["gone.example", "nas.example"] if looks else [])
     found = ["192.168.1.9:4000", "[2001:db8::9]:4000"] if looks else []
     assert got.addrs == ["192.168.1.5:1", *found]
+
+    # A sender goes by the policy its peer was opened with.
+    asked.clear()
+    dialled = []
+
+    async def connect(link, alpn):
+        dialled.extend(link.addrs)
+        raise Lost
+
+    peer = SimpleNamespace(route_policy=policy, _connect=connect)
+    asyncio.run(push(peer, link, [], text="hello"))
+    assert asked == (["gone.example", "nas.example"] if looks else [])
+    assert dialled == got.addrs

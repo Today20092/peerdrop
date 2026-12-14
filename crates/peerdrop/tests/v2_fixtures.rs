@@ -441,20 +441,16 @@ fn paths_and_contradictions() {
         let items = vec![item("1", one.0, one.1), item("2", other.0, other.1)];
         offer(items).contradicts_itself()
     };
-    assert!(both(("file", "a"), ("file", "a")));
-    assert!(both(("file", "a"), ("file", "a/b")));
-    assert!(both(("dir", "x/a/b"), ("file", "x/a")));
-    assert!(!both(("dir", "a"), ("file", "a/b")));
-    assert!(!both(("file", "a"), ("file", "A")));
-    assert!(!both(("file", "a"), ("file", "ab/c")));
-}
-
-#[test]
-fn only_a_policy_this_peer_can_keep_is_honoured() {
-    assert!(RoutePolicy::Auto.honoured());
-    assert!(RoutePolicy::DirectOnly.honoured());
-    assert!(RoutePolicy::LocalOnly.honoured());
-    assert!(!RoutePolicy::PrivateOnly.honoured());
+    for (key, wrong) in [("contradictions", true), ("no_contradictions", false)] {
+        for case in list(&all, key) {
+            let of = |n: usize| [0, 1].map(|k| case[n][k].as_str().unwrap());
+            let [one, other] = [of(0), of(1)];
+            for (one, other) in [(one, other), (other, one)] {
+                let got = both((one[0], one[1]), (other[0], other[1]));
+                assert_eq!(got, wrong, "{case}");
+            }
+        }
+    }
 }
 
 #[test]

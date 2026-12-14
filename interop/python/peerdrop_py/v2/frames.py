@@ -17,6 +17,7 @@ DONE, PROTOCOL_ERROR = 0, 1
 FIRST_MESSAGE = 30
 ANSWER = 300
 DATA = 60
+HASHING = 300  # for the other side to hash bytes that are there already
 NO_CHANGE = 600
 LAST_WORD = 15
 

@@ -21,6 +21,8 @@ pub(crate) fn data_deadline() -> Duration {
     }
     Duration::from_secs(60)
 }
+/// For the other side to hash bytes that are there already.
+pub(crate) const HASHING: Duration = Duration::from_secs(5 * 60);
 /// Without a change in any item.
 pub(crate) const NO_CHANGE: Duration = Duration::from_secs(10 * 60);
 

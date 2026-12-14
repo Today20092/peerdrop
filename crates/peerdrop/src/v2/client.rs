@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use iroh::endpoint::Connection;
 
-use super::route::{CONTROL_PATH, PAYLOAD_PATH, reached};
+use super::route::{CONTROL_PATH, Ours, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
 use super::{Close, Code, Hello, Item, Message, Negotiated, Offer, PathKind, capability, meet};
@@ -27,9 +27,20 @@ pub struct Session {
 impl Session {
     /// Greets the other peer. `profile` is how this one shows itself. `None`
     /// names neither it nor its device, as a meeting by code needs (§4.1).
+    ///
+    /// The route policy of this side is `auto`. Another one has to hold before
+    /// the endpoint exists, so it takes a [`Node`](crate::Node).
     pub async fn open(conn: Connection, profile: Option<&Profile>) -> Result<Self, Error> {
-        let ours = Hello::ours(profile);
-        match alone(&conn, greet(&conn, ours)).await {
+        Self::open_on(conn, profile, Ours::default()).await
+    }
+
+    /// [`open`](Self::open) on an endpoint that keeps to `route`.
+    pub(crate) async fn open_on(
+        conn: Connection,
+        profile: Option<&Profile>,
+        route: Ours,
+    ) -> Result<Self, Error> {
+        match alone(&conn, greet(&conn, Hello::ours(profile), route)).await {
             Ok((control, negotiated)) => Ok(Self {
                 conn,
                 control,
@@ -46,17 +57,18 @@ impl Session {
     ///
     /// Experimental: the cryptography has had no outside review. Use it only
     /// where a person turned it on.
-    pub async fn open_by_code(
+    pub(crate) async fn open_by_code(
         conn: Connection,
         me: &str,
         state: &State,
         code: &Code,
+        route: Ours,
     ) -> Result<Self, Error> {
         let password = code.password(capability::X_SHORT_CODE);
         let mut ours = Hello::ours(None);
         ours.capabilities.push(capability::X_SHORT_CODE.into());
         let meeting = async {
-            let (mut control, negotiated) = greet(&conn, ours).await?;
+            let (mut control, negotiated) = greet(&conn, ours, route).await?;
             negotiated.require(capability::X_SHORT_CODE)?;
             let slot = code.slot();
             let number = meet::join(&conn, me, &mut control, state, slot, password).await?;
@@ -112,6 +124,7 @@ impl Session {
             offer,
             sources: sources(items),
             limits: *self.negotiated.limits(),
+            routes: self.negotiated.routes(),
             retry: options.delivery_id.is_some(),
             answer_within: options.answer_within,
             cancel: options.cancel,
@@ -151,8 +164,13 @@ impl Session {
     }
 }
 
-async fn greet(conn: &Connection, ours: Hello) -> Result<(Control, Negotiated), Error> {
+async fn greet(
+    conn: &Connection,
+    mut ours: Hello,
+    route_policy: Ours,
+) -> Result<(Control, Negotiated), Error> {
     let mut control = Control::open(conn).await?;
+    ours.route_policy = route_policy.policy;
     control.say(&Message::Hello(ours.clone())).await?;
     let theirs = match control.reply().await? {
         Message::Hello(theirs) => theirs,
@@ -161,7 +179,7 @@ async fn greet(conn: &Connection, ours: Hello) -> Result<(Control, Negotiated), 
         }
         _ => return Err(Error::Unexpected),
     };
-    if !theirs.route_policy.honoured() {
+    if !route_policy.honours(&theirs) {
         return Err(NO_ROUTE);
     }
     let negotiated = Negotiated::new(conn.remote_id(), ours, theirs);
@@ -171,7 +189,7 @@ async fn greet(conn: &Connection, ours: Hello) -> Result<(Control, Negotiated), 
     Ok((control, negotiated))
 }
 
-const NO_ROUTE: Error = Error::Unsupported("a route that both devices allow");
+const NO_ROUTE: Error = Error::NoRoute("their route policies have none in common here");
 
 async fn route(
     conn: &Connection,

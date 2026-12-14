@@ -12,6 +12,7 @@ use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Files, State};
 use peerdrop::token::{Grant, Policy, Secret, Token};
+use peerdrop::v2::RoutePolicy;
 use peerdrop::wire::{
     DeclineReason, Frames, Hello, Item, ItemKind, MAX_LIST_MESSAGE, Message, Offer, PROTOCOL,
     Profile,
@@ -32,6 +33,7 @@ pub struct Receiver {
     pub reports: mpsc::UnboundedReceiver<ReceiveReport>,
     home: tempfile::TempDir,
     key: [u8; 32],
+    route: RoutePolicy,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -137,14 +139,19 @@ impl Receiver {
     }
 
     pub async fn with(open: bool, options: FolderOptions) -> Self {
+        Self::routed(RoutePolicy::Auto, open, options).await
+    }
+
+    pub async fn routed(route: RoutePolicy, open: bool, options: FolderOptions) -> Self {
         let home = tempfile::tempdir().unwrap();
         let key = *blake3::hash(Secret::generate().expose().as_bytes()).as_bytes();
-        Self::on(home, key, open, options, Vec::new()).await
+        Self::on(home, key, route, open, options, Vec::new()).await
     }
 
     async fn on(
         home: tempfile::TempDir,
         key: [u8; 32],
+        route: RoutePolicy,
         open: bool,
         options: FolderOptions,
         share: Vec<PathBuf>,
@@ -166,7 +173,7 @@ impl Receiver {
             refused: Mutex::default(),
             reports: tx,
         });
-        let node = node(Some(key)).await;
+        let node = routed(Some(key), route).await;
         let task = tokio::spawn({
             let (node, host) = (node.clone(), host.clone());
             async move { node.serve(host).await }
@@ -177,6 +184,7 @@ impl Receiver {
             reports,
             home,
             key,
+            route,
             task,
         }
     }
@@ -187,7 +195,7 @@ impl Receiver {
         self.node.close().await;
         let (open, options) = (self.host.open, self.host.options.clone());
         let share = self.host.share.lock().unwrap().clone();
-        Self::on(self.home, self.key, open, options, share).await
+        Self::on(self.home, self.key, self.route, open, options, share).await
     }
 
     pub async fn link(&self, mode: Mode, token: Option<&Token>) -> Link {
@@ -265,6 +273,22 @@ fn collect(root: &Path, at: &Path, files: &mut Vec<(String, Vec<u8>)>) {
     }
 }
 
+/// A folder that leads elsewhere. A junction needs no rights, unlike a symlink.
+pub fn lead(at: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([at, to])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
 /// The unfinished files that wait in a folder.
 pub fn partials(folder: &Path) -> Vec<PathBuf> {
     let deliveries = std::fs::read_dir(folder.join(".peerdrop-partial"));
@@ -276,8 +300,13 @@ pub fn partials(folder: &Path) -> Vec<PathBuf> {
 }
 
 pub async fn node(key: Option<[u8; 32]>) -> Node {
+    routed(key, RoutePolicy::Auto).await
+}
+
+pub async fn routed(key: Option<[u8; 32]>, route_policy: RoutePolicy) -> Node {
     let options = NodeOptions {
         key,
+        route_policy,
         ..NodeOptions::default()
     };
     Node::start(options).await.unwrap()

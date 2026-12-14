@@ -13,6 +13,7 @@ LOCAL = [
     for n in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
               "::1/128", "fc00::/7", "fe80::/10")
 ]  # fmt: skip
+TAILSCALE = ipaddress.ip_network("fd7a:115c:a1e0::/48")  # in fc00::/7, and not local (§9.1)
 
 
 class Permissions(NamedTuple):
@@ -49,30 +50,51 @@ POLICIES = {
 }
 
 
-def honoured(policy: str) -> bool:
-    """Whether this peer, which runs `auto`, can keep a session with a peer of this policy.
+# What this peer can keep to itself. It never has a relay or a lookup, so it can keep a session with
+# a peer of any policy. But `local_only` needs a socket on each local network and no port mapper,
+# which iroh for Python does not offer.
+ENFORCED = ("auto", "direct_only", "private_only")
 
-    shortcut: `private_only` is refused, as this peer has no list of private relays to judge by;
-    allow it once there is one (#14).
-    """
-    return policy != "private_only"
+
+def enforced(policy: str) -> str:
+    """The policy, if this peer can keep to it. Ask before there is an endpoint (§5.1)."""
+    if policy not in ENFORCED:
+        raise ValueError(f"this peer cannot enforce the route policy {policy}")
+    return policy
 
 
 def kind(address: str, is_ip: bool) -> str:
-    """Where a path runs. Without a list of private ones, every relay is public."""
+    """Where a path runs. Without a list of private ones, every relay is public.
+
+    shortcut: goes by the address alone, as Python can't list the networks of this device: one
+    behind a router or an unknown VPN looks local.
+    """
     if not is_ip:
         return "public_relay"
     ip = ipaddress.ip_address(address.rpartition(":")[0].strip("[]"))
     ip = getattr(ip, "ipv4_mapped", None) or ip
-    return "lan_direct" if any(ip in network for network in LOCAL) else "other_direct"
+    local = any(ip in network for network in LOCAL) and ip not in TAILSCALE
+    return "lan_direct" if local else "other_direct"
+
+
+def _runs_on(conn, allowed) -> bool:
+    return any(allowed(kind(p.remote_addr, p.is_ip)) for p in conn.paths())
 
 
 async def reached(conn, within, allowed) -> bool:
     """Waits until the connection has a path that `allowed` takes. False if none came in time."""
     try:
         async with asyncio.timeout(within):
-            while not any(allowed(kind(p.remote_addr, p.is_ip)) for p in conn.paths()):
+            while not _runs_on(conn, allowed):
                 await asyncio.sleep(0.1)
     except TimeoutError:
         return False
     return True
+
+
+async def lost(conn, allowed):
+    """Returns once the connection has lost its last path that `allowed` takes. By then it is
+    closed, so nothing more is sent on any path (§5.2, step 3)."""
+    while _runs_on(conn, allowed) or conn.close_reason() is not None:
+        await asyncio.sleep(0.1)
+    conn.close(0, b"")

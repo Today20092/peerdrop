@@ -147,7 +147,11 @@ impl Run<'_> {
                 ..AcceptItem::default()
             };
             if item.kind == ItemKind::File {
-                let (offset, hasher) = self.kept(item).await;
+                let (offset, hasher) = if self.resume {
+                    kept(self.destination, item).await
+                } else {
+                    (0, blake3::Hasher::new())
+                };
                 if offset > 0 {
                     want.offset = Some(offset);
                     want.prefix_blake3 = Some(hasher.finalize().to_hex().to_string());
@@ -206,34 +210,6 @@ impl Run<'_> {
             }
         }
         Ok(())
-    }
-
-    /// How much of `item` an earlier attempt left, and that part's hash, read
-    /// back now: an old digest would not show damage since (§3.2).
-    async fn kept(&self, item: &Item) -> (u64, blake3::Hasher) {
-        let afresh = (0, blake3::Hasher::new());
-        let Some(size) = item.size.filter(|_| self.resume) else {
-            return afresh;
-        };
-        let Some((len, mut reader)) = self.destination.partial(item).await else {
-            return afresh;
-        };
-        if len == 0 || len > size {
-            return afresh;
-        }
-        let mut hasher = blake3::Hasher::new();
-        let mut buf = vec![0; 256 * 1024];
-        let mut read = 0;
-        loop {
-            match reader.read(&mut buf).await {
-                Ok(0) if read == len => return (len, hasher),
-                Ok(0) | Err(_) => return afresh,
-                Ok(n) => {
-                    hasher.update(&buf[..n]);
-                    read += n as u64;
-                }
-            }
-        }
     }
 
     async fn files(&mut self, plans: HashMap<String, Plan>) -> Result<Outcome, Error> {
@@ -310,6 +286,34 @@ impl Run<'_> {
             self.destination.discard_partials().await;
         }
         Ok(outcome)
+    }
+}
+
+/// How much of `item` an earlier attempt left, and that part's hash, read back
+/// now: an old digest would not show damage since (§3.2).
+pub(crate) async fn kept(destination: &dyn Destination, item: &Item) -> (u64, blake3::Hasher) {
+    let afresh = (0, blake3::Hasher::new());
+    let Some(size) = item.size else {
+        return afresh;
+    };
+    let Some((len, mut reader)) = destination.partial(item).await else {
+        return afresh;
+    };
+    if len == 0 || len > size {
+        return afresh;
+    }
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0; 256 * 1024];
+    let mut read = 0;
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) if read == len => return (len, hasher),
+            Ok(0) | Err(_) => return afresh,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                read += n as u64;
+            }
+        }
     }
 }
 

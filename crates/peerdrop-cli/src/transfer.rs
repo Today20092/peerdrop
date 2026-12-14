@@ -14,12 +14,14 @@ use peerdrop::token::new_id;
 use peerdrop::wire::{DeviceKind, ItemResult, Offer, Profile, Status};
 use peerdrop::{
     Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery, FolderOptions,
-    Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, from_paths,
+    LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, from_paths,
     from_reader, from_text, v2,
 };
 use serde_json::json;
 
-use crate::home::{self, Home, Kind, Record, Stamp, now_ms, parse_link, read_code, read_link};
+use crate::home::{
+    self, Home, Kind, Network, Record, Stamp, now_ms, parse_link, read_code, read_link,
+};
 use crate::reply::{self, Exit, Reply, Result, send_end, wire_name};
 
 /// The time one connection gets to come about.
@@ -73,9 +75,8 @@ pub struct SendArgs {
     /// never makes a second copy
     #[arg(long)]
     pub id: Option<String>,
-    /// Use only the addresses in the link: no relay, no lookup
-    #[arg(long)]
-    pub local: bool,
+    #[command(flatten)]
+    pub network: Network,
     /// The PeerDrop version to speak. 2 is a draft, and needed for a
     /// `peerdrop://v2/` link. It can't use a link that allows access, and can't
     /// go on with a transfer that broke
@@ -97,9 +98,8 @@ pub struct FetchArgs {
     /// never makes a second copy
     #[arg(long)]
     pub id: Option<String>,
-    /// Use only the addresses in the link: no relay, no lookup
-    #[arg(long)]
-    pub local: bool,
+    #[command(flatten)]
+    pub network: Network,
     #[command(flatten)]
     pub trying: Trying,
 }
@@ -118,7 +118,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     let protocol = if code.is_some() { 2 } else { args.protocol };
     let link = match (to, &code) {
         (Some(to), _) => read_link(to, protocol)?,
-        (None, Some(code)) => find_code(code).await?,
+        (None, Some(code)) => find_code(code, args.network).await?,
         (None, None) => unreachable!("clap asks for one of them"),
     };
     let mut once = match &args.stdin {
@@ -138,7 +138,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
             2 => v2::link::expose(&link),
             _ => link.expose(),
         },
-        local: args.local,
+        network: args.network,
         protocol,
         key: home::new_key(),
         created_ms: now_ms(),
@@ -184,15 +184,19 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     home.save(&record)?;
     let mut reply = run_send(home, record, once, code, false, &args.trying).await?;
     if !skipped.is_empty() {
-        let skipped: Vec<_> = skipped.iter().map(|p| p.display().to_string()).collect();
+        let skipped: Vec<_> = skipped.iter().map(ToString::to_string).collect();
         reply = reply.with("left_out", skipped);
     }
     Ok(reply)
 }
 
 /// The peer on this network that shows the slot of `code`.
-async fn find_code(code: &v2::Code) -> Result<Link> {
-    let node = home::start(home::parse_key(&home::new_key())?, true, None).await?;
+async fn find_code(code: &v2::Code, network: Network) -> Result<Link> {
+    let network = Network {
+        local: true,
+        ..network
+    };
+    let node = home::start(home::parse_key(&home::new_key())?, network, None).await?;
     let nearby = node.nearby(false)?;
     let found = nearby.find_slot(code.slot(), CONNECT).await;
     node.close().await;
@@ -210,7 +214,7 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
         id: args.id.clone().unwrap_or_else(new_id),
         kind: Kind::Fetch,
         link: link.expose(),
-        local: args.local,
+        network: args.network,
         protocol: 1,
         key: home::new_key(),
         created_ms: now_ms(),
@@ -354,7 +358,8 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
                 "created_ms": record.created_ms,
                 "outcome": record.outcome.as_deref().unwrap_or("unknown"),
                 "peer": parse_link(&record.link, record.protocol).map(|l| l.peer).unwrap_or_default(),
-                "local": record.local,
+                "local": record.network.local,
+                "route": record.network.route,
             });
             match &record.into {
                 Some(into) => line["into"] = into.display().to_string().into(),
@@ -393,7 +398,11 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
 
 /// Who shows itself on this network.
 pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
-    let node = home::start(home.key()?, true, None).await?;
+    let on_this_network = Network {
+        local: true,
+        ..Network::default()
+    };
+    let node = home::start(home.key()?, on_this_network, None).await?;
     let nearby = node.nearby(false)?;
     let mut found = std::collections::BTreeMap::new();
     let watch = async {
@@ -443,7 +452,7 @@ struct Peer {
 
 impl Peer {
     async fn start(record: &Record) -> Result<Self> {
-        let node = home::start(home::parse_key(&record.key)?, record.local, None).await?;
+        let node = home::start(home::parse_key(&record.key)?, record.network, None).await?;
         let link = parse_link(&record.link, record.protocol)
             .map_err(|e| Reply::fail(Exit::Failed, "link_damaged", e.to_string()))?;
         // A bare id, as `discover` gives it, is looked up on this network.
@@ -761,6 +770,9 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     reply = resumed(reply, &peer.kept);
     if let Some((_, delivery)) = &*lock(&offered) {
         reply = reply.with("saved", saved(delivery));
+        if delivery.unmarked() {
+            reply = reply.with("unmarked", true);
+        }
     }
     finish(
         home,
@@ -947,7 +959,7 @@ fn outcomes(record: &Record, results: &[ItemResult]) -> (Vec<reply::Ended>, bool
 }
 
 /// What a record sends, and what was left out of it.
-fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<PathBuf>)> {
+fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<LeftOut>)> {
     let mut items = Vec::new();
     let mut skipped = Vec::new();
     if !record.paths.is_empty() {
