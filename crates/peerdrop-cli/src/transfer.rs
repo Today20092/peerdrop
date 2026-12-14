@@ -596,6 +596,10 @@ async fn run_send(
     if let Some(reason) = last.reason().filter(|r| *r != "unconfirmed") {
         reply = reply.with("last_problem", reason);
     }
+    // The receiver can have said how the others ended (v2 §6.5).
+    if let Some(items) = last.get("items") {
+        reply = reply.with("items", items.clone());
+    }
     finish(home, &mut record, reply)
 }
 

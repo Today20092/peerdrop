@@ -159,6 +159,10 @@ impl Reply {
         self.body.get("reason").and_then(Value::as_str)
     }
 
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.body.get(key)
+    }
+
     /// The line for stdout.
     pub fn line(&self) -> String {
         let mut all = Map::new();

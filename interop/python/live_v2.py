@@ -4,7 +4,7 @@
 
 Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
 a token that the other side can't check, streams that break the rules, a killed
-process, and spoken codes. The own side runs in
+process, results in pages and spoken codes. The own side runs in
 this process, the other one as separate processes. `live.py` has the checks of version 1.
 """
 
@@ -422,6 +422,20 @@ async def the_peer_says_owns_code():
     await own.endpoint.close()
 
 
+async def the_peer_reports_results_in_pages():
+    """Some results are known and others are not, and its user hears both."""
+    names = ("no_page_is_sent_that_the_receiver_has", "a_page_of_results_that_never_comes",
+             "a_result_that_is_not_in_any_page")  # fmt: skip
+    only = [x for name in names for x in ("--only", f"scenario.{name}")]
+    adapter = ["python", "adapters/peerdrop_cli.py", str(live.EXE)]
+    command = [sys.executable, "kit.py", "--role", "full-peer", *only, "--", *adapter]
+    run = await asyncio.to_thread(
+        subprocess.run, command, capture_output=True, encoding="utf-8",
+        stdin=subprocess.DEVNULL, cwd=live.HERE,
+    )  # fmt: skip
+    check("v2: the peer reports results in pages", run.returncode == 0, run.stdout)
+
+
 def both_ways():
     async def one_by_one():
         await own_dials_the_peer()
@@ -430,6 +444,7 @@ def both_ways():
         await the_peers_sender_dies()
         await own_says_the_peers_code()
         await the_peer_says_owns_code()
+        await the_peer_reports_results_in_pages()
 
     asyncio.run(one_by_one())
 
