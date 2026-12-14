@@ -76,8 +76,10 @@ function ask({ question, delivery, sender, items }) {
     // Asks the browser not to delete files on its own. It may say no.
     if (some && durable) navigator.storage.persist?.();
     card.remove();
-    if (some) transfer(delivery, name ? `From “${name}”` : "Receiving");
+    if (some) transfer(delivery, name ? `From “${name}”` : "From someone without a name");
     say(some ? "Receiving…" : "Declined.");
+    // The button that had the focus is gone.
+    $(some ? "transfers-title" : "receive").focus();
     call("answer", { question, accept: some, ids });
   };
   const row = make("div", "", { className: "row" });

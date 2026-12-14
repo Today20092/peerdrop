@@ -217,8 +217,7 @@ struct Delivery {
 
 impl Drop for Delivery {
     fn drop(&mut self) {
-        let mine = self.promised.load(Relaxed);
-        self.shared.promised.fetch_sub(mine, Relaxed);
+        self.wrote(u64::MAX);
     }
 }
 
@@ -396,6 +395,12 @@ impl Destination for Kept {
         Box::pin(async move {
             let _ = this.shared.store.clear(&this.key).await;
         })
+    }
+
+    fn finish(&self, _: bool) -> BoxFuture<Result<(), FailReason>> {
+        // Whoever asks what was saved may keep this for long.
+        self.0.wrote(u64::MAX);
+        Box::pin(async { Ok(()) })
     }
 }
 

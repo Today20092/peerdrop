@@ -190,17 +190,17 @@ pub struct State {
     pub(crate) reserved: Mutex<HashMap<String, Vec<Held>>>,
     /// Held by each paged offer, which can be large (v2 §6.5).
     pub(crate) manifests: Arc<tokio::sync::Semaphore>,
+    /// Held as well by those of strangers, so that some places stay free.
+    pub(crate) manifests_of_strangers: tokio::sync::Semaphore,
     /// Held while a guess at a spoken code is counted (v2 §11.2).
     pub(crate) codes: Mutex<()>,
     /// Held while it changes who is paired (v2 §11.3).
     pub(crate) peers: Mutex<()>,
 }
 
-/// How many paged offers may run at once.
-///
-/// shortcut: strangers share these with everyone, as a host judges a peer only
-/// once its offer is whole; keep some apart if one ever blocks the others.
+/// How many paged offers may run at once, and how many of them for strangers.
 const MANIFESTS: usize = 8;
+const MANIFESTS_OF_STRANGERS: usize = 4;
 
 impl std::fmt::Debug for State {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -215,6 +215,7 @@ impl State {
             running: Mutex::default(),
             reserved: Mutex::default(),
             manifests: Arc::new(tokio::sync::Semaphore::new(MANIFESTS)),
+            manifests_of_strangers: tokio::sync::Semaphore::new(MANIFESTS_OF_STRANGERS),
             codes: Mutex::default(),
             peers: Mutex::default(),
         };

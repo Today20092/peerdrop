@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import identity, link, route, token
+from peerdrop_py.v2 import identity, link, pull, route, token
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
@@ -50,24 +50,31 @@ class Adapter:
     async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels, digests):
         to = rules.Link(peer_id, "push", [], addresses, token)
         pipe = pipe and (pipe["name"], open(pipe["file"], "rb", buffering=0))
-        about = {} if labels else {"about": {}}
+        about = {"digests": digests} | ({} if labels else {"about": {}})
 
+        self.run(push(self.peer, to, paths, pipe=pipe, delivery=delivery_id, **about))
+
+    async def fetch(self, peer_id, addresses, token, delivery_id):
+        link = rules.Link(peer_id, "pull", [], addresses, token)
+        self.run(pull.fetch(self.peer, link, self.inbox, delivery_id))
+
+    def run(self, attempt):
         async def work():
-            more = about | {"digests": digests}
-            out = await push(self.peer, to, paths, pipe=pipe, delivery=delivery_id, **more)
+            out = await attempt
             ends = {
                 i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "")
                 for i in out["items"]
             }
-            event("ended", items=ends, declined=out.get("declined"), cancelled=out["cancelled"])
+            event("ended", items=ends, declined=out.get("declined"), cancelled=out["cancelled"],
+                  other_delivery=out.get("error") == pull.OTHER)  # fmt: skip
 
         self.tasks.append(asyncio.create_task(work()))
 
-    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer):
+    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer, text):
         if max_total_bytes is not None or peer or first_peer:
             raise Unsupported("peerdrop_py limits a token only by its uses and its time")
         expires = time.time() + (-1 if expired else 3600)
-        return {"token": self.peer.issue(grant, target, None, max_uses, expires).token}
+        return {"token": self.peer.issue(grant, target, text, max_uses, expires).token}
 
     async def revoke(self, token):
         self.peer.revoke(rules.token_id(rules.token_secret(token)))

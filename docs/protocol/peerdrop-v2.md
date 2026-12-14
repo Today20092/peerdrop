@@ -115,7 +115,7 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | Wait | Recommended |
 | --- | --- |
 | Connection open to `hello`, and any stream open to its first message | 30 s |
-| `offer` to `accept` or `decline`: a person decides | 5 min |
+| `offer` to `accept` or `decline`, or `fetch` to `offer` or `decline`: a person decides | 5 min |
 | Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
 | The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
 | Data that should arrive but does not, also the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
@@ -634,10 +634,13 @@ Needs `fetch`. The file receiver starts the operation, for example from a link w
 }
 ```
 
-The other peer checks `auth`, or finds what it shares openly, and answers with an `offer` that has the **same** `transfer_id`, or with `decline`. From the `offer` on, everything is as above.
+The other peer checks `auth`, or finds what it shares openly, and answers with an `offer` that has the **same** `transfer_id`, or with `decline`: `"unauthorized"` if it shares nothing without a token. No file name, size or count goes out before that check. `progress` with `"waiting_consent"` may come before the answer. From the `offer` on, everything is as above.
 
-- `delivery_id` is optional and continues an earlier delivery (§9.4). The `offer` then names that delivery, or a new one if the sender does not know it or its items changed. A token pays for a new one again (§8.4). A receiver that asked for one delivery and is offered another MUST ask its person, because it may already have these files.
-- The proof in `fetch` covers the `offer` that answers it. That `offer` has no `auth`.
+- `delivery_id` is optional and continues an earlier delivery (§9.4). The `offer` then names that delivery, or a new one if the sender does not know it, or if any item was changed, added or removed. A token pays for a new one again (§8.4). The sender remembers a delivery from its `offer` on, not only from `accept`, so that a lost `offer` can be made again. A receiver that asked for one delivery and is offered another MUST ask its person, because it may already have these files. Until the person agrees, it answers with `decline` and `"user_declined"`, and takes nothing.
+- The proof in `fetch` covers the `offer` that answers it. That `offer` has no `auth`; one that has it is malformed.
+- A receiver that gives up before the `offer` closes the connection with code 0. There is no transfer yet that a `cancel` could name.
+- After a `decline` from either side, the receiver may send another `fetch`, with a new `transfer_id` and a new proof.
+- **If you know v1:** text has no field of its own in an `offer`, so a shared text is offered as a small file. A use is spent on `accept`, not on the `offer`, and `max_total_bytes` counts only the items that the receiver accepts. A delivery belongs to the share, so two tokens of one share go on with each other's deliveries for the same holder.
 
 ## 7. Data streams
 
@@ -880,7 +883,7 @@ The issuer checks in this order:
 - **Reserve, then spend.** A use and its bytes are reserved, in one atomic step over all transfers, before a person is asked (`push`) or the `offer` goes out (`pull`). They are spent, and stored durably, just before `accept` is sent (`push`) or when it arrives (`pull`). No file byte moves before that. A decline, a cancel or a lost connection before that point gives them back.
 - A spent use is never given back. Another attempt at the same delivery needs a new proof, but no new use, and bytes that were counted are not counted again.
 - All spent, or the offer needs more bytes than are not spent: `"token_used_up"`. It would fit, but not beside what is reserved: `"busy"`.
-- **An unknown length** is counted in steps, each stored before its bytes are kept, so that a crash never counts too little. It needs at least one byte that is not spent to start. When no more are left, that item ends with `"too_large"`, and what arrived stays counted.
+- **An unknown length** is counted in steps, each stored before its bytes are kept, so that a crash never counts too little. It needs at least one byte that is not spent to start. When no more are left, that item ends with `"too_large"`, and what arrived stays counted. In a `pull` the file sender counts, before it sends. It then ends the stream early (§7.3), and reads that item as `"not_received"`.
 - **What a `pull` gives.** A share is live: each new delivery offers the files as they are then. A delivery is fixed by its first `offer` (§9.4). If the files changed when the holder comes back with that `delivery_id`, the answer is a new delivery, which needs a use and bytes of its own, or else `"token_used_up"`. The spent use stays with the first delivery, which can still go on if the files are as they were. Sharing a copy that nobody edits avoids this.
 
 Without `max_total_bytes`, the limits of §9.2 still hold.
@@ -898,14 +901,21 @@ A path is on the **local network** if it is direct, and its remote address is lo
 
 A receiver bounds the work that strangers can cause, before they prove anything: handshakes at once, open prompts, and streams with an unfinished header. Peers it knows still get through.
 
+- **Handshakes:** nobody has proved a key yet, so no peer is known. Keep a fixed number, and when there are more, end the oldest one of the address that has the most. Refusing new ones instead lets a few that never end lock everyone out. Connections of strangers make room in the same way. Count an IPv6 address by its first 64 bits.
+- **Prompts:** strangers share a fixed number, and the next one gets `"busy"`. One that holds a token, or that goes on with a delivery that was accepted before, does not count.
+- **Offers in pages** (§6.5): strangers get only a part of the places, until their offer has an answer.
+- **Headers:** bound the data streams that the other peer may have open.
+
+The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts, 8 streams, and 8 offers in pages, 4 of them for strangers.
+
 ### 9.2 Writing files
 
-1. **Reserve first.** Before `accept`, the receiver reserves what it will write: the accepted sizes, plus proofs (§7.5), plus any second copy, less the bytes of partial files that it has **verified**. The length of a sparse file is not proof of its contents. Transfers that share a drive share one budget. Too little room: `"storage_full"`, or accept fewer items. Every end of a transfer frees its room. Free space that the system cannot report is no reason to decline.
+1. **Reserve first.** Before `accept`, the receiver reserves what it will write: the accepted sizes, plus proofs (§7.5), plus any second copy, less the bytes of partial files that it has **verified**. The length of a sparse file is not proof of its contents. A file that starts again from `0` needs all its room again. Transfers that share a drive share one budget. Too little room: `"storage_full"`, or accept fewer items. Every end of a transfer frees its room. Free space that the system cannot report is no reason to decline.
 2. **Never write past the offered `size`.** For an unknown length, take room in steps, and stop at the cap or when the room is gone. A file exactly at the cap is fine. One byte more is not. The 32-byte digest does not count.
 3. **Stay inside the destination.** Check this when the file is opened, created and renamed, not only beforehand, so that a folder swapped for a link cannot lead outside. The same goes for the place of partial files. Hold the destination open and go below it one name at a time, through no link (`openat` with `O_NOFOLLOW`, `NtCreateFile` with a root handle and `FILE_OPEN_REPARSE_POINT`). A sender reads a chosen folder in the same way.
 4. **Never overwrite silently.** The default is another name, or to skip. Replacing needs a person's choice. Where a folder of the item's path is taken by a file or a link, the folder gets another name too. A failure would tell the sender that something is there.
 5. **Mark files from others** as downloaded (`Zone.Identifier` on Windows, `com.apple.quarantine` on macOS) **before** they get their final name (§9.2.1).
-6. **Partial files** never look finished, and are bounded in number and age (recommended: 32 transfers, 7 days), also after a crash. Delete one that cannot be used again: unknown length, cancelled, or failed.
+6. **Partial files** never look finished, and are bounded in number and age (recommended: 32 transfers, 7 days), also after a crash. Delete one that cannot be used again: unknown length, cancelled, or failed. A crash can leave one of unknown length: delete it once nobody can still be writing it.
 
 #### 9.2.1 The mark of a download
 
@@ -1056,7 +1066,11 @@ Optional. A peer that shows itself advertises with DNS-SD over mDNS:
 - **TXT:** `user-data=v=2 rev=<r>`: the major version, and up to 8 characters that change when the labels or capabilities change. `relay=<url>` is optional and follows the route policy. `slot=<n>` belongs to the experiment of §11.2. Readers ignore parts they do not know.
 - **No names in the clear:** no label of a person or device is in these records.
 
-One peer is one `EndpointId`, however many addresses and interfaces announce it. Dial its local addresses first.
+A peer that speaks version 1 too has the same one record, with the newest version that it speaks. A link-local IPv6 address comes without a zone, so a reader tries it on each of its local networks.
+
+One peer is one `EndpointId`, however many addresses and interfaces announce it. Dial its local addresses first: those on a network that this device is attached to (§9.1).
+
+**Without mDNS** (a network that blocks multicast, a system that does not permit it, or a hotspot that a phone opens), a link with an `a=` or `h=` hint is enough, as text or as a QR code. It needs no internet.
 
 **`probe`** asks such a peer for its labels. It is alone on its connection: the initiator opens control stream 0, sends `probe` without any `hello`, reads one answer and closes with code `0`. A `probe` after a `hello`, or the reverse, is malformed.
 

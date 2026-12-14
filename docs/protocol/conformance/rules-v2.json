@@ -136,6 +136,7 @@
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
         "scenario.an_offer_before_the_hello",
+        "scenario.a_probe_after_the_hello",
         "scenario.a_second_hello",
         "scenario.the_v1_protocol_number",
         "scenario.an_acceptor_with_the_v1_number"
@@ -240,7 +241,7 @@
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
         "unagreed.*",
-        "scenario.a_fetch_from_a_peer_that_shares_nothing",
+        "scenario.a_fetch_nobody_agreed_on",
         "scenario.a_page_nobody_agreed_on",
         "scenario.a_cancel_of_one_item_nobody_agreed_on",
         "scenario.an_accept_of_ranges_nobody_agreed_on",
@@ -653,8 +654,45 @@
       "rule": "fetch is answered with an offer of the same transfer_id",
       "capability": "fetch",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
-      "checks": [],
-      "later": "`fetch` over v2 is not built, and no ticket has it yet"
+      "checks": [
+        "scenario.a_share_is_fetched_with_its_token",
+        "scenario.a_share_is_not_open_without_its_token",
+        "scenario.a_share_is_offered_in_pages",
+        "scenario.a_fetch_by_token",
+        "scenario.a_fetch_of_an_open_share",
+        "scenario.a_fetch_that_waits_for_a_person",
+        "scenario.a_fetch_that_is_declined",
+        "scenario.a_fetch_is_answered_in_pages",
+        "scenario.an_answer_to_a_fetch_*",
+        "scenario.a_fetch_from_a_peer_that_shares_nothing"
+      ]
+    },
+    {
+      "id": "fetch.fail_closed",
+      "section": "§4.4",
+      "rule": "A peer without fetch, or without the token that a share needs, is not asked. A fetch with a proof is never read as one without it",
+      "capability": "fetch",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_peer_without_fetch_is_not_asked",
+        "scenario.a_minimal_peer_is_not_asked",
+        "scenario.a_fetch_never_drops_its_token",
+        "scenario.a_fetch_with_a_proof_nobody_agreed_on"
+      ]
+    },
+    {
+      "id": "fetch.delivery",
+      "section": "§6.9",
+      "rule": "A fetch with a delivery_id goes on with that delivery. The receiver asks its person before it takes another one",
+      "capability": "fetch",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_cut_fetch_goes_on_for_the_same_use",
+        "scenario.a_changed_share_is_another_delivery",
+        "scenario.a_fetch_that_gets_another_delivery",
+        "scenario.a_fetch_goes_on_where_it_stopped",
+        "scenario.a_fetch_that_has_everything_says_so"
+      ]
     },
     {
       "id": "data.header",
@@ -807,7 +845,10 @@
         "scenario.a_token_is_not_dropped_for_a_richer_peer",
         "scenario.a_proof_is_for_one_operation",
         "scenario.a_proof_is_not_good_twice",
-        "scenario.a_pull_token_does_not_push"
+        "scenario.a_pull_token_does_not_push",
+        "scenario.a_proof_is_for_one_fetch",
+        "scenario.a_fetch_is_not_good_twice",
+        "scenario.a_push_token_does_not_fetch"
       ]
     },
     {
@@ -818,6 +859,12 @@
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [
         "scenario.a_token_opens_its_folder",
+        "scenario.an_expired_pull_token",
+        "scenario.a_revoked_pull_token",
+        "scenario.a_use_is_one_fetched_delivery",
+        "scenario.a_lost_offer_is_made_again",
+        "scenario.a_share_that_is_declined_gives_the_use_back",
+        "scenario.a_changed_share_needs_another_use",
         "scenario.an_expired_token",
         "scenario.a_revoked_token",
         "scenario.a_token_revoked_between_two_pages",
@@ -853,7 +900,7 @@
       "rule": "A stranger from outside the local network is refused, also by a receiver that shows itself",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Offer over a relay or from a public address. The kit works offline (#12)"
+      "by_hand": "Offer over a relay, a VPN or from a public address. `scripts/nearby-check.sh` does it for `peerdrop` over a VPN"
     },
     {
       "id": "receive.reserve",
@@ -861,7 +908,7 @@
       "rule": "Room is reserved before accept, and shared by transfers on one drive",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Fill a small drive with two transfers at once (#31)"
+      "by_hand": "Offer two transfers at once that fit only alone to a receiver on a small drive: the second is declined. The kit cannot set how much a drive has left"
     },
     {
       "id": "receive.exact_size",
@@ -1028,9 +1075,12 @@
       "id": "nearby.advertise",
       "section": "§10.2",
       "rule": "A peer that shows itself advertises v=2 without names, and answers probe with its profile",
-      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "inapplicable", "agent-cli": "optional"},
-      "checks": [],
-      "later": "#12"
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "inapplicable", "agent-cli": "optional"},
+      "checks": [
+        "scenario.a_visible_peer_answers_a_probe",
+        "scenario.a_hello_after_the_probe"
+      ],
+      "by_hand": "Browse for `_peerdrop._udp.local.` and read its TXT record. `scripts/nearby-check.sh` finds `peerdrop` by it on a network without internet"
     },
     {
       "id": "extensions.off",
