@@ -116,8 +116,9 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
                 Reply::ok(json!({}))
             },
             () = moved(home, &node, &host) => {
-                drop(nearby);
                 let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
+                // Its port is free once nothing holds it any more.
+                drop((serving, nearby, node));
                 let link;
                 (node, nearby, link) = open(home, &args).await?;
                 if let Some(nearby) = nearby.as_ref().filter(|_| slot.is_some()) {

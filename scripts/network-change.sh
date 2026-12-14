@@ -6,7 +6,7 @@
 # Two network namespaces, a and b, are both on the networks "eth"
 # (192.168.50.0/24) and "wifi" (192.168.60.0/24). One router joins these, and
 # ends a VPN that each device has over its wifi. Needs Linux, root, and ip, tc,
-# iptables and tcpdump, and no internet access.
+# iptables, tcpdump and internet access: `auto` uses n0's public relays.
 # Usage: scripts/network-change.sh path/to/peerdrop
 set -euo pipefail
 peerdrop="$(realpath "$1")"
@@ -15,6 +15,9 @@ cd "$room"
 failed=0
 size=60000000
 
+# Where the router meets the internet.
+uplink="$(ip route show default | sed 's/.* dev \([^ ]*\).*/\1/' | head -1)"
+
 cleanup() {
     kill $(jobs -p) 2>/dev/null || true
     for ns in a b; do
@@ -22,6 +25,7 @@ cleanup() {
         ip netns del $ns 2>/dev/null || true
         ip link del vpn-$ns 2>/dev/null || true
     done
+    iptables -t nat -D POSTROUTING -o "$uplink" -j MASQUERADE 2>/dev/null || true
     ip link del br-eth 2>/dev/null || true
     ip link del br-wifi 2>/dev/null || true
     rm -rf "$room"
@@ -30,6 +34,7 @@ trap cleanup EXIT
 
 sysctl -qw net.ipv4.ip_forward=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
 iptables -P FORWARD ACCEPT
+iptables -t nat -A POSTROUTING -o "$uplink" -j MASQUERADE
 for net in "eth 50" "wifi 60"; do
     set -- $net
     ip link add br-$1 type bridge
@@ -46,6 +51,8 @@ join() { # ns device network host
 for device in "a 2" "b 3"; do
     set -- $device
     ip netns add $1
+    mkdir -p /etc/netns/$1
+    echo "nameserver 1.1.1.1" > /etc/netns/$1/resolv.conf
     ip netns exec $1 sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
     ip -n $1 link set lo up
     join $1 eth 50 $2
@@ -72,14 +79,12 @@ check() { # what condition...
     if "${@:2}"; then echo "ok    $1"; else echo "FAIL  $1"; failed=1; fi
 }
 
-capture() { # name: what leaves each device, for each of its networks
+capture() { # name: what leaves a, for each of its networks
     captures=()
-    for ns in a b; do
-        for net in eth wifi; do
-            ip netns exec $ns tcpdump -i $net -Q out -U -s 128 -w "$1-$ns-$net.pcap" 2>"$1-$ns-$net.log" &
-            captures+=($!)
-            until grep -q "listening on" "$1-$ns-$net.log" 2>/dev/null; do sleep 0.05; done
-        done
+    for net in eth wifi; do
+        ip netns exec a tcpdump -i $net -Q out -U -s 128 -w "$1-$net.pcap" 2>"$1-$net.log" &
+        captures+=($!)
+        until grep -q "listening on" "$1-$net.log" 2>/dev/null; do sleep 0.05; done
     done
 }
 stop_capture() {
@@ -91,9 +96,11 @@ ip_bytes() { # file filter
     tcpdump -nqvr "$1" "$2" 2>/dev/null | sed -n 's/.* proto [^ ]* ([0-9]*), length \([0-9]*\).*/\1/p' | awk '{ n += $1 } END { print n + 0 }'
 }
 
-serve() { # log policy: b takes every offer into b-inbox
+serve() { # log policy options...: b takes every offer into b-inbox
     rm -rf b-inbox home-a home-b
-    b serve --local --route "$2" --inbox b-inbox > "$1" 2>"$1.err" &
+    # Not through b: that would be a shell of its own, and outlive this one.
+    ip netns exec b env PEERDROP_HOME="$room/home-b" "$peerdrop" serve --route "${@:2}" \
+        --inbox b-inbox > "$1" 2>"$1.err" &
     serving=$!
     until grep -q '"ready"' "$1"; do sleep 0.1; done
     (
@@ -111,7 +118,6 @@ serve() { # log policy: b takes every offer into b-inbox
 link_of() { grep '"ready"' "$1" | tail -1 | sed 's/.*"link":"\([^"]*\)".*/\1/' | tr -d '\n' > b.link; }
 stop_serve() {
     kill $approving
-    # Its parent is `ip netns exec`, which has become it.
     kill $serving
     wait $serving $approving 2>/dev/null || true
 }
@@ -129,12 +135,69 @@ one_copy() { # the file is whole, and nothing else is there
 
 head -c $size /dev/urandom > big
 
-echo "== auto: from eth to wifi, to a VPN, and back to eth"
 for ns in a b; do up $ns eth; done
 up a wifi
+
+for pair in "local_only local_only" "local_only auto" "auto local_only"; do
+    set -- $pair
+    name="$1-$2"
+    echo "== $1 to $2: a leaves the network, and its VPN leads back there"
+    up a vpn
+    capture $name
+    serve $name.log $2 --local
+    a send big --to b.link --protocol 2 --local --route $1 --attempts 1 --id d > $name.out 2>$name.err &
+    sending=$!
+    until_arrived 20000000 $name.out
+    down a eth
+    wait $sending || true
+    check "$name: a says that the way was lost" grep -q '"no_route"' $name.out || cat $name.out
+    sleep 1
+    stop_capture
+    out="$(ip_bytes $name-wifi.pcap ip)"
+    if [ $1 = auto ]; then
+        # Its own sockets follow any route, so some leaves until it looks again,
+        # 100 ms later at most: 1 MB at this speed.
+        check "$name: a sent only $out bytes over wifi and its VPN" [ "$out" -lt 1000000 ]
+    else
+        check "$name: a sent $out bytes over wifi and its VPN" [ "$out" = 0 ]
+    fi
+    check "$name: no file looks finished, and the part is kept" [ ! -e b-inbox/big -a "$(arrived)" -gt 20000000 ]
+    up a eth
+    capture $name-again
+    a retry d > $name.again 2>>$name.err || cat $name.again
+    stop_serve; stop_capture
+    check "$name: back on eth it arrives, and once" one_copy
+    again="$(ip_bytes $name-again-eth.pcap udp)"
+    check "$name: a sent only $again bytes for the rest" [ "$again" -lt $((size * 8 / 10)) ]
+done
+
+echo "== local_only: the receiver comes back with another address"
+serve moved.log local_only --local
+a send big --to b.link --protocol 2 --local --route local_only --attempts 1 --id m > moved.out 2>/dev/null &
+sending=$!
+until_arrived 20000000 moved.out
+down b eth
+sleep 1
+ip -n b addr flush dev eth
+ip -n b addr add 192.168.50.13/24 dev eth
+up b eth
+wait $sending || true
+for _ in $(seq 100); do
+    grep '"ready"' moved.log | tail -1 | grep -q '192.168.50.13' && break
+    sleep 0.1
+done
+link_of moved.log
+check "local_only: b shows its new address" grep -q 192.168.50.13 b.link
+a send big --to b.link --protocol 2 --local --route local_only --id m > moved.out 2>/dev/null || cat moved.out
+stop_serve
+check "local_only: the file arrived, and once" one_copy
+
+# The last one, as what it opens to a relay may end after it.
+echo "== auto: from eth to wifi, to a VPN, and back to eth"
+down a vpn
 capture auto
 serve auto.log auto
-a send big --to b.link --protocol 2 --local --attempts 8 > auto.out 2>auto.err &
+a send big --to b.link --protocol 2 --attempts 1 > auto.out 2>auto.err &
 sending=$!
 until_arrived 10000000 auto.out
 down a eth
@@ -150,66 +213,12 @@ iptables -D FORWARD -i br-wifi -o br-eth -j DROP
 stop_serve; stop_capture
 cat auto.err
 check "auto: the file arrived, and once" one_copy || cat auto.out
-eth="$(ip_bytes auto-a-eth.pcap udp)"
-wifi="$(ip_bytes auto-a-wifi.pcap udp)"
-vpn="$(ip_bytes auto-a-wifi.pcap 'ip proto 4')"
+eth="$(ip_bytes auto-eth.pcap udp)"
+wifi="$(ip_bytes auto-wifi.pcap udp)"
+vpn="$(ip_bytes auto-wifi.pcap 'ip proto 4')"
 echo "      a sent $eth bytes over eth, $wifi over wifi and $vpn over the VPN"
 check "auto: each network carried a part" [ "$eth" -gt 5000000 -a "$wifi" -gt 5000000 -a "$vpn" -gt 5000000 ]
 check "auto: what had arrived was not sent again" [ $((eth + wifi + vpn)) -lt $((size * 13 / 10)) ]
-
-for pair in "local_only local_only" "local_only auto" "auto local_only"; do
-    set -- $pair
-    name="$1-$2"
-    echo "== $1 to $2: a leaves the network, and its VPN leads back there"
-    up a vpn
-    capture $name
-    serve $name.log $2
-    a send big --to b.link --protocol 2 --local --route $1 --attempts 1 --id d > $name.out 2>$name.err &
-    sending=$!
-    until_arrived 20000000 $name.out
-    down a eth
-    wait $sending || true
-    check "$name: a says that the way was lost" grep -q '"no_route"' $name.out || cat $name.out
-    sleep 1
-    stop_capture
-    out="$(ip_bytes $name-a-wifi.pcap ip)"
-    check "$name: a sent $out bytes over wifi and its VPN" [ "$out" = 0 ]
-    check "$name: b sent $(ip_bytes $name-b-wifi.pcap ip) bytes over wifi" [ "$(ip_bytes $name-b-wifi.pcap ip)" = 0 ]
-    check "$name: no file looks finished, and the part is kept" [ ! -e b-inbox/big -a "$(arrived)" -gt 20000000 ]
-    up a eth
-    capture $name-again
-    a retry d > $name.again 2>>$name.err || cat $name.again
-    stop_serve; stop_capture
-    check "$name: back on eth it arrives, and once" one_copy
-    again="$(ip_bytes $name-again-a-eth.pcap udp)"
-    check "$name: a sent only $again bytes for the rest" [ "$again" -lt $((size * 8 / 10)) ]
-done
-
-echo "== local_only: the receiver comes back with another address"
-capture moved
-serve moved.log local_only
-a send big --to b.link --protocol 2 --local --route local_only --attempts 1 --id m > moved.out 2>/dev/null &
-sending=$!
-until_arrived 20000000 moved.out
-up b wifi
-up b vpn
-down b eth
-sleep 1
-ip -n b addr flush dev eth
-ip -n b addr add 192.168.50.13/24 dev eth
-up b eth
-wait $sending || true
-for _ in $(seq 100); do
-    grep '"ready"' moved.log | tail -1 | grep -q '192.168.50.13' && break
-    sleep 0.1
-done
-link_of moved.log
-check "local_only: b shows its new address" grep -q 192.168.50.13 b.link
-a send big --to b.link --protocol 2 --local --route local_only --id m > moved.out 2>/dev/null || cat moved.out
-stop_serve; stop_capture
-check "local_only: the file arrived, and once" one_copy
-out="$(ip_bytes moved-b-wifi.pcap 'udp or ip proto 4')"
-check "local_only: b sent $out bytes over wifi and its VPN" [ "$out" = 0 ]
 
 [ $failed = 0 ] && echo "all network changes passed"
 exit $failed

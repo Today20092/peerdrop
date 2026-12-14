@@ -79,7 +79,7 @@ pub struct Node {
     lan: Option<Lan>,
     /// Ends with the last clone of this node.
     #[cfg(target_os = "linux")]
-    _pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
+    pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
 }
 
 impl Node {
@@ -130,7 +130,7 @@ impl Node {
         private.look_up(&endpoint, &relays)?;
         Ok(Self {
             #[cfg(target_os = "linux")]
-            _pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
+            pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
             lan,
             endpoint,
             internet: options.internet,
@@ -373,6 +373,11 @@ impl Node {
 
     /// Lets the last messages out, then ends every connection.
     pub async fn close(&self) {
+        // It holds the sockets, and the next node may want the same port.
+        #[cfg(target_os = "linux")]
+        if let Some(pinned) = &self.pinned {
+            pinned.abort();
+        }
         self.endpoint.close().await;
     }
 }
@@ -408,10 +413,10 @@ fn on_the_lan(builder: Builder, lan: &Lan, port: u16) -> Result<Builder, Error> 
     Ok(builder)
 }
 
-/// Keeps each socket of a `local_only` endpoint to the network it is on. Linux
-/// would send by any other that leads to the address, such as a VPN, once that
-/// one is gone. Windows does not: it sends only by the interface that has the
-/// address of the socket.
+/// Keeps each socket of a `local_only` endpoint to the network it is on, and to
+/// what it reaches there without a router. Linux would send by any other that
+/// leads to the address, such as a VPN, once that one is gone. Windows does
+/// not: it sends only by the interface that has the address of the socket.
 ///
 /// shortcut: macOS may do as Linux does, and then a few packets leave before
 /// [`route::lost`] sees the change; set `IP_BOUND_IF` there too once a real Mac
@@ -461,15 +466,19 @@ fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
             IpAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_UNICAST_IF),
             IpAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_IF),
         };
-        let index = on.index.to_be();
-        // SAFETY: `index` is the four bytes that this option takes.
-        let set = unsafe {
-            let index = std::ptr::from_ref(&index).cast();
-            let len = size_of::<u32>() as libc::socklen_t;
-            libc::setsockopt(fd, level, option, index, len)
-        };
-        if set != 0 {
-            return Err(std::io::Error::last_os_error());
+        for (level, option, value) in [
+            (level, option, on.index.to_be()),
+            (libc::SOL_SOCKET, libc::SO_DONTROUTE, 1),
+        ] {
+            // SAFETY: `value` is the four bytes that each of these takes.
+            let set = unsafe {
+                let value = std::ptr::from_ref(&value).cast();
+                let len = size_of::<u32>() as libc::socklen_t;
+                libc::setsockopt(fd, level, option, value, len)
+            };
+            if set != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
         }
         bound.swap_remove(found);
     }
