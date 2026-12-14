@@ -2,11 +2,12 @@
 
 import asyncio
 import io
+import time
 
 import pytest
 from blake3 import blake3
 from peerdrop_py import rules
-from peerdrop_py.v2 import bao, fetch, send
+from peerdrop_py.v2 import bao, fetch, receive, send
 from test_fixtures import cases
 from test_peer import Pair, run
 from test_v2_contract import BAO, payload_of
@@ -92,6 +93,36 @@ def test_what_is_missing():
     assert missing(data, outboard) == [(2, 3)]
     assert missing(data[: 4 * GROUP], outboard) == [(2, 3), (4, 6)]
     assert missing(data, bytes(len(outboard))) == [(0, 6)]
+
+
+def test_ranges_that_end_together_save_one_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetch, "PIECE", 2)
+    stop, sync = receive.stop, fetch.Fetch.sync
+
+    async def late(stream):
+        await stop(stream)
+        await asyncio.sleep(0.1)  # the others end meanwhile
+
+    def slow(self):
+        sync(self)
+        time.sleep(0.3)
+
+    monkeypatch.setattr(receive, "stop", late)
+    monkeypatch.setattr(fetch.Fetch, "sync", slow)
+    file = tmp_path / "file.bin"
+    file.write_bytes(blake3(b"").digest(length=7 * GROUP))
+
+    async def go():
+        async with Pair(tmp_path) as pair:
+            inbox = pair.a.inbox = tmp_path / "inbox"
+            pair.a.ask = lambda offer: asyncio.sleep(0, True)
+            addrs = pair.a.endpoint.addr().direct_addresses()
+            link = rules.Link(pair.a.id, "push", [], addrs, None)
+            out = await send.push(pair.b, link, [file], digests=True)
+            assert [i["status"] for i in out["items"]] == ["saved"]
+            assert [p.name for p in inbox.iterdir()] == ["file.bin"]
+
+    run(go())
 
 
 def test_only_what_is_missing_or_damaged_comes_again(tmp_path, monkeypatch):

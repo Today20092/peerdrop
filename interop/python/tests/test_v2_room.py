@@ -201,7 +201,7 @@ def test_the_holes_of_a_sparse_file_still_need_room(tmp_path, stuck):
             part.unlink()
             sparse(part, size)
             assert part.stat().st_size == size
-            p.free = size - 2**20
+            p.a.free = lambda _: size - 2**20
             assert await p.ends(file, delivery="d") == "storage_full"
 
     run(go())
@@ -209,8 +209,8 @@ def test_the_holes_of_a_sparse_file_still_need_room(tmp_path, stuck):
 
 def test_a_crash_leaves_no_part_of_a_pipe(tmp_path):
     root = tmp_path.resolve()
-    names = [("known", ".part"), ("old", ".pipe"), ("new", ".pipe")]
-    parts = [Peer._partial(root, "p", "d", id, end) for id, end in names]
+    items = [{"id": "known", "size": 9}, {"id": "old"}, {"id": "new"}]
+    parts = [Peer._partial(root, "p", "d", item) for item in items]
     parts[0].parent.mkdir()
     for part in parts:
         part.write_bytes(b"x")
