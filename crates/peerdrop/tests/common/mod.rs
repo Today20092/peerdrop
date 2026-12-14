@@ -58,7 +58,7 @@ impl Host for TestHost {
         &self.state
     }
 
-    fn profile(&self, _: &str, _: &Connection) -> Option<Profile> {
+    fn profile(&self, _: &str, _: bool) -> Option<Profile> {
         self.open.then(|| Profile {
             app: "test".into(),
             device_name: "receiver".into(),
