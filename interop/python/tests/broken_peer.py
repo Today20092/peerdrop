@@ -1,0 +1,41 @@
+"""An adapter for a peer that is broken on purpose: python broken_peer.py HOW"""
+
+import asyncio
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters"))
+
+from python_peer import Adapter, serve
+from peerdrop_py import peer
+from peerdrop_py.v2 import negotiated, send
+
+
+def wrong_trailer():
+    """Its streams end in a digest of zeros."""
+    right = send.Sending._send_body
+
+    async def body(*args):
+        await right(*args)
+        return bytes(32)
+
+    send.Sending._send_body = body
+
+
+def downgrade():
+    """It offers without the proof that the other peer cannot check."""
+    negotiated.Negotiated.require = lambda self, capability: None
+
+
+def false_saved():
+    """It says `saved`, and throws the file away."""
+    peer.Peer._move = lambda self, partial, root, name: partial.unlink()
+
+
+def no_adapter():
+    sys.exit("it broke")
+
+
+if __name__ == "__main__":
+    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, no_adapter)}[sys.argv[1]]()
+    asyncio.run(serve(Adapter()))

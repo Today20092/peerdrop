@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Report of the PeerDrop verification kit, version 1",
+  "type": "object",
+  "required": ["report_version", "verdict", "role", "summary", "peer", "kit", "environment", "tools", "recovery", "rules", "checks"],
+  "additionalProperties": false,
+  "properties": {
+    "report_version": { "const": 1 },
+    "verdict": {
+      "enum": ["pass", "fail", "incomplete", "partial"],
+      "description": "pass: every rule that binds the peer was shown to hold, but for those marked by_hand. incomplete: nothing failed, and some were not shown. partial: only some checks were asked for, and none failed, so this says nothing about the role."
+    },
+    "role": { "enum": ["minimal-sender", "minimal-receiver", "full-peer", "browser-peer", "agent-cli"] },
+    "summary": {
+      "type": "object",
+      "required": ["pass", "fail", "unsupported"],
+      "additionalProperties": false,
+      "properties": {
+        "pass": { "type": "integer", "minimum": 0 },
+        "fail": { "type": "integer", "minimum": 0 },
+        "unsupported": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "peer": {
+      "type": "object",
+      "required": ["name", "version", "storage", "capabilities", "adapter"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "storage": { "enum": ["durable", "handed_off"] },
+        "capabilities": { "type": "array", "items": { "type": "string" }, "description": "From the peer's own hello" },
+        "adapter": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "kit": {
+      "type": "object",
+      "required": ["version", "matrix", "contract_blake3"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "type": "string" },
+        "matrix": { "type": "string" },
+        "contract_blake3": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "required": ["system", "release", "machine", "started"],
+      "additionalProperties": { "type": "string" }
+    },
+    "tools": { "type": "object", "required": ["python", "iroh", "blake3", "jsonschema"], "additionalProperties": { "type": "string" } },
+    "recovery": {
+      "type": "object",
+      "description": "From what the peer did after a crash, and never from its role. It may claim recovery only if eligible.",
+      "required": ["eligible", "saved_survives_a_crash", "partial_survives_a_crash"],
+      "additionalProperties": false,
+      "properties": {
+        "eligible": { "type": "boolean" },
+        "saved_survives_a_crash": { "$ref": "#/$defs/shown" },
+        "partial_survives_a_crash": { "$ref": "#/$defs/shown" }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "description": "Every rule of the matrix, or none if only some checks were asked for",
+      "items": {
+        "type": "object",
+        "required": ["id", "spec_section", "level", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "spec_section": { "$ref": "#/$defs/section" },
+          "level": { "enum": ["mandatory", "optional", "inapplicable"] },
+          "status": { "enum": ["pass", "fail", "unsupported", "by_hand", "inapplicable"] },
+          "reason": { "type": "string" },
+          "by_hand": { "type": "string", "description": "What the kit cannot show, and how a person can" }
+        }
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["test_id", "status", "spec_section"],
+        "additionalProperties": false,
+        "properties": {
+          "test_id": { "type": "string" },
+          "status": { "enum": ["pass", "fail", "unsupported"] },
+          "spec_section": { "$ref": "#/$defs/section" },
+          "seconds": { "type": "number" },
+          "reason": { "type": "string" },
+          "expected": {},
+          "actual": {},
+          "next_command": { "type": "string" },
+          "peer_log": { "type": "string" }
+        },
+        "allOf": [
+          { "if": { "properties": { "status": { "const": "fail" } } }, "then": { "required": ["reason", "expected", "actual", "next_command"] } },
+          { "if": { "properties": { "status": { "const": "unsupported" } } }, "then": { "required": ["reason"] } }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "section": { "type": "string", "pattern": "^§[0-9]+(\\.[0-9]+)?$" },
+    "shown": { "enum": ["pass", "fail", "unsupported", "not_run"] }
+  }
+}
