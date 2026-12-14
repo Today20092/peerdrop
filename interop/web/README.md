@@ -27,7 +27,7 @@ Open `http://localhost:8000`. Elsewhere than on `localhost`, the page needs HTTP
 | After a reload | The same peer. Only what is missing or damaged comes again | The same peer in this tab. A file starts again from its beginning |
 | A damaged file | Only its damaged parts come again | The browser shows a failed download |
 
-In both, a file is never in memory as a whole. Unfinished files of the last seven days are kept. Only one tab at a time can be the peer. A browser can delete the storage of a page, so the page asks it not to, and starts again as a new peer if that happens.
+In both, the page never has a whole file in memory. If a disk is slower than the network, Chromium also makes the sender of a download wait. Firefox and WebKit do not: they take what comes and hold it themselves. Unfinished files of the last seven days are kept. Only one tab at a time can be the peer. A browser can delete the storage of a page, so the page asks it not to, and starts again as a new peer if that happens.
 
 **Limits.** The page only receives from peers that connect to it, until v2 has `fetch` ([#51](https://github.com/Today20092/peerdrop/issues/51)), and a sender that loses its connection has to send again. It gives the files that it sends no digest, so their receiver goes on only from the beginning of a file that it has a part of.
 

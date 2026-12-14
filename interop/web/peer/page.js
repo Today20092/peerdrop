@@ -14,6 +14,8 @@ let worker;
 let calls = new Map();
 let next = 0;
 let durable = false;
+/** The registration of `sw.js`, if this page uses downloads. */
+let downloader;
 const transfers = new Map();
 
 /** Tells the worker to do something: see `can` there. */
@@ -209,8 +211,7 @@ async function handOver({ name, size }, port) {
   const id = crypto.randomUUID();
   const { port1, port2 } = new MessageChannel();
   const heard = new Promise((resolve) => (port1.onmessage = resolve));
-  const to = navigator.serviceWorker.controller;
-  to.postMessage({ download: id, name, size, ready: port2 }, [port, port2]);
+  downloader.active.postMessage({ download: id, name, size, ready: port2 }, [port, port2]);
   await heard;
   const frame = make("iframe", "", { hidden: true, src: `download/${id}` });
   document.body.append(frame);
@@ -218,18 +219,9 @@ async function handOver({ name, size }, port) {
   setTimeout(() => frame.remove(), 60_000);
 }
 
-async function serviceWorker() {
-  await navigator.serviceWorker.register("sw.js");
-  if (!navigator.serviceWorker.controller) {
-    await new Promise((resolve) => {
-      navigator.serviceWorker.addEventListener("controllerchange", resolve, { once: true });
-    });
-  }
-}
-
 // The browser ends a service worker that nobody speaks to.
 setInterval(() => {
-  if (!durable && isRunning()) navigator.serviceWorker.controller?.postMessage("awake");
+  if (isRunning()) downloader?.active.postMessage("awake");
 }, AWAKE_MS);
 
 // --- Start ---
@@ -279,7 +271,9 @@ async function start() {
     durable = started.durable;
     if (!durable) {
       sessionStorage.setItem(KEY, started.key);
-      await serviceWorker();
+      await navigator.serviceWorker.register("sw.js");
+      // This page itself may be without it, as after a forced reload.
+      downloader = await navigator.serviceWorker.ready;
     }
     showFiles(started.files);
     $("mode").textContent = durable
@@ -337,7 +331,7 @@ $("send").onsubmit = async (event) => {
   }
 };
 // Else the browser waits for the rest of a download that nobody sends.
-addEventListener("pagehide", () => navigator.serviceWorker?.controller?.postMessage("leaving"));
+addEventListener("pagehide", () => downloader?.active.postMessage("leaving"));
 addEventListener("beforeunload", (event) => {
   if (isRunning()) event.preventDefault();
 });

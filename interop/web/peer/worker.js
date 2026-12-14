@@ -14,6 +14,7 @@ const show = (download, port) => postMessage({ event: "download", download, port
 
 let peer;
 let store;
+let engine;
 
 const can = {
   async start({ relay, name, open, downloads, key, maxBytes }) {
@@ -31,7 +32,7 @@ const can = {
       if (!store.load(KEY)) store.save(KEY, key);
     }
     key ??= fresh();
-    await loading;
+    engine = await loading;
     const tell = (said) => {
       const event = JSON.parse(said);
       postMessage(event);
@@ -48,7 +49,9 @@ const can = {
   pause: ({ delivery, ids }) => peer.pause(delivery, ids),
   file: ({ name }) => store.file(name),
   files: () => store.files(),
+  // For tests.
   unfinished: () => store.unfinished(),
+  memory: () => engine.memory.buffer.byteLength,
   async remove({ name }) {
     await store.drop(name);
     return store.files();
