@@ -13,6 +13,7 @@ Take the one line that fits your job. Links that carry a token are secrets: pass
 
 - [Skill to implement PeerDrop v2](skills/implement-peerdrop/SKILL.md): the steps in order, in any language, each with its check
 - [Rust library](crates/peerdrop/README.md): for an app in Rust
+- [Other languages](docs/bindings.md): WebAssembly, UniFFI or a C ABI around the Rust library
 - [Specification of version 2](docs/protocol/peerdrop-v2.md): every rule. A draft until v2.0
 - [Message schema of version 2](docs/protocol/schema/peerdrop-v2.schema.json): every message, field, bound and code
 - [Verification kit](docs/protocol/conformance.md): one command that checks a peer and says what to fix

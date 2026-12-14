@@ -1,0 +1,37 @@
+# Use PeerDrop from another language
+
+There are two ways: bind the [Rust library](../crates/peerdrop), or write a peer on the iroh bindings of your language. This project publishes no bindings before v2.0, because the Rust API still changes. Keep your wrapper in your own app and pin one commit.
+
+| You build | Take |
+| --- | --- |
+| A script, or an app that may start a program | The [`peerdrop` command](commands.md). It prints JSON, and you need no binding |
+| A web page | The Rust library as WebAssembly, with [`wasm-bindgen`](https://wasm-bindgen.github.io/wasm-bindgen/) |
+| An Android or iOS app, or a desktop app in Kotlin or Swift | The Rust library through [UniFFI](https://mozilla.github.io/uniffi-rs/) |
+| C, C++, or a language without UniFFI bindings | The Rust library behind a C ABI. [cbindgen](https://github.com/mozilla/cbindgen) writes the header |
+| Node.js, Python, Kotlin or Swift without any Rust of your own | A peer from the [specification](protocol/peerdrop-v2.md), with the [skill](../skills/implement-peerdrop/SKILL.md), on the [iroh bindings](https://docs.iroh.computer/languages) |
+
+## What to bind
+
+Make the wrapper a crate of its own and give it few, large calls: open a peer, send paths to a link, listen with a folder, answer an offer, cancel, and one stream of events. Files stay on the Rust side: pass paths or handles over the border, not file contents.
+
+Whatever the language, show `saved` only when the report says it (§6.8), and treat links that hold a token as passwords.
+
+## Browsers
+
+- Build for `wasm32-unknown-unknown`. `Session`, `Server` and `v2` are there. `Node`, `Folder` and finding peers nearby are not: the page makes its own iroh endpoint and implements `Destination` for its storage.
+- iroh needs `default-features = false`. There is no npm package of iroh for browsers, so the wrapper is yours ([iroh](https://docs.iroh.computer/languages/wasm-browser)).
+- **Every connection from a browser goes through a relay**, encrypted end to end. So a page refuses the policies `direct_only` and `local_only` before it dials (§5).
+- Only storage that the page controls counts as `saved`: OPFS, or a File System Access file that closed without an error. A normal download is `received` (§6.8).
+
+In Node.js, Deno and Bun, take the native package [`@number0/iroh`](https://docs.iroh.computer/languages/javascript) and not WebAssembly: it can connect directly.
+
+## Mobile and desktop, with UniFFI
+
+- UniFFI itself makes Kotlin, Swift, Python and Ruby. Others, such as C#, Go, Dart and Java, are [separate projects](https://github.com/mozilla/uniffi-rs#third-party-foreign-language-bindings), each with its own pace.
+- Build the wrapper as `cdylib`, and also as `staticlib` for iOS ([UniFFI](https://mozilla.github.io/uniffi-rs/latest/tutorial/Prerequisites.html)).
+- Generated `async` calls run on the runtime of the app, but PeerDrop needs [Tokio](https://tokio.rs). Keep one Tokio runtime in the wrapper, `spawn` the work there, and await its handle ([UniFFI on runtimes](https://mozilla.github.io/uniffi-rs/latest/internals/async-overview.html)).
+- If you write a peer instead: iroh's Swift package has iOS and macOS built in. Its Kotlin package does not cover Android, so you [build that from source](https://docs.iroh.computer/languages/kotlin).
+
+## A C ABI
+
+Use opaque handles with one function that frees each, integer error codes, and a callback or a queue for events. Catch panics at the border. Do not let a Rust type, a Rust string or an allocation cross it without a function of yours that frees it.

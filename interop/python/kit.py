@@ -24,6 +24,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from blake3 import blake3
+from iroh import iroh_ffi as iroh
 from jsonschema import Draft202012Validator
 from peerdrop_kit import checks, matrix
 from peerdrop_kit.adapter import Unsupported
@@ -151,7 +152,8 @@ class Kit:
             case TimeoutError():
                 said = {"reason": "the peer did nothing in time" + where, "expected": step or "its next step", "actual": "nothing"}
             case _:
-                said = {"reason": "the conversation broke off" + where, "expected": step or "its next step", "actual": f"{type(error).__name__}: {error}"}
+                text = error.debug_message() if isinstance(error, iroh.IrohError) else error
+                said = {"reason": "the conversation broke off" + where, "expected": step or "its next step", "actual": f"{type(error).__name__}: {text}"}
         log = getattr(error, "log", None)
         if log and (text := log.read_text("utf-8", "replace").strip()):
             said["peer_log"] = text[-2000:]

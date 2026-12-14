@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters"))
 
-from python_peer import Adapter, serve
+from python_peer import Adapter, event, serve
 from peerdrop_py import peer
 from peerdrop_py.v2 import send
 
@@ -55,6 +55,17 @@ def forgetful():
     Adapter.open = open
 
 
+def moves():
+    """Not broken: it comes back on another port."""
+    opened = Adapter.open
+
+    async def open(self, side, home, **more):
+        (Path(home) / "port").unlink(missing_ok=True)
+        return await opened(self, side, home, **more)
+
+    Adapter.open = open
+
+
 def claims_a_download():
     """It hands its files to a browser, and still says `saved` (§6.8)."""
 
@@ -64,10 +75,22 @@ def claims_a_download():
     Adapter.describe = describe
 
 
+def refuses_a_token():
+    """Not broken, but minimal: without `token` it refuses such a link before it dials (§4.4)."""
+    right = Adapter.send
+
+    async def send(self, token, paths, **more):
+        if token:
+            return event("ended", items={Path(p).name: "not_delivered" for p in paths})
+        await right(self, token=token, paths=paths, **more)
+
+    Adapter.send = send
+
+
 def no_adapter():
     sys.exit("it broke")
 
 
 if __name__ == "__main__":
-    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, writes_over, forgetful, claims_a_download, no_adapter)}[sys.argv[1]]()
+    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, writes_over, forgetful, moves, claims_a_download, refuses_a_token, no_adapter)}[sys.argv[1]]()
     asyncio.run(serve(Adapter()))
