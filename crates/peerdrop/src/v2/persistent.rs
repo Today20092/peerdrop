@@ -1,0 +1,478 @@
+//! A session that carries many transfers, from both sides, over one connection
+//! (§4.2). Each has a control stream of its own, so one that fails, stalls or
+//! stops leaves the others alone.
+
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use iroh::endpoint::Connection;
+use n0_future::boxed::BoxFuture;
+use n0_future::time::{Instant, sleep_until, timeout};
+use n0_future::{FuturesUnordered, StreamExt};
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
+
+use super::client::protocol_error;
+use super::route::{Ours, is_local};
+use super::serve::{Handled, OFFERS, Serving, opens, status};
+use super::session::{Control, broken};
+use super::streams::{Inboxes, Reader, Streams};
+use super::{Chosen, Close, Decline, Message, Negotiated, PairedPeer, capability, status as found};
+use crate::client::{Answer, FetchOptions, SendOptions};
+use crate::control::{Error, LAST_WORD, REPLY_TIMEOUT};
+use crate::receive::ReceiveReport;
+use crate::send::{Outgoing, SendReport};
+use crate::serve::{Host, Incoming, Slot};
+use crate::state::{Memory, State, lock};
+use crate::token::Secret;
+use crate::wire::DeclineReason;
+
+/// The most operations that the other peer may start in one session: every id
+/// is remembered until its end.
+const OPERATIONS: usize = 10_000;
+/// How long the other peer has to finish a stream that is over.
+const FAREWELL: Duration = Duration::from_secs(5);
+/// What one data stream may hold unread, and how many of them one transfer has
+/// at once.
+const WINDOW: u32 = 2 << 20;
+const STREAMS: u32 = 4;
+
+/// What every operation of a connection shares.
+pub(crate) struct Hub {
+    pub(super) conn: Connection,
+    /// This endpoint's own id, which token proofs bind.
+    pub(super) me: String,
+    pub(super) negotiated: Negotiated,
+    pub(super) ours: Ours,
+    /// What the people may compare, if they met by code.
+    pub(super) number: Option<String>,
+    /// Unpairing this peer stops what this side sends.
+    pub(super) paired: Option<(Arc<State>, PairedPeer)>,
+    /// Whether this side connected.
+    pub(super) initiator: bool,
+    /// Kept once this side took, gave or started anything: then the other peer
+    /// is no stranger who may have to make room.
+    pub(super) slot: Slot,
+    /// The `transfer_id` of every operation so far, from either side (§4.2).
+    used: Mutex<HashSet<String>>,
+    inboxes: Inboxes,
+    /// How many more operations this side may open now.
+    slots: Semaphore,
+    /// Whether one side wants to end the session.
+    ending: watch::Sender<bool>,
+}
+
+impl Hub {
+    pub(super) fn new(
+        conn: Connection,
+        me: String,
+        negotiated: Negotiated,
+        ours: Ours,
+        initiator: bool,
+    ) -> Self {
+        Self {
+            conn,
+            me,
+            slots: Semaphore::new(most(&negotiated)),
+            negotiated,
+            ours,
+            number: None,
+            paired: None,
+            initiator,
+            slot: Slot::alone(),
+            used: Mutex::default(),
+            inboxes: Inboxes::default(),
+            ending: watch::channel(false).0,
+        }
+    }
+
+    pub(super) fn persistent(&self) -> bool {
+        self.negotiated.has(capability::MULTI_TRANSFER)
+    }
+
+    /// Whether `transfer_id` is new in this session.
+    pub(super) fn claim(&self, transfer_id: &str) -> bool {
+        lock(&self.used).insert(transfer_id.to_owned())
+    }
+
+    /// Where the data streams of `transfer_id` arrive from now on.
+    pub(super) fn streams(&self, transfer_id: &str) -> Streams {
+        match self.persistent() {
+            true => self.inboxes.open(transfer_id),
+            false => Streams::Alone(Reader::new(&self.conn)),
+        }
+    }
+
+    /// Nothing new starts. Both sides finish stream 0 once what they started is
+    /// over.
+    fn end(&self) {
+        self.ending.send_replace(true);
+    }
+
+    fn is_ending(&self) -> bool {
+        *self.ending.borrow()
+    }
+
+    /// A control stream for something this side starts, once fewer than
+    /// `max_concurrent_transfers` of them run.
+    async fn open(&self) -> Result<Operation<'_>, Error> {
+        let over = || Error::Connection("the session is over".into());
+        let slot = self.slots.acquire().await.map_err(|_| over())?;
+        if self.is_ending() {
+            return Err(over());
+        }
+        self.slot.keep();
+        let mut control = Control::open(&self.conn).await?;
+        control.greeted(&self.negotiated);
+        Ok(Operation {
+            control,
+            _slot: slot,
+        })
+    }
+
+    /// Asks what became of a delivery (§9.5).
+    pub(super) async fn check(&self, delivery_id: &str) -> Result<Answer, Error> {
+        self.negotiated.require(capability::DELIVERY)?;
+        let mut operation = self.open().await?;
+        let limits = self.negotiated.limits();
+        let answer = found::ask(&mut operation.control, delivery_id, limits).await;
+        operation.over(answer.as_ref().err()).await;
+        answer
+    }
+
+    /// Runs what the other peer starts on one control stream. Whether the host
+    /// let it do something.
+    async fn serve(&self, mut control: Control, side: &Answers<'_>) -> bool {
+        control.greeted(&self.negotiated);
+        let handled = self.handle(&mut control, side).await;
+        match &handled {
+            Err(error) if broken(error) => control.refuse(),
+            _ => control.finish(),
+        }
+        matches!(handled, Ok(Handled::Over))
+    }
+
+    async fn handle(&self, control: &mut Control, side: &Answers<'_>) -> Result<Handled, Error> {
+        let message = control.reply().await?;
+        if let Message::DeliveryCheck(check) = &message {
+            let state = side.host.map(|host| host.state().clone());
+            // Without a host it takes nothing, so it knows of nothing.
+            let state = state.unwrap_or_else(|| Arc::new(State::new(Memory::default())));
+            status(control, &state, check, &self.negotiated).await?;
+            return Ok(Handled::Refused);
+        }
+        let id = opens(&message)?.to_owned();
+        if !self.claim(&id) {
+            return Err(Error::Unexpected);
+        }
+        let handled = match side.host.filter(|_| !self.is_ending()) {
+            Some(host) => {
+                let mut serving = Serving {
+                    conn: &self.conn,
+                    control,
+                    streams: self.streams(&id),
+                    me: &self.me,
+                    host,
+                    slot: &self.slot,
+                    number: self.number.clone(),
+                    nearby: side.nearby.clone(),
+                    route: &self.ours,
+                    fetching: false,
+                    initiator: self.initiator,
+                };
+                serving.handle(message, &self.negotiated).await?
+            }
+            None => Handled::Declined(DeclineReason::Busy),
+        };
+        if let Handled::Declined(reason) = handled {
+            let decline = Decline {
+                transfer_id: Some(id),
+                reason,
+            };
+            control.say(&Message::Decline(decline)).await?;
+        }
+        Ok(handled)
+    }
+
+    /// Runs the session to its end: accepts what the other peer starts, and
+    /// hands every data stream to its transfer. `control` is stream 0, and
+    /// `first` a control stream that came already.
+    pub(super) async fn run(
+        &self,
+        control: Control,
+        side: Answers<'_>,
+        first: Option<Control>,
+    ) -> Result<(), Error> {
+        let ran = self.drive(control, side, first).await;
+        self.end();
+        // Who waits for one hears that it is over.
+        self.slots.close();
+        match &ran {
+            Err(error) if broken(error) => protocol_error(&self.conn),
+            Ok(()) if !self.initiator => {
+                let _ = timeout(LAST_WORD, self.conn.closed()).await;
+                self.conn.close(Close::Done.into(), b"");
+            }
+            _ => self.conn.close(Close::Done.into(), b""),
+        }
+        match ran {
+            // It said all it had to, or is gone.
+            Err(Error::Connection(_)) => Ok(()),
+            ran => ran,
+        }
+    }
+
+    /// Room for every data stream that may be open at once, of both sides'
+    /// transfers: files that wait for a slow disk must not hold up the transfers
+    /// beside them. A stranger could fill it, and gets none.
+    fn make_room(&self, most: usize) {
+        let streams = 2 * STREAMS * most as u32;
+        self.conn.set_receive_window((streams * WINDOW).into());
+        self.conn.set_max_concurrent_uni_streams(streams.into());
+    }
+
+    async fn drive(
+        &self,
+        mut control: Control,
+        side: Answers<'_>,
+        first: Option<Control>,
+    ) -> Result<(), Error> {
+        let most = most(&self.negotiated);
+        let side = &side;
+        let mut reader = Reader::new(&self.conn);
+        let mut serving = FuturesUnordered::new();
+        if let Some(first) = first {
+            serving.push(self.serve(first, side));
+        }
+        let (mut started, mut refused) = (serving.len(), 0);
+        // Which sides of stream 0 are open yet.
+        let (mut ours, mut theirs) = (true, true);
+        let done = async {
+            let _ = self.ending.subscribe().wait_for(|ending| *ending).await;
+            // All of them: nothing that this side started runs any more.
+            drop(self.slots.acquire_many(most as u32).await);
+        };
+        tokio::pin!(done);
+        let mut since = Instant::now();
+        let mut roomy = false;
+        while ours || theirs || !serving.is_empty() {
+            let idle = serving.is_empty();
+            // One who started nothing yet may not stay for long, and one who
+            // has to say goodbye neither.
+            let stranger = idle && ours && !self.slot.kept();
+            let left = idle && !ours;
+            let patience = since + if ours { REPLY_TIMEOUT } else { FAREWELL };
+            tokio::select! {
+                // What is over counts as over before the next one is counted.
+                biased;
+                Some(good) = serving.next() => {
+                    since = Instant::now();
+                    refused += usize::from(!good);
+                    if refused >= OFFERS || started >= OPERATIONS {
+                        self.end();
+                    }
+                }
+                () = &mut done, if ours => {
+                    since = Instant::now();
+                    control.finish();
+                    ours = false;
+                }
+                // Nothing more may come on it (§4.2, rule 1).
+                ended = control.ended(), if theirs => {
+                    ended?;
+                    theirs = false;
+                    self.end();
+                }
+                opened = self.conn.accept_bi() => {
+                    let (send, recv) = opened.map_err(Error::connection)?;
+                    let mut control = Control::new(send, recv);
+                    if serving.len() >= most {
+                        control.refuse();
+                        continue;
+                    }
+                    started += 1;
+                    serving.push(self.serve(control, side));
+                }
+                // A header that breaks the rules could be for any of them.
+                arrived = reader.next() => {
+                    let arrived = arrived?;
+                    if !roomy && self.slot.kept() {
+                        roomy = true;
+                        self.make_room(most);
+                    }
+                    self.inboxes.pass_on(arrived);
+                }
+                () = sleep_until(patience), if stranger || left => {
+                    if left {
+                        break;
+                    }
+                    self.end();
+                    since = Instant::now();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How many unfinished operations each side may have opened.
+fn most(negotiated: &Negotiated) -> usize {
+    let most = negotiated.limits().max_concurrent_transfers;
+    most.map_or(1, |most| most as usize)
+}
+
+/// Who answers what the other peer starts. Without a host, it is declined.
+pub(super) struct Answers<'a> {
+    pub(super) host: Option<&'a dyn Host>,
+    /// Whether a local path was found yet.
+    pub(super) nearby: watch::Receiver<bool>,
+}
+
+/// One that this side opened.
+struct Operation<'a> {
+    control: Control,
+    _slot: SemaphorePermit<'a>,
+}
+
+impl Operation<'_> {
+    /// Finishes the stream. It frees its place once the other peer finished its
+    /// side too, which says that it counts this one as over (§4.2, rule 3).
+    async fn over(mut self, error: Option<&Error>) {
+        if error.is_some_and(broken) {
+            self.control.refuse();
+            return;
+        }
+        self.control.finish();
+        let _ = timeout(FAREWELL, self.control.drained()).await;
+    }
+}
+
+/// A connection that stays for any number of transfers, from both sides, one
+/// after another or at once. [`Session::keep`](super::Session::keep) makes one,
+/// and [`Host::connected`] gets one.
+///
+/// A transfer that fails, stalls or is stopped leaves the others alone. Files
+/// that come up while one runs go with another [`send`](Self::send): a transfer
+/// of its own, with its own consent, proof and results.
+#[derive(Clone)]
+pub struct Persistent {
+    hub: Arc<Hub>,
+    /// Ends a session that this side opened, when the last clone goes.
+    _kept: Option<Arc<Kept>>,
+}
+
+struct Kept(Arc<Hub>);
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        self.0.end();
+    }
+}
+
+impl std::fmt::Debug for Persistent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Persistent")
+            .field(&self.hub.negotiated.peer())
+            .finish()
+    }
+}
+
+impl Persistent {
+    /// On the side that connected.
+    pub(super) fn start(hub: Hub, control: Control, host: Option<Arc<dyn Host>>) -> Self {
+        let hub = Arc::new(hub);
+        // Its own person chose this peer.
+        hub.slot.keep();
+        let paths = hub.conn.paths();
+        let nearby = paths.iter().any(|path| is_local(path.remote_addr()));
+        let running = hub.clone();
+        n0_future::task::spawn(async move {
+            let side = Answers {
+                host: host.as_deref(),
+                nearby: watch::channel(nearby).1,
+            };
+            let _ = Box::pin(running.run(control, side, None)).await;
+        });
+        Self {
+            _kept: Some(Arc::new(Kept(hub.clone()))),
+            hub,
+        }
+    }
+
+    /// On the side that was connected to, which runs `hub` itself.
+    pub(super) fn of(hub: &Arc<Hub>) -> Self {
+        Self {
+            hub: hub.clone(),
+            _kept: None,
+        }
+    }
+
+    /// Who the other peer is, and what both can do, take and allow.
+    #[must_use]
+    pub fn negotiated(&self) -> &Negotiated {
+        &self.hub.negotiated
+    }
+
+    /// The number, such as `064-096`, that both devices show after they met by
+    /// code.
+    #[must_use]
+    pub fn number(&self) -> Option<&str> {
+        self.hub.number.as_deref()
+    }
+
+    /// Offers `items` and sends what the receiver takes, as
+    /// [`Session::send`](super::Session::send) does. It waits for its turn while
+    /// this side runs as many transfers as both peers allow at once.
+    pub async fn send(
+        &self,
+        items: Vec<Outgoing>,
+        token: Option<&Secret>,
+        options: SendOptions,
+    ) -> Result<SendReport, Error> {
+        self.hub.ready(token).await?;
+        let mut operation = self.hub.open().await?;
+        let sent = self.hub.send(&mut operation.control, items, token, options);
+        let sent = sent.await;
+        let error = sent.as_ref().map_or_else(Some, |r| r.error.as_ref());
+        operation.over(error).await;
+        sent
+    }
+
+    /// Asks for a share, and takes what `choose` picks of it, as
+    /// [`Session::fetch`](super::Session::fetch) does.
+    pub async fn fetch(
+        &self,
+        state: &Arc<State>,
+        token: Option<&Secret>,
+        options: FetchOptions,
+        choose: impl FnOnce(Incoming) -> BoxFuture<Chosen> + Send + 'static,
+    ) -> Result<ReceiveReport, Error> {
+        self.hub.can_fetch(token).await?;
+        let mut operation = self.hub.open().await?;
+        let choose = Box::new(choose);
+        let control = &mut operation.control;
+        let fetched = self.hub.fetch(control, state, token, options, choose);
+        let fetched = Box::pin(fetched).await;
+        let error = fetched.as_ref().map_or_else(Some, |r| r.error.as_ref());
+        operation.over(error).await;
+        fetched
+    }
+
+    /// Asks what became of a delivery, as [`Session::check`](super::Session::check)
+    /// does. It may be one that this connection carries.
+    pub async fn check(&self, delivery_id: &str) -> Result<Answer, Error> {
+        self.hub.check(delivery_id).await
+    }
+
+    /// Ends the session once every transfer is over. Nothing new starts on
+    /// either side. Returns when the connection is closed.
+    pub async fn end(&self) {
+        self.hub.end();
+        self.hub.conn.closed().await;
+    }
+
+    /// Waits until the connection is closed, by whichever side.
+    pub async fn closed(&self) {
+        self.hub.conn.closed().await;
+    }
+}

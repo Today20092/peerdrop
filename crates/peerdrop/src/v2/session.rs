@@ -1,4 +1,5 @@
-//! Control stream 0 of a session that carries one transfer (§4.2).
+//! Control streams (§4.2): stream 0, and that of each operation of a persistent
+//! session.
 
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use super::{Close, FrameLimits, Frames, GREETING, Message, Negotiated};
 use crate::control::{Error, REPLY_TIMEOUT, Stop};
 use crate::wire::WireError;
 
-/// One end of control stream 0.
+/// One end of a control stream.
 pub(crate) struct Control {
     send: SendStream,
     recv: RecvStream,
@@ -18,6 +19,8 @@ pub(crate) struct Control {
     limits: FrameLimits,
     /// Once both `hello`s are over.
     negotiated: Option<Negotiated>,
+    /// A frame is on its way out, so no word fits behind it.
+    writing: bool,
 }
 
 impl Control {
@@ -31,14 +34,20 @@ impl Control {
         Ok(Self::new(send, recv))
     }
 
-    fn new(send: SendStream, recv: RecvStream) -> Self {
+    pub(super) fn new(send: SendStream, recv: RecvStream) -> Self {
         Self {
             send,
             recv,
             frames: Frames::default(),
             limits: GREETING,
             negotiated: None,
+            writing: false,
         }
+    }
+
+    /// The number that a proof covers (§2.1).
+    pub(crate) fn number(&self) -> u64 {
+        self.send.id().into()
     }
 
     /// The `hello`s are over: their limits count from here on.
@@ -74,7 +83,10 @@ impl Control {
 
     pub(crate) async fn say(&mut self, message: &Message) -> Result<(), Error> {
         let frame = message.frame(self.limits)?;
-        self.send.write_all(&frame).await.map_err(Error::connection)
+        self.writing = true;
+        let said = self.send.write_all(&frame).await;
+        self.writing = false;
+        said.map_err(Error::connection)
     }
 
     /// The next message, where an `offer`, `accept` or `complete` may come.
@@ -121,7 +133,33 @@ impl Control {
 
     /// No more messages from this end.
     pub(crate) fn finish(&mut self) {
-        let _ = self.send.finish();
+        // Half a frame would be malformed.
+        let _ = match self.writing {
+            true => self.send.reset(Close::Done.into()),
+            false => self.send.finish(),
+        };
+    }
+
+    /// Ends only this stream, whose messages broke the protocol (§3.3).
+    pub(super) fn refuse(&mut self) {
+        let _ = self.send.reset(Close::ProtocolError.into());
+        let _ = self.recv.stop(Close::ProtocolError.into());
+    }
+
+    /// Waits until the other peer finished its side, and drops what it still
+    /// says.
+    pub(super) async fn drained(&mut self) {
+        while let Ok(Some(_)) = self.recv.read_chunk(16 * 1024).await {}
+    }
+
+    /// Waits until the other peer finishes its side, and it may say nothing
+    /// before. Safe to drop and call again.
+    pub(super) async fn ended(&mut self) -> Result<(), Error> {
+        let heard = self.recv.read_chunk(1).await;
+        match heard.map_err(Error::connection)? {
+            None if self.frames.is_empty() => Ok(()),
+            _ => Err(Error::Unexpected),
+        }
     }
 }
 
@@ -129,9 +167,8 @@ impl Control {
 /// rule 4).
 pub(crate) async fn alone<T>(conn: &Connection, work: impl Future<Output = T>) -> T {
     let refuse = async {
-        while let Ok((mut send, mut recv)) = conn.accept_bi().await {
-            let _ = send.reset(Close::ProtocolError.into());
-            let _ = recv.stop(Close::ProtocolError.into());
+        while let Ok((send, recv)) = conn.accept_bi().await {
+            Control::new(send, recv).refuse();
         }
         std::future::pending().await
     };

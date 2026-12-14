@@ -277,6 +277,29 @@ impl Script {
         let (what, with) = step.iter().find(|(key, _)| *key != "on").unwrap();
         match what.as_str() {
             "connect" => self.connect(on).await,
+            // Another control stream of `a`, for `a/1`.
+            "operation" => {
+                let first = &self.wires[on.split('/').next().unwrap()];
+                let (conn, challenge) = (first.conn.clone(), first.challenge.clone());
+                let stream = async {
+                    match with == "opens" {
+                        true => conn.open_bi().await,
+                        false => conn.accept_bi().await,
+                    }
+                };
+                let stream = tokio::time::timeout(SOON, stream).await;
+                let (send, recv) = stream.expect(&self.at).unwrap();
+                self.wire(on, conn, send, recv);
+                self.wires.get_mut(on).unwrap().challenge = challenge;
+            }
+            "broken" => {
+                let heard = self.hear(on).await;
+                assert!(heard.is_none(), "{heard:?} at {}", self.at);
+                let recv = &mut self.wires.get_mut(on).unwrap().recv;
+                let reset = tokio::time::timeout(SOON, recv.received_reset()).await;
+                let code = reset.expect(&self.at).unwrap().map(|c| c.into_inner());
+                assert_eq!(code, with.as_u64(), "{}", self.at);
+            }
             "say" => {
                 let message = self.filled(with, on);
                 if message["type"] == "offer" {
@@ -648,7 +671,9 @@ impl Script {
                 holder: &holder,
                 direction,
                 operation,
-                stream: how["stream"].as_u64().unwrap_or(0),
+                stream: how["stream"]
+                    .as_u64()
+                    .unwrap_or(self.wires[on].send.id().into()),
                 transfer_id: transfer.as_str().unwrap(),
             };
             return serde_json::to_value(proof.auth(&token.secret).unwrap()).unwrap();

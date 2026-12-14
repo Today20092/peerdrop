@@ -134,6 +134,14 @@ pub trait Host: Send + Sync + 'static {
     /// whose policy is `Ask` still needs a person's yes.
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
 
+    /// A v2 peer connected, with which both sides may start any number of
+    /// transfers over this one connection (v2 §4.2). Keep `session` to start
+    /// some from here: that peer said no more than its
+    /// [`Negotiated::peer`](v2::Negotiated::peer) proves, and may be a stranger.
+    fn connected(&self, session: v2::Persistent) {
+        let _ = session;
+    }
+
     /// Whether peers may prove with a spoken code that they were invited:
     /// [`State::open_code`] for `x-short-code` makes one. An experiment whose
     /// cryptography has had no outside review, so only a person turns it on.
@@ -354,9 +362,22 @@ impl Slot {
         }
     }
 
+    /// For whoever may outlive the connection. The place itself goes with
+    /// `self`.
+    pub(crate) fn share(&self) -> Self {
+        let mut shared = Self::alone();
+        shared.server.questions = self.server.questions.clone();
+        shared.known = self.known.clone();
+        shared
+    }
+
     /// This peer is no stranger: none of them can push it out from here on.
     pub(crate) fn keep(&self) {
         self.known.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn kept(&self) -> bool {
+        self.known.load(Ordering::Relaxed)
     }
 
     pub(crate) fn questions(&self) -> &Questions {
