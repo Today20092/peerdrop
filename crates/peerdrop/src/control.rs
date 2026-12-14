@@ -166,6 +166,11 @@ impl Meter {
         }
     }
 
+    /// The bytes that moved so far.
+    pub(crate) fn done(&self) -> u64 {
+        crate::state::lock(&self.seen).0
+    }
+
     pub(crate) fn add(&self, bytes: u64) {
         let mut seen = crate::state::lock(&self.seen);
         seen.0 += bytes;

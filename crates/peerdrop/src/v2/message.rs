@@ -1,0 +1,58 @@
+//! Every control message this peer knows (§3). The type of a capability it does
+//! not have is as malformed as an unknown one (§4.3), so it is not here.
+
+use serde::{Deserialize, Serialize};
+
+use super::frame::code;
+use super::{Accept, Cancel, Complete, Decline, Hello, Offer, Progress};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Message {
+    Probe,
+    Refused(Refused),
+    Hello(Hello),
+    Offer(Offer),
+    Accept(Accept),
+    Decline(Decline),
+    Progress(Progress),
+    Cancel(Cancel),
+    Complete(Complete),
+}
+
+/// The answer to a `probe`, of a peer that does not show itself (§10.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Refused {
+    #[serde(deserialize_with = "code")]
+    pub reason: RefusedReason,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusedReason {
+    Busy,
+    /// Also what a reason this version does not know reads as.
+    #[serde(other)]
+    NotDiscoverable,
+}
+
+impl Message {
+    /// Whether it may be as long as a list (§3.1).
+    pub(crate) fn is_list(&self) -> bool {
+        matches!(self, Self::Offer(_) | Self::Accept(_) | Self::Complete(_))
+    }
+
+    /// Whether it keeps the rules that its types do not hold.
+    pub(crate) fn valid(&self) -> bool {
+        match self {
+            Self::Probe | Self::Refused(_) => true,
+            Self::Hello(hello) => hello.valid(),
+            Self::Offer(offer) => offer.valid(),
+            Self::Accept(accept) => accept.valid(),
+            Self::Decline(decline) => decline.valid(),
+            Self::Progress(progress) => progress.valid(),
+            Self::Cancel(cancel) => cancel.valid(),
+            Self::Complete(complete) => complete.valid(),
+        }
+    }
+}

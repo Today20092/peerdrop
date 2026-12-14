@@ -1,8 +1,10 @@
-"""Every conversation of scenarios.json. The script plays the other peer, and may break the rules."""
+"""Every conversation of scenarios.json and scenarios-v2.json. The script plays the other peer, and may break the rules."""
 
 import asyncio
+import io
 import json
 import os
+import re
 import secrets
 import shutil
 import struct
@@ -14,15 +16,23 @@ from blake3 import blake3
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
 from peerdrop_py.peer import AskPerson, Declined, Lost, Peer
+from peerdrop_py.v2 import frames as v2
+from peerdrop_py.v2 import send as v2_send
+from peerdrop_py.v2.data import Header
 from test_fixtures import FOLDER
 
-SCENARIOS = json.loads((FOLDER / "scenarios.json").read_text("utf-8"))["scenarios"]
+SCENARIOS, SCENARIOS_V2 = (
+    json.loads((FOLDER / f"{n}.json").read_text("utf-8"))["scenarios"]
+    for n in ("scenarios", "scenarios-v2")
+)
 PATIENCE = 40  # seconds; a dead connection takes 30 to notice
 
 
 def content(value) -> bytes:
     if "text" in value:
         return value["text"].encode()
+    if "hex" in value:
+        return bytes.fromhex(value["hex"])
     return bytes((i * 7 + i // 251) % 256 for i in range(value["pattern"]))
 
 
@@ -60,7 +70,8 @@ class Connection:
 
 
 class Run:
-    def __init__(self, scenario, folder):
+    def __init__(self, scenario, folder, v2):
+        self.v2 = v2
         self.role, self.steps = scenario["role"], scenario["steps"]
         self.setup = scenario["setup"]
         self.folder, self.inbox, self.home = folder, folder / "inbox", folder / "home"
@@ -95,6 +106,8 @@ class Run:
         self.times_asked += 1
         if self.person == "waits":
             await self.yes.wait()
+        if "takes" in self.setup and self.person != "no":
+            return {i["id"] for i in offer["items"] if i["path"] in self.setup["takes"]}
         return self.person != "no"
 
     def make_tokens(self):
@@ -138,10 +151,13 @@ class Run:
                     relay_mode=iroh.RelayMode.disabled(),
                     secret_key=secrets.token_bytes(32),
                     bind_addr="0.0.0.0:0",
-                    alpns=[rules.ALPN],
+                    alpns=[self.alpn()],
                 )
             )
         return self.endpoints[letter]
+
+    def alpn(self):
+        return v2.ALPN if self.v2 else rules.ALPN
 
     async def id_of(self, letter) -> str:
         return (await self.endpoint(letter)).id().to_bytes().hex()
@@ -206,13 +222,22 @@ class Run:
         return message
 
     async def stream(self, on, s):
-        connection, data = self.connections[on], content(s["content"])
+        connection = self.connections[on]
+        if "hex" in s:
+            stream = await connection.conn.open_uni()
+            connection.streams.append(stream)
+            with suppress(iroh.IrohError):  # the receiver may stop it
+                await stream.write_all(bytes.fromhex(s["hex"]))
+                await stream.finish()
+            return
+        data = content(s["content"])
         offset = await self.value(s.get("offset", 0), on)
         length = s.get("body_len", len(data) - offset)
         length = rules.UNKNOWN_LENGTH if length == "unknown" else length
         transfer = await self.value(s["transfer_id"], on)
-        out = bytearray(rules.data_header(transfer, await self.value(s["item"], on), offset, length))
-        out[4] = s.get("flags", 0)
+        item = await self.value(s["item"], on)
+        out = bytearray(self.header(transfer, item, offset, length))
+        out[4] = s.get("mode" if self.v2 else "flags", 0)
         out += data[offset:][: s.get("send")]
         if "send" not in s:
             out += bytes(32) if s.get("trailer") == "wrong" else blake3(data).digest()
@@ -229,24 +254,46 @@ class Run:
                 case "open":
                     connection.open.append(stream)
 
-    async def receive(self, on, s):
-        data = content(s["content"])
-        offset, got = s.get("offset", 0), bytearray()
+    def header(self, transfer, item, offset, length) -> bytes:
+        if not self.v2:
+            return rules.data_header(transfer, item, offset, length)
+        length = None if length == rules.UNKNOWN_LENGTH else length
+        return Header(transfer, item, offset, length).encode()
+
+    async def coming(self, on):
         async with asyncio.timeout(PATIENCE):
-            stream = await self.connections[on].conn.accept_uni()
+            return await self.connections[on].conn.accept_uni()
+
+    async def receive(self, on, s):
+        data, got = content(s["content"]), bytearray()
+        stream = await self.coming(on)
+        async with asyncio.timeout(PATIENCE):
             while part := await stream.read(rules.CHUNK):
                 got += part
         ids = [await self.value(s[k], on) for k in ("transfer_id", "item")]
-        header = rules.data_header(*ids, offset, len(data) - offset)
-        assert bytes(got[: len(header)]) == header
-        assert bytes(got[len(header) :]) == data[offset:] + blake3(data).digest()
+
+        def whole(offset):
+            unknown = s.get("body_len") == "unknown"
+            length = rules.UNKNOWN_LENGTH if unknown else len(data) - offset
+            return self.header(*ids, offset, length) + data[offset:] + blake3(data).digest()
+
+        if s.get("short"):  # ended, not reset, and the receiver can tell
+            start = self.header(*ids, 0, len(data))
+            assert got.startswith(start) and len(got) < len(whole(0))
+        elif not (s.get("or_whole") and got == whole(0)):
+            assert got == whole(s.get("offset", 0))
 
     async def start(self, on, s):
         endpoint = await self.endpoint(on[0])
         mode = "pull" if s.get("fetch") else "push"
         addrs = endpoint.addr().direct_addresses()
-        link = rules.Link(await self.id_of(on[0]), mode, [], addrs, self.tokens.get(s.get("token")))
-        if s.get("fetch"):
+        token = rules.new_token() if s.get("token") is True else self.tokens.get(s.get("token"))
+        link = rules.Link(await self.id_of(on[0]), mode, [], addrs, token)
+        if self.v2:
+            paths = [self.folder / name for name in s["send"]]
+            pipe = next(((k, io.BytesIO(content(v))) for k, v in s.get("pipe", {}).items()), None)
+            work = v2_send.push(self.peer, link, paths, pipe=pipe)
+        elif s.get("fetch"):
             work = self.peer.fetch(link, self.inbox, s.get("delivery"))
         else:
             paths = [self.folder / name for name in s["send"]]
@@ -271,8 +318,13 @@ class Run:
             for i in out.get("items", ())
         }
         assert ends == want.get("items", {})
-        assert out.get("declined") == want.get("declined")
+        assert out.get("declined") == want.get("declined"), out
         assert out.get("cancelled", False) == want.get("cancelled", False)
+
+    @staticmethod
+    async def stopped(stream, code):
+        async with asyncio.timeout(PATIENCE):
+            assert await stream.stopped() == code
 
     async def step(self, step):
         on = step.get("on", "a")
@@ -282,7 +334,7 @@ class Run:
             case "connect":
                 addr = self.peer.endpoint.addr().direct_addresses()
                 addr = iroh.EndpointAddr(self.peer.endpoint.id(), None, addr)
-                conn = await (await self.endpoint(on[0])).connect(addr, rules.ALPN)
+                conn = await (await self.endpoint(on[0])).connect(addr, self.alpn())
                 self.connections[on] = Connection(on[0], conn, await conn.open_bi())
             case "start":
                 await self.start(on, arg)
@@ -292,8 +344,27 @@ class Run:
                 message = await self.hear(on)
                 assert message, "the end came instead of a message"
                 await self.check(arg, message, on)
+            case "closed" if arg is not True:
+                async with asyncio.timeout(PATIENCE):
+                    reason = await connection.conn.closed()
+                # "closed by peer: 0", or with a reason "closed by peer: why (code 0)"
+                assert re.search(r"(\d+)\)?$", reason)[1] == str(arg), reason
+                assert await self.hear(on) is None
             case "closed":
                 assert await self.hear(on) is None
+            case "raw":
+                await connection.send.write_all(bytes.fromhex(arg))
+            case "second":
+                bi = await connection.conn.open_bi()
+                await bi.send().write_all(b"\0")
+                await self.stopped(bi.send(), arg)
+            case "stopped":
+                await self.stopped(connection.open.pop(), arg)
+            case "stop":
+                await (await self.coming(on)).stop(arg)
+            case "change":
+                for name, value in arg.items():
+                    (self.folder / name).write_bytes(content(value))
             case "refused":
                 message = await self.hear(on)
                 assert message is None or message["type"] in ("decline", "cancel")
@@ -363,12 +434,21 @@ class Run:
 
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=lambda s: s["name"])
 def test_scenario(scenario, tmp_path):
+    play(scenario, tmp_path, v2=False)
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS_V2, ids=lambda s: s["name"])
+def test_v2_scenario(scenario, tmp_path):
+    play(scenario, tmp_path, v2=True)
+
+
+def play(scenario, tmp_path, v2):
     # A name that no message holds by chance.
     folder = tmp_path / f"local-{os.urandom(8).hex()}"
     folder.mkdir()
 
     async def go():
         async with asyncio.timeout(120):
-            await Run(scenario, folder).run()
+            await Run(scenario, folder, v2).run()
 
     asyncio.run(go())

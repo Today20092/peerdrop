@@ -21,6 +21,13 @@ pub struct Paths {
 /// Files and folders, with everything inside a folder under its name. An
 /// item's id comes from its path, so a retry gives the same ones.
 pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
+    collect(paths, portable)
+}
+
+/// What an item is called, from its name on this device.
+type Naming = fn(&str) -> io::Result<String>;
+
+pub(crate) fn collect(paths: &[PathBuf], naming: Naming) -> io::Result<Paths> {
     let mut found = Paths::default();
     for path in paths {
         // "." and ".." have a name only once resolved.
@@ -31,7 +38,7 @@ pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
             .ok_or_else(|| io::Error::other(format!("{} has no name", path.display())))?;
         // Followed here, as the person named it; not inside a folder.
         let meta = std::fs::metadata(path)?;
-        walk(path, &portable(name)?, &meta, &mut found)?;
+        walk(path, &naming(name)?, &meta, naming, &mut found)?;
     }
     if found.items.is_empty() {
         return Err(io::Error::other("there is nothing to send"));
@@ -46,7 +53,13 @@ fn portable(name: &str) -> io::Result<String> {
     Ok(parts.join("_"))
 }
 
-fn walk(path: &Path, name: &str, meta: &std::fs::Metadata, found: &mut Paths) -> io::Result<()> {
+fn walk(
+    path: &Path,
+    name: &str,
+    meta: &std::fs::Metadata,
+    naming: Naming,
+    found: &mut Paths,
+) -> io::Result<()> {
     if found.items.len() >= MAX_ITEMS {
         return Err(io::Error::other(format!(
             "more than {MAX_ITEMS} files and folders: send them in parts, or as one archive"
@@ -68,8 +81,8 @@ fn walk(path: &Path, name: &str, meta: &std::fs::Metadata, found: &mut Paths) ->
         let meta = std::fs::symlink_metadata(entry.path())?;
         match inside.to_str() {
             Some(inside) if !meta.is_symlink() => {
-                let name = format!("{name}/{}", portable(inside)?);
-                walk(&entry.path(), &name, &meta, found)?;
+                let name = format!("{name}/{}", naming(inside)?);
+                walk(&entry.path(), &name, &meta, naming, found)?;
             }
             _ => found.skipped.push(entry.path()),
         }
@@ -118,7 +131,10 @@ fn file(path: &Path, name: &str, meta: &std::fs::Metadata) -> Outgoing {
 /// A stream nobody knows the length of, such as standard input. It can be
 /// read once, so it can't be sent again.
 pub fn from_reader(name: &str, reader: SourceReader) -> io::Result<Outgoing> {
-    let name = portable(name)?;
+    Ok(once(portable(name)?, reader))
+}
+
+pub(crate) fn once(name: String, reader: SourceReader) -> Outgoing {
     let item = Item {
         id: id_of(&name),
         kind: ItemKind::File,
@@ -130,10 +146,10 @@ pub fn from_reader(name: &str, reader: SourceReader) -> io::Result<Outgoing> {
         let reader = lock(&reader).take();
         Box::pin(async { reader.ok_or_else(|| io::Error::other("already read")) })
     });
-    Ok(Outgoing {
+    Outgoing {
         item,
         source: Some(source),
-    })
+    }
 }
 
 /// A short text, which travels inside the offer.

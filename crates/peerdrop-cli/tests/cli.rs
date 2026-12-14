@@ -417,6 +417,42 @@ fn a_transfer_is_cancelled_from_another_process_on_either_side() {
 }
 
 #[test]
+fn version_2_sends_without_a_token_and_never_drops_one() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let send = ["send", "a.txt", "--local", "--protocol", "2", "--to"];
+    // The link allows this, but v2 can't prove it yet: nothing is offered.
+    let (code, reply) = b.run(&[&send[..], &["peer.link"]].concat());
+    assert_eq!((code, &reply["reason"]), (1, &"protocol".into()), "{reply}");
+    assert!(reply["message"].to_string().contains("token"), "{reply}");
+    assert!(serve.lines.try_recv().is_err(), "nothing was offered");
+    assert!(names(&a.path("inbox")).is_empty());
+
+    // The same link without its secret is an ordinary offer, which a person
+    // has to answer.
+    drop(serve);
+    let mut serve = a.serve(&["--inbox", "inbox"]);
+    let open = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    let open = open.split("#").next().unwrap();
+    std::fs::write(b.path("open.link"), open).unwrap();
+    let asked = [&send[..], &["open.link", "--id", "job"]].concat();
+    for (word, code) in [("decline", 3), ("approve", 0)] {
+        let sending = b.command(&asked).stdout(Stdio::piped()).spawn().unwrap();
+        let offer = serve.until("asked");
+        assert_eq!(offer["names"][0], "a.txt");
+        assert_eq!(a.run(&[word, offer["id"].as_str().unwrap()]).0, 0);
+        let (got, reply) = ended(&sending.wait_with_output().unwrap());
+        assert_eq!(got, code, "{word}: {reply}");
+    }
+    // The same id again makes no second copy.
+    assert_eq!(b.run(&asked).1["state"], "arrived");
+    assert_eq!(b.run(&["retry", "job"]).0, 0);
+    assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+}
+
+#[test]
 fn a_revoked_token_and_a_wrong_command_say_what_to_do() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&[]);

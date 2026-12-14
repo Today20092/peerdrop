@@ -31,6 +31,9 @@ pub struct Record {
     /// The link, with its secret.
     pub link: String,
     pub local: bool,
+    /// The PeerDrop version it goes by.
+    #[serde(default = "version_1")]
+    pub protocol: u8,
     /// The identity it was sent with: the receiver ties the delivery to it.
     pub key: String,
     pub created_ms: u64,
@@ -52,6 +55,10 @@ pub struct Record {
     /// The last known result.
     #[serde(default)]
     pub outcome: Option<String>,
+}
+
+fn version_1() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

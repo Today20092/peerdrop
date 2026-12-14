@@ -30,6 +30,16 @@ class Malformed(Exception):
     """The peer broke the protocol: close the connection."""
 
 
+class Lost(Exception):
+    """The connection ended before the transfer did."""
+
+
+class Declined(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
 # --- Control messages (§3.1, §3.2) ---
 
 KINDS = {"desktop", "phone", "tablet", "web", "cli", "service", "other"}

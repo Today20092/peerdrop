@@ -27,6 +27,7 @@ mod serve;
 mod source;
 pub mod state;
 pub mod token;
+pub mod v2;
 pub mod wire;
 
 pub use client::{Answer, FetchOptions, Probed, SendOptions, Session, check_id};

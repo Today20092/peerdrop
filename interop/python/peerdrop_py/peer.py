@@ -19,7 +19,9 @@ from blake3 import blake3
 from iroh import iroh_ffi as iroh
 
 from . import rules
-from .rules import ItemFailed, Malformed
+from .rules import Declined, ItemFailed, Lost, Malformed
+from .v2 import frames as v2
+from .v2 import receive as receive_v2
 
 FINAL = {"saved", "received"}
 CAPS = ["text", "resume", "fetch", "token", "delivery"]
@@ -39,16 +41,6 @@ def _fast_write(self, value):
 
 
 iroh._UniffiRustBufferBuilder.write = _fast_write
-
-
-class Lost(Exception):
-    """The connection ended before the transfer did."""
-
-
-class Declined(Exception):
-    def __init__(self, reason):
-        super().__init__(reason)
-        self.reason = reason
 
 
 class AskPerson(Exception):
@@ -214,7 +206,9 @@ class Peer:
         self.endpoint, self.store, self.report = endpoint, store, report
         self.id = endpoint.id().to_bytes().hex()
         self.inbox = None  # a folder for offers without a token; setting it makes the peer visible
-        self.ask = None  # async (offer) -> bool: the person's answer, needed for such offers
+        # async (offer) -> the person's answer, needed for such offers: a bool, or over v2 also
+        # the ids of the items to take
+        self.ask = None
         self.max_bytes = None  # the most that one transfer may bring
         self.attempts = 6
         self.free = free_space
@@ -238,7 +232,7 @@ class Peer:
                 relay_mode=iroh.RelayMode.disabled(),
                 secret_key=store.secret_key(),
                 bind_addr=f"0.0.0.0:{port}",
-                alpns=[rules.ALPN] if listen else [],
+                alpns=[v2.ALPN, rules.ALPN] if listen else [],
             )
 
         if not listen:
@@ -299,7 +293,10 @@ class Peer:
             async with asyncio.timeout(FIRST_MESSAGE):
                 conn = await (await incoming.accept()).connect()
                 conn.set_max_concurrent_uni_streams(8)
-                control = Control(await conn.accept_bi())
+                if conn.alpn() != v2.ALPN:
+                    control = Control(await conn.accept_bi())
+            if conn.alpn() == v2.ALPN:
+                return await receive_v2.serve(self, conn)
             await self._answer(conn, conn.remote_id().to_bytes().hex(), control)
         except (Malformed, Lost, EOFError, TimeoutError, iroh.IrohError) as e:
             self.report({"event": "ended", "by": type(e).__name__, "what": str(e)})
@@ -939,14 +936,21 @@ class Peer:
 
     # --- The holder: dialling a link ---
 
-    async def _dial(self, link):
+    async def _connect(self, link, alpn):
         addr = iroh.EndpointAddr(iroh.EndpointId.from_string(link.peer), None, link.addrs)
         try:
             async with asyncio.timeout(FIRST_MESSAGE):
-                conn = await self.endpoint.connect(addr, rules.ALPN)
-                conn.set_max_concurrent_uni_streams(8)
-                return conn, Control(await conn.open_bi())
+                conn = await self.endpoint.connect(addr, alpn)
         except (iroh.IrohError, TimeoutError) as e:
+            raise Lost from e
+        conn.set_max_concurrent_uni_streams(8)
+        return conn
+
+    async def _dial(self, link):
+        conn = await self._connect(link, rules.ALPN)
+        try:
+            return conn, Control(await conn.open_bi())
+        except iroh.IrohError as e:
             raise Lost from e
 
     async def _hello(self, control) -> dict:

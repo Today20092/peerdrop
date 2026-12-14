@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::endpoint::{QuicTransportConfig, presets};
+use iroh::endpoint::{Connection, QuicTransportConfig, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use noq_proto::congestion::Bbr3Config;
 
@@ -16,6 +16,8 @@ use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
 use crate::serve::{Host, Server};
 use crate::token::Secret;
+use crate::v2;
+use crate::wire::Profile;
 
 #[derive(Debug, Clone, Default)]
 pub struct NodeOptions {
@@ -45,7 +47,7 @@ impl Node {
         }
         .secret_key(key.unwrap_or_else(SecretKey::generate))
         .transport_config(transport())
-        .alpns(vec![ALPN.to_vec()]);
+        .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
         if let Some(port) = options.port {
             let any = SocketAddr::from(([0, 0, 0, 0], port));
             builder = builder
@@ -88,6 +90,23 @@ impl Node {
 
     /// Connects to the peer behind `link`.
     pub async fn connect(&self, link: &Link, within: Duration) -> Result<Session, Error> {
+        let conn = self.dial(link, within, ALPN).await?;
+        Session::open(conn, self.id()).await
+    }
+
+    /// [`connect`](Self::connect) over PeerDrop v2, and greets as `profile`.
+    /// A peer that speaks only v1 can't be reached this way.
+    pub async fn connect_v2(
+        &self,
+        link: &Link,
+        within: Duration,
+        profile: &Profile,
+    ) -> Result<v2::Session, Error> {
+        let conn = self.dial(link, within, v2::ALPN).await?;
+        v2::Session::open(conn, Some(profile)).await
+    }
+
+    async fn dial(&self, link: &Link, within: Duration, alpn: &[u8]) -> Result<Connection, Error> {
         let damaged = |_| Error::Invalid("that link is damaged".into());
         let id: EndpointId = link.peer.parse().map_err(damaged)?;
         let mut addr = EndpointAddr::new(id);
@@ -100,12 +119,11 @@ impl Node {
         for ip in &link.addrs {
             addr = addr.with_ip_addr(*ip);
         }
-        let connecting = self.endpoint.connect(addr, ALPN);
-        let conn = tokio::time::timeout(within, connecting)
+        let connecting = self.endpoint.connect(addr, alpn);
+        tokio::time::timeout(within, connecting)
             .await
             .map_err(|_| Error::Timeout)?
-            .map_err(Error::connection)?;
-        Session::open(conn, self.id()).await
+            .map_err(Error::connection)
     }
 
     /// Finds peers on this network, and shows this one if `advertise`.

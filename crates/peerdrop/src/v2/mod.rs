@@ -1,0 +1,69 @@
+//! PeerDrop v2, beside v1: a peer offers both names, and the connection's ALPN
+//! says which one it speaks.
+//!
+//! The specification is `docs/protocol/peerdrop-v2.md`, and a `§` in this
+//! module is a section of that. Each file here holds one part of it:
+//!
+//! | File | Section |
+//! | --- | --- |
+//! | `frame` | §3 framing, JSON rules, deadlines, close codes |
+//! | `message` | §3 every message, and which types this peer knows |
+//! | `hello` | §4.1 greeting, §4.3 and §4.4 capabilities |
+//! | `session` | §4.2 control stream 0 |
+//! | `limits` | §4.5 |
+//! | `route` | §5 |
+//! | `offer` | §6.1 items, §6.3 paths |
+//! | `accept` | §6.4 `accept` and `decline` |
+//! | `progress` | §6.6 |
+//! | `cancel` | §6.7 |
+//! | `complete` | §6.8 results, and what a sender may claim |
+//! | `data` | §7.1 the header of a data stream |
+//! | `streams` | §7.1 the one reader of a connection's data streams |
+//! | `send` | §6.2, §7.2, §7.6 the file sender |
+//! | `receive` | §6.2, §7.3 the file receiver |
+//! | `client` | the initiator |
+//! | `serve` | the acceptor |
+//! | `source` | files on this device as items |
+//!
+//! Only the baseline is here: this peer lists no capability, and a request
+//! that needs one fails before anything is offered (§4.4).
+
+mod accept;
+mod cancel;
+mod client;
+mod complete;
+mod data;
+mod frame;
+mod hello;
+mod limits;
+mod message;
+mod offer;
+mod progress;
+mod receive;
+mod route;
+mod send;
+pub(crate) mod serve;
+mod session;
+#[cfg(not(target_family = "wasm"))]
+mod source;
+mod streams;
+
+pub use accept::{Accept, AcceptItem, Decline};
+pub use cancel::{Cancel, CancelReason};
+pub use client::Session;
+pub use complete::Complete;
+pub use data::{DataHeader, Mode};
+pub use frame::{Close, FrameLimits, Frames, GREETING};
+pub use hello::Hello;
+pub use limits::Limits;
+pub use message::{Message, Refused, RefusedReason};
+pub use offer::{Auth, Item, ItemKind, Offer};
+pub use progress::{Phase, Progress, ProgressItem, Waiting};
+pub use route::RoutePolicy;
+#[cfg(not(target_family = "wasm"))]
+pub use source::{from_paths, from_reader, from_text};
+
+/// The iroh binding's protocol name (§2.2).
+pub const ALPN: &[u8] = b"/peerdrop/2";
+/// What `protocol` says in a `hello` (§4.1).
+pub const PROTOCOL: u32 = 2;

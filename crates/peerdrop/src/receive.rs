@@ -410,14 +410,7 @@ async fn receive_file(
     } else {
         blake3::Hasher::new()
     };
-    let body = Body {
-        writer: &mut *writer,
-        hasher,
-        expected: header.body_len,
-        written: 0,
-        tail: BytesMut::new(),
-        meter,
-    };
+    let body = Body::new(&mut *writer, hasher, header.body_len, meter);
     let read = tokio::select! {
         biased;
         () = stop.cancelled() => Err(Cut::Stopped),
@@ -473,7 +466,7 @@ async fn read_header(stream: &mut RecvStream) -> Option<(DataHeader, Bytes)> {
 }
 
 /// Why a file's bytes did not all arrive in order.
-enum Cut {
+pub(crate) enum Cut {
     Stopped,
     /// The stream was reset or ended early.
     Short,
@@ -484,7 +477,7 @@ enum Cut {
 }
 
 /// A file's bytes between the header and the stream's end.
-struct Body<'a> {
+pub(crate) struct Body<'a> {
     writer: &'a mut dyn ItemWriter,
     hasher: blake3::Hasher,
     expected: Option<u64>,
@@ -494,10 +487,31 @@ struct Body<'a> {
     meter: &'a Meter,
 }
 
-impl Body<'_> {
+impl<'a> Body<'a> {
+    /// `hasher` knows what the file already holds; `expected` more bytes come.
+    pub(crate) fn new(
+        writer: &'a mut dyn ItemWriter,
+        hasher: blake3::Hasher,
+        expected: Option<u64>,
+        meter: &'a Meter,
+    ) -> Self {
+        Self {
+            writer,
+            hasher,
+            expected,
+            written: 0,
+            tail: BytesMut::new(),
+            meter,
+        }
+    }
+
     /// Writes everything but the trailer, and returns the digest once it
     /// matches.
-    async fn read(mut self, stream: &mut RecvStream, first: Bytes) -> Result<blake3::Hash, Cut> {
+    pub(crate) async fn read(
+        mut self,
+        stream: &mut RecvStream,
+        first: Bytes,
+    ) -> Result<blake3::Hash, Cut> {
         self.take(&first).await?;
         // `read_chunk` gives one packet at a time, and a write can cost a call
         // into Java or JavaScript. This gives all that has arrived.

@@ -1,0 +1,120 @@
+"""Every message on the way from an offer to its results (§6.4 to §6.8)."""
+
+from ..rules import DECLINES, ITEM_REASONS, STATUSES, Malformed, _hex64, _int, _str, valid_id
+from .frames import code, fields, listed, never
+
+_pages = {"snapshot_blake3?": never, "page_index?": never, "total_pages?": never}
+
+
+def _same(message, offer):
+    if message["transfer_id"] != offer["transfer_id"]:
+        raise Malformed("another transfer")
+
+
+# --- accept and decline (§6.4) ---
+
+_want = fields({"id": valid_id, "offset?": _int, "prefix_blake3?": _hex64, "ranges?": never})
+_accept = fields({"type": _str, "transfer_id": valid_id, "items": listed(_want), **_pages})
+
+
+def accept(v):
+    out = _accept(v)
+    if any(i.get("offset") and "prefix_blake3" not in i for i in out["items"]):
+        raise Malformed("an offset without the digest of what is there")
+    return out
+
+
+def check_accept(message: dict, offer: dict):
+    """Whether it asks only for what `offer` has, once each."""
+    _same(message, offer)
+    left = {i["id"]: i for i in offer["items"]}
+    for want in message["items"]:
+        item = left.pop(want["id"], None)
+        if not item:
+            raise Malformed("an item that was not offered, or twice")
+        seekable = item["kind"] == "file" and item.get("seekable", True)
+        if want.get("offset", 0) > (item.get("size", 0) if seekable else 0):
+            raise Malformed("an offset outside of the file")
+
+
+decline = fields({
+    "type": _str, "transfer_id?": valid_id,
+    "reason": code(DECLINES | {"manifest_invalid", "route_policy"}, "internal"),
+})  # fmt: skip
+
+# --- progress and cancel (§6.6, §6.7) ---
+
+_moving = fields({
+    "id": valid_id, "bytes_done": _int, "bytes_verified?": _int,
+    "phase": code({"verifying_existing", "committing", "paused"}, "transferring"),
+})  # fmt: skip
+_progress = fields({
+    "type": _str, "transfer_id": valid_id, "items?": listed(_moving, 1, 64), "phase?": _str,
+})  # fmt: skip
+
+
+def progress(v):
+    out = _progress(v)
+    if out.get("phase", "waiting_consent") != "waiting_consent":
+        raise Malformed("a phase of the whole transfer that does not exist")
+    if "items" not in out and "phase" not in out:
+        raise Malformed("progress of nothing")
+    return out
+
+
+cancel = fields({
+    "type": _str, "transfer_id": valid_id, "item_ids?": never,
+    "reason": code({"user_cancelled", "timeout"}, "internal"),
+})  # fmt: skip
+
+# --- complete (§6.8) ---
+
+_raw_result = fields({
+    "id": valid_id, "status": code(STATUSES | {"unknown", "unconfirmed"}, "failed"),
+    "reason?": code(ITEM_REASONS, "not_saved"),
+})  # fmt: skip
+
+
+def _result(v):
+    out = _raw_result(v)
+    if out["status"] in ("unknown", "unconfirmed"):
+        raise Malformed("not a result")
+    if out["status"] != "failed":
+        out.pop("reason", None)
+    elif "reason" not in out:
+        if v["status"] == "failed":
+            raise Malformed("a failure without a reason")
+        out["reason"] = "not_saved"
+    return out
+
+
+complete = fields({"type": _str, "transfer_id": valid_id, "items": listed(_result), **_pages})
+
+
+def check_complete(message: dict, offer: dict):
+    """Whether it names every offered item, once each."""
+    _same(message, offer)
+    if sorted(i["id"] for i in message["items"]) != sorted(i["id"] for i in offer["items"]):
+        raise Malformed("complete does not name every item once")
+
+
+def claim(item: dict, whole: bool | None, result: dict | None, cancelled: bool, retry: bool) -> dict:
+    """What the file sender may say of an item.
+
+    `whole`: whether it was sent to its end, or None if it was not accepted. `retry`: an earlier
+    attempt may have delivered it.
+    """
+    if result:
+        end = {k: result[k] for k in ("status", "reason") if k in result}
+        # A stream of unknown length that this side cut short has a wrong digest, and nothing
+        # else is wrong (§7.3).
+        if whole is False and "size" not in item and end.get("reason") == "hash_mismatch":
+            end["reason"] = "not_received"
+    elif whole is None:
+        end = {"status": "unconfirmed" if retry else "skipped"}
+    else:
+        end = {"status": "unconfirmed" if whole else "not_delivered"}
+    # The reset of a stream can overtake the cancel.
+    if cancelled and (end["status"] == "not_delivered" or end.get("reason") == "not_received"):
+        end = {"status": "cancelled"}
+    return end
