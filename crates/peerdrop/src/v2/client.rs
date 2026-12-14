@@ -44,13 +44,27 @@ impl Session {
         Self::open_on(conn, profile, Ours::default()).await
     }
 
+    /// [`open`](Self::open) for a peer whose
+    /// [`Host::keeps_parts`](crate::Host::keeps_parts) is `false`.
+    pub async fn open_without_storage(
+        conn: Connection,
+        profile: Option<&Profile>,
+    ) -> Result<Self, Error> {
+        let hello = Hello::ours(profile).without_storage();
+        Self::greeted(conn, hello, Ours::default()).await
+    }
+
     /// [`open`](Self::open) on an endpoint that keeps to `route`.
     pub(crate) async fn open_on(
         conn: Connection,
         profile: Option<&Profile>,
         route: Ours,
     ) -> Result<Self, Error> {
-        match alone(&conn, greet(&conn, Hello::ours(profile), &route)).await {
+        Self::greeted(conn, Hello::ours(profile), route).await
+    }
+
+    async fn greeted(conn: Connection, hello: Hello, route: Ours) -> Result<Self, Error> {
+        match alone(&conn, greet(&conn, hello, &route)).await {
             Ok((control, negotiated)) => Ok(Self {
                 conn,
                 control,

@@ -166,6 +166,9 @@ impl Serving<'_> {
         }
         // Without labels, as a `probe` gets none either (§4.1).
         let mut ours = Hello::ours(None);
+        if !self.host.keeps_parts() {
+            ours = ours.without_storage();
+        }
         if self.host.short_code() {
             ours.capabilities.push(capability::X_SHORT_CODE.into());
         }

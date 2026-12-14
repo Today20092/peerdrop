@@ -45,6 +45,8 @@ pub struct TestHost {
     pub open: bool,
     /// Whether it meets peers by spoken code.
     pub short_code: AtomicBool,
+    /// Whether it hands its files on, like a page that fills a download.
+    pub hands_on: AtomicBool,
     /// Offers wait here until it holds an answer.
     pub answer: watch::Sender<Option<Result<(), DeclineReason>>>,
     /// The paths it wants of an offer; `None` takes all of it.
@@ -103,6 +105,10 @@ impl Host for TestHost {
 
     fn short_code(&self) -> bool {
         self.short_code.load(Ordering::Relaxed)
+    }
+
+    fn keeps_parts(&self) -> bool {
+        !self.hands_on.load(Ordering::Relaxed)
     }
 
     fn refused(&self, reason: DeclineReason) {
@@ -170,6 +176,7 @@ impl Receiver {
             options,
             open,
             short_code: AtomicBool::default(),
+            hands_on: AtomicBool::default(),
             answer: watch::channel(Some(Ok(()))).0,
             takes: Mutex::default(),
             offers: Mutex::default(),

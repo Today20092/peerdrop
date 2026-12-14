@@ -46,6 +46,13 @@ impl Hello {
         }
     }
 
+    /// For a peer that keeps no part of a file for the next attempt.
+    pub(crate) fn without_storage(mut self) -> Self {
+        let recovers = |c: &String| c == capability::BAO_RANGES || c == capability::PAUSE;
+        self.capabilities.retain(|c| !recovers(c));
+        self
+    }
+
     /// How the peer describes itself, fit to show.
     #[must_use]
     pub fn labels(&self) -> Labels {

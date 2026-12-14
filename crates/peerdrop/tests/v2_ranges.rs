@@ -352,3 +352,21 @@ async fn an_outboard_of_an_older_file_is_dropped() {
     assert!(report.arrived(), "{report:?}");
     assert!(receiver.files() == [("a".to_owned(), bytes)]);
 }
+
+#[tokio::test]
+async fn a_peer_that_keeps_no_parts_does_not_say_that_it_can_go_on() {
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let sender = node(None).await;
+    for (hands_on, recovers) in [(false, true), (true, false)] {
+        receiver.host.hands_on.store(hands_on, Relaxed);
+        let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+        let theirs = &session.negotiated().theirs().capabilities;
+        for capability in [v2::capability::BAO_RANGES, v2::capability::PAUSE] {
+            let says = theirs.iter().any(|c| c == capability);
+            assert_eq!(says, recovers, "{capability}");
+        }
+        // What has nothing to do with storage stays.
+        assert!(theirs.iter().any(|c| c == v2::capability::PAGED_MANIFEST));
+    }
+}
