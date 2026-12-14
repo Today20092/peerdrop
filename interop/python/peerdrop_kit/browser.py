@@ -1,0 +1,146 @@
+"""The PeerDrop web page in a real browser, for its tests and for the kit's adapter.
+
+`cargo run -p peerdrop-web --example web -- bundle ...` makes the folder `site`.
+"""
+
+import asyncio
+import base64
+import os
+import signal
+import threading
+from contextlib import suppress
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlencode
+
+from peerdrop_py.v2 import link as links
+
+# Each thing that the peer says, also what it said before the page was ready.
+LISTEN = 'addEventListener("peerdrop", ({ detail }) => heard(detail));'
+CALL = '([what, more]) => import("./page.js").then(({ call }) => call(what, more))'
+READ = """async (name) => {
+  const { call } = await import("./page.js");
+  const bytes = new Uint8Array(await (await call("file", { name })).arrayBuffer());
+  let text = "";
+  for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192));
+  return btoa(text);
+}"""
+SEND = """async ([link, delivery, named]) => {
+  const { call } = await import("./page.js");
+  const files = [...document.getElementById("chosen").files].map((file) => ({ path: file.name, file }));
+  return call("send", { link, files, delivery, named });
+}"""
+
+
+class Site(SimpleHTTPRequestHandler):
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map, ".js": "text/javascript", ".wasm": "application/wasm"}
+
+    def end_headers(self):
+        self.send_header("cache-control", "no-cache")
+        super().end_headers()
+
+    def log_message(self, *_):
+        pass
+
+
+def serve(site, port=0) -> ThreadingHTTPServer:
+    if not (Path(site) / "peerdrop_web.js").exists():
+        raise FileNotFoundError(f"{site} does not hold the web page; crates/peerdrop-web/examples/web.rs says how to make it")
+    server = ThreadingHTTPServer(("127.0.0.1", port), partial(Site, directory=str(site)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class WebPeer:
+    """One tab with the page. Its storage belongs to the folder `home`, and outlasts the browser."""
+
+    def __init__(self, kind, site, home, heard=lambda said: None):
+        self.kind, self.home, self.events, self._heard = kind, Path(home), [], heard
+        self.home.mkdir(parents=True, exist_ok=True)
+        port = self.home / "port"  # a browser keeps storage by the address, port included
+        self.server = serve(site, int(port.read_text()) if port.exists() else 0)
+        port.write_text(str(self.server.server_port))
+        self.context = self.page = self.pid = None
+
+    async def open(self, **parameters):
+        """Starts the browser and waits until the page can be reached. False if it can't start."""
+        for attempt in range(20):  # a browser that was killed may still hold its folder
+            try:
+                self.context = await self.kind.launch_persistent_context(str(self.home / "browser"), accept_downloads=True)
+                break
+            except Exception:
+                if attempt == 19:
+                    raise
+                await asyncio.sleep(0.25)
+        if self.kind.name == "chromium":
+            session = await self.context.browser.new_browser_cdp_session()
+            processes = (await session.send("SystemInfo.getProcessInfo"))["processInfo"]
+            (self.pid,) = [p["id"] for p in processes if p["type"] == "browser"]
+        await self.context.expose_binding("heard", self._said)
+        await self.context.add_init_script(LISTEN)
+        self.page = self.context.pages[0]
+        self.url = f"http://127.0.0.1:{self.server.server_port}/?{urlencode(parameters)}"
+        return await self.load()
+
+    def _said(self, source, said):
+        if source["page"] == self.page:
+            self.events.append(said)
+        self._heard(said)
+
+    async def load(self):
+        self.events.clear()
+        self.page.on("dialog", lambda dialog: asyncio.ensure_future(dialog.accept()))
+        await self.page.goto(self.url)
+        return await self.started()
+
+    async def started(self) -> bool:
+        said = await self.until(lambda e: e["event"] in ("ready", "stopped"), 60)
+        self.ready = said
+        if said["event"] == "ready":
+            self.id = links.parse(await self.page.input_value("#link")).peer
+        return said["event"] == "ready"
+
+    async def until(self, wanted, seconds=20):
+        """The first event that is `wanted`, also one from before."""
+        async with asyncio.timeout(seconds):
+            while True:
+                for said in list(self.events):
+                    if wanted(said):
+                        return said
+                await asyncio.sleep(0.02)
+
+    async def call(self, what, **more):
+        return await self.page.evaluate(CALL, [what, more])
+
+    async def files(self) -> dict:
+        """What it keeps: the bytes of each file, and None for a folder."""
+        kept = await self.call("files")
+        return {f["path"]: None if f["folder"] else await self.read(f["name"]) for f in kept}
+
+    async def read(self, name) -> bytes:
+        return base64.b64decode(await self.page.evaluate(READ, name))
+
+    async def send(self, link, paths, delivery, named=True):
+        await self.page.set_input_files("#chosen", paths)
+        await self.page.evaluate(SEND, [link, delivery, named])
+
+    async def answer(self, question, accept=True, only=None):
+        """Clicks, as the person would. `only`: the ids of what they want."""
+        card = self.page.locator(f"#question-{question}")
+        if only is not None:
+            for box in await card.get_by_role("checkbox").all():
+                await box.set_checked(await box.input_value() in only)
+        await card.get_by_role("button", name="Receive" if accept else "Decline").click()
+
+    def kill(self):
+        """Ends the browser at once, as a crash would."""
+        if self.pid:
+            with suppress(OSError):
+                os.kill(self.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+
+    async def close(self):
+        if self.context:
+            await self.context.close()
+        self.server.shutdown()
+        self.server.server_close()

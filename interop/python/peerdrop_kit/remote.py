@@ -113,8 +113,9 @@ class NotHere:
 
 
 class AdapterRun(Run):
-    def __init__(self, command, scenario, folder):
+    def __init__(self, command, scenario, folder, relay=None, storage="durable"):
         super().__init__(scenario, folder, v2=True)
+        self.relay, self.storage = relay, storage
         self.command, self.peer = command, NotHere()
         self.adapter = self.ended = self.hello = self.last = self.delivery = None
         self.questions, self.answering = [], set()
@@ -132,8 +133,11 @@ class AdapterRun(Run):
         self.where = await self.adapter.ask(
             "open", side=self.role, home=str(self.home), inbox=str(self.inbox),
             strangers=self.setup.get("unknown_peers", "ask"),
-            max_bytes=self.setup.get("max_bytes"),
+            max_bytes=self.setup.get("max_bytes"), **self.by_relay(),
         )  # fmt: skip
+
+    def by_relay(self) -> dict:
+        return {"relay": self.relay} if self.relay else {}
 
     async def stop_peer(self):
         for task in self.answering:
@@ -202,7 +206,7 @@ class AdapterRun(Run):
             "send", peer_id=await self.id_of(on[0]), addresses=on_the_lan(endpoint), token=token,
             paths=[str(self.folder / name) for name in s["send"]], pipe=pipe,
             delivery_id=s.get("delivery"), labels=s.get("labels", True),
-            digests=s.get("digests", False),
+            digests=s.get("digests", False), **self.by_relay(),
         )  # fmt: skip
         try:
             async with asyncio.timeout(PATIENCE):
@@ -231,9 +235,9 @@ class AdapterRun(Run):
         ((kind, arg),) = [(k, v) for k, v in step.items() if k != "on"]
         match kind:
             case "connect":
-                peer, lan = self.where["peer_id"], self.where["addresses"]
+                peer, lan = self.where["peer_id"], self.where.get("addresses", ())
                 lan = [a for a in lan if route.kind(a, True) == "lan_direct"]
-                addr = iroh.EndpointAddr(iroh.EndpointId.from_string(peer), None, lan)
+                addr = iroh.EndpointAddr(iroh.EndpointId.from_string(peer), self.relay, lan)
                 async with asyncio.timeout(PATIENCE):
                     conn = await (await self.endpoint(on[0])).connect(addr, self.alpn())
                 self.connections[on] = Connection(on[0], conn, await conn.open_bi())
@@ -251,6 +255,11 @@ class AdapterRun(Run):
             case "no_experiments":
                 found = [c for c in self.hello["capabilities"] if c.startswith("x-")]
                 same("experiments that nobody turned on", [], found)
+            case "fits_storage" if self.storage == "handed_off":
+                found = [c for c in self.hello["capabilities"] if c in ("pause", "bao_ranges")]
+                same("capabilities that need parts of files to be kept", [], found)
+            case "fits_storage":
+                pass  # what a peer with storage announces, its other checks show
             case "settled":
                 while self.last and self.last["type"] not in ("complete", "decline"):
                     await self.hear(on)

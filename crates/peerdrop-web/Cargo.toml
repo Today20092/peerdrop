@@ -1,0 +1,34 @@
+[package]
+name = "peerdrop-web"
+description = "A PeerDrop v2 peer in a web page: the engine of interop/web/peer"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+# Empty on any other target, so that the workspace builds as one.
+[target.'cfg(target_family = "wasm")'.dependencies]
+blake3 = "1"
+bytes = "1"
+iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
+js-sys = "0.3"
+n0-future = "0.3"
+peerdrop = { path = "../peerdrop" }
+send_wrapper = "0.6"
+serde_json.workspace = true
+tokio = { workspace = true, features = ["sync", "io-util"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+# For `examples/web.rs`. The same version as `wasm-bindgen`, or it refuses the file.
+[dev-dependencies]
+iroh-relay = { version = "1.6", features = ["server"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "io-util"] }
+wasm-bindgen-cli-support = "0.2"
+
+[lints]
+workspace = true

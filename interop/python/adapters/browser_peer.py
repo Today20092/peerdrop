@@ -1,0 +1,131 @@
+"""The kit's adapter for the web page in a real browser: python browser_peer.py SITE [--downloads]
+
+It opens the page in Chromium and clicks as a person would. A page is only reached by a relay, so
+the kit needs --relay. `--downloads` takes the page's storage away.
+"""
+
+import asyncio
+import os
+import shutil
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from peerdrop_kit.adapter import Unsupported, event, serve
+from peerdrop_kit.browser import WebPeer
+from peerdrop_py import rules
+from peerdrop_py.v2 import link as links
+from playwright.async_api import async_playwright
+
+SENT = "kit"  # the id of a transfer that the kit gives none
+
+
+class Adapter:
+    def __init__(self, site, downloads):
+        self.site, self.downloads = site, downloads
+        self.peer, self.offers, self.tasks, self.shown = None, {}, set(), set()
+
+    async def describe(self):
+        return {"name": "peerdrop-web", "version": "0.1.0", "storage": "handed_off" if self.downloads else "durable"}
+
+    async def open(self, side, home, inbox, strangers, max_bytes, relay=None):
+        if not relay:
+            raise Unsupported("a page in a browser is only reached by a relay: give the kit --relay")
+        self.inbox, self.home = Path(inbox), Path(home)
+        # What is shown again after a crash comes from the browser, and not from here.
+        for old in self.inbox.iterdir():
+            shutil.rmtree(old) if old.is_dir() else old.unlink()
+        playwright = await async_playwright().start()
+        self.peer = WebPeer(playwright.chromium, self.site, home, self.heard)
+        wanted = {"relay": relay}
+        wanted |= {"storage": "downloads"} if self.downloads else {}
+        wanted |= {"receive": "no"} if side == "initiator" or strangers != "ask" else {}
+        wanted |= {"max": max_bytes} if max_bytes is not None else {}
+        if not await self.peer.open(**wanted):
+            raise RuntimeError(self.peer.ready)
+        if self.peer.ready["durable"] == self.downloads:
+            raise RuntimeError("the page chose another storage")
+        self.peer.page.on("download", lambda download: self.later(self.take(download)))
+        await self.show(await self.peer.call("files"))
+        return {"peer_id": self.peer.id}
+
+    def later(self, work):
+        task = asyncio.ensure_future(work)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+
+    def heard(self, said):
+        match said["event"]:
+            case "asked":
+                self.offers[str(said["question"])] = said["items"]
+                event("asked", question=str(said["question"]))
+            case "files":
+                self.later(self.show(said["files"]))
+            case "ended":
+                ends = {i["path"]: i["end"] for i in said["items"]}
+                event("ended", items=ends, declined=said.get("declined"), cancelled=bool(said.get("cancelled")))
+
+    async def show(self, files):
+        """Copies what the page keeps to where the kit looks."""
+        for file in files:
+            if file["name"] in self.shown:
+                continue
+            self.shown.add(file["name"])
+            if file["folder"]:
+                (self.inbox / file["path"]).mkdir(parents=True, exist_ok=True)
+            else:
+                self.put(file["path"], await self.peer.read(file["name"]))
+
+    async def take(self, download):
+        try:
+            data = Path(await download.path()).read_bytes()
+        except Exception:
+            return  # it failed, and the browser keeps nothing of it
+        self.put(download.suggested_filename, data)
+
+    def put(self, path, data):
+        part, whole = self.home / "part", self.inbox / path
+        part.write_bytes(data)
+        whole.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(part, whole)
+
+    async def answer(self, question, accept, paths=None):
+        only = None
+        if accept and paths is not None:
+            only = [i["id"] for i in self.offers[question] if i["path"] in paths]
+        await self.peer.answer(question, accept, only)
+
+    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels, digests, relay):
+        if pipe:
+            raise Unsupported("a page only sends files, whose size it knows")
+        if digests:
+            raise Unsupported("the page gives no digests before it read a file")
+        if any(Path(p).is_dir() for p in paths):
+            raise Unsupported("the page only sends files")
+        # The link leaves out a relay without encryption. The page then uses its own, the same one.
+        link = links.write(rules.Link(peer_id, "push", [], [], token))
+        await self.peer.send(link, paths, delivery_id or SENT, labels)
+
+    async def cancel(self, delivery_id, item_ids):
+        await self.peer.call("cancel", delivery=delivery_id or SENT, ids=item_ids)
+
+    async def pause(self, delivery_id, item_ids):
+        await self.peer.call("pause", delivery=delivery_id or SENT, ids=item_ids)
+
+    async def unfinished(self):
+        return await self.peer.call("unfinished")
+
+    async def forget(self):
+        raise Unsupported("the page forgets a delivery only with time")
+
+    async def vector(self, kind, input):
+        raise Unsupported(f"the page does not show how it computes a `{kind}`")
+
+    def crash(self):
+        if self.peer:
+            self.peer.kill()
+
+
+if __name__ == "__main__":
+    asyncio.run(serve(Adapter(sys.argv[1], "--downloads" in sys.argv[2:])))

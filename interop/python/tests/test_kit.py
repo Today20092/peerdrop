@@ -37,6 +37,7 @@ def broken(how, role, *only):
         ("false_saved", "minimal-receiver", "scenario.a_file_arrives", "§1.1", "a.txt", "{}"),
         ("writes_over", "minimal-receiver", "paths.same_place_1", "§6.3", "6f74686572", "5 bytes"),
         ("claims_a_download", "browser-peer", "scenario.a_file_arrives", "§1.1", "received", "saved"),
+        ("claims_a_download", "browser-peer", "storage.acceptor", "§4.3", "[]", "bao_ranges"),
     ],
 )  # fmt: skip
 def test_a_broken_peer_fails_and_the_report_says_how(how, role, test_id, section, expected, actual):

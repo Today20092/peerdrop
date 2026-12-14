@@ -219,6 +219,8 @@ A peer MUST NOT send a message or field of a capability that is not negotiated. 
 - `auth` in an `offer` or `fetch`: `decline` with `"token_invalid"`. **It is never read as a request without `auth`.**
 - `manifest`, `page_index`, `first_item`, `snapshot_blake3`, `total_pages`, `item_ids` and `ranges`: malformed. So is a message type of that capability.
 
+**A peer announces what it can do now.** One that keeps no parts of files, such as a page that hands them to the browser's downloads, MUST NOT announce `pause` or `bao_ranges`: both promise that what arrived is there for the next attempt.
+
 A minimal peer checks for these fields too. In `hello`, `challenge` and `max_concurrent_transfers` without their capability are ignored.
 
 ### 4.4 Fail closed, and experiments

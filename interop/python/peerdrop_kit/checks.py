@@ -181,6 +181,9 @@ def own_conversations():
     experiments = {"on": "a", "no_experiments": True}
     yield acceptor("experiments.acceptor", "§4.4", *meet(CAPABILITIES), experiments)
     yield initiator("experiments.initiator", "§4.4", {"start": {"send": ["a.txt"]}}, hear("hello"), experiments)
+    fits = {"on": "a", "fits_storage": True}
+    yield acceptor("storage.acceptor", "§4.3", *meet(CAPABILITIES), fits)
+    yield initiator("storage.initiator", "§4.3", {"start": {"send": ["a.txt"]}}, hear("hello"), fits)
     saved = [offer(file()), hear("accept"), stream(), hear("complete", items=[{"id": "1", "status": "saved"}])]
     first, again = {"a.txt": TEXT}, {"text": "other"}
     yield acceptor(

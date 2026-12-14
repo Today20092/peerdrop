@@ -113,6 +113,8 @@ class Connection:
 
 
 class Run:
+    relay = None  # the URL of one that both use, for a peer that has no other way
+
     def __init__(self, scenario, folder, v2):
         self.v2 = v2
         self.role, self.steps = scenario["role"], scenario["steps"]
@@ -192,13 +194,18 @@ class Run:
             self.endpoints[letter] = await iroh.Endpoint.bind(
                 iroh.EndpointOptions(
                     preset=iroh.preset_minimal(),
-                    relay_mode=iroh.RelayMode.disabled(),
+                    relay_mode=self.relay_mode(),
                     secret_key=secrets.token_bytes(32),
                     bind_addr="0.0.0.0:0",
                     alpns=[self.alpn()],
                 )
             )
+            if self.relay:
+                await self.endpoints[letter].online()
         return self.endpoints[letter]
+
+    def relay_mode(self):
+        return iroh.RelayMode.custom_from_urls([self.relay]) if self.relay else iroh.RelayMode.disabled()
 
     def alpn(self):
         return v2.ALPN if self.v2 else rules.ALPN

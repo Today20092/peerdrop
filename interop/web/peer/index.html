@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; connect-src 'self' https: wss: http://127.0.0.1:* ws://127.0.0.1:*; frame-src 'self'; base-uri 'none'; form-action 'none'" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>PeerDrop in your browser</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="page.css" />
+    <script type="module" src="page.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>PeerDrop in your browser</h1>
+      <noscript><p>This page needs JavaScript to receive and send files.</p></noscript>
+      <p id="status" role="status">Starting…</p>
+      <p><button id="again" type="button" hidden>Try again</button></p>
+
+      <ul id="questions" aria-label="Files that someone wants to send you"></ul>
+
+      <div id="ready" hidden>
+        <section aria-labelledby="receive">
+          <h2 id="receive">Receive files</h2>
+          <p>Give this link to the sender, and keep this page open. You decide about each transfer.</p>
+          <div class="row">
+            <div class="grow">
+              <label for="link">Your link</label>
+              <input id="link" type="text" readonly />
+            </div>
+            <button id="copy" type="button" class="main">Copy the link</button>
+          </div>
+          <p id="copied" class="soft" role="status"></p>
+          <p id="mode" class="soft"></p>
+        </section>
+
+        <section id="transfers" aria-labelledby="transfers-title" hidden>
+          <h2 id="transfers-title">Transfers</h2>
+          <ul id="running"></ul>
+        </section>
+
+        <section id="saved" aria-labelledby="saved-title" hidden>
+          <h2 id="saved-title" tabindex="-1">Saved in this browser</h2>
+          <p class="soft">These files are only in this browser, and go away with the data of this site. Download the ones that you want to keep.</p>
+          <ul id="files"></ul>
+        </section>
+
+        <section aria-labelledby="send-title">
+          <h2 id="send-title">Send files</h2>
+          <form id="send">
+            <p>
+              <label for="to">Link of the receiver</label>
+              <input id="to" type="text" autocomplete="off" spellcheck="false" required aria-describedby="to-wrong" />
+            </p>
+            <p id="to-wrong" class="bad" role="alert"></p>
+            <p>
+              <label for="chosen">Files</label>
+              <input id="chosen" type="file" multiple required />
+            </p>
+            <p><button type="submit">Send</button></p>
+          </form>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

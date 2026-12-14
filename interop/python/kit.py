@@ -69,8 +69,8 @@ def handed_off(scenario):
 
 
 class Kit:
-    def __init__(self, command, role, work):
-        self.command, self.role, self.work = command, role, work
+    def __init__(self, command, role, work, relay=None):
+        self.command, self.role, self.work, self.relay = command, role, work, relay
         self.about, self.announced = {}, set()
 
     async def describe(self):
@@ -101,7 +101,7 @@ class Kit:
             if check.durable:
                 raise Unsupported("the peer hands its files off, so it shows no storage of its own")
             scenario = handed_off(scenario)
-        run = AdapterRun(self.command, scenario, folder)
+        run = AdapterRun(self.command, scenario, folder, self.relay, self.about["storage"])
         try:
             async with asyncio.timeout(LIMIT):
                 await run.run()
@@ -161,7 +161,8 @@ class Kit:
         # Good from every folder.
         command = [Path(c).resolve().as_posix() if Path(c).is_file() else c for c in self.command]
         kit = ["uv", "run", "--project", HERE.parent.as_posix(), "python", HERE.as_posix()]
-        return joined([*kit, "--role", self.role, "--only", check.id, "--", *command])
+        relay = ["--relay", self.relay] if self.relay else []
+        return joined([*kit, "--role", self.role, *relay, "--only", check.id, "--", *command])
 
 
 def selection(role, only) -> list:
@@ -181,7 +182,7 @@ async def run(args, command) -> dict:
     chosen = selection(args.role, args.only)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with tempfile.TemporaryDirectory(prefix="peerdrop-kit-", ignore_cleanup_errors=True) as work:
-        kit = Kit(command, args.role, Path(work).resolve())
+        kit = Kit(command, args.role, Path(work).resolve(), args.relay)
         await kit.describe()
         await kit.listen()
         gate, count = asyncio.Semaphore(args.jobs), 0
@@ -237,6 +238,7 @@ def parsed(argv):
     parser.add_argument("--role", choices=matrix.ROLES, help="what your peer claims to be")
     parser.add_argument("--only", action="append", metavar="TEST_ID", help="only this check, or those of a pattern such as 'limits.*'. May be repeated")
     parser.add_argument("--report", type=Path, metavar="FILE", help="write the report here; stdout then has only its summary and failures")
+    parser.add_argument("--relay", metavar="URL", help="meet your peer at this relay too. A peer in a browser has no other way")
     parser.add_argument("--jobs", type=int, default=8, help="how many checks run at once (default 8)")
     parser.add_argument("--list", action="store_true", help="print the checks of the role as JSON, and run none")
     parser.add_argument("--write-docs", action="store_true", help="write the table of the rules again from rules-v2.json")

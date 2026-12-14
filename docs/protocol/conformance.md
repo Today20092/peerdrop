@@ -109,6 +109,7 @@ uv run --project interop/python python interop/python/kit.py --role minimal-rece
 | --- | --- |
 | The `peerdrop` program | `python interop/python/adapters/peerdrop_cli.py target/debug/peerdrop` |
 | The Python implementation | `python interop/python/adapters/python_peer.py` |
+| [The web page](../../interop/web/peer), in Chromium | `python interop/python/adapters/browser_peer.py SITE`, with `--relay URL --jobs 2` for the kit. `--downloads` after `SITE` takes its storage away |
 
 `--only TEST_ID` runs one check, or those of a pattern such as `'limits.*'`. `--report FILE` writes the report there and prints only its summary and failures. `--list` prints the checks of a role.
 
@@ -180,7 +181,7 @@ Two lines come by themselves, `asked` and `ended`:
 | `{"event": "asked", "question": "..."}` | Your person is asked about an offer. `question` is a name of yours |
 | `{"event": "ended", "items": {"a.txt": "saved"}, "declined": null, "cancelled": false}` | What `send` tells its user. `items` has an end from §6.8 for each path, and `failed:` with the reason. Leave `declined` or `cancelled` out if your peer does not tell it |
 
-The kit reaches a peer only by a direct local address. A peer in a real browser needs a relay, so its adapter has to wait for [#27](https://github.com/Today20092/peerdrop/issues/27).
+The kit reaches a peer by a direct local address. **A peer in a browser is only reached by a relay.** With `--relay URL`, the kit also waits at that relay. `open` and `send` then have `relay` with this URL, your peer has to use the same one, and it leaves `addresses` out. `cargo run -p peerdrop-web --example web -- relay` runs one for this device alone, and prints its URL. It has no encryption of its own, so a link leaves it out: use the field.
 
 ### Add a check
 

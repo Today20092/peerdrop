@@ -1,0 +1,430 @@
+"""The web page in real browsers: what it keeps, what it does after a reload, and how it hands a file
+to the downloads. The other side is the script of the kit.
+
+    PEERDROP_WEB=<folder of the page> PEERDROP_WEB_TOOL=<the example `web`> uv run pytest browser -n 2
+
+crates/peerdrop-web/examples/web.rs makes both. A browser that Playwright does not have is skipped,
+but for Chromium.
+"""
+
+import asyncio
+import os
+import subprocess
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import pytest
+from iroh import iroh_ffi as iroh
+from peerdrop_kit.browser import WebPeer
+from peerdrop_kit.checks import CAPABILITIES, file, hear, meet, offer, say, stream
+from peerdrop_kit.script import Connection, Run, content
+from peerdrop_py import rules
+from peerdrop_py.v2 import link as links
+from peerdrop_py.v2.data import Header
+from playwright.async_api import async_playwright
+
+GROUP = 16384
+BIG = {"pattern": 40 * GROUP + 5}
+DIGEST = {"$digest_of": BIG, "length": None}
+CAPS = [c for c in CAPABILITIES if c != "token"]
+MIB = 1 << 20
+
+# Damages or lists what the page keeps, while it has the file closed.
+FLIP = """async (at) => {
+  const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("peerdrop");
+  for await (const [name, file] of folder.entries()) {
+    if (!/^[0-9a-f]{32}-[0-9a-f]{32}$/.test(name)) continue;
+    const byte = new Uint8Array(await (await file.getFile()).slice(at, at + 1).arrayBuffer())[0];
+    const to = await file.createWritable({ keepExistingData: true });
+    await to.write({ type: "write", position: at, data: new Uint8Array([byte ^ 1]) });
+    await to.close();
+    return name;
+  }
+}"""
+# A browser that takes a download only when the test says so.
+SLOW_BROWSER = """Object.defineProperty(HTMLIFrameElement.prototype, "src", { set(url) {
+  window.download = fetch(url).then((answer) => answer.body.getReader());
+} });"""
+NO_STORAGE = """navigator.storage.getDirectory = () =>
+  Promise.reject(new DOMException("not in this window", "SecurityError"));\n"""
+
+
+@pytest.fixture(scope="session")
+def site():
+    return Path(os.environ["PEERDROP_WEB"])
+
+
+@pytest.fixture(scope="session")
+def relay():
+    tool = [os.environ["PEERDROP_WEB_TOOL"], "relay"]
+    with subprocess.Popen(tool, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as running:
+        yield running.stdout.readline().strip()
+        running.stdin.close()
+
+
+class Sender(Run):
+    """The script of the kit, at the web page `peer`."""
+
+    def __init__(self, relay, folder, peer):
+        super().__init__({"role": "acceptor", "steps": [], "setup": {}}, folder, v2=True)
+        self.relay, self.page = relay, peer
+
+    async def step(self, step):
+        if "connect" not in step:
+            return await super().step(step)
+        on = step["on"]
+        there = iroh.EndpointAddr(iroh.EndpointId.from_string(self.page.id), self.relay, [])
+        conn = await (await self.endpoint(on[0])).connect(there, self.alpn())
+        self.connections[on] = Connection(on[0], conn, await conn.open_bi())
+
+    async def play(self, *steps):
+        for step in steps:
+            await self.step(step)
+
+    async def hello(self, on="a") -> dict:
+        connect, hello, _ = meet(CAPS, on)
+        await self.play(connect, hello)
+        return await self.hear(on)
+
+    async def asks(self, *items, on="a", t="t1", yes=True, **more):
+        """Offers, and the person in the page answers."""
+        self.page.events[:] = [e for e in self.page.events if e["event"] != "asked"]
+        await self.play(offer(*items, on=on, t=t, **more))
+        asked = await self.page.until(lambda e: e["event"] == "asked")
+        await self.page.answer(asked["question"], yes)
+        return await self.hear(on)
+
+
+@asynccontextmanager
+async def opened(kind, site, relay, folder, **more):
+    async with async_playwright() as playwright:
+        browser = getattr(playwright, kind)
+        if kind != "chromium" and not Path(browser.executable_path).exists():
+            pytest.skip(f"Playwright has no {kind} here")
+        peer = WebPeer(browser, site, folder / "peer")
+        try:
+            async with asyncio.timeout(120):
+                assert await peer.open(relay=relay, **more), peer.ready
+                yield peer, Sender(relay, folder, peer)
+        finally:
+            await peer.close()
+
+
+def browsers(*kinds):
+    return pytest.mark.parametrize("kind", kinds or ("chromium", "firefox", "webkit"))
+
+
+def needs_storage(peer):
+    if not peer.ready["durable"]:
+        pytest.skip(f"{peer.kind.name} gives this page no storage of its own here")
+
+
+async def reload(peer):
+    peer.events.clear()
+    await peer.page.reload()
+    assert await peer.started(), peer.ready
+
+
+# --- With storage ---
+
+
+@browsers()
+def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            me = peer.id
+            hello = await sender.hello()
+            assert {"pause", "bao_ranges"} <= set(hello["capabilities"])
+            item = file("folder/big.bin", 40 * GROUP + 5) | {"blake3": await sender.value(DIGEST, "a")}
+            accept = await sender.asks(item, delivery_id="d1")
+            assert accept["items"][0]["ranges"] == [[0, 41]]
+            # Groups 0 to 23 arrive, and nothing after them.
+            sent = sender.range_stream("t1", "1", content(BIG), (0, 41))
+            cut = sent[: len(sent) - (41 - 24) * GROUP]
+            to = await sender.connections["a"].conn.open_uni()
+            await to.write_all(cut)
+            while (await peer.call("unfinished"))["bytes"] < 20 * GROUP:
+                await asyncio.sleep(0.05)
+
+            await reload(peer)
+            assert peer.id == me
+            kept = (await peer.call("unfinished"))["bytes"]
+            await peer.page.evaluate(FLIP, 5 * GROUP + 100)
+
+            assert await sender.hello("a2")
+            accept = await sender.asks(item, on="a2", t="t2", delivery_id="d1")
+            ranges = accept["items"][0]["ranges"]
+            missing = [g for start, end in ranges for g in range(start, end)]
+            assert 5 in missing and missing[-1] == 40
+            # Nothing else that had arrived, but for the few groups that were on their way.
+            assert [g for g in missing if g < 20] == [5], (ranges, kept)
+            await sender.send_ranges("a2", {"transfer_id": "t2", "item": "1", "content": BIG})
+            complete = await sender.hear("a2", "complete")
+            assert complete["items"] == [{"id": "1", "status": "saved"}]
+
+            await reload(peer)
+            assert await peer.files() == {"folder/big.bin": content(BIG)}
+            assert await peer.call("unfinished") == {"files": 0, "bytes": 0}
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_a_saved_file_can_be_downloaded_and_removed(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            page = peer.page
+            await sender.hello()
+            for n in (1, 2):  # two senders' files of one name
+                await sender.asks(file(), t=f"t{n}")
+                await sender.play(stream({"text": f"hell{n}"}, t=f"t{n}"), hear("complete", items=[{"id": "1", "status": "saved"}]))
+            assert await peer.files() == {"a.txt": b"hell1", "a (2).txt": b"hell2"}
+            async with page.expect_download() as coming:
+                await page.get_by_role("button", name="Download a (2).txt").click()
+            download = await coming.value
+            assert Path(await download.path()).read_bytes() == b"hell2"
+            assert download.suggested_filename == "a (2).txt"
+            await page.get_by_role("button", name="Remove a.txt").click()
+            await page.get_by_text("a.txt was removed.").wait_for()
+            await reload(peer)
+            assert await peer.files() == {"a (2).txt": b"hell2"}
+
+    asyncio.run(go())
+
+
+@browsers("chromium")
+def test_the_browser_deletes_the_storage(kind, site, relay, tmp_path):
+    """As when a person deletes the data of the site, or the browser needs room."""
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            me = peer.id
+            await sender.hello()
+            item = file("big", 40 * GROUP + 5) | {"blake3": await sender.value(DIGEST, "a")}
+            await sender.asks(item, delivery_id="d1")
+            session = await peer.context.new_cdp_session(peer.page)
+            origin = peer.url.split("/?")[0]
+            await session.send("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
+            heard = []
+
+            async def send():  # nothing is called saved from here on
+                await sender.send_ranges("a", {"transfer_id": "t1", "item": "1", "content": BIG})
+                heard.append(await sender.hear("a"))
+
+            sending = asyncio.ensure_future(send())
+            await peer.until(lambda e: e["event"] == "storage_lost")
+            await peer.until(lambda e: e["event"] == "ready" and peer.events.index(e) > 0)
+            sending.cancel()
+            await asyncio.gather(sending, return_exceptions=True)
+            assert not [h for h in heard if h and h["type"] == "complete" and h["items"][0]["status"] == "saved"]
+            # It is a new peer, which works.
+            peer.id = links.parse(await peer.page.input_value("#link")).peer
+            assert peer.id != me
+            await sender.hello("a2")
+            await sender.asks(file(), on="a2", t="t2")
+            await sender.play(stream(on="a2", t="t2"), hear("complete", on="a2", items=[{"id": "1", "status": "saved"}]))
+            assert await peer.files() == {"a.txt": b"hello"}
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_a_second_tab_leaves_the_first_alone(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            first, me = peer.page, peer.id
+            peer.page = await peer.context.new_page()
+            assert not await peer.load()
+            assert peer.ready["inUse"]
+            await peer.page.get_by_text("PeerDrop is open in another tab.").wait_for()
+            await first.close()
+            peer.events.clear()
+            await peer.page.get_by_role("button", name="Try again").click()
+            assert await peer.started() and peer.id == me
+
+    asyncio.run(go())
+
+
+# --- Without storage ---
+
+
+@browsers()
+def test_a_browser_without_storage_says_so_and_calls_nothing_saved(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage="downloads") as (peer, sender):
+            assert not peer.ready["durable"]
+            hello = await sender.hello()
+            assert not {"pause", "bao_ranges"} & set(hello["capabilities"])
+            async with peer.page.expect_download() as coming:
+                item = file("folder/big – 1.bin", 40 * GROUP + 5) | {"blake3": await sender.value(DIGEST, "a")}
+                accept = await sender.asks(item, delivery_id="d1")
+                assert not accept["items"][0].get("ranges")
+                await sender.play(stream(BIG), hear("complete", items=[{"id": "1", "status": "received"}]))
+            download = await coming.value
+            assert Path(await download.path()).read_bytes() == content(BIG)
+            assert download.suggested_filename == "big – 1.bin"
+            assert await peer.files() == {}
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_a_download_that_is_wrong_or_cut_off_fails_and_starts_again_after_a_reload(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage="downloads") as (peer, sender):
+            me = peer.id
+            await sender.hello()
+            async with peer.page.expect_download() as coming:
+                await sender.asks(file("big", 40 * GROUP + 5))
+                await sender.play(
+                    stream(BIG, trailer="wrong"),
+                    hear("complete", items=[{"id": "1", "status": "failed", "reason": "digest_mismatch"}]),
+                )
+            assert await (await coming.value).failure()
+
+            # The page goes away in the middle of the next one.
+            async with peer.page.expect_download() as coming:
+                await sender.asks(file("big", 40 * GROUP + 5), t="t2", delivery_id="d2")
+                await sender.play(stream(BIG, t="t2", send=30 * GROUP, end="open"))
+            await reload(peer)
+            assert await (await coming.value).failure()
+
+            assert peer.id == me
+            await sender.hello("a2")
+            async with peer.page.expect_download() as coming:
+                accept = await sender.asks(file("big", 40 * GROUP + 5), on="a2", t="t3", delivery_id="d2")
+                assert not accept["items"][0].get("offset")
+                await sender.play(stream(BIG, on="a2", t="t3"), hear("complete", on="a2", items=[{"id": "1", "status": "received"}]))
+            assert Path(await (await coming.value).path()).read_bytes() == content(BIG)
+
+    asyncio.run(go())
+
+
+async def pour(sender, size, written):
+    """Sends zeros as fast as the page takes them."""
+    to = await sender.connections["a"].conn.open_uni()
+    sender.connections["a"].streams.append(to)
+    await to.write_all(Header("t1", "1", 0, size).encode())
+    piece = bytes(MIB)
+    for _ in range(size // MIB):
+        await to.write_all(piece)
+        written.append(MIB)
+    await to.write_all(rules.blake3(bytes(size)).digest())
+    await to.finish()
+
+
+@browsers()
+def test_a_slow_download_holds_the_sender_back_and_not_the_file(kind, site, relay, tmp_path):
+    size = 48 * MIB
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage="downloads") as (peer, sender):
+            page = peer.page
+            await page.evaluate(SLOW_BROWSER)
+            await sender.hello()
+            await sender.asks(file("zeros", size))
+            written = []
+            pouring = asyncio.ensure_future(pour(sender, size, written))
+            while not await page.evaluate("Boolean(window.download)"):
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(2)
+            # What both transports and one step of the hashing hold.
+            assert sum(written) < 16 * MIB
+            got = await page.evaluate("""async () => {
+              const from = await window.download;
+              for (let got = 0; ; ) {
+                const { done, value } = await from.read();
+                if (done) return got;
+                got += value.length;
+              }
+            }""")
+            await pouring
+            assert got == size
+            await sender.play(hear("complete", items=[{"id": "1", "status": "received"}]))
+            memory = await page.workers[0].evaluate(
+                """async () => (await (await import("./peerdrop_web.js")).default()).memory.buffer.byteLength"""
+            )
+            assert memory < 32 * MIB
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_a_download_that_the_browser_gives_up_is_not_received(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage="downloads") as (peer, sender):
+            await peer.page.evaluate(SLOW_BROWSER)
+            await sender.hello()
+            await sender.asks(file("big", 40 * GROUP + 5))
+            await sender.play(stream(BIG))
+            while not await peer.page.evaluate("Boolean(window.download)"):
+                await asyncio.sleep(0.05)
+            await peer.page.evaluate("window.download.then((from) => from.cancel())")
+            await sender.play(hear("complete", items=[{"id": "1", "status": "failed", "reason": "not_saved"}]))
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_a_window_that_refuses_storage_uses_downloads(kind, site, relay, tmp_path):
+    async def go():
+        async with async_playwright() as playwright:
+            browser = getattr(playwright, kind)
+            if kind != "chromium" and not Path(browser.executable_path).exists():
+                pytest.skip(f"Playwright has no {kind} here")
+            peer = WebPeer(browser, refusing(site, tmp_path / "site"), tmp_path / "peer")
+            try:
+                assert await peer.open(relay=relay)
+                assert not peer.ready["durable"]
+                sender = Sender(relay, tmp_path, peer)
+                hello = await sender.hello()
+                assert not {"pause", "bao_ranges"} & set(hello["capabilities"])
+            finally:
+                await peer.close()
+
+    asyncio.run(go())
+
+
+def refusing(site, to):
+    """The same page in a browser that answers as some private windows do."""
+    to.mkdir()
+    for one in site.iterdir():
+        text = one.read_bytes()
+        (to / one.name).write_bytes(text.replace(b"\nlet peer;", NO_STORAGE.encode() + b"\nlet peer;") if one.name == "worker.js" else text)
+    return to
+
+
+# --- The person sends ---
+
+
+@browsers()
+def test_the_person_sends_a_file(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            page = peer.page
+            (tmp_path / "a.txt").write_text("hello")
+            endpoint = await sender.endpoint("a")
+            await page.get_by_label("Files").set_input_files(tmp_path / "a.txt")
+            await page.get_by_label("Link of the receiver").fill("peerdrop://v2/nonsense")
+            await page.get_by_role("button", name="Send").click()
+            await page.get_by_text("This is not a PeerDrop link.").wait_for()
+            link = links.write(rules.Link(await sender.id_of("a"), "push", [], [], None))
+            await page.get_by_label("Link of the receiver").fill(link)
+            await page.get_by_role("button", name="Send").click()
+            async with asyncio.timeout(20):
+                conn = await (await (await endpoint.accept_next()).accept()).connect()
+                sender.connections["a"] = Connection("a", conn, await conn.accept_bi())
+            hello = await sender.hear("a")
+            assert hello["device_kind"] == "web"
+            await sender.play(
+                meet()[1], hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "a.txt", "size": 5}]),
+                say("accept", transfer_id="$t", items=[{"id": "$i"}]),
+                {"on": "a", "receive": {"transfer_id": "$t", "item": "$i", "content": {"text": "hello"}}},
+                say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}]),
+            )  # fmt: skip
+            await page.get_by_text("Sending 1 file: 1 file delivered.").wait_for()
+
+    asyncio.run(go())
