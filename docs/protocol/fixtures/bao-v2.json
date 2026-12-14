@@ -1,0 +1,570 @@
+{
+  "about": "Bao range payloads (§7.4), written by the bao-tree crate. File bytes are the first `size` bytes of the BLAKE3 output stream of the empty input. `parts` is the payload in order: a string is a hash pair in hex, a pair is [offset, length] of file bytes. `invalid` starts from the valid payload of the same `size` and `range`, makes `change`, and checks it against `root`. `claims` sends the valid payload to a receiver that was told the size `claimed`.",
+  "claims": [
+    {
+      "claimed": 82019,
+      "name": "82020 bytes offered as 82019, groups 2 to 3",
+      "range": [
+        2,
+        3
+      ],
+      "size": 82020,
+      "verifies": true
+    },
+    {
+      "claimed": 82019,
+      "name": "82020 bytes offered as 82019, groups 5 to 6",
+      "range": [
+        5,
+        6
+      ],
+      "size": 82020,
+      "verifies": false
+    },
+    {
+      "claimed": 82021,
+      "name": "82020 bytes offered as 82021, groups 2 to 3",
+      "range": [
+        2,
+        3
+      ],
+      "size": 82020,
+      "verifies": true
+    },
+    {
+      "claimed": 82021,
+      "name": "82020 bytes offered as 82021, groups 5 to 6",
+      "range": [
+        5,
+        6
+      ],
+      "size": 82020,
+      "verifies": false
+    }
+  ],
+  "invalid": [
+    {
+      "change": {
+        "flip": 0
+      },
+      "name": "the first proof is damaged",
+      "payload_blake3": "f3635b9774a024b7191cd9d56b3d021798c5f579556afc8f80a7819da05b93d2",
+      "range": [
+        2,
+        3
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "change": {
+        "flip": 191
+      },
+      "name": "the last proof is damaged",
+      "payload_blake3": "cf40df187bdf6da2680195417679bb4ca0b5590f530640f982500ae7911566d5",
+      "range": [
+        2,
+        3
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "change": {
+        "flip": 16575
+      },
+      "name": "a file byte is damaged",
+      "payload_blake3": "bfc16cda7065bd66ae9c65a16f0a901e84964b21d53c9e34e2c51e8fedd7ad13",
+      "range": [
+        2,
+        3
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "change": null,
+      "name": "the root is of another file",
+      "payload_blake3": "219f5f1290ad0eeaabb9fefcfb73b489a61c503ef8eed5aa6bb97efb4b30f308",
+      "range": [
+        2,
+        3
+      ],
+      "root": "3f796163ebf94718de1cd7582655c012f995c06f1e6970ea2bdc15bcd88a324a",
+      "size": 82020
+    },
+    {
+      "change": {
+        "cut": 1
+      },
+      "name": "a byte is missing",
+      "payload_blake3": "ff03a472163da4738f21b4780bffd97420c3ddb22dcff2bd66dd7cd64bb083b1",
+      "range": [
+        2,
+        3
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "change": {
+        "add_hex": "00"
+      },
+      "name": "a byte too many",
+      "payload_blake3": "29527f97de8e0c48b19a1d12b6f07cc3ed4acd3d7716f7535f21d7a20ab36cae",
+      "range": [
+        2,
+        3
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    }
+  ],
+  "item_id": "1",
+  "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc",
+  "valid": [
+    {
+      "body_len": 0,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000000000",
+      "name": "0 bytes, groups 0 to 1",
+      "offset": 0,
+      "outboard_len": 0,
+      "parts": [
+        [
+          0,
+          0
+        ]
+      ],
+      "payload_blake3": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      "payload_len": 0,
+      "range": [
+        0,
+        1
+      ],
+      "root": "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262",
+      "size": 0
+    },
+    {
+      "body_len": 1,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000000001",
+      "name": "1 bytes, groups 0 to 1",
+      "offset": 0,
+      "outboard_len": 0,
+      "parts": [
+        [
+          0,
+          1
+        ]
+      ],
+      "payload_blake3": "4822b580f4b83adcbcc6e8abe13c4b0acaf732dda4bc17750e5f034ca67f5f4d",
+      "payload_len": 1,
+      "range": [
+        0,
+        1
+      ],
+      "root": "4822b580f4b83adcbcc6e8abe13c4b0acaf732dda4bc17750e5f034ca67f5f4d",
+      "size": 1
+    },
+    {
+      "body_len": 16383,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000003fff",
+      "name": "16383 bytes, groups 0 to 1",
+      "offset": 0,
+      "outboard_len": 0,
+      "parts": [
+        [
+          0,
+          16383
+        ]
+      ],
+      "payload_blake3": "04ba29e48bdeffa73b2149311c7581eff953ab574f6b31614cc78bc122ca585f",
+      "payload_len": 16383,
+      "range": [
+        0,
+        1
+      ],
+      "root": "04ba29e48bdeffa73b2149311c7581eff953ab574f6b31614cc78bc122ca585f",
+      "size": 16383
+    },
+    {
+      "body_len": 16384,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000004000",
+      "name": "16384 bytes, groups 0 to 1",
+      "offset": 0,
+      "outboard_len": 0,
+      "parts": [
+        [
+          0,
+          16384
+        ]
+      ],
+      "payload_blake3": "2d791a21d3ecec56071518aa2476c63a3305a09f4e923c048005233f487c9dd2",
+      "payload_len": 16384,
+      "range": [
+        0,
+        1
+      ],
+      "root": "2d791a21d3ecec56071518aa2476c63a3305a09f4e923c048005233f487c9dd2",
+      "size": 16384
+    },
+    {
+      "body_len": 16385,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000004001",
+      "name": "16385 bytes, groups 0 to 2",
+      "offset": 0,
+      "outboard_len": 64,
+      "parts": [
+        "baf93c0391ee031115bc732472a99e9707bbed65a65590cce5f13127a0cbe2da628ac9bbb5fb1bfdee56de8af3e30e70455ca3b4ef5c2a3ca8e4354e57fe7c39",
+        [
+          0,
+          16384
+        ],
+        [
+          16384,
+          1
+        ]
+      ],
+      "payload_blake3": "c355f7a8ef456c51cece5db2747ec78a06343806c6d9ed3353572591f3fe361b",
+      "payload_len": 16449,
+      "range": [
+        0,
+        2
+      ],
+      "root": "bf8f8ea0a97e0815ac75e73e37bacc8ee3af3a2ebae09f2b4ba2a60619cb5b59",
+      "size": 16385
+    },
+    {
+      "body_len": 32768,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000008000",
+      "name": "32768 bytes, groups 0 to 2",
+      "offset": 0,
+      "outboard_len": 64,
+      "parts": [
+        "baf93c0391ee031115bc732472a99e9707bbed65a65590cce5f13127a0cbe2da39fb7657c60720519bf95c934cf75a6bd872114c2e73fdf4cdf0da4fa6c5a0d9",
+        [
+          0,
+          16384
+        ],
+        [
+          16384,
+          16384
+        ]
+      ],
+      "payload_blake3": "80c845ee3123ee142c83a5ad219c3114147439b0ffae90d54ec3d403c3e4b9d0",
+      "payload_len": 32832,
+      "range": [
+        0,
+        2
+      ],
+      "root": "ee455ee9cd829a047fc2d367d9b9d468f77672c34882f689d986cc88dc50b800",
+      "size": 32768
+    },
+    {
+      "body_len": 82020,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000014064",
+      "name": "82020 bytes, groups 0 to 6",
+      "offset": 0,
+      "outboard_len": 320,
+      "parts": [
+        "72e2563884b8fe6a73aa6c1e91c37e308e5c535ee4fbca8763b4f794e34cdb9212190ddcff652885cd3e2ee7552653758ec5a98cd7326507f21d68c49fe81376",
+        "5661c232df6103a9a0d6fda20cb601b6752c80791cd81b8900c5d4d63368aba65bb06ce1374390ab6d3d0e91e139f76cf6528cb42c0413582676f7edf447d030",
+        "baf93c0391ee031115bc732472a99e9707bbed65a65590cce5f13127a0cbe2da39fb7657c60720519bf95c934cf75a6bd872114c2e73fdf4cdf0da4fa6c5a0d9",
+        [
+          0,
+          16384
+        ],
+        [
+          16384,
+          16384
+        ],
+        "6dcf90e277da96ae7cc3bbce6580c04b1daacd60b64e2e14dbccf07fa92f8e7d19bcc2a03a12b156944adb7764cfcd6c6faee768053f6c3e8c34ba0eeb403810",
+        [
+          32768,
+          16384
+        ],
+        [
+          49152,
+          16384
+        ],
+        "9c8935afd35257b3084f89978bd4a9f19b2b0bb84a4f9f68379340c4c58308f42e3842381f46e9c211e28603a0b84aa4c6b7e695834e467ec0b837879d307a7a",
+        [
+          65536,
+          16384
+        ],
+        [
+          81920,
+          100
+        ]
+      ],
+      "payload_blake3": "641040b0ffa3301c876f2019b46a77f782475d854356e22fbfb525538165ea32",
+      "payload_len": 82340,
+      "range": [
+        0,
+        6
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "body_len": 131072,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000020000",
+      "name": "131072 bytes, groups 0 to 8",
+      "offset": 0,
+      "outboard_len": 448,
+      "parts": [
+        "72e2563884b8fe6a73aa6c1e91c37e308e5c535ee4fbca8763b4f794e34cdb921f728c6e06396ff29ed825e9a7ecad1c2556feeb8074f9fdc86ca5bec176a6c8",
+        "5661c232df6103a9a0d6fda20cb601b6752c80791cd81b8900c5d4d63368aba65bb06ce1374390ab6d3d0e91e139f76cf6528cb42c0413582676f7edf447d030",
+        "baf93c0391ee031115bc732472a99e9707bbed65a65590cce5f13127a0cbe2da39fb7657c60720519bf95c934cf75a6bd872114c2e73fdf4cdf0da4fa6c5a0d9",
+        [
+          0,
+          16384
+        ],
+        [
+          16384,
+          16384
+        ],
+        "6dcf90e277da96ae7cc3bbce6580c04b1daacd60b64e2e14dbccf07fa92f8e7d19bcc2a03a12b156944adb7764cfcd6c6faee768053f6c3e8c34ba0eeb403810",
+        [
+          32768,
+          16384
+        ],
+        [
+          49152,
+          16384
+        ],
+        "3460b1f36b0dd24f608e7d91c6dcc8bf550086275d43e6c014937a6d5db9a316ee0e6ba80d6726fd482dc1ee30486deae20bd9402392d46af0e15ea6778f6424",
+        "9c8935afd35257b3084f89978bd4a9f19b2b0bb84a4f9f68379340c4c58308f4c89925d0a2536724108611b5561fb4ba6bebc84fcc3e9fd41e3dbe0de230fcf3",
+        [
+          65536,
+          16384
+        ],
+        [
+          81920,
+          16384
+        ],
+        "88a36ea7722318f543e82faa16b4ce01f63b77da4299349c170571e6db2c6b329237666bb46f16c9614fc1f5b1483ca9cbfebd1ed2c78e256065bd915c84f06f",
+        [
+          98304,
+          16384
+        ],
+        [
+          114688,
+          16384
+        ]
+      ],
+      "payload_blake3": "db4c36f9b8319b7123c982e46e5ff7063f259afa2ac5ebbe89ff668bfbc3d284",
+      "payload_len": 131520,
+      "range": [
+        0,
+        8
+      ],
+      "root": "5f4b0eeab1e27c1d6af5243744406b70fdd3b9894f2d38c92fd7cfa841a5ed0a",
+      "size": 131072
+    },
+    {
+      "body_len": 16384,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000004000",
+      "name": "16385 bytes, groups 0 to 1",
+      "offset": 0,
+      "outboard_len": 64,
+      "parts": [
+        "baf93c0391ee031115bc732472a99e9707bbed65a65590cce5f13127a0cbe2da628ac9bbb5fb1bfdee56de8af3e30e70455ca3b4ef5c2a3ca8e4354e57fe7c39",
+        [
+          0,
+          16384
+        ]
+      ],
+      "payload_blake3": "59c48dadf4e23ba0efbec280e7cea006412ebbf4fccc5517e6934e9bfb7bdb95",
+      "payload_len": 16448,
+      "range": [
+        0,
+        1
+      ],
+      "root": "bf8f8ea0a97e0815ac75e73e37bacc8ee3af3a2ebae09f2b4ba2a60619cb5b59",
+      "size": 16385
+    },
+    {
+      "body_len": 1,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000040000000000000000001",
+      "name": "16385 bytes, groups 1 to 2",
+      "offset": 16384,
+      "outboard_len": 64,
+      "parts": [
+        "baf93c0391ee031115bc732472a99e9707bbed65a65590cce5f13127a0cbe2da628ac9bbb5fb1bfdee56de8af3e30e70455ca3b4ef5c2a3ca8e4354e57fe7c39",
+        [
+          16384,
+          1
+        ]
+      ],
+      "payload_blake3": "3cc7a96e7d49b576d2e274d27c80c91f83b9102362d2cc92eb0d3481d63cf489",
+      "payload_len": 65,
+      "range": [
+        1,
+        2
+      ],
+      "root": "bf8f8ea0a97e0815ac75e73e37bacc8ee3af3a2ebae09f2b4ba2a60619cb5b59",
+      "size": 16385
+    },
+    {
+      "body_len": 16384,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000000000000000000004000",
+      "name": "82020 bytes, groups 0 to 1",
+      "offset": 0,
+      "outboard_len": 320,
+      "parts": [
+        "72e2563884b8fe6a73aa6c1e91c37e308e5c535ee4fbca8763b4f794e34cdb9212190ddcff652885cd3e2ee7552653758ec5a98cd7326507f21d68c49fe81376",
+        "5661c232df6103a9a0d6fda20cb601b6752c80791cd81b8900c5d4d63368aba65bb06ce1374390ab6d3d0e91e139f76cf6528cb42c0413582676f7edf447d030",
+        "baf93c0391ee031115bc732472a99e9707bbed65a65590cce5f13127a0cbe2da39fb7657c60720519bf95c934cf75a6bd872114c2e73fdf4cdf0da4fa6c5a0d9",
+        [
+          0,
+          16384
+        ]
+      ],
+      "payload_blake3": "4ff0713e2b74323a851f1293a69b8e970117ee6bd6b14aeffbde0d909feb317e",
+      "payload_len": 16576,
+      "range": [
+        0,
+        1
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "body_len": 16384,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000080000000000000004000",
+      "name": "82020 bytes, groups 2 to 3",
+      "offset": 32768,
+      "outboard_len": 320,
+      "parts": [
+        "72e2563884b8fe6a73aa6c1e91c37e308e5c535ee4fbca8763b4f794e34cdb9212190ddcff652885cd3e2ee7552653758ec5a98cd7326507f21d68c49fe81376",
+        "5661c232df6103a9a0d6fda20cb601b6752c80791cd81b8900c5d4d63368aba65bb06ce1374390ab6d3d0e91e139f76cf6528cb42c0413582676f7edf447d030",
+        "6dcf90e277da96ae7cc3bbce6580c04b1daacd60b64e2e14dbccf07fa92f8e7d19bcc2a03a12b156944adb7764cfcd6c6faee768053f6c3e8c34ba0eeb403810",
+        [
+          32768,
+          16384
+        ]
+      ],
+      "payload_blake3": "219f5f1290ad0eeaabb9fefcfb73b489a61c503ef8eed5aa6bb97efb4b30f308",
+      "payload_len": 16576,
+      "range": [
+        2,
+        3
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "body_len": 32768,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d313233343536373839616263000131000000000000c0000000000000008000",
+      "name": "82020 bytes, groups 3 to 5",
+      "offset": 49152,
+      "outboard_len": 320,
+      "parts": [
+        "72e2563884b8fe6a73aa6c1e91c37e308e5c535ee4fbca8763b4f794e34cdb9212190ddcff652885cd3e2ee7552653758ec5a98cd7326507f21d68c49fe81376",
+        "5661c232df6103a9a0d6fda20cb601b6752c80791cd81b8900c5d4d63368aba65bb06ce1374390ab6d3d0e91e139f76cf6528cb42c0413582676f7edf447d030",
+        "6dcf90e277da96ae7cc3bbce6580c04b1daacd60b64e2e14dbccf07fa92f8e7d19bcc2a03a12b156944adb7764cfcd6c6faee768053f6c3e8c34ba0eeb403810",
+        [
+          49152,
+          16384
+        ],
+        "9c8935afd35257b3084f89978bd4a9f19b2b0bb84a4f9f68379340c4c58308f42e3842381f46e9c211e28603a0b84aa4c6b7e695834e467ec0b837879d307a7a",
+        [
+          65536,
+          16384
+        ]
+      ],
+      "payload_blake3": "990470aa0a6b9c010924197e3809c0d462d045ca49ad6c763bbe3082bba98cde",
+      "payload_len": 33024,
+      "range": [
+        3,
+        5
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "body_len": 16484,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000100000000000000004064",
+      "name": "82020 bytes, groups 4 to 6",
+      "offset": 65536,
+      "outboard_len": 320,
+      "parts": [
+        "72e2563884b8fe6a73aa6c1e91c37e308e5c535ee4fbca8763b4f794e34cdb9212190ddcff652885cd3e2ee7552653758ec5a98cd7326507f21d68c49fe81376",
+        "9c8935afd35257b3084f89978bd4a9f19b2b0bb84a4f9f68379340c4c58308f42e3842381f46e9c211e28603a0b84aa4c6b7e695834e467ec0b837879d307a7a",
+        [
+          65536,
+          16384
+        ],
+        [
+          81920,
+          100
+        ]
+      ],
+      "payload_blake3": "c08178e9fa372779c1d150c2b35fd2ccd4d6d2230294a21b70fa1c71a41308d2",
+      "payload_len": 16612,
+      "range": [
+        4,
+        6
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "body_len": 100,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d31323334353637383961626300013100000000000140000000000000000064",
+      "name": "82020 bytes, groups 5 to 6",
+      "offset": 81920,
+      "outboard_len": 320,
+      "parts": [
+        "72e2563884b8fe6a73aa6c1e91c37e308e5c535ee4fbca8763b4f794e34cdb9212190ddcff652885cd3e2ee7552653758ec5a98cd7326507f21d68c49fe81376",
+        "9c8935afd35257b3084f89978bd4a9f19b2b0bb84a4f9f68379340c4c58308f42e3842381f46e9c211e28603a0b84aa4c6b7e695834e467ec0b837879d307a7a",
+        [
+          81920,
+          100
+        ]
+      ],
+      "payload_blake3": "6a2359fbb7bd3e073e9dc7f0700034fc90ed3d7633183f81d2e8c4270b3cf59b",
+      "payload_len": 228,
+      "range": [
+        5,
+        6
+      ],
+      "root": "1cd594a04a78f2078093498ce58b0dbac7070e58965f54cb1afe54fec7da6546",
+      "size": 82020
+    },
+    {
+      "body_len": 49152,
+      "header_hex": "504444320100002430313934663163322d386137622d376531302d396333642d313233343536373839616263000131000000000000c000000000000000c000",
+      "name": "131072 bytes, groups 3 to 6",
+      "offset": 49152,
+      "outboard_len": 448,
+      "parts": [
+        "72e2563884b8fe6a73aa6c1e91c37e308e5c535ee4fbca8763b4f794e34cdb921f728c6e06396ff29ed825e9a7ecad1c2556feeb8074f9fdc86ca5bec176a6c8",
+        "5661c232df6103a9a0d6fda20cb601b6752c80791cd81b8900c5d4d63368aba65bb06ce1374390ab6d3d0e91e139f76cf6528cb42c0413582676f7edf447d030",
+        "6dcf90e277da96ae7cc3bbce6580c04b1daacd60b64e2e14dbccf07fa92f8e7d19bcc2a03a12b156944adb7764cfcd6c6faee768053f6c3e8c34ba0eeb403810",
+        [
+          49152,
+          16384
+        ],
+        "3460b1f36b0dd24f608e7d91c6dcc8bf550086275d43e6c014937a6d5db9a316ee0e6ba80d6726fd482dc1ee30486deae20bd9402392d46af0e15ea6778f6424",
+        "9c8935afd35257b3084f89978bd4a9f19b2b0bb84a4f9f68379340c4c58308f4c89925d0a2536724108611b5561fb4ba6bebc84fcc3e9fd41e3dbe0de230fcf3",
+        [
+          65536,
+          16384
+        ],
+        [
+          81920,
+          16384
+        ]
+      ],
+      "payload_blake3": "82ef95e9b60953651f710bb6ee4de5992eca47fd5002e109c52bac942437eba2",
+      "payload_len": 49472,
+      "range": [
+        3,
+        6
+      ],
+      "root": "5f4b0eeab1e27c1d6af5243744406b70fdd3b9894f2d38c92fd7cfa841a5ed0a",
+      "size": 131072
+    }
+  ]
+}

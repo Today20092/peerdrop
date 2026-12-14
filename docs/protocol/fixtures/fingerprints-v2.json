@@ -1,0 +1,39 @@
+{
+ "about": "Peer fingerprints (\u00a78.1). `stream_hex` is the part of the BLAKE3 output that was read and `rejected` the index of each 4-byte word that was passed over.",
+ "cases": [
+  {
+   "peer_id": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "stream_hex": "40885ea595b5452fac06683f",
+   "rejected": [],
+   "fingerprint": "8949-4911-1055"
+  },
+  {
+   "peer_id": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+   "stream_hex": "69f9fb7db56d0f308aaa9877",
+   "rejected": [],
+   "fingerprint": "0525-3408-5959"
+  },
+  {
+   "peer_id": "da8d911d06d8644c470acdd10572bf5d45a569f6bb44541a68c9ae10aae0f4d0",
+   "stream_hex": "0184a50c73fc4418130e3c25",
+   "rejected": [],
+   "fingerprint": "0220-2344-0005"
+  },
+  {
+   "peer_id": "b5ab3cb14c9a3a962dfeac0bd11c9db69791e76830941130f7ef90c977679717",
+   "stream_hex": "44cfa53ff714fea0fffffe94a7e4f3e7",
+   "rejected": [
+    2
+   ],
+   "fingerprint": "8943-8256-9719"
+  },
+  {
+   "peer_id": "0bd10c43c3a25d6e913fc2297f43cc46c65780677708f0b302fb1c4d2609819d",
+   "stream_hex": "fffff7dd814d220894f7ab90f795df14",
+   "rejected": [
+    0
+   ],
+   "fingerprint": "5848-9280-4324"
+  }
+ ]
+}

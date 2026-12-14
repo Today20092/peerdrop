@@ -1,6 +1,6 @@
 # PeerDrop v2 work map
 
-The [draft](draft.md) sets the product goals, and [v2-architecture.md](protocol/v2-architecture.md) (finalized by `#46` into `peerdrop-v2.md`) is the sole source of truth for wire rules. Waft will upgrade directly to v2 ([Waft #634](https://github.com/Today20092/waft/issues/634)).
+The [draft](draft.md) sets the product goals, and [peerdrop-v2.md](protocol/peerdrop-v2.md) is the sole source of truth for wire rules. Waft will upgrade directly to v2 ([Waft #634](https://github.com/Today20092/waft/issues/634)).
 
 Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses its real GitHub issue number. Tickets marked **Post-v2** are experiments or optional extensions that do **not** block v2.0 release (`#44`/`#45`). Tickets `#33` (merged into `#47`) and `#39` (merged into `#38`) were closed to keep the protocol lean.
 
