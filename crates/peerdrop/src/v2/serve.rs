@@ -13,14 +13,15 @@ use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
 use super::{
-    Close, Decline, Direction, Hello, ItemKind, Message, Negotiated, Offer, Proof, Refused,
-    RefusedReason, capability, meet,
+    Close, Decline, Direction, Hello, ItemKind, Message, Negotiated, Offer, PairBy, PairedPeer,
+    Proof, Refused, RefusedReason, Trust, capability, meet, pair,
 };
-use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow};
+use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::counted::Counted;
 use crate::delivery::{Key, Record, Reservation, Side};
 use crate::receive::{Destination, ReceiveReport, Received};
 use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path, revoked};
+use crate::state::State;
 use crate::token::{Operation, Token};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
 
@@ -144,18 +145,31 @@ impl Here {
     }
 }
 
+/// What let an offer in. A token and a pairing are granted, and taken back, each
+/// by itself (§11.3).
+#[derive(Clone, Copy)]
+struct Ways<'a> {
+    token: Option<&'a Token>,
+    paired: Option<&'a PairedPeer>,
+}
+
+impl Ways<'_> {
+    /// Resolves once the token is revoked or the peer unpaired. Either one stops
+    /// what runs, also if the other still stands: that lets in the next offer,
+    /// and not this one.
+    async fn over(self, state: &State) -> DeclineReason {
+        let token = self.token.map(Token::id);
+        tokio::select! {
+            () = revoked(state, token.as_deref()) => DeclineReason::TokenInvalid,
+            () = state.unpaired(self.paired) => DeclineReason::Unauthorized,
+        }
+    }
+}
+
 impl Serving<'_> {
     async fn run(mut self) -> Result<(), Error> {
         let theirs = match self.control.reply().await? {
-            // shortcut: shows itself to nobody over v2; answer with a profile
-            // once v2 peers find each other on the local network.
-            Message::Probe => {
-                let reason = RefusedReason::NotDiscoverable;
-                return self
-                    .control
-                    .say(&Message::Refused(Refused { reason }))
-                    .await;
-            }
+            Message::Probe => return self.probe().await,
             Message::Hello(hello) => hello,
             _ => return Err(Error::Unexpected),
         };
@@ -166,6 +180,10 @@ impl Serving<'_> {
         let mut ours = Hello::ours(None);
         if self.host.short_code() {
             ours.capabilities.push(capability::X_SHORT_CODE.into());
+        }
+        let pairing = self.host.pairing();
+        if pairing.is_some() {
+            ours.capabilities.push(capability::X_PAKE_PAIR.into());
         }
         ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
@@ -179,19 +197,33 @@ impl Serving<'_> {
         let mut seen = HashSet::new();
         let mut last = None;
         // Only the first thing after the `hello`s, and once.
-        let mut may_meet = negotiated.has(capability::X_SHORT_CODE);
+        let may_pair = negotiated.has(capability::X_PAKE_PAIR);
+        let mut may_meet = may_pair || negotiated.has(capability::X_SHORT_CODE);
         while seen.len() < OFFERS {
             let first = std::mem::take(&mut may_meet);
             let offer = match self.control.reply().await {
                 Ok(Message::PakeShare(share)) if first => {
                     let state = self.host.state();
                     let met = meet::answer(&negotiated, self.me, self.control, state, &share);
-                    self.number = met.await?;
-                    if self.number.is_none() {
+                    let Some((extension, number)) = met.await? else {
+                        return self.decline(None, DeclineReason::Unauthorized).await;
+                    };
+                    self.known.store(true, Ordering::Relaxed);
+                    if extension == capability::X_PAKE_PAIR {
+                        let number = Some(number);
+                        return pair::answer(self.conn, self.control, self.host, number, None)
+                            .await;
+                    }
+                    self.number = Some(number);
+                    continue;
+                }
+                Ok(Message::Pair(theirs)) if first && may_pair => {
+                    // Where a code is asked for, nobody gets around it.
+                    if pairing != Some(PairBy::Qr) {
                         return self.decline(None, DeclineReason::Unauthorized).await;
                     }
-                    self.known.store(true, Ordering::Relaxed);
-                    continue;
+                    let theirs = Some(theirs);
+                    return pair::answer(self.conn, self.control, self.host, None, theirs).await;
                 }
                 Ok(Message::Offer(offer)) => offer,
                 // Late word on the offer that was just declined (§6.2).
@@ -216,6 +248,26 @@ impl Serving<'_> {
             }
         }
         Ok(())
+    }
+
+    /// shortcut: shows itself to paired peers alone; ask the host about
+    /// strangers too once v2 peers find each other on the local network (#12).
+    async fn probe(&mut self) -> Result<(), Error> {
+        let peer = self.conn.remote_id().to_string();
+        let shown = match self.host.state().paired(&peer)? {
+            Some(_) => {
+                let nearby = find_local_path(&mut self.nearby).await;
+                self.host.profile(&peer, nearby)
+            }
+            None => None,
+        };
+        let answer = match shown {
+            Some(profile) => Message::Profile(Hello::ours(Some(&profile)).into()),
+            None => Message::Refused(Refused {
+                reason: RefusedReason::NotDiscoverable,
+            }),
+        };
+        self.control.say(&answer).await
     }
 
     async fn decline(&mut self, id: Option<String>, reason: DeclineReason) -> Result<(), Error> {
@@ -257,6 +309,18 @@ impl Serving<'_> {
         let peer = negotiated.peer().to_string();
         // One attempt at a delivery runs at a time (§9.4).
         let state = self.host.state().clone();
+        let trusted = state.peer(&peer)?;
+        let revoked = |p: &PairedPeer| p.trust == Trust::Revoked;
+        let unpaired = trusted.as_ref().is_some_and(revoked);
+        // No unpairing takes a token back: that is revoked by itself (§11.3).
+        if unpaired && token.is_none() && self.number.is_none() {
+            return Ok(Handled::Declined(DeclineReason::Unauthorized));
+        }
+        let paired = trusted.filter(|p| !revoked(p));
+        if paired.is_some() {
+            // Strangers can't push it out.
+            self.known.store(true, Ordering::Relaxed);
+        }
         let key = Key::new(Side::Receiver, &peer, offer.delivery());
         let Some(_turn) = state.attempt(&key, TURN).await else {
             return Ok(Handled::Declined(DeclineReason::Busy));
@@ -297,10 +361,11 @@ impl Serving<'_> {
         let accepted = if take.is_empty() {
             None
         } else {
-            match self
-                .take(offer, negotiated, token.as_ref(), &mut take, &here)
-                .await?
-            {
+            let ways = Ways {
+                token: token.as_ref(),
+                paired: paired.as_ref(),
+            };
+            match self.take(offer, negotiated, ways, &mut take, &here).await? {
                 Asked::Yes(accepted) => Some(accepted),
                 Asked::No(reason) => return Ok(Handled::Declined(reason)),
                 Asked::Withdrawn => return Ok(Handled::Over),
@@ -321,7 +386,6 @@ impl Serving<'_> {
             Some(accepted) => (accepted.cancel.clone(), accepted.events.clone()),
             None => (Cancel::never(), Events::default()),
         };
-        // What the host stops, and the end of the token.
         let canceller = Canceller::default();
         let told = events.clone();
         let running = Run {
@@ -340,23 +404,15 @@ impl Serving<'_> {
             events,
         }
         .go();
-        let until_stopped = async {
-            let revoked = revoked(&state, token_id.as_deref());
-            tokio::pin!(running, revoked);
-            let (mut seen, mut over) = (0, false);
-            loop {
-                tokio::select! {
-                    biased;
-                    stop = cancel.next(&mut seen) => canceller.stop((*stop).clone()),
-                    () = &mut revoked, if !over => {
-                        over = true;
-                        canceller.cancel();
-                    }
-                    outcome = &mut running => break outcome,
-                }
-            }
+        let running = Box::pin(follow(self.conn, &told, running));
+        let ways = Ways {
+            token: token.as_ref(),
+            paired: paired.as_ref(),
         };
-        let (outcome, path) = follow(self.conn, &told, until_stopped).await;
+        let over = async {
+            ways.over(&state).await;
+        };
+        let (outcome, path) = unless(&cancel, over, &canceller, running).await;
         // Saved, remembered, then told (§9.3).
         let written = journal.write();
         let results = here.results(offer, outcome.results);
@@ -390,26 +446,30 @@ impl Serving<'_> {
         &mut self,
         offer: &Offer,
         negotiated: &Negotiated,
-        token: Option<&Token>,
+        ways: Ways<'_>,
         take: &mut Vec<wire::Item>,
         here: &Here,
     ) -> Result<Asked, Error> {
-        let nearby = match token {
+        let peer = negotiated.peer().to_string();
+        let name = negotiated.labels().device_name.unwrap_or_default();
+        let nearby = match ways.token {
             None => find_local_path(&mut self.nearby).await,
             Some(_) => *self.nearby.borrow(),
         };
         let incoming = Incoming {
-            peer: negotiated.peer().to_string(),
+            key_changed: self.host.state().key_changed(&name, &peer)?,
+            paired: ways.paired.cloned(),
+            peer,
             sender: negotiated.labels().into(),
             delivery_id: offer.delivery().to_owned(),
             items: take.clone(),
             already_here: here.settled.values().filter(|r| r.arrived()).count() + here.prove.len(),
-            token: token.cloned(),
+            token: ways.token.cloned(),
             met_by_code: self.number.clone(),
             conn: self.conn.clone(),
             nearby,
         };
-        let accepted = match self.ask(offer, incoming, token).await? {
+        let accepted = match self.ask(offer, incoming, ways).await? {
             Asked::Yes(accepted) => accepted,
             no => return Ok(no),
         };
@@ -455,18 +515,17 @@ impl Serving<'_> {
         Ok(Some(token))
     }
 
-    /// Waits for the host's answer, unless the peer gives up first or the
-    /// token is revoked.
+    /// Waits for the host's answer, unless the peer gives up first or a way in
+    /// is closed.
     async fn ask(
         &mut self,
         offer: &Offer,
         incoming: Incoming,
-        token: Option<&Token>,
+        ways: Ways<'_>,
     ) -> Result<Asked, Error> {
         let state = self.host.state().clone();
-        let token = token.map(Token::id);
-        let revoked = revoked(&state, token.as_deref());
-        tokio::pin!(revoked);
+        let over = ways.over(&state);
+        tokio::pin!(over);
         let mut asking = self.host.incoming(incoming);
         let patience = n0_future::time::sleep(PROMPT);
         tokio::pin!(patience);
@@ -492,7 +551,7 @@ impl Serving<'_> {
                     Err(error) if broken(&error) => return Err(error),
                     Err(_) => return Ok(Asked::Withdrawn),
                 },
-                () = &mut revoked => return Ok(Asked::No(DeclineReason::TokenInvalid)),
+                reason = &mut over => return Ok(Asked::No(reason)),
                 answer = &mut asking => return Ok(match answer {
                     Ok(accepted) => Asked::Yes(accepted),
                     Err(reason) => Asked::No(reason),

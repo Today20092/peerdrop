@@ -12,7 +12,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import UNKNOWN_LENGTH, Declined, ItemFailed, Lost, Malformed
-from . import capability, frames, hello, meet, route
+from . import capability, frames, hello, meet, pair, route
 from . import token as proofs
 from .negotiated import Negotiated
 from .offer import acceptable, contradicts_itself, over_a_cap
@@ -75,12 +75,15 @@ class Serving:
         self.moved = 0  # changes whenever something arrives
         # What the people may compare, once the other peer proved that it knows a code (§11.2).
         self.number = None
+        self.paired = None  # what is kept of the sender, if it is paired (§11.3)
 
     async def run(self):
         first = await self.control.hear(frames.FIRST_MESSAGE)
         if first["type"] == "probe":
-            # shortcut: shows itself to nobody over v2; answer with a profile once v2 peers find
-            # each other on the local network.
+            # shortcut: shows itself to paired peers alone; to strangers too once v2 peers find each
+            # other on the local network (#12).
+            if self.peer.trust.paired(self.from_id):
+                return await self.control.say(hello.profile_of(self.peer.about))
             return await self.control.say({"type": "refused", "reason": "not_discoverable"})
         if first["type"] != "hello":
             raise Malformed("no hello")
@@ -89,6 +92,8 @@ class Serving:
         ours = hello.ours(route_policy=self.peer.route_policy)
         if self.peer.short_code:
             ours = meet.greeting(ours)
+        if self.peer.pairing:
+            ours = meet.greeting(ours, capability.X_PAKE_PAIR)
         self.negotiated = Negotiated(self.from_id, ours, first)
         routes = self.negotiated.routes
         if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
@@ -98,7 +103,9 @@ class Serving:
         self.control.limits = hello.frame_limits(self.limits)
         self.control.negotiated = self.negotiated
         # Only the first thing after the hellos, and once.
-        may_meet = self.negotiated.has(capability.X_SHORT_CODE)
+        may_pair = self.negotiated.has(capability.X_PAKE_PAIR)
+        may_meet = may_pair or self.negotiated.has(capability.X_SHORT_CODE)
+        unauthorized = {"type": "decline", "reason": "unauthorized"}
         seen, last = set(), None
         while len(seen) < OFFERS:
             self.control.lists = True
@@ -109,13 +116,19 @@ class Serving:
             if message["type"] == "x-pake-share" and may_meet:
                 may_meet = False
                 peer, control = self.peer, self.control
-                self.number = await meet.answer(
-                    control, peer.codes, peer.id, self.negotiated, message
-                )
-                if not self.number:
-                    return await control.say({"type": "decline", "reason": "unauthorized"})
+                met = await meet.answer(control, peer.codes, peer.id, self.negotiated, message)
+                if not met:
+                    return await control.say(unauthorized)
+                extension, self.number = met
+                if extension == capability.X_PAKE_PAIR:
+                    return await pair.answer(peer, self.conn, control, self.number)
                 peer.report({"event": "met", "from": self.from_id, "number": self.number})
                 continue
+            if message["type"] == "x-pair" and may_meet and may_pair:
+                # Where a code is asked for, nobody gets around it.
+                if self.peer.pairing != "qr":
+                    return await self.control.say(unauthorized)
+                return await pair.answer(self.peer, self.conn, self.control, None, message)
             may_meet = False
             transfer = message.get("transfer_id")
             if message["type"] in ("cancel", "progress") and transfer == last:
@@ -143,7 +156,9 @@ class Serving:
                 return e.reason
         elif not peer.inbox or not peer.ask:
             return "unauthorized"
-        if peer.short_code and not token and not self.number:
+        self.paired = peer.trust.paired(self.from_id)
+        # A token and a pairing each let a peer in by itself (§11.3).
+        if not (token or self.number or self.paired or peer.open_to(self.from_id)):
             return "unauthorized"
         if contradicts_itself(offer["items"]):
             return "manifest_invalid"
@@ -220,12 +235,15 @@ class Serving:
             return await self._receive(offer, [], root, delivery, None, settled, prove, spend, stop)
         who, answer = await race(
             cancelled=self._cancelled(offer),
+            unpaired=peer.trust.unpaired(self.paired),
             answer=peer.ask(offer) if peer.ask else asyncio.sleep(0, True),
             never=self._refuse_streams(),
             stopped=stop.wait(),
         )
         if who == "cancelled":
             return None  # dropped, and not answered (§6.7, rule 4)
+        if who == "unpaired":
+            return "unauthorized"
         if who == "stopped" and token and not peer.store.read("tokens", token):
             return "token_invalid"  # revoked meanwhile
         if who == "stopped" or not answer:
@@ -372,7 +390,11 @@ class Serving:
                     "silent": stands_still(lambda: (self.moved, self.told.total), patience),
                 }
                 works = {name: asyncio.create_task(work) for name, work in works.items()}
-                tasks += [*works.values(), asyncio.create_task(cancel_when_over())]
+                tasks += [
+                    *works.values(),
+                    asyncio.create_task(cancel_when_over()),
+                    asyncio.create_task(peer._cancel_unpaired(self.paired, wishes)),
+                ]
             while files or prove:
                 who, stop = await race(
                     done=all_there.wait(),
