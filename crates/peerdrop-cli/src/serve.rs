@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use n0_future::boxed::BoxFuture;
+use peerdrop::link::{Link, Mode};
+use peerdrop::nearby::Nearby;
 use peerdrop::state::State;
 use peerdrop::token::{Grant, Policy, Token, new_id};
 use peerdrop::v2;
@@ -14,7 +16,7 @@ use peerdrop::v2::capability::X_SHORT_CODE;
 use peerdrop::wire::{DeclineReason, Item, Profile};
 use peerdrop::{
     Accepted, Budget, Canceller, Events, Folder, FolderDelivery, FolderOptions, Host, Incoming,
-    Outgoing, ReceiveReport, SendReport, from_paths,
+    Node, Outgoing, ReceiveReport, SendReport, from_paths,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -66,24 +68,13 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         return Err(already_serving());
     };
     home.forget_pending()?;
-    let node = home.start_as_me(&args.network, args.port).await?;
-    let nearby = match args.inbox {
-        Some(_) => Some(node.nearby(true)?),
-        None => None,
-    };
-    let link = node.link(peerdrop::link::Mode::Push, None).await;
-
-    home.set_serving(&Serving {
-        peer: link.peer.clone(),
-        relays: link.relays.clone(),
-        addrs: link.addrs.clone(),
-    })?;
+    let (mut node, mut nearby, link) = open(home, &args).await?;
     let (tell, mut heard) = mpsc::unbounded_channel();
     let host = Arc::new(CliHost {
         home: home.clone(),
         state: home.state()?,
         inbox: args.inbox.as_ref().map(std::path::absolute).transpose()?,
-        name: args.name,
+        name: args.name.clone(),
         by_code: args.experimental_code,
         options: FolderOptions {
             max_bytes: args.max_bytes,
@@ -93,21 +84,16 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         tell,
         running: Arc::default(),
     });
-    say(
-        "ready",
-        &Reply::ok(json!({
-            "peer": link.peer,
-            "link": write_link(&link, 2),
-            "tokens": host.state.tokens()?.len(),
-        })),
-    );
+    ready(&link, &host)?;
+    let mut slot = None;
     if let Some(nearby) = nearby.as_ref().filter(|_| args.experimental_code) {
         let taken = nearby.slots(Duration::from_secs(2)).await;
         // One of a run that crashed is over, though its time is not.
         host.state.close_codes(X_SHORT_CODE)?;
         let code = host.state.open_code(X_SHORT_CODE, CODE, &taken);
         let code = code.map_err(|e| Reply::fail(Exit::Failed, "io", e.to_string()))?;
-        nearby.show_slot(Some(code.slot()));
+        slot = Some(code.slot());
+        nearby.show_slot(slot);
         say(
             "code",
             &Reply::ok(json!({ "code": code.expose(), "expires_in_s": CODE.as_secs() })),
@@ -120,8 +106,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         }
     };
     tokio::pin!(until);
-    let serving = node.serve(host.clone());
-    tokio::pin!(serving);
+    let mut serving = answering(&node, &host);
     let last = loop {
         tokio::select! {
             () = &mut serving => break Reply::ok(json!({})),
@@ -130,6 +115,18 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
             } else {
                 Reply::ok(json!({}))
             },
+            () = moved(home, &node, &host) => {
+                let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
+                // Its port is free once nothing holds it any more.
+                drop((serving, nearby, node));
+                let link;
+                (node, nearby, link) = open(home, &args).await?;
+                if let Some(nearby) = nearby.as_ref().filter(|_| slot.is_some()) {
+                    nearby.show_slot(slot);
+                }
+                serving = answering(&node, &host);
+                ready(&link, &host)?;
+            }
             _ = tokio::signal::ctrl_c() => break Reply::ok(json!({})),
             Some((event, reply)) = heard.recv() => {
                 say(event, &reply);
@@ -160,6 +157,50 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
     };
     let _ = tokio::time::timeout(Duration::from_secs(20), saving).await;
     Ok(last.with("event", "stopped"))
+}
+
+/// Starts the peer on the networks that this device is on now, and shows where
+/// it is.
+async fn open(home: &Home, args: &ServeArgs) -> Result<(Node, Option<Nearby>, Link)> {
+    let node = home.start_as_me(&args.network, args.port).await?;
+    let nearby = match args.inbox {
+        Some(_) => Some(node.nearby(true)?),
+        None => None,
+    };
+    let link = node.link(Mode::Push, None).await;
+    home.set_serving(&Serving {
+        peer: link.peer.clone(),
+        relays: link.relays.clone(),
+        addrs: link.addrs.clone(),
+    })?;
+    Ok((node, nearby, link))
+}
+
+fn answering(node: &Node, host: &Arc<CliHost>) -> BoxFuture<()> {
+    let (node, host) = (node.clone(), host.clone());
+    Box::pin(async move { node.serve(host).await })
+}
+
+/// Resolves once `node` has to start again to be on this device's networks, and
+/// that interrupts nobody: the networks of a transfer may all still be there.
+async fn moved(home: &Home, node: &Node, host: &CliHost) {
+    loop {
+        node.moved().await;
+        if !host.busy() && home.pending().is_ok_and(|asked| asked.is_empty()) {
+            return;
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+fn ready(link: &Link, host: &CliHost) -> Result<()> {
+    let ready = json!({
+        "peer": link.peer,
+        "link": write_link(link, 2),
+        "tokens": host.state.tokens()?.len(),
+    });
+    say("ready", &Reply::ok(ready));
+    Ok(())
 }
 
 pub fn already_serving() -> Reply {

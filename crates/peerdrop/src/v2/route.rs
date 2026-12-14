@@ -16,6 +16,10 @@ pub(crate) const CONTROL_PATH: Duration = Duration::from_secs(10);
 /// How long a sender may look for a path for file bytes (§5.2, step 2).
 pub(crate) const PAYLOAD_PATH: Duration = Duration::from_secs(30);
 
+/// How often to see whether this device still is on the networks of a transfer
+/// that may not leave them. iroh takes 250 ms to act on a change.
+const LOOK: Duration = Duration::from_millis(100);
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoutePolicy {
@@ -188,14 +192,20 @@ pub(crate) async fn lost(
     allowed: impl Fn(PathKind) -> bool,
 ) -> Error {
     let mut events = conn.path_events();
+    // The same path may lead elsewhere once this device is on another network,
+    // and iroh tells nothing of that.
+    let near_only = !allowed(PathKind::OtherDirect);
     // A connection that ends says so itself.
     while conn.close_reason().is_none() {
         if !runs_on(conn, ours, &allowed) && conn.close_reason().is_none() {
             conn.close(Close::Done.into(), b"");
             return Error::NoRoute("the last one was lost");
         }
-        if events.next().await.is_none() {
-            break;
+        tokio::select! {
+            event = events.next() => if event.is_none() {
+                break;
+            },
+            () = n0_future::time::sleep(LOOK), if near_only => {}
         }
     }
     std::future::pending().await

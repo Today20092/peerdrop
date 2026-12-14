@@ -514,9 +514,12 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
 /// This side's connection for one transfer: its own identity, so that two
 /// transfers at once never look like one peer in two places.
 struct Peer {
-    node: Node,
+    /// With what looks for the other peer on this network, if the link has no
+    /// address.
+    on: Mutex<(Node, Option<Nearby>)>,
+    key: [u8; 32],
+    network: Network,
     link: Link,
-    _nearby: Option<Nearby>,
     /// Who is paired here, if the other peer is.
     paired: Option<Arc<State>>,
     /// The spoken code to prove, what counts its uses, and the number that
@@ -529,19 +532,14 @@ struct Peer {
 
 impl Peer {
     async fn start(record: &Record) -> Result<Self> {
-        let node = home::start(home::parse_key(&record.key)?, &record.network, None).await?;
+        let key = home::parse_key(&record.key)?;
         let link = parse_link(&record.link, record.protocol)
             .map_err(|e| Reply::fail(Exit::Failed, "link_damaged", e.to_string()))?;
-        // A bare id, as `discover` gives it, is looked up on this network.
-        let nearby = if link.addrs.is_empty() {
-            Some(node.nearby(false)?)
-        } else {
-            None
-        };
         Ok(Self {
-            node,
+            on: Mutex::new(Self::on(key, &record.network, &link).await?),
+            key,
+            network: record.network.clone(),
             link,
-            _nearby: nearby,
             paired: None,
             code: None,
             number: std::sync::OnceLock::new(),
@@ -549,14 +547,41 @@ impl Peer {
         })
     }
 
+    async fn on(key: [u8; 32], network: &Network, link: &Link) -> Result<(Node, Option<Nearby>)> {
+        let node = home::start(key, network, None).await?;
+        // A bare id, as `discover` gives it, is looked up on this network.
+        let nearby = if link.addrs.is_empty() {
+            Some(node.nearby(false)?)
+        } else {
+            None
+        };
+        Ok((node, nearby))
+    }
+
+    fn node(&self) -> Node {
+        lock(&self.on).0.clone()
+    }
+
+    /// Starts on the networks that this device is on now, if its node can't
+    /// follow there. Without success the next attempt says what is wrong.
+    async fn follow(&self) {
+        let old = self.node();
+        if old.has_moved()
+            && let Ok(new) = Self::on(self.key, &self.network, &self.link).await
+        {
+            *lock(&self.on) = new;
+            let _ = tokio::time::timeout(Duration::from_secs(3), old.close()).await;
+        }
+    }
+
     async fn dial(&self) -> std::result::Result<Session, Error> {
-        let mut session = self.node.connect(&self.link, CONNECT).await?;
+        let mut session = self.node().connect(&self.link, CONNECT).await?;
         session.greet(&profile("peerdrop")).await?;
         Ok(session)
     }
 
     async fn close(&self) {
-        let _ = tokio::time::timeout(Duration::from_secs(3), self.node.close()).await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.node().close()).await;
     }
 }
 
@@ -606,6 +631,8 @@ async fn run_send(
     if home.has_word("sent", &id) && !accept_copy {
         doubt.extend(record.files.iter().map(|f| f.id.clone()));
     }
+    // Whether the receiver may hold a finished file of this transfer already.
+    let mut landed = home.has_word("sent", &id);
     let mut peer = Peer::start(&record).await?;
     if let Some(code) = code {
         peer.code = Some((code, home.state()?));
@@ -624,22 +651,28 @@ async fn run_send(
                 send_once(home, &id, &peer, items, &mut doubt, &canceller, trying).await
             };
             let broken = match &tried {
-                Ok(Tried::Sent(report)) => report.error.as_ref(),
+                Ok(Tried::Sent(report)) => {
+                    landed |= report.items.iter().any(|i| i.end == SendEnd::Saved);
+                    report.error.as_ref()
+                }
                 Ok(Tried::Forgotten) => None,
                 Err(error) => Some(error),
             };
             let stop = canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
-            if stop || attempt == attempts || !broken.is_some_and(passes) {
+            let begun = attempt > 1 || tried.is_ok();
+            if stop || attempt == attempts || !broken.is_some_and(|e| passes(e, begun)) {
                 return Ok::<_, Reply>(tried);
             }
             pause(&mut attempt).await;
+            peer.follow().await;
         }
     };
     let files = record.files.iter();
     let files = v2.then(|| files.map(|f| (f.path.clone(), f.id.clone())).collect());
     let stops = (&files, &canceller);
-    let (tried, late) = bounded(home, &id, stops, trying.timeout, &peer.node, work).await?;
+    let (tried, late) = bounded(home, &id, stops, trying.timeout, &peer, work).await?;
     peer.close().await;
+    landed |= tried.is_none();
     let mut last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
             doubt.clear();
@@ -663,7 +696,11 @@ async fn run_send(
         last = last.with("message", WRONG_CODE);
     }
     if doubt.is_empty() {
-        home.take_word("sent", &id)?;
+        // A v2 receiver can't say later what it saved of these, so that some
+        // were is kept. One that was paused said so, and waits for the rest.
+        if !v2 || !landed || last.reason() == Some("paused") {
+            home.take_word("sent", &id)?;
+        }
         return finish(home, &mut record, last);
     }
     // Whatever went wrong last, these may have arrived before it.
@@ -741,7 +778,7 @@ async fn send_once_v2(
     let us = profile("peerdrop");
     let session = match &peer.code {
         Some((code, state)) => {
-            let (node, link) = (&peer.node, &peer.link);
+            let (node, link) = (peer.node(), &peer.link);
             let session = node.connect_by_code(link, CONNECT, state, code).await?;
             // The other person sees it too, next to the question.
             let number = peer
@@ -750,16 +787,16 @@ async fn send_once_v2(
             eprintln!("the number on both devices: {number}");
             session
         }
-        None => match &peer.paired {
-            Some(state) => {
-                let (node, id) = (&peer.node, &peer.link.peer);
-                node.connect_paired(state, id, CONNECT, &us).await?
+        None => {
+            let node = peer.node();
+            match &peer.paired {
+                Some(state) => {
+                    let id = &peer.link.peer;
+                    node.connect_paired(state, id, CONNECT, &us).await?
+                }
+                None => node.connect_v2(&peer.link, CONNECT, Some(&us)).await?,
             }
-            None => {
-                let connecting = peer.node.connect_v2(&peer.link, CONNECT, Some(&us));
-                connecting.await?
-            }
-        },
+        }
     };
     let options = send_options(home, id, peer, canceller, trying);
     let report = session
@@ -844,14 +881,16 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                 Err(error) => Some(error),
             };
             let stop = canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
-            if stop || attempt == trying.attempts || !broken.is_some_and(passes) {
+            let begun = attempt > 1 || got.is_ok();
+            if stop || attempt == trying.attempts || !broken.is_some_and(|e| passes(e, begun)) {
                 return Ok::<_, Reply>(got);
             }
             pause(&mut attempt).await;
+            peer.follow().await;
         }
     };
     let stops = (&None, &canceller);
-    let (got, late) = bounded(home, &id, stops, trying.timeout, &peer.node, work).await?;
+    let (got, late) = bounded(home, &id, stops, trying.timeout, &peer, work).await?;
     peer.close().await;
     let mut reply = match got {
         Some(Ok(report)) if report.arrived() || !late => received_reply(&report),
@@ -896,7 +935,7 @@ async fn bounded<T>(
     id: &str,
     (items, canceller): (&Items, &Canceller),
     within: Duration,
-    node: &Node,
+    peer: &Peer,
     work: impl AsyncFnOnce(&AtomicBool) -> Result<T>,
 ) -> Result<(Option<T>, bool)> {
     let late = AtomicBool::new(false);
@@ -913,6 +952,7 @@ async fn bounded<T>(
         () = tokio::time::sleep(within) => {}
     }
     late.store(true, Ordering::Relaxed);
+    let node = peer.node();
     let end = async { tokio::join!(node.close(), &mut work).1 };
     match tokio::time::timeout(Duration::from_secs(20), end).await {
         Ok(done) => done.map(|done| (Some(done), true)),
@@ -948,9 +988,14 @@ fn timed_out() -> Reply {
     Reply::fail(Exit::Unreachable, "timeout", message)
 }
 
-/// Whether trying again may help.
-fn passes(error: &Error) -> bool {
-    matches!(error, Error::Connection(_) | Error::Timeout)
+/// Whether trying again may help. Devices that had a way between them may soon
+/// have one again; others may not.
+fn passes(error: &Error, begun: bool) -> bool {
+    match error {
+        Error::Connection(_) | Error::Timeout => true,
+        Error::NoRoute(_) => begun,
+        _ => false,
+    }
 }
 
 pub fn sent_reply(report: SendReport) -> Reply {
