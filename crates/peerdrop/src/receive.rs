@@ -10,7 +10,9 @@ use n0_future::boxed::BoxFuture;
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncReadExt;
 
-use crate::control::{Cancel, Canceller, Control, Error, Event, Events, LAST_WORD, Meter};
+use crate::control::{
+    ActivePath, Cancel, Canceller, Control, Count, Error, Event, Events, LAST_WORD, Meter,
+};
 use crate::delivery::Journal;
 use crate::parts::Opened;
 use crate::path;
@@ -86,6 +88,8 @@ pub struct ReceiveReport {
     pub cancelled: bool,
     /// The connection broke before the sender could hear the results.
     pub error: Option<Error>,
+    /// The way the connection took, at last.
+    pub path: Option<ActivePath>,
 }
 
 impl ReceiveReport {
@@ -103,6 +107,7 @@ impl ReceiveReport {
                 .collect(),
             cancelled: false,
             error: None,
+            path: None,
         }
     }
 
@@ -155,7 +160,7 @@ impl Run<'_> {
             };
             if item.kind == ItemKind::File {
                 let (offset, hasher) = if self.resume {
-                    kept(self.destination, item).await
+                    kept(self.destination, item, &|_| {}).await
                 } else {
                     (0, blake3::Hasher::new())
                 };
@@ -297,8 +302,13 @@ impl Run<'_> {
 }
 
 /// How much of `item` an earlier attempt left, and that part's hash, read back
-/// now: an old digest would not show damage since (§3.2).
-pub(crate) async fn kept(destination: &dyn Destination, item: &Item) -> (u64, blake3::Hasher) {
+/// now: an old digest would not show damage since (§3.2). `hashed` hears how far
+/// that is.
+pub(crate) async fn kept(
+    destination: &dyn Destination,
+    item: &Item,
+    hashed: Count<'_>,
+) -> (u64, blake3::Hasher) {
     let afresh = (0, blake3::Hasher::new());
     let Some(size) = item.size else {
         return afresh;
@@ -319,6 +329,7 @@ pub(crate) async fn kept(destination: &dyn Destination, item: &Item) -> (u64, bl
             Ok(n) => {
                 hasher.update(&buf[..n]);
                 read += n as u64;
+                hashed(read);
             }
         }
     }
@@ -421,7 +432,8 @@ async fn receive_file(
     } else {
         blake3::Hasher::new()
     };
-    let body = Body::new(&mut *writer, hasher, header.body_len, meter);
+    let moved = |len| meter.add(len);
+    let body = Body::new(&mut *writer, hasher, header.body_len, &moved);
     let read = tokio::select! {
         biased;
         () = stop.cancelled() => Err(Cut::Stopped),
@@ -495,7 +507,8 @@ pub(crate) struct Body<'a> {
     written: u64,
     /// The last bytes read: the trailer, if the stream ends here (§3.3).
     tail: BytesMut,
-    meter: &'a Meter,
+    /// Hears the length of each part that was written.
+    moved: Count<'a>,
 }
 
 impl<'a> Body<'a> {
@@ -504,7 +517,7 @@ impl<'a> Body<'a> {
         writer: &'a mut dyn ItemWriter,
         hasher: blake3::Hasher,
         expected: Option<u64>,
-        meter: &'a Meter,
+        moved: Count<'a>,
     ) -> Self {
         Self {
             writer,
@@ -512,7 +525,7 @@ impl<'a> Body<'a> {
             expected,
             written: 0,
             tail: BytesMut::new(),
-            meter,
+            moved,
         }
     }
 
@@ -564,7 +577,7 @@ impl<'a> Body<'a> {
         }
         self.hasher.update(&bytes);
         self.writer.write(bytes).await.map_err(Cut::Storage)?;
-        self.meter.add(len);
+        (self.moved)(len);
         Ok(())
     }
 }

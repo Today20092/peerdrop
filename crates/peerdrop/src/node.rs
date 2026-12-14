@@ -19,6 +19,7 @@ use crate::control::Error;
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
+use crate::private::Private;
 use crate::serve::{Host, Server};
 use crate::state::State;
 use crate::token::Secret;
@@ -34,7 +35,7 @@ pub struct NodeOptions {
     /// Uses n0's public relays and lookup, so peers on other networks reach
     /// each other. Without it only the addresses in a link are tried. The
     /// route policy limits it: `direct_only` leaves the lookup of addresses,
-    /// and `local_only` and `private_only` leave nothing.
+    /// `local_only` leaves nothing, and `private_only` what is in `private`.
     pub internet: bool,
     /// Which paths this peer allows, over v1 too. It holds before the endpoint
     /// exists, so another policy takes another node (v2 §5.1).
@@ -42,12 +43,30 @@ pub struct NodeOptions {
     /// `direct_only` has no relay, also none to find a way through two routers
     /// that hide their devices. `local_only` uses the networks that this device
     /// is on when the node starts: on others, start it again.
-    ///
-    /// shortcut: `private_only` has no relay or lookup, as this peer has no
-    /// list of private ones yet (#14).
     pub route_policy: RoutePolicy,
+    /// The relays and lookup services for `private_only`. Any other policy
+    /// would use public ones beside them, so it refuses a list.
+    pub private: Private,
     /// The UDP port to listen on; `None` takes any.
     pub port: Option<u16>,
+}
+
+impl NodeOptions {
+    /// Whether a node can start with these and keep to them. [`Node::start`]
+    /// checks it too.
+    pub fn check(&self) -> Result<(), Error> {
+        let keeps = self.internet && self.route_policy == RoutePolicy::PrivateOnly;
+        if !keeps && !self.private.is_empty() {
+            return Err(Error::Invalid(
+                "a list of relays and lookup services takes the route policy `private_only`, \
+                 and can't go with only the addresses in a link"
+                    .into(),
+            ));
+        }
+        self.private.relays()?;
+        self.private.certificates()?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -61,13 +80,25 @@ impl Node {
     pub async fn start(options: NodeOptions) -> Result<Self, Error> {
         let key = options.key.map(|key| SecretKey::from_bytes(&key));
         let policy = options.route_policy;
-        let relayless = !options.internet || policy != RoutePolicy::Auto;
+        options.check()?;
+        let private = &options.private;
+        let private_only = policy == RoutePolicy::PrivateOnly;
+        let relays = private.relays()?;
+        let relayless = !options.internet
+            || match policy {
+                RoutePolicy::Auto => false,
+                RoutePolicy::PrivateOnly => relays.is_empty(),
+                RoutePolicy::DirectOnly | RoutePolicy::LocalOnly => true,
+            };
         // Built up from nothing, so that what a policy forbids was never there.
-        let mut builder = if relayless {
+        let mut builder = if relayless || private_only {
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
         } else {
             Endpoint::builder(presets::N0)
         };
+        if private_only {
+            builder = private.apply(builder, &relays)?;
+        }
         if options.internet && policy == RoutePolicy::DirectOnly {
             // It asks, and does not publish its own IP addresses there: a link
             // has them.
@@ -88,10 +119,17 @@ impl Node {
                 .bind_addr(any)
                 .map_err(Error::connection)?;
         }
+        let endpoint = builder.bind().await.map_err(Error::connection)?;
+        private.look_up(&endpoint, &relays)?;
         Ok(Self {
-            endpoint: builder.bind().await.map_err(Error::connection)?,
+            endpoint,
             internet: options.internet,
-            route: Ours { policy, relayless },
+            route: Ours {
+                policy,
+                relayless,
+                relays,
+                dns: private.has_dns(),
+            },
         })
     }
 
@@ -144,16 +182,16 @@ impl Node {
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
-        v2::Session::open_on(conn, profile, self.route).await
+        v2::Session::open_on(conn, profile, self.route.clone()).await
     }
 
     async fn dial_v2(&self, link: &Link, within: Duration) -> Result<Connection, Error> {
         let start = Instant::now();
         // Before any name is looked up. `dial` checks what the names gave.
-        let names = v2::link::allowed(link, self.routes()).hosts;
+        let names = v2::link::allowed_by(link, self.routes(), &self.route).hosts;
         let mut link = link.clone();
         link.addrs
-            .extend(resolve(&names, LOOKUP.min(within / 2)).await);
+            .extend(self.resolve(&names, LOOKUP.min(within / 2)).await);
         let left = within.saturating_sub(start.elapsed());
         self.dial(&link, left, v2::ALPN).await
     }
@@ -171,7 +209,7 @@ impl Node {
         code: &v2::Code,
     ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
-        v2::Session::open_by_code(conn, &self.id(), state, code, self.route).await
+        v2::Session::open_by_code(conn, &self.id(), state, code, self.route.clone()).await
     }
 
     /// What this peer may use to reach another (§5.1 of v2).
@@ -187,6 +225,23 @@ impl Node {
         routes
     }
 
+    /// The addresses behind `hosts`. One that is not found is left out.
+    async fn resolve(&self, hosts: &[String], within: Duration) -> Vec<SocketAddr> {
+        let lookups = hosts.iter().take(MOST_NAMES).map(|host| async move {
+            if self.route.policy == RoutePolicy::PrivateOnly {
+                let (name, port) = host.rsplit_once(':')?;
+                let port = port.parse().ok()?;
+                let dns = self.endpoint.dns_resolver().ok()?;
+                let found = dns.lookup_ipv4_ipv6(name, within).await.ok()?;
+                return Some(found.map(|ip| SocketAddr::new(ip, port)).collect());
+            }
+            let found = tokio::time::timeout(within, tokio::net::lookup_host(host)).await;
+            found.ok()?.ok().map(Vec::from_iter)
+        });
+        let found = join_all(lookups).await;
+        found.into_iter().flatten().flatten().collect()
+    }
+
     async fn dial(&self, link: &Link, within: Duration, alpn: &[u8]) -> Result<Connection, Error> {
         let damaged = |_| Error::Invalid("that link is damaged".into());
         let id: EndpointId = link.peer.parse().map_err(damaged)?;
@@ -195,7 +250,7 @@ impl Node {
             let relay = relay
                 .parse()
                 .map_err(|_| Error::Invalid("that link is damaged".into()))?;
-            if !self.route.relayless {
+            if self.route.dials(&relay) {
                 addr = addr.with_relay_url(relay);
             }
         }
@@ -211,6 +266,8 @@ impl Node {
                 "`local_only` stays on this network, and the other device is not on it",
             ));
         }
+        // Nothing of the link is left, so what fails is at most the lookup.
+        let nowhere = policy == RoutePolicy::PrivateOnly && addr.is_empty();
         let connecting = self.endpoint.connect(addr, alpn);
         let conn = tokio::time::timeout(within, connecting)
             .await
@@ -219,9 +276,13 @@ impl Node {
                     "`direct_only` uses no relay, and the other device did not answer directly. \
                      Two devices behind routers need the same network, IPv6 or a forwarded port",
                 ),
+                RoutePolicy::PrivateOnly => NOT_BY_THE_LIST,
                 _ => Error::Timeout,
             })?
-            .map_err(Error::connection)?;
+            .map_err(|e| match nowhere {
+                true => NOT_BY_THE_LIST,
+                false => Error::connection(e),
+            })?;
         self.stay_local(&conn);
         Ok(conn)
     }
@@ -236,9 +297,10 @@ impl Node {
         let mut events = conn.path_events();
         // It must not keep the connection open.
         let conn = conn.weak_handle();
+        let ours = self.route.clone();
         tokio::spawn(async move {
             while let Some(conn) = conn.upgrade() {
-                if route::runs_on(&conn, |path| path != v2::PathKind::LanDirect) {
+                if route::runs_on(&conn, &ours, |path| path != v2::PathKind::LanDirect) {
                     return conn.close(v2::Close::Done.into(), b"");
                 }
                 drop(conn);
@@ -251,12 +313,14 @@ impl Node {
 
     /// Finds peers on this network, and shows this one if `advertise`.
     pub fn nearby(&self, advertise: bool) -> Result<Nearby, Error> {
-        Nearby::start(&self.endpoint, advertise)
+        let private_only = self.route.policy == RoutePolicy::PrivateOnly;
+        let relays = private_only.then(|| self.route.relays.clone());
+        Nearby::start(&self.endpoint, advertise, relays)
     }
 
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
-        let server = Server::on(self.route);
+        let server = Server::on(self.route.clone());
         while let Some(incoming) = self.endpoint.accept().await {
             // Not even a refusal leaves the local network.
             if self.route.policy == RoutePolicy::LocalOnly
@@ -285,20 +349,16 @@ impl Node {
     }
 }
 
+const NOT_BY_THE_LIST: Error = Error::NoRoute(
+    "`private_only` uses only the relays and lookup services on this device's list, and the other \
+     device did not answer directly or by those. Check that they run, and that the relay of the \
+     link is one of them",
+);
+
 /// How long the names of a link may take, as its other hints wait for them.
 const LOOKUP: Duration = Duration::from_secs(5);
 /// How many names of a link are looked up, so that no link causes a flood.
 const MOST_NAMES: usize = 8;
-
-/// The addresses behind `hosts`. One that is not found is left out.
-async fn resolve(hosts: &[String], within: Duration) -> Vec<SocketAddr> {
-    let lookups = hosts.iter().take(MOST_NAMES).map(|host| async move {
-        let found = tokio::time::timeout(within, tokio::net::lookup_host(host)).await;
-        found.ok()?.ok().map(Vec::from_iter)
-    });
-    let found = join_all(lookups).await;
-    found.into_iter().flatten().flatten().collect()
-}
 
 /// Sockets on the local networks only. Each takes what is for its own network,
 /// and none is the default, so iroh drops what is for any other address. No

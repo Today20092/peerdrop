@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use super::pieces::{Claim, Torn, missing, take};
+use super::progress::Board;
 use super::ranges::{self, GROUP, GroupRange, MAX_RANGES, groups, range_of};
 use super::streams::Arrived;
 use super::{AcceptItem, FrameLimits, Limits, RangeRequest};
@@ -34,6 +35,8 @@ struct Fetch<'a> {
     unchecked: u64,
     /// This side checks or saves the file, so the sender has nothing to send.
     busy: bool,
+    /// Someone paused or cancelled the file: nothing new starts.
+    halted: bool,
     /// How often a range failed, by the group where it did.
     failed: HashMap<u64, u8>,
     /// How many ranges fit one message.
@@ -87,7 +90,7 @@ enum How {
     Saved(ItemResult),
 }
 
-pub(super) async fn work(job: Job<'_>, meter: &Meter) -> Done {
+pub(super) async fn work(job: Job<'_>, meter: &Meter, board: &Board) -> Done {
     let (item, claim) = (job.item, job.claim);
     let file = job.file.get(item).await;
     let how = match (job.what, file) {
@@ -98,7 +101,10 @@ pub(super) async fn work(job: Job<'_>, meter: &Meter) -> Done {
         (Work::Take(_, range, _), None) => {
             How::Took(range, range.0, Err(Torn::Storage(FailReason::NotSaved)))
         }
-        (Work::Check(range), Some(file)) => How::Missing(missing(&*file, claim, range).await),
+        (Work::Check(range), Some(file)) => {
+            let hashed = |n| board.hashed(&item.id, claim.1, n);
+            How::Missing(missing(&*file, claim, range, &hashed).await)
+        }
         (Work::Check(range), None) => How::Missing(vec![range]),
         (Work::Commit, Some(file)) => How::Saved(file.commit().await),
         (Work::Commit, None) => How::Saved(ItemResult::failed(&item.id, FailReason::NotSaved)),
@@ -113,6 +119,8 @@ pub(super) async fn work(job: Job<'_>, meter: &Meter) -> Done {
 pub(super) enum Next<'a> {
     Nothing,
     Work(Job<'a>),
+    /// Nothing of this file runs any more, as [`Fetches::halt`] wanted.
+    Stopped(String),
     /// The file is over, with its digest if it was saved.
     Over(ItemResult, Option<blake3::Hash>),
 }
@@ -137,13 +145,15 @@ impl<'a> Fetches<'a> {
 
     /// Plans to take `item` in ranges and puts the first one in `want`, if
     /// that is the way to get what is missing. `resume` says whether what an
-    /// earlier attempt left may be used.
+    /// earlier attempt left may be used; `hashed` hears how much of it was
+    /// checked.
     pub(super) async fn plan(
         &mut self,
         to: &'a dyn Destination,
         item: &'a Item,
         resume: bool,
         want: &mut AcceptItem,
+        hashed: &(dyn Fn(u64) + Sync),
     ) -> bool {
         let (Some(size), Some(root)) = (item.size, ranges::root(item.blake3.as_deref())) else {
             return false;
@@ -160,7 +170,7 @@ impl<'a> Fetches<'a> {
         let (mut missing, unchecked) = match old {
             Some(old) if old.outboard && old.len > 0 => {
                 if old.len >= size {
-                    (missing(&*old.file, claim, (0, all)).await, 0)
+                    (missing(&*old.file, claim, (0, all), hashed).await, 0)
                 } else {
                     let there = old.len / GROUP;
                     (vec![(there, all)], there)
@@ -195,6 +205,7 @@ impl<'a> Fetches<'a> {
             running: 0,
             unchecked,
             busy: false,
+            halted: false,
             failed: HashMap::new(),
             room: RangeRequest::room(self.transfer_id, &item.id, all, self.limits),
             stop: Canceller::default(),
@@ -226,6 +237,23 @@ impl<'a> Fetches<'a> {
 
     pub(super) fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// Starts nothing more of a file that was paused or cancelled. Returns
+    /// whether it is over with that: otherwise [`Fetches::done`] says when, or
+    /// the file is being given its name and is saved.
+    pub(super) fn halt(&mut self, id: &str) -> bool {
+        let Some(fetch) = self.files.get_mut(id) else {
+            return false;
+        };
+        fetch.halted = true;
+        fetch.want.clear();
+        fetch.open.clear();
+        let idle = fetch.running == 0 && !fetch.busy;
+        if idle {
+            self.files.remove(id);
+        }
+        idle
     }
 
     /// Whether this side works on a file that the sender waits for.
@@ -294,6 +322,14 @@ impl<'a> Fetches<'a> {
         let Some(fetch) = self.files.get_mut(&done.id) else {
             return Next::Nothing;
         };
+        if fetch.halted && !matches!(done.how, How::Saved(_)) {
+            fetch.running = fetch.running.saturating_sub(1);
+            if fetch.running > 0 {
+                return Next::Nothing;
+            }
+            self.files.remove(&done.id);
+            return Next::Stopped(done.id);
+        }
         let give_up = match done.how {
             How::Saved(mut result) => {
                 let digest = result.arrived().then_some(fetch.claim.0);

@@ -266,7 +266,15 @@ class Run:
         else:
             same(at, await self.value(want, on), got)
 
-    async def hear(self, on):
+    async def hear(self, on, type=None):
+        """The next message. `progress` may come at any time, so it only counts for a step that
+        wants it."""
+        message = await self.hear_any(on)
+        while message and message["type"] == "progress" != type:
+            message = await self.hear_any(on)
+        return message
+
+    async def hear_any(self, on):
         message = await self.connections[on].hear()
         if self.folder.name in json.dumps(message):
             raise Mismatch("what a message tells", "no path of this device", message)
@@ -324,7 +332,8 @@ class Run:
 
     async def send_ranges(self, on, s):
         """Sends every range of an item that it is asked for, until it hears of something else.
-        `change` breaks the one that holds a group."""
+        `change` breaks the one that holds a group; with `hold`, that one stays open and nothing
+        follows it."""
         connection, data = self.connections[on], content(s["content"])
         transfer, change = await self.value(s["transfer_id"], on), s.get("change", {})
         times = change.get("times", 0)
@@ -332,7 +341,8 @@ class Run:
         while True:
             for start, end in asked:
                 out = bytearray(self.range_stream(transfer, s["item"], data, (start, end)))
-                if times and start <= change["group"] < end:
+                broken = times and start <= change["group"] < end
+                if broken:
                     times -= 1
                     if change.get("flip"):
                         out[-1] ^= 1
@@ -342,6 +352,9 @@ class Run:
                 connection.streams.append(stream)
                 with suppress(iroh.IrohError):  # the receiver may stop it
                     await stream.write_all(bytes(out))
+                    if broken and change.get("hold"):
+                        connection.open.append(stream)
+                        return
                     await stream.finish()
             if not (heard := await self.hear(on)):
                 raise Mismatch("the word after the ranges", "a message", "the end")
@@ -457,7 +470,7 @@ class Run:
                     self.offered.add(on[0])
                 await connection.say(message)
             case "hear":
-                message = await self.hear(on)
+                message = await self.hear(on, arg["type"])
                 # An attempt may outlive its connection for a moment, so its sender asks again (§3.7).
                 # To any other peer, "active" is a leak.
                 end = time.monotonic() + 20
@@ -542,7 +555,13 @@ class Run:
                 else:
                     await wait_for("unfinished files", 0, lambda: len(self.parts()))
             case "person":
-                if arg == "yes":
+                if isinstance(arg, dict):
+                    ((does, ids),) = arg.items()
+                    ids = await self.value(ids, on)
+                    self.peer.pause(ids) if does == "pauses" else self.peer.cancel_items(ids)
+                elif arg == "pauses":
+                    self.peer.pause()
+                elif arg == "yes":
                     self.person = "yes"
                     self.yes.set()
                 else:

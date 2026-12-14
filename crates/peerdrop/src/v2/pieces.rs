@@ -114,17 +114,21 @@ pub(super) async fn send(
 }
 
 /// What of `range` the file does not hold as its digest says: never written,
-/// or damaged since.
+/// or damaged since. `hashed` hears how far it is.
 pub(super) async fn missing(
     file: &dyn PartReader,
     (root, size): Claim,
     range: GroupRange,
+    hashed: &(dyn Fn(u64) + Sync),
 ) -> Vec<GroupRange> {
     let mut missing: Vec<GroupRange> = Vec::new();
     let mut walk = Walk::new(root, size, range);
     let mut stock = Stock::new(file, size, range);
     while let Some(part) = walk.next() {
         let bytes = stock.part(part).await.unwrap_or_default();
+        if let Part::Group { offset, len } = part {
+            hashed(offset + len as u64);
+        }
         if walk.take(&bytes).is_ok() {
             continue;
         }
@@ -162,8 +166,11 @@ pub(super) async fn take(
 ) -> (u64, Result<(), Torn>) {
     // Dropped at the end, the stream asks the sender to stop, with code 0.
     let Arrived {
-        mut stream, first, ..
+        header,
+        mut stream,
+        first,
     } = arrived;
+    let id = &header.item_id;
     let mut walk = Walk::new(root, size, range);
     let mut came = BytesMut::from(first);
     let mut buf = vec![0; CHUNK];
@@ -197,8 +204,8 @@ pub(super) async fn take(
         if end.is_none() {
             end = tokio::select! {
                 biased;
-                () = stop[0].cancelled() => Some(Err(Torn::Stopped)),
-                () = stop[1].cancelled() => Some(Err(Torn::Stopped)),
+                () = stop[0].halted(id) => Some(Err(Torn::Stopped)),
+                () = stop[1].halted(id) => Some(Err(Torn::Stopped)),
                 read = stream.read(&mut buf) => match read {
                     Ok(Some(len)) => {
                         came.extend_from_slice(&buf[..len]);

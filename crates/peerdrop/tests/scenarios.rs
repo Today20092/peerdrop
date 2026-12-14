@@ -8,19 +8,19 @@ mod common;
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bao_tree::io::outboard::PreOrderMemOutboard;
 use bao_tree::io::sync::encode_ranges_validated;
 use bao_tree::{BlockSize, ChunkNum, ChunkRanges};
-use common::{Receiver, SOON, fetch, node, partials, profile, until};
+use common::{Receiver, SOON, fetch, node, on_the_lan, partials, profile, until};
 use data_encoding::HEXLOWER;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
+use peerdrop::v2::PauseReason;
 use peerdrop::wire::{DeclineReason, Profile, Status};
 use peerdrop::{
     Canceller, Error, FetchOptions, FolderOptions, Node, SendEnd, SendOptions, SendReport,
@@ -130,15 +130,6 @@ fn range_payload(bytes: &[u8], start: u64, end: u64) -> Vec<u8> {
     let mut payload = Vec::new();
     encode_ranges_validated(bytes, &outboard, &ranges, &mut payload).unwrap();
     payload
-}
-
-/// Keeps the addresses where a `local_only` script can be: not those of a VPN.
-fn on_the_lan(mut link: Link) -> Link {
-    link.addrs.retain(|addr| match addr.ip() {
-        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-    });
-    link
 }
 
 /// One connection of the script's, and its control stream.
@@ -291,7 +282,8 @@ impl Script {
             "hear" => {
                 let start = std::time::Instant::now();
                 let heard = loop {
-                    let Some(heard) = self.hear(on).await else {
+                    let want = with["type"].as_str().unwrap();
+                    let Some(heard) = self.hear_a(on, want).await else {
                         panic!("the peer hung up at {}", self.at);
                     };
                     // An attempt outlives its connection until its last write
@@ -402,13 +394,31 @@ impl Script {
                 })
                 .await;
             }
-            "person" => match (with.as_str().unwrap(), &self.initiator) {
-                ("yes", _) => {
-                    self.receiver().host.answer.send_replace(Some(Ok(())));
+            "person" if with == "yes" => {
+                self.receiver().host.answer.send_replace(Some(Ok(())));
+            }
+            "person" => {
+                let canceller = match &self.initiator {
+                    Some(initiator) => initiator.canceller.clone(),
+                    None => self.receiver().host.canceller.lock().unwrap().clone(),
+                };
+                let ids = |key: &str| {
+                    let ids = self.filled(&with[key], on);
+                    let ids = ids.as_array()?.iter();
+                    Some(
+                        ids.map(|id| id.as_str().unwrap().to_owned())
+                            .collect::<Vec<_>>(),
+                    )
+                };
+                let why = PauseReason::UserPaused;
+                match (with.as_str(), ids("pauses"), ids("cancels")) {
+                    (Some("cancels"), ..) => canceller.cancel(),
+                    (Some("pauses"), ..) => canceller.pause(why),
+                    (_, Some(ids), _) => canceller.pause_items(ids, why),
+                    (_, _, Some(ids)) => canceller.cancel_items(ids),
+                    _ => panic!("unknown at {}", self.at),
                 }
-                (_, Some(initiator)) => initiator.canceller.cancel(),
-                (_, None) => self.receiver().host.canceller.lock().unwrap().cancel(),
-            },
+            }
             "revoke" => {
                 let token = self.tokens[with.as_str().unwrap()].id();
                 self.receiver().host.state.revoke(&token).unwrap();
@@ -431,14 +441,14 @@ impl Script {
             "silence" if !self.v2 => {}
             "silence" => {
                 // `scripts/check.py` shortens the receiver's 60 s deadline (§3.4).
-                let secs = match (
-                    with.as_u64().unwrap(),
-                    std::env::var("PEERDROP_TEST_SILENCE"),
-                ) {
-                    (60, Ok(quick)) => quick.parse().unwrap(),
-                    (secs, _) => secs,
+                let quick = std::env::var("PEERDROP_TEST_SILENCE");
+                let secs = match (with.as_u64().unwrap(), quick) {
+                    (secs @ (40 | 60), Ok(quick)) => {
+                        secs as f64 / 60.0 * quick.parse::<f64>().unwrap()
+                    }
+                    (secs, _) => secs as f64,
                 };
-                tokio::time::sleep(Duration::from_secs(secs)).await;
+                tokio::time::sleep(Duration::from_secs_f64(secs)).await;
             }
             "report" => self.report(with).await,
             other => panic!("unknown step {other}"),
@@ -520,10 +530,24 @@ impl Script {
     }
 
     async fn hear(&mut self, on: &str) -> Option<Value> {
+        self.hear_a(on, "").await
+    }
+
+    /// The next message. A `progress` may come at any time, so it only counts
+    /// for a step that wants it.
+    async fn hear_a(&mut self, on: &str, want: &str) -> Option<Value> {
         // Longer than a waiting attempt waits for its turn.
         let wait = SOON * 3;
         let wire = self.wires.get_mut(on).unwrap();
-        let heard = tokio::time::timeout(wait, wire.hear()).await;
+        let hearing = async {
+            loop {
+                let heard = wire.hear().await?;
+                if heard["type"] != "progress" || want == "progress" {
+                    return Some(heard);
+                }
+            }
+        };
+        let heard = tokio::time::timeout(wait, hearing).await;
         let heard = heard.unwrap_or_else(|_| panic!("silence at {}", self.at))?;
         // §3.2: no message holds a local path.
         let home = match &self.initiator {
@@ -686,7 +710,8 @@ impl Script {
     }
 
     /// Sends every range of an item that it is asked for, until it hears of
-    /// something else. `change` breaks the one that holds a group.
+    /// something else. `change` breaks the one that holds a group; with `hold`,
+    /// that one stays open and nothing follows it.
     async fn send_ranges(&mut self, on: &str, with: &Value) {
         let bytes = content(&with["content"]);
         let transfer = self.filled(&with["transfer_id"], on);
@@ -701,7 +726,8 @@ impl Script {
                 let len = (bytes.len() as u64).min(end * 16384) - start * 16384;
                 let mut payload = range_payload(&bytes, start, end);
                 let group = change["group"].as_u64().unwrap_or(0);
-                if times > 0 && (start..end).contains(&group) {
+                let broken = times > 0 && (start..end).contains(&group);
+                if broken {
                     times -= 1;
                     if change["flip"] == true {
                         *payload.last_mut().unwrap() ^= 1;
@@ -723,6 +749,10 @@ impl Script {
                 let mut stream = self.wires[on].conn.open_uni().await.unwrap();
                 // The peer may stop it.
                 let _ = stream.write_all(&out).await;
+                if broken && change["hold"] == true {
+                    self.wires.get_mut(on).unwrap().open.push(stream);
+                    return;
+                }
                 let _ = stream.finish();
             }
             let heard = self.hear(on).await.expect(&self.at);
@@ -931,6 +961,7 @@ fn told(report: &SendReport) -> Value {
             SendEnd::Received => "received".to_owned(),
             SendEnd::Skipped => "skipped".to_owned(),
             SendEnd::Cancelled => "cancelled".to_owned(),
+            SendEnd::Paused => "paused".to_owned(),
             SendEnd::Unconfirmed => "unconfirmed".to_owned(),
             SendEnd::NotDelivered => "not_delivered".to_owned(),
             SendEnd::Failed(reason) => {

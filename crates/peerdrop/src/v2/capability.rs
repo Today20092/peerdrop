@@ -14,7 +14,7 @@ pub const REGISTRY: [(&str, bool); 7] = [
     // §4.2
     (MULTI_TRANSFER, false),
     // §6.6, §6.7
-    (PAUSE, false),
+    (PAUSE, true),
     // §7.4, §7.5
     (BAO_RANGES, true),
     // §6.5

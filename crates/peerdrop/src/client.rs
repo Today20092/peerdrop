@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use iroh::endpoint::Connection;
 
-use crate::control::{Cancel, Control, Error, Events};
+use crate::control::{Cancel, Control, Error, Events, follow};
 use crate::delivery::{Key, Side};
 use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
@@ -196,7 +196,8 @@ impl Session {
         offer
             .check()
             .map_err(|_| Error::Invalid("these items can't be offered as they are".into()))?;
-        let report = send::Run {
+        let events = options.events.clone();
+        let running = send::Run {
             conn: &self.conn,
             resume: self.can(capability::RESUME),
             retry: options.delivery_id.is_some(),
@@ -207,10 +208,10 @@ impl Session {
             cancel: options.cancel,
             events: options.events,
         }
-        .go(|| Ok(()))
-        .await;
+        .go(|| Ok(()));
+        let (report, path) = follow(&self.conn, &events, running).await;
         self.conn.close(0u32.into(), b"");
-        report
+        report.map(|report| SendReport { path, ..report })
     }
 
     /// Asks how a delivery this peer sent ended. Reads only.
@@ -357,7 +358,8 @@ impl Session {
             state.put(key, &delivery)?;
         }
         let mut journal = state.journal(&key, &peer, &delivery, &offer.items, None)?;
-        let outcome = receive::Run {
+        let events = options.events.clone();
+        let running = receive::Run {
             conn: &self.conn,
             resume: self.can(capability::RESUME),
             control: &mut self.control,
@@ -368,11 +370,12 @@ impl Session {
             cancel: options.cancel,
             events: options.events,
         }
-        .go()
-        .await;
+        .go();
+        let (outcome, path) = follow(&self.conn, &events, running).await;
         journal.write()?;
         let results = receive::results(&offer, &journal, &take);
         let mut report = ReceiveReport::new(&peer, &offer, &results);
+        report.path = path;
         match outcome {
             Ok(outcome) => (report.cancelled, report.error) = (outcome.cancelled, outcome.lost),
             Err(error) => report.error = Some(error),

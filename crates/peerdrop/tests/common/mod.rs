@@ -2,6 +2,7 @@
 //! that writes its own frames, so it can break the rules.
 #![allow(dead_code, clippy::unwrap_used)]
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,8 +33,7 @@ pub struct Receiver {
     pub host: Arc<TestHost>,
     pub reports: mpsc::UnboundedReceiver<ReceiveReport>,
     home: tempfile::TempDir,
-    key: [u8; 32],
-    route: RoutePolicy,
+    peer: NodeOptions,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -142,16 +142,23 @@ impl Receiver {
         Self::routed(RoutePolicy::Auto, open, options).await
     }
 
-    pub async fn routed(route: RoutePolicy, open: bool, options: FolderOptions) -> Self {
+    pub async fn routed(route_policy: RoutePolicy, open: bool, options: FolderOptions) -> Self {
+        let peer = NodeOptions {
+            route_policy,
+            ..NodeOptions::default()
+        };
+        Self::as_peer(peer, open, options).await
+    }
+
+    pub async fn as_peer(mut peer: NodeOptions, open: bool, options: FolderOptions) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let key = *blake3::hash(Secret::generate().expose().as_bytes()).as_bytes();
-        Self::on(home, key, route, open, options, Vec::new()).await
+        peer.key = Some(*blake3::hash(Secret::generate().expose().as_bytes()).as_bytes());
+        Self::on(home, peer, open, options, Vec::new()).await
     }
 
     async fn on(
         home: tempfile::TempDir,
-        key: [u8; 32],
-        route: RoutePolicy,
+        peer: NodeOptions,
         open: bool,
         options: FolderOptions,
         share: Vec<PathBuf>,
@@ -173,7 +180,7 @@ impl Receiver {
             refused: Mutex::default(),
             reports: tx,
         });
-        let node = routed(Some(key), route).await;
+        let node = Node::start(peer.clone()).await.unwrap();
         let task = tokio::spawn({
             let (node, host) = (node.clone(), host.clone());
             async move { node.serve(host).await }
@@ -183,8 +190,7 @@ impl Receiver {
             host,
             reports,
             home,
-            key,
-            route,
+            peer,
             task,
         }
     }
@@ -193,9 +199,15 @@ impl Receiver {
     pub async fn restart(self) -> Self {
         self.task.abort();
         self.node.close().await;
+        // Each connection runs in a task of its own, which that does not stop.
+        // A dead process writes nothing more, so these have to end first.
+        until("the old connections end", || {
+            Arc::strong_count(&self.host) == 1
+        })
+        .await;
         let (open, options) = (self.host.open, self.host.options.clone());
         let share = self.host.share.lock().unwrap().clone();
-        Self::on(self.home, self.key, self.route, open, options, share).await
+        Self::on(self.home, self.peer, open, options, share).await
     }
 
     pub async fn link(&self, mode: Mode, token: Option<&Token>) -> Link {
@@ -358,6 +370,15 @@ pub async fn fetch(
     session
         .fetch(state, link.token.as_ref(), options, choose)
         .await
+}
+
+/// Keeps the addresses where a `local_only` script can be: not those of a VPN.
+pub fn on_the_lan(mut link: Link) -> Link {
+    link.addrs.retain(|addr| match addr.ip() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    });
+    link
 }
 
 /// Bytes that differ everywhere, so a shifted part is noticed.

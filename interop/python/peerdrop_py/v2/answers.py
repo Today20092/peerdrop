@@ -78,7 +78,7 @@ decline = fields({
     "reason": code(DECLINES | {"manifest_invalid", "route_policy"}, "internal"),
 })  # fmt: skip
 
-# --- progress and cancel (§6.6, §6.7) ---
+# --- progress, pause and cancel (§6.6, §6.7) ---
 
 _moving = fields({
     "id": valid_id, "bytes_done": _int, "bytes_verified?": _int,
@@ -98,15 +98,20 @@ def progress(v):
     return out
 
 
+pause = fields({
+    "type": _str, "transfer_id": valid_id, "item_ids?": listed(valid_id), "reason": code(
+        {"route_policy", "backgrounded", "network_changing", "storage_pressure"}, "user_paused"
+    ),
+})  # fmt: skip
 cancel = fields({
-    "type": _str, "transfer_id": valid_id, "item_ids?": never,
+    "type": _str, "transfer_id": valid_id, "item_ids?": listed(valid_id),
     "reason": code({"user_cancelled", "timeout"}, "internal"),
 })  # fmt: skip
 
 # --- complete (§6.8) ---
 
 _raw_result = fields({
-    "id": valid_id, "status": code(STATUSES | {"unknown", "unconfirmed"}, "failed"),
+    "id": valid_id, "status": code(STATUSES | {"paused", "unknown", "unconfirmed"}, "failed"),
     "reason?": code(ITEM_REASONS, "not_saved"),
 })  # fmt: skip
 
@@ -134,11 +139,13 @@ def check_complete(message: dict, offer: dict):
         raise Malformed("complete does not name every item once")
 
 
-def claim(item: dict, whole: bool | None, result: dict | None, cancelled: bool, retry: bool) -> dict:
+def claim(
+    item: dict, whole: bool | None, result: dict | None, halt: str | None, retry: bool
+) -> dict:
     """What the file sender may say of an item.
 
-    `whole`: whether it was sent to its end, or None if it was not accepted. `retry`: an earlier
-    attempt may have delivered it.
+    `whole`: whether it was sent to its end, or None if it was not accepted. `halt`: how either
+    side stopped it. `retry`: an earlier attempt may have delivered it.
     """
     if result:
         end = {k: result[k] for k in ("status", "reason") if k in result}
@@ -150,7 +157,8 @@ def claim(item: dict, whole: bool | None, result: dict | None, cancelled: bool, 
         end = {"status": "unconfirmed" if retry else "skipped"}
     else:
         end = {"status": "unconfirmed" if whole else "not_delivered"}
-    # The reset of a stream can overtake the cancel.
-    if cancelled and (end["status"] == "not_delivered" or end.get("reason") == "not_received"):
-        end = {"status": "cancelled"}
+    # The reset of a stream can overtake the word that stopped it, and a peer without `pause` gets
+    # no such word.
+    if halt and (end["status"] == "not_delivered" or end.get("reason") == "not_received"):
+        end = {"status": "cancelled" if halt == "cancel" else "paused"}
     return end

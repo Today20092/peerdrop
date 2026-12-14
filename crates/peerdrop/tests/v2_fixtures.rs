@@ -37,23 +37,21 @@ fn read(frame: &[u8]) -> Result<Message, WireError> {
     Ok(message.expect("a whole frame"))
 }
 
-/// What this peer does not have yet (§4.3).
+/// What this peer does not have (§4.3).
 fn needs_a_capability(message: &Value) -> bool {
-    const TYPES: [&str; 6] = [
+    const TYPES: [&str; 5] = [
         "profile",
         "manifest_ack",
         "fetch",
-        "pause",
         "delivery_check",
         "delivery_status",
     ];
-    const FIELDS: [&str; 6] = [
+    const FIELDS: [&str; 5] = [
         "manifest",
         "page_index",
         "first_item",
         "snapshot_blake3",
         "total_pages",
-        "item_ids",
     ];
     TYPES.contains(&text(message, "type")) || FIELDS.iter().any(|field| !message[field].is_null())
 }
@@ -93,7 +91,7 @@ fn control_messages() {
         let again: Value = serde_json::from_slice(&again[4..]).unwrap();
         // Codes and kinds of a later version read as their fallback.
         let later = message.to_string().contains("later") || name.contains("unknown item kind");
-        if !later && !name.contains("paused") && !name.contains("unknown fields") {
+        if !later && !name.contains("unknown fields") {
             assert_eq!(again, as_written(message), "{name}");
             written += 1;
         }
@@ -131,8 +129,8 @@ fn control_messages() {
                 assert_eq!(case["result"], "token_invalid");
                 assert!(offer.auth.is_some());
             }
-            // Read, and refused where both did not list its capability.
-            Ok(read) => assert_eq!(read.needs(), [text(case, "capability")], "{message}"),
+            // This peer knows it, and `session` refuses it from one that does not.
+            Ok(known) => assert_eq!(known.needs(), [text(case, "capability")], "{message}"),
             // A `fetch` has no answer either, as nothing can be fetched.
             read => assert_eq!(read, Err(WireError::Malformed), "{message}"),
         }

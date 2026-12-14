@@ -171,8 +171,8 @@ class AdapterRun(Run):
 
     # --- The script ---
 
-    async def hear(self, on):
-        message = await super().hear(on)
+    async def hear_any(self, on):
+        message = await super().hear_any(on)
         if message is not None:
             for error in MESSAGE.iter_errors(message):
                 raise Mismatch(
@@ -237,8 +237,11 @@ class AdapterRun(Run):
                 async with asyncio.timeout(PATIENCE):
                     conn = await (await self.endpoint(on[0])).connect(addr, self.alpn())
                 self.connections[on] = Connection(on[0], conn, await conn.open_bi())
-            case "person" if arg == "cancels":
-                await self.adapter.ask("cancel", delivery_id=self.delivery)
+            case "person" if arg != "yes":
+                what = arg if isinstance(arg, dict) else {arg: None}
+                ((does, ids),) = what.items()
+                op, ids = does.removesuffix("s"), await self.value(ids, on)
+                await self.adapter.ask(op, delivery_id=self.delivery, item_ids=ids)
             case "unfinished":
                 await self.unfinished_now(arg)
             case "forget":

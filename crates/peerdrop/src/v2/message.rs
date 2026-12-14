@@ -1,11 +1,12 @@
 //! Every control message this peer knows (§3). The type of a capability it does
-//! not have is as malformed as an unknown one (§4.3), so it is not here.
+//! not have is as malformed as an unknown one (§4.3), so it is not here. One that
+//! only the other peer lacks is refused by `session`.
 
 use serde::{Deserialize, Serialize};
 
 use super::frame::code;
 use super::{
-    Accept, Cancel, Complete, Decline, Hello, Offer, PakeConfirm, PakeShare, Progress,
+    Accept, Cancel, Complete, Decline, Hello, Offer, PakeConfirm, PakeShare, Pause, Progress,
     RangeRequest, capability,
 };
 
@@ -20,6 +21,7 @@ pub enum Message {
     Decline(Decline),
     Progress(Progress),
     RangeRequest(RangeRequest),
+    Pause(Pause),
     Cancel(Cancel),
     Complete(Complete),
     /// Only with an experiment of §11.2. Elsewhere it is out of place.
@@ -51,15 +53,18 @@ impl Message {
         matches!(self, Self::Offer(_) | Self::Accept(_) | Self::Complete(_))
     }
 
-    /// The capabilities without which it is malformed (§4.3).
+    /// The capabilities without which it is malformed (§4.3). A proof in an
+    /// `offer` is not one of them: it has an answer.
     #[must_use]
     pub fn needs(&self) -> Vec<&'static str> {
-        let ranges = match self {
-            Self::Accept(accept) => accept.items.iter().any(|item| item.ranges.is_some()),
-            Self::RangeRequest(_) => true,
-            _ => false,
+        let (ranges, pause) = match self {
+            Self::Accept(accept) => (accept.items.iter().any(|i| i.ranges.is_some()), false),
+            Self::RangeRequest(_) => (true, false),
+            Self::Pause(_) => (false, true),
+            Self::Cancel(cancel) => (false, cancel.item_ids.is_some()),
+            _ => (false, false),
         };
-        let needs = [(capability::BAO_RANGES, ranges)];
+        let needs = [(capability::BAO_RANGES, ranges), (capability::PAUSE, pause)];
         let needs = needs.iter().filter(|(_, needed)| *needed);
         needs.map(|(name, _)| *name).collect()
     }
@@ -74,6 +79,7 @@ impl Message {
             Self::Decline(decline) => decline.valid(),
             Self::Progress(progress) => progress.valid(),
             Self::RangeRequest(request) => request.valid(),
+            Self::Pause(pause) => pause.valid(),
             Self::Cancel(cancel) => cancel.valid(),
             Self::Complete(complete) => complete.valid(),
             Self::PakeShare(share) => share.valid(),

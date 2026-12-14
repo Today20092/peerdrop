@@ -17,7 +17,8 @@
 //! | `route` | §5 |
 //! | `offer` | §6.1 items, §6.3 paths |
 //! | `accept` | §6.4 `accept` and `decline` |
-//! | `progress` | §6.6 |
+//! | `progress` | §6.6 what each side tells, and hears, of the work |
+//! | `pause` | §6.6, and the selected items of §6.7 |
 //! | `cancel` | §6.7 |
 //! | `complete` | §6.8 results, and what a sender may claim |
 //! | `ranges` | §7.4 which parts of a file are asked for |
@@ -43,8 +44,8 @@
 //! [`Negotiated::require`] before an operation that can't do without it.
 //! `Negotiated` is at hand on both sides and keeps both `hello`s.
 //!
-//! A request that needs a capability which this peer does not list yet fails
-//! before anything is offered (§4.4).
+//! Beyond the baseline, this peer has what the registry says `true` to. A
+//! request that needs anything else fails before it is offered (§4.4).
 //!
 //! The exchange of §11.2 is an experiment, off unless `Host::short_code` or
 //! `Node::connect_by_code` turns it on, and its cryptography has had no
@@ -70,6 +71,7 @@ mod offer;
 #[cfg(not(target_family = "wasm"))]
 mod outboards;
 mod pake;
+mod pause;
 mod pieces;
 mod progress;
 pub mod ranges;
@@ -99,6 +101,7 @@ pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
 #[cfg(not(target_family = "wasm"))]
 pub use outboards::Outboards;
+pub use pause::{Pause, PauseReason};
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use ranges::RangeRequest;
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};

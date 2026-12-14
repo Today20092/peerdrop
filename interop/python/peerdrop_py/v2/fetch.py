@@ -24,7 +24,7 @@ class Fetch:
         self.outboard_len = bao.outboard_len(self.size)
         self.outboard = bytearray(self.outboard_len)
         self.here = 0  # bytes that were there before, and are right
-        self.over = False
+        self.over = self.halted = False
         self._want, self._open, self._running = [], [], 0
         self._failed = {}  # how often a range failed, by the group where it did
 
@@ -77,8 +77,12 @@ class Fetch:
         self._running += 1
         return range_
 
+    def halt(self):
+        """Takes no more streams: someone paused or cancelled the file."""
+        self._want, self._open, self.halted = [], [], True
+
     def whole(self) -> bool:
-        return not (self.over or self._want or self._open or self._running)
+        return not (self.over or self.halted or self._want or self._open or self._running)
 
     async def take(self, range_, read, wrote):
         """Writes what is checked of a range. Returns what `again` needs if it did not all come."""

@@ -116,7 +116,8 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | --- | --- |
 | Connection open to `hello`, and any stream open to its first message | 30 s |
 | `offer` to `accept` or `decline`: a person decides | 5 min |
-| Hashing of existing bytes on either side, without a `progress` that shows more `bytes_verified` | 5 min |
+| Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
+| The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
 | Data that should arrive but does not | 60 s |
 | No change in any item, whatever `progress` says | 10 min |
 | `cancel` or `pause` to `complete` | 15 s |
@@ -206,7 +207,7 @@ This is the whole v2.0 registry. A capability is **negotiated** if both lists ho
 | Capability | Adds | If it is not negotiated |
 | --- | --- | --- |
 | `multi_transfer` | Several operations over one connection, from both sides (§4.2) | One transfer, then the connection closes |
-| `pause` | `pause`, and `item_ids` in `cancel` (§6.6, §6.7) | Stop sending and keep partial files on your own. `cancel` is for the whole transfer |
+| `pause` | `pause`, and `item_ids` in `cancel` (§6.6, §6.7) | Stop sending and keep partial files on your own. `cancel` is for the whole transfer. To stop some items only, the file sender ends their streams early (§7.6); the receiver stops reading theirs, and `complete` says `"paused"` or `"cancelled"`. To pause everything, close the connection |
 | `bao_ranges` | `ranges`, `range_request` and data streams with mode 1 (§7.4) | Whole files, or the rest of a file after a prefix check (§7.2) |
 | `paged_manifest` | Offers and results over several frames (§6.5) | Everything fits one frame and `max_items_per_page`, or is split over several deliveries |
 | `token` | Access by capability token (§8.2) | A holder stops before `offer` or `fetch` (§4.4) |
@@ -263,7 +264,7 @@ A route policy says which paths a peer allows. Every user of a peer gets `auto` 
 The columns are four separate permissions: `public_lookup`, `signaling_relay`, `direct_paths` and `payload_relay`.
 
 - **Lookup** is asking a service on the network where a peer is: DNS, pkarr or the DHT. mDNS on the local network, and addresses inside a link, are not lookup and are always allowed. Resolving an `h=` name (§10.1) with DNS is lookup.
-- **Private** means a relay or lookup service that this peer's owner put on its list. Everything else is public. Each peer judges by its own list.
+- **Private** means a relay or lookup service that this peer's owner put on its list. Everything else is public. Each peer judges by its own list. A list may hold relays, pkarr servers, DNS servers, and the DHT if the owner accepts that strangers run it.
 - **Local network** is defined in §9.1.
 - A policy **permits**. It does not require that a permitted path is used. A `direct_only` peer without any relay obeys its policy.
 
@@ -274,6 +275,14 @@ The columns are four separate permissions: `public_lookup`, `signaling_relay`, `
 **`direct_only` is enforced by the transport.** No file byte may be queued for, or retransmitted over, a relay. A callback that reports a relay path and then pauses is too late. With current iroh, the only way is an endpoint without relay transport. It can then reach a peer on the local network, over IPv6, at a mapped port or at a known address, but it cannot punch through two NATs. Say so in the error. A peer that asks a public lookup service need not publish its own IP addresses there.
 
 **`local_only` also covers what the transport does by itself.** The endpoint MUST bind to the addresses of its local networks (§9.1) and to loopback only, send to no address outside those networks, and map no ports. It ignores a connection attempt from outside, without an answer, and closes a connection that gets a path outside. On another network it needs other sockets: with current iroh, a new endpoint.
+
+**`private_only` leaves nothing public to fall back on.** The endpoint MUST be set up without any public relay or lookup service, not with these as a second choice. These rules hold too:
+
+- A relay that a link, a lookup service or mDNS names is dialled only if it is on the list. A transport may dial any relay that it is given: filter before it gets one.
+- DNS servers on the list replace those of the system, for the names of relays and lookup servers too. Without one, an `h=` name is not resolved, and only the owner's own servers are looked up in the system's DNS. No other DNS server is asked when these do not answer.
+- When nothing on the list answers and no direct path works, the attempt fails. It MUST NOT widen the policy.
+
+Two `private_only` peers that share no relay can still meet on a direct path.
 
 ### 5.2 Two peers
 
@@ -360,7 +369,7 @@ After `offer`, and for a paged offer after its last page, on the same control st
 | --- | --- | --- |
 | **Offered**: no answer yet | `accept`, `decline`, `complete` (§9.4), `progress` | `cancel` for the whole transfer, `progress` |
 | **Accepted** | `progress`, `range_request`, `pause`, `cancel`, `complete` | `progress`, `pause`, `cancel`; opens data streams |
-| **Stopping**: a `pause` or `cancel` of the whole transfer was sent or read | `complete` | – |
+| **Stopping**: a `pause` or `cancel` of the whole transfer was sent or read | `cancel` after a `pause`; `complete` | `cancel` after a `pause` |
 | **Ended**: `decline` or the last page of `complete` was sent or read | – | – |
 
 Messages cross on the way. So each side also takes, without complaint, what the other could send in the state **before**: a `cancel` after its own `complete`, a `progress` after its own `cancel`. It ignores them. Anything else out of order is malformed. A message whose `transfer_id` is not that of its control stream's operation is malformed.
@@ -558,6 +567,7 @@ opt(n) = 0x00 if the field is left out or null, else 0x01 || u64(n)
 5. After `accept`, a file sender MUST NOT tell its user "cancelled" before `complete` arrives. It waits up to 15 s. With no answer, items that it sent in full are unconfirmed, and the rest are cancelled.
 6. A `cancel` that arrives after `complete` was sent changes no result.
 7. A file **receiver** that no longer wants an offer it has not answered sends `decline`, not `cancel`.
+8. **A `cancel` with `item_ids` is final for the delivery** (§9.4): otherwise the next retry would bring the item back. The receiver never takes it again under this `delivery_id`. After a `cancel` of the whole transfer, a retry may bring every item that is not saved.
 
 ### 6.8 `complete` and results
 
@@ -581,7 +591,7 @@ It names every offered item exactly once. A missing, repeated or foreign item is
 | --- | --- |
 | `"saved"` | The item passed every check, has its final name, and its bytes are in durable storage |
 | `"received"` | Every byte arrived and passed the checks, but the receiver cannot see the save, such as a browser download |
-| `"paused"` | Stopped by `pause`. The receiver kept what it can use |
+| `"paused"` | Stopped by `pause`. The receiver kept what it can use. Every peer knows this status, also one without `pause`: the receiver may have stopped the item on its own |
 | `"skipped"` | The receiver left the item out on purpose |
 | `"cancelled"` | Stopped by `cancel` before it was saved |
 | `"failed"` | Not saved. `reason` is required. The fallback for an unknown status |
@@ -712,6 +722,7 @@ The receiver asks for ranges in `accept`, and for more of them later:
 
 - A range is `[start, end)` in chunk groups: `start < end <= G`. The ranges of one message are sorted and do not overlap; they may touch. 1 to 1,024 ranges. Anything else is malformed. The file sender MUST check this before it calls a Bao library: some answer a range past the end with the last chunk.
 - `ranges` is malformed for an item without `size` or `blake3`, and `range_request` for an item that was not accepted with `ranges`, or that has a result.
+- A `range_request` can cross a `pause` or `cancel` of its item. The sender then ignores it.
 - **The sender opens one stream per range**, with `mode` `1`, `offset` = `start * 16384` and `body_len` = `min(end * 16384, size) - offset`. The receiver thus decides how a file is split over streams. Ranges wait in order when `max_concurrent_streams` is reached.
 - The receiver may ask again for a range that did not arrive or did not verify. After two failures of one range it gives the item up.
 - The receiver SHOULD NOT have more than 1,024 ranges of one item open. The sender MAY close the connection with code `1` above twice that number.
@@ -933,7 +944,7 @@ The sender answers a request for proof like any other (§7.2). If its file is un
 1. It checks it like any offer, with its token.
 2. One attempt per delivery runs at a time. Another waits, or is declined with `"busy"`.
 3. If nothing is left that it can take, and nothing to prove, it answers `offer` with `complete` at once, and asks nobody. Every sender MUST take `complete` as an answer to `offer`.
-4. Otherwise it goes on with the rest. `accept` leaves out what it has and needs no proof of, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final. If only proofs are missing, it asks nobody.
+4. Otherwise it goes on with the rest. `accept` leaves out what it has and needs no proof of, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final, and so is `"cancelled"` for an item that was cancelled by its `item_ids` (§6.7). If only proofs are missing, it asks nobody.
 
 **When a sender retries by itself:** after a lost connection, or as §6.4 and §6.8 say, with growing waits. It first asks about unconfirmed items (§9.5). If the answer does not settle them, a person decides, with a warning about a second copy. It does not retry what a person declined, cancelled, skipped or paused.
 
@@ -990,7 +1001,7 @@ peerdrop://v2/<endpoint_id>?m=<push|pull>&r=<relay>&a=<ip:port>&h=<host:port>#<t
 - Ports are 1 to 65535, in digits, without a sign or a leading zero.
 - A host name has at most 253 characters: labels of 1 to 63 ASCII letters, digits and inner hyphens, with dots between them. Other scripts are written in their `xn--` form. The last label starts with a letter, so that nothing that a system could read as an IP address passes for a name.
 - Unknown parameters are ignored. Every `r`, `a` and `h` is a hint, and the reader uses only those that its route policy allows. A link without hints is valid.
-- **Policy comes first.** A reader drops the hints that its own policy forbids **before** it resolves a name or dials, and then checks the addresses that the names gave in the same way. The DNS of the system is public lookup, so only `auto` and `direct_only` resolve an `h=` name with it. A name that is not found is no error while other hints are left. A reader SHOULD bound how many names it resolves and how long it waits.
+- **Policy comes first.** A reader drops the hints that its own policy forbids **before** it resolves a name or dials, and then checks the addresses that the names gave in the same way. The DNS of the system is public lookup, so only `auto` and `direct_only` resolve an `h=` name with it. A `private_only` peer uses a DNS server from its list (§5.1), or drops the name. A name that is not found is no error while other hints are left. A reader SHOULD bound how many names it resolves and how long it waits.
 
 #### Links in a QR code
 

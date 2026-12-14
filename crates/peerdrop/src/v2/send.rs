@@ -12,22 +12,23 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::Semaphore;
 
 use super::complete::Known;
-use super::frame::NO_CHANGE;
+use super::frame::{HASHING, NO_CHANGE};
 use super::pieces;
+use super::progress::{Board, Told};
 use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
-use super::route::{Permissions, lost};
+use super::route::{Ours, Permissions, lost};
 use super::session::{Control, Quiet};
 use super::{
     Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
-    ItemKind, Limits, Message, Mode, Offer,
+    ItemKind, Limits, Message, Mode, Offer, capability,
 };
-use crate::control::{self, Canceller, Error, Event, Events, LAST_WORD, Meter};
+use crate::control::{self, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter, Stop};
 use crate::send::{CHUNK, NotSent, SendEnd, SendReport, Sent, Source, Start};
 use crate::wire::{DeclineReason, FailReason, ItemResult};
 
 /// How long a withdrawn offer keeps its stream for an `accept` that was
 /// already on its way (§6.7, rule 4).
-const CROSSING: Duration = Duration::from_secs(1);
+pub(super) const CROSSING: Duration = Duration::from_secs(1);
 
 pub(crate) struct Run<'a> {
     pub(crate) conn: &'a Connection,
@@ -38,6 +39,7 @@ pub(crate) struct Run<'a> {
     pub(crate) limits: Limits,
     /// What both policies allow.
     pub(crate) routes: Permissions,
+    pub(crate) ours: &'a Ours,
     /// The receiver may know this delivery, so an item it leaves out may be
     /// there already.
     pub(crate) retry: bool,
@@ -78,21 +80,24 @@ enum Answer {
     Declined(DeclineReason),
 }
 
+/// What the receiver says of an accepted transfer.
+enum Word {
+    Ended(Vec<ItemResult>),
+    /// It stopped items, or all, and their results follow.
+    Stop(Stop),
+    Ranges(RangeRequest),
+}
+
 /// What became of the items so far.
 #[derive(Default)]
 struct Ledger {
     /// The accepted items, and whether each was sent whole.
     whole: HashMap<String, bool>,
     results: Vec<ItemResult>,
-    cancelled: bool,
-}
-
-/// What the receiver said to an accepted transfer.
-enum Word {
-    Results(Vec<ItemResult>),
-    /// The results follow.
-    Cancelled,
-    Ranges(RangeRequest),
+    /// What either side stopped, and what this side did on its own, as the
+    /// receiver has no `pause`.
+    stops: Canceller,
+    skips: Canceller,
 }
 
 impl Run<'_> {
@@ -103,51 +108,69 @@ impl Run<'_> {
             return self.nothing_sent(SendEnd::NotDelivered, Some(error));
         }
         self.events.emit(Event::Offered);
-        let patience = sleep(self.answer_within);
+        let sizes = self.offer.items.iter().map(|i| (i.id.clone(), i.size));
+        let mut told = Told::of(sizes);
+        let mut until = Instant::now() + self.answer_within;
         let cancel = self.cancel.clone();
-        let why = tokio::select! {
-            biased;
-            answer = self.answer() => return match answer {
-                Ok(Answer::Accept(accept)) => {
-                    self.events.emit(Event::Accepted);
-                    self.stream(&accept).await
-                }
-                Ok(Answer::Complete(results)) => self.completed(results),
-                Ok(Answer::Declined(reason)) => {
-                    let mut report = self.nothing_sent(SendEnd::NotDelivered, None);
-                    report.declined = Some(reason);
-                    report
-                }
-                Err(error) => self.nothing_sent(SendEnd::NotDelivered, Some(error)),
-            },
-            () = cancel.cancelled() => Error::Cancelled,
-            () = patience => Error::Timeout,
+        let why = loop {
+            // What it has already may take the receiver longer to hash than a
+            // person gets: that has a clock of its own (§3.4).
+            let before = told.total();
+            let patience = sleep(until.saturating_duration_since(Instant::now()));
+            tokio::select! {
+                biased;
+                answer = self.answer(&mut told) => match answer {
+                    Ok(Some(answer)) => return self.answered(answer).await,
+                    Ok(None) if told.total() > before => {
+                        until = until.max(Instant::now() + HASHING);
+                    }
+                    Ok(None) => {}
+                    Err(error) => return self.nothing_sent(SendEnd::NotDelivered, Some(error)),
+                },
+                () = cancel.cancelled() => break Error::Cancelled,
+                () = patience => break Error::Timeout,
+            }
         };
         self.withdraw(why).await
     }
 
-    /// The receiver's answer. A `progress` while a person decides is only
-    /// advice.
-    async fn answer(&mut self) -> Result<Answer, Error> {
-        loop {
-            match self.control.hear().await? {
-                Message::Accept(accept) => {
-                    accept.check(&self.offer)?;
-                    return Ok(Answer::Accept(accept));
-                }
-                Message::Complete(complete) => {
-                    complete.check(&self.offer)?;
-                    return Ok(Answer::Complete(complete.items));
-                }
-                Message::Decline(decline)
-                    if decline.transfer_id.as_ref() == Some(&self.offer.transfer_id) =>
-                {
-                    return Ok(Answer::Declined(decline.reason));
-                }
-                Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {}
-                _ => return Err(Error::Unexpected),
+    async fn answered(self, answer: Answer) -> SendReport {
+        match answer {
+            Answer::Accept(accept) => {
+                self.events.emit(Event::Accepted);
+                self.stream(&accept).await
+            }
+            Answer::Complete(results) => self.completed(results),
+            Answer::Declined(reason) => {
+                let mut report = self.nothing_sent(SendEnd::NotDelivered, None);
+                report.declined = Some(reason);
+                report
             }
         }
+    }
+
+    /// The receiver's answer, or `None` for a `progress`, which is only advice.
+    async fn answer(&mut self, told: &mut Told) -> Result<Option<Answer>, Error> {
+        Ok(Some(match self.control.hear().await? {
+            Message::Accept(accept) => {
+                accept.check(&self.offer)?;
+                Answer::Accept(accept)
+            }
+            Message::Complete(complete) => {
+                complete.check(&self.offer)?;
+                Answer::Complete(complete.items)
+            }
+            Message::Decline(decline)
+                if decline.transfer_id.as_ref() == Some(&self.offer.transfer_id) =>
+            {
+                Answer::Declined(decline.reason)
+            }
+            Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {
+                told.hear(&progress);
+                return Ok(None);
+            }
+            _ => return Err(Error::Unexpected),
+        }))
     }
 
     async fn say_cancel(&mut self, reason: CancelReason) {
@@ -163,15 +186,22 @@ impl Run<'_> {
             _ => CancelReason::UserCancelled,
         })
         .await;
-        match timeout(CROSSING, self.answer()).await {
+        let answer = async {
+            loop {
+                if let Some(answer) = self.answer(&mut Told::default()).await? {
+                    return Ok::<_, Error>(answer);
+                }
+            }
+        };
+        match timeout(CROSSING, answer).await {
             // They crossed. No stream is opened, and the receiver still says
             // how each item ended.
             Ok(Ok(Answer::Accept(accept))) => {
                 let mut ledger = self.ledger(&accept);
-                ledger.cancelled = true;
+                ledger.stops.cancel();
                 let results = async {
                     loop {
-                        if let Word::Results(results) = self.word().await? {
+                        if let Word::Ended(results) = self.word(&mut Told::default()).await? {
                             return Ok(results);
                         }
                     }
@@ -215,21 +245,20 @@ impl Run<'_> {
 
     /// The receiver's next word on an accepted transfer. Safe to drop and call
     /// again.
-    async fn word(&mut self) -> Result<Word, Error> {
+    async fn word(&mut self, told: &mut Told) -> Result<Word, Error> {
         loop {
             match self.control.hear().await? {
                 Message::Complete(complete) => {
                     complete.check(&self.offer)?;
-                    return Ok(Word::Results(complete.items));
+                    return Ok(Word::Ended(complete.items));
                 }
-                Message::Cancel(cancel) if cancel.transfer_id == self.offer.transfer_id => {
-                    return Ok(Word::Cancelled);
+                Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {
+                    told.hear(&progress);
                 }
-                Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {}
                 Message::RangeRequest(more) if more.transfer_id == self.offer.transfer_id => {
                     return Ok(Word::Ranges(more));
                 }
-                _ => return Err(Error::Unexpected),
+                stop => return Ok(Word::Stop(Stop::heard(stop, &self.offer)?)),
             }
         }
     }
@@ -252,23 +281,33 @@ impl Run<'_> {
         });
         let total = total.sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
-        let stop = Canceller::default();
+        // The streams of `stops` are reset. Without `pause` no message says why,
+        // so the items of `skips` end like a source that fails (§7.6).
+        let stops = ledger.stops.clone();
+        let skips = ledger.skips.clone();
+        let can_pause = self.control.has(capability::PAUSE);
+        let board = Board::new(&self.offer.transfer_id);
+        let mut told = Told::of(files.iter().map(|(item, _)| (item.id.clone(), item.size)));
         let slots = Semaphore::new(self.limits.max_concurrent_streams as usize);
         let transfer_id = self.offer.transfer_id.clone();
         let mut jobs = FuturesUnordered::new();
         let (conn, sources) = (self.conn, std::mem::take(&mut self.sources));
         let job = |item: Item, want: AcceptItem, range: Option<GroupRange>| {
             let source = sources.get(&item.id).cloned();
-            let (stop, slots, meter) = (stop.token(), &slots, &meter);
-            let transfer_id = &transfer_id;
+            let (slots, transfer_id) = (&slots, &transfer_id);
+            let way = Way {
+                stop: stops.token(),
+                skip: skips.token(),
+                meter: &meter,
+                board: &board,
+            };
             async move {
                 let _slot = slots.acquire().await;
                 let sent = match range {
-                    Some(range) => {
-                        send_range(conn, transfer_id, &item, range, source, &stop, meter).await
-                    }
-                    None => send_file(conn, transfer_id, &item, &want, source, &stop, meter).await,
+                    Some(range) => send_range(conn, transfer_id, &item, range, source, &way).await,
+                    None => send_file(conn, transfer_id, &item, &want, source, &way).await,
                 };
+                way.board.ended(&item.id);
                 (item.id, range.is_some(), sent.is_ok())
             }
         };
@@ -287,21 +326,22 @@ impl Run<'_> {
         }
         let (mut sending, mut all_sent) = (true, false);
         let mut ended = 0;
+        let mut seen = 0;
         let mut quiet = Quiet::new();
         let mut look = n0_future::time::interval(Quiet::STEP);
         let deadline = sleep(LAST_WORD);
         tokio::pin!(deadline);
         let cancel = self.cancel.clone();
         let routes = self.routes;
-        let lost = lost(conn, |path| routes.payload_on(path));
+        let lost = lost(conn, self.ours, |path| routes.payload_on(path));
         tokio::pin!(lost);
         let error = loop {
-            let stopping = ledger.cancelled;
+            let stopping = stops.halt();
             tokio::select! {
                 biased;
                 error = &mut lost => break Some(error),
-                heard = self.word() => match heard {
-                    Ok(Word::Results(results)) => {
+                heard = self.word(&mut told) => match heard {
+                    Ok(Word::Ended(results)) => {
                         ledger.results = results;
                         break None;
                     }
@@ -315,7 +355,8 @@ impl Run<'_> {
                         {
                             break Some(Error::Unexpected);
                         }
-                        if stopping {
+                        // It crossed the word that stops this file.
+                        if stops.halt_of(&more.item_id).is_some() {
                             continue;
                         }
                         *left += more.ranges.len();
@@ -325,11 +366,11 @@ impl Run<'_> {
                         }
                         sending = true;
                     }
-                    Ok(Word::Cancelled) if stopping => {}
-                    Ok(Word::Cancelled) => {
-                        ledger.cancelled = true;
-                        stop.cancel();
-                        deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                    Ok(Word::Stop(stop)) => {
+                        if stop.items.is_none() && stopping.is_none() {
+                            deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                        }
+                        stops.stop(stop);
                     }
                     Err(error) => break Some(error),
                 },
@@ -351,15 +392,40 @@ impl Run<'_> {
                         }
                     }
                 },
-                () = cancel.cancelled(), if !stopping => {
-                    ledger.cancelled = true;
-                    stop.cancel();
-                    self.say_cancel(CancelReason::UserCancelled).await;
-                    deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                stop = cancel.next(&mut seen), if stopping != Some(Halt::Cancel) => {
+                    // Only a cancel still goes behind a pause of it all.
+                    let late = stopping.is_some() && stop.halt != Halt::Cancel;
+                    let Some(stop) = stop.within(&self.offer).filter(|_| !late) else {
+                        continue;
+                    };
+                    let whole = stop.items.is_none();
+                    if !can_pause && stop.halt != Halt::Cancel && whole {
+                        stops.stop(stop);
+                        break Some(Error::Paused);
+                    }
+                    if !can_pause && !whole {
+                        skips.stop(stop);
+                        continue;
+                    }
+                    if whole && stopping.is_none() {
+                        deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                    }
+                    stops.stop(stop.clone());
+                    // A connection that is gone says so itself.
+                    let said = self.control.say_stop(&transfer_id, &stop);
+                    if timeout(LAST_WORD, said).await.is_err() {
+                        break Some(Error::Timeout);
+                    }
                 }
-                () = &mut deadline, if stopping => break Some(Error::Timeout),
-                _ = look.tick(), if !stopping => {
-                    if quiet.at(meter.done() + ended) >= NO_CHANGE {
+                () = &mut deadline, if stopping.is_some() => break Some(Error::Timeout),
+                _ = look.tick(), if stopping.is_none() => {
+                    // A connection that is gone says so itself, after what it
+                    // still brought.
+                    if matches!(self.control.advise(&board).await, Err(Error::Timeout)) {
+                        break Some(Error::Timeout);
+                    }
+                    let changes = meter.done() + ended + board.changes() + told.total();
+                    if quiet.at(changes) >= NO_CHANGE {
                         break Some(Error::Timeout);
                     }
                 }
@@ -388,12 +454,12 @@ impl Run<'_> {
                 item,
                 whole: ledger.whole.get(&item.id).copied(),
                 result: results.get(item.id.as_str()).copied(),
-                cancelled: ledger.cancelled,
+                halt: (ledger.stops.halt_of(&item.id)).or_else(|| ledger.skips.halt_of(&item.id)),
                 retry: self.retry,
             };
             sent.end = known.claim();
         }
-        report.cancelled = ledger.cancelled;
+        report.cancelled = ledger.stops.halt() == Some(Halt::Cancel);
         report
     }
 
@@ -410,6 +476,7 @@ impl Run<'_> {
             declined: None,
             cancelled: false,
             error,
+            path: None,
         }
     }
 }
@@ -426,22 +493,39 @@ impl Drop for Unfinished {
     }
 }
 
+/// What a file's stream listens to, and what hears of it.
+struct Way<'a> {
+    /// Resets it.
+    stop: control::Cancel,
+    /// Ends it early.
+    skip: control::Cancel,
+    meter: &'a Meter,
+    board: &'a Board,
+}
+
 async fn send_file(
     conn: &Connection,
     transfer_id: &str,
     item: &Item,
     want: &AcceptItem,
     source: Option<Source>,
-    stop: &control::Cancel,
-    meter: &Meter,
+    way: &Way<'_>,
 ) -> Result<(), NotSent> {
+    let meter = way.meter;
     let mut stream = Unfinished(None);
     let sending = async {
         let opened = conn.open_uni().await.map_err(|_| NotSent)?;
         let out = stream.0.insert(opened);
         let prefix = want.prefix_blake3.as_deref();
         let start = match &source {
-            Some(source) => Start::find(source, want.offset.unwrap_or(0), prefix).await,
+            Some(source) => {
+                let hashed = |n| way.board.hashed(&item.id, item.size.unwrap_or(n), n);
+                tokio::select! {
+                    biased;
+                    () = way.skip.halted(&item.id) => Err(NotSent),
+                    start = Start::find(source, want.offset.unwrap_or(0), prefix, &hashed) => start,
+                }
+            }
             None => Err(NotSent),
         };
         let offset = start.as_ref().map_or(0, |start| start.offset);
@@ -459,7 +543,11 @@ async fn send_file(
         let sent = match start {
             Ok(start) => {
                 meter.resumed(offset);
-                send_body(out, body_len, start, meter).await
+                tokio::select! {
+                    biased;
+                    () = way.skip.halted(&item.id) => Err(NotSent),
+                    sent = send_body(out, body_len, start, meter) => sent,
+                }
             }
             Err(not_sent) => Err(not_sent),
         };
@@ -469,7 +557,7 @@ async fn send_file(
     };
     let sent = tokio::select! {
         biased;
-        () = stop.cancelled() => return Err(NotSent),
+        () = way.stop.halted(&item.id) => return Err(NotSent),
         sent = sending => sent,
     };
     // Finished: dropping it now must not reset it.
@@ -484,8 +572,7 @@ async fn send_range(
     item: &Item,
     range: GroupRange,
     source: Option<Source>,
-    stop: &control::Cancel,
-    meter: &Meter,
+    way: &Way<'_>,
 ) -> Result<(), NotSent> {
     let size = item.size.ok_or(NotSent)?;
     let root = ranges::root(item.blake3.as_deref()).ok_or(NotSent)?;
@@ -507,7 +594,11 @@ async fn send_range(
             None => Err(NotSent),
         };
         let sent = match file {
-            Ok(file) => pieces::send(out, &*file, (root, size), range, meter).await,
+            Ok(file) => tokio::select! {
+                biased;
+                () = way.skip.halted(&item.id) => Err(NotSent),
+                sent = pieces::send(out, &*file, (root, size), range, way.meter) => sent,
+            },
             Err(not_sent) => Err(not_sent),
         };
         // Also after a source that failed: ended, not reset (§7.6).
@@ -516,7 +607,7 @@ async fn send_range(
     };
     let sent = tokio::select! {
         biased;
-        () = stop.cancelled() => return Err(NotSent),
+        () = way.stop.halted(&item.id) => return Err(NotSent),
         sent = sending => sent,
     };
     stream.0.take();
