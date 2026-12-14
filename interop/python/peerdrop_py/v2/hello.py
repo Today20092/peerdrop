@@ -1,9 +1,10 @@
-"""The greeting: what both peers can do, can take and allow (§4.1, §4.3, §4.5, §5)."""
+"""The greeting (§4.1), and the limits in it (§4.5)."""
 
 from ..rules import MAX_INT, Malformed, _hex64, _int, _str
+from . import capability
 from .frames import PROTOCOL, FrameLimits, fields, listed, short
+from .route import POLICIES
 
-CAPABILITIES = []
 OURS = {
     "max_control_bytes": 65_536,
     "max_list_bytes": 2_097_152,
@@ -42,18 +43,9 @@ def frame_limits(limits: dict) -> FrameLimits:
 
 
 def _policy(v):
-    if _str(v) not in ("auto", "direct_only", "local_only", "private_only"):
+    if _str(v) not in POLICIES:
         raise Malformed("no route policy")
     return v
-
-
-def honoured(policy: str) -> bool:
-    """Whether this peer, which runs `auto`, can keep a session with a peer of this policy.
-
-    shortcut: `private_only` is refused, as this peer has no list of private relays to judge by;
-    allow it once route policies are enforced here.
-    """
-    return policy != "private_only"
 
 
 def _protocol(v):
@@ -85,8 +77,9 @@ def hello(v):
 
 
 def ours(about=None) -> dict:
-    """This peer's own. An acceptor leaves its labels (`about`) out."""
+    """This peer's own. Without `about` it names neither this peer nor its device, as an
+    acceptor needs, and both sides of a meeting by code until the code is confirmed."""
     return {
-        "type": "hello", "protocol": PROTOCOL, "capabilities": CAPABILITIES, "limits": OURS,
+        "type": "hello", "protocol": PROTOCOL, "capabilities": capability.ours(), "limits": OURS,
         "route_policy": "auto", **(about or {}),
     }  # fmt: skip
