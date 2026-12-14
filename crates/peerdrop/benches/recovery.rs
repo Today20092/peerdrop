@@ -496,6 +496,7 @@ async fn send(args: &[String]) {
         mode: Mode::Push,
         relays: Vec::new(),
         addrs: vec![SocketAddr::from((
+        hosts: Vec::new(),
             Ipv4Addr::LOCALHOST,
             port.parse().unwrap(),
         ))],

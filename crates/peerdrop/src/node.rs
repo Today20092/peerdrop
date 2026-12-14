@@ -3,10 +3,11 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iroh::endpoint::{Connection, QuicTransportConfig, presets};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
+use n0_future::join_all;
 use noq_proto::congestion::Bbr3Config;
 
 use crate::ALPN;
@@ -84,6 +85,7 @@ impl Node {
             mode,
             relays: addr.relay_urls().map(ToString::to_string).collect(),
             addrs: addr.ip_addrs().copied().collect(),
+            hosts: Vec::new(),
             token,
         }
     }
@@ -103,8 +105,30 @@ impl Node {
         within: Duration,
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
-        let conn = self.dial(link, within, v2::ALPN).await?;
+        let start = Instant::now();
+        // Before any name is looked up, and again for what the names gave.
+        let routes = self.routes();
+        let mut link = v2::link::allowed(link, routes);
+        let found = resolve(&link.hosts, LOOKUP.min(within / 2)).await;
+        link.addrs.extend(found);
+        let link = v2::link::allowed(&link, routes);
+        let left = within.saturating_sub(start.elapsed());
+        let conn = self.dial(&link, left, v2::ALPN).await?;
         v2::Session::open(conn, profile).await
+    }
+
+    /// What this peer may use to reach another (§5.1 of v2).
+    fn routes(&self) -> v2::Permissions {
+        let auto = v2::RoutePolicy::Auto.permissions();
+        if self.internet {
+            return auto;
+        }
+        v2::Permissions {
+            public_lookup: v2::Services::None,
+            signaling_relay: v2::Services::None,
+            payload_relay: v2::Services::None,
+            ..auto
+        }
     }
 
     async fn dial(&self, link: &Link, within: Duration, alpn: &[u8]) -> Result<Connection, Error> {
@@ -154,6 +178,21 @@ impl Node {
     }
 }
 
+/// How long the names of a link may take, as its other hints wait for them.
+const LOOKUP: Duration = Duration::from_secs(5);
+/// How many names of a link are looked up, so that no link causes a flood.
+const MOST_NAMES: usize = 8;
+
+/// The addresses behind `hosts`. One that is not found is left out.
+async fn resolve(hosts: &[String], within: Duration) -> Vec<SocketAddr> {
+    let lookups = hosts.iter().take(MOST_NAMES).map(|host| async move {
+        let found = tokio::time::timeout(within, tokio::net::lookup_host(host)).await;
+        found.ok()?.ok().map(Vec::from_iter)
+    });
+    let found = join_all(lookups).await;
+    found.into_iter().flatten().flatten().collect()
+}
+
 /// The most that may be on its way in one stream. noq ends the connection once
 /// a stream holds more than 1024 parts with holes between them, and a burst of
 /// loss makes a hole per two packets of 1200 bytes, so more than about 2.3 MB
@@ -172,4 +211,35 @@ fn transport() -> QuicTransportConfig {
         .keep_alive_interval(Duration::from_secs(10))
         .congestion_controller_factory(Arc::new(Bbr3Config::default()))
         .build()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// `internet` is set by hand, so that this reaches no public server.
+    #[tokio::test]
+    async fn a_name_in_a_link_is_looked_up_only_if_lookup_is_allowed() {
+        let host = Node::start(NodeOptions::default()).await.unwrap();
+        let sockets = host.endpoint.bound_sockets();
+        let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+        let mut link = host.link(Mode::Push, None).await;
+        link.addrs.clear();
+        link.hosts = vec!["not-there.invalid:1".into(), format!("localhost:{port}")];
+        let accept = async {
+            let conn = host.endpoint.accept().await.unwrap().await.unwrap();
+            conn.alpn().to_vec()
+        };
+        let mut node = Node::start(NodeOptions::default()).await.unwrap();
+        let refused = node.connect_v2(&link, Duration::from_secs(3), None).await;
+        assert!(refused.is_err());
+        node.internet = true;
+        let within = Duration::from_secs(20);
+        tokio::select! {
+            // It goes no further, as nothing answers its `hello`.
+            alpn = accept => assert_eq!(alpn, v2::ALPN),
+            done = node.connect_v2(&link, within, None) => panic!("{:?}", done.err()),
+        }
+    }
 }
