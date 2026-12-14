@@ -31,6 +31,9 @@ pub enum Error {
     Declined(DeclineReason),
     #[error("the other peer does not support {0}")]
     Unsupported(&'static str),
+    /// The route policies (v2 §5) leave no way to go, or none any more.
+    #[error("no route that both devices allow: {0}")]
+    NoRoute(&'static str),
     /// The share behind this link changed or forgot the delivery asked for, so
     /// taking what it offers now may make second copies (§3.7).
     #[error("the sender no longer has that delivery")]

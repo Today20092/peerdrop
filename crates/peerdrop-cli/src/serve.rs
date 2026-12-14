@@ -17,7 +17,7 @@ use peerdrop::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::home::{self, Home, POLL, Pending, Serving};
+use crate::home::{self, Home, Network, POLL, Pending, Serving};
 use crate::reply::{Exit, Reply, Result};
 use crate::transfer::{lock, profile, received_reply, saved, sent_reply};
 
@@ -44,9 +44,8 @@ pub struct ServeArgs {
     /// The most bytes one transfer may bring
     #[arg(long, value_name = "BYTES")]
     pub max_bytes: Option<u64>,
-    /// No relay and no lookup: only peers that can reach this address directly
-    #[arg(long)]
-    pub local: bool,
+    #[command(flatten)]
+    pub network: Network,
     /// The UDP port. By default the one used last time, so links keep working
     #[arg(long)]
     pub port: Option<u16>,
@@ -60,12 +59,12 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
     home.forget_pending()?;
     let node = match args.port.or(home.last_port()) {
         // The old port may be taken by now; only an explicit one must work.
-        Some(port) => match home::start(home.key()?, args.local, Some(port)).await {
+        Some(port) => match home::start(home.key()?, args.network, Some(port)).await {
             Err(error) if args.port.is_some() => return Err(error),
-            Err(_) => home::start(home.key()?, args.local, None).await?,
+            Err(_) => home::start(home.key()?, args.network, None).await?,
             Ok(node) => node,
         },
-        None => home::start(home.key()?, args.local, None).await?,
+        None => home::start(home.key()?, args.network, None).await?,
     };
     let _nearby = match args.inbox {
         Some(_) => Some(node.nearby(true)?),

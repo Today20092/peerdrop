@@ -96,6 +96,7 @@ A link to files you share goes in the same place, and Waft fetches them.
 The reply has a `reason` that never changes its name, and the `id` of the transfer. Go on with that id. What arrived is not sent again.
 
 - `connection_lost`, `timeout` or `items_failed`: run `peerdrop retry ID`.
+- `no_route`: the `--route` of one side allows no connection between these two. Get both on the same network, or choose another route.
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
 - `user_declined`: a person said no. Stop.

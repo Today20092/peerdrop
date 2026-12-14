@@ -18,7 +18,7 @@ use peerdrop::{
 };
 use serde_json::json;
 
-use crate::home::{self, Home, Kind, Record, Stamp, now_ms, read_link};
+use crate::home::{self, Home, Kind, Network, Record, Stamp, now_ms, read_link};
 use crate::reply::{self, Exit, Reply, Result, send_end, wire_name};
 
 /// The time one connection gets to come about.
@@ -61,9 +61,8 @@ pub struct SendArgs {
     /// never makes a second copy
     #[arg(long)]
     pub id: Option<String>,
-    /// Use only the addresses in the link: no relay, no lookup
-    #[arg(long)]
-    pub local: bool,
+    #[command(flatten)]
+    pub network: Network,
     /// The PeerDrop version to speak. 2 is a draft: it can't use a link that
     /// allows access, and can't go on with a transfer that broke
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
@@ -84,9 +83,8 @@ pub struct FetchArgs {
     /// never makes a second copy
     #[arg(long)]
     pub id: Option<String>,
-    /// Use only the addresses in the link: no relay, no lookup
-    #[arg(long)]
-    pub local: bool,
+    #[command(flatten)]
+    pub network: Network,
     #[command(flatten)]
     pub trying: Trying,
 }
@@ -111,7 +109,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
         id: args.id.clone().unwrap_or_else(new_id),
         kind: Kind::Send,
         link: link.expose(),
-        local: args.local,
+        network: args.network,
         protocol: args.protocol,
         key: home::new_key(),
         created_ms: now_ms(),
@@ -170,7 +168,7 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
         id: args.id.clone().unwrap_or_else(new_id),
         kind: Kind::Fetch,
         link: link.expose(),
-        local: args.local,
+        network: args.network,
         protocol: 1,
         key: home::new_key(),
         created_ms: now_ms(),
@@ -314,7 +312,8 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
                 "created_ms": record.created_ms,
                 "outcome": record.outcome.as_deref().unwrap_or("unknown"),
                 "peer": Link::parse(&record.link).map(|l| l.peer).unwrap_or_default(),
-                "local": record.local,
+                "local": record.network.local,
+                "route": record.network.route,
             });
             match &record.into {
                 Some(into) => line["into"] = into.display().to_string().into(),
@@ -353,7 +352,11 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
 
 /// Who shows itself on this network.
 pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
-    let node = home::start(home.key()?, true, None).await?;
+    let on_this_network = Network {
+        local: true,
+        ..Network::default()
+    };
+    let node = home::start(home.key()?, on_this_network, None).await?;
     let nearby = node.nearby(false)?;
     let mut found = std::collections::BTreeMap::new();
     let watch = async {
@@ -399,7 +402,7 @@ struct Peer {
 
 impl Peer {
     async fn start(record: &Record) -> Result<Self> {
-        let node = home::start(home::parse_key(&record.key)?, record.local, None).await?;
+        let node = home::start(home::parse_key(&record.key)?, record.network, None).await?;
         let link = Link::parse(&record.link)
             .map_err(|e| Reply::fail(Exit::Failed, "link_damaged", e.to_string()))?;
         // A bare id, as `discover` gives it, is looked up on this network.

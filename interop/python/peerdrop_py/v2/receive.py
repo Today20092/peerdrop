@@ -55,10 +55,8 @@ class Serving:
         if first["type"] != "hello":
             raise Malformed("no hello")
         no_route = {"type": "decline", "reason": "route_policy"}
-        if not route.honoured(first["route_policy"]):
-            return await self.control.say(no_route)
         # Without labels, as a probe gets none either (§4.1).
-        ours = hello.ours()
+        ours = hello.ours(route_policy=self.peer.route_policy)
         self.negotiated = Negotiated(self.from_id, ours, first)
         routes = self.negotiated.routes
         if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
@@ -153,6 +151,7 @@ class Serving:
 
     async def _receive(self, offer, take, root) -> str | None:
         peer, transfer = self.peer, offer["transfer_id"]
+        peer._prune_partials(root)
         files = {i["id"]: i for i in take if i["kind"] == "file"}
         total = sum(i.get("size", 0) for i in files.values())
         limit = 2**64 - 1 if peer.max_bytes is None else peer.max_bytes
@@ -174,7 +173,7 @@ class Serving:
         inc = shared.Incoming(
             transfer, root, files, partials, {}, names, [root.drive, total], limit - total, settle
         )
-        jobs, key, who = set(), object(), "done"
+        jobs, key, who, cut_off = set(), object(), "done", False
         peer._room_held[key] = inc.held
         try:
             wants = [{"id": i["id"]} for i in take]
@@ -187,18 +186,24 @@ class Serving:
                     done=all_there.wait(),
                     cancelled=self._cancelled(offer),
                     stopped=peer.cancelled.wait(),
+                    no_route=route.lost(self.conn, self.negotiated.routes.payload_on),
                     never=self._take_streams(inc, jobs),
                     silent=stands_still(lambda: self.moved, frames.DATA),
                 )
             if who == "stopped":
                 cancel = {"type": "cancel", "transfer_id": transfer, "reason": "user_cancelled"}
                 await self.control.say(cancel)
+            if who == "no_route":
+                raise Lost
+        except Lost:
+            cut_off = True  # what arrived stays (§5.2, step 3)
+            raise
         finally:
             for job in jobs:
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
             del peer._room_held[key]
-            for partial in partials.values():
+            for partial in partials.values() if not cut_off else ():
                 partial.unlink(missing_ok=True)
             with suppress(OSError):  # others are in there, or it is gone
                 (root / rules.PARTIALS).rmdir()
@@ -257,6 +262,8 @@ class Serving:
         except ItemFailed as e:
             reason = e.reason
         except iroh.IrohError:
+            if self.conn.close_reason() is not None:
+                return None  # `_receive` learns it too, and keeps the file
             reason = "not_received"
         except OSError as e:
             reason = "storage_full" if e.errno == errno.ENOSPC else "not_saved"

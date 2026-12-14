@@ -76,10 +76,10 @@ def hello(v):
     return out
 
 
-def ours(about=None) -> dict:
+def ours(about=None, route_policy="auto") -> dict:
     """This peer's own. Without `about` it names neither this peer nor its device, as an
     acceptor needs, and both sides of a meeting by code until the code is confirmed."""
     return {
         "type": "hello", "protocol": PROTOCOL, "capabilities": capability.ours(), "limits": OURS,
-        "route_policy": "auto", **(about or {}),
+        "route_policy": route_policy, **(about or {}),
     }  # fmt: skip

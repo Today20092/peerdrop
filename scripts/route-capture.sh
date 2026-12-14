@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# Checks the route policies of PeerDrop v2 (§5) on the wire: tcpdump records
+# all that leaves two devices, from before their programs start.
+#
+# Two network namespaces, a and b, share the network 192.168.50.0/24, whose
+# router leads to the internet, and have a VPN-like tunnel 10.9.0.0/24 between
+# them. Needs Linux, root, and ip, iptables, tcpdump and internet access: the
+# controls with `auto` use n0's public relays.
+# Usage: scripts/route-capture.sh path/to/peerdrop
+set -euo pipefail
+peerdrop="$(realpath "$1")"
+room="$(mktemp -d)"
+cd "$room"
+lan=192.168.50
+failed=0
+
+cleanup() {
+    kill $(jobs -p) 2>/dev/null || true
+    for ns in a b; do
+        ip netns pids $ns 2>/dev/null | xargs -r kill 2>/dev/null || true
+        ip netns del $ns 2>/dev/null || true
+    done
+    ip link del br-pd 2>/dev/null || true
+    iptables -t nat -D POSTROUTING -s $lan.0/24 ! -d $lan.0/24 -j MASQUERADE 2>/dev/null || true
+    rm -rf "$room"
+}
+trap cleanup EXIT
+
+ip link add br-pd type bridge
+ip addr add $lan.1/24 dev br-pd
+ip link set br-pd up
+sysctl -qw net.ipv4.ip_forward=1
+iptables -t nat -A POSTROUTING -s $lan.0/24 ! -d $lan.0/24 -j MASQUERADE
+iptables -P FORWARD ACCEPT
+n=2
+for ns in a b; do
+    ip netns add $ns
+    ip link add veth-$ns type veth peer name eth0 netns $ns
+    ip link set veth-$ns master br-pd up
+    mkdir -p /etc/netns/$ns
+    # Outside, so that a question for a name counts as leaving.
+    echo "nameserver 1.1.1.1" > /etc/netns/$ns/resolv.conf
+    ip netns exec $ns sysctl -qw net.ipv6.conf.all.disable_ipv6=1
+    ip -n $ns link set lo up
+    ip -n $ns addr add $lan.$n/24 dev eth0
+    ip -n $ns link set eth0 up
+    ip -n $ns route add default via $lan.1
+    n=$((n + 1))
+done
+ip -n a tunnel add vpn0 mode ipip local $lan.2 remote $lan.3
+ip -n a addr add 10.9.0.2/24 dev vpn0
+ip -n a link set vpn0 up
+ip -n b tunnel add vpn0 mode ipip local $lan.3 remote $lan.2
+ip -n b addr add 10.9.0.3/24 dev vpn0
+ip -n b link set vpn0 up
+
+a() { ip netns exec a env PEERDROP_HOME="$room/home-a" "$peerdrop" "$@"; }
+b() { ip netns exec b env PEERDROP_HOME="$room/home-b" "$peerdrop" "$@"; }
+
+# What left a or b: not for the local network, or through the tunnel.
+outside="(ip proto 4) or (ip and not (dst net $lan.0/24 or dst net 224.0.0.0/4 or dst host 255.255.255.255))"
+# Of that, all that is not a question for a name.
+bytes_out() { # file: the bytes, without those to port 53
+    tcpdump -nr "$1" "($outside) and not port 53" -w - 2>/dev/null | wc -c
+}
+packets_out() { tcpdump -nr "$1" "$outside" 2>/dev/null | wc -l; }
+
+capture() { # name
+    for ns in a b; do
+        ip netns exec $ns tcpdump -i eth0 -Q out -U -s 128 -w "$1-$ns.pcap" 2>"$1-$ns.log" &
+    done
+    for ns in a b; do
+        until grep -q "listening on" "$1-$ns.log"; do sleep 0.05; done
+    done
+}
+stop_capture() {
+    sleep 1
+    for ns in a b; do
+        ip netns pids $ns | xargs -r -n1 sh -c 'grep -q tcpdump /proc/$0/comm && kill -INT $0' || true
+    done
+    sleep 0.5
+}
+check() { # what condition...
+    if "${@:2}"; then echo "ok    $1"; else echo "FAIL  $1"; failed=1; fi
+}
+
+block() { # up|down: the direct way between a and b, also by the router
+    for pair in "a 3" "b 2"; do
+        set -- "$1" $pair
+        ip netns exec "$2" iptables "$([ "$1" = down ] && echo -A || echo -D)" OUTPUT -d "$lan.$3" -j DROP
+        ip netns exec "$2" iptables "$([ "$1" = down ] && echo -A || echo -D)" OUTPUT -d "10.9.0.$3" -j DROP
+    done
+}
+
+serve() { # log policy: b takes every offer into b-inbox
+    rm -rf b-inbox home-b home-a
+    b serve --route "$2" --inbox b-inbox > "$1" 2>/dev/null &
+    until grep -q '"ready"' "$1"; do sleep 0.1; done
+    (
+        until grep -q '"asked"' "$1"; do sleep 0.1; done
+        id="$(grep '"asked"' "$1" | head -1 | sed 's/.*"id":"\([^"]*\)".*/\1/')"
+        b approve "$id" > /dev/null
+    ) &
+    b token create --into b-token --link-file b.secret > /dev/null
+    sed 's/#.*//' b.secret | tr -d '\n' > b.link
+    rm b.secret
+}
+stop_serve() {
+    ip netns pids b | xargs -r -n1 sh -c 'grep -q peerdrop /proc/$0/comm && kill $0' || true
+    sleep 0.5
+}
+
+head -c 1000000 /dev/urandom > small
+head -c 200000000 /dev/urandom > big
+
+echo "== control: auto is seen"
+capture auto
+serve auto.log auto
+a send small --to b.link --protocol 2 > auto.out 2>/dev/null || cat auto.out
+stop_serve; stop_capture
+check "auto: the file arrived" cmp -s small b-inbox/small
+check "auto: the capture sees a leave the network" [ "$(packets_out auto-a.pcap)" -gt 0 ]
+check "auto: the capture sees b leave the network" [ "$(packets_out auto-b.pcap)" -gt 0 ]
+
+echo "== local_only"
+capture local
+serve local.log local_only
+a send small --to b.link --protocol 2 --route local_only > local.out 2>/dev/null || cat local.out
+# A link that leads off the network, with a relay.
+peer="$(sed 's/?.*//' b.link)"
+echo "$peer?m=push&r=https%3A%2F%2Fuse1-1.relay.n0.iroh.link.%2F&a=1.1.1.1%3A4000&a=10.9.0.3%3A4000" > away.link
+a send small --to away.link --protocol 2 --route local_only --attempts 1 > away.out 2>/dev/null || true
+sleep 3
+stop_serve; stop_capture
+check "local_only: the file arrived" cmp -s small b-inbox/small
+check "local_only: the link away from here leads nowhere" grep -q '"no_route"' away.out
+for ns in a b; do
+    out="$(packets_out local-$ns.pcap)"
+    check "local_only: $ns sent $out packets outside, DNS and VPN included" [ "$out" = 0 ]
+done
+
+echo "== local_only answers nobody from outside"
+capture stranger
+serve stranger.log local_only
+port="$(sed 's/.*a=192.168.50.3%3A\([0-9]*\).*/\1/' b.link)"
+# The router puts an outside address on what a sends to b's own address.
+iptables -t nat -I POSTROUTING -s $lan.2 -m conntrack --ctorigdst 192.0.2.3 -j SNAT --to-source 198.51.100.7
+iptables -t nat -I PREROUTING -d 192.0.2.3 -j DNAT --to-destination $lan.3
+echo "$(sed 's/?.*//' b.link)?m=push&a=192.0.2.3%3A$port" > stranger.link
+a send small --to stranger.link --protocol 2 --local --attempts 1 --timeout 15s > stranger.out 2>/dev/null || true
+stop_serve; stop_capture
+seen="$(iptables -t nat -L PREROUTING -v -n | awk '/192.0.2.3/ {print $1; exit}')"
+iptables -t nat -D POSTROUTING -s $lan.2 -m conntrack --ctorigdst 192.0.2.3 -j SNAT --to-source 198.51.100.7
+iptables -t nat -D PREROUTING -d 192.0.2.3 -j DNAT --to-destination $lan.3
+check "local_only: the stranger knocked" [ "$seen" -gt 0 ]
+out="$(packets_out stranger-b.pcap)"
+check "local_only: b sent $out packets back" [ "$out" = 0 ]
+
+interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the middle of big
+    capture "$1"
+    serve "$1.log" "$3"
+    a send big --to b.link --protocol 2 --route "$2" --attempts 1 --timeout 60s > "$1.out" 2>/dev/null &
+    local sending=$!
+    until [ "$(du -sb b-inbox 2>/dev/null | cut -f1 || echo 0)" -gt 20000000 ]; do sleep 0.02; done
+    before="$(bytes_out "$1-a.pcap")"
+    block down
+    wait $sending || true
+    sleep 2
+    block up
+    part="$(find b-inbox -type f -size +1M | head -1)"
+    stop_serve; stop_capture
+    after="$(bytes_out "$1-a.pcap")"
+    # Headers only were kept, so this is far below what was sent.
+    echo "      $1: $((after - before)) bytes of headers left a after the direct way was gone"
+}
+
+echo "== control: auto goes on over a relay"
+interrupted relay auto auto
+check "auto: the capture sees the file on the relay" [ $((after - before)) -gt 200000 ]
+
+for pair in "direct_only direct_only" "auto direct_only" "direct_only auto"; do
+    set -- $pair
+    echo "== $1 to $2, and the direct way goes"
+    interrupted "direct-$1-$2" "$1" "$2"
+    check "$1 to $2: nothing of the file took a relay" [ $((after - before)) -lt 50000 ]
+    check "$1 to $2: the transfer says it did not arrive" test ! -e b-inbox/big
+    check "$1 to $2: the unfinished file stayed" test -n "$part"
+done
+
+[ $failed = 0 ] && echo "all route checks passed"
+exit $failed

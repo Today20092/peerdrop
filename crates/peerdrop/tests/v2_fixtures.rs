@@ -421,11 +421,3 @@ fn paths_and_contradictions() {
     assert!(!both(("file", "a"), ("file", "A")));
     assert!(!both(("file", "a"), ("file", "ab/c")));
 }
-
-#[test]
-fn only_a_policy_this_peer_can_keep_is_honoured() {
-    assert!(RoutePolicy::Auto.honoured());
-    assert!(RoutePolicy::DirectOnly.honoured());
-    assert!(RoutePolicy::LocalOnly.honoured());
-    assert!(!RoutePolicy::PrivateOnly.honoured());
-}

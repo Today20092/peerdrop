@@ -8,7 +8,7 @@ use iroh::endpoint::Connection;
 
 use super::client::protocol_error;
 use super::receive::{self, Run};
-use super::route::{CONTROL_PATH, reached};
+use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
 use super::{Close, Decline, Hello, Message, Negotiated, Offer, Refused, RefusedReason};
@@ -27,6 +27,7 @@ pub(crate) async fn serve(
     conn: Connection,
     host: &dyn Host,
     known: &AtomicBool,
+    route: Ours,
 ) -> Result<(), Error> {
     let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
     let mut control = opened.await.map_err(|_| Error::Timeout)??;
@@ -36,6 +37,7 @@ pub(crate) async fn serve(
         streams: Streams::new(&conn),
         host,
         known,
+        route,
     };
     let served = alone(&conn, serving.run()).await;
     if served.as_ref().is_err_and(broken) {
@@ -55,6 +57,7 @@ struct Serving<'a> {
     streams: Streams,
     host: &'a dyn Host,
     known: &'a AtomicBool,
+    route: Ours,
 }
 
 /// What became of an offer.
@@ -85,11 +88,12 @@ impl Serving<'_> {
             Message::Hello(hello) => hello,
             _ => return Err(Error::Unexpected),
         };
-        if !theirs.route_policy.honoured() {
+        if !self.route.honours(&theirs) {
             return self.decline(None, DeclineReason::RoutePolicy).await;
         }
         // Without labels, as a `probe` gets none either (§4.1).
-        let ours = Hello::ours(None);
+        let mut ours = Hello::ours(None);
+        ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
         if !reached(self.conn, CONTROL_PATH, |path| routes.control_on(path)).await {
@@ -197,6 +201,8 @@ impl Serving<'_> {
         }
         self.known.store(true, Ordering::Relaxed);
         let outcome = Run {
+            conn: self.conn,
+            routes,
             control: self.control,
             streams: &mut self.streams,
             offer,

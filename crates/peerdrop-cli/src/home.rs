@@ -10,8 +10,10 @@ use std::time::Duration;
 use data_encoding::HEXLOWER;
 use peerdrop::link::Link;
 use peerdrop::state::{Files, State};
+use peerdrop::v2::RoutePolicy;
 use peerdrop::{Canceller, Node, NodeOptions, check_id};
-use serde::de::DeserializeOwned;
+use serde::de::value::Error as ValueError;
+use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Serialize};
 
 use crate::reply::{Exit, Reply, Result};
@@ -30,7 +32,8 @@ pub struct Record {
     pub kind: Kind,
     /// The link, with its secret.
     pub link: String,
-    pub local: bool,
+    #[serde(flatten)]
+    pub network: Network,
     /// The PeerDrop version it goes by.
     #[serde(default = "version_1")]
     pub protocol: u8,
@@ -309,12 +312,32 @@ pub fn parse_key(text: &str) -> Result<[u8; 32]> {
     })
 }
 
-/// Starts a peer. `local` keeps off every public relay and lookup.
-pub async fn start(key: [u8; 32], local: bool, port: Option<u16>) -> Result<Node> {
+/// Where a transfer may go.
+#[derive(Debug, Clone, Copy, Default, clap::Args, Serialize, Deserialize)]
+pub struct Network {
+    /// Use no relay and no lookup: only the addresses in the link
+    #[arg(long)]
+    pub local: bool,
+    /// Which routes to allow. `direct_only`: never over a relay. `local_only`:
+    /// only on this local network, not over a VPN. `private_only`: no public
+    /// relay or lookup
+    #[arg(long, value_name = "POLICY", default_value = "auto", value_parser = route)]
+    #[serde(default)]
+    pub route: RoutePolicy,
+}
+
+fn route(text: &str) -> std::result::Result<RoutePolicy, String> {
+    RoutePolicy::deserialize(IntoDeserializer::<ValueError>::into_deserializer(text))
+        .map_err(|_| "one of auto, direct_only, local_only, private_only".into())
+}
+
+/// Starts a peer.
+pub async fn start(key: [u8; 32], network: Network, port: Option<u16>) -> Result<Node> {
     let options = NodeOptions {
         key: Some(key),
-        internet: !local,
+        internet: !network.local,
         port,
+        route_policy: network.route,
     };
     Ok(Node::start(options).await?)
 }
