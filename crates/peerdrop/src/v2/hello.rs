@@ -1,12 +1,11 @@
 //! The greeting (§4.1).
 
-use serde::de::IntoDeserializer;
-use serde::de::value::Error as ValueError;
+use data_encoding::HEXLOWER;
 use serde::{Deserialize, Serialize};
 
 use super::frame::object;
-use super::identity::shown;
 use super::{Labels, Limits, PROTOCOL, RoutePolicy, capability};
+use crate::token::random;
 use crate::wire::{DeviceKind, Profile, valid_digest};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,44 +44,41 @@ impl Hello {
             capabilities: capability::ours(),
             limits: Limits::OURS,
             route_policy: RoutePolicy::Auto,
-            challenge: None,
+            // For `token`, and new for every session (§8.3).
+            challenge: Some(HEXLOWER.encode(&random::<32>())),
         }
     }
 
     /// How the peer describes itself, fit to show.
     #[must_use]
     pub fn labels(&self) -> Labels {
-        let kind = |kind: &str| {
-            let kind = IntoDeserializer::<ValueError>::into_deserializer(kind);
-            DeviceKind::deserialize(kind).unwrap_or_default()
-        };
-        Labels {
-            app: shown(self.app.as_ref()),
-            app_version: shown(self.app_version.as_ref()),
-            device_name: shown(self.device_name.as_ref()),
-            device_kind: self.device_kind.as_deref().map(kind),
-        }
+        let names = [&self.app, &self.app_version, &self.device_name];
+        Labels::shown(names, self.device_kind.as_deref())
     }
 
     pub(crate) fn valid(&self) -> bool {
         let has = |capability| self.capabilities.iter().any(|c| c == capability);
-        let short = |text: &Option<String>, most| {
-            let text = text.as_ref();
-            text.is_none_or(|text| text.chars().count() <= most)
-        };
-        let capability = |c: &String| (1..=64).contains(&c.chars().count());
+        let names = [&self.app, &self.app_version, &self.device_name];
         self.protocol == PROTOCOL
-            && [&self.app, &self.app_version, &self.device_name]
-                .iter()
-                .all(|text| short(text, 256))
-            && short(&self.device_kind, 64)
-            && self.capabilities.len() <= 64
-            && self.capabilities.iter().all(capability)
+            && described(names, self.device_kind.as_ref(), &self.capabilities)
             && self.limits.valid()
             && self.challenge.as_deref().is_none_or(valid_digest)
             && (!has(capability::TOKEN) || self.challenge.is_some())
             && (!has(capability::MULTI_TRANSFER) || self.limits.max_concurrent_transfers.is_some())
     }
+}
+
+/// Whether a peer describes itself within the lengths of §4.1.
+pub(super) fn described(
+    names: [&Option<String>; 3],
+    kind: Option<&String>,
+    capabilities: &[String],
+) -> bool {
+    let len = |text: &String| text.chars().count();
+    names.into_iter().flatten().all(|name| len(name) <= 256)
+        && kind.is_none_or(|kind| len(kind) <= 64)
+        && capabilities.len() <= 64
+        && capabilities.iter().all(|c| (1..=64).contains(&len(c)))
 }
 
 fn kind_name(kind: DeviceKind) -> &'static str {

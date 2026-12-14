@@ -11,7 +11,8 @@ use n0_future::boxed::BoxFuture;
 use tokio::sync::watch;
 
 use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT, follow};
-use crate::delivery::{Key, Record, Side};
+use crate::counted::Counted;
+use crate::delivery::{Key, Record, Reservation, Side};
 use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
 use crate::state::{State, lock};
@@ -52,6 +53,13 @@ pub struct Incoming {
     /// knows a code this peer opened (v2 §11.2). It may then come from any
     /// network. Always `None` unless [`Host::short_code`] turned that on.
     pub met_by_code: Option<String>,
+    /// What this peer keeps of the sender, if the two are paired (v2 §11.3). It
+    /// may then come from any network, and gives no access: ask the person.
+    /// Always `None` over v1.
+    pub paired: Option<v2::PairedPeer>,
+    /// A paired peer that has the sender's name with another key. Warn the
+    /// person. Always `None` over v1.
+    pub key_changed: Option<v2::PairedPeer>,
     /// The connection, for where the peer is.
     pub conn: Connection,
     pub(crate) nearby: bool,
@@ -129,7 +137,8 @@ pub trait Host: Send + Sync + 'static {
     fn state(&self) -> &Arc<State>;
 
     /// How this peer shows itself to `peer`; `None` hides it (§3.2). `nearby`
-    /// is as in [`Incoming::is_nearby`].
+    /// is as in [`Incoming::is_nearby`]. A host that hides from strangers still
+    /// shows itself to a peer of [`State::paired`] (v2 §10.2).
     fn profile(&self, peer: &str, nearby: bool) -> Option<Profile>;
 
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
@@ -141,6 +150,34 @@ pub trait Host: Send + Sync + 'static {
     /// cryptography has had no outside review, so only a person turns it on.
     fn short_code(&self) -> bool {
         false
+    }
+
+    /// Whether peers may pair with this one now, and how (v2 §11.3). Only a
+    /// person turns it on, for a few minutes: the cryptography of the codes has
+    /// had no outside review.
+    fn pairing(&self) -> Option<v2::PairBy> {
+        None
+    }
+
+    /// `peer` knows the code, and its person sees this `number`. Show it here
+    /// too. [`pair`](Self::pair) asks once that person said yes.
+    fn pairing_number(&self, peer: &str, number: &str) {
+        let _ = (peer, number);
+    }
+
+    /// Asks the person whether to pair. The answer holds how this peer shows
+    /// itself to the other one. Dropped when the other peer gives up meanwhile.
+    fn pair(
+        &self,
+        request: v2::PairRequest,
+    ) -> BoxFuture<Result<(Profile, v2::PairAs), DeclineReason>> {
+        let _ = request;
+        Box::pin(async { Err(DeclineReason::Unauthorized) })
+    }
+
+    /// The peer is paired now.
+    fn paired(&self, peer: v2::PairedPeer) {
+        let _ = peer;
     }
 
     /// An offer the host took could not start: its destination had no room.
@@ -386,7 +423,11 @@ impl Serving<'_> {
 
     async fn probe(&mut self) -> Result<(), Error> {
         let nearby = find_local_path(&mut self.nearby).await;
-        let answer = match self.host.profile(&self.peer, nearby) {
+        let shown = match self.unpaired()? {
+            true => None,
+            false => self.host.profile(&self.peer, nearby),
+        };
+        let answer = match shown {
             Some(profile) => Message::Profile {
                 protocol: PROTOCOL,
                 profile,
@@ -399,7 +440,16 @@ impl Serving<'_> {
         self.control.say(&answer).await
     }
 
+    /// Whether the person ended the trust in this peer over v2 (v2 §11.3).
+    fn unpaired(&self) -> Result<bool, Error> {
+        let known = self.host.state().peer(&self.peer)?;
+        Ok(known.is_some_and(|p| p.trust == v2::Trust::Revoked))
+    }
+
     fn profile(&self) -> Option<Profile> {
+        if self.unpaired().unwrap_or(true) {
+            return None;
+        }
         self.host.profile(&self.peer, *self.nearby.borrow())
     }
 
@@ -444,6 +494,9 @@ impl Serving<'_> {
             Ok(token) => token,
             Err(reason) => return Ok(Err(reason)),
         };
+        if token.is_none() && self.unpaired()? {
+            return Ok(Err(DeclineReason::Unauthorized));
+        }
         let state = self.host.state().clone();
         let delivery = offer.delivery();
         let key = Key::new(Side::Receiver, &self.peer, delivery);
@@ -453,7 +506,9 @@ impl Serving<'_> {
         if self.revoked(token.as_ref())? {
             return Ok(Err(DeclineReason::TokenInvalid));
         }
-        let reserved = token.as_ref().map(|token| state.reserve(token, &key));
+        let mut take = offer.items.clone();
+        take.retain(receive::acceptable);
+        let reserved = token.as_ref().map(|t| state.reserve(t, &key, &take));
         let mut reserved = match reserved.transpose() {
             Ok(reserved) => reserved,
             Err(reason) => return Ok(Err(reason)),
@@ -471,12 +526,7 @@ impl Serving<'_> {
             result.filter(|r| r.arrived()).cloned()
         };
         let arrived: Vec<_> = offer.items.iter().filter_map(here).collect();
-        let mut take: Vec<Item> = offer
-            .items
-            .iter()
-            .filter(|i| receive::acceptable(i) && here(i).is_none())
-            .cloned()
-            .collect();
+        take.retain(|item| here(item).is_none());
         if take.is_empty() {
             if arrived.is_empty() {
                 return Ok(Err(DeclineReason::Unsupported));
@@ -501,6 +551,8 @@ impl Serving<'_> {
             already_here: arrived.len(),
             token: token.clone(),
             met_by_code: None,
+            paired: None,
+            key_changed: None,
             conn: self.conn.clone(),
             nearby,
         };
@@ -524,8 +576,12 @@ impl Serving<'_> {
         let token_id = token.as_ref().map(Token::id);
         let mut journal = state.journal(&key, &self.peer, delivery, &offer.items, scope)?;
         if let Some(reserved) = &mut reserved {
-            reserved.spend()?;
+            reserved.spend(&take)?;
         }
+        let counted = Counted {
+            inner: &*accepted.destination,
+            allowance: reserved.as_ref().and_then(Reservation::allowance),
+        };
         self.known.store(true, Ordering::Relaxed);
         let canceller = Canceller::default();
         let resume = self.can(capability::RESUME);
@@ -536,7 +592,7 @@ impl Serving<'_> {
                 control: &mut self.control,
                 offer,
                 take: &take,
-                destination: &*accepted.destination,
+                destination: &counted,
                 journal: &mut journal,
                 resume,
                 cancel: canceller.token(),
@@ -603,6 +659,9 @@ impl Serving<'_> {
             Ok(token) => token,
             Err(reason) => return Ok(Err(reason)),
         };
+        if token.is_none() && self.unpaired()? {
+            return Ok(Err(DeclineReason::Unauthorized));
+        }
         let state = self.host.state().clone();
         let sharing = self.host.share(self.peer.clone(), token.clone());
         let outgoing = match self.ask(sharing, token.as_ref()).await {
@@ -631,7 +690,7 @@ impl Serving<'_> {
         if self.revoked(token.as_ref())? {
             return Ok(Err(DeclineReason::TokenInvalid));
         }
-        let reserved = token.as_ref().map(|token| state.reserve(token, &key));
+        let reserved = token.as_ref().map(|t| state.reserve(t, &key, &items));
         let mut reserved = match reserved.transpose() {
             Ok(reserved) => reserved,
             Err(reason) => return Ok(Err(reason)),
@@ -642,7 +701,9 @@ impl Serving<'_> {
                 let token = token_id.clone();
                 journal = Some(state.journal(&key, &self.peer, &delivery, &items, token)?);
                 if let Some(reserved) = &mut reserved {
-                    reserved.spend()?;
+                    // shortcut: all of the share, also if the receiver leaves
+                    // items out; count its `accept` once that choice matters.
+                    reserved.spend(&items)?;
                 }
             }
             Ok(())
@@ -710,19 +771,21 @@ enum Asked<T> {
 
 /// Resolves when this side cancels, or when the token is revoked, which also
 /// stops what it started (§3.4).
-async fn stopped(state: &State, token: Option<&str>, cancel: &Cancel) {
-    let revoked = async {
-        let Some(token) = token else {
-            return std::future::pending().await;
-        };
-        // shortcut: asks the store once a second, as another process may have
-        // revoked it; watch the store if that ever costs too much.
-        while !matches!(state.token(token), Ok(None)) {
-            n0_future::time::sleep(Duration::from_secs(1)).await;
-        }
-    };
+pub(crate) async fn stopped(state: &State, token: Option<&str>, cancel: &Cancel) {
     tokio::select! {
-        () = revoked => {}
+        () = revoked(state, token) => {}
         () = cancel.cancelled() => {}
+    }
+}
+
+/// Resolves once the token is revoked; never without one.
+pub(crate) async fn revoked(state: &State, token: Option<&str>) {
+    let Some(token) = token else {
+        return std::future::pending().await;
+    };
+    // shortcut: asks the store once a second, as another process may have
+    // revoked it; watch the store if that ever costs too much.
+    while !matches!(state.token(token), Ok(None)) {
+        n0_future::time::sleep(Duration::from_secs(1)).await;
     }
 }

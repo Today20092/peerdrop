@@ -18,9 +18,9 @@ pub const REGISTRY: [(&str, bool); 7] = [
     // §7.4, §7.5
     (BAO_RANGES, false),
     // §6.5
-    (PAGED_MANIFEST, false),
+    (PAGED_MANIFEST, true),
     // §8.2, §8.3
-    (TOKEN, false),
+    (TOKEN, true),
     // §6.9
     (FETCH, false),
     // §9.5
@@ -30,6 +30,9 @@ pub const REGISTRY: [(&str, bool); 7] = [
 /// An experiment (§11.2), so it is not in the registry: only a peer whose
 /// person turned it on lists it.
 pub const X_SHORT_CODE: &str = "x-short-code";
+
+/// Pairing (§11.3), as much of an experiment.
+pub const X_PAKE_PAIR: &str = "x-pake-pair";
 
 /// What this peer lists in its `hello`.
 pub(crate) fn ours() -> Vec<String> {

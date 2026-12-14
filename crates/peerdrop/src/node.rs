@@ -7,14 +7,15 @@ use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
-    BindOpts, Builder, Connection, IncomingAddr, PortmapperConfig, QuicTransportConfig, presets,
+    BindOpts, Builder, ConnectError, ConnectingError, Connection, ConnectionError, IncomingAddr,
+    PortmapperConfig, QuicTransportConfig, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use n0_future::{StreamExt, join_all};
 use noq_proto::congestion::Bbr3Config;
 
 use crate::ALPN;
-use crate::client::Session;
+use crate::client::{Probed, Session};
 use crate::control::Error;
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
@@ -210,7 +211,7 @@ impl Node {
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
-        v2::Session::open_on(conn, profile, self.route.clone()).await
+        v2::Session::open_on(conn, self.id(), profile, self.route.clone()).await
     }
 
     async fn dial_v2(&self, link: &Link, within: Duration) -> Result<Connection, Error> {
@@ -238,6 +239,54 @@ impl Node {
     ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
         v2::Session::open_by_code(conn, &self.id(), state, code, self.route.clone()).await
+    }
+
+    /// Asks who is behind `link`, over PeerDrop v2, without starting anything
+    /// (v2 §10.2). `None`: it hides. What it says of itself proves nothing.
+    pub async fn probe_v2(&self, link: &Link, within: Duration) -> Result<Option<Probed>, Error> {
+        v2::probe(&self.dial(link, within, v2::ALPN).await?).await
+    }
+
+    /// Starts to pair with the peer behind `link` (v2 §11.3): with the `code`
+    /// that it shows, or without one if this person scanned `link` from its
+    /// screen. A link that came in another way proves nobody.
+    ///
+    /// Experimental: the cryptography of the code has had no outside review.
+    /// Use it only where a person turned it on.
+    pub async fn pair(
+        &self,
+        link: &Link,
+        within: Duration,
+        state: &State,
+        code: Option<&v2::Code>,
+    ) -> Result<v2::Pairing, Error> {
+        let conn = self.dial_v2(link, within).await?;
+        v2::Pairing::open(conn, &self.id(), link, state, code, self.route.clone()).await
+    }
+
+    /// Asks a paired peer who it is now. It answers also when it hides from
+    /// everyone else.
+    pub async fn probe_paired(
+        &self,
+        state: &State,
+        peer: &str,
+        within: Duration,
+    ) -> Result<Option<Probed>, Error> {
+        self.probe_v2(&trusted(state, peer)?.1, within).await
+    }
+
+    /// Connects to a paired peer, by its id and where it was last. What is sent
+    /// stops when the peer is unpaired.
+    pub async fn connect_paired(
+        &self,
+        state: &Arc<State>,
+        peer: &str,
+        within: Duration,
+        profile: &Profile,
+    ) -> Result<v2::Session, Error> {
+        let (paired, link) = trusted(state, peer)?;
+        let session = self.connect_v2(&link, within, Some(profile)).await?;
+        Ok(session.with_trust(state, paired))
     }
 
     /// What this peer may use to reach another (§5.1 of v2).
@@ -297,20 +346,23 @@ impl Node {
         // Nothing of the link is left, so what fails is at most the lookup.
         let nowhere = policy == RoutePolicy::PrivateOnly && addr.is_empty();
         let connecting = self.endpoint.connect(addr, alpn);
-        let conn = tokio::time::timeout(within, connecting)
-            .await
-            .map_err(|_| match policy {
-                RoutePolicy::DirectOnly => Error::NoRoute(
-                    "`direct_only` uses no relay, and the other device did not answer directly. \
-                     Two devices behind routers need the same network, IPv6 or a forwarded port",
-                ),
-                RoutePolicy::PrivateOnly => NOT_BY_THE_LIST,
-                _ => Error::Timeout,
-            })?
-            .map_err(|e| match nowhere {
-                true => NOT_BY_THE_LIST,
-                false => Error::connection(e),
-            })?;
+        let conn = match tokio::time::timeout(within, connecting).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(error)) if !nowhere && !unanswered(&error) => {
+                return Err(Error::connection(error));
+            }
+            _ => {
+                return Err(match policy {
+                    RoutePolicy::DirectOnly => Error::NoRoute(
+                        "`direct_only` uses no relay, and the other device did not answer \
+                         directly. Two devices behind routers need the same network, IPv6 or a \
+                         forwarded port",
+                    ),
+                    RoutePolicy::PrivateOnly => NOT_BY_THE_LIST,
+                    _ => Error::Timeout,
+                });
+            }
+        };
         self.stay_local(&conn);
         Ok(conn)
     }
@@ -380,6 +432,33 @@ impl Node {
         }
         self.endpoint.close().await;
     }
+}
+
+/// The paired `peer`, and where to dial it. The call reaches this key or nobody.
+fn trusted(state: &State, peer: &str) -> Result<(v2::PairedPeer, Link), Error> {
+    let paired = state.paired(peer)?;
+    let paired = paired.ok_or_else(|| Error::Invalid("that peer is not paired".into()))?;
+    let link = paired.link()?;
+    Ok((paired, link))
+}
+
+/// Whether QUIC gave up on a silent peer, which it does after 30 s: there was
+/// no connection that could be lost.
+fn unanswered(error: &ConnectError) -> bool {
+    use ConnectionError::TimedOut;
+    matches!(
+        error,
+        ConnectError::Connection {
+            source: TimedOut,
+            ..
+        } | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError {
+                source: TimedOut,
+                ..
+            },
+            ..
+        }
+    )
 }
 
 const NOT_BY_THE_LIST: Error = Error::NoRoute(
@@ -557,6 +636,42 @@ mod tests {
                 }
             };
             assert_eq!(called, looks, "{route_policy:?}, internet: {internet}");
+            node.close().await;
+        }
+    }
+
+    /// QUIC gives up after 30 s by itself, which may be before `within` ends.
+    #[tokio::test]
+    async fn silence_has_one_reason_whichever_clock_ends_first() {
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = SecretKey::generate().public();
+        let link = format!(
+            "peerdrop://v1/{peer}?m=push&a={}",
+            silent.local_addr().unwrap()
+        );
+        let link = Link::parse(&link).unwrap();
+        for route_policy in [
+            RoutePolicy::Auto,
+            RoutePolicy::DirectOnly,
+            RoutePolicy::PrivateOnly,
+        ] {
+            let options = NodeOptions {
+                route_policy,
+                ..NodeOptions::default()
+            };
+            let node = Node::start(options).await.unwrap();
+            // Nothing will answer, so the waits need not be real.
+            tokio::time::pause();
+            for within in [1, 60] {
+                let dialled = node.dial(&link, Duration::from_secs(within), v2::ALPN);
+                let error = dialled.await.unwrap_err();
+                let told = match route_policy {
+                    RoutePolicy::Auto => matches!(error, Error::Timeout),
+                    _ => matches!(error, Error::NoRoute(_)),
+                };
+                assert!(told, "{route_policy:?}, {within} s: {error}");
+            }
+            tokio::time::resume();
             node.close().await;
         }
     }

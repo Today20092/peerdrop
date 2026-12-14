@@ -245,7 +245,8 @@
       "rule": "An offer with a proof is never read as one without it",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
-        "scenario.a_proof_is_never_ignored"
+        "scenario.a_proof_is_never_ignored",
+        "scenario.a_proof_without_the_capability"
       ]
     },
     {
@@ -471,8 +472,30 @@
       "rule": "Pages are acknowledged, and checked as a whole before a person is asked. Results come in pages too",
       "capability": "paged_manifest",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
-      "checks": [],
-      "later": "#28"
+      "checks": [
+        "scenario.an_offer_in_pages",
+        "scenario.a_manifest_of_*",
+        "scenario.a_later_page_*",
+        "scenario.a_page_with_more_items_than_agreed",
+        "scenario.a_proof_on_a_manifest_is_never_ignored",
+        "scenario.a_token_opens_its_folder_to_an_offer_in_pages",
+        "scenario.a_token_is_proved_on_the_first_page",
+        "scenario.a_cancel_between_two_pages",
+        "scenario.a_cut_manifest_goes_on_*",
+        "scenario.another_peer_never_hears_of_a_cut_manifest",
+        "scenario.a_retry_in_pages_names_every_item",
+        "scenario.files_are_sent_in_pages",
+        "scenario.no_page_is_sent_that_the_receiver_has",
+        "scenario.a_decline_between_two_pages",
+        "scenario.an_acknowledgement_of_*",
+        "scenario.an_accept_without_pages",
+        "scenario.an_accept_of_other_items",
+        "scenario.an_accept_that_starts_with_page_1",
+        "scenario.an_accept_out_of_order",
+        "scenario.a_page_of_results_that_never_comes",
+        "scenario.a_result_that_is_not_in_any_page",
+        "scenario.a_cancel_while_pages_are_sent"
+      ]
     },
     {
       "id": "progress.advice",
@@ -618,7 +641,7 @@
       "capability": "fetch",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [],
-      "later": "#17"
+      "later": "`fetch` over v2 is not built, and no ticket has it yet"
     },
     {
       "id": "data.header",
@@ -740,18 +763,31 @@
       "capability": "token",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [
-        "vector.proof.*"
-      ],
-      "later": "#17"
+        "vector.proof.*",
+        "scenario.a_token_is_not_dropped_for_a_richer_peer",
+        "scenario.a_proof_is_for_one_operation",
+        "scenario.a_proof_is_not_good_twice",
+        "scenario.a_pull_token_does_not_push"
+      ]
     },
     {
       "id": "token.limits",
       "section": "§8.4",
       "rule": "Expiry, revoking, the bound peer, uses and bytes hold, also after a crash",
       "capability": "token",
-      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
-      "checks": [],
-      "later": "#17"
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_token_opens_its_folder",
+        "scenario.an_expired_token",
+        "scenario.a_revoked_token",
+        "scenario.a_token_revoked_between_two_pages",
+        "scenario.a_revoked_token_does_not_go_on",
+        "scenario.revoking_*",
+        "scenario.a_use_is_one_delivery",
+        "scenario.a_declined_offer_gives_the_use_back",
+        "scenario.a_cut_push_goes_on_for_the_same_use",
+        "tokens.*"
+      ]
     },
     {
       "id": "token.storage",
@@ -760,7 +796,7 @@
       "capability": "token",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Read the file's permissions on each system (#17)"
+      "by_hand": "Read the file's permissions on each system"
     },
     {
       "id": "receive.strangers",

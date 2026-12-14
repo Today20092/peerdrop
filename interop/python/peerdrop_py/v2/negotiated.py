@@ -1,6 +1,9 @@
 """What two hellos make: the one place that says what a session may do."""
 
-from . import hello, identity, route
+from ..rules import Declined, Malformed
+from . import frames, hello, identity, route
+
+NO_ROUTE = "no route that both devices allow"
 
 
 class Unsupported(Exception):
@@ -31,3 +34,17 @@ class Negotiated:
         """Stops an operation that needs it. Ask before its offer or fetch (§4.4)."""
         if not self.has(capability):
             raise Unsupported(f"the other peer does not support {capability}")
+
+
+async def greet(conn, control, ours) -> Negotiated:
+    """The initiator says the hello `ours`. Returns what it makes with the other one."""
+    await control.say(ours)
+    theirs = await control.hear(frames.FIRST_MESSAGE)
+    if theirs["type"] == "decline" and "transfer_id" not in theirs:
+        raise Declined(theirs["reason"])
+    if theirs["type"] != "hello":
+        raise Malformed("no hello")
+    negotiated = Negotiated(conn.remote_id().to_bytes().hex(), ours, theirs)
+    if not await route.reached(conn, route.CONTROL_PATH, negotiated.routes.control_on):
+        raise Unsupported(NO_ROUTE)
+    return negotiated

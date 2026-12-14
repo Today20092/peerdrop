@@ -3,10 +3,11 @@
 #![allow(clippy::unwrap_used)]
 
 use peerdrop::link::{Link, Mode as LinkMode};
-use peerdrop::token::Secret;
+use peerdrop::token::{Operation, Secret};
 use peerdrop::v2::{
-    BAO_CHUNK_LOG, DataHeader, Direct, FrameLimits, Frames, GREETING, Hello, Item, Limits, Message,
-    Mode, Negotiated, PathKind, RoutePolicy, Services, capability, fingerprint, link,
+    BAO_CHUNK_LOG, DataHeader, Direct, Direction, FrameLimits, Frames, GREETING, Hello, Item,
+    Limits, Message, Mode, Negotiated, PathKind, Proof, RoutePolicy, Services, capability,
+    fingerprint, link, token_id,
 };
 use peerdrop::wire::{DeclineReason, WireError};
 use serde_json::{Value, json};
@@ -37,30 +38,29 @@ fn read(frame: &[u8]) -> Result<Message, WireError> {
     Ok(message.expect("a whole frame"))
 }
 
-/// What this peer does not have (§4.3).
-fn needs_a_capability(message: &Value) -> bool {
-    const TYPES: [&str; 6] = [
-        "profile",
-        "manifest_ack",
-        "fetch",
-        "range_request",
-        "delivery_check",
-        "delivery_status",
+/// The capabilities that a message needs (§4.3), of those that are here.
+fn needs(message: &Value) -> Vec<&'static str> {
+    let kind = text(message, "type");
+    let paged = kind == "manifest_ack" || !message["page_index"].is_null();
+    let delivery = ["delivery_check", "delivery_status"].contains(&kind);
+    let pause = kind == "pause" || !message["item_ids"].is_null();
+    let needs = [
+        ("paged_manifest", paged),
+        ("delivery", delivery),
+        ("pause", pause),
     ];
-    const FIELDS: [&str; 5] = [
-        "manifest",
-        "page_index",
-        "first_item",
-        "snapshot_blake3",
-        "total_pages",
-    ];
+    let needs = needs.into_iter().filter(|(_, needed)| *needed);
+    needs.map(|(name, _)| name).collect()
+}
+
+/// What needs a capability that is not here.
+fn is_not_here(message: &Value) -> bool {
+    const TYPES: [&str; 2] = ["fetch", "range_request"];
     let ranges = |items: &Value| {
         let mut items = items.as_array().into_iter().flatten();
         items.any(|i| !i["ranges"].is_null())
     };
-    TYPES.contains(&text(message, "type"))
-        || FIELDS.iter().any(|field| !message[field].is_null())
-        || ranges(&message["items"])
+    TYPES.contains(&text(message, "type")) || ranges(&message["items"])
 }
 
 /// `message` as it is written again: without `null`s and unknown fields, and
@@ -89,11 +89,12 @@ fn control_messages() {
     for case in list(&all, "valid") {
         let (name, message) = (text(case, "name"), &case["message"]);
         let read = read(&hex(case, "frame_hex"));
-        if needs_a_capability(message) {
+        if is_not_here(message) {
             assert_eq!(read, Err(WireError::Malformed), "{name}");
             continue;
         }
         let read = read.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(read.needs(), needs(message), "{name}");
         let again = read.frame(FrameLimits::of(&Limits::OURS)).unwrap();
         let again: Value = serde_json::from_slice(&again[4..]).unwrap();
         // Codes and kinds of a later version read as their fallback.
@@ -132,12 +133,12 @@ fn control_messages() {
         let message = &case["message"];
         match Message::parse(message.to_string().as_bytes()) {
             // Known, so that it can be answered: never as an offer without it.
-            Ok(Message::Offer(offer)) => {
+            Ok(Message::Offer(offer)) if case["capability"] == "token" => {
                 assert_eq!(case["result"], "token_invalid");
                 assert!(offer.auth.is_some());
             }
             // This peer knows it, and `session` refuses it from one that does not.
-            Ok(known) => assert_eq!(known.needs(), [text(case, "capability")]),
+            Ok(known) => assert!(known.needs().contains(&text(case, "capability"))),
             // A `fetch` has no answer either, as nothing can be fetched.
             read => assert_eq!(read, Err(WireError::Malformed), "{message}"),
         }
@@ -450,6 +451,40 @@ fn paths_and_contradictions() {
                 assert_eq!(got, wrong, "{case}");
             }
         }
+    }
+}
+
+#[test]
+fn token_proofs() {
+    let all = load("tokens-v2");
+    let secret = Secret::parse(text(&all, "token")).unwrap();
+    assert_eq!(token_id(&secret), text(&all, "token_id"));
+    let mac = |case: &Value| {
+        let proof = Proof {
+            challenge: text(case, "challenge"),
+            issuer: text(case, "issuer"),
+            holder: text(case, "holder"),
+            direction: match text(case, "direction") {
+                "initiator_to_acceptor" => Direction::InitiatorToAcceptor,
+                _ => Direction::AcceptorToInitiator,
+            },
+            operation: match text(case, "operation") {
+                "offer" => Operation::Offer,
+                _ => Operation::Fetch,
+            },
+            stream: case["stream_id"].as_u64().unwrap(),
+            transfer_id: text(case, "transfer_id"),
+        };
+        proof.auth(&secret).unwrap().mac
+    };
+    for case in list(&all, "proofs") {
+        assert_eq!(mac(case), text(case, "mac"));
+    }
+    for case in list(&all, "wrong") {
+        assert_ne!(mac(case), text(case, "mac"), "{}", text(case, "name"));
+    }
+    for not_one in list(&all, "not_tokens") {
+        assert!(Secret::parse(not_one.as_str().unwrap()).is_err());
     }
 }
 

@@ -52,14 +52,17 @@ class Admitted(NamedTuple):
     password: bytes
 
 
-class Codes:
-    """The records of one home. Nothing in here waits, so on one event loop each step is whole.
+class Records:
+    """Small records of one home, a file each. Nothing in here waits, so on one event loop each step
+    is whole.
 
     shortcut: one process per home; lock the folder before two share one.
     """
 
+    kind: str  # the name of their folder
+
     def __init__(self, home: Path):
-        self.folder = home / "codes"
+        self.folder = home / self.kind
 
     def _read(self, name) -> dict | None:
         with suppress(FileNotFoundError):
@@ -83,6 +86,12 @@ class Codes:
                 os.fsync(folder)
             finally:
                 os.close(folder)
+
+
+class Codes(Records):
+    """The codes that are open, and those that this peer tried."""
+
+    kind = "codes"
 
     def open(self, extension: str, lifetime: float, taken=frozenset()) -> Code:
         """Makes a code for one meeting, that works for `lifetime` seconds but at most an hour.

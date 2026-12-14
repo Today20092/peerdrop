@@ -118,7 +118,7 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | `offer` to `accept` or `decline`: a person decides | 5 min |
 | Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
 | The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
-| Data that should arrive but does not | 60 s |
+| Data that should arrive but does not, also the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
 | No change in any item, whatever `progress` says | 10 min |
 | `cancel` or `pause` to `complete` | 15 s |
 
@@ -152,7 +152,7 @@ The first message on control stream 0, once from each side. The initiator sends 
     "max_control_bytes": 65536,
     "max_list_bytes": 2097152,
     "max_items_per_page": 10000,
-    "max_total_items": 10000,
+    "max_total_items": 250000,
     "max_concurrent_streams": 4,
     "max_path_bytes": 1024,
     "max_file_bytes": null
@@ -173,7 +173,7 @@ The first message on control stream 0, once from each side. The initiator sends 
 
 `device_kind` is `desktop`, `phone`, `tablet`, `web`, `cli`, `service` or `other`. Anything else reads as `other`.
 
-**Labels are private.** An acceptor MUST leave all four out, unless it would also answer this peer's `probe` with `profile` (§10.2). During pairing or a meeting by code (§11.2), **both** sides MUST leave them out until the code is confirmed.
+**Labels are private.** An acceptor MUST leave all four out, unless it would also answer this peer's `probe` with `profile` (§10.2). In a pairing (§11.3) or a meeting by code (§11.2), **both** sides MUST leave them out of their `hello`s. Paired devices learn them from `x-pair` later.
 
 The acceptor MAY answer `hello` with `decline` in place of its own `hello`: `"route_policy"`, `"busy"`, `"unauthorized"` or `"unsupported"`. The initiator then closes.
 
@@ -423,7 +423,7 @@ An item that is left out gets no data. It is `"skipped"`, unless an earlier atte
 }
 ```
 
-`decline` refuses an `offer`, a page of it, a `fetch` or a `hello`. `transfer_id` is left out only for a `hello`, and in a meeting by code (§11.2).
+`decline` refuses an `offer`, a page of it, a `fetch` or a `hello`. `transfer_id` is left out only for a `hello`, and in a meeting by code (§11.2) or a pairing (§11.3).
 
 | Reason | Meaning | Try again without a person? |
 | --- | --- | --- |
@@ -496,15 +496,16 @@ opt(n) = 0x00 if the field is left out or null, else 0x01 || u64(n)
 
 - `next_item` is how many items, from the first one, it holds now. Usually that is the end of this page.
 - The sender waits for each `manifest_ack`. Then it sends the page that holds item `next_item`, and skips any before it. At `next_item` = `total_items` there are no more pages, and the state is **Offered**.
+- `page_index` names the page in this attempt. After an ack that jumps ahead, the next page is not `page_index` + 1. Only the ack of page 0 may jump.
 - **Resuming a manifest:** a receiver that holds items of the same `peer_id`, `delivery_id`, `snapshot_blake3` and `total_items` from an attempt that broke off MAY answer page 0 with a larger `next_item`. A page may then start before `next_item`, also because the page size changed; the receiver passes over the items it has. The manifest is still checked against the digest as a whole.
 - `decline` is allowed in place of any `manifest_ack`, and `cancel` from the sender at any time.
 
 **Check everything before you ask anyone.** The receiver checks all pages before it asks a person, reserves room or sends `accept`. It keeps pages in bounded temporary storage, not all in memory. On any of these it answers `decline` with `"manifest_invalid"`: ids out of order, a gap or a page out of turn, a file without `size`, more or fewer items, bytes or pages than declared, a path conflict (§6.3), or another digest. Declared totals over a limit are `"too_large"` at once, on page 0.
 
-**Results come in pages too.** If the offer had a `manifest`, every `accept`, `complete` and `delivery_status` for it carries `delivery_id`, `snapshot_blake3`, `page_index` and `total_pages`, also when there is one page. If it had none, they carry none of the last three. The page size is the receiver's choice, within the limits. Pages go out in order, from 0 to `total_pages - 1`, and all name the same `total_pages`. Entries are in canonical order, without repeats over all pages. `page_index` MUST be below `total_pages`.
+**Results come in pages too.** If the offer had a `manifest`, every `accept`, `complete` and `delivery_status` for it carries `delivery_id`, `snapshot_blake3`, `page_index` and `total_pages`, also when there is one page. If it had none, they carry none of the last three. The page size is the receiver's choice, within the limits. Pages go out in order, from 0 to `total_pages - 1`, and all name the same `total_pages`. Between the pages of one answer only `progress` may come. Entries are in canonical order, without repeats over all pages. `page_index` MUST be below `total_pages`.
 
 - The file sender MAY start data streams as soon as the `accept` page that names the item arrives.
-- `complete` and `delivery_status` name **every** offered item exactly once over their pages. There is no default result. If a page is missing or an item is not named, the sender knows nothing about those items and shows them as unconfirmed.
+- `complete` and `delivery_status` name **every** offered item exactly once over their pages. There is no default result. If a page is missing or breaks a rule, the results of the good pages before it still count. The sender knows nothing about the other items and shows them as unconfirmed.
 
 ### 6.6 `progress` and `pause`
 
@@ -633,7 +634,7 @@ Needs `fetch`. The file receiver starts the operation, for example from a link w
 
 The other peer checks `auth`, or finds what it shares openly, and answers with an `offer` that has the **same** `transfer_id`, or with `decline`. From the `offer` on, everything is as above.
 
-- `delivery_id` is optional and continues an earlier delivery (§9.4). The `offer` then names that delivery, or a new one if the sender does not know it or its items changed. A receiver that asked for one delivery and is offered another MUST ask its person, because it may already have these files.
+- `delivery_id` is optional and continues an earlier delivery (§9.4). The `offer` then names that delivery, or a new one if the sender does not know it or its items changed. A token pays for a new one again (§8.4). A receiver that asked for one delivery and is offered another MUST ask its person, because it may already have these files.
 - The proof in `fetch` covers the `offer` that answers it. That `offer` has no `auth`.
 
 ## 7. Data streams
@@ -874,7 +875,9 @@ The issuer checks in this order:
 
 - **Reserve, then spend.** A use and its bytes are reserved, in one atomic step over all transfers, before a person is asked (`push`) or the `offer` goes out (`pull`). They are spent, and stored durably, just before `accept` is sent (`push`) or when it arrives (`pull`). No file byte moves before that. A decline, a cancel or a lost connection before that point gives them back.
 - A spent use is never given back. Another attempt at the same delivery needs a new proof, but no new use, and bytes that were counted are not counted again.
-- All spent: `"token_used_up"`. Only reserved, and may come back: `"busy"`.
+- All spent, or the offer needs more bytes than are not spent: `"token_used_up"`. It would fit, but not beside what is reserved: `"busy"`.
+- **An unknown length** is counted in steps, each stored before its bytes are kept, so that a crash never counts too little. It needs at least one byte that is not spent to start. When no more are left, that item ends with `"too_large"`, and what arrived stays counted.
+- **What a `pull` gives.** A share is live: each new delivery offers the files as they are then. A delivery is fixed by its first `offer` (§9.4). If the files changed when the holder comes back with that `delivery_id`, the answer is a new delivery, which needs a use and bytes of its own, or else `"token_used_up"`. The spent use stays with the first delivery, which can still go on if the files are as they were. Sharing a copy that nobody edits avoids this.
 
 Without `max_total_bytes`, the limits of §9.2 still hold.
 
@@ -883,6 +886,8 @@ Without `max_total_bytes`, the limits of §9.2 still hold.
 ### 9.1 Who may offer
 
 - **On the local network**, a receiver that shows itself to everyone takes `probe` and `offer` from strangers and asks its person. Otherwise it refuses strangers.
+- **A paired peer** (§11.3) may `probe` and `offer` from any network, also when strangers may not. Its offer still asks the person.
+- **A peer that was unpaired** is refused everywhere, also where a stranger may ask. Only a token that fits or a new code still lets it in.
 - **From anywhere else**, it MUST refuse strangers: `"unauthorized"`. A stranger has no token that fits, is not paired, and meets no session that the person opened to receive.
 
 A path is on the **local network** if it is direct, and its remote address is loopback, link-local or private (RFC 1918, or IPv6 ULA), and it belongs to a network that this device is attached to. A relay never is. Nor is a VPN or tunnel, unless its owner says so: `100.64.0.0/10`, `fd7a:115c:a1e0::/48` and tunnel interfaces are not local. A connection can start on another path and find the local one later, so a receiver SHOULD wait up to 6 s before it refuses. A local path that was open and closed again still counts for that connection: iroh keeps only the path it prefers, and may close the local one within a millisecond.
@@ -1067,7 +1072,15 @@ One peer is one `EndpointId`, however many addresses and interfaces announce it.
 }
 ```
 
-The labels follow §4.1. A peer that does not show itself to this one answers:
+The labels follow §4.1. Who gets this answer depends on how far the peer shows itself:
+
+| Shows itself to | mDNS | A stranger's `probe` on the local network | A paired peer's `probe` (§11.3), from anywhere |
+| --- | --- | --- | --- |
+| everyone | advertises | `profile` | `profile` |
+| contacts only | need not advertise | `refused` | `profile` |
+| nobody (off) | does not advertise | `refused` | `profile` |
+
+So a paired peer finds a hidden one without any advertisement: it dials the full `peer_id` at the addresses it kept, or with a lookup that its route policy allows. A peer that does not show itself to this one answers:
 
 ```json
 { "type": "refused", "reason": "not_discoverable" }
@@ -1085,7 +1098,7 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
-Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the one device send to the other, once. `x-pake-pair` is reserved for pairing. Both share the exchange below.
+Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the one device send to the other, once. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
 
 **Nobody outside this project has reviewed this cryptography.** It stays off until an outside review clears it. An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
 
@@ -1126,7 +1139,7 @@ w = scrypt(password = the joined code, salt = "peerdrop/pake/v2\0" || extension,
 | 3 | Initiator | `x-pake-confirm` | `mac`: `cA` as 64 hex characters |
 | 4 | Acceptor | `x-pake-confirm` | `mac`: `cB` |
 
-Then the session goes on as in §4.2: the initiator sends its `offer`. The acceptor knows now that this peer was invited. That it still asks its person is its own matter.
+With `x-pake-pair` it goes on as in §11.3. With `x-short-code` the session goes on as in §4.2: the initiator sends its `offer`. The acceptor knows now that this peer was invited. That it still asks its person is its own matter.
 
 - In place of step 2 or 4 the acceptor sends `decline` with `"unauthorized"` and without `transfer_id`, then ends the connection. The reason is the same for a wrong, old, used, exhausted or unknown code.
 - A bad share, or a message out of turn, is malformed. So is a `cB` that does not fit.
@@ -1156,9 +1169,58 @@ word   = the next 4 bytes as u32 big-endian, passing over words of 4294000000 an
 number = word mod 1000000, as 6 digits, written 000-000
 ```
 
-`lp` is as in §8.3, and `peer_id`s are compared as text. With `x-short-code` both devices show the number. Pairing gives no access to any folder.
+`lp` is as in §8.3, and `peer_id`s are compared as text. Both devices show the number. With `x-short-code` the people may compare it, and for pairing they have to (§11.3).
 
 **Vectors.** [`spake2-v2.json`](fixtures/spake2-v2.json) holds published ones for the two halves: the key schedule of RFC 9382 on P-256, and the points of RFC 9588 on edwards25519. Nobody has published any for both together. Those in the file are **self-generated**, by a program that shares no code with the two peers that check them.
+
+### 11.3 Pairing: `x-pake-pair`
+
+Two people let their devices know each other from now on. Each device pins the full `peer_id` of the other. The switch, and what may be said about it, are those of §11.2.
+
+**What it gives.** A paired peer may `probe` and `offer` from any network (§9.1, §10.2), and its offers still ask the person. **It gives access to no folder and no share.** Those have grants of their own, which no pairing makes and no unpairing takes back. A peer MUST keep the two apart.
+
+A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, one of the two ways below, and no `offer`. There is one new message, `x-pair`. It means "my person said yes". Its only fields are the four labels of §4.1 (`app`, `app_version`, `device_name`, `device_kind`), each optional and with the same lengths.
+
+**By code.** The acceptor shows a code for `x-pake-pair`, and both run the exchange of §11.2. Then both devices show the number, and people compare it:
+
+1. The initiator's person says yes. The initiator sends `x-pair`.
+2. The acceptor asks its person once, with the number, the name in `x-pair` and the fingerprint (§8.1). On a yes it stores the peer **durably**, then answers with `x-pair`.
+3. The initiator stores the peer durably and closes with code `0`.
+
+**By QR code.** The acceptor shows its own link (§10.1) as a QR code, and the initiator's person scans it from that screen. The link holds the full `peer_id`, and the transport proves it, so the initiator knows who answers. The exchange of §11.2 is left out, and `x-pair` comes right after the `hello`s. Steps 1 to 3 are the same, but there is no number: in step 2 the acceptor's person MUST compare the initiator's fingerprint with the one that the other device shows as its own.
+
+- A link that came in a message proves nobody. Pair by code then.
+- A fingerprint is 40 bits. Somebody can search for a key with the same one in advance. So the acceptor takes pairings by QR code only while its person has that screen open, for a few minutes, and SHOULD let its person scan the other device's link in turn where it has a camera: an app that did so compares the full `peer_id`.
+- An acceptor that only opened pairing by code answers a bare `x-pair` with `decline` and `"unauthorized"`. Nobody gets around the code.
+
+**A no.** In place of `x-pair`, either side sends `decline` without `transfer_id`. `"user_declined"` is a person's no, also for numbers that differ. The side that hears it closes with code `0`, and nothing is stored. While a person thinks, their device keeps listening: a `decline` or a lost connection ends the question. Waiting for a person takes as long as for an answer to an offer (§3.4). Any other message is malformed.
+
+**Half a pairing.** If the last `x-pair` is lost, only the acceptor has stored the peer. That is harmless: each side answers only for what it trusts itself, and the other one can do no more than ask. Pairing again completes it. Two people who start at the same time, each from their own device, run two pairings on two connections. Both end with the same two records.
+
+**What a device stores** for each peer: the full `peer_id`, a label, the state `paired` or `revoked`, when each began, and where the peer was. The label is the person's choice, or else the name in `x-pair`, cleaned as in §4.1. No two paired peers have the same label, compared without capitals. Of two pairings that want one label at the same time, one gets it: check and store in one atomic step.
+
+**A key that changed.** Trust belongs to the `peer_id` and never moves to another one. When a peer with another `peer_id` has the name of a paired one, its device was set up anew, or somebody pretends to be it. Then:
+
+- It is a stranger. It may not `probe` or `offer` more than any other.
+- Where it may ask, the question MUST warn that this name belongs to another key.
+- In a pairing, the device MUST NOT store it under that label on a plain yes. The person either gives it another label, or says that they checked the new key. Only the latter replaces the old key, which is `revoked` first. Without either, the acceptor answers `decline` with `"unauthorized"`, and the initiator stores nothing.
+
+**Unpairing** works at once and on one side alone, without the other device. From then on that side:
+
+- cancels running transfers with the peer, in both directions (§6.7), and answers an open question of it with `"unauthorized"`;
+- answers its `probe` with `refused`, and its `offer` without a token or a new code with `"unauthorized"`;
+- keeps the record as `revoked`, so that the peer also stays out where strangers may ask, and after a restart.
+
+**With a token as well.** Each of the two lets the peer in by itself, and ends by itself:
+
+- Unpairing also cancels what runs with a token. The token still admits the next offer that proves it, so an app SHOULD tell its person about the tokens that this peer can still use.
+- Revoking the token ends only what used it (§8.4), and the peer stays paired. An offer with a proof stands or falls with its token: one that fails is `"token_invalid"`, and never an offer of the paired peer.
+
+The other device is not told. It finds out when it is refused.
+
+**A lost device.** Its owner unpairs it on every device that trusts it. The new device has a new key, so it pairs like any other. It gets the old label without a warning, as no paired peer has it any more. A device whose key is copied cannot be told from the original: unpair it.
+
+**Vectors.** [`pairing-v2.json`](fixtures/pairing-v2.json) holds the message and scenarios with two or three devices: both ways to pair, a no, a changed key, pairings at the same time, and unpairing. [The guide](conformance.md#play-the-pairing-scenarios) explains the steps.
 
 ## 12. Vectors
 
@@ -1177,6 +1239,7 @@ number = word mod 1000000, as 6 digits, written 000-000
 | [`links-v2.json`](fixtures/links-v2.json) | Links to take and to refuse, the short link for a QR code or none, the hints that each policy leaves, and links behind a web page (§10.1) |
 | [`paths-v2.json`](fixtures/paths-v2.json) | Paths to take and to refuse (§6.3) |
 | [`spake2-v2.json`](fixtures/spake2-v2.json) | The experiment of §11.2: key schedule, points, codes, numbers and messages. Partly published, partly self-generated. Not part of v2.0 |
+| [`pairing-v2.json`](fixtures/pairing-v2.json) | The experiment of §11.3: its message, and scenarios of pairing, changed keys and unpairing. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

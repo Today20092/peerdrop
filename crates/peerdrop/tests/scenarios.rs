@@ -17,7 +17,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
-use peerdrop::v2::PauseReason;
+use peerdrop::v2::{Direction, PauseReason, Proof};
 use peerdrop::wire::{DeclineReason, Profile, Status};
 use peerdrop::{
     Canceller, Error, FetchOptions, FolderOptions, Node, SendEnd, SendOptions, SendReport,
@@ -373,7 +373,10 @@ impl Script {
                 let inbox = &self.receiver().host.inbox;
                 let least = with.as_u64().unwrap();
                 until(&self.at, || {
-                    let sizes = partials(inbox).into_iter().map(std::fs::metadata);
+                    // A token's folder is in the inbox, with its own partials.
+                    let inside = std::fs::read_dir(inbox).into_iter().flatten().flatten();
+                    let folders = inside.map(|e| e.path()).chain([inbox.clone()]);
+                    let sizes = folders.flat_map(|f| partials(&f)).map(std::fs::metadata);
                     let sizes: Vec<_> = sizes.flatten().map(|m| m.len()).collect();
                     sizes.iter().sum::<u64>() >= least && (least > 0 || sizes.is_empty())
                 })
@@ -579,10 +582,11 @@ impl Script {
 
     fn proof(&self, how: &Value, on: &str) -> Value {
         let token = &self.tokens[how["token"].as_str().unwrap()];
-        let challenge = match &how["challenge"] {
+        let given = match &how["challenge"] {
             Value::Null => self.wires[on].challenge.clone(),
             named => self.filled(named, on),
         };
+        let challenge = given.clone();
         let challenge = HEXLOWER.decode(challenge.as_str().unwrap().as_bytes());
         let challenge = challenge.unwrap().try_into().unwrap();
         let operation = match how["operation"].as_str().unwrap() {
@@ -597,11 +601,29 @@ impl Script {
             let holder = self.peers.get(&holder).map_or("f".repeat(64), |n| n.id());
             (self.receiver().node.id(), holder)
         };
-        let auth = if how["swapped"] == true {
-            token.secret.prove(&challenge, &holder, &issuer, operation)
+        let (issuer, holder) = if how["swapped"] == true {
+            (holder, issuer)
         } else {
-            token.secret.prove(&challenge, &issuer, &holder, operation)
+            (issuer, holder)
         };
+        if self.v2 {
+            let direction = match how["direction"].as_str() {
+                Some("acceptor_to_initiator") => Direction::AcceptorToInitiator,
+                _ => Direction::InitiatorToAcceptor,
+            };
+            let transfer = self.filled(&how["transfer_id"], on);
+            let proof = Proof {
+                challenge: given.as_str().unwrap(),
+                issuer: &issuer,
+                holder: &holder,
+                direction,
+                operation,
+                stream: how["stream"].as_u64().unwrap_or(0),
+                transfer_id: transfer.as_str().unwrap(),
+            };
+            return serde_json::to_value(proof.auth(&token.secret).unwrap()).unwrap();
+        }
+        let auth = token.secret.prove(&challenge, &issuer, &holder, operation);
         serde_json::to_value(auth).unwrap()
     }
 
@@ -633,6 +655,9 @@ impl Script {
                 if all.contains_key("$digest_of") {
                     return assert_eq!(got, &self.digest_of(all), "at {}", self.at);
                 }
+                // A proof may need a name that another field teaches.
+                let mut all: Vec<_> = all.iter().collect();
+                all.sort_by_key(|(_, want)| want.get("$proof").is_some());
                 for (key, want) in all {
                     self.compare(want, &got[key], on);
                 }
@@ -731,7 +756,7 @@ impl Script {
         let fetching = with["fetch"] == true;
         let mode = if fetching { Mode::Pull } else { Mode::Push };
         let secret = token.map(|t| t.secret);
-        let link = on_the_lan(initiator.script.link(mode, secret).await);
+        let link = on_the_lan(initiator.script.link(mode, secret.clone()).await);
         let (me, state) = (initiator.node.clone(), initiator.state.clone());
         let delivery_id = with["delivery"].as_str().map(str::to_owned);
         initiator.canceller = Canceller::default();
@@ -740,7 +765,10 @@ impl Script {
         let names = with["send"].as_array().cloned().unwrap_or_default();
         let v2 = self.v2;
         let pipe = with["pipe"].as_object().cloned().unwrap_or_default();
-        let guarded = (with["token"] == true).then(Secret::generate);
+        let guarded = match &secret {
+            Some(secret) => Some(secret.clone()),
+            None => (with["token"] == true).then(Secret::generate),
+        };
         let labels = (with["labels"] != false).then(profile);
         initiator.run = Some(tokio::spawn(async move {
             if v2 {
@@ -753,6 +781,7 @@ impl Script {
                     peerdrop::v2::from_reader(name, reader)
                 }));
                 let options = SendOptions {
+                    delivery_id,
                     cancel,
                     ..SendOptions::default()
                 };

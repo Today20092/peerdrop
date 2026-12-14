@@ -56,7 +56,7 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 21] = [
+pub const REASONS: [(&str, &str); 22] = [
     ("already_serving", "another `serve` runs in this home"),
     ("busy", "this transfer is running already"),
     ("cancelled", "the transfer was cancelled"),
@@ -69,6 +69,10 @@ pub const REASONS: [(&str, &str); 21] = [
     ("id_in_use", "that id belongs to another transfer"),
     ("io", "a file or folder could not be read or written"),
     ("items_failed", "some items did not arrive"),
+    (
+        "key_changed",
+        "a paired device has another key now; only a person can check it",
+    ),
     ("link_damaged", "the text is not a usable PeerDrop link"),
     ("link_file_exists", "the file for the link is there already"),
     (
@@ -159,6 +163,10 @@ impl Reply {
         self.body.get("reason").and_then(Value::as_str)
     }
 
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.body.get(key)
+    }
+
     /// The line for stdout.
     pub fn line(&self) -> String {
         let mut all = Map::new();
@@ -193,6 +201,7 @@ impl From<Error> for Reply {
             Error::NoRoute(_) => Self::fail(Exit::Unreachable, "no_route", message),
             Error::Declined(reason) => declined(reason),
             Error::Cancelled => Self::fail(Exit::Cancelled, "cancelled", message),
+            Error::KeyChanged(_) => Self::fail(Exit::Conflict, "key_changed", message),
             Error::Paused => Self::fail(Exit::Partial, "paused", message),
             Error::DeliveryGone => Self::fail(Exit::Conflict, "delivery_gone", message),
             Error::State(error) => error.into(),

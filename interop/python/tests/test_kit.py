@@ -111,8 +111,8 @@ def test_every_section_with_a_must_has_a_rule():
     others = {"3", "4", "5", "6", "7", "8", "9", "10", "12", "1", "1.1", "2"}
     sections = set(re.findall(r"^#+ ([\d.]+?)\.? ", SPEC, re.M)) - others
     covered = {r["section"][1:] for r in matrix.RULES}
-    # §11.1 and §11.2 are outside v2.0: the rule of §11 is that they stay off.
-    assert covered == sections - {"11.1", "11.2"}
+    # §11.1 to §11.3 are outside v2.0: the rule of §11 is that they stay off.
+    assert covered == sections - {"11.1", "11.2", "11.3"}
 
 
 def test_every_check_shows_a_rule_and_every_pattern_finds_a_check():
@@ -130,7 +130,7 @@ def test_the_table_of_the_rules_is_fresh():
 
 
 def test_the_guide_names_every_role_and_every_message_of_an_adapter():
-    ops = {"describe", "open", "answer", "send", "cancel", "pause", "unfinished", "forget", "vector", "crash", "asked", "ended"}
+    ops = {"describe", "open", "answer", "send", "cancel", "pause", "unfinished", "forget", "grant", "revoke", "vector", "crash", "asked", "ended"}
     assert not {n for n in ops | set(matrix.ROLES) if f"`{n}`" not in GUIDE}
 
 

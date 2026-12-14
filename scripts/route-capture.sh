@@ -241,10 +241,10 @@ capture private
 servers
 serve private.log private_only $private
 # The other device's id and a token are all that a knows; the direct way is
-# blocked. Only v1 takes a token yet, and v2 asks for one from far away.
+# blocked. v2 asks for a token from far away.
 sed -i 's/?[^#]*#/?m=push#/' b.secret
 sleep 3
-sends private.out small --to b.secret $private || cat private.out
+sends private.out small --to b.secret --protocol 2 $private || cat private.out
 check "private_only: the file arrived" cmp -s small b-token/small
 check "private_only: it says which relay" grep -q '"path":{"relay":"https://relay.example:4443/"}' private.out
 stop_serve; stop_capture

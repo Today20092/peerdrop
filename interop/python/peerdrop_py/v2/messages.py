@@ -4,30 +4,38 @@ by `session`."""
 
 from ..rules import Malformed, _str
 from . import answers, frames, meet
-from .hello import hello
-from .offer import offer
+from .hello import hello, pair, profile
+from .offer import manifest_ack, offer
 
 CHECKS = {
     "probe": frames.fields({"type": _str}),
     "refused": frames.fields({"type": _str, "reason": frames.code({"busy"}, "not_discoverable")}),
+    "profile": profile,
     "hello": hello,
     "offer": offer,
+    "manifest_ack": manifest_ack,
     "accept": answers.accept,
     "decline": answers.decline,
     "progress": answers.progress,
     "pause": answers.pause,
     "cancel": answers.cancel,
     "complete": answers.complete,
+    "delivery_check": answers.delivery_check,
+    "delivery_status": answers.delivery_status,
     # Only with an experiment of §11.2. Elsewhere they are out of place.
     "x-pake-share": meet.share,
     "x-pake-confirm": meet.confirm,
+    "x-pair": pair,  # §11.3
 }
 
 
 def needs(message: dict) -> list[str]:
     """The capabilities without which it is malformed (§4.3)."""
-    stops_items = message["type"] == "cancel" and "item_ids" in message
-    return ["pause"] if message["type"] == "pause" or stops_items else []
+    kind = message["type"]
+    paged = kind == "manifest_ack" or "page_index" in message
+    delivery = kind in ("delivery_check", "delivery_status")
+    pause = kind == "pause" or kind == "cancel" and "item_ids" in message
+    return ["paged_manifest"] * paged + ["delivery"] * delivery + ["pause"] * pause
 
 
 def decode(payload: bytes, limits: frames.FrameLimits) -> dict:

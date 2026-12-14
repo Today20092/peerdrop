@@ -6,28 +6,52 @@ use serde::{Deserialize, Serialize};
 
 use super::frame::code;
 use super::{
-    Accept, Cancel, Complete, Decline, Hello, Offer, PakeConfirm, PakeShare, Pause, Progress,
-    capability,
+    Accept, Cancel, Complete, Decline, DeliveryCheck, DeliveryStatus, Hello, Offer, Pair,
+    PakeConfirm, PakeShare, Pause, Profile, Progress, capability,
 };
+use crate::wire::{MAX_INTEGER, valid_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
     Probe,
+    Profile(Profile),
     Refused(Refused),
     Hello(Hello),
     Offer(Offer),
+    ManifestAck(ManifestAck),
     Accept(Accept),
     Decline(Decline),
     Progress(Progress),
     Pause(Pause),
     Cancel(Cancel),
     Complete(Complete),
+    DeliveryCheck(DeliveryCheck),
+    DeliveryStatus(DeliveryStatus),
     /// Only with an experiment of §11.2. Elsewhere it is out of place.
     #[serde(rename = "x-pake-share")]
     PakeShare(PakeShare),
     #[serde(rename = "x-pake-confirm")]
     PakeConfirm(PakeConfirm),
+    /// Only in a pairing (§11.3).
+    #[serde(rename = "x-pair")]
+    Pair(Pair),
+}
+
+/// The receiver holds the first `next_item` items of a paged offer (§6.5).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestAck {
+    pub transfer_id: String,
+    pub page_index: u64,
+    pub next_item: u64,
+}
+
+impl ManifestAck {
+    fn valid(&self) -> bool {
+        valid_id(&self.transfer_id)
+            && self.page_index <= MAX_INTEGER
+            && (1..=MAX_INTEGER).contains(&self.next_item)
+    }
 }
 
 /// The answer to a `probe`, of a peer that does not show itself (§10.2).
@@ -49,19 +73,46 @@ pub enum RefusedReason {
 impl Message {
     /// Whether it may be as long as a list (§3.1).
     pub(crate) fn is_list(&self) -> bool {
-        matches!(self, Self::Offer(_) | Self::Accept(_) | Self::Complete(_))
+        matches!(
+            self,
+            Self::Offer(_) | Self::Accept(_) | Self::Complete(_) | Self::DeliveryStatus(_)
+        )
+    }
+
+    /// How many items it lists.
+    pub(crate) fn listed(&self) -> usize {
+        match self {
+            Self::Offer(offer) => offer.items.len(),
+            Self::Accept(accept) => accept.items.len(),
+            Self::Complete(complete) => complete.items.len(),
+            Self::DeliveryStatus(status) => status.items.as_ref().map_or(0, Vec::len),
+            _ => 0,
+        }
     }
 
     /// The capabilities without which it is malformed (§4.3). A proof in an
     /// `offer` is not one of them: it has an answer.
     #[must_use]
     pub fn needs(&self) -> Vec<&'static str> {
+        let paged = match self {
+            Self::ManifestAck(_) => true,
+            Self::Offer(offer) => offer.page_index.is_some(),
+            Self::Accept(accept) => accept.paging() != Ok(None),
+            Self::Complete(complete) => complete.paging() != Ok(None),
+            Self::DeliveryStatus(status) => status.paging() != Ok(None),
+            _ => false,
+        };
+        let delivery = matches!(self, Self::DeliveryCheck(_) | Self::DeliveryStatus(_));
         let pause = match self {
             Self::Pause(_) => true,
             Self::Cancel(cancel) => cancel.item_ids.is_some(),
             _ => false,
         };
-        let needs = [(capability::PAUSE, pause)];
+        let needs = [
+            (capability::PAGED_MANIFEST, paged),
+            (capability::DELIVERY, delivery),
+            (capability::PAUSE, pause),
+        ];
         let needs = needs.iter().filter(|(_, needed)| *needed);
         needs.map(|(name, _)| *name).collect()
     }
@@ -70,6 +121,7 @@ impl Message {
     pub(crate) fn valid(&self) -> bool {
         match self {
             Self::Probe | Self::Refused(_) => true,
+            Self::Profile(profile) => profile.valid(),
             Self::Hello(hello) => hello.valid(),
             Self::Offer(offer) => offer.valid(),
             Self::Accept(accept) => accept.valid(),
@@ -78,8 +130,12 @@ impl Message {
             Self::Pause(pause) => pause.valid(),
             Self::Cancel(cancel) => cancel.valid(),
             Self::Complete(complete) => complete.valid(),
+            Self::ManifestAck(ack) => ack.valid(),
+            Self::DeliveryCheck(check) => check.valid(),
+            Self::DeliveryStatus(status) => status.valid(),
             Self::PakeShare(share) => share.valid(),
             Self::PakeConfirm(confirm) => confirm.valid(),
+            Self::Pair(pair) => pair.valid(),
         }
     }
 }

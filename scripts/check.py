@@ -43,12 +43,17 @@ def rust(args):
     # The receiver gives up on a silent sender after 60 s; 8 s proves the same in less time (debug builds only).
     quick = {} if args.real_timeouts else {"PEERDROP_TEST_SILENCE": "8"}
     ok = cargo("rust tests", "nextest", "run", "--locked", "--workspace", "--no-fail-fast", env=quick)
-    # nextest cannot run the recovery benchmark, which has no test harness.
-    ok &= cargo("recovery", "test", "--locked", "-p", "peerdrop", "--bench", "recovery")
-    if not args.no_live and cargo("build cli", "build", "--locked", "-p", "peerdrop-cli"):
+    # nextest cannot run the benchmarks, which have no test harness.
+    ok &= cargo("benchmarks", "test", "--locked", "-p", "peerdrop", "--bench", "recovery", "--bench", "paging")
+    if not args.no_live and cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build pair", "build", "--locked", "-p", "peerdrop", "--example", "pair"):
         target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
         peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
-        ok &= step("live", "uv", "run", "--frozen", "python", "live_v2.py", "--peer", str(peer), cwd=PYTHON)
+        python = ["python"]
+        if sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS"):
+            # Since macOS 15, programs under GitHub's runner may not use multicast, so no mDNS; root may. Terminal may
+            # too: developer.apple.com/documentation/technotes/tn3179, github.com/actions/runner-images/issues/10924
+            python = ["sudo", "-n", str(PYTHON / ".venv" / "bin" / "python")]
+        ok &= step("live", "uv", "run", "--frozen", *python, "live_v2.py", "--peer", str(peer), cwd=PYTHON)
     return ok and (args.no_live or peer.exists())
 
 

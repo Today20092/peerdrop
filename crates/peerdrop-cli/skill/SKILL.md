@@ -56,7 +56,7 @@ To be safe against your own restarts, choose the id yourself: `--id nightly-repo
 3. Hand the link file over through a private channel.
 4. Done when `serve` prints `received` or `shared` with `"state":"arrived"`.
 
-A token ends after 24h unless you say `--expires`. `--ask` makes each transfer wait for a yes: `peerdrop pending` shows it, then `peerdrop approve ID` or `peerdrop decline ID`. Approve only what the user asked for. `peerdrop token revoke ID` ends a token at once.
+A token ends after 24h unless you say `--expires`. `--first-peer` makes a copy of the link useless once somebody used it, and `--max-total-bytes` limits what it can move. `--ask` makes each transfer wait for a yes: `peerdrop pending` shows it, then `peerdrop approve ID` or `peerdrop decline ID`. Approve only what the user asked for. `peerdrop token revoke ID` ends a token at once.
 
 ## Without a link
 

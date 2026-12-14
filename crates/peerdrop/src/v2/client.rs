@@ -1,5 +1,7 @@
 //! The side that connects.
 
+use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::endpoint::Connection;
@@ -7,47 +9,64 @@ use iroh::endpoint::Connection;
 use super::route::{CONTROL_PATH, Ours, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
-use super::{Close, Code, Hello, Item, Message, Negotiated, Offer, PathKind, capability, meet};
+use super::{
+    Auth, Close, Code, Direction, Hello, Item, Message, Negotiated, Offer, PairedPeer, PathKind,
+    Proof, capability, manifest, meet,
+};
+#[cfg(not(target_family = "wasm"))]
+use crate::client::Probed;
 use crate::client::SendOptions;
-use crate::control::{Error, follow};
+use crate::control::{Canceller, Error, follow, unless};
 use crate::send::{Outgoing, SendReport, sources};
 use crate::state::State;
-use crate::token::{Secret, new_id};
+use crate::token::{Operation, Secret, new_id};
 use crate::wire::Profile;
 
 /// One connection this side opened with [`v2::ALPN`](super::ALPN), after both
 /// `hello`s. It carries one transfer.
 pub struct Session {
     conn: Connection,
+    /// This endpoint's own id, which token proofs bind.
+    me: String,
     control: Control,
     negotiated: Negotiated,
     ours: Ours,
     number: Option<String>,
+    /// Unpairing this peer stops the transfer.
+    paired: Option<(Arc<State>, PairedPeer)>,
 }
 
 impl Session {
     /// Greets the other peer. `profile` is how this one shows itself. `None`
     /// names neither it nor its device, as a meeting by code needs (§4.1).
+    /// `me` is this endpoint's own id.
     ///
     /// The route policy of this side is `auto`. Another one has to hold before
     /// the endpoint exists, so it takes a [`Node`](crate::Node).
-    pub async fn open(conn: Connection, profile: Option<&Profile>) -> Result<Self, Error> {
-        Self::open_on(conn, profile, Ours::default()).await
+    pub async fn open(
+        conn: Connection,
+        me: impl Into<String>,
+        profile: Option<&Profile>,
+    ) -> Result<Self, Error> {
+        Self::open_on(conn, me, profile, Ours::default()).await
     }
 
     /// [`open`](Self::open) on an endpoint that keeps to `route`.
     pub(crate) async fn open_on(
         conn: Connection,
+        me: impl Into<String>,
         profile: Option<&Profile>,
         route: Ours,
     ) -> Result<Self, Error> {
         match alone(&conn, greet(&conn, Hello::ours(profile), &route)).await {
             Ok((control, negotiated)) => Ok(Self {
                 conn,
+                me: me.into(),
                 control,
                 negotiated,
                 ours: route,
                 number: None,
+                paired: None,
             }),
             Err(error) => Err(close(&conn, error)),
         }
@@ -79,13 +98,22 @@ impl Session {
         match alone(&conn, meeting).await {
             Ok((control, negotiated, number)) => Ok(Self {
                 conn,
+                me: me.into(),
                 control,
                 negotiated,
                 ours: route,
                 number: Some(number),
+                paired: None,
             }),
             Err(error) => Err(close(&conn, error)),
         }
+    }
+
+    /// Ends with the trust in `peer`, as `state` has it.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn with_trust(mut self, state: &Arc<State>, peer: PairedPeer) -> Self {
+        self.paired = Some((state.clone(), peer));
+        self
     }
 
     /// The number, such as `064-096`, that both devices show after they met by
@@ -106,8 +134,8 @@ impl Session {
     /// An `Err` here means nothing was offered. Once it was, the report says
     /// what is known of each item, also when the connection broke.
     ///
-    /// With a `token` it always fails, before anything is offered: this peer
-    /// does not have the `token` capability yet, and an offer without its
+    /// With a `token` the offer carries its proof. If the other peer can't
+    /// check one, it fails before anything is offered: an offer without its
     /// proof would be another request (§4.4).
     pub async fn send(
         mut self,
@@ -116,27 +144,37 @@ impl Session {
         options: SendOptions,
     ) -> Result<SendReport, Error> {
         let ready = self.ready(token).await;
-        let offer = ready.and_then(|()| self.offer(&items, options.delivery_id.clone()));
-        let offer = match offer {
-            Ok(offer) => offer,
+        let offer = ready.and_then(|()| self.offer(&items, token, options.delivery_id.clone()));
+        let (offer, pages) = match offer {
+            Ok(ready) => ready,
             Err(error) => return Err(close(&self.conn, error)),
         };
+        let canceller = Canceller::default();
         let events = options.events.clone();
         let running = Run {
             conn: &self.conn,
             control: &mut self.control,
             offer,
+            pages,
             sources: sources(items),
             limits: *self.negotiated.limits(),
             routes: self.negotiated.routes(),
             ours: &self.ours,
             retry: options.delivery_id.is_some(),
             answer_within: options.answer_within,
-            cancel: options.cancel,
+            cancel: canceller.token(),
             events: options.events,
+            heard: send::Heard::default(),
         }
         .go();
-        let running = follow(&self.conn, &events, running);
+        let running = Box::pin(follow(&self.conn, &events, running));
+        let unpaired = async {
+            match &self.paired {
+                Some((state, peer)) => state.unpaired(Some(peer)).await,
+                None => std::future::pending().await,
+            }
+        };
+        let running = unless(&options.cancel, unpaired, &canceller, running);
         let (mut report, path) = alone(&self.conn, running).await;
         report.path = path;
         match &report.error {
@@ -161,20 +199,72 @@ impl Session {
         .await
     }
 
-    fn offer(&self, items: &[Outgoing], delivery_id: Option<String>) -> Result<Offer, Error> {
+    /// The offer, and where its pages are if it takes more than one frame.
+    fn offer(
+        &self,
+        items: &[Outgoing],
+        token: Option<&Secret>,
+        delivery_id: Option<String>,
+    ) -> Result<(Offer, Vec<Range<usize>>), Error> {
         let invalid = || Error::Invalid("these items can't be offered as they are".into());
         let items = items.iter().map(|outgoing| Item::try_from(&outgoing.item));
         let items = items.collect::<Result<Vec<_>, ()>>();
-        let offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
+        let mut offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
+        if let Some(token) = token {
+            offer.auth = Some(self.proof(token, &offer.transfer_id)?);
+        }
         if !offer.valid() || offer.contradicts_itself() {
             return Err(invalid());
         }
-        send::fits(&offer, self.negotiated.limits())?;
-        Ok(offer)
+        let limits = self.negotiated.limits();
+        match send::fits(&offer, limits) {
+            Err(Error::Invalid(_)) if self.negotiated.has(capability::PAGED_MANIFEST) => {
+                let pages = manifest::paged(&mut offer, limits)?;
+                Ok((offer, pages))
+            }
+            fits => fits.map(|()| (offer, Vec::new())),
+        }
+    }
+
+    fn proof(&self, token: &Secret, transfer_id: &str) -> Result<Auth, Error> {
+        let proof = Proof {
+            challenge: self.negotiated.theirs().challenge.as_deref().unwrap_or(""),
+            issuer: &self.negotiated.peer().to_string(),
+            holder: &self.me,
+            direction: Direction::InitiatorToAcceptor,
+            operation: Operation::Offer,
+            // The first control stream, and the only one of a session so far.
+            stream: 0,
+            transfer_id,
+        };
+        // Never an offer without it.
+        let none = Error::Unsupported(capability::TOKEN);
+        proof.auth(token).ok_or(none)
     }
 }
 
-async fn greet(
+/// Asks who is there, without starting anything (§10.2). `None`: it hides.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn probe(conn: &Connection) -> Result<Option<Probed>, Error> {
+    let asking = async {
+        let mut control = Control::open(conn).await?;
+        control.say(&Message::Probe).await?;
+        match control.reply().await? {
+            Message::Profile(profile) => Ok(Some(Probed {
+                profile: profile.labels().into(),
+                capabilities: profile.capabilities,
+            })),
+            Message::Refused(_) => Ok(None),
+            _ => Err(Error::Unexpected),
+        }
+    };
+    let answer = alone(conn, asking).await;
+    let answer = answer.map_err(|error| close(conn, error))?;
+    conn.close(Close::Done.into(), b"");
+    Ok(answer)
+}
+
+pub(super) async fn greet(
     conn: &Connection,
     mut hello: Hello,
     ours: &Ours,
@@ -215,7 +305,7 @@ async fn route(
 }
 
 /// Ends the connection for `error`, and returns it.
-fn close(conn: &Connection, error: Error) -> Error {
+pub(super) fn close(conn: &Connection, error: Error) -> Error {
     if broken(&error) {
         protocol_error(conn);
     } else {

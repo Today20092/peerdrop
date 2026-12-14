@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::delivery::Held;
+
 #[derive(Debug, Clone, thiserror::Error)]
 #[error("the saved state could not be read or written: {0}")]
 pub struct StateError(pub String);
@@ -25,6 +27,15 @@ pub type Result<T> = std::result::Result<T, StateError>;
 pub trait Storage: Send + Sync + 'static {
     fn load(&self, key: &str) -> Result<Option<String>>;
     fn save(&self, key: &str, value: &str) -> Result<()>;
+    /// Adds a line break and `line` to a value, on disk like a `save`. A crash
+    /// may leave a part of the line. Give it an own way that does not write
+    /// the whole value again: a large delivery adds a line every second.
+    fn append(&self, key: &str, line: &str) -> Result<()> {
+        let mut value = self.load(key)?.unwrap_or_default();
+        value.push('\n');
+        value.push_str(line);
+        self.save(key, &value)
+    }
     fn remove(&self, key: &str) -> Result<()>;
     /// Every key that starts with `prefix`.
     fn list(&self, prefix: &str) -> Result<Vec<String>>;
@@ -41,6 +52,14 @@ impl Storage for Memory {
 
     fn save(&self, key: &str, value: &str) -> Result<()> {
         lock(&self.0).insert(key.to_owned(), value.to_owned());
+        Ok(())
+    }
+
+    fn append(&self, key: &str, line: &str) -> Result<()> {
+        let mut values = lock(&self.0);
+        let value = values.entry(key.to_owned()).or_default();
+        value.push('\n');
+        value.push_str(line);
         Ok(())
     }
 
@@ -74,13 +93,7 @@ impl Files {
     /// half-written.
     pub fn open(dir: impl Into<std::path::PathBuf>) -> Result<Self> {
         let dir = dir.into();
-        std::fs::create_dir_all(&dir).map_err(StateError::new)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                .map_err(StateError::new)?;
-        }
+        crate::owner_only::create_dir(&dir).map_err(StateError::new)?;
         for entry in std::fs::read_dir(&dir).map_err(StateError::new)?.flatten() {
             let half = entry.path().extension().is_some_and(|e| e == "tmp");
             let written = entry.metadata().and_then(|m| m.modified());
@@ -104,8 +117,9 @@ impl Files {
 #[cfg(not(target_family = "wasm"))]
 impl Storage for Files {
     fn load(&self, key: &str) -> Result<Option<String>> {
-        match std::fs::read_to_string(self.path(key)?) {
-            Ok(value) => Ok(Some(value)),
+        match std::fs::read(self.path(key)?) {
+            // A crash can cut an appended line within a letter.
+            Ok(value) => Ok(Some(String::from_utf8_lossy(&value).into_owned())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(StateError::new(e)),
         }
@@ -118,11 +132,7 @@ impl Storage for Files {
         let temporary = self.0.join(name);
         let write = || {
             use std::io::Write;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            let mut file = options.open(&temporary)?;
+            let mut file = crate::owner_only::create_file(&temporary)?;
             file.write_all(value.as_bytes())?;
             // On disk before the rename, or a power cut can leave it empty.
             file.sync_all()?;
@@ -136,6 +146,17 @@ impl Storage for Files {
             let _ = std::fs::remove_file(&temporary);
             StateError::new(e)
         })
+    }
+
+    fn append(&self, key: &str, line: &str) -> Result<()> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new();
+        let file = file.append(true).open(self.path(key)?);
+        let mut file = file.map_err(StateError::new)?;
+        let written = file.write_all(format!("\n{line}").as_bytes());
+        written
+            .and_then(|()| file.sync_data())
+            .map_err(StateError::new)
     }
 
     fn remove(&self, key: &str) -> Result<()> {
@@ -161,11 +182,25 @@ pub struct State {
     storage: Box<dyn Storage>,
     /// The deliveries an attempt is running for (§3.7).
     pub(crate) running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Token uses promised to a delivery that is not accepted yet (§3.4).
-    pub(crate) reserved: Mutex<HashMap<String, Vec<String>>>,
+    /// What is promised of each token to deliveries that are not accepted yet
+    /// (§3.4). Whoever counts or binds a token holds this meanwhile.
+    ///
+    /// shortcut: it holds off this process only, so one process answers for a
+    /// store; lock the store itself if several ever have to.
+    pub(crate) reserved: Mutex<HashMap<String, Vec<Held>>>,
+    /// Held by each paged offer, which can be large (v2 §6.5).
+    pub(crate) manifests: Arc<tokio::sync::Semaphore>,
     /// Held while a guess at a spoken code is counted (v2 §11.2).
     pub(crate) codes: Mutex<()>,
+    /// Held while it changes who is paired (v2 §11.3).
+    pub(crate) peers: Mutex<()>,
 }
+
+/// How many paged offers may run at once.
+///
+/// shortcut: strangers share these with everyone, as a host judges a peer only
+/// once its offer is whole; keep some apart if one ever blocks the others.
+const MANIFESTS: usize = 8;
 
 impl std::fmt::Debug for State {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -175,12 +210,17 @@ impl std::fmt::Debug for State {
 
 impl State {
     pub fn new(storage: impl Storage) -> Self {
-        Self {
+        let state = Self {
             storage: Box::new(storage),
             running: Mutex::default(),
             reserved: Mutex::default(),
+            manifests: Arc::new(tokio::sync::Semaphore::new(MANIFESTS)),
             codes: Mutex::default(),
-        }
+            peers: Mutex::default(),
+        };
+        // They hold names, so they go also if no large offer ever comes again.
+        let _ = crate::v2::prune_manifests(&state);
+        state
     }
 
     pub(crate) fn storage(&self) -> &dyn Storage {

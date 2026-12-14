@@ -1,5 +1,7 @@
 """The greeting (§4.1), and the limits in it (§4.5)."""
 
+import secrets
+
 from ..rules import MAX_INT, Malformed, _hex64, _int, _str
 from . import capability
 from .frames import PROTOCOL, FrameLimits, fields, listed, short
@@ -9,7 +11,7 @@ OURS = {
     "max_control_bytes": 65_536,
     "max_list_bytes": 2_097_152,
     "max_items_per_page": 10_000,
-    "max_total_items": 10_000,
+    "max_total_items": 250_000,
     "max_concurrent_streams": 4,
     "max_path_bytes": 1024,
 }
@@ -60,11 +62,14 @@ def _capability(v):
     return v
 
 
-_hello = fields({
-    "type": _str, "protocol": _protocol, "capabilities": listed(_capability, 0, 64),
-    "limits": _limits, "route_policy": _policy, "challenge?": _hex64, "app?": short(256),
-    "app_version?": short(256), "device_name?": short(256), "device_kind?": short(64),
-})  # fmt: skip
+_labels = {
+    "type": _str,
+    "app?": short(256), "app_version?": short(256), "device_name?": short(256), "device_kind?": short(64),
+}  # fmt: skip
+pair = fields(_labels)  # one person's yes to a pairing (§11.3)
+_about = _labels | {"protocol": _protocol, "capabilities": listed(_capability, 0, 64)}
+profile = fields(_about)  # the answer to a `probe` (§10.2)
+_hello = fields(_about | {"limits": _limits, "route_policy": _policy, "challenge?": _hex64})
 
 
 def hello(v):
@@ -78,8 +83,14 @@ def hello(v):
 
 def ours(about=None, route_policy="auto") -> dict:
     """This peer's own. Without `about` it names neither this peer nor its device, as an
-    acceptor needs, and both sides of a meeting by code until the code is confirmed."""
+    acceptor needs, and both sides of a meeting by code until the code is confirmed. The
+    `challenge` is for `token`, and new for every session (§8.3)."""
     return {
         "type": "hello", "protocol": PROTOCOL, "capabilities": capability.ours(), "limits": OURS,
-        "route_policy": route_policy, **(about or {}),
+        "route_policy": route_policy, "challenge": secrets.token_hex(32), **(about or {}),
     }  # fmt: skip
+
+
+def profile_of(about: dict) -> dict:
+    """The answer to the `probe` of a peer that may see this one (§10.2)."""
+    return {"type": "profile", "protocol": PROTOCOL, "capabilities": capability.ours(), **about}

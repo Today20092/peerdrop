@@ -17,21 +17,28 @@
 //! | `route` | §5 |
 //! | `offer` | §6.1 items, §6.3 paths |
 //! | `accept` | §6.4 `accept` and `decline` |
+//! | `manifest` | §6.5 offers in pages: cutting, checking and keeping them |
+//! | `paging` | §6.5 answers in pages |
 //! | `progress` | §6.6 what each side tells, and hears, of the work |
 //! | `pause` | §6.6, and the selected items of §6.7 |
 //! | `cancel` | §6.7 |
 //! | `complete` | §6.8 results, and what a sender may claim |
+//! | `status` | §9.5 what became of a delivery |
 //! | `data` | §7.1 the header of a data stream |
 //! | `streams` | §7.1 the one reader of a connection's data streams |
 //! | `send` | §6.2, §7.2, §7.6 the file sender |
 //! | `receive` | §6.2, §7.3 the file receiver |
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
+//! | `token` | §8.2, §8.3 proofs; the records and limits of §8.4 are `crate::token` |
 //! | `link` | §10.1 links, and which of their hints may be used |
 //! | `source` | files on this device as items |
 //! | `code` | §11.2 spoken codes, and the limit on guesses |
 //! | `pake` | §11.2 SPAKE2 and the number people compare |
 //! | `meet` | §11.2 the exchange over the control stream |
+//! | `pair` | §11.3 pairing, once both know who the other is |
+//! | `trust` | §11.3 the peers that are paired, and those that were |
+//! | `profile` | §10.2 the answer to a `probe` |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -43,8 +50,8 @@
 //! request that needs anything else fails before it is offered (§4.4).
 //!
 //! The exchange of §11.2 is an experiment, off unless `Host::short_code` or
-//! `Node::connect_by_code` turns it on, and its cryptography has had no
-//! outside review.
+//! `Node::connect_by_code` turns it on, or `Host::pairing` or `Node::pair` for
+//! pairing (§11.3). Its cryptography has had no outside review.
 
 mod accept;
 mod cancel;
@@ -58,12 +65,16 @@ mod hello;
 mod identity;
 mod limits;
 pub mod link;
+mod manifest;
 mod meet;
 mod message;
 mod negotiated;
 mod offer;
+mod paging;
+mod pair;
 mod pake;
 mod pause;
+mod profile;
 mod progress;
 mod receive;
 pub(crate) mod route;
@@ -72,11 +83,16 @@ pub(crate) mod serve;
 mod session;
 #[cfg(not(target_family = "wasm"))]
 mod source;
+mod status;
 mod streams;
+mod token;
+mod trust;
 
 pub use accept::{Accept, AcceptItem, Decline};
 pub use cancel::{Cancel, CancelReason};
 pub use client::Session;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use client::probe;
 pub use code::{BadCode, Code, CodeError};
 pub use complete::Complete;
 pub use data::{DataHeader, Mode};
@@ -84,15 +100,23 @@ pub use frame::{Close, FrameLimits, Frames, GREETING};
 pub use hello::Hello;
 pub use identity::{Labels, fingerprint};
 pub use limits::{BAO_CHUNK_LOG, Limits};
+pub use manifest::Manifest;
+pub(crate) use manifest::prune_manifests;
 pub use meet::{PakeConfirm, PakeShare};
-pub use message::{Message, Refused, RefusedReason};
+pub use message::{ManifestAck, Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
+pub use paging::{Gathered, Paging};
+pub use pair::{Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
+pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader, from_text};
+pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
+pub use token::{Direction, Proof, token_id};
+pub use trust::{PairAs, PairedPeer, Trust};
 
 /// The iroh binding's protocol name (§2.2).
 pub const ALPN: &[u8] = b"/peerdrop/2";
