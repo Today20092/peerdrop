@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from iroh import iroh_ffi as iroh
 from peerdrop_kit.browser import WebPeer
-from peerdrop_kit.checks import CAPABILITIES, file, hear, meet, offer, say, stream
+from peerdrop_kit.checks import CAPABILITIES, TRANSFER, file, hear, meet, offer, say, stream
 from peerdrop_kit.script import Connection, Run, content
 from peerdrop_py import rules
 from peerdrop_py.v2 import link as links
@@ -31,7 +31,7 @@ MIB = 1 << 20
 
 # Damages or lists what the page keeps, while it has the file closed.
 FLIP = """async (at) => {
-  const folder = await (await navigator.storage.getDirectory()).getDirectoryHandle("peerdrop");
+  const [folder] = await Array.fromAsync((await navigator.storage.getDirectory()).values());
   for await (const [name, file] of folder.entries()) {
     if (!/^[0-9a-f]{32}-[0-9a-f]{32}$/.test(name)) continue;
     const byte = new Uint8Array(await (await file.getFile()).slice(at, at + 1).arrayBuffer())[0];
@@ -67,7 +67,7 @@ class Sender(Run):
 
     def __init__(self, relay, folder, peer):
         super().__init__({"role": "acceptor", "steps": [], "setup": {}}, folder, v2=True)
-        self.relay, self.page = relay, peer
+        self.relay, self.page, self.heard = relay, peer, []
 
     async def step(self, step):
         if "connect" not in step:
@@ -76,6 +76,16 @@ class Sender(Run):
         there = iroh.EndpointAddr(iroh.EndpointId.from_string(self.page.id), self.relay, [])
         conn = await (await self.endpoint(on[0])).connect(there, self.alpn())
         self.connections[on] = Connection(on[0], conn, await conn.open_bi())
+
+    async def hear(self, on, type=None):
+        self.heard.append(await super().hear(on, type))
+        return self.heard[-1]
+
+    def asked(self, t=TRANSFER) -> list:
+        """The groups of the first item that the page asked for, in order."""
+        said = [m for m in self.heard if m and m.get("transfer_id") == t]
+        ranges = [r for m in said for r in (m["items"][0]["ranges"] if m["type"] == "accept" else m.get("ranges", ()))]
+        return [group for start, end in ranges for group in range(start, end)]
 
     async def play(self, *steps):
         for step in steps:
@@ -86,7 +96,7 @@ class Sender(Run):
         await self.play(connect, hello)
         return await self.hear(on)
 
-    async def asks(self, *items, on="a", t="t1", yes=True, **more):
+    async def asks(self, *items, on="a", t=TRANSFER, yes=True, **more):
         """Offers, and the person in the page answers."""
         self.page.events[:] = [e for e in self.page.events if e["event"] != "asked"]
         await self.play(offer(*items, on=on, t=t, **more))
@@ -138,29 +148,25 @@ def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, 
             assert {"pause", "bao_ranges"} <= set(hello["capabilities"])
             item = file("folder/big.bin", 40 * GROUP + 5) | {"blake3": await sender.value(DIGEST, "a")}
             accept = await sender.asks(item, delivery_id="d1")
-            assert accept["items"][0]["ranges"] == [[0, 41]]
-            # Groups 0 to 23 arrive, and nothing after them.
-            sent = sender.range_stream("t1", "1", content(BIG), (0, 41))
-            cut = sent[: len(sent) - (41 - 24) * GROUP]
-            to = await sender.connections["a"].conn.open_uni()
-            await to.write_all(cut)
-            while (await peer.call("unfinished"))["bytes"] < 20 * GROUP:
-                await asyncio.sleep(0.05)
+            assert accept["items"][0]["ranges"]
+            # The range that holds group 24 stops in the middle, and nothing follows it.
+            half = {"group": 24, "times": 1, "cut": 4 * GROUP, "hold": True}
+            await sender.send_ranges("a", {"transfer_id": TRANSFER, "item": "1", "content": BIG, "change": half})
+            await asyncio.sleep(0.5)
+            before = sender.asked()
 
             await reload(peer)
             assert peer.id == me
-            kept = (await peer.call("unfinished"))["bytes"]
             await peer.page.evaluate(FLIP, 5 * GROUP + 100)
 
             assert await sender.hello("a2")
             accept = await sender.asks(item, on="a2", t="t2", delivery_id="d1")
-            ranges = accept["items"][0]["ranges"]
-            missing = [g for start, end in ranges for g in range(start, end)]
-            assert 5 in missing and missing[-1] == 40
-            # Nothing else that had arrived, but for the few groups that were on their way.
-            assert [g for g in missing if g < 20] == [5], (ranges, kept)
             await sender.send_ranges("a2", {"transfer_id": "t2", "item": "1", "content": BIG})
             complete = await sender.hear("a2", "complete")
+            after = sender.asked("t2")
+            assert sorted(before) == list(range(41))
+            # The damaged group, and what had not arrived. The size was proved by the last group.
+            assert after == [5, *range(after[1], 40)] and after[1] > 24
             assert complete["items"] == [{"id": "1", "status": "saved"}]
 
             await reload(peer)
@@ -176,10 +182,10 @@ def test_a_saved_file_can_be_downloaded_and_removed(kind, site, relay, tmp_path)
         async with opened(kind, site, relay, tmp_path) as (peer, sender):
             needs_storage(peer)
             page = peer.page
-            await sender.hello()
-            for n in (1, 2):  # two senders' files of one name
-                await sender.asks(file(), t=f"t{n}")
-                await sender.play(stream({"text": f"hell{n}"}, t=f"t{n}"), hear("complete", items=[{"id": "1", "status": "saved"}]))
+            for n in (1, 2):  # two transfers with a file of one name
+                await sender.hello(f"a{n}")
+                await sender.asks(file(), on=f"a{n}", t=f"t{n}")
+                await sender.play(stream({"text": f"hell{n}"}, on=f"a{n}", t=f"t{n}"), hear("complete", on=f"a{n}", items=[{"id": "1", "status": "saved"}]))
             assert await peer.files() == {"a.txt": b"hell1", "a (2).txt": b"hell2"}
             async with page.expect_download() as coming:
                 await page.get_by_role("button", name="Download a (2).txt").click()
@@ -208,14 +214,15 @@ def test_the_browser_deletes_the_storage(kind, site, relay, tmp_path):
             origin = peer.url.split("/?")[0]
             await session.send("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
             heard = []
+            peer.events.clear()
 
             async def send():  # nothing is called saved from here on
-                await sender.send_ranges("a", {"transfer_id": "t1", "item": "1", "content": BIG})
+                await sender.send_ranges("a", {"transfer_id": TRANSFER, "item": "1", "content": BIG})
                 heard.append(await sender.hear("a"))
 
             sending = asyncio.ensure_future(send())
             await peer.until(lambda e: e["event"] == "storage_lost")
-            await peer.until(lambda e: e["event"] == "ready" and peer.events.index(e) > 0)
+            await peer.until(lambda e: e["event"] == "ready")
             sending.cancel()
             await asyncio.gather(sending, return_exceptions=True)
             assert not [h for h in heard if h and h["type"] == "complete" and h["items"][0]["status"] == "saved"]
@@ -281,14 +288,15 @@ def test_a_download_that_is_wrong_or_cut_off_fails_and_starts_again_after_a_relo
                 await sender.asks(file("big", 40 * GROUP + 5))
                 await sender.play(
                     stream(BIG, trailer="wrong"),
-                    hear("complete", items=[{"id": "1", "status": "failed", "reason": "digest_mismatch"}]),
+                    hear("complete", items=[{"id": "1", "status": "failed", "reason": "hash_mismatch"}]),
                 )
             assert await (await coming.value).failure()
 
             # The page goes away in the middle of the next one.
+            await sender.hello("a1")
             async with peer.page.expect_download() as coming:
-                await sender.asks(file("big", 40 * GROUP + 5), t="t2", delivery_id="d2")
-                await sender.play(stream(BIG, t="t2", send=30 * GROUP, end="open"))
+                await sender.asks(file("big", 40 * GROUP + 5), on="a1", t="t2", delivery_id="d2")
+                await sender.play(stream(BIG, on="a1", t="t2", send=30 * GROUP, end="open"))
             await reload(peer)
             assert await (await coming.value).failure()
 
@@ -307,7 +315,7 @@ async def pour(sender, size, written):
     """Sends zeros as fast as the page takes them."""
     to = await sender.connections["a"].conn.open_uni()
     sender.connections["a"].streams.append(to)
-    await to.write_all(Header("t1", "1", 0, size).encode())
+    await to.write_all(Header(TRANSFER, "1", 0, size).encode())
     piece = bytes(MIB)
     for _ in range(size // MIB):
         await to.write_all(piece)
@@ -407,7 +415,7 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
             page = peer.page
             (tmp_path / "a.txt").write_text("hello")
             endpoint = await sender.endpoint("a")
-            await page.get_by_label("Files").set_input_files(tmp_path / "a.txt")
+            await page.get_by_label("Files", exact=True).set_input_files(tmp_path / "a.txt")
             await page.get_by_label("Link of the receiver").fill("peerdrop://v2/nonsense")
             await page.get_by_role("button", name="Send").click()
             await page.get_by_text("This is not a PeerDrop link.").wait_for()

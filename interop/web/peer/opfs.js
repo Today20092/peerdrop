@@ -3,7 +3,7 @@
 // log with the state of the peer. `src/store.rs` of `peerdrop-web` uses it, and
 // `downloads.js` is the other store.
 
-const FOLDER = "peerdrop";
+const FOLDER = "peerdrop-";
 const LOGS = ["state-0.log", "state-1.log"];
 /** A part that nobody went on with for so long will not be finished. */
 const PART_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -51,6 +51,14 @@ async function probe(folder) {
     handle.close();
   }
   await folder.removeEntry(name);
+}
+
+/** The one folder of this site, or a new one. Chromium never unlocks the files
+ * that were open when their site's data was deleted, so each has a new name. */
+async function folder() {
+  const root = await navigator.storage.getDirectory();
+  for await (const [name, one] of root.entries()) if (name.startsWith(FOLDER)) return one;
+  return root.getDirectoryHandle(FOLDER + Date.now(), { create: true });
 }
 
 /** What a page needs to know when it starts again: a list of changes, one per
@@ -136,8 +144,7 @@ class Log {
         this.#copy();
       } catch {} // No room for a copy. The long list is still good.
     }
-  }
-}
+  }}
 
 /** One file that may be open several times: the browser opens it only once. */
 class Part {
@@ -184,17 +191,21 @@ export class Opfs {
   #log;
   #open = new Map();
   #lost;
+  #gone = false;
 
   /** `lost` is called if the browser takes the storage away. */
   static async start(lost) {
-    const root = await navigator.storage.getDirectory();
-    const folder = await root.getDirectoryHandle(FOLDER, { create: true });
+    const store = new Opfs();
     const logs = [];
     try {
-      for (const name of LOGS) logs.push(await lock(await folder.getFileHandle(name, { create: true })));
-      await probe(folder);
-      const store = new Opfs();
-      store.#folder = folder;
+      // So that two tabs that start at once do not make two folders.
+      await navigator.locks.request(FOLDER, async () => {
+        store.#folder = await folder();
+        for (const name of LOGS) {
+          logs.push(await lock(await store.#folder.getFileHandle(name, { create: true })));
+        }
+      });
+      await probe(store.#folder);
       store.#log = new Log(logs);
       store.#lost = lost;
       await store.#tidy();
@@ -239,9 +250,11 @@ export class Opfs {
   async #check() {
     try {
       const root = await navigator.storage.getDirectory();
-      const folder = await root.getDirectoryHandle(FOLDER);
+      const folder = await root.getDirectoryHandle(this.#folder.name);
       for (const name of LOGS) await folder.getFileHandle(name);
     } catch {
+      if (this.#gone) return;
+      this.#gone = true;
       this.#lost();
     }
   }

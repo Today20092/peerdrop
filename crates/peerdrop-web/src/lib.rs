@@ -158,9 +158,10 @@ impl Peer {
                 let conn = conn.map_err(|_| "timeout".to_owned())?;
                 let conn = conn.map_err(|e| e.to_string())?;
                 let profile = named.then(|| host.shown());
+                let (me, profile) = (endpoint.id().to_string(), profile.as_ref());
                 let session = match host.store.durable() {
-                    true => v2::Session::open(conn, profile.as_ref()).await,
-                    false => v2::Session::open_without_storage(conn, profile.as_ref()).await,
+                    true => v2::Session::open(conn, me, profile).await,
+                    false => v2::Session::open_without_storage(conn, me, profile).await,
                 };
                 let options = SendOptions {
                     delivery_id: Some(delivery.clone()),

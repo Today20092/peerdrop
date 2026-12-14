@@ -17,7 +17,7 @@ let store;
 
 const can = {
   async start({ relay, name, open, downloads, key, maxBytes }) {
-    const loading = init();
+    const loading = init({ module_or_path: new URL("peerdrop_web_bg.wasm", import.meta.url) });
     if (!downloads) {
       try {
         store = await Opfs.start(lost);

@@ -121,7 +121,7 @@ function progress({ delivery, state, done, total }) {
 
 const WHY = {
   storage_full: "there is not enough room",
-  digest_mismatch: "it arrived damaged",
+  hash_mismatch: "it arrived damaged",
   not_saved: "this browser could not save it",
 };
 
@@ -336,6 +336,8 @@ $("send").onsubmit = async (event) => {
     $("to").focus();
   }
 };
+// Else the browser waits for the rest of a download that nobody sends.
+addEventListener("pagehide", () => navigator.serviceWorker?.controller?.postMessage("leaving"));
 addEventListener("beforeunload", (event) => {
   if (isRunning()) event.preventDefault();
 });

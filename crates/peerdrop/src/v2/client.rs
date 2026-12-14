@@ -55,10 +55,11 @@ impl Session {
     /// [`Host::keeps_parts`](crate::Host::keeps_parts) is `false`.
     pub async fn open_without_storage(
         conn: Connection,
+        me: impl Into<String>,
         profile: Option<&Profile>,
     ) -> Result<Self, Error> {
         let hello = Hello::ours(profile).without_storage();
-        Self::greeted(conn, hello, Ours::default()).await
+        Self::greeted(conn, me.into(), hello, Ours::default()).await
     }
 
     /// [`open`](Self::open) on an endpoint that keeps to `route`.
@@ -68,14 +69,19 @@ impl Session {
         profile: Option<&Profile>,
         route: Ours,
     ) -> Result<Self, Error> {
-        Self::greeted(conn, Hello::ours(profile), route).await
+        Self::greeted(conn, me.into(), Hello::ours(profile), route).await
     }
 
-    async fn greeted(conn: Connection, hello: Hello, route: Ours) -> Result<Self, Error> {
+    async fn greeted(
+        conn: Connection,
+        me: String,
+        hello: Hello,
+        route: Ours,
+    ) -> Result<Self, Error> {
         match alone(&conn, greet(&conn, hello, &route)).await {
             Ok((control, negotiated)) => Ok(Self {
                 conn,
-                me: me.into(),
+                me,
                 control,
                 negotiated,
                 ours: route,

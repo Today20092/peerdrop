@@ -2,14 +2,19 @@
 // piece each time the browser wants more. It answers nothing else.
 
 const waiting = new Map();
+/** What each page has running: how to make it fail. */
+const running = new Map();
+/** The peer says something every 10 s, or it is gone. */
+const SILENCE_MS = 30_000;
 
 addEventListener("install", () => skipWaiting());
 addEventListener("activate", (event) => event.waitUntil(clients.claim()));
 
-addEventListener("message", ({ data, ports: [port] }) => {
+addEventListener("message", ({ data, source, ports: [port] }) => {
+  if (data === "leaving") running.get(source.id)?.forEach((stop) => stop());
   // Any other message only keeps this worker awake.
   if (!data?.download) return;
-  waiting.set(data.download, { ...data, port });
+  waiting.set(data.download, { ...data, port, page: source.id });
   data.ready.postMessage("ready");
 });
 
@@ -24,19 +29,43 @@ function answer(id) {
   const file = waiting.get(id);
   waiting.delete(id);
   if (!file) return new Response("This download is over.", { status: 404 });
-  const { port, name, size } = file;
-  let given;
+  const { port, page, name, size } = file;
+  let given, silence, stop;
+  const over = () => {
+    clearTimeout(silence);
+    running.get(page)?.delete(stop);
+  };
   const body = new ReadableStream(
     {
       start(controller) {
+        stop = () => {
+          over();
+          controller.error(new Error("the transfer stopped"));
+          given?.();
+        };
+        if (!running.has(page)) running.set(page, new Set());
+        running.get(page).add(stop);
+        const listen = () => {
+          clearTimeout(silence);
+          silence = setTimeout(stop, SILENCE_MS);
+        };
+        listen();
         port.onmessage = ({ data }) => {
+          listen();
+          if (data === "abort") {
+            stop();
+            return;
+          }
           if (data === "ping") {
             port.postMessage("pong");
             return;
           }
-          if (data === "end") controller.close();
-          else if (data === "abort") controller.error(new Error("the transfer stopped"));
-          else controller.enqueue(data);
+          if (data === "end") {
+            over();
+            controller.close();
+          } else {
+            controller.enqueue(data);
+          }
           given?.();
         };
       },
@@ -45,6 +74,7 @@ function answer(id) {
         return new Promise((resolve) => (given = resolve));
       },
       cancel() {
+        over();
         port.postMessage("cancelled");
       },
     },
