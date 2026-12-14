@@ -22,7 +22,7 @@ pub const REGISTRY: [(&str, bool); 7] = [
     // §8.2, §8.3
     (TOKEN, true),
     // §6.9
-    (FETCH, false),
+    (FETCH, true),
     // §9.5
     (DELIVERY, false),
 ];

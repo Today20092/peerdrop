@@ -2,10 +2,13 @@
 //! go as they are, and text goes as a small file.
 
 use std::io;
+#[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
+#[cfg(not(target_family = "wasm"))]
 use super::Limits;
 use crate::send::{Outgoing, Source, SourceReader};
+#[cfg(not(target_family = "wasm"))]
 use crate::source::{self, Paths, Rules};
 use crate::wire::{Item, ItemKind};
 
@@ -14,6 +17,7 @@ use crate::wire::{Item, ItemKind};
 ///
 /// The sender must not change a name to suit the receiver, which leaves out
 /// one that no peer may write, such as `a\b` from Linux.
+#[cfg(not(target_family = "wasm"))]
 pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
     let rules = Rules {
         naming: |name| Ok(name.to_owned()),
@@ -24,6 +28,7 @@ pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
 
 /// A stream nobody knows the length of, such as standard input. It can be
 /// read once, so it can't be sent again.
+#[cfg(not(target_family = "wasm"))]
 #[must_use]
 pub fn from_reader(name: &str, reader: SourceReader) -> Outgoing {
     source::once(name.to_owned(), reader)

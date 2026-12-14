@@ -28,7 +28,6 @@ CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS, MANIFESTS = (
     for n in ("control", "data", "limits", "paths", "hello", "fingerprints", "routes", "links", "manifests")
 )
 OURS = hello.frame_limits(hello.OURS)
-TYPES = {"fetch"}  # of capabilities that are not here (§4.3)
 
 
 def needs(message) -> list[str]:
@@ -38,7 +37,7 @@ def needs(message) -> list[str]:
     pause = kind == "pause" or message.get("item_ids") is not None
     delivery = kind.startswith("delivery_")
     ranges = kind == "range_request" or any(i.get("ranges") for i in message.get("items") or ())
-    needs = {"paged_manifest": paged, "delivery": delivery, "bao_ranges": ranges, "pause": pause}
+    needs = {"fetch": kind == "fetch", "paged_manifest": paged, "delivery": delivery, "bao_ranges": ranges, "pause": pause}
     return [name for name, needed in needs.items() if needed]
 
 
@@ -61,10 +60,6 @@ def without_nulls(value):
 @cases(CONTROL["valid"])
 def test_valid(case):
     message, frame = case["message"], bytes.fromhex(case["frame_hex"])
-    if message["type"] in TYPES:
-        with pytest.raises(Malformed):
-            read(frame)
-        return
     got = read(frame)
     assert messages.needs(got) == needs(message)
     assert read(frames.encode(got, OURS)) == got
@@ -89,13 +84,13 @@ def test_semantic(case):
 
 @cases(CONTROL["not_negotiated"])
 def test_not_negotiated(case):
-    if case["message"]["type"] == "offer" and case["result"] == "token_invalid":
+    if case["result"] == "token_invalid":
         # Known, so that it can be answered: never as an offer without it.
         assert "auth" in parse(case["message"])
-    elif case["capability"] in ("paged_manifest", "delivery", "bao_ranges", "pause"):
+    elif case["capability"] in ("fetch", "paged_manifest", "delivery", "bao_ranges", "pause"):
         # This peer knows it, and `session` refuses it from a peer that does not.
         assert case["capability"] in messages.needs(parse(case["message"]))
-    else:  # a `fetch` has no answer either, as nothing can be fetched
+    else:
         with pytest.raises(Malformed):
             parse(case["message"])
 
@@ -355,8 +350,9 @@ def test_token_proofs():
     assert all(token.mac(secret, *(c[k] for k in fields)) == c["mac"] for c in tokens["proofs"])
     assert all(token.mac(secret, *(c[k] for k in fields)) != c["mac"] for c in tokens["wrong"])
     first = tokens["proofs"][0]
-    plain = (first[k] for k in ("challenge", "issuer", "holder", "transfer_id"))
-    assert token.auth(tokens["token"], *plain)["mac"] == first["mac"]
+    plain = [first[k] for k in ("challenge", "issuer", "holder")]
+    message = {"type": first["operation"], "transfer_id": first["transfer_id"]}
+    assert token.auth(tokens["token"], *plain, message)["mac"] == first["mac"]
 
 
 # --- offers in pages (§6.5) ---

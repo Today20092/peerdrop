@@ -302,6 +302,7 @@ class Peer:
         # async (offer) -> the person's answer, needed for such offers: a bool, or over v2 also
         # the ids of the items to take
         self.ask = None
+        self.shared = None  # over v2: a file or a folder that a peer may fetch without a token
         # Whether only peers that know a code of `codes` may offer without a token (v2 §11.2). An
         # experiment without an outside review of its cryptography: only a person turns it on.
         self.short_code = False

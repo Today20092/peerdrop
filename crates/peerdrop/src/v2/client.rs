@@ -11,7 +11,7 @@ use super::send::{self, Run};
 use super::session::{Control, alone, broken};
 use super::{
     Auth, Close, Code, Direction, Hello, Item, Message, Negotiated, Offer, PairedPeer, PathKind,
-    Proof, capability, manifest, meet,
+    Proof, capability, meet,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::client::Probed;
@@ -25,13 +25,13 @@ use crate::wire::Profile;
 /// One connection this side opened with [`v2::ALPN`](super::ALPN), after both
 /// `hello`s. It carries one transfer.
 pub struct Session {
-    conn: Connection,
+    pub(super) conn: Connection,
     /// This endpoint's own id, which token proofs bind.
-    me: String,
-    control: Control,
-    negotiated: Negotiated,
-    ours: Ours,
-    number: Option<String>,
+    pub(super) me: String,
+    pub(super) control: Control,
+    pub(super) negotiated: Negotiated,
+    pub(super) ours: Ours,
+    pub(super) number: Option<String>,
     /// Unpairing this peer stops the transfer.
     paired: Option<(Arc<State>, PairedPeer)>,
 }
@@ -165,6 +165,7 @@ impl Session {
             cancel: canceller.token(),
             events: options.events,
             heard: send::Heard::default(),
+            accepted: None,
         }
         .go();
         let running = Box::pin(follow(&self.conn, &events, running));
@@ -188,7 +189,7 @@ impl Session {
     }
 
     /// Whether the session can do all that the operation needs (§4.4).
-    async fn ready(&self, token: Option<&Secret>) -> Result<(), Error> {
+    pub(super) async fn ready(&self, token: Option<&Secret>) -> Result<(), Error> {
         if token.is_some() {
             self.negotiated.require(capability::TOKEN)?;
         }
@@ -211,33 +212,32 @@ impl Session {
         let items = items.collect::<Result<Vec<_>, ()>>();
         let mut offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
         if let Some(token) = token {
-            offer.auth = Some(self.proof(token, &offer.transfer_id)?);
+            offer.auth = Some(self.proof(token, Operation::Offer, &offer.transfer_id)?);
         }
         if !offer.valid() || offer.contradicts_itself() {
             return Err(invalid());
         }
-        let limits = self.negotiated.limits();
-        match send::fits(&offer, limits) {
-            Err(Error::Invalid(_)) if self.negotiated.has(capability::PAGED_MANIFEST) => {
-                let pages = manifest::paged(&mut offer, limits)?;
-                Ok((offer, pages))
-            }
-            fits => fits.map(|()| (offer, Vec::new())),
-        }
+        let pages = send::pages(&mut offer, &self.negotiated)?;
+        Ok((offer, pages))
     }
 
-    fn proof(&self, token: &Secret, transfer_id: &str) -> Result<Auth, Error> {
+    pub(super) fn proof(
+        &self,
+        token: &Secret,
+        operation: Operation,
+        transfer_id: &str,
+    ) -> Result<Auth, Error> {
         let proof = Proof {
             challenge: self.negotiated.theirs().challenge.as_deref().unwrap_or(""),
             issuer: &self.negotiated.peer().to_string(),
             holder: &self.me,
             direction: Direction::InitiatorToAcceptor,
-            operation: Operation::Offer,
+            operation,
             // The first control stream, and the only one of a session so far.
             stream: 0,
             transfer_id,
         };
-        // Never an offer without it.
+        // Never a request without it.
         let none = Error::Unsupported(capability::TOKEN);
         proof.auth(token).ok_or(none)
     }
