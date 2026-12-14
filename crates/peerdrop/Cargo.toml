@@ -41,5 +41,14 @@ bao-tree = { version = "0.17", default-features = false }
 tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[[bench]]
+name = "recovery"
+harness = false
+# `cargo test` runs a short version, which checks the bytes and not the time.
+test = true
+
 [lints]
 workspace = true
