@@ -135,7 +135,7 @@ def test_the_guide_names_every_role_and_every_message_of_an_adapter():
 
 
 def test_the_report_can_name_every_section():
-    one = REPORT["properties"]["rules"]["items"]["properties"]["spec_section"]["pattern"]
+    one = REPORT["$defs"]["section"]["pattern"]
     assert not [x for x in [r["section"] for r in matrix.RULES] + [c.section for c in checks.ALL] if not re.search(one, x)]
 
 
