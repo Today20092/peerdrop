@@ -9,6 +9,7 @@ A clean commit whose files already passed is not checked again (--force does).
 import argparse
 import os
 import pathlib
+import platform
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,10 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PYTHON = ROOT / "interop" / "python"
+# Since macOS 15, programs under GitHub's runner may not use multicast, so no mDNS; root may. Terminal may
+# too: developer.apple.com/documentation/technotes/tn3179, github.com/actions/runner-images/issues/10924
+NEEDS_ROOT = sys.platform == "darwin" and bool(os.environ.get("GITHUB_ACTIONS"))
+MULTICAST = "test(=a_peer_nearby_says_its_version_and_is_sent_to_by_its_id)"
 
 
 def git(*args):
@@ -42,16 +47,18 @@ def rust(args):
         return False
     # The receiver gives up on a silent sender after 60 s; 8 s proves the same in less time (debug builds only).
     quick = {} if args.real_timeouts else {"PEERDROP_TEST_SILENCE": "8"}
-    ok = cargo("rust tests", "nextest", "run", "--locked", "--workspace", "--no-fail-fast", env=quick)
+    nextest = ["nextest", "run", "--locked", "--workspace", "--no-fail-fast"]
+    ok = cargo("rust tests", *nextest, *(["-E", f"not {MULTICAST}"] if NEEDS_ROOT else []), env=quick)
+    if NEEDS_ROOT:
+        runner = f"CARGO_TARGET_{platform.machine().replace('arm64', 'aarch64').upper()}_APPLE_DARWIN_RUNNER"
+        ok &= cargo("rust multicast test", *nextest, "-E", MULTICAST, env=quick | {runner: "sudo -n -E"})
     # nextest cannot run the benchmarks, which have no test harness.
     ok &= cargo("benchmarks", "test", "--locked", "-p", "peerdrop", "--bench", "recovery", "--bench", "paging")
     if not args.no_live and cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share"):
         target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
         peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
         python = ["python"]
-        if sys.platform == "darwin" and os.environ.get("GITHUB_ACTIONS"):
-            # Since macOS 15, programs under GitHub's runner may not use multicast, so no mDNS; root may. Terminal may
-            # too: developer.apple.com/documentation/technotes/tn3179, github.com/actions/runner-images/issues/10924
+        if NEEDS_ROOT:
             python = ["sudo", "-n", str(PYTHON / ".venv" / "bin" / "python")]
         ok &= step("live", "uv", "run", "--frozen", *python, "live_v2.py", "--peer", str(peer), cwd=PYTHON)
     return ok and (args.no_live or peer.exists())
