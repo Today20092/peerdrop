@@ -75,13 +75,13 @@ def free_space(folder) -> int:
 def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
     """The items to offer, and the file behind each id. Ids follow the order of the paths."""
     found = []
-    for path in map(Path, paths):
-        path = path.resolve(strict=True)
+    roots = list(dict.fromkeys(Path(path).resolve(strict=True) for path in paths))
+    for path, root in zip(roots, rules.distinct([(path.name, str(path)) for path in roots])):
         if path.is_file():
-            found.append((path.name, path))
+            found.append((root, path))
         for folder, dirs, files in os.walk(path):
             dirs.sort()
-            rel = (Path(path.name) / Path(folder).relative_to(path)).as_posix()
+            rel = (Path(root) / Path(folder).relative_to(path)).as_posix()
             if not dirs and not files:
                 found.append((rel, None))
             for name in sorted(files):
@@ -89,6 +89,10 @@ def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
                     found.append((f"{rel}/{name}", Path(folder) / name))
     items, sources = [], {}
     for number, (name, file) in enumerate(found, 1):
+        try:
+            name.encode()
+        except UnicodeEncodeError:  # the system gave bytes that are no text
+            raise ValueError(f"this name is not Unicode: {name!r}") from None
         if not rules.path_ok(name, windows=False):
             raise ValueError(f"PeerDrop cannot carry this name: {name!r}")
         item = {"id": str(number), "kind": "file" if file else "dir", "path": name}
@@ -102,6 +106,68 @@ def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
     if not 1 <= len(items) <= rules.MAX_ITEMS:
         raise ValueError("a delivery holds 1 to 10,000 items")
     return items, sources
+
+
+def still_there(file: Path):
+    """Raises if a folder on the way to a chosen file was swapped for a link.
+
+    shortcut: checked after opening, by path, so a swap that is undone in between is missed; the
+    Rust crate holds the folder open and goes by handle. Enough for a test peer.
+    """
+    if Path(os.path.realpath(file)) != file:
+        raise OSError("a folder became a link")
+
+
+def is_link(path) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def folder_below(root: Path, parts) -> Path:
+    """Makes the folders `parts` names, and passes no link. Where something else has a name, the
+    folder gets a number: a failure would tell the sender that it is there.
+
+    shortcut: checks by path just before use; as in `still_there`.
+    """
+    at = root
+    for part in parts:
+        for n in range(1, 100):
+            new = at / rules.numbered(part, n)
+            with suppress(FileExistsError):
+                new.mkdir()
+            if new.is_dir() and not is_link(new):
+                at = new
+                break
+        else:
+            raise OSError("no name for a folder")
+    return at
+
+
+def partials_in(root: Path) -> Path:
+    """The place of unfinished files, which no link may lead away."""
+    folder = root / rules.PARTIALS
+    folder.mkdir(exist_ok=True)
+    if is_link(folder):
+        raise OSError("the place of unfinished files is a link")
+    return folder
+
+
+def mark(file: Path):
+    """Marks a file from somebody else on Windows, before it has its name (v2 §9.2).
+
+    shortcut: not on macOS, where Python has no call for it; the Rust crate does that.
+    """
+    if os.name != "nt":
+        return
+    try:
+        with open(f"{file}:Zone.Identifier", "wb") as stream:
+            stream.write(b"[ZoneTransfer]\r\nZoneId=3\r\n")
+    except OSError:
+        flags = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetVolumeInformationW(
+            file.anchor, None, 0, None, None, ctypes.byref(flags), None, 0
+        )
+        if flags.value & 0x40000:  # the disk has named streams, so this was something else
+            raise
 
 
 def named(items: list[dict], results: dict) -> list[dict]:
@@ -492,7 +558,7 @@ class Peer:
             return (
                 item["kind"] in ("file", "dir")
                 and rules.path_ok(item["path"])
-                and (root / item["path"]).resolve().is_relative_to(root)
+                and not (os.name == "nt" and rules.too_long(str(root), item["path"]))
             )
 
         wanted, refused = [], []
@@ -631,7 +697,7 @@ class Peer:
                 start, hasher = inc.starts.get(id, (0, None)) if offset else (0, blake3())
                 if offset != start:
                     raise ItemFailed("not_received")
-                partial.parent.mkdir(exist_ok=True)
+                partials_in(inc.root)
                 with open(partial, "r+b" if offset else "wb", buffering=0) as f:
                     f.seek(offset)
                     write = self._writer(f, inc, item)
@@ -695,6 +761,8 @@ class Peer:
 
     @staticmethod
     def _prune_partials(root):
+        if is_link(root / rules.PARTIALS):
+            return
         transfers = {}
         for file in (root / rules.PARTIALS).glob("*.part"):
             transfers.setdefault(file.name[:32], []).append(file)
@@ -709,15 +777,16 @@ class Peer:
     @staticmethod
     def _move(source: Path, root: Path, name: str):
         """Gives a finished file its final name, and never replaces another file."""
-        folder = (root / name).parent
-        folder.mkdir(parents=True, exist_ok=True)
+        *folders, name = name.split("/")
+        folder = folder_below(root, folders)
+        mark(source)
         # shortcut: reads the folder for every file, quick up to some thousand files in one
-        taken = set() if os.name == "nt" else {n.casefold() for n in os.listdir(folder)}
+        taken = set() if os.name == "nt" else {rules.fold(n) for n in os.listdir(folder)}
         n = 1
         while True:
-            target = root / rules.numbered(name, n)
+            target = folder / rules.numbered(name, n)
             n += 1
-            if target.name.casefold() in taken:
+            if rules.fold(target.name) in taken:
                 continue
             try:
                 if os.name == "nt":
@@ -732,10 +801,9 @@ class Peer:
     def _save_inline(self, root, item, name) -> tuple:
         try:
             if item["kind"] == "dir":
-                (root / name).mkdir(parents=True, exist_ok=True)
+                folder_below(root, name.split("/"))
             else:
-                draft = root / rules.PARTIALS / f"{secrets.token_hex(16)}.txt"
-                draft.parent.mkdir(exist_ok=True)
+                draft = partials_in(root) / f"{secrets.token_hex(16)}.txt"
                 with open(draft, "wb") as f:
                     f.write(item["text"].encode())
                     f.flush()
@@ -901,6 +969,7 @@ class Peer:
                 return
             try:
                 with open(source, "rb") as f:
+                    still_there(source)
                     stat = os.fstat(f.fileno())
                     if (stat.st_size, modified_ms(stat)) != (item["size"], item["modified_ms"]):
                         raise OSError("the file changed")

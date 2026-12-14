@@ -75,10 +75,14 @@ def gather(paths, text, pipe) -> tuple[list[dict], dict]:
     def opener(file, item):
         def open_it():
             f = open(file, "rb")
-            stat = os.fstat(f.fileno())
-            if (stat.st_size, shared.modified_ms(stat)) != (item["size"], item["modified_ms"]):
+            try:
+                shared.still_there(file)
+                stat = os.fstat(f.fileno())
+                if (stat.st_size, shared.modified_ms(stat)) != (item["size"], item["modified_ms"]):
+                    raise OSError("the file changed")
+            except OSError:
                 f.close()
-                raise OSError("the file changed")
+                raise
             return f
 
         return open_it

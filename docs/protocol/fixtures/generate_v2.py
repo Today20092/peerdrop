@@ -750,17 +750,57 @@ FILES["links-v2.json"] = {
         )
     ],
 }
+ROOT = "C:\\Users\\alex\\Downloads"
 LONGEST = "/".join(["x" * 127] * 8) + "y"
 FILES["paths-v2.json"] = {
     "about": "Item paths (§6.3). A receiver never writes to a path in `refused`. `same_place` pairs may not end as one file: "
-    "the receiver saves the second under another name or leaves it out.",
+    "the receiver saves the second under another name or leaves it out, whichever comes first. `file_and_folder` is the same "
+    "for a file and a folder of another file. `contradictions` are the sender's mistake, and `no_contradictions` are not. "
+    "`roots` are files (with a dot) and folders that a person chose, and the names the offer gives them. `not_unicode_hex` "
+    "are POSIX names that a sender reports and does not offer. `windows_too_long` are paths below `root` that a Windows "
+    "receiver saves under a shorter name or leaves out, and `windows_fits` those that it takes as they are.",
     "fine": ["a", "a/b.txt", "ä/日本.txt", ".hidden", "a b", "a..b", "...", "x" * 200, LONGEST],
     "refused": [
         "", "/a", "\\a", "a\\b", "C:/a", "C:a", "..", "../a", "a/../b", "a/..", ".", "a/./b", "a//b", "a/",
         "a\0b", "a\nb", "a\x7fb", "a\n", LONGEST + "y", "ä" * 513,
     ],
     "refused_on_windows": ["CON", "con.txt", "a/NUL", "COM1", "LPT9.log", "a.txt:x", "a.", "a ", "a/b./c", "a<b", "a|b", "a?b", "a*b", 'a"b'],
-    "same_place": [["a.txt", "A.TXT"], ["\u00e9.txt", "e\u0301.txt"]],
+    "same_place": [
+        ["a.txt", "A.TXT"],
+        ["\u00e9.txt", "e\u0301.txt"],
+        ["\u00c9.txt", "e\u0301.txt"],
+        ["\u03c3.txt", "\u03c2.txt"],
+        ["a/b.txt", "A/B.txt"],
+    ],
+    "file_and_folder": [["a", "A/b.txt"], ["\u00e9", "e\u0301/b.txt"]],
+    "contradictions": [
+        [["file", "a"], ["file", "a"]],
+        [["file", "a"], ["file", "a/b"]],
+        [["file", "x/a/b"], ["file", "x/a"]],
+        [["dir", "x/a/b"], ["file", "x/a"]],
+    ],
+    "no_contradictions": [
+        [["dir", "a"], ["file", "a/b"]],
+        [["file", "a"], ["file", "A"]],
+        [["file", "a"], ["file", "A/b"]],
+        [["file", "a"], ["file", "ab/c"]],
+    ],
+    "roots": [
+        {"chosen": ["1/photos", "2/photos"], "offered": ["photos", "photos (2)"]},
+        {"chosen": ["2/photos", "1/photos"], "offered": ["photos (2)", "photos"]},
+        {"chosen": ["1/a.txt", "2/a.txt", "3/a (2).txt"], "offered": ["a.txt", "a (3).txt", "a (2).txt"]},
+        {"chosen": ["1/photos", "1/photos"], "offered": ["photos"]},
+    ],
+    "not_unicode_hex": ["66ff6f", "ff", "c3", "eda080"],
+    "windows_fits": [
+        {"root": ROOT, "path": "d" * 100 + "/" + "f" * 80 + ".txt"},
+        {"root": ROOT, "path": "\u00e4" * 100 + "/" + "\u65e5" * 60 + ".txt"},
+    ],
+    "windows_too_long": [
+        {"root": ROOT, "path": "d" * 100 + "/" + "f" * 150 + ".txt"},
+        {"root": ROOT, "path": "d" * 120 + "/" + "e" * 120 + "/f.txt"},
+        {"root": ROOT, "path": "/".join(["\U0001f4f7" * 30] * 4) + "/f.txt"},
+    ],
 }
 
 
