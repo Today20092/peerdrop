@@ -168,9 +168,14 @@ async fn an_unreachable_private_relay_ends_the_transfer() {
     private.lookup.clear();
     let sender = node(private).await;
     servers.stop_relay().await;
-    let failed = sender.connect_v2(&link, Duration::from_secs(3), None).await;
-    let failed = failed.err().unwrap();
-    assert!(matches!(failed, Error::NoRoute(_)), "{failed}");
+    // Nothing will answer, so the waits need not be real.
+    tokio::time::pause();
+    // QUIC gives up after 30 s. The reason is the same before and after that.
+    for within in [3, 60] {
+        let failed = sender.connect_v2(&link, Duration::from_secs(within), None);
+        let failed = failed.await.err().unwrap();
+        assert!(matches!(failed, Error::NoRoute(_)), "{failed}");
+    }
 }
 
 #[tokio::test]
