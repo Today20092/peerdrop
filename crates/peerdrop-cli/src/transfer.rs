@@ -13,9 +13,9 @@ use peerdrop::state::State;
 use peerdrop::token::new_id;
 use peerdrop::wire::{DeviceKind, ItemResult, Offer, Profile, Status};
 use peerdrop::{
-    Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery, FolderOptions,
-    LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, from_paths,
-    from_reader, from_text, v2,
+    ActivePath, Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery,
+    FolderOptions, LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport,
+    Session, from_paths, from_reader, from_text, v2,
 };
 use serde_json::json;
 
@@ -105,6 +105,7 @@ pub struct FetchArgs {
 }
 
 pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
+    args.network.check()?;
     let (to, typed) = (args.to.as_deref(), args.experimental_code.as_deref());
     let dashes = [to, typed]
         .iter()
@@ -118,7 +119,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     let protocol = if code.is_some() { 2 } else { args.protocol };
     let link = match (to, &code) {
         (Some(to), _) => read_link(to, protocol)?,
-        (None, Some(code)) => find_code(code, args.network).await?,
+        (None, Some(code)) => find_code(code, &args.network).await?,
         (None, None) => unreachable!("clap asks for one of them"),
     };
     let mut once = match &args.stdin {
@@ -191,12 +192,14 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
 }
 
 /// The peer on this network that shows the slot of `code`.
-async fn find_code(code: &v2::Code, network: Network) -> Result<Link> {
-    let network = Network {
+async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
+    // This network alone, so without the relays and lookup of a private one.
+    let here = Network {
         local: true,
-        ..network
+        route: network.route,
+        ..Network::default()
     };
-    let node = home::start(home::parse_key(&home::new_key())?, network, None).await?;
+    let node = home::start(home::parse_key(&home::new_key())?, &here, None).await?;
     let nearby = node.nearby(false)?;
     let found = nearby.find_slot(code.slot(), CONNECT).await;
     node.close().await;
@@ -204,6 +207,7 @@ async fn find_code(code: &v2::Code, network: Network) -> Result<Link> {
 }
 
 pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
+    args.network.check()?;
     let link = read_link(&args.from, 1)?;
     if link.token.is_none() || link.mode != Mode::Pull {
         let wrong =
@@ -402,7 +406,7 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
         local: true,
         ..Network::default()
     };
-    let node = home::start(home.key()?, on_this_network, None).await?;
+    let node = home::start(home.key()?, &on_this_network, None).await?;
     let nearby = node.nearby(false)?;
     let mut found = std::collections::BTreeMap::new();
     let watch = async {
@@ -457,7 +461,7 @@ struct Peer {
 
 impl Peer {
     async fn start(record: &Record) -> Result<Self> {
-        let node = home::start(home::parse_key(&record.key)?, record.network, None).await?;
+        let node = home::start(home::parse_key(&record.key)?, &record.network, None).await?;
         let link = parse_link(&record.link, record.protocol)
             .map_err(|e| Reply::fail(Exit::Failed, "link_damaged", e.to_string()))?;
         // A bare id, as `discover` gives it, is looked up on this network.
@@ -893,7 +897,15 @@ pub fn sent_reply(report: SendReport) -> Reply {
     } else {
         Reply::fail(Exit::Partial, "items_failed", "some items did not arrive")
     };
-    reply.with("items", items)
+    with_path(reply.with("items", items), report.path.as_ref())
+}
+
+/// Says which way it went at last: straight to an address, or over a relay.
+fn with_path(reply: Reply, path: Option<&ActivePath>) -> Reply {
+    match path {
+        Some(path) => reply.with("path", json!(path)),
+        None => reply,
+    }
 }
 
 pub fn received_reply(report: &ReceiveReport) -> Reply {
@@ -915,7 +927,10 @@ pub fn received_reply(report: &ReceiveReport) -> Reply {
     } else {
         Reply::fail(Exit::Partial, "items_failed", "some items did not arrive")
     };
-    reply.with("items", reply::items(&all))
+    with_path(
+        reply.with("items", reply::items(&all)),
+        report.path.as_ref(),
+    )
 }
 
 /// Where the files are now: a taken name gets a number, so it can differ.
@@ -1027,6 +1042,8 @@ fn progress(wanted: bool, kept: Arc<AtomicU64>) -> impl Fn(Event) + Send + Sync 
 
 fn show(event: &Event, last: &Mutex<Option<Instant>>) {
     match event {
+        Event::Path(ActivePath::Direct(addr)) => eprintln!("connected directly to {addr}"),
+        Event::Path(ActivePath::Relay(url)) => eprintln!("connected over the relay {url}"),
         Event::Offered => eprintln!("offered; waiting for the answer"),
         Event::Accepted => eprintln!("accepted"),
         Event::AllSent => eprintln!("all bytes sent; waiting for the confirmation"),

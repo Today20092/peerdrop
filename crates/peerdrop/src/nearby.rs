@@ -8,7 +8,7 @@ use std::time::Duration;
 use iroh::address_lookup::{
     AddressLookup, EndpointData, EndpointInfo, Error as LookupError, Item, UserData,
 };
-use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt;
 use n0_future::boxed::BoxStream;
@@ -16,6 +16,7 @@ use n0_future::boxed::BoxStream;
 use crate::control::Error;
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
+use crate::private::Listed;
 use crate::state::lock;
 use crate::token::random;
 use crate::v2;
@@ -76,7 +77,11 @@ pub enum Sighting {
 }
 
 impl Nearby {
-    pub(crate) fn start(endpoint: &Endpoint, advertise: bool) -> Result<Self, Error> {
+    pub(crate) fn start(
+        endpoint: &Endpoint,
+        advertise: bool,
+        relays: Option<Arc<[RelayUrl]>>,
+    ) -> Result<Self, Error> {
         let mdns = MdnsAddressLookup::builder()
             .service_name(SERVICE)
             .advertise(advertise)
@@ -88,10 +93,15 @@ impl Nearby {
             endpoint: endpoint.clone(),
             details,
         };
-        endpoint
-            .address_lookup()
-            .map_err(Error::connection)?
-            .add(nearby.published());
+        let services = endpoint.address_lookup().map_err(Error::connection)?;
+        match relays {
+            // Anyone on the network can name a relay.
+            Some(relays) => services.add(Listed {
+                lookup: nearby.published(),
+                relays,
+            }),
+            None => services.add(nearby.published()),
+        }
         nearby.publish();
         Ok(nearby)
     }
