@@ -106,6 +106,15 @@ impl Unpublished {
     }
 }
 
+/// The room that a file takes on its disk, which holes make less than its
+/// length.
+pub(crate) fn taken(file: &File) -> io::Result<u64> {
+    #[cfg(unix)]
+    return Ok(std::os::unix::fs::MetadataExt::blocks(&file.metadata()?) * 512);
+    #[cfg(windows)]
+    sys::taken(file)
+}
+
 fn bad_name() -> io::Error {
     io::ErrorKind::InvalidInput.into()
 }
@@ -339,9 +348,10 @@ mod sys {
         FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
         FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, FileDispositionInfo,
-        FileDispositionInfoEx, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-        GetVolumeInformationByHandleW, ReOpenFile, SYNCHRONIZE, SetFileInformationByHandle,
+        FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FileAttributeTagInfo,
+        FileDispositionInfo, FileDispositionInfoEx, FileStandardInfo, GetFileInformationByHandleEx,
+        GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, ReOpenFile, SYNCHRONIZE,
+        SetFileInformationByHandle,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
     use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
@@ -606,6 +616,20 @@ mod sys {
                 FileRenameInformation,
             )
         })
+    }
+
+    pub(super) fn taken(file: &File) -> io::Result<u64> {
+        let mut info = FILE_STANDARD_INFO::default();
+        // SAFETY: `info` is as large as the call is told.
+        yes(unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStandardInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+        })?;
+        Ok(info.AllocationSize.try_into().unwrap_or(0))
     }
 
     /// Writes the Mark of the Web, zone 3: from the internet.

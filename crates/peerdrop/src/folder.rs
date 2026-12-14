@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 
-use crate::dir::{Dir, Unpublished};
+use crate::dir::{Dir, Unpublished, taken};
 use crate::path::{fit, fold, local_parts, numbered};
 use crate::receive::{Destination, ItemWriter};
 use crate::send::SourceReader;
@@ -145,16 +145,25 @@ impl Room {
         let mut promised = lock(&self.budget.promised);
         let of_drive = promised.entry(self.drive.clone()).or_default();
         // A system that can't say is no reason to refuse: a failed write is.
-        let fits = (self.budget.free)(&self.at).is_none_or(|free| {
-            of_drive
-                .checked_add(bytes)
-                .is_some_and(|wanted| wanted <= free)
-        });
+        let fits = bytes == 0
+            || (self.budget.free)(&self.at).is_none_or(|free| {
+                of_drive
+                    .checked_add(bytes)
+                    .is_some_and(|wanted| wanted <= free)
+            });
         if fits {
             *of_drive = of_drive.saturating_add(bytes);
             *lock(&self.held) += bytes;
         }
         fits
+    }
+
+    /// Holds the room of bytes that were just deleted, to write them again.
+    fn take_back(&self, bytes: u64) {
+        let mut promised = lock(&self.budget.promised);
+        let of_drive = promised.entry(self.drive.clone()).or_default();
+        *of_drive = of_drive.saturating_add(bytes);
+        *lock(&self.held) += bytes;
     }
 
     /// These bytes are on the drive now, or no longer wanted.
@@ -216,6 +225,14 @@ impl FolderDelivery {
 /// An unfinished file's name.
 fn partial_name(item: &Item) -> String {
     blake3::hash(item.identity().as_bytes()).to_hex()[..32].to_owned()
+}
+
+/// How much of `item` an unfinished file has, as far as `prepare` counts on it.
+/// Holes are no bytes, and the disk's last block is no more than the file.
+fn reusable(partials: &Dir, item: &Item) -> u64 {
+    let file = partials.read(&partial_name(item));
+    let here = file.and_then(|file| Ok(file.metadata()?.len().min(taken(&file)?)));
+    here.unwrap_or(0).min(item.size.unwrap_or(0))
 }
 
 impl Drop for Delivery {
@@ -334,11 +351,12 @@ impl Delivery {
         let _folders = lock(&FOLDERS);
         let partials = self.partials(true)?;
         if offset == 0 {
+            let deleted = reusable(&partials, item);
             // Never cut in place: after a crash between the two steps of a
             // rename by hard link, the saved file has this name too.
             match partials.remove_file(&name) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
+                _ => self.room.take_back(deleted),
             }
             return partials.write(&name, true);
         }
@@ -397,15 +415,11 @@ impl Destination for FolderDelivery {
             let files = items.iter().filter(|i| i.kind == ItemKind::File);
             let _folders = lock(&FOLDERS);
             let partials = delivery.partials(false).ok();
-            let kept = |item| {
-                let file = partials.as_ref()?.read(&partial_name(item)).ok()?;
-                file.metadata().ok().map(|m| m.len())
-            };
             let (mut total, mut needed) = (0u64, 0u64);
             for item in files {
                 let size = item.size.unwrap_or(0);
                 total = total.checked_add(size).ok_or(DeclineReason::TooLarge)?;
-                needed += size.saturating_sub(kept(item).unwrap_or(0));
+                needed += size - partials.as_ref().map_or(0, |dir| reusable(dir, item));
             }
             if let Some(allowance) = &delivery.allowance {
                 let mut left = lock(allowance);
@@ -435,7 +449,7 @@ impl Destination for FolderDelivery {
             let writer: Box<dyn ItemWriter> = Box::new(Writer {
                 file: Arc::new(file),
                 known: item.size.is_some(),
-                held: Arc::default(),
+                held: Arc::new(item.size.unwrap_or(0).saturating_sub(offset).into()),
                 delivery: delivery.clone(),
                 item,
             });
@@ -471,13 +485,20 @@ impl Destination for FolderDelivery {
             delivery.tidy();
         }))
     }
+
+    fn finish(&self, _: bool) -> BoxFuture<Result<(), FailReason>> {
+        // Whoever asks what was saved may keep this for long.
+        self.0.room.give_back(u64::MAX);
+        Box::pin(async { Ok(()) })
+    }
 }
 
 struct Writer {
     file: Arc<Unpublished>,
     item: Item,
     known: bool,
-    /// Room taken for an unknown length and not yet written.
+    /// The file's part of the delivery's room. One that is kept for later
+    /// leaves it there, as it may go on.
     held: Arc<AtomicU64>,
     delivery: Arc<Delivery>,
 }
@@ -499,8 +520,13 @@ impl Writer {
                 .ok_or(FailReason::StorageFull)?;
             held.fetch_add(got, Ordering::Relaxed);
         }
-        held.fetch_sub(len, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// The file needs no more room.
+    fn release(&self) {
+        let held = self.held.swap(0, Ordering::Relaxed);
+        self.delivery.room.give_back(held);
     }
 }
 
@@ -514,6 +540,7 @@ impl ItemWriter for Writer {
                 Self::grow(&delivery, &held, len)?;
             }
             (&file.file).write_all(&bytes).map_err(|e| reason(&e))?;
+            held.fetch_sub(len, Ordering::Relaxed);
             delivery.room.give_back(len);
             Ok(())
         }))
@@ -527,6 +554,7 @@ impl ItemWriter for Writer {
             if done.is_err() {
                 let _ = file.remove();
             }
+            self.release();
             let (result, delivery) = (result(item, done), self.delivery.clone());
             // Closed before the sender hears of it.
             drop(self);
@@ -543,6 +571,7 @@ impl ItemWriter for Writer {
         Box::pin(blocking(move || {
             let _ = self.file.file.set_len(0);
             let _ = self.file.remove();
+            self.release();
             self.delivery.tidy();
         }))
     }
@@ -1033,6 +1062,150 @@ mod tests {
         assert_eq!(second.prepare(&items).await, full);
         drop(first);
         assert_eq!(second.prepare(&items).await, Ok(()), "room comes back");
+    }
+
+    /// A folder on a drive with as much room as the test says at the time.
+    fn changing(free: u64) -> (tempfile::TempDir, Folder, Arc<AtomicU64>) {
+        let dir = tempfile::tempdir().unwrap();
+        let free = Arc::new(AtomicU64::new(free));
+        let left = free.clone();
+        let budget = Budget::with_free_space(move |_| Some(left.load(Ordering::Relaxed)));
+        let options = FolderOptions {
+            budget: Some(Arc::new(budget)),
+            ..FolderOptions::default()
+        };
+        let folder = Folder::open(dir.path(), options).unwrap();
+        (dir, folder, free)
+    }
+
+    /// What an attempt at `item` leaves when it is cut off after `bytes`.
+    async fn cut_off(to: &FolderDelivery, item: &Item, bytes: &[u8]) {
+        let mut writer = to.open(item, 0).await.unwrap();
+        writer.write(Bytes::copy_from_slice(bytes)).await.unwrap();
+        writer.keep().await;
+    }
+
+    async fn fits(folder: &Folder, size: u64) -> bool {
+        let other = folder.delivery("p", "other");
+        other.prepare(&[file("1", "other", Some(size))]).await.is_ok()
+    }
+
+    #[tokio::test]
+    async fn the_holes_of_a_sparse_file_still_need_room() {
+        const SIZE: u64 = 50 << 30;
+        let (dir, folder, free) = changing(0);
+        let to = folder.delivery("p", "d");
+        let item = file("1", "a", Some(SIZE));
+        let part = dir.path().join(PARTIALS).join(&to.0.key);
+        fs::create_dir_all(&part).unwrap();
+        let part = part.join(partial_name(&item));
+        let mut sparse = fs::File::create(&part).unwrap();
+        // Before it grows: without the flag, NTFS would take all 50 GB.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("fsutil")
+                .args(["sparse", "setflag"])
+                .arg(&part)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        sparse.seek(SeekFrom::Start(SIZE - 16_384)).unwrap();
+        sparse.write_all(&[1; 16_384]).unwrap();
+        sparse.sync_all().unwrap();
+        drop(sparse);
+        assert_eq!(fs::metadata(&part).unwrap().len(), SIZE);
+        for (left, fits) in [
+            (1 << 20, Err(DeclineReason::StorageFull)),
+            // No disk gives out more than 1 MiB for 16 KiB.
+            (SIZE - (1 << 20), Err(DeclineReason::StorageFull)),
+            (SIZE - 16_384, Ok(())),
+        ] {
+            free.store(left, Ordering::Relaxed);
+            let to = folder.delivery("p", "d");
+            assert_eq!(to.prepare(std::slice::from_ref(&item)).await, fits);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_starts_again_needs_all_its_room() {
+        let (_dir, folder, free) = changing(100_000);
+        let item = file("1", "a", Some(100_000));
+        cut_off(&folder.delivery("p", "d"), &item, &[0; 60_000]).await;
+        free.store(40_000, Ordering::Relaxed);
+        let to = folder.delivery("p", "d");
+        assert_eq!(to.prepare(std::slice::from_ref(&item)).await, Ok(()));
+        // The sender doesn't have these bytes. The old ones go.
+        let mut writer = to.open(&item, 0).await.unwrap();
+        free.store(100_000, Ordering::Relaxed);
+        assert!(!fits(&folder, 1).await);
+        writer.write(Bytes::from(vec![0; 60_000])).await.unwrap();
+        free.store(40_000, Ordering::Relaxed);
+        assert!(!fits(&folder, 1).await);
+        writer.discard().await;
+        free.store(100_000, Ordering::Relaxed);
+        assert!(fits(&folder, 100_000).await, "it failed, and needs none");
+    }
+
+    #[tokio::test]
+    async fn every_end_gives_the_room_back() {
+        let (_dir, folder, _) = changing(100);
+        let to = folder.delivery("p", "d");
+        let items = ["1", "2"].map(|id| file(id, id, Some(30)));
+        to.prepare(&items).await.unwrap();
+        assert!(!fits(&folder, 41).await);
+        cut_off(&to, &items[0], b"on").await;
+        assert!(!fits(&folder, 43).await, "it may go on");
+        let writer = to.open(&items[1], 0).await.unwrap();
+        writer.discard().await;
+        assert!(fits(&folder, 72).await);
+        assert!(!fits(&folder, 73).await);
+        // Someone may still look at what it saved.
+        to.finish(false).await.unwrap();
+        assert!(fits(&folder, 100).await);
+    }
+
+    #[tokio::test]
+    async fn a_stream_of_unknown_length_keeps_no_room_it_did_not_use() {
+        let (_dir, folder, _) = changing(STEP + 1);
+        let to = folder.delivery("p", "d");
+        let item = file("1", "pipe", None);
+        to.prepare(std::slice::from_ref(&item)).await.unwrap();
+        let mut writer = to.open(&item, 0).await.unwrap();
+        writer.write(Bytes::from_static(b"x")).await.unwrap();
+        assert!(!fits(&folder, STEP).await, "it has taken a step");
+        assert_eq!(writer.commit().await.status, Status::Saved);
+        assert!(fits(&folder, STEP + 1).await);
+    }
+
+    #[tokio::test]
+    async fn empty_files_fit_on_a_full_drive() {
+        let (_dir, folder, free) = changing(10);
+        let first = folder.delivery("p", "first");
+        first.prepare(&[file("1", "a", Some(10))]).await.unwrap();
+        // Another program took what was promised.
+        free.store(0, Ordering::Relaxed);
+        assert!(fits(&folder, 0).await);
+        assert!(!fits(&folder, 1).await);
+    }
+
+    #[tokio::test]
+    async fn a_drive_that_cannot_say_what_is_left_refuses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = FolderOptions {
+            budget: Some(Arc::new(Budget::with_free_space(|_| None))),
+            ..FolderOptions::default()
+        };
+        let folder = Folder::open(dir.path(), options).unwrap();
+        assert!(fits(&folder, 1 << 50).await);
+        let to = folder.delivery("p", "d");
+        let saved = save(&to, &file("1", "pipe", None), b"x").await;
+        assert_eq!(saved.status, Status::Saved);
+        // Then a failed write says it.
+        for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+            assert_eq!(reason(&kind.into()), FailReason::StorageFull);
+        }
     }
 
     #[tokio::test]
