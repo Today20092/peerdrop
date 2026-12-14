@@ -19,7 +19,8 @@ mkdir cli
 if [ -n "$archive" ]; then
   echo "== unpack $archive"
   case "$archive" in
-    *.zip) unzip -q "$archive" -d cli ;;
+    # Git Bash has no unzip; the tar of Windows reads zip files.
+    *.zip) "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$archive" -C cli ;;
     *) tar -xzf "$archive" -C cli ;;
   esac
   peerdrop="$(echo "$room"/cli/*/peerdrop)"
