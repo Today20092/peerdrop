@@ -49,15 +49,7 @@ impl Machine {
 
     fn serve_on(&self, args: &[&str]) -> Serve {
         let all = [&["serve"], args].concat();
-        let mut child = self.command(&all).stdout(Stdio::piped()).spawn().unwrap();
-        let out = BufReader::new(child.stdout.take().unwrap());
-        let (tx, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in out.lines().map_while(Result::ok) {
-                let _ = tx.send(serde_json::from_str(&line).unwrap());
-            }
-        });
-        let mut serve = Serve { child, lines };
+        let mut serve = Serve::of(self.command(&all));
         serve.until("ready");
         serve
     }
@@ -79,6 +71,18 @@ struct Serve {
 }
 
 impl Serve {
+    fn of(mut command: Command) -> Self {
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in out.lines().map_while(Result::ok) {
+                let _ = tx.send(serde_json::from_str(&line).unwrap());
+            }
+        });
+        Self { child, lines }
+    }
+
     fn until(&mut self, event: &str) -> Value {
         loop {
             let line = self.lines.recv_timeout(SOON).expect(event);
@@ -436,6 +440,144 @@ fn a_transfer_is_cancelled_from_another_process_on_either_side() {
     }
 }
 
+/// The networks that a `local_only` program of `machine` finds from now on.
+fn attach(machine: &Machine, networks: &str) {
+    // At once, as the program may be reading it.
+    std::fs::write(machine.path("networks.new"), networks).unwrap();
+    std::fs::rename(machine.path("networks.new"), machine.path("networks")).unwrap();
+}
+
+const HERE: &str = "127.0.0.1/8";
+const ELSEWHERE: &str = "::1/128";
+
+/// A receiver and a sender that stay on the local network, each with networks
+/// of its own, and a big file on its way between them.
+struct Moving {
+    a: Machine,
+    b: Machine,
+    serve: Serve,
+}
+
+impl Moving {
+    fn new() -> Self {
+        let (a, b) = (Machine::new(), Machine::new());
+        for machine in [&a, &b] {
+            attach(machine, HERE);
+        }
+        let serve = Self::command(&a, &["serve", "--route", "local_only", "--inbox", "inbox"]);
+        let serve = Serve::of(serve);
+        std::fs::write(b.path("big"), noise(60_000_000)).unwrap();
+        let mut all = Self { a, b, serve };
+        let ready = all.serve.until("ready");
+        std::fs::write(all.b.path("peer.link"), ready["link"].as_str().unwrap()).unwrap();
+        all
+    }
+
+    fn command(machine: &Machine, args: &[&str]) -> Command {
+        let mut command = machine.command(args);
+        command
+            .env("PEERDROP_TEST_NETWORKS", machine.path("networks"))
+            .stdout(Stdio::piped());
+        command
+    }
+
+    /// The receiver says yes to the next offer.
+    fn approve(&mut self) {
+        let offer = self.serve.until("asked");
+        self.a.run(&["approve", offer["id"].as_str().unwrap()]);
+    }
+
+    /// Starts to send, up to the middle of the file.
+    fn send(&mut self, attempts: &str) -> (Child, BufReader<std::process::ChildStderr>) {
+        let send = ["send", "big", "--to", "peer.link", "--protocol", "2"];
+        let more = ["--route", "local_only", "--id", "big"];
+        let all = [&send[..], &more, &["--attempts", attempts]].concat();
+        let mut sending = Self::command(&self.b, &all);
+        let mut sending = sending.stderr(Stdio::piped()).spawn().unwrap();
+        let told = BufReader::new(sending.stderr.take().unwrap());
+        self.approve();
+        let partial = self.a.path("inbox/.peerdrop-partial");
+        let start = std::time::Instant::now();
+        while !holds(&partial, 1_000_000) {
+            assert!(start.elapsed() < SOON);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        (sending, told)
+    }
+
+    fn arrived_once(&self, reply: &Value) {
+        assert_eq!(reply["state"], "arrived", "{reply}");
+        assert!(reply["resumed_bytes"].as_u64() > Some(0), "{reply}");
+        assert_eq!(names(&self.a.path("inbox")), ["big"]);
+        assert!(std::fs::read(self.a.path("inbox/big")).unwrap() == noise(60_000_000));
+    }
+}
+
+#[test]
+fn a_sender_that_leaves_the_local_network_stops_and_goes_on_once_it_is_back() {
+    let mut all = Moving::new();
+    let (sending, _told) = all.send("1");
+    attach(&all.b, ELSEWHERE);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+    assert_eq!(reply["next"][0], "peerdrop retry big");
+    assert!(names(&all.a.path("inbox")).is_empty());
+    let partial = all.a.path("inbox/.peerdrop-partial");
+    assert!(holds(&partial, 1_000_000), "what arrived is kept");
+
+    attach(&all.b, HERE);
+    let retry = Moving::command(&all.b, &["retry", "big"]).spawn().unwrap();
+    all.approve();
+    let (_, reply) = ended(&retry.wait_with_output().unwrap());
+    all.arrived_once(&reply);
+}
+
+#[test]
+fn a_transfer_outlives_a_short_absence_from_the_local_network() {
+    let mut all = Moving::new();
+    let (sending, told) = all.send("5");
+    attach(&all.b, ELSEWHERE);
+    let mut told = told.lines().map_while(Result::ok);
+    assert!(told.any(|line| line.contains("attempt 2 follows")));
+    attach(&all.b, HERE);
+    all.approve();
+    let (_, reply) = ended(&sending.wait_with_output().unwrap());
+    all.arrived_once(&reply);
+}
+
+#[test]
+fn a_receiver_that_moves_is_found_again_and_keeps_what_it_had() {
+    let mut all = Moving::new();
+    let (sending, told) = all.send("5");
+    attach(&all.a, ELSEWHERE);
+    let mut told = told.lines().map_while(Result::ok);
+    assert!(told.any(|line| line.contains("attempt 2 follows")));
+    let away = all.serve.until("ready");
+    assert!(!away["link"].to_string().contains("127.0.0.1"), "{away}");
+    attach(&all.a, HERE);
+    all.serve.until("ready");
+    all.approve();
+    let (_, reply) = ended(&sending.wait_with_output().unwrap());
+    all.arrived_once(&reply);
+
+    // A network more or less, while something arrives on another one.
+    std::fs::write(all.b.path("small"), "x").unwrap();
+    attach(&all.a, &format!("{HERE}\n{ELSEWHERE}"));
+    let ready = all.serve.until("ready");
+    std::fs::write(all.b.path("peer.link"), ready["link"].as_str().unwrap()).unwrap();
+    let send = ["send", "small", "--to", "peer.link", "--protocol", "2"];
+    let sending = Moving::command(&all.b, &[&send[..], &["--route", "local_only"]].concat());
+    let sending = { sending }.spawn().unwrap();
+    let offer = all.serve.until("asked");
+    attach(&all.a, HERE);
+    // Longer than the receiver takes to notice.
+    std::thread::sleep(Duration::from_secs(2));
+    all.a.run(&["approve", offer["id"].as_str().unwrap()]);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!(code, 0, "{reply}");
+    all.serve.until("ready");
+}
+
 #[test]
 fn version_2_sends_with_a_token_and_without_one() {
     let (a, b) = (Machine::new(), Machine::new());
@@ -486,6 +628,30 @@ fn version_2_sends_with_a_token_and_without_one() {
     let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!(code, 0, "{reply}");
     assert_eq!(b.run(&["check", "newer"]).1["state"], "arrived");
+}
+
+#[test]
+fn a_file_that_was_sent_before_is_offered_with_its_digest() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--inbox", "inbox"]);
+    std::fs::write(b.path("big"), noise(100_000)).unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let open = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    std::fs::write(b.path("open.link"), open.split('#').next().unwrap()).unwrap();
+    let send = ["send", "big", "--local", "--protocol", "2", "--id", "job"];
+    let send = [&send[..], &["--to", "open.link"]].concat();
+    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
+    let offer = serve.until("asked");
+    a.run(&["approve", offer["id"].as_str().unwrap()]);
+    assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 0);
+    // As if this side had died before it heard the answer.
+    let record = b.path("home/transfers/t-job.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
+    let (code, reply) = b.run(&["retry", "job", "--accept-copy"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["big"]);
+    assert_eq!(names(&b.path("home/outboards")).len(), 1);
 }
 
 #[test]

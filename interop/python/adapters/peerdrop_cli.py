@@ -67,9 +67,11 @@ class Adapter:
             raise Unsupported("`peerdrop approve` takes an offer as a whole")
         await self.command("approve" if accept else "decline", question)
 
-    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels):
+    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels, digests):
         if not labels:
             raise Unsupported("`peerdrop send` has no meeting by code, so it always names itself")
+        if digests:
+            raise Unsupported("`peerdrop send` gives a digest only to a file that it sent before")
         if pipe and paths:
             raise Unsupported("`peerdrop send` takes a pipe or files, not both")
         link = Path(self.home).with_name("kit.link")
@@ -83,6 +85,9 @@ class Adapter:
             )  # fmt: skip
         names = [pipe["name"]] if pipe else [Path(p).name for p in paths]
         self.tasks.append(asyncio.create_task(self.ended(sending, names)))
+
+    async def fetch(self, peer_id, addresses, token, delivery_id):
+        raise Unsupported("`peerdrop fetch` speaks only version 1 yet (#48)")
 
     async def ended(self, sending, names):
         out, _ = await sending.communicate()
@@ -103,7 +108,9 @@ class Adapter:
             more["declined"] = said["reason"]
         event("ended", items=ends, **more)
 
-    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer):
+    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer, text):
+        if text:
+            raise Unsupported("`peerdrop token create` shares files, and no text")
         file = Path(self.home).with_name(f"{secrets.token_hex(4)}.link")
         # The person of the script is asked about each offer, also about those with a token.
         what = ["--into", target, "--ask"] if grant == "push" else ["--share", target]

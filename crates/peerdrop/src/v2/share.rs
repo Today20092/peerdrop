@@ -1,0 +1,179 @@
+//! The peer that a `fetch` asks for files (§6.9), and what it counts (§8.4).
+
+use std::collections::HashSet;
+
+use super::route::{CONTROL_PATH, reached};
+use super::send::{self, Run};
+use super::serve::{Asked, Handled, Serving, Ways};
+use super::session::broken;
+use super::{AcceptItem, Close, Fetch, Item, Negotiated, Offer, from_text};
+use crate::control::{Cancel, Canceller, Error, Events, follow, unless};
+use crate::counted::counted_source;
+use crate::delivery::{Key, Reservation, Side};
+use crate::send::{Outgoing, sources};
+use crate::serve::{PROMPT, TURN};
+use crate::token::{Operation, new_id};
+use crate::wire::{self, DeclineReason};
+
+impl Serving<'_> {
+    /// Offers what `fetch` asks for, and sends what the other peer takes.
+    pub(super) async fn fetch(
+        &mut self,
+        fetch: &Fetch,
+        negotiated: &Negotiated,
+    ) -> Result<Handled, Error> {
+        let declined = |reason| Ok(Handled::Declined(reason));
+        let id = &fetch.transfer_id;
+        let token = match self.prove(fetch.auth.as_ref(), Operation::Fetch, id, negotiated) {
+            Ok(token) => token,
+            Err(reason) => return declined(reason),
+        };
+        let token = token.as_ref();
+        let peer = negotiated.peer().to_string();
+        let paired = match self.trust(&peer, token)? {
+            Ok(paired) => paired,
+            Err(reason) => return declined(reason),
+        };
+        // Nobody is asked about files that have no way to go (§5.2).
+        let routes = negotiated.routes();
+        let payload_on = |path| routes.payload_on(path);
+        if !reached(self.conn, self.route, CONTROL_PATH, payload_on).await {
+            return declined(DeclineReason::RoutePolicy);
+        }
+        let ways = Ways {
+            token,
+            paired: paired.as_ref(),
+        };
+        let stranger = self.stranger(token, paired.as_ref());
+        let question = match self.slot.questions().ask(stranger) {
+            Ok(question) => question,
+            Err(reason) => return declined(reason),
+        };
+        let sharing = self.host.share(peer.clone(), token.cloned());
+        let mut outgoing = match self.ask(id, sharing, ways).await? {
+            Asked::Yes(outgoing) => outgoing,
+            Asked::No(reason) => return declined(reason),
+            Asked::Withdrawn => return Ok(Handled::Over),
+            Asked::Lost => return Ok(Handled::Lost),
+        };
+        drop(question);
+        // Strangers can't push it out.
+        self.slot.keep();
+        texts_as_files(&mut outgoing);
+        let items: Vec<wire::Item> = outgoing.iter().map(|o| o.item.clone()).collect();
+        let offered = items.iter().map(Item::try_from).collect::<Result<_, _>>();
+        let mut offer = Offer::new(id.clone(), None, offered.unwrap_or_default());
+        if !offer.valid() || offer.contradicts_itself() {
+            return declined(DeclineReason::Internal);
+        }
+        let state = self.host.state().clone();
+        let scope = token.map(|t| t.grant.digest());
+        // The delivery asked for goes on if it was this peer's, of this share,
+        // and no file came, went or changed. If not, it may not hear of it.
+        let known = match &fetch.delivery_id {
+            Some(id) => state.record(&Key::new(Side::Sender, &peer, id))?,
+            None => None,
+        };
+        let known = known.filter(|known| {
+            let same = known.ends().count() == items.len() && known.matches(&items);
+            same && known.scope == scope
+        });
+        let retry = known.is_some();
+        let delivery = known.map_or_else(new_id, |known| known.delivery);
+        offer.delivery_id = Some(delivery.clone());
+        let Ok(pages) = send::pages(&mut offer, negotiated) else {
+            return declined(DeclineReason::TooLarge);
+        };
+        // One attempt at a delivery runs at a time (§9.4).
+        let key = Key::new(Side::Sender, &peer, &delivery);
+        let Some(_turn) = state.attempt(&key, TURN).await else {
+            return declined(DeclineReason::Busy);
+        };
+        if let Some(reason) = self.gone(token, &peer, Operation::Fetch)? {
+            return declined(reason);
+        }
+        let reserved = token.map(|token| state.reserve(token, &key, &items));
+        let mut reserved = match reserved.transpose() {
+            Ok(reserved) => reserved,
+            Err(reason) => return declined(reason),
+        };
+        // Already now, and not with the `accept`: that may get lost, and the
+        // receiver then comes back for this delivery.
+        let snapshot = offer.snapshot().map(str::to_owned);
+        state.journal_of(&key, &peer, &delivery, &items, scope, snapshot)?;
+        if let Some(allowance) = reserved.as_ref().and_then(Reservation::allowance) {
+            for one in outgoing.iter_mut().filter(|o| o.item.size.is_none()) {
+                let source = one.source.take();
+                one.source = source.map(|s| counted_source(s, &one.item.id, &allowance));
+            }
+        }
+        // Spent, and on disk, before a byte leaves (§8.4).
+        let spend = |accepted: &[AcceptItem]| {
+            let Some(reserved) = &mut reserved else {
+                return Ok(());
+            };
+            let accepted: HashSet<_> = accepted.iter().map(|a| a.id.as_str()).collect();
+            let mut taken = items;
+            taken.retain(|item| accepted.contains(item.id.as_str()));
+            Ok(reserved.spend(&taken)?)
+        };
+        let canceller = Canceller::default();
+        let events = Events::default();
+        let running = Run {
+            conn: self.conn,
+            control: self.control,
+            offer,
+            pages,
+            sources: sources(outgoing),
+            limits: *negotiated.limits(),
+            routes,
+            ours: self.route,
+            retry,
+            answer_within: PROMPT,
+            cancel: canceller.token(),
+            events: events.clone(),
+            heard: send::Heard::default(),
+            accepted: Some(Box::new(spend)),
+        }
+        .go();
+        let running = Box::pin(follow(self.conn, &events, running));
+        let over = async {
+            ways.over(&state).await;
+        };
+        let (mut report, path) = unless(&Cancel::never(), over, &canceller, running).await;
+        report.path = path;
+        let refused = report.declined.is_some();
+        let wrong = report.error.clone().filter(broken);
+        self.host.shared(peer, report);
+        if let Some(error) = wrong {
+            return Err(error);
+        }
+        if refused {
+            return Ok(Handled::Refused);
+        }
+        // The file sender ends the session (§4.2).
+        self.conn.close(Close::Done.into(), b"");
+        Ok(Handled::Over)
+    }
+}
+
+/// v2 has no text item, so a text goes as a small file.
+fn texts_as_files(outgoing: &mut [Outgoing]) {
+    let mut paths: HashSet<_> = outgoing
+        .iter()
+        .filter_map(|o| o.item.path.clone())
+        .collect();
+    for one in outgoing {
+        let Some(text) = &one.item.text else {
+            continue;
+        };
+        let mut file = from_text(text);
+        file.item.id.clone_from(&one.item.id);
+        let name = (1..).map(|n| match n {
+            1 => "message.txt".to_owned(),
+            n => format!("message-{n}.txt"),
+        });
+        file.item.path = name.into_iter().find(|name| paths.insert(name.clone()));
+        *one = file;
+    }
+}

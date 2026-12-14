@@ -1,0 +1,139 @@
+"""Ranges of files (§7.4, §7.5) as the product makes, checks and asks for them."""
+
+import asyncio
+import io
+
+import pytest
+from blake3 import blake3
+from peerdrop_py import rules
+from peerdrop_py.v2 import bao, fetch, send
+from test_fixtures import cases
+from test_peer import Pair, run
+from test_v2_contract import BAO, payload_of
+
+GROUP = 16_384
+
+
+def parts_of(case) -> list[str]:
+    """What this peer sends for a range, in hex, as the vectors have the pairs."""
+    data = blake3(b"").digest(length=case["size"])
+    root, outboard = bao.outboard(io.BytesIO(data).read, case["size"])
+    assert (root.hex(), len(outboard)) == (case["root"], case["outboard_len"])
+    walk, out = bao.Walk(root, case["size"], case["range"]), []
+    while part := walk.next():
+        kind, at, length = part
+        out.append((outboard if kind == "pair" else data)[at : at + length])
+        assert walk.take(out[-1])
+    return out
+
+
+def takes(payload: bytes, size, root: str, range_) -> bool:
+    """What this peer makes of a stream."""
+    walk, at = bao.Walk(bytes.fromhex(root), size, range_), 0
+    while part := walk.next():
+        data = payload[at : at + part[2]]
+        if len(data) < part[2] or not walk.take(data):
+            return False
+        at += part[2]
+    return at == len(payload)
+
+
+@cases(BAO["valid"])
+def test_a_range(case):
+    payload = b"".join(parts_of(case))
+    assert blake3(payload).hexdigest() == case["payload_blake3"]
+    assert takes(payload, case["size"], case["root"], case["range"])
+    place = case["offset"], case["body_len"]
+    assert bao.span(case["range"], case["size"]) == place
+    assert bao.range_of(*place, case["size"]) == tuple(case["range"])
+
+
+def good_of(case):
+    return next(c for c in BAO["valid"] if (c["size"], c["range"]) == (case["size"], case["range"]))
+
+
+@cases(BAO["claims"])
+def test_a_wrong_size(case):
+    good = good_of(case)
+    got = takes(payload_of(good), case["claimed"], good["root"], case["range"])
+    assert got == case["verifies"]
+
+
+@cases(BAO["invalid"])
+def test_a_bad_range(case):
+    payload, change = bytearray(payload_of(good_of(case))), case["change"] or {}
+    if "flip" in change:
+        payload[change["flip"]] ^= 1
+    if "cut" in change:
+        del payload[-change["cut"] :]
+    payload += bytes.fromhex(change.get("add_hex", ""))
+    assert not takes(bytes(payload), case["size"], case["root"], case["range"])
+
+
+@pytest.mark.parametrize(
+    "offset, length",
+    [(0, None), (0, 0), (0, GROUP - 1), (0, GROUP + 1), (1, GROUP), (2 * GROUP, 5), (GROUP, 101), (2**53, GROUP)],
+)
+def test_a_stream_that_is_no_range(offset, length):
+    assert bao.range_of(offset, length, GROUP + 100) is None
+
+
+def test_what_is_missing():
+    size = 5 * GROUP + 100
+    data = bytearray(blake3(b"").digest(length=size))
+    root, outboard = bao.outboard(io.BytesIO(data).read, size)
+
+    def missing(data, outboard):
+        from_ = {"pair": outboard, "group": data}
+        return bao.missing(lambda kind, at, n: bytes(from_[kind][at : at + n]), root, size)
+
+    assert missing(data, outboard) == []
+    data[2 * GROUP + 7] ^= 1
+    assert missing(data, outboard) == [(2, 3)]
+    assert missing(data[: 4 * GROUP], outboard) == [(2, 3), (4, 6)]
+    assert missing(data, bytes(len(outboard))) == [(0, 6)]
+
+
+def test_only_what_is_missing_or_damaged_comes_again(tmp_path, monkeypatch):
+    size, sent, broken = 7 * GROUP + 100, [], [(2, 4)]
+    real = send.Sending._send_range
+
+    async def send_range(self, item, range_):
+        sent.append(range_)
+        if range_ in broken:
+            # It breaks inside its first group, each time.
+            item = item | {"blake3": "00" * 32}
+        await real(self, item, range_)
+
+    monkeypatch.setattr(send.Sending, "_send_range", send_range)
+    monkeypatch.setattr(fetch, "PIECE", 2)
+    file = tmp_path / "file.bin"
+    file.write_bytes(blake3(b"").digest(length=size))
+
+    async def go():
+        async with Pair(tmp_path) as pair:
+            inbox = pair.a.inbox = tmp_path / "inbox"
+            pair.a.ask = lambda offer: asyncio.sleep(0, True)
+            addrs = pair.a.endpoint.addr().direct_addresses()
+            link = rules.Link(pair.a.id, "push", [], addrs, None)
+
+            async def push():
+                sent.clear()
+                out = await send.push(pair.b, link, [file], delivery="d", digests=True)
+                return [(i["status"], i.get("reason")) for i in out["items"]]
+
+            assert await push() == [("failed", "not_received")]
+            assert sorted(sent) == [(0, 2), (2, 4), (2, 4), (4, 6), (6, 8)]
+            partial = next(p for p in (inbox / rules.PARTIALS).iterdir() if "-tree" not in p.name)
+            with open(partial, "r+b") as f:
+                f.seek(5 * GROUP + 9)
+                byte = f.read(1)[0]
+                f.seek(-1, 1)
+                f.write(bytes([byte ^ 1]))
+            broken.clear()
+            assert await push() == [("saved", None)]
+            assert sorted(sent) == [(2, 4), (5, 6)]
+            assert [p.name for p in inbox.iterdir()] == ["file.bin"]
+            assert (inbox / "file.bin").read_bytes() == file.read_bytes()
+
+    run(go())

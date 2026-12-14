@@ -11,11 +11,19 @@ use netdev::ipnet::IpNet;
 ///
 /// shortcut: a VPN that looks like a network card to the system, such as a TAP
 /// device or ZeroTier, counts as local; let its owner name it if that matters.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Lan(Vec<(IpNet, u32)>);
 
 impl Lan {
     pub(crate) fn now() -> Self {
+        // Only debug builds listen: a file with one network on each line lets a
+        // test change the networks of one process, and not those of the computer.
+        #[cfg(debug_assertions)]
+        if let Some(file) = std::env::var_os("PEERDROP_TEST_NETWORKS") {
+            let text = std::fs::read_to_string(file).expect("PEERDROP_TEST_NETWORKS is a file");
+            let networks = text.lines().map(|net| (net.parse().expect("a network"), 0));
+            return Self(networks.collect());
+        }
         let interfaces = netdev::get_interfaces();
         let attached = interfaces.iter().filter(|i| i.is_up() && !is_tunnel(i));
         let networks = attached.flat_map(|i| {
@@ -31,6 +39,18 @@ impl Lan {
         self.0.iter().map(|(net, _)| *net)
     }
 
+    /// Those that a socket can be on, in an order that does not change.
+    ///
+    /// shortcut: IPv6 addresses that are only link-local are left out, as a
+    /// link can't say on which network they are.
+    pub(crate) fn bindable(mut self) -> Self {
+        let link_local = |ip| matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local());
+        self.0.retain(|(net, _)| !link_local(net.addr()));
+        self.0.sort_unstable();
+        self.0.dedup();
+        self
+    }
+
     pub(crate) fn holds(&self, addr: &SocketAddr) -> bool {
         let ip = addr.ip().to_canonical();
         // Every network has the same link-local addresses, a VPN's too.
@@ -39,7 +59,7 @@ impl Lan {
             _ => 0,
         };
         let on = |(net, here): &(IpNet, u32)| net.contains(&ip) && (scope == 0 || scope == *here);
-        is_private(ip) && (ip.is_loopback() || self.0.iter().any(on))
+        is_private(ip) && self.0.iter().any(on)
     }
 
     /// What to dial for `addr`. A link-local IPv6 address from a link or from
@@ -98,7 +118,11 @@ mod tests {
 
     #[test]
     fn local_is_private_and_on_a_network_of_this_device() {
-        let lan = lan(&[("192.168.8.2/24", 0), ("fd00:1::2/64", 4)]);
+        let lan = lan(&[
+            ("127.0.0.1/8", 0),
+            ("192.168.8.2/24", 0),
+            ("fd00:1::2/64", 4),
+        ]);
         let holds = |addr: &str| lan.holds(&addr.parse().unwrap());
         assert!(holds("192.168.8.9:1"));
         assert!(holds("[::ffff:192.168.8.9]:1"));

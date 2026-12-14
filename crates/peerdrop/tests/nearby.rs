@@ -9,11 +9,12 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use common::{Receiver, SOON, node, profile, send, until};
+use common::{Receiver, SOON, fetch_v2, node, profile, send, until};
 use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Memory, State};
 use peerdrop::token::Grant;
 use peerdrop::wire::{DeclineReason, ItemKind};
-use peerdrop::{Node, Outgoing, SendOptions, SendReport, v2};
+use peerdrop::{Error, FetchOptions, Node, Outgoing, SendOptions, SendReport, v2};
 use tokio::net::UdpSocket;
 
 async fn send_v2(node: &Node, link: &Link, paths: &[&Path], delivery: &str) -> SendReport {
@@ -94,6 +95,15 @@ async fn strangers_open_only_so_many_questions() {
     })
     .await;
     assert_eq!(asked(), 8);
+    // To ask for files is a question too.
+    let (to, state) = (
+        dir.path().join("got"),
+        Arc::new(State::new(Memory::default())),
+    );
+    let stranger = node(None).await;
+    let options = FetchOptions::default();
+    let fetched = fetch_v2(&stranger, &link, None, &state, &to, options).await;
+    assert!(matches!(fetched, Err(Error::Declined(DeclineReason::Busy))));
 
     let token = receiver.token(Grant::Push("mine".into()), None);
     let push = receiver.link(Mode::Push, Some(&token)).await;

@@ -24,16 +24,23 @@
 //! | `pause` | §6.6, and the selected items of §6.7 |
 //! | `cancel` | §6.7 |
 //! | `complete` | §6.8 results, and what a sender may claim |
+//! | `ranges` | §7.4 which parts of a file are asked for |
+//! | `tree` | §7.5 the hash tree that ties a range to its file |
 //! | `status` | §9.5 what became of a delivery |
 //! | `data` | §7.1 the header of a data stream |
 //! | `streams` | §7.1 the one reader of a connection's data streams |
+//! | `pieces` | §7.5 ranges between a stream and a file |
+//! | `fetch` | §7.4 what a receiver asks for, and when a file is whole |
 //! | `send` | §6.2, §7.2, §7.6 the file sender |
 //! | `receive` | §6.2, §7.3 the file receiver |
+//! | `pull` | §6.9 the message, and the peer that asks for files |
+//! | `share` | §6.9, §8.4 the peer that is asked |
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
 //! | `token` | §8.2, §8.3 proofs; the records and limits of §8.4 are `crate::token` |
 //! | `link` | §10.1 links, and which of their hints may be used |
 //! | `source` | files on this device as items |
+//! | `outboards` | §7.4 their digests and hash trees, kept in a folder |
 //! | `code` | §11.2 spoken codes, and the limit on guesses |
 //! | `pake` | §11.2 SPAKE2 and the number people compare |
 //! | `meet` | §11.2 the exchange over the control stream |
@@ -61,6 +68,7 @@ mod client;
 mod code;
 mod complete;
 mod data;
+mod fetch;
 mod frame;
 mod hello;
 mod identity;
@@ -71,22 +79,28 @@ mod meet;
 mod message;
 mod negotiated;
 mod offer;
+#[cfg(not(target_family = "wasm"))]
+mod outboards;
 mod paging;
 mod pair;
 mod pake;
 mod pause;
+mod pieces;
 mod profile;
 mod progress;
+mod pull;
+pub mod ranges;
 mod receive;
 pub(crate) mod route;
 mod send;
 pub(crate) mod serve;
 mod session;
-#[cfg(not(target_family = "wasm"))]
+mod share;
 mod source;
 mod status;
 mod streams;
 mod token;
+pub mod tree;
 mod trust;
 
 pub use accept::{Accept, AcceptItem, Decline};
@@ -107,14 +121,19 @@ pub use meet::{PakeConfirm, PakeShare};
 pub use message::{ManifestAck, Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
+#[cfg(not(target_family = "wasm"))]
+pub use outboards::Outboards;
 pub use paging::{Gathered, Paging};
 pub use pair::{Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
 pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
+pub use pull::{Chosen, Fetch};
+pub use ranges::RangeRequest;
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
+pub use source::from_text;
 #[cfg(not(target_family = "wasm"))]
-pub use source::{from_paths, from_reader, from_text};
+pub use source::{from_paths, from_reader};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use streams::UNFINISHED;

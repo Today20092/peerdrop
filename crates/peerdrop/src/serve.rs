@@ -345,6 +345,15 @@ pub(crate) struct Slot {
 }
 
 impl Slot {
+    /// For a connection of this peer's own, which takes nobody's place.
+    pub(crate) fn alone() -> Self {
+        Self {
+            server: Server::default(),
+            id: 0,
+            known: Arc::default(),
+        }
+    }
+
     /// This peer is no stranger: none of them can push it out from here on.
     pub(crate) fn keep(&self) {
         self.known.store(true, Ordering::Relaxed);

@@ -8,13 +8,13 @@ REGISTRY = {
     # §6.6, §6.7
     "pause": True,
     # §7.4, §7.5
-    "bao_ranges": False,
+    "bao_ranges": True,
     # §6.5
     "paged_manifest": True,
     # §8.2, §8.3
     "token": True,
     # §6.9
-    "fetch": False,
+    "fetch": True,
     # §9.5
     "delivery": False,
 }
