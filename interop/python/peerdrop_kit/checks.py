@@ -1,0 +1,249 @@
+"""Every check that the kit can run. A new case in a v2 fixture file that is read here, or a new
+scenario, is a new check by itself: then name it at its rule in rules-v2.json."""
+
+import json
+import re
+from typing import NamedTuple
+
+from .script import FOLDER, SCENARIOS_V2
+
+
+class Check(NamedTuple):
+    id: str
+    side: str | None  # what the peer plays; None if it only computes something
+    section: str
+    scenario: dict | None = None
+    vector: dict | None = None  # kind, input, expected
+    durable: bool = False  # it is about files that outlast the peer's process
+
+
+def load(name):
+    return json.loads((FOLDER / f"{name}-v2.json").read_text("utf-8"))
+
+
+def slug(name):
+    return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+CONTROL, LIMITS = load("control"), load("limits")
+TRANSFER = "0194f1c2-8a7b-7e10-9c3d-123456789abc"  # the one in every message of control-v2.json
+CAPABILITIES = ["pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery"]
+TEXT, BIG = {"text": "hello"}, {"pattern": 300_000}
+BROKEN = {"on": "a", "closed": 1}
+
+
+def say(type, on="a", **fields):
+    return {"on": on, "say": {"type": type, **fields}}
+
+
+def hear(type, on="a", **fields):
+    return {"on": on, "hear": {"type": type, **fields}}
+
+
+def hello(capabilities=(), on="a", limits=None):
+    more = {"challenge": "5f" * 32} if "token" in capabilities else {}
+    limits = limits or {k: v["ceiling"] for k, v in LIMITS["table"].items() if not v["optional"]}
+    return say(
+        "hello", on, protocol=2, capabilities=list(capabilities), limits=limits,
+        route_policy="auto", **more,
+    )  # fmt: skip
+
+
+def meet(capabilities=(), on="a"):
+    return [{"on": on, "connect": True}, hello(capabilities, on), hear("hello", on)]
+
+
+def file(path="a.txt", size=5, id="1"):
+    return {"id": id, "kind": "file", "path": path, "size": size}
+
+
+def offer(*items, on="a", t=TRANSFER, **more):
+    return say("offer", on, transfer_id=t, items=list(items), **more)
+
+
+def stream(content=TEXT, on="a", t=TRANSFER, item="1", **more):
+    return {"on": on, "stream": {"transfer_id": t, "item": item, "content": content, **more}}
+
+
+def start(answer, send="a.txt"):
+    return [{"start": {"send": [send]}}, hear("hello"), answer]
+
+
+OFFERED = hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "a.txt"}])
+
+
+def acceptor(id, section, *steps, durable=False, **setup):
+    scenario = {"role": "acceptor", "setup": setup, "steps": list(steps)}
+    return Check(id, "acceptor", section, scenario, durable=durable)
+
+
+def initiator(id, section, *steps):
+    files = {"a.txt": TEXT, "empty": {"text": ""}}
+    scenario = {"role": "initiator", "setup": {"files": files}, "steps": list(steps)}
+    return Check(id, "initiator", section, scenario)
+
+
+def broken_messages():
+    """`malformed` of control-v2.json, each where its type could come."""
+    for case in CONTROL["malformed"] + [c for c in CONTROL["semantic"] if c["message"]["type"] == "offer"]:
+        message, name = case["message"], slug(case["name"])
+        type = message.get("type")
+        said = {"on": "a", "say": message}
+        if type == "hello":
+            section = "§4.1"
+            yield acceptor(f"malformed.acceptor.{name}", section, {"on": "a", "connect": True}, said, BROKEN)
+            yield initiator(f"malformed.initiator.{name}", section, *start(said), BROKEN)
+            continue
+        section = "§3.3"
+        if type in (None, "later", "offer", "fetch"):
+            yield acceptor(f"malformed.acceptor.{name}", section, *meet(CAPABILITIES), said, BROKEN)
+        elif type in ("progress", "pause", "cancel"):
+            taken = [offer(file()), hear("accept", transfer_id=TRANSFER)]
+            yield acceptor(f"malformed.acceptor.{name}", section, *meet(CAPABILITIES), *taken, said, BROKEN)
+        if type in ("offer", "fetch", "delivery_status"):
+            continue  # nothing that a sender could hear now
+        # The peer chose the ids.
+        if message.get("transfer_id") == TRANSFER:
+            message = {**message, "transfer_id": "$t"}
+        if isinstance(message.get("items"), list):
+            ids = [i | {"id": "$i"} if i.get("id") == "1" else i for i in message["items"]]
+            message = {**message, "items": ids}
+        said = {"on": "a", "say": message}
+        yield initiator(
+            f"malformed.initiator.{name}", section, *start(hello(CAPABILITIES)), OFFERED, said, BROKEN
+        )
+
+
+def raw_frames():
+    for case in CONTROL["raw"]:
+        raw, name = {"on": "a", "raw": case["frame_hex"]}, slug(case["name"])
+        yield acceptor(f"raw.acceptor.{name}", "§3.2", *meet(), raw, BROKEN)
+        yield initiator(f"raw.initiator.{name}", "§3.2", *start(hello()), OFFERED, raw, BROKEN)
+
+
+def good_messages():
+    """A good `hello` gets one back. A good offer gets a no from the person, and no close."""
+    for case in CONTROL["valid"]:
+        message, name = case["message"], slug(case["name"])
+        said = {"on": "a", "say": message}
+        if message["type"] == "hello" and message["route_policy"] == "auto":
+            yield acceptor(f"hello.acceptor.{name}", "§4.1", {"on": "a", "connect": True}, said, hear("hello"))
+        if message["type"] == "offer" and message.get("page_index") is None:
+            caps = ["token"] if message.get("auth") else []
+            answer = hear("decline", transfer_id=message["transfer_id"])
+            yield acceptor(f"offer.acceptor.{name}", "§6.1", *meet(caps), said, answer, person="no")
+
+
+def not_negotiated():
+    """Those that an acceptor can hear. A fetch with a proof has two reasons to fail, and is left out."""
+    for number, case in enumerate(CONTROL["not_negotiated"], 1):
+        message, capability = case["message"], case["capability"]
+        type = message["type"]
+        if type in ("accept", "complete", "range_request") or (type, capability) == ("fetch", "token"):
+            continue
+        before = [offer(file()), hear("accept")] if type in ("pause", "cancel") else []
+        token = case["result"] == "token_invalid"
+        end = hear("decline", reason="token_invalid") if token else BROKEN
+        yield acceptor(
+            f"unagreed.acceptor.{number}_{capability}", "§4.3", *meet(), *before, {"on": "a", "say": message}, end
+        )
+
+
+def limits():
+    for case in LIMITS["boundaries"]:
+        name, said = slug(case["name"]), hello(limits=case["limits"])
+        good = case["valid"]
+        yield acceptor(f"limits.acceptor.{name}", "§4.5", {"on": "a", "connect": True}, said, hear("hello") if good else BROKEN)
+        # An empty file is under every cap.
+        yield initiator(f"limits.initiator.{name}", "§4.5", *start(said, "empty"), hear("offer") if good else BROKEN)
+
+
+def paths():
+    fixture = load("paths")
+    for number, path in enumerate(fixture["refused"], 1):
+        bad = file(path, id="2")
+        results = [{"id": "1", "status": "saved"}, {"id": "2", "status": "skipped"}]
+        yield acceptor(
+            f"paths.refused_{number}", "§6.3", *meet(), offer(file(), bad),
+            hear("accept", items=[{"id": "1"}]), stream(), hear("complete", items=results),
+            {"files": {"a.txt": TEXT}},
+        )  # fmt: skip
+    for number, pair in enumerate(fixture["contradictions"], 1):
+        items = [file(path, id=str(n)) if kind == "file" else {"id": str(n), "kind": kind, "path": path} for n, (kind, path) in enumerate(pair, 1)]
+        yield acceptor(f"paths.contradiction_{number}", "§6.3", *meet(), offer(*items), hear("decline", reason="manifest_invalid"))
+    for number, pair in enumerate(fixture["same_place"] + fixture["file_and_folder"], 1):
+        items = [file(path, id=str(n)) for n, path in enumerate(pair, 1)]
+        yield acceptor(f"paths.same_place_{number}", "§6.3", *meet(), offer(*items), {"on": "a", "kept_apart": {"transfer_id": TRANSFER, "contents": {"1": TEXT, "2": {"text": "other"}}}})
+
+
+def own_conversations():
+    """What only a peer in a process of its own can show."""
+    experiments = {"on": "a", "no_experiments": True}
+    yield acceptor("experiments.acceptor", "§4.4", *meet(CAPABILITIES), experiments)
+    yield initiator("experiments.initiator", "§4.4", {"start": {"send": ["a.txt"]}}, hear("hello"), experiments)
+    saved = [offer(file()), hear("accept"), stream(), hear("complete", items=[{"id": "1", "status": "saved"}])]
+    first, again = {"a.txt": TEXT}, {"text": "other"}
+    yield acceptor(
+        "files.a_taken_name", "§9.2", *meet(), *saved, *meet(on="a2"),
+        offer(file(), on="a2", t="again"), {"on": "a2", "hear": {"type": "*"}},
+        stream(again, on="a2", t="again"), {"on": "a2", "settled": True}, {"has_file": first},
+    )  # fmt: skip
+    yield acceptor(
+        "recovery.a_saved_file_is_there_after_a_crash", "§9.3", *meet(), *saved,
+        {"restart": True}, {"files": first}, durable=True,
+    )  # fmt: skip
+    yield acceptor(
+        "recovery.a_partial_file_is_used_after_a_crash", "§7.2", *meet(),
+        offer(file("big", 300_000), delivery_id="d1"), hear("accept"),
+        stream(BIG, send=200_000, end="open"), {"unfinished": 100_000}, {"restart": True},
+        *meet(on="a2"), offer(file("big", 300_000), on="a2", t="again", delivery_id="d1"),
+        {"on": "a2", "goes_on": {"transfer_id": "again", "content": BIG}},
+        hear("complete", on="a2", items=[{"id": "1", "status": "saved"}]),
+        {"files": {"big": BIG}}, durable=True,
+    )  # fmt: skip
+
+
+def vectors():
+    """What a peer computes. An adapter answers `vector` with the same, or cannot show it."""
+
+    def vector(kind, name, section, input, expected):
+        return Check(f"vector.{kind}.{name}", None, section, vector={"kind": kind, "input": input, "expected": expected})
+
+    wrong = {"invalid": True}
+    links, tokens = load("links"), load("tokens")
+    for number, case in enumerate(links["valid"], 1):
+        read = {k: v for k, v in case.items() if k not in ("link", "name")}
+        yield vector("link", f"valid_{number}", "§10.1", {"link": case["link"]}, read)
+    for case in links["invalid"]:
+        yield vector("link", slug(case["name"]), "§10.1", {"link": case["link"]}, wrong)
+    for number, case in enumerate(links["routes"], 1):
+        input = {k: case[k] for k in ("link", "policy")}
+        hints = {k: case[k] for k in ("relays", "addrs", "hosts")}
+        yield vector("link_hints", f"{number}_{case['policy']}", "§10.1", input, hints)
+    for case in load("fingerprints")["cases"]:
+        yield vector("fingerprint", case["peer_id"][:8], "§8.1", {"peer_id": case["peer_id"]}, {"fingerprint": case["fingerprint"]})
+    for case in load("routes")["pairs"]:
+        pair = {k: case[k] for k in ("one", "other")}
+        yield vector("route", "_".join(pair.values()), "§5.2", pair, {k: case[k] for k in ("permissions", "control_on", "payload_on")})
+    for case in load("hello")["labels"]:
+        yield vector("labels", slug(case["name"]), "§4.1", {"sent": case["sent"]}, case["show"])
+    for case in load("manifests")["valid"]:
+        yield vector("snapshot", slug(case["name"]), "§6.5", {"items": case["items"]}, {"snapshot_blake3": case["snapshot_blake3"]})
+    yield vector("token", "id", "§8.2", {"token": tokens["token"]}, {"token_id": tokens["token_id"]})
+    for number, token in enumerate(tokens["not_tokens"], 1):
+        yield vector("token", f"not_{number}", "§8.2", {"token": token}, wrong)
+    for number, case in enumerate(tokens["proofs"], 1):
+        input = {k: v for k, v in case.items() if k != "mac"}
+        yield vector("proof", str(number), "§8.3", {"token": tokens["token"], **input}, {"mac": case["mac"]})
+
+
+def scenarios():
+    for s in SCENARIOS_V2:
+        yield Check(f"scenario.{s['name']}", s["role"], s["rule"], s)
+
+
+ALL = [
+    check
+    for group in (scenarios, broken_messages, raw_frames, good_messages, not_negotiated, limits, paths, own_conversations, vectors)
+    for check in group()
+]  # fmt: skip
