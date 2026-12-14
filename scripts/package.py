@@ -40,8 +40,12 @@ def ask(*command, cwd=ROOT):
 def build(source, target, system):
     """The program, with nothing in it that depends on where it was built."""
     cargo = pathlib.Path(os.environ.get("CARGO_HOME") or pathlib.Path.home() / ".cargo")
+    # With the `rust-src` component, rustc names the standard library by its place on this disk instead of this.
+    library = pathlib.Path(ask("rustc", "--print", "sysroot")) / "lib/rustlib/src/rust"
+    release = re.search(r"^commit-hash: (.+)$", ask("rustc", "-vV"), re.M)[1]
     # rustc takes the last one that matches, and `target` may be inside `source`.
-    flags = [f"--remap-path-prefix={here}={name}" for here, name in [(cargo, "/cargo"), (source, "/peerdrop"), (target, "/target")]]
+    places = {library: f"/rustc/{release}", cargo: "/cargo", source: "/peerdrop", target: "/target"}
+    flags = [f"--remap-path-prefix={here}={name}" for here, name in places.items()]
     if "windows" in system:
         # Windows itself has no vcruntime140.dll. Without /Brepro the linker writes the time into the file.
         flags += ["-Ctarget-feature=+crt-static", "-Clink-arg=/Brepro"]
