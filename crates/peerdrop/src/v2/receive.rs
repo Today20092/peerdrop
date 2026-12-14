@@ -9,7 +9,7 @@ use n0_future::{FuturesUnordered, StreamExt};
 
 use super::frame::{HASHING, data_deadline};
 use super::progress::{Board, Told};
-use super::route::{Permissions, lost};
+use super::route::{Ours, Permissions, lost};
 use super::send::CROSSING;
 use super::session::{Control, Quiet};
 use super::streams::{Arrived, Streams};
@@ -23,6 +23,7 @@ pub(crate) struct Run<'a> {
     pub(crate) conn: &'a Connection,
     /// What both policies allow.
     pub(crate) routes: Permissions,
+    pub(crate) ours: &'a Ours,
     pub(crate) control: &'a mut Control,
     pub(crate) streams: &'a mut Streams,
     pub(crate) offer: &'a Offer,
@@ -243,7 +244,7 @@ impl<'a> Run<'a> {
         let hashed = waiting.values().filter(|plan| plan.offset > 0);
         let mut told = Told::of(hashed.map(|plan| (plan.item.id.clone(), Some(plan.offset))));
         let (conn, routes) = (self.conn, self.routes);
-        let lost = lost(conn, |path| routes.payload_on(path));
+        let lost = lost(conn, self.ours, |path| routes.payload_on(path));
         tokio::pin!(lost);
         let mut stopped = None;
         let mut jobs = FuturesUnordered::new();

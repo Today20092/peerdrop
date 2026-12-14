@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Receiver, SOON, fetch, node, partials, profile, until};
+use common::{Receiver, SOON, fetch, node, on_the_lan, partials, profile, until};
 use data_encoding::HEXLOWER;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};

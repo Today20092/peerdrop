@@ -12,7 +12,9 @@ use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Semaphore;
 
-use crate::control::{Cancel, Canceller, Control, Count, Error, Event, Events, LAST_WORD, Meter};
+use crate::control::{
+    ActivePath, Cancel, Canceller, Control, Count, Error, Event, Events, LAST_WORD, Meter,
+};
 use crate::wire::{
     AcceptItem, DataHeader, DeclineReason, FailReason, Item, ItemKind, ItemResult, MAX_ITEMS,
     MAX_LIST_MESSAGE, Message, Offer, Status, WireError,
@@ -83,6 +85,8 @@ pub struct SendReport {
     pub cancelled: bool,
     /// Why it ended before the receiver's results came.
     pub error: Option<Error>,
+    /// The way the connection took, at last.
+    pub path: Option<ActivePath>,
 }
 
 impl SendReport {
@@ -376,6 +380,7 @@ impl Run<'_> {
             declined: None,
             cancelled: false,
             error: None,
+            path: None,
         }
     }
 

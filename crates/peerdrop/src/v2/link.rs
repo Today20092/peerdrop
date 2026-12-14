@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use iroh::{RelayUrl, TransportAddr};
 
-use super::route::{PathKind, Permissions, Services};
+use super::route::{Ours, Permissions, Services};
 use crate::link::{BadLink, Link, Mode, SCHEME, decode, encode_but};
 
 const VERSION: &str = "v2";
@@ -152,15 +152,25 @@ fn rank(addr: SocketAddr) -> usize {
 /// is looked up and before dialling (§5.1).
 #[must_use]
 pub fn allowed(link: &Link, routes: Permissions) -> Link {
+    allowed_by(link, routes, &Ours::default())
+}
+
+/// [`allowed`], for a peer that may have a list of private services.
+pub(crate) fn allowed_by(link: &Link, routes: Permissions, ours: &Ours) -> Link {
     let mut link = link.clone();
-    let on = |addr| routes.control_on(PathKind::of(&addr));
+    let on = |addr| routes.control_on(ours.kind(&addr));
     link.relays.retain(|relay| {
         let url = relay.parse::<RelayUrl>();
         url.is_ok_and(|url| on(TransportAddr::Relay(url)))
     });
     link.addrs.retain(|addr| on(TransportAddr::Ip(*addr)));
     // The system's DNS is on nobody's list of private lookup services.
-    if routes.public_lookup != Services::All {
+    let names = match routes.public_lookup {
+        Services::All => true,
+        Services::Private => ours.dns,
+        Services::None => false,
+    };
+    if !names {
         link.hosts.clear();
     }
     link

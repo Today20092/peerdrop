@@ -9,16 +9,19 @@ use std::time::{Duration, Instant};
 
 use peerdrop::link::{Link, Mode};
 use peerdrop::nearby::{Nearby, Sighting};
+use peerdrop::state::State;
 use peerdrop::token::new_id;
 use peerdrop::wire::{DeviceKind, ItemResult, Offer, Profile, Status};
 use peerdrop::{
-    Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery, FolderOptions,
-    LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, from_paths,
-    from_reader, from_text, v2,
+    ActivePath, Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery,
+    FolderOptions, LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport,
+    Session, from_paths, from_reader, from_text, v2,
 };
 use serde_json::json;
 
-use crate::home::{self, Home, Kind, Network, Record, Stamp, now_ms, parse_link, read_link};
+use crate::home::{
+    self, Home, Kind, Network, Record, Stamp, now_ms, parse_link, read_code, read_link,
+};
 use crate::reply::{self, Exit, Reply, Result, send_end, wire_name};
 
 /// The time one connection gets to come about.
@@ -49,8 +52,19 @@ pub struct SendArgs {
     pub paths: Vec<PathBuf>,
     /// The file that holds the other peer's link, `-` to read the link from
     /// stdin, or the id of a peer `discover` found
-    #[arg(long, value_name = "LINK_FILE")]
-    pub to: String,
+    #[arg(
+        long,
+        value_name = "LINK_FILE",
+        required_unless_present = "experimental_code"
+    )]
+    pub to: Option<String>,
+    /// An experiment whose cryptography nobody outside the project has
+    /// reviewed: send with the code that `serve --experimental-code` printed on
+    /// the other machine. The file that holds the code, or `-` to type it.
+    /// Without --to, the other machine is looked for on this network. It speaks
+    /// PeerDrop 2, and cannot be retried
+    #[arg(long, value_name = "CODE_FILE")]
+    pub experimental_code: Option<String>,
     /// Also send this short text
     #[arg(long)]
     pub text: Option<String>,
@@ -91,15 +105,27 @@ pub struct FetchArgs {
 }
 
 pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
-    if args.to == "-" && args.stdin.is_some() {
-        let both = "stdin holds either the link or the content; put the link in a file";
+    args.network.check()?;
+    let (to, typed) = (args.to.as_deref(), args.experimental_code.as_deref());
+    let dashes = [to, typed]
+        .iter()
+        .filter(|from| **from == Some("-"))
+        .count();
+    if dashes + usize::from(args.stdin.is_some()) > 1 {
+        let both = "stdin holds either the link, the code or the content; put the others in files";
         return Err(Reply::fail(Exit::Usage, "usage", both));
     }
-    let link = read_link(&args.to, args.protocol)?;
-    let once = match &args.stdin {
+    let code = typed.map(read_code).transpose()?;
+    let protocol = if code.is_some() { 2 } else { args.protocol };
+    let link = match (to, &code) {
+        (Some(to), _) => read_link(to, protocol)?,
+        (None, Some(code)) => find_code(code, &args.network).await?,
+        (None, None) => unreachable!("clap asks for one of them"),
+    };
+    let mut once = match &args.stdin {
         Some(name) => {
             let stdin = Box::pin(tokio::io::stdin());
-            Some(vec![match args.protocol {
+            Some(vec![match protocol {
                 2 => v2::from_reader(name, stdin),
                 _ => from_reader(name, stdin).map_err(nothing)?,
             }])
@@ -109,12 +135,12 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     let mut record = Record {
         id: args.id.clone().unwrap_or_else(new_id),
         kind: Kind::Send,
-        link: match args.protocol {
+        link: match protocol {
             2 => v2::link::expose(&link),
             _ => link.expose(),
         },
         network: args.network,
-        protocol: args.protocol,
+        protocol,
         key: home::new_key(),
         created_ms: now_ms(),
         once: false,
@@ -133,7 +159,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
             && earlier.paths == record.paths
             && earlier.text == record.text
             && parse_link(&earlier.link, earlier.protocol).is_ok_and(|l| l.peer == link.peer);
-        if !same || once.is_some() {
+        if !same || once.is_some() || code.is_some() {
             return Err(in_use(&record.id));
         }
         // The link may be a newer one: only the peer has to be the same.
@@ -151,9 +177,13 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
         if record.files.is_empty() {
             record.files = stamps(&found);
         }
+        if code.is_some() {
+            record.once = true;
+            once = Some(found);
+        }
     }
     home.save(&record)?;
-    let mut reply = run_send(home, record, once, false, &args.trying).await?;
+    let mut reply = run_send(home, record, once, code, false, &args.trying).await?;
     if !skipped.is_empty() {
         let skipped: Vec<_> = skipped.iter().map(ToString::to_string).collect();
         reply = reply.with("left_out", skipped);
@@ -161,7 +191,23 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     Ok(reply)
 }
 
+/// The peer on this network that shows the slot of `code`.
+async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
+    // This network alone, so without the relays and lookup of a private one.
+    let here = Network {
+        local: true,
+        route: network.route,
+        ..Network::default()
+    };
+    let node = home::start(home::parse_key(&home::new_key())?, &here, None).await?;
+    let nearby = node.nearby(false)?;
+    let found = nearby.find_slot(code.slot(), CONNECT).await;
+    node.close().await;
+    Ok(found?)
+}
+
 pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
+    args.network.check()?;
     let link = read_link(&args.from, 1)?;
     if link.token.is_none() || link.mode != Mode::Pull {
         let wrong =
@@ -207,12 +253,12 @@ pub async fn retry(home: &Home, id: &str, accept_copy: bool, trying: &Trying) ->
         Kind::Fetch => run_fetch(home, record, trying).await,
         Kind::Send => {
             if record.once {
-                let message = "this came from stdin and cannot be read again; \
+                let message = "this came from stdin or went by a code, and neither works twice; \
                                send the content again as a new transfer if check says it did not arrive";
                 let reply = Reply::fail(Exit::Failed, "not_repeatable", message);
                 return Err(reply.next(format!("peerdrop check {id}")));
             }
-            run_send(home, record, None, accept_copy, trying).await
+            run_send(home, record, None, None, accept_copy, trying).await
         }
     }
 }
@@ -360,7 +406,7 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
         local: true,
         ..Network::default()
     };
-    let node = home::start(home.key()?, on_this_network, None).await?;
+    let node = home::start(home.key()?, &on_this_network, None).await?;
     let nearby = node.nearby(false)?;
     let mut found = std::collections::BTreeMap::new();
     let watch = async {
@@ -400,13 +446,17 @@ struct Peer {
     node: Node,
     link: Link,
     _nearby: Option<Nearby>,
+    /// The spoken code to prove, what counts its uses, and the number that
+    /// came of it.
+    code: Option<(v2::Code, Arc<State>)>,
+    number: std::sync::OnceLock<String>,
     /// What an earlier attempt had brought over already.
     kept: Arc<AtomicU64>,
 }
 
 impl Peer {
     async fn start(record: &Record) -> Result<Self> {
-        let node = home::start(home::parse_key(&record.key)?, record.network, None).await?;
+        let node = home::start(home::parse_key(&record.key)?, &record.network, None).await?;
         let link = parse_link(&record.link, record.protocol)
             .map_err(|e| Reply::fail(Exit::Failed, "link_damaged", e.to_string()))?;
         // A bare id, as `discover` gives it, is looked up on this network.
@@ -419,6 +469,8 @@ impl Peer {
             node,
             link,
             _nearby: nearby,
+            code: None,
+            number: std::sync::OnceLock::new(),
             kept: Arc::default(),
         })
     }
@@ -446,6 +498,7 @@ async fn run_send(
     home: &Home,
     mut record: Record,
     mut once: Option<Vec<Outgoing>>,
+    code: Option<v2::Code>,
     accept_copy: bool,
     trying: &Trying,
 ) -> Result<Reply> {
@@ -477,7 +530,11 @@ async fn run_send(
     if home.has_word("sent", &id) && !accept_copy {
         doubt.extend(record.files.iter().map(|f| f.id.clone()));
     }
-    let peer = Peer::start(&record).await?;
+    let mut peer = Peer::start(&record).await?;
+    if let Some(code) = code {
+        peer.code = Some((code, home.state()?));
+    }
+    let peer = peer;
     let work = async |late: &AtomicBool| {
         let mut attempt = 1;
         loop {
@@ -501,7 +558,7 @@ async fn run_send(
     };
     let (tried, late) = bounded(home, &id, &canceller, trying.timeout, &peer.node, work).await?;
     peer.close().await;
-    let last = match tried {
+    let mut last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
             doubt.clear();
             resumed(sent_reply(report), &peer.kept)
@@ -518,6 +575,13 @@ async fn run_send(
         Some(Err(error)) => error.into(),
         None => timed_out(),
     };
+    if let Some(number) = peer.number.get() {
+        last = last.with("number", number.as_str());
+    } else if peer.code.is_some() && last.reason() == Some("unauthorized") {
+        let message =
+            "that code is wrong, or it was used, tried too often or is over; ask for a new one";
+        last = last.with("message", message);
+    }
     if doubt.is_empty() {
         // A v2 receiver can't say later what it saved of these, so that they
         // were sent once is kept.
@@ -595,7 +659,22 @@ async fn send_once_v2(
         return Ok(Tried::Forgotten);
     }
     let us = profile("peerdrop");
-    let session = peer.node.connect_v2(&peer.link, CONNECT, Some(&us)).await?;
+    let session = match &peer.code {
+        Some((code, state)) => {
+            let (node, link) = (&peer.node, &peer.link);
+            let session = node.connect_by_code(link, CONNECT, state, code).await?;
+            // The other person sees it too, next to the question.
+            let number = peer
+                .number
+                .get_or_init(|| session.number().unwrap_or("").into());
+            eprintln!("the number on both devices: {number}");
+            session
+        }
+        None => {
+            let connecting = peer.node.connect_v2(&peer.link, CONNECT, Some(&us));
+            connecting.await?
+        }
+    };
     let options = send_options(home, id, peer, canceller, trying);
     let report = session
         .send(items, peer.link.token.as_ref(), options)
@@ -813,7 +892,15 @@ pub fn sent_reply(report: SendReport) -> Reply {
     } else {
         Reply::fail(Exit::Partial, "items_failed", "some items did not arrive")
     };
-    reply.with("items", items)
+    with_path(reply.with("items", items), report.path.as_ref())
+}
+
+/// Says which way it went at last: straight to an address, or over a relay.
+fn with_path(reply: Reply, path: Option<&ActivePath>) -> Reply {
+    match path {
+        Some(path) => reply.with("path", json!(path)),
+        None => reply,
+    }
 }
 
 pub fn received_reply(report: &ReceiveReport) -> Reply {
@@ -835,7 +922,10 @@ pub fn received_reply(report: &ReceiveReport) -> Reply {
     } else {
         Reply::fail(Exit::Partial, "items_failed", "some items did not arrive")
     };
-    reply.with("items", reply::items(&all))
+    with_path(
+        reply.with("items", reply::items(&all)),
+        report.path.as_ref(),
+    )
 }
 
 /// Where the files are now: a taken name gets a number, so it can differ.
@@ -948,6 +1038,8 @@ fn progress(wanted: bool, kept: Arc<AtomicU64>) -> impl Fn(Event) + Send + Sync 
 
 fn show(event: &Event, last: &Mutex<Option<Instant>>) {
     match event {
+        Event::Path(ActivePath::Direct(addr)) => eprintln!("connected directly to {addr}"),
+        Event::Path(ActivePath::Relay(url)) => eprintln!("connected over the relay {url}"),
         Event::Offered => eprintln!("offered; waiting for the answer"),
         Event::Accepted => eprintln!("accepted"),
         Event::AllSent => eprintln!("all bytes sent; waiting for the confirmation"),

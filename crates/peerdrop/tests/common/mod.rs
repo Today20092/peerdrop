@@ -4,6 +4,7 @@
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -32,8 +33,7 @@ pub struct Receiver {
     pub host: Arc<TestHost>,
     pub reports: mpsc::UnboundedReceiver<ReceiveReport>,
     home: tempfile::TempDir,
-    key: [u8; 32],
-    route: RoutePolicy,
+    peer: NodeOptions,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -43,6 +43,8 @@ pub struct TestHost {
     pub options: FolderOptions,
     /// Takes offers that come without a token.
     pub open: bool,
+    /// Whether it meets peers by spoken code.
+    pub short_code: AtomicBool,
     /// Offers wait here until it holds an answer.
     pub answer: watch::Sender<Option<Result<(), DeclineReason>>>,
     /// The paths it wants of an offer; `None` takes all of it.
@@ -71,7 +73,7 @@ impl Host for TestHost {
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
         self.offers.lock().unwrap().push(offer.clone());
-        if !self.open && offer.token.is_none() {
+        if !self.open && offer.token.is_none() && offer.met_by_code.is_none() {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let root = match offer.token.as_ref().map(|t| &t.grant) {
@@ -97,6 +99,10 @@ impl Host for TestHost {
                 events: Events::default(),
             })
         })
+    }
+
+    fn short_code(&self) -> bool {
+        self.short_code.load(Ordering::Relaxed)
     }
 
     fn refused(&self, reason: DeclineReason) {
@@ -136,16 +142,23 @@ impl Receiver {
         Self::routed(RoutePolicy::Auto, open, options).await
     }
 
-    pub async fn routed(route: RoutePolicy, open: bool, options: FolderOptions) -> Self {
+    pub async fn routed(route_policy: RoutePolicy, open: bool, options: FolderOptions) -> Self {
+        let peer = NodeOptions {
+            route_policy,
+            ..NodeOptions::default()
+        };
+        Self::as_peer(peer, open, options).await
+    }
+
+    pub async fn as_peer(mut peer: NodeOptions, open: bool, options: FolderOptions) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let key = *blake3::hash(Secret::generate().expose().as_bytes()).as_bytes();
-        Self::on(home, key, route, open, options, Vec::new()).await
+        peer.key = Some(*blake3::hash(Secret::generate().expose().as_bytes()).as_bytes());
+        Self::on(home, peer, open, options, Vec::new()).await
     }
 
     async fn on(
         home: tempfile::TempDir,
-        key: [u8; 32],
-        route: RoutePolicy,
+        peer: NodeOptions,
         open: bool,
         options: FolderOptions,
         share: Vec<PathBuf>,
@@ -156,6 +169,7 @@ impl Receiver {
             inbox: home.path().join("inbox"),
             options,
             open,
+            short_code: AtomicBool::default(),
             answer: watch::channel(Some(Ok(()))).0,
             takes: Mutex::default(),
             offers: Mutex::default(),
@@ -166,7 +180,7 @@ impl Receiver {
             refused: Mutex::default(),
             reports: tx,
         });
-        let node = routed(Some(key), route).await;
+        let node = Node::start(peer.clone()).await.unwrap();
         let task = tokio::spawn({
             let (node, host) = (node.clone(), host.clone());
             async move { node.serve(host).await }
@@ -176,8 +190,7 @@ impl Receiver {
             host,
             reports,
             home,
-            key,
-            route,
+            peer,
             task,
         }
     }
@@ -186,9 +199,15 @@ impl Receiver {
     pub async fn restart(self) -> Self {
         self.task.abort();
         self.node.close().await;
+        // Each connection runs in a task of its own, which that does not stop.
+        // A dead process writes nothing more, so these have to end first.
+        until("the old connections end", || {
+            Arc::strong_count(&self.host) == 1
+        })
+        .await;
         let (open, options) = (self.host.open, self.host.options.clone());
         let share = self.host.share.lock().unwrap().clone();
-        Self::on(self.home, self.key, self.route, open, options, share).await
+        Self::on(self.home, self.peer, open, options, share).await
     }
 
     pub async fn link(&self, mode: Mode, token: Option<&Token>) -> Link {

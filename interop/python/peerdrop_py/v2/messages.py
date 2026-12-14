@@ -3,7 +3,7 @@ malformed as an unknown one (§4.3), so it is not here. One that only the other 
 by `session`."""
 
 from ..rules import Malformed, _str
-from . import answers, frames
+from . import answers, frames, meet
 from .hello import hello
 from .offer import offer
 
@@ -18,6 +18,9 @@ CHECKS = {
     "pause": answers.pause,
     "cancel": answers.cancel,
     "complete": answers.complete,
+    # Only with an experiment of §11.2. Elsewhere they are out of place.
+    "x-pake-share": meet.share,
+    "x-pake-confirm": meet.confirm,
 }
 
 

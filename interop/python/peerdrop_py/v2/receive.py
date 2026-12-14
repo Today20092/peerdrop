@@ -11,7 +11,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import UNKNOWN_LENGTH, ItemFailed, Lost, Malformed
-from . import frames, hello, route
+from . import capability, frames, hello, meet, route
 from .negotiated import Negotiated
 from .offer import acceptable, contradicts_itself, over_a_cap
 from .pause import CROSSING, EVERY, Board, Stop, Stops, Told, heard
@@ -71,6 +71,8 @@ class Serving:
         self.peer, self.conn, self.control, self.streams = peer, conn, control, streams
         self.from_id = conn.remote_id().to_bytes().hex()
         self.moved = 0  # changes whenever something arrives
+        # What the people may compare, once the other peer proved that it knows a code (§11.2).
+        self.number = None
 
     async def run(self):
         first = await self.control.hear(frames.FIRST_MESSAGE)
@@ -83,6 +85,8 @@ class Serving:
         no_route = {"type": "decline", "reason": "route_policy"}
         # Without labels, as a probe gets none either (§4.1).
         ours = hello.ours(route_policy=self.peer.route_policy)
+        if self.peer.short_code:
+            ours = meet.greeting(ours)
         self.negotiated = Negotiated(self.from_id, ours, first)
         routes = self.negotiated.routes
         if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
@@ -91,6 +95,8 @@ class Serving:
         self.limits = self.negotiated.limits
         self.control.limits = hello.frame_limits(self.limits)
         self.control.negotiated = self.negotiated
+        # Only the first thing after the hellos, and once.
+        may_meet = self.negotiated.has(capability.X_SHORT_CODE)
         seen, last = set(), None
         while len(seen) < OFFERS:
             self.control.lists = True
@@ -98,6 +104,17 @@ class Serving:
                 message = await self.control.hear(2 * frames.FIRST_MESSAGE)
             except Lost:
                 return
+            if message["type"] == "x-pake-share" and may_meet:
+                may_meet = False
+                peer, control = self.peer, self.control
+                self.number = await meet.answer(
+                    control, peer.codes, peer.id, self.negotiated, message
+                )
+                if not self.number:
+                    return await control.say({"type": "decline", "reason": "unauthorized"})
+                peer.report({"event": "met", "from": self.from_id, "number": self.number})
+                continue
+            may_meet = False
             transfer = message.get("transfer_id")
             if message["type"] in ("cancel", "progress") and transfer == last:
                 continue  # late word on the offer that was just declined (§6.2)
@@ -119,6 +136,8 @@ class Serving:
         if "auth" in offer:
             return "token_invalid"  # not negotiated, and never read as an offer without it (§4.3)
         if not self.peer.inbox or not self.peer.ask:
+            return "unauthorized"
+        if self.peer.short_code and not self.number:
             return "unauthorized"
         if contradicts_itself(offer["items"]):
             return "manifest_invalid"

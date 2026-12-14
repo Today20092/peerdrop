@@ -12,8 +12,11 @@ use super::receive::{self, Run};
 use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
-use super::{Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, Refused, RefusedReason};
-use crate::control::{Cancel, Error, Events, REPLY_TIMEOUT};
+use super::{
+    Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, Refused, RefusedReason,
+    capability, meet,
+};
+use crate::control::{Cancel, Error, Events, REPLY_TIMEOUT, follow};
 use crate::delivery::{Key, Record, Side};
 use crate::receive::{ReceiveReport, Received};
 use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path};
@@ -26,19 +29,22 @@ const OFFERS: usize = 64;
 /// Serves `conn`, and sets `known` once the host took an offer from this peer.
 pub(crate) async fn serve(
     conn: Connection,
+    me: &str,
     host: &dyn Host,
     known: &AtomicBool,
     nearby: watch::Receiver<bool>,
-    route: Ours,
+    route: &Ours,
 ) -> Result<(), Error> {
     let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
     let mut control = opened.await.map_err(|_| Error::Timeout)??;
     let serving = Serving {
         conn: &conn,
+        me,
         control: &mut control,
         streams: Streams::new(&conn),
         host,
         known,
+        number: None,
         nearby,
         route,
     };
@@ -56,13 +62,17 @@ pub(crate) async fn serve(
 
 struct Serving<'a> {
     conn: &'a Connection,
+    me: &'a str,
     control: &'a mut Control,
     streams: Streams,
     host: &'a dyn Host,
     known: &'a AtomicBool,
+    /// What the people may compare, once this peer proved that it knows the
+    /// host's code (§11.2).
+    number: Option<String>,
     /// Whether a local path was found yet.
     nearby: watch::Receiver<bool>,
-    route: Ours,
+    route: &'a Ours,
 }
 
 /// What became of an offer.
@@ -151,18 +161,35 @@ impl Serving<'_> {
         }
         // Without labels, as a `probe` gets none either (§4.1).
         let mut ours = Hello::ours(None);
+        if self.host.short_code() {
+            ours.capabilities.push(capability::X_SHORT_CODE.into());
+        }
         ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
-        if !reached(self.conn, CONTROL_PATH, |path| routes.control_on(path)).await {
+        let control_on = |path| routes.control_on(path);
+        if !reached(self.conn, self.route, CONTROL_PATH, control_on).await {
             return self.decline(None, DeclineReason::RoutePolicy).await;
         }
         self.control.say(&Message::Hello(ours)).await?;
         self.control.greeted(&negotiated);
         let mut seen = HashSet::new();
         let mut last = None;
+        // Only the first thing after the `hello`s, and once.
+        let mut may_meet = negotiated.has(capability::X_SHORT_CODE);
         while seen.len() < OFFERS {
+            let first = std::mem::take(&mut may_meet);
             let offer = match self.control.reply().await {
+                Ok(Message::PakeShare(share)) if first => {
+                    let state = self.host.state();
+                    let met = meet::answer(&negotiated, self.me, self.control, state, &share);
+                    self.number = met.await?;
+                    if self.number.is_none() {
+                        return self.decline(None, DeclineReason::Unauthorized).await;
+                    }
+                    self.known.store(true, Ordering::Relaxed);
+                    continue;
+                }
                 Ok(Message::Offer(offer)) => offer,
                 // Late word on the offer that was just declined (§6.2).
                 Ok(Message::Cancel(c)) if Some(&c.transfer_id) == last.as_ref() => continue,
@@ -220,7 +247,8 @@ impl Serving<'_> {
         }
         // Nobody is asked about files that have no way to come (§5.2).
         let routes = negotiated.routes();
-        if !reached(self.conn, CONTROL_PATH, |path| routes.payload_on(path)).await {
+        let payload_on = |path| routes.payload_on(path);
+        if !reached(self.conn, self.route, CONTROL_PATH, payload_on).await {
             return Ok(Handled::Declined(DeclineReason::RoutePolicy));
         }
         let peer = negotiated.peer().to_string();
@@ -268,9 +296,11 @@ impl Serving<'_> {
             Some(accepted) => (accepted.cancel.clone(), accepted.events.clone()),
             None => (Cancel::never(), Events::default()),
         };
-        let outcome = Run {
+        let told = events.clone();
+        let running = Run {
             conn: self.conn,
             routes,
+            ours: self.route,
             control: self.control,
             streams: &mut self.streams,
             offer,
@@ -282,8 +312,8 @@ impl Serving<'_> {
             cancel,
             events,
         }
-        .go()
-        .await;
+        .go();
+        let (outcome, path) = follow(self.conn, &told, running).await;
         // Saved, remembered, then told (§9.3).
         let written = journal.write();
         let results = here.results(offer, outcome.results);
@@ -301,6 +331,7 @@ impl Serving<'_> {
                 items: items.collect(),
                 cancelled: outcome.cancelled,
                 error: lost.clone(),
+                path,
             });
         }
         if let Some(error) = lost {
@@ -327,6 +358,7 @@ impl Serving<'_> {
             items: take.clone(),
             already_here: here.settled.values().filter(|r| r.arrived()).count() + here.prove.len(),
             token: None,
+            met_by_code: self.number.clone(),
             conn: self.conn.clone(),
             nearby,
         };

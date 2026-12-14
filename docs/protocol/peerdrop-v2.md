@@ -225,7 +225,7 @@ A minimal peer checks for these fields too. In `hello`, `challenge` and `max_con
 
 **A missing feature never weakens a request.** If an operation needs a token, a destination, confidentiality or a route policy and the peer cannot honour it, the caller MUST stop **before** it sends `offer` or `fetch`, and tell its user why. It MUST NOT send the operation without the requirement. A `decline` is no reason to try again without it either.
 
-**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person turns them on, and never change how a peer without them behaves. Message types and fields of an experiment start with `x-` too, and need that capability to be negotiated. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know.
+**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person turns them on, and never change how a peer without them behaves. Message types of an experiment start with `x-` too, as does a field that it adds to a message of this document, and both need that capability to be negotiated. Fields inside an `x-` message need no such start. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know.
 
 ### 4.5 Limits
 
@@ -264,7 +264,7 @@ A route policy says which paths a peer allows. Every user of a peer gets `auto` 
 The columns are four separate permissions: `public_lookup`, `signaling_relay`, `direct_paths` and `payload_relay`.
 
 - **Lookup** is asking a service on the network where a peer is: DNS, pkarr or the DHT. mDNS on the local network, and addresses inside a link, are not lookup and are always allowed. Resolving an `h=` name (§10.1) with DNS is lookup.
-- **Private** means a relay or lookup service that this peer's owner put on its list. Everything else is public. Each peer judges by its own list.
+- **Private** means a relay or lookup service that this peer's owner put on its list. Everything else is public. Each peer judges by its own list. A list may hold relays, pkarr servers, DNS servers, and the DHT if the owner accepts that strangers run it.
 - **Local network** is defined in §9.1.
 - A policy **permits**. It does not require that a permitted path is used. A `direct_only` peer without any relay obeys its policy.
 
@@ -275,6 +275,14 @@ The columns are four separate permissions: `public_lookup`, `signaling_relay`, `
 **`direct_only` is enforced by the transport.** No file byte may be queued for, or retransmitted over, a relay. A callback that reports a relay path and then pauses is too late. With current iroh, the only way is an endpoint without relay transport. It can then reach a peer on the local network, over IPv6, at a mapped port or at a known address, but it cannot punch through two NATs. Say so in the error. A peer that asks a public lookup service need not publish its own IP addresses there.
 
 **`local_only` also covers what the transport does by itself.** The endpoint MUST bind to the addresses of its local networks (§9.1) and to loopback only, send to no address outside those networks, and map no ports. It ignores a connection attempt from outside, without an answer, and closes a connection that gets a path outside. On another network it needs other sockets: with current iroh, a new endpoint.
+
+**`private_only` leaves nothing public to fall back on.** The endpoint MUST be set up without any public relay or lookup service, not with these as a second choice. These rules hold too:
+
+- A relay that a link, a lookup service or mDNS names is dialled only if it is on the list. A transport may dial any relay that it is given: filter before it gets one.
+- DNS servers on the list replace those of the system, for the names of relays and lookup servers too. Without one, an `h=` name is not resolved, and only the owner's own servers are looked up in the system's DNS. No other DNS server is asked when these do not answer.
+- When nothing on the list answers and no direct path works, the attempt fails. It MUST NOT widen the policy.
+
+Two `private_only` peers that share no relay can still meet on a direct path.
 
 ### 5.2 Two peers
 
@@ -415,7 +423,7 @@ An item that is left out gets no data. It is `"skipped"`, unless an earlier atte
 }
 ```
 
-`decline` refuses an `offer`, a page of it, a `fetch` or a `hello`. `transfer_id` is left out only for a `hello`.
+`decline` refuses an `offer`, a page of it, a `fetch` or a `hello`. `transfer_id` is left out only for a `hello`, and in a meeting by code (§11.2).
 
 | Reason | Meaning | Try again without a person? |
 | --- | --- | --- |
@@ -991,7 +999,7 @@ peerdrop://v2/<endpoint_id>?m=<push|pull>&r=<relay>&a=<ip:port>&h=<host:port>#<t
 - Ports are 1 to 65535, in digits, without a sign or a leading zero.
 - A host name has at most 253 characters: labels of 1 to 63 ASCII letters, digits and inner hyphens, with dots between them. Other scripts are written in their `xn--` form. The last label starts with a letter, so that nothing that a system could read as an IP address passes for a name.
 - Unknown parameters are ignored. Every `r`, `a` and `h` is a hint, and the reader uses only those that its route policy allows. A link without hints is valid.
-- **Policy comes first.** A reader drops the hints that its own policy forbids **before** it resolves a name or dials, and then checks the addresses that the names gave in the same way. The DNS of the system is public lookup, so only `auto` and `direct_only` resolve an `h=` name with it. A name that is not found is no error while other hints are left. A reader SHOULD bound how many names it resolves and how long it waits.
+- **Policy comes first.** A reader drops the hints that its own policy forbids **before** it resolves a name or dials, and then checks the addresses that the names gave in the same way. The DNS of the system is public lookup, so only `auto` and `direct_only` resolve an `h=` name with it. A `private_only` peer uses a DNS server from its list (§5.1), or drops the name. A name that is not found is no error while other hints are left. A reader SHOULD bound how many names it resolves and how long it waits.
 
 #### Links in a QR code
 
@@ -1036,7 +1044,7 @@ Optional. A peer that shows itself advertises with DNS-SD over mDNS:
 
 - **Service:** `_peerdrop._udp.local.`
 - **Name:** the `EndpointId` in lowercase base32 without padding (RFC 4648), 52 characters. The records give addresses and port.
-- **TXT:** `user-data=v=2 rev=<r>`: the major version, and up to 8 characters that change when the labels or capabilities change. `relay=<url>` is optional and follows the route policy. Readers ignore parts they do not know.
+- **TXT:** `user-data=v=2 rev=<r>`: the major version, and up to 8 characters that change when the labels or capabilities change. `relay=<url>` is optional and follows the route policy. `slot=<n>` belongs to the experiment of §11.2. Readers ignore parts they do not know.
 - **No names in the clear:** no label of a person or device is in these records.
 
 One peer is one `EndpointId`, however many addresses and interfaces announce it. Dial its local addresses first.
@@ -1077,15 +1085,70 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
-Two people read a short code to each other, and their devices prove to each other that both know it. Both extensions share one exchange. It stays off until an outside review of its cryptography. The messages and the way a code becomes the number `w` are written down with the extension. These parts are fixed here:
+Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the one device send to the other, once. `x-pake-pair` is reserved for pairing. Both share the exchange below.
 
-- **SPAKE2 as in RFC 9382**, suite edwards25519, SHA-256, HKDF, HMAC. A is the initiator and uses M. B is the acceptor and uses N.
-  - M = `d048032c6ea0b6d697ddc2e86bda85a33adac920f1bf18e1b0c6d166a5cecdaf`
-  - N = `d3bfb518f44f3430f29d0c92af503865a1ed3281dc69b35dd868ba85f886c4ab`
-- **Transcript** `TT` as in RFC 9382 §3.3, with the two `peer_id`s as identities. Lengths are 8 bytes little-endian, and `w` is big-endian.
-- **Key schedule** as in RFC 9382 §4: `Ke || Ka = Hash(TT)`, then `KcA || KcB = KDF(Ka, nil, "ConfirmationKeys" || AAD)`. The AAD is `peerdrop/pake/v2`.
-- Both confirmation MACs are checked before anything else uses the result. Invalid points, and an identity element as `K`, end the exchange.
-- **The number people compare** comes from `Ke`, after both MACs passed. Never from `K`, `Ka`, `KcA` or `KcB`.
+**Nobody outside this project has reviewed this cryptography.** It stays off until an outside review clears it. An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
+
+**The code** is a slot, then three secret words:
+
+```text
+417-abandon-zebra-useful
+```
+
+- **Slot:** 1 to 999, without zeros in front. It says which code of which device is meant. Everyone may see it.
+- **Words:** each one picked at random, with equal chances, from the 2,048 words of [`code-words-v2.txt`](fixtures/code-words-v2.txt) (the English list of BIP 39). That is 33 bits. They are never sent.
+- **Reading what a person typed:** take ASCII only. Make capitals small. Cut at every run of spaces, tabs, line ends and `-`, and drop empty parts. There must be four parts: a slot, and three words of the list. Join them with `-`. Anything else is no code: say so, and do not connect.
+
+**The number `w`** that a code stands for, where `extension` is `x-short-code` or `x-pake-pair`, and `p` is the order of the edwards25519 base point:
+
+```text
+w = scrypt(password = the joined code, salt = "peerdrop/pake/v2\0" || extension,
+           N = 32768, r = 8, p = 1, length = 64), read as a little-endian number, mod p
+```
+
+**The exchange** is SPAKE2 as in RFC 9382, suite edwards25519, SHA-256, HKDF, HMAC. A is the initiator and uses M. B is the acceptor and uses N.
+
+- M = `d048032c6ea0b6d697ddc2e86bda85a33adac920f1bf18e1b0c6d166a5cecdaf`
+- N = `d3bfb518f44f3430f29d0c92af503865a1ed3281dc69b35dd868ba85f886c4ab`
+- **Shares:** `pA = x*G + w*M` and `pB = y*G + w*N`, with new random `x` and `y` below `p` for every exchange.
+- **Good points:** refuse a share that is not the one right encoding of a point, has a small order, or is not in the subgroup of the base point. Refuse the identity as `K`, with the cofactor 8 in it.
+- **Transcript** `TT` as in RFC 9382 §3.3, with the two `peer_id`s as identities: 64 hex characters each, as the transport proved them. Lengths are 8 bytes little-endian. `w` is 32 bytes **big-endian**.
+- **Key schedule** as in RFC 9382 §4: `Ke || Ka = Hash(TT)`, then `KcA || KcB = KDF(Ka, nil, "ConfirmationKeys" || AAD)`, 16 bytes each. The AAD is `peerdrop/pake/v2`.
+- **Confirmation:** `cA = HMAC(KcA, TT)` and `cB = HMAC(KcB, TT)`, 32 bytes each, compared in constant time.
+- `protocol = 2` is bound by the salt, which makes `w` and so every key, and by the AAD.
+
+**The messages** run on control stream 0, right after both `hello`s listed the extension, as the first thing there and once for each connection:
+
+| Step | Who | Message | Fields |
+| --- | --- | --- | --- |
+| 1 | Initiator | `x-pake-share` | `slot`, and `share`: `pA` as 64 hex characters |
+| 2 | Acceptor | `x-pake-share` | `share`: `pB`, without `slot` |
+| 3 | Initiator | `x-pake-confirm` | `mac`: `cA` as 64 hex characters |
+| 4 | Acceptor | `x-pake-confirm` | `mac`: `cB` |
+
+Then the session goes on as in §4.2: the initiator sends its `offer`. The acceptor knows now that this peer was invited. That it still asks its person is its own matter.
+
+- In place of step 2 or 4 the acceptor sends `decline` with `"unauthorized"` and without `transfer_id`, then ends the connection. The reason is the same for a wrong, old, used, exhausted or unknown code.
+- A bad share, or a message out of turn, is malformed. So is a `cB` that does not fit.
+- Each wait ends as that for `hello` does (§3.4).
+- Frames are at most effective `max_control_bytes` long.
+
+**Guesses.** Each exchange lets the other side test one code. So both sides count, and store the count durably **before** they go on:
+
+1. The acceptor counts a guess when step 1 arrives, before it computes or answers anything, in one atomic step over all its connections. **A code has three guesses, for all peers together**, and an exchange that breaks off has used one. A fourth is declined.
+2. The acceptor marks the code as used in one atomic step after `cA` passed and before it sends `cB`. Of two peers that knew the code, one gets in. A code works once, also if the transfer after it fails.
+3. The initiator sends at most three shares for one code, to whomever, and none after it worked once.
+4. A code has an end: 10 minutes is recommended, an hour is the most. It is checked at step 1 and again at rule 2.
+5. All this holds after a restart. An acceptor that cannot store a count declines. It keeps `w`, not the code, as it keeps a private key, and deletes it once no further exchange may start.
+6. A slot stays taken until the end of its code, also when that is used or exhausted. A peer picks a free slot at random, and not one that another peer shows. With none free, it makes no code.
+
+Anyone who can reach the acceptor can use up the three guesses. That stops the meeting and lets nobody in. The people make a new code.
+
+**Finding the other device** needs no server. While the code works, the acceptor adds ` slot=<n>` to its `user-data` (§10.2). The initiator looks for that slot on the local network. If two peers show it, one of them may be after the code: it connects to neither, and its person asks for a new code. With a link, the code works over any route that the policies allow.
+
+**Names.** Until step 4 is over, no side shows or sends a label: not in `hello` (§4.1), and not in a `profile` to a peer that asks meanwhile.
+
+**The number that people compare** belongs to one session, unlike a fingerprint (§8.1). It comes from `Ke`, after both MACs passed. Never from `K`, `Ka`, `KcA` or `KcB`: RFC 9382 keeps these for the confirmation.
 
 ```text
 stream = BLAKE3("peerdrop/sas/v2\0" || lp(Ke) || lp(smaller peer_id) || lp(larger peer_id)), as an output stream
@@ -1093,7 +1156,9 @@ word   = the next 4 bytes as u32 big-endian, passing over words of 4294000000 an
 number = word mod 1000000, as 6 digits, written 000-000
 ```
 
-`lp` is as in §8.3, and `peer_id`s are compared as text. The number belongs to one session, unlike a fingerprint (§8.1). Until the exchange is confirmed, no side shows or sends a label (§4.1). Pairing gives no access to any folder.
+`lp` is as in §8.3, and `peer_id`s are compared as text. With `x-short-code` both devices show the number. Pairing gives no access to any folder.
+
+**Vectors.** [`spake2-v2.json`](fixtures/spake2-v2.json) holds published ones for the two halves: the key schedule of RFC 9382 on P-256, and the points of RFC 9588 on edwards25519. Nobody has published any for both together. Those in the file are **self-generated**, by a program that shares no code with the two peers that check them.
 
 ## 12. Vectors
 
@@ -1111,5 +1176,8 @@ number = word mod 1000000, as 6 digits, written 000-000
 | [`scenarios-v2.json`](fixtures/scenarios-v2.json) | Conversations of the baseline, for both roles: orders, cancels, close codes, and the streams of `data-v2.json` over a connection (§3 to §7). [The guide](conformance.md#write-a-runner-for-the-scenarios) explains the steps |
 | [`links-v2.json`](fixtures/links-v2.json) | Links to take and to refuse, the short link for a QR code or none, the hints that each policy leaves, and links behind a web page (§10.1) |
 | [`paths-v2.json`](fixtures/paths-v2.json) | Paths to take and to refuse (§6.3) |
+| [`spake2-v2.json`](fixtures/spake2-v2.json) | The experiment of §11.2: key schedule, points, codes, numbers and messages. Partly published, partly self-generated. Not part of v2.0 |
+
+[`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 
 The schema cannot compare two fields or two messages. The `semantic` list of `control-v2.json` holds messages that pass the schema and are malformed all the same, and `not_negotiated` those that need a capability. Regenerate everything with `uv run docs/protocol/fixtures/generate_v2.py`, then the conversations with `uv run docs/protocol/fixtures/scenarios_v2.py`, and the Bao file with `PEERDROP_WRITE_VECTORS=1 cargo test -p peerdrop --test v2_bao`.

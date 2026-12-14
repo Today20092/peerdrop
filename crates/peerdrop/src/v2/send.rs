@@ -14,7 +14,7 @@ use tokio::sync::Semaphore;
 use super::complete::Known;
 use super::frame::{HASHING, NO_CHANGE};
 use super::progress::{Board, Told};
-use super::route::{Permissions, lost};
+use super::route::{Ours, Permissions, lost};
 use super::session::{Control, Quiet};
 use super::{
     Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
@@ -37,6 +37,7 @@ pub(crate) struct Run<'a> {
     pub(crate) limits: Limits,
     /// What both policies allow.
     pub(crate) routes: Permissions,
+    pub(crate) ours: &'a Ours,
     /// The receiver may know this delivery, so an item it leaves out may be
     /// there already.
     pub(crate) retry: bool,
@@ -307,7 +308,7 @@ impl Run<'_> {
         tokio::pin!(deadline);
         let cancel = self.cancel.clone();
         let (conn, routes) = (self.conn, self.routes);
-        let lost = lost(conn, |path| routes.payload_on(path));
+        let lost = lost(conn, self.ours, |path| routes.payload_on(path));
         tokio::pin!(lost);
         let error = loop {
             let stopping = stops.halt();
@@ -421,6 +422,7 @@ impl Run<'_> {
             declined: None,
             cancelled: false,
             error,
+            path: None,
         }
     }
 }
