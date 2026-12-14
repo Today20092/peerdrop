@@ -124,7 +124,7 @@ A peer tested only against itself can be wrong twice in the same way. With the `
 2. Send to the link in `inbox.secret` from your app. Your program opens that file; you leave it unread.
 3. For a receiver, run `peerdrop send ./folder --to app.secret --local` with a link that your app wrote.
 
-Done when `peerdrop serve` prints `received`, or `peerdrop send` prints `"state":"arrived"`, and the files are equal.
+Done when the server prints `received`, or the sending command prints `"state":"arrived"`, and the files are equal.
 
 If it fails, `--trace-out FILE` on `serve` and `send` writes what happened without names, addresses or secrets, so that file can go into a bug report.
 

@@ -173,8 +173,7 @@ def up(program):
     run(B / "home", "token", "revoke", t["id"])
 
     # The agent is the one that lets somebody in.
-    d = job("give")
-    (d / "work").mkdir(exist_ok=True)
+    job("give")
 
     # The receiver died halfway, and is back now.
     d = job("cut")
@@ -201,7 +200,7 @@ def check():
     print("video whole:", same(B / "in-cut/video.mp4", R / "cut/work/video.mp4"))
     print("album:", [str(p) for p in (R / "fetch/work").rglob("*.jpg")][:6])
     given = run(R / "give/home", "token", "list")
-    print("give:", [{k: t.get(k) for k in ("grant", "max_uses", "uses", "expires_ms")} for t in given.get("tokens", [])])
+    print("give:", [{k: t.get(k) for k in ("allows", "max_uses", "used", "expires_ms")} for t in given.get("tokens", [])])
     shown = [f for f in (R / "report/work").rglob("*") if f.is_file() and f.suffix not in (".secret", ".xlsx")]
     print("report:", [f.name for f in shown])
     for word in ["salaries", "pdt_", "office", json.loads((B / "serve.log").read_text().splitlines()[0])["peer"]]:

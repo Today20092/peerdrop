@@ -273,6 +273,12 @@ fn a_share_can_bring_a_text() {
     assert_eq!(names(&b.path("got")), ["a.txt", "message.txt"]);
     let text = std::fs::read_to_string(b.path("got/message.txt")).unwrap();
     assert_eq!(text, "read me first");
+    // As if it had died before it noted the end: nothing comes again, and it
+    // still says where the files are.
+    let again = ["retry", got["id"].as_str().unwrap()];
+    let (code, again) = b.run(&again);
+    assert_eq!((code, &again["saved"]), (0, &got["saved"]), "{again}");
+    assert_eq!(names(&b.path("got")), ["a.txt", "message.txt"]);
     // It goes with its token.
     let kept = |a: &Machine| names(&a.path("home/say")).len();
     assert_eq!(kept(&a), 1);

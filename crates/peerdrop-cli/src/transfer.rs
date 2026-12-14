@@ -1015,10 +1015,13 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     reply = resumed(reply, &peer.kept);
     if let Some((_, delivery)) = &*lock(&offered) {
         record.add_saved(saved(delivery));
-        reply = reply.with("saved", record.saved.clone());
         if delivery.unmarked() {
             reply = reply.with("unmarked", true);
         }
+    }
+    // Nobody is asked where to if everything is there already.
+    if !record.saved.is_empty() {
+        reply = reply.with("saved", record.saved.clone());
     }
     finish(
         home,
