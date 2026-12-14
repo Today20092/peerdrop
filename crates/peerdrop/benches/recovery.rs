@@ -544,7 +544,9 @@ async fn attempt(
     } else {
         let mut items = peerdrop::v2::from_paths(&paths).unwrap().items;
         items[0].source = Some(source);
-        let session = node.connect_v2(link, within, &Profile::default()).await?;
+        let session = node
+            .connect_v2(link, within, Some(&Profile::default()))
+            .await?;
         session.send(items, None, options).await
     }
 }
