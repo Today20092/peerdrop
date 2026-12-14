@@ -100,7 +100,7 @@ block() { # up|down: the direct way between a and b, also by the router
 
 serve() { # log policy options...: b takes every offer into b-inbox
     rm -rf b-inbox b-token b.secret home-b home-a
-    b serve --route "${@:2}" --inbox b-inbox > "$1" 2>/dev/null &
+    b serve --route-policy "${@:2}" --inbox b-inbox > "$1" 2>/dev/null &
     until grep -q '"ready"' "$1"; do sleep 0.1; done
     (
         until grep -q '"asked"' "$1"; do sleep 0.1; done
@@ -130,11 +130,11 @@ check "auto: the capture sees b leave the network" [ "$(packets_out auto-b.pcap)
 echo "== local_only"
 capture local
 serve local.log local_only
-a send small --to b.link --protocol 2 --route local_only > local.out 2>/dev/null || cat local.out
+a send small --to b.link --protocol 2 --route-policy local_only > local.out 2>/dev/null || cat local.out
 # A link that leads off the network, with a relay.
 peer="$(sed 's/?.*//' b.link)"
 echo "$peer?m=push&r=https%3A%2F%2Fuse1-1.relay.n0.iroh.link.%2F&a=1.1.1.1%3A4000&a=10.9.0.3%3A4000" > away.link
-a send small --to away.link --protocol 2 --route local_only --attempts 1 > away.out 2>/dev/null || true
+a send small --to away.link --protocol 2 --route-policy local_only --attempts 1 > away.out 2>/dev/null || true
 sleep 3
 stop_serve; stop_capture
 check "local_only: the file arrived" cmp -s small b-inbox/small
@@ -147,7 +147,7 @@ done
 echo "== local_only answers nobody from outside"
 capture stranger
 serve stranger.log local_only
-port="$(sed 's/.*a=192.168.50.3%3A\([0-9]*\).*/\1/' b.link)"
+port="$(sed -E 's/.*a=192\.168\.50\.3(:|%3A)([0-9]+).*/\2/' b.link)"
 # The router puts an outside address on what a sends to b's own address.
 iptables -t nat -I POSTROUTING -s $lan.2 -m conntrack --ctorigdst 192.0.2.3 -j SNAT --to-source 198.51.100.7
 iptables -t nat -I PREROUTING -d 192.0.2.3 -j DNAT --to-destination $lan.3
@@ -164,7 +164,7 @@ check "local_only: b sent $out packets back" [ "$out" = 0 ]
 interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the middle of big
     capture "$1"
     serve "$1.log" "$3"
-    a send big --to b.link --protocol 2 --route "$2" --attempts 1 --timeout 60s > "$1.out" 2>/dev/null &
+    a send big --to b.link --protocol 2 --route-policy "$2" --attempts 1 --timeout 60s > "$1.out" 2>/dev/null &
     local sending=$!
     until [ "$(du -sb b-inbox 2>/dev/null | cut -f1 || echo 0)" -gt 20000000 ]; do
         kill -0 $sending 2>/dev/null || { cat "$1.out"; echo "FAIL  $1: it never began"; exit 1; }
@@ -232,7 +232,7 @@ silent() { # name
 by_name="--relay https://relay.example:4443/ --lookup dns://$lan.1:4446"
 private="--ca ca.pem --lookup http://$lan.1:4445/pkarr $by_name"
 sends() { # out file options...
-    a send "$2" --attempts 1 --route private_only "${@:3}" > "$1" 2>/dev/null
+    a send "$2" --attempts 1 --route-policy private_only "${@:3}" > "$1" 2>/dev/null
 }
 
 echo "== private_only goes over its own relay"
