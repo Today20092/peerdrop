@@ -44,7 +44,6 @@ async def push(
         "delivery_id": delivery or secrets.token_hex(16), "items": items,
     }  # fmt: skip
     sending = Sending(peer, offer, sources, retry=delivery is not None)
-    sending.paired = peer.trust.paired(link.peer)
     conn = others = None
     closing = frames.DONE
     try:
@@ -55,6 +54,7 @@ async def push(
             )
         reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
         conn = await peer._connect(reachable, frames.ALPN)
+        sending.paired = peer.trust.paired(link.peer)
         sending.conn, sending.control = conn, Control(await conn.open_bi())
         others = asyncio.create_task(refuse_others(conn))
         await sending.greet(link, about)

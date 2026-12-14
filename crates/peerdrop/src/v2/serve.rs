@@ -16,7 +16,7 @@ use super::{
     Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, PairBy, PairedPeer, Refused,
     RefusedReason, Trust, capability, meet, pair,
 };
-use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow};
+use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::delivery::{Key, Record, Side};
 use crate::receive::{ReceiveReport, Received};
 use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path};
@@ -351,23 +351,14 @@ impl Serving<'_> {
             events,
         }
         .go();
-        let running = follow(self.conn, &told, running);
+        let running = Box::pin(follow(self.conn, &told, running));
         let stopped = async {
             tokio::select! {
                 () = cancel.cancelled() => {}
                 () = state.unpaired(paired.as_ref()) => {}
             }
         };
-        let (outcome, path) = {
-            tokio::pin!(running);
-            tokio::select! {
-                done = &mut running => done,
-                () = stopped => {
-                    canceller.cancel();
-                    running.await
-                }
-            }
-        };
+        let (outcome, path) = unless(stopped, &canceller, running).await;
         // Saved, remembered, then told (§9.3).
         let written = journal.write();
         let results = here.results(offer, outcome.results);

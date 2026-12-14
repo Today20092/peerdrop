@@ -14,7 +14,7 @@ use super::{
 #[cfg(not(target_family = "wasm"))]
 use crate::client::Probed;
 use crate::client::SendOptions;
-use crate::control::{Canceller, Error, follow};
+use crate::control::{Canceller, Error, follow, unless};
 use crate::send::{Outgoing, SendReport, sources};
 use crate::state::State;
 use crate::token::{Secret, new_id};
@@ -153,7 +153,7 @@ impl Session {
             events: options.events,
         }
         .go();
-        let running = follow(&self.conn, &events, running);
+        let running = Box::pin(follow(&self.conn, &events, running));
         let stopped = async {
             let Some((state, peer)) = &self.paired else {
                 return options.cancel.cancelled().await;
@@ -163,16 +163,7 @@ impl Session {
                 () = state.unpaired(Some(peer)) => {}
             }
         };
-        let running = async {
-            tokio::pin!(running);
-            tokio::select! {
-                done = &mut running => done,
-                () = stopped => {
-                    canceller.cancel();
-                    running.await
-                }
-            }
-        };
+        let running = unless(stopped, &canceller, running);
         let (mut report, path) = alone(&self.conn, running).await;
         report.path = path;
         match &report.error {

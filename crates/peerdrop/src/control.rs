@@ -116,6 +116,23 @@ impl Cancel {
     }
 }
 
+/// Runs `transfer`, which holds a [`Cancel`] of `canceller`, and cancels it
+/// once `stopped` resolves. It comes boxed, as it is so large that a few nested
+/// ones overflow the main thread's stack, which is 1 MiB on Windows.
+pub(crate) async fn unless<T>(
+    stopped: impl Future<Output = ()>,
+    canceller: &Canceller,
+    mut transfer: std::pin::Pin<Box<impl Future<Output = T>>>,
+) -> T {
+    tokio::select! {
+        done = &mut transfer => done,
+        () = stopped => {
+            canceller.cancel();
+            transfer.await
+        }
+    }
+}
+
 /// What a transfer says while it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
