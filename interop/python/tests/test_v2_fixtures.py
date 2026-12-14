@@ -16,7 +16,7 @@ from peerdrop_py.v2 import answers, capability, frames, hello, identity, message
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header, read_header
 from peerdrop_py.v2.negotiated import Negotiated, Unsupported
-from peerdrop_py.v2.pause import Stops
+from peerdrop_py.v2.pause import Board, Stop, Stops, Told
 from peerdrop_py.v2.send import push
 from test_fixtures import FOLDER, cases, reader
 
@@ -408,3 +408,35 @@ def test_a_name_is_looked_up_only_if_the_policy_allows(policy, monkeypatch):
     asyncio.run(push(peer, link, [], text="hello"))
     assert asked == (["gone.example", "nas.example"] if looks else [])
     assert dialled == got.addrs
+
+
+@pytest.mark.parametrize("halt", ["pause", "cancel"])
+@pytest.mark.parametrize("control", [4096, 65_536])
+def test_a_long_selection_goes_in_frames_that_fit(halt, control):
+    ids, limits = frozenset(f"{n:064}" for n in range(10_000)), frames.FrameLimits(2_097_152, control)
+    said = Stop(halt, ids, "internal").messages("t" * 64, limits)
+    assert len(said) >= 10_000 * 67 // control
+    heard = [read(frames.encode(m, limits), limits)["item_ids"] for m in said]
+    assert sorted(id for part in heard for id in part) == sorted(ids)  # each one once
+
+
+def test_a_large_tree_is_told_of_four_times_a_second_at_most(monkeypatch):
+    now = 100.0
+    monkeypatch.setattr("peerdrop_py.v2.pause.time.monotonic", lambda: now)
+    board, said = Board("t"), []
+    for step in range(100):  # 10 s
+        now = 100 + step / 10
+        for item in range(200):
+            board.moved(str(item), step)
+        said.append(board.next())
+    said = [parse(m) for m in said if m]
+    assert 30 <= len(said) <= 40 and all(len(m["items"]) == 64 for m in said)
+
+
+def test_only_growing_numbers_within_the_item_count():
+    told = Told({"1": 10})
+    totals = []
+    for id, verified in [("1", 4), ("1", 4), ("1", 3), ("1", 11), ("1", 12), ("9", 5)]:
+        told.hear({"items": [{"id": id, "phase": "verifying_existing", "bytes_verified": verified}]})
+        totals.append(told.total)
+    assert totals == [4, 4, 4, 10, 10, 10]
