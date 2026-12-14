@@ -225,16 +225,19 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     // One use: going on is not another one.
     link(&a, &b, &["--share", "album", "--uses", "1"]);
     let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
-    let start = |args: &[&str]| {
+    let lock = b.path("home/transfers/t-album.lock");
+    let start = |args: &[&str], runs: &dyn Fn() -> bool| {
         let running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
         let begun = std::time::Instant::now();
-        while !holds(&b.path("got/.peerdrop-partial"), 1) {
+        while !runs() {
             assert!(begun.elapsed() < SOON);
             std::thread::sleep(Duration::from_millis(5));
         }
         running
     };
-    let fetching = start(&[&fetch[..], &["--id", "album"]].concat());
+    let fetching = start(&[&fetch[..], &["--id", "album"]].concat(), &|| {
+        holds(&b.path("got/.peerdrop-partial"), 1)
+    });
     let (code, reply) = b.run(&["pause", "album"]);
     assert_eq!((code, &reply["paused"]), (0, &true.into()), "{reply}");
     let (code, reply) = ended(&fetching.wait_with_output().unwrap());
@@ -242,7 +245,9 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     assert_eq!(reply["next"][0], "peerdrop retry album");
     assert_eq!(serve.until("shared")["reason"], "paused");
 
-    let fetching = start(&["retry", "album"]);
+    // The first attempt left its part, so that does not show that this one runs.
+    std::fs::remove_file(&lock).unwrap();
+    let fetching = start(&["retry", "album"], &|| lock.exists());
     let (code, reply) = b.run(&["cancel", "album", "--item", "album/none"]);
     assert_eq!((code, &reply["reason"]), (1, &"not_found".into()));
     let both = ["--item", "album/big", "--item", "album/other"];
