@@ -18,7 +18,7 @@ use super::trust::{PairAs, PairedPeer};
 use super::{Close, Code, Decline, Hello, Labels, Message, capability, fingerprint};
 use crate::control::Error;
 use crate::link::{Link, Mode};
-use crate::serve::{Host, PROMPT};
+use crate::serve::{Host, PROMPT, Questions};
 use crate::state::State;
 use crate::wire::{DeclineReason, Profile};
 
@@ -158,11 +158,11 @@ impl Pairing {
         let agreeing = async {
             control.say(&Pair::ours(profile)).await?;
             match hear(control).await? {
-                Some(theirs) => {
+                Ok(theirs) => {
                     let name = theirs.labels().device_name.unwrap_or_default();
                     state.pin(link.clone(), &name, &how)
                 }
-                None => Err(Error::Declined(DeclineReason::UserDeclined)),
+                Err(reason) => Err(Error::Declined(reason)),
             }
         };
         let paired = alone(&self.conn, agreeing).await;
@@ -191,12 +191,12 @@ fn decline(reason: DeclineReason) -> Message {
     })
 }
 
-/// The other side's `x-pair`, once its person decided. `None`: it said no.
-async fn hear(control: &mut Control) -> Result<Option<Pair>, Error> {
+/// The other side's `x-pair`, once its person decided, or why there is none.
+async fn hear(control: &mut Control) -> Result<Result<Pair, DeclineReason>, Error> {
     let heard = n0_future::time::timeout(PROMPT, control.hear_short());
     match heard.await.map_err(|_| Error::Timeout)?? {
-        Message::Pair(theirs) => Ok(Some(theirs)),
-        Message::Decline(d) if d.transfer_id.is_none() => Ok(None),
+        Message::Pair(theirs) => Ok(Ok(theirs)),
+        Message::Decline(d) if d.transfer_id.is_none() => Ok(Err(d.reason)),
         _ => Err(Error::Unexpected),
     }
 }
@@ -207,6 +207,7 @@ pub(super) async fn answer(
     conn: &Connection,
     control: &mut Control,
     host: &dyn Host,
+    questions: &Questions,
     number: Option<String>,
     first: Option<Pair>,
 ) -> Result<(), Error> {
@@ -215,14 +216,19 @@ pub(super) async fn answer(
         host.pairing_number(&peer, number);
     }
     let theirs = match first {
-        Some(theirs) => Some(theirs),
+        Some(theirs) => Ok(theirs),
         // The other person compares the number meanwhile.
         None => hear(control).await?,
     };
-    let Some(theirs) = theirs else {
+    let Ok(theirs) = theirs else {
         // It waits for this side to hang up.
         gone(conn);
         return Ok(());
+    };
+    // Who knows the code was invited. A bare `x-pair` can come from anyone.
+    let _question = match questions.ask(number.is_none()) {
+        Ok(question) => question,
+        Err(reason) => return control.say(&decline(reason)).await,
     };
     let state = host.state();
     let claims = theirs.labels();
@@ -238,11 +244,11 @@ pub(super) async fn answer(
         biased;
         // Nothing but a no may come now.
         heard = hear(control) => match heard? {
-            None => {
+            Err(_) => {
                 gone(conn);
                 return Ok(());
             }
-            Some(_) => return Err(Error::Unexpected),
+            Ok(_) => return Err(Error::Unexpected),
         },
         said = asking => said,
     };

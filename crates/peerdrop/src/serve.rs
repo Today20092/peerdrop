@@ -1,14 +1,16 @@
 //! The side that was connected to (spec §2.3, §3.2, §3.4, §3.7): greets,
 //! checks proofs, and runs whichever transfer the other peer starts.
 
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
+use iroh::TransportAddr;
 use iroh::endpoint::{Connection, PathEvent};
 use n0_future::boxed::BoxFuture;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT, follow};
 use crate::counted::Counted;
@@ -67,22 +69,13 @@ pub struct Incoming {
 
 impl Incoming {
     /// Whether the sender is on this network: one of its paths is or was a
-    /// direct one to a private, link-local or loopback address. A relay never
-    /// counts.
+    /// direct one to an address on a network that this device is attached to.
+    /// A relay or a VPN never counts. An app whose person trusts a VPN goes by
+    /// `conn` and `peer` instead.
     #[must_use]
     pub fn is_nearby(&self) -> bool {
         self.nearby
     }
-}
-
-/// Whether `addr` is a private, link-local or loopback one. A browser has only
-/// relays.
-#[cfg_attr(target_family = "wasm", expect(unused_variables))]
-pub(crate) fn is_private(addr: &iroh::TransportAddr) -> bool {
-    #[cfg(not(target_family = "wasm"))]
-    return matches!(addr, iroh::TransportAddr::Ip(addr) if crate::lan::is_private(addr.ip()));
-    #[cfg(target_family = "wasm")]
-    return false;
 }
 
 /// Sets `nearby` once `conn` has a local path, and never ends. It has to run
@@ -90,12 +83,8 @@ pub(crate) fn is_private(addr: &iroh::TransportAddr) -> bool {
 /// local one within a millisecond.
 async fn watch_paths(conn: &Connection, nearby: &watch::Sender<bool>) {
     use n0_future::StreamExt;
+    use v2::route::is_local;
     let mut events = conn.path_events();
-    let is_local = match conn.alpn() == v2::ALPN {
-        // v2 also wants the address to be on a network of this device (v2 §9.1).
-        true => v2::route::is_local,
-        false => is_private,
-    };
     let open = || conn.paths().iter().any(|path| is_local(path.remote_addr()));
     let mut found = open();
     while !found {
@@ -208,11 +197,58 @@ pub trait Host: Send + Sync + 'static {
 /// Connections served at once, in all and for one peer.
 const CONNECTIONS: usize = 64;
 const PER_PEER: usize = 8;
+/// The questions of strangers that are open at once. One can wait for minutes.
+const QUESTIONS: usize = 8;
 
 /// Serves the connections an endpoint accepts on [`ALPN`](crate::ALPN) or
 /// [`v2::ALPN`], held to the caps of §3.5. Clones share them.
-#[derive(Clone, Default)]
-pub struct Server(Arc<Mutex<Vec<Served>>>, v2::route::Ours);
+#[derive(Clone)]
+pub struct Server {
+    served: Arc<Mutex<Vec<Served>>>,
+    questions: Questions,
+    route: v2::route::Ours,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            served: Arc::default(),
+            questions: Questions(Arc::new(Semaphore::new(QUESTIONS))),
+            route: v2::route::Ours::default(),
+        }
+    }
+}
+
+/// Bounds what strangers ask of a person, all together.
+#[derive(Clone)]
+pub(crate) struct Questions(Arc<Semaphore>);
+
+impl Questions {
+    /// Holds a place while the person is asked. One who holds a token, or whose
+    /// offer was taken before, always has one.
+    pub(crate) fn ask(&self, stranger: bool) -> Result<Option<SemaphorePermit<'_>>, DeclineReason> {
+        let place = stranger.then(|| self.0.try_acquire());
+        place.transpose().map_err(|_| DeclineReason::Busy)
+    }
+}
+
+/// Where a connection or an attempt at one comes from, or `None` for a relay.
+/// One device can have every address of an IPv6 network.
+pub(crate) fn came_from(ip: Option<IpAddr>) -> Option<IpAddr> {
+    Some(match ip?.to_canonical() {
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into(),
+        ip => ip,
+    })
+}
+
+/// Who leaves when there are too many, of `all` in the order they came: the
+/// first of those who share an address with the most others. So a flood from
+/// one device pushes out its own.
+pub(crate) fn surplus(all: &[Option<IpAddr>]) -> Option<usize> {
+    let alike = |from| all.iter().filter(|other| *other == from).count();
+    let most = all.iter().map(alike).max()?;
+    all.iter().position(|from| alike(from) == most)
+}
 
 impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -222,7 +258,7 @@ impl std::fmt::Debug for Server {
 
 struct Served {
     conn: Connection,
-    since: n0_future::time::Instant,
+    from: Option<IpAddr>,
     /// Whether the host let it do something. The others are strangers.
     known: Arc<AtomicBool>,
 }
@@ -231,7 +267,10 @@ impl Server {
     /// For an endpoint that keeps to `route`.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn on(route: v2::route::Ours) -> Self {
-        Self(Arc::default(), route)
+        Self {
+            route,
+            ..Self::default()
+        }
     }
 
     /// Serves one connection to its end. `me` is this endpoint's own id.
@@ -243,10 +282,9 @@ impl Server {
         let (found, nearby) = watch::channel(false);
         let serving = async {
             if conn.alpn() == v2::ALPN {
-                return v2::serve::serve(conn.clone(), me, host, &slot.known, nearby, &self.1)
-                    .await;
+                return v2::serve::serve(conn.clone(), me, host, &slot, nearby, &self.route).await;
             }
-            serve_known(conn.clone(), me, host, &slot.known, nearby).await
+            serve_known(conn.clone(), me, host, &slot, nearby).await
         };
         tokio::select! {
             biased;
@@ -255,25 +293,35 @@ impl Server {
         }
     }
 
-    /// A place for `conn`, or `None`. When every place is taken, the stranger
-    /// that has been here longest leaves: idle ones must not lock others out.
+    /// A place for `conn`, or `None`. When every place is taken, a stranger
+    /// leaves: idle ones must not lock others out.
     fn take(&self, conn: &Connection) -> Option<Slot> {
-        let mut served = lock(&self.0);
+        let mut served = lock(&self.served);
         let peer = conn.remote_id();
         if served.iter().filter(|s| s.conn.remote_id() == peer).count() >= PER_PEER {
             return None;
         }
         if served.len() >= CONNECTIONS {
             let stranger = |s: &&Served| !s.known.load(Ordering::Relaxed);
-            let oldest = served.iter().filter(stranger).min_by_key(|s| s.since)?;
-            let id = oldest.conn.stable_id();
-            turn_away(&oldest.conn);
+            let strangers: Vec<_> = served.iter().filter(stranger).collect();
+            let from: Vec<_> = strangers.iter().map(|s| s.from).collect();
+            let leaves = strangers[surplus(&from)?];
+            let id = leaves.conn.stable_id();
+            turn_away(&leaves.conn);
             served.retain(|s| s.conn.stable_id() != id);
         }
+        // The first one, before iroh finds better ones.
+        let first = conn
+            .paths()
+            .iter()
+            .find_map(|path| match path.remote_addr() {
+                TransportAddr::Ip(addr) => Some(addr.ip()),
+                _ => None,
+            });
         let known = Arc::new(AtomicBool::new(false));
         served.push(Served {
             conn: conn.clone(),
-            since: n0_future::time::Instant::now(),
+            from: came_from(first),
             known: known.clone(),
         });
         Some(Slot {
@@ -290,25 +338,45 @@ fn turn_away(conn: &Connection) {
     conn.close(code.into(), b"busy");
 }
 
-struct Slot {
+pub(crate) struct Slot {
     server: Server,
     id: usize,
     known: Arc<AtomicBool>,
 }
 
-impl Drop for Slot {
-    fn drop(&mut self) {
-        lock(&self.server.0).retain(|s| s.conn.stable_id() != self.id);
+impl Slot {
+    /// For a connection of this peer's own, which takes nobody's place.
+    pub(crate) fn alone() -> Self {
+        Self {
+            server: Server::default(),
+            id: 0,
+            known: Arc::default(),
+        }
+    }
+
+    /// This peer is no stranger: none of them can push it out from here on.
+    pub(crate) fn keep(&self) {
+        self.known.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn questions(&self) -> &Questions {
+        &self.server.questions
     }
 }
 
-/// Serves `conn`, and sets `known` once the host took an offer or a share from
-/// this peer. Until then it is a stranger, who may have to make room.
+impl Drop for Slot {
+    fn drop(&mut self) {
+        lock(&self.server.served).retain(|s| s.conn.stable_id() != self.id);
+    }
+}
+
+/// Serves `conn`, and keeps its slot once the host took an offer or a share
+/// from this peer. Until then it is a stranger, who may have to make room.
 async fn serve_known(
     conn: Connection,
     me: &str,
     host: &dyn Host,
-    known: &AtomicBool,
+    slot: &Slot,
     nearby: watch::Receiver<bool>,
 ) -> Result<(), Error> {
     let peer = conn.remote_id().to_string();
@@ -321,7 +389,7 @@ async fn serve_known(
         host,
         theirs: None,
         challenge: None,
-        known,
+        slot,
         nearby,
     };
     let served = serving.run().await;
@@ -346,7 +414,7 @@ struct Serving<'a> {
     theirs: Option<Vec<String>>,
     /// Good for one proof (§3.4).
     challenge: Option<[u8; 32]>,
-    known: &'a AtomicBool,
+    slot: &'a Slot,
     /// Whether a local path was found yet.
     nearby: watch::Receiver<bool>,
 }
@@ -476,7 +544,7 @@ impl Serving<'_> {
         let state = self.host.state();
         let token = state.check_proof(auth, challenge, self.me, &self.peer, operation)?;
         // Strangers can't push out one who waits for a person's answer.
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         Ok(Some(token))
     }
 
@@ -556,11 +624,17 @@ impl Serving<'_> {
             conn: self.conn.clone(),
             nearby,
         };
+        let questions = self.slot.questions();
+        let question = match questions.ask(token.is_none() && known.is_none()) {
+            Ok(question) => question,
+            Err(reason) => return Ok(Err(reason)),
+        };
         let accepted = match self.ask(self.host.incoming(incoming), token.as_ref()).await {
             Asked::Yes(accepted) => accepted,
             Asked::No(reason) => return Ok(Err(reason)),
             Asked::Withdrawn => return Ok(Ok(())),
         };
+        drop(question);
         if let Some(wanted) = &accepted.items {
             take.retain(|i| wanted.contains(&i.id));
         }
@@ -582,7 +656,7 @@ impl Serving<'_> {
             inner: &*accepted.destination,
             allowance: reserved.as_ref().and_then(Reservation::allowance),
         };
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         let canceller = Canceller::default();
         let resume = self.can(capability::RESUME);
         let events = accepted.events.clone();
@@ -663,13 +737,18 @@ impl Serving<'_> {
             return Ok(Err(DeclineReason::Unauthorized));
         }
         let state = self.host.state().clone();
+        let question = match self.slot.questions().ask(token.is_none()) {
+            Ok(question) => question,
+            Err(reason) => return Ok(Err(reason)),
+        };
         let sharing = self.host.share(self.peer.clone(), token.clone());
         let outgoing = match self.ask(sharing, token.as_ref()).await {
             Asked::Yes(outgoing) => outgoing,
             Asked::No(reason) => return Ok(Err(reason)),
             Asked::Withdrawn => return Ok(Ok(())),
         };
-        self.known.store(true, Ordering::Relaxed);
+        drop(question);
+        self.slot.keep();
         let items: Vec<Item> = outgoing.iter().map(|o| o.item.clone()).collect();
         let token_id = token.as_ref().map(Token::id);
         let has_text = items.iter().any(|i| i.kind == ItemKind::Text);

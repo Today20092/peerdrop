@@ -12,7 +12,7 @@ use crate::control::Error;
 use crate::wire::WireError;
 
 /// The most streams that may wait with an unfinished header.
-const UNFINISHED: usize = 64;
+pub(crate) const UNFINISHED: usize = 8;
 
 /// A data stream behind its header.
 pub(crate) struct Arrived {

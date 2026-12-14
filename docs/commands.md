@@ -105,6 +105,8 @@ peerdrop discover
 
 The reply holds an `id` for each device. Use it as the address: `peerdrop send ./report.pdf --to ID`.
 
+Some networks block this search, and some systems don't permit it. A link works there too: the person copies it or shows its QR code. Both devices can also join the hotspot of one phone. Neither needs the internet.
+
 ## Get files from Waft
 
 Make a link to a folder of yours, as [above](#send-files-to-a-program), and give it to the person. They paste it into **Link or code** on Waft's Receive screen, and Waft asks what to send.

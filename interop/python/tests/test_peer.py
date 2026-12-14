@@ -243,7 +243,7 @@ def test_resume_and_damaged_partial(tmp_path):
                 part = bytearray(file.read_bytes()[:150_000])
                 if flip:
                     part[flip] ^= 1
-                partial = Peer._partial(into.resolve(), p.b.id, name, "1")
+                partial = Peer._partial(into.resolve(), p.b.id, name, {"id": "1", "size": 200_000})
                 partial.parent.mkdir(parents=True, exist_ok=True)
                 partial.write_bytes(part)
                 out = await p.b.push(link, [file], delivery=name)
