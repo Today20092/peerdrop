@@ -103,6 +103,11 @@ async fn play(scenario: Value, v2: bool) {
         script.at = format!("{} step {n}: {step}", scenario["name"]);
         script.step(step).await;
     }
+    // Its task would hold its sockets until the last scenario ends, and Windows
+    // has only so many.
+    if let Some(receiver) = &script.receiver {
+        receiver.node.close().await;
+    }
 }
 
 /// The text, or the bytes of the pattern that docs/protocol/conformance.md gives.
