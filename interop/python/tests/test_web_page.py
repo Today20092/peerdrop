@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,8 +23,8 @@ BROWSERS = (
     "C:/Program Files/Google/Chrome/Application/chrome.exe",
     "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 )  # fmt: skip
-# Opens each address in a frame, looks while the page is still loading, and then puts the next
-# fragment into the address of the loaded page.
+# Opens each address in a frame, looks while the page is still loading, lets the server send the
+# rest with `/go`, and then puts another fragment into the address of the loaded page.
 WATCH = """<!doctype html><iframe></iframe><script>
 const frame = document.querySelector("iframe"), wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const look = () => {
@@ -38,20 +37,25 @@ const look = () => {
 (async () => {
   const seen = [];
   for (const fragment of FRAGMENTS) {
+    const before = frame.contentDocument;
     const loaded = new Promise((r) => (frame.onload = r));
     frame.src = "/receive?x=" + seen.length + "#" + fragment;
     let early = null;
     while (early === null) {
       await wait(20);
       const { location, document: page } = frame.contentWindow;
-      if (location.pathname === "/receive" && page.querySelector("style, title"))
+      // The page before has the same address, and may still be here.
+      if (page !== before && location.pathname === "/receive" && page.querySelector("style, title"))
         early = { address: location.href, state: page.readyState };
     }
+    await fetch("/go", { method: "POST" });
     await loaded;
     seen.push({ early, ...look() });
   }
+  // The page listens since before this, so it hears of the change first.
+  const changed = new Promise((r) => frame.contentWindow.addEventListener("hashchange", r));
   frame.contentWindow.location.hash = FRAGMENTS[0];
-  await wait(300);
+  await changed;
   seen.push(look());
   await fetch("/seen", { method: "POST", body: JSON.stringify(seen) });
 })();
@@ -75,7 +79,7 @@ def test_a_page_opens_the_link_in_its_fragment(tmp_path):
     good = [case["page"].partition("#")[2] for case in WRAPPED]
     bad = ["", "%E0%A4%A", "javascript%3Aalert(1)", "peerdrop%3A%2F%2Fv1%2F" + "ab" * 32]
     watch = WATCH.replace("FRAGMENTS", json.dumps(good + bad))
-    requests, seen, done = [], [], threading.Event()
+    requests, seen, go, done = [], [], threading.Event(), threading.Event()
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -90,13 +94,17 @@ def test_a_page_opens_the_link_in_its_fragment(tmp_path):
                 self.wfile.write((head + end).encode())
                 self.wfile.flush()
                 if body:
-                    time.sleep(0.5)  # the rest of the page is still on its way
+                    go.wait(60)  # the rest comes once the page was seen without it
+                    go.clear()
                     self.wfile.write(body.encode())
 
         def do_POST(self):
-            seen.extend(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            body = self.rfile.read(int(self.headers["Content-Length"]))
             self.send_response(204)
             self.end_headers()
+            if self.path == "/go":
+                return go.set()
+            seen.extend(json.loads(body))
             done.set()
 
         def log_message(self, *_):
