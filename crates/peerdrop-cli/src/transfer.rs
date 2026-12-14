@@ -474,14 +474,25 @@ async fn run_send(
     // Items that may have arrived though nobody said so. An earlier process
     // that died after the first byte leaves all of them in doubt.
     let mut doubt = HashSet::new();
-    if home.has_word("sent", &id) && !accept_copy {
+    let sent_before = home.has_word("sent", &id);
+    // Without it, files still go as before.
+    let again = v2 && sent_before;
+    let outboards = again.then(|| home.outboards().ok()).flatten();
+    if sent_before && !accept_copy {
         doubt.extend(record.files.iter().map(|f| f.id.clone()));
     }
     let peer = Peer::start(&record).await?;
     let work = async |late: &AtomicBool| {
         let mut attempt = 1;
         loop {
-            let items = items()?;
+            let mut items = items()?;
+            if let Some(outboards) = &outboards {
+                // The receiver may have all of a file, or a part with damage.
+                // With the digest it asks only for what it lacks.
+                for item in &mut items {
+                    let _ = outboards.digest(item).await;
+                }
+            }
             let tried = if v2 {
                 send_once_v2(home, &id, &peer, items, &mut doubt, &canceller, trying).await
             } else {

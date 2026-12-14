@@ -8,7 +8,7 @@ REGISTRY = {
     # §6.6, §6.7
     "pause": False,
     # §7.4, §7.5
-    "bao_ranges": False,
+    "bao_ranges": True,
     # §6.5
     "paged_manifest": False,
     # §8.2, §8.3

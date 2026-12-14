@@ -98,12 +98,30 @@ impl Unpublished {
         to.sync()
     }
 
+    /// Writing far behind the end then costs no room for what is between, where
+    /// the disk can do that. Unix files always do.
+    pub(crate) fn sparse(&self, on: bool) {
+        #[cfg(windows)]
+        sys::sparse(&self.file, on);
+        #[cfg(not(windows))]
+        let _ = on;
+    }
+
     pub(crate) fn remove(&self) -> io::Result<()> {
         #[cfg(unix)]
         return self.at.0.remove_file(&self.at.1);
         #[cfg(windows)]
         sys::remove_open(&self.file)
     }
+}
+
+/// The room that a file takes on its disk, which holes make less than its
+/// length.
+pub(crate) fn taken(file: &File) -> io::Result<u64> {
+    #[cfg(unix)]
+    return Ok(std::os::unix::fs::MetadataExt::blocks(&file.metadata()?) * 512);
+    #[cfg(windows)]
+    sys::taken(file)
 }
 
 fn bad_name() -> io::Error {
@@ -339,11 +357,13 @@ mod sys {
         FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
         FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
         FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, FileDispositionInfo,
-        FileDispositionInfoEx, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
-        GetVolumeInformationByHandleW, ReOpenFile, SYNCHRONIZE, SetFileInformationByHandle,
+        FILE_SHARE_WRITE, FILE_STANDARD_INFO, FILE_TRAVERSE, FileAttributeTagInfo,
+        FileDispositionInfo, FileDispositionInfoEx, FileStandardInfo, GetFileInformationByHandleEx,
+        GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, ReOpenFile, SYNCHRONIZE,
+        SetFileInformationByHandle,
     };
-    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+    use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
     use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
 
     /// `FILE_TRAVERSE` also makes the share mode count.
@@ -606,6 +626,39 @@ mod sys {
                 FileRenameInformation,
             )
         })
+    }
+
+    /// FAT has no sparse files: there the system writes zeros.
+    pub(super) fn sparse(file: &File, on: bool) {
+        let wish = FILE_SET_SPARSE_BUFFER { SetSparse: on };
+        let mut returned = 0;
+        // SAFETY: `wish` is what this code takes, and as large.
+        unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                (&raw const wish).cast(),
+                size_of::<FILE_SET_SPARSE_BUFFER>() as u32,
+                ptr::null_mut(),
+                0,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        };
+    }
+
+    pub(super) fn taken(file: &File) -> io::Result<u64> {
+        let mut info = FILE_STANDARD_INFO::default();
+        // SAFETY: `info` is as large as the call is told.
+        yes(unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileStandardInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+        })?;
+        Ok(info.AllocationSize.try_into().unwrap_or(0))
     }
 
     /// Writes the Mark of the Web, zone 3: from the internet.

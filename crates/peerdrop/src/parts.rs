@@ -45,3 +45,50 @@ pub struct Opened {
     pub outboard: bool,
     pub file: Arc<dyn PartWriter>,
 }
+
+/// Up to `len` bytes of `file` from `at` on.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn read_at(file: &std::fs::File, at: u64, len: usize) -> std::io::Result<Bytes> {
+    let mut bytes = vec![0; len];
+    let mut seen = 0;
+    while seen < len {
+        let (rest, from) = (&mut bytes[seen..], at + seen as u64);
+        #[cfg(unix)]
+        let read = std::os::unix::fs::FileExt::read_at(file, rest, from);
+        #[cfg(windows)]
+        let read = std::os::windows::fs::FileExt::seek_read(file, rest, from);
+        match read {
+            Ok(0) => break,
+            Ok(more) => seen += more,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    bytes.truncate(seen);
+    Ok(bytes.into())
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write_at(file: &std::fs::File, at: u64, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    return std::os::unix::fs::FileExt::write_all_at(file, bytes, at);
+    #[cfg(windows)]
+    {
+        let mut written = 0;
+        while written < bytes.len() {
+            let (rest, from) = (&bytes[written..], at + written as u64);
+            written += std::os::windows::fs::FileExt::seek_write(file, rest, from)?;
+        }
+        Ok(())
+    }
+}
+
+/// Writes pairs at their places behind `head` bytes, neighbours together.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write_pairs(file: &std::fs::File, head: u64, pairs: &[Pair]) -> std::io::Result<()> {
+    for run in pairs.chunk_by(|one, other| one.0 + one.1.len() as u64 == other.0) {
+        let bytes: Vec<u8> = run.iter().flat_map(|(_, pair)| *pair).collect();
+        write_at(file, head + run[0].0, &bytes)?;
+    }
+    Ok(())
+}

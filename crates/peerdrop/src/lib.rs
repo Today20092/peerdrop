@@ -23,6 +23,7 @@ pub mod link;
 pub mod nearby;
 #[cfg(not(target_family = "wasm"))]
 mod node;
+mod parts;
 pub mod path;
 mod receive;
 mod send;
@@ -40,6 +41,7 @@ pub use control::{Cancel, Canceller, Error, Event, Events};
 pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
 #[cfg(not(target_family = "wasm"))]
 pub use node::{Node, NodeOptions};
+pub use parts::{Opened, PartReader, PartWriter, Stored};
 pub use receive::{Destination, ItemWriter, ReceiveReport, Received};
 pub use send::{Outgoing, SendEnd, SendReport, Sent, Source, SourceReader};
 pub use serve::{Accepted, Host, Incoming, Server};

@@ -1,6 +1,9 @@
 """Every message on the way from an offer to its results (§6.4 to §6.8)."""
 
+from itertools import pairwise
+
 from ..rules import DECLINES, ITEM_REASONS, STATUSES, Malformed, _hex64, _int, _str, valid_id
+from . import bao
 from .frames import code, fields, listed, never
 
 _pages = {"snapshot_blake3?": never, "page_index?": never, "total_pages?": never}
@@ -13,7 +16,22 @@ def _same(message, offer):
 
 # --- accept and decline (§6.4) ---
 
-_want = fields({"id": valid_id, "offset?": _int, "prefix_blake3?": _hex64, "ranges?": never})
+
+def _group_range(v):
+    if not isinstance(v, list) or len(v) != 2 or not _int(v[0]) < _int(v[1]):
+        raise Malformed("not a range")
+    return tuple(v)
+
+
+def ranges(v):
+    """Ranges of chunk groups: in order, and none over another (§7.4)."""
+    out = listed(_group_range, 1, bao.MAX_RANGES)(v)
+    if any(one[1] > other[0] for one, other in pairwise(out)):
+        raise Malformed("ranges out of order")
+    return out
+
+
+_want = fields({"id": valid_id, "offset?": _int, "prefix_blake3?": _hex64, "ranges?": ranges})
 _accept = fields({"type": _str, "transfer_id": valid_id, "items": listed(_want), **_pages})
 
 
@@ -21,7 +39,23 @@ def accept(v):
     out = _accept(v)
     if any(i.get("offset") and "prefix_blake3" not in i for i in out["items"]):
         raise Malformed("an offset without the digest of what is there")
+    if any("ranges" in i and ("offset" in i or "prefix_blake3" in i) for i in out["items"]):
+        raise Malformed("both ranges and an offset")
     return out
+
+
+def check_ranges(asked: list, item: dict):
+    """Whether the item can be fetched by them (§7.4)."""
+    seekable = item["kind"] == "file" and item.get("seekable", True)
+    if not seekable or "blake3" not in item or "size" not in item:
+        raise Malformed("ranges of an item that has none")
+    if asked[-1][1] > bao.groups(item["size"]):
+        raise Malformed("a range outside of the file")
+
+
+range_request = fields({
+    "type": _str, "transfer_id": valid_id, "item_id": valid_id, "ranges": ranges,
+})  # fmt: skip
 
 
 def check_accept(message: dict, offer: dict):
@@ -35,6 +69,8 @@ def check_accept(message: dict, offer: dict):
         seekable = item["kind"] == "file" and item.get("seekable", True)
         if want.get("offset", 0) > (item.get("size", 0) if seekable else 0):
             raise Malformed("an offset outside of the file")
+        if "ranges" in want:
+            check_ranges(want["ranges"], item)
 
 
 decline = fields({

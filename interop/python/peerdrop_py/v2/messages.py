@@ -12,11 +12,19 @@ CHECKS = {
     "hello": hello,
     "offer": offer,
     "accept": answers.accept,
+    "range_request": answers.range_request,
     "decline": answers.decline,
     "progress": answers.progress,
     "cancel": answers.cancel,
     "complete": answers.complete,
 }
+
+
+def needs(message: dict) -> list[str]:
+    """The capabilities without which it is malformed (§4.3)."""
+    items = message.get("items", ()) if message["type"] == "accept" else ()
+    ranges = message["type"] == "range_request" or any("ranges" in i for i in items)
+    return ["bao_ranges"] * ranges
 
 
 def decode(payload: bytes, limits: frames.FrameLimits) -> dict:

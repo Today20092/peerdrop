@@ -298,4 +298,73 @@ initiator("a_cancel_that_came_too_late", "§6.7", start(), offered(), yes(), get
 initiator("a_cancel_nobody_answers", "§6.7", start(), offered(), yes(), get(), STOP, {"silence": 15}, DONE, report("unconfirmed", cancelled=True))
 initiator("the_receiver_cancels", "§6.7", start(), offered(), yes(), get(), say("cancel", transfer_id="$t", reason="later"), told("cancelled"), DONE, report("cancelled", cancelled=True))
 
+# Ranges (§7.4, §7.5). `BIG` has 19 chunk groups, and 300,000 bytes.
+BAO = ["bao_ranges"]
+BIG_ITEM = file("1", "big", 300_000, blake3={"$digest_of": BIG, "length": 300_000})
+
+
+def ranged(t="t1", on="a", item=BIG_ITEM):
+    return [*meet(on, caps=BAO), offer(item, t=t, on=on, **D), hear("accept", on, transfer_id=t, items=[{"id": "1", "offset": None, "prefix_blake3": None, "ranges": "*"}])]
+
+
+def send_ranges(content=BIG, t="t1", on="a", **change):
+    return {"on": on, "send_ranges": {"transfer_id": t, "item": "1", "content": content, **({"change": change} if change else {})}}
+
+
+LOST, DIFFERS = end("failed", "not_received"), end("failed", "hash_mismatch")
+acceptor("a_file_comes_in_ranges", "§7.4", ranged(), send_ranges(), complete(_1="saved"), IN_BIG, {"unfinished": 0})
+for name, change, means in [
+    ("that_differs", {"flip": True}, DIFFERS),
+    ("cut_short", {"cut": 1}, LOST),
+    ("with_bytes_after_it", {"add_hex": "00"}, LOST),
+]:
+    acceptor(f"a_range_{name}_is_asked_for_again", "§7.5", ranged(), send_ranges(group=5, times=1, **change), complete(_1="saved"), IN_BIG)
+    acceptor(f"a_range_{name}_twice_ends_the_file", "§7.5", ranged(), send_ranges(group=5, times=2, **change), complete(_1=means), NOTHING)
+acceptor("ranges_of_another_file", "§7.5", ranged(item=file("1", "big", 300_000, blake3="00" * 32)), send_ranges(), complete(_1=DIFFERS), NOTHING)
+acceptor("a_size_that_is_not_the_files", "§7.5", ranged(item=BIG_ITEM | {"size": 299_999}), send_ranges({"pattern": 299_999}), complete(_1=DIFFERS), NOTHING)
+acceptor("what_came_in_ranges_stays_for_the_next_attempt", "§7.4", ranged(), send_ranges(group=5, times=2, flip=True), complete(_1=DIFFERS), hang_up(), {"restart": True}, ranged("t2", "a2"), send_ranges(t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), IN_BIG, {"unfinished": 0})
+acceptor(
+    "streams_that_are_no_open_range_are_stopped", "§7.4", ranged(),
+    # Inside a group, up to inside a group, past the end, and the whole file.
+    stream("1", BIG, mode=1, body_len=16_383, send=0, end="open"), stopped(),
+    stream("1", BIG, mode=1, body_len=16_385, send=0, end="open"), stopped(),
+    stream("1", BIG, mode=1, body_len=311_296, send=0, end="open"), stopped(),
+    stream("1", BIG, end="open"), stopped(),
+    send_ranges(), complete(_1="saved"), IN_BIG,
+)  # fmt: skip
+acceptor("a_small_file_with_a_digest_comes_whole", "§7.4", meet(caps=BAO), offer(file("1", "a.txt", blake3=WHOLE)), accept("1"), stream("1"), complete(_1="saved"), IN_A)
+
+
+def offer_ranges(*caps):
+    return [*start(hello(caps or BAO), send=["big"], digests=True), hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "big", "size": 300_000, "blake3": {"$digest_of": BIG, "length": 300_000}}])]
+
+
+def more(*ranges, **other):
+    return say("range_request", **({"transfer_id": "$t", "item_id": "$i", "ranges": list(ranges)} | other))
+
+
+LAST = yes({"id": "$i", "ranges": [[18, 19]]})
+initiator("a_file_is_sent_in_ranges", "§7.4", offer_ranges(), LAST, get(BIG, range=[18, 19]), more([0, 11]), get(BIG, range=[0, 11]), more([11, 18]), get(BIG, range=[11, 18]), told("saved"), DONE, report("saved", "big"))
+initiator("one_group_is_sent_again", "§7.4", offer_ranges(), yes({"id": "$i", "ranges": [[7, 8]]}), get(BIG, range=[7, 8]), more([7, 8]), get(BIG, range=[7, 8]), told("saved"), DONE, report("saved", "big"))
+initiator("a_file_with_a_digest_may_go_whole", "§7.4", offer_ranges(), yes(), get(BIG), told("saved"), DONE, report("saved", "big"))
+initiator("a_file_that_changed_is_not_sent_in_ranges", "§7.6", offer_ranges(), {"change": {"big": {"pattern": 300_001}}}, LAST, get(BIG, short=True, range=[18, 19]), told("failed", reason="not_received"), DONE, report("failed:not_received", "big"))
+BIG_NO = report("not_delivered", "big")
+for name, ranges in [
+    ("past_the_end", [[18, 20]]),
+    ("of_nothing", [[3, 3]]),
+    ("over_each_other", [[0, 2], [1, 3]]),
+    ("out_of_order", [[2, 3], [0, 1]]),
+]:
+    initiator(f"an_accept_of_ranges_{name}", "§7.4", offer_ranges(), yes({"id": "$i", "ranges": ranges}), BROKEN, BIG_NO)
+for name, request in [
+    ("past_the_end", more([18, 20])),
+    ("over_each_other", more([0, 2], [1, 3])),
+    ("for_an_item_never_offered", more([0, 1], item_id="nope")),
+    ("for_another_transfer", more([0, 1], transfer_id="t9")),
+]:
+    initiator(f"a_range_request_{name}", "§7.4", offer_ranges(), LAST, get(BIG, range=[18, 19]), request, BROKEN, report("unconfirmed", "big"))
+initiator("a_range_request_for_a_file_that_goes_whole", "§7.4", offer_ranges(), yes(), get(BIG), more([0, 1]), BROKEN, report("unconfirmed", "big"))
+initiator("a_range_request_nobody_agreed_on", "§4.3", offer_ranges("x-preview"), yes(), get(BIG), more([0, 1]), BROKEN, report("unconfirmed", "big"))
+initiator("a_range_request_before_the_answer", "§7.4", offer_ranges(), more([0, 1]), BROKEN, BIG_NO)
+
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

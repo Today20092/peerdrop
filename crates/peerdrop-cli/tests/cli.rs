@@ -466,6 +466,30 @@ fn version_2_sends_without_a_token_and_never_drops_one() {
 }
 
 #[test]
+fn a_file_that_was_sent_before_is_offered_with_its_digest() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--inbox", "inbox"]);
+    std::fs::write(b.path("big"), noise(100_000)).unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let open = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    std::fs::write(b.path("open.link"), open.split('#').next().unwrap()).unwrap();
+    let send = ["send", "big", "--local", "--protocol", "2", "--id", "job"];
+    let send = [&send[..], &["--to", "open.link"]].concat();
+    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
+    let offer = serve.until("asked");
+    a.run(&["approve", offer["id"].as_str().unwrap()]);
+    assert_eq!(ended(&sending.wait_with_output().unwrap()).0, 0);
+    // As if this side had died before it heard the answer.
+    let record = b.path("home/transfers/t-job.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
+    let (code, reply) = b.run(&["retry", "job", "--accept-copy"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["big"]);
+    assert_eq!(names(&b.path("home/outboards")).len(), 1);
+}
+
+#[test]
 fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&[]);

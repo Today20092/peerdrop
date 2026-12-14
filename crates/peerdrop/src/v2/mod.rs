@@ -24,12 +24,15 @@
 //! | `tree` | §7.5 the hash tree that ties a range to its file |
 //! | `data` | §7.1 the header of a data stream |
 //! | `streams` | §7.1 the one reader of a connection's data streams |
+//! | `pieces` | §7.5 ranges between a stream and a file |
+//! | `fetch` | §7.4 what a receiver asks for, and when a file is whole |
 //! | `send` | §6.2, §7.2, §7.6 the file sender |
 //! | `receive` | §6.2, §7.3 the file receiver |
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
 //! | `link` | §10.1 links, and which of their hints may be used |
 //! | `source` | files on this device as items |
+//! | `outboards` | §7.4 their digests and hash trees, kept in a folder |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -37,8 +40,8 @@
 //! [`Negotiated::require`] before an operation that can't do without it.
 //! `Negotiated` is at hand on both sides and keeps both `hello`s.
 //!
-//! Only the baseline is here: this peer lists no capability, and a request
-//! that needs one fails before anything is offered (§4.4).
+//! A request that needs a capability which this peer does not list yet fails
+//! before anything is offered (§4.4).
 
 mod accept;
 mod cancel;
@@ -46,6 +49,7 @@ pub mod capability;
 mod client;
 mod complete;
 mod data;
+mod fetch;
 mod frame;
 mod hello;
 mod identity;
@@ -54,6 +58,9 @@ pub mod link;
 mod message;
 mod negotiated;
 mod offer;
+#[cfg(not(target_family = "wasm"))]
+mod outboards;
+mod pieces;
 mod progress;
 pub mod ranges;
 mod receive;
@@ -78,6 +85,8 @@ pub use limits::{BAO_CHUNK_LOG, Limits};
 pub use message::{Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
+#[cfg(not(target_family = "wasm"))]
+pub use outboards::Outboards;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use ranges::RangeRequest;
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};

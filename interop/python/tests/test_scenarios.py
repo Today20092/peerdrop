@@ -16,8 +16,8 @@ from blake3 import blake3
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
 from peerdrop_py.peer import AskPerson, Declined, Lost, Peer
+from peerdrop_py.v2 import bao, route
 from peerdrop_py.v2 import frames as v2
-from peerdrop_py.v2 import route
 from peerdrop_py.v2 import send as v2_send
 from peerdrop_py.v2.data import Header
 from test_fixtures import FOLDER
@@ -57,6 +57,8 @@ class Connection:
         self.peer_id, self.conn = peer_id, conn
         self.send, self.recv = bi.send(), bi.recv()
         self.challenge = None
+        self.accepted = None  # the latest `accept` it was given
+        self.kept = []  # messages that were heard, and are for the next step
         self.open = []
         self.streams = []  # an open stream ends when nothing refers to it any more
 
@@ -66,6 +68,8 @@ class Connection:
 
     async def hear(self) -> dict | None:
         """The next message as it was sent, or None at the end."""
+        if self.kept:
+            return self.kept.pop()
         try:
             async with asyncio.timeout(PATIENCE):
                 (length,) = struct.unpack(">I", await rules.read_exact(self.recv.read, 4))
@@ -73,6 +77,8 @@ class Connection:
         except (EOFError, iroh.IrohError):
             return None
         self.challenge = message.get("challenge", self.challenge)
+        if message["type"] == "accept":
+            self.accepted = message
         return message
 
 
@@ -268,6 +274,48 @@ class Run:
         length = None if length == rules.UNKNOWN_LENGTH else length
         return Header(transfer, item, offset, length).encode()
 
+    def range_stream(self, transfer, item, data, range_) -> bytes:
+        size = len(data)
+        root, outboard = bao.outboard(io.BytesIO(data).read, size)
+        out = bytearray(Header(transfer, item, *bao.span(range_, size), 1).encode())
+        walk = bao.Walk(root, size, range_)
+        while part := walk.next():
+            kind, at, length = part
+            out += (outboard if kind == "pair" else data)[at : at + length]
+            walk.take(out[-length:] if length else b"")
+        return bytes(out)
+
+    async def send_ranges(self, on, s):
+        """Sends every range of an item that it is asked for, until it hears of something else.
+        `change` breaks the one that holds a group."""
+        connection, data = self.connections[on], content(s["content"])
+        transfer, change = await self.value(s["transfer_id"], on), s.get("change", {})
+        times = change.get("times", 0)
+        asked = next(i for i in connection.accepted["items"] if i["id"] == s["item"])["ranges"]
+        while True:
+            for start, end in asked:
+                out = bytearray(self.range_stream(transfer, s["item"], data, (start, end)))
+                if times and start <= change["group"] < end:
+                    times -= 1
+                    if change.get("flip"):
+                        out[-1] ^= 1
+                    del out[len(out) - change.get("cut", 0) :]
+                    out += bytes.fromhex(change.get("add_hex", ""))
+                stream = await connection.conn.open_uni()
+                connection.streams.append(stream)
+                with suppress(iroh.IrohError):  # the receiver may stop it
+                    await stream.write_all(bytes(out))
+                    await stream.finish()
+            heard = await self.hear(on)
+            if heard["type"] == "range_request":
+                assert (heard["transfer_id"], heard["item_id"]) == (transfer, s["item"])
+                asked = heard["ranges"]
+            elif heard["type"] == "progress":
+                asked = []
+            else:
+                connection.kept.append(heard)  # for the next step
+                return
+
     async def coming(self, on):
         async with asyncio.timeout(PATIENCE):
             return await self.connections[on].conn.accept_uni()
@@ -285,7 +333,14 @@ class Run:
             length = rules.UNKNOWN_LENGTH if unknown else len(data) - offset
             return self.header(*ids, offset, length) + data[offset:] + blake3(data).digest()
 
-        if s.get("short"):  # ended, not reset, and the receiver can tell
+        if "range" in s:
+            want = self.range_stream(*ids, data, s["range"])
+            if s.get("short"):
+                header = Header(*ids, *bao.span(s["range"], len(data)), 1).encode()
+                assert got.startswith(header) and len(got) < len(want)
+            else:
+                assert got == want
+        elif s.get("short"):  # ended, not reset, and the receiver can tell
             start = self.header(*ids, 0, len(data))
             assert got.startswith(start) and len(got) < len(whole(0))
         elif not (s.get("or_whole") and got == whole(0)):
@@ -301,6 +356,7 @@ class Run:
             about = {} if s.get("labels", True) else {"about": {}}
             paths = [self.folder / name for name in s["send"]]
             pipe = next(((k, io.BytesIO(content(v))) for k, v in s.get("pipe", {}).items()), None)
+            about["digests"] = s.get("digests", False)
             work = v2_send.push(self.peer, link, paths, pipe=pipe, **about)
         elif s.get("fetch"):
             work = self.peer.fetch(link, self.inbox, s.get("delivery"))
@@ -397,6 +453,8 @@ class Run:
                 await self.stream(on, arg)
             case "receive":
                 await self.receive(on, arg)
+            case "send_ranges":
+                await self.send_ranges(on, arg)
             case "reset":
                 for stream in connection.open:
                     await stream.reset(0)

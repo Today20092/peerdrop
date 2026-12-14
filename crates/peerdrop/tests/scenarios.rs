@@ -12,6 +12,9 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bao_tree::io::outboard::PreOrderMemOutboard;
+use bao_tree::io::sync::encode_ranges_validated;
+use bao_tree::{BlockSize, ChunkNum, ChunkRanges};
 use common::{Receiver, SOON, fetch, node, partials, profile, until};
 use data_encoding::HEXLOWER;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
@@ -120,6 +123,15 @@ fn digest(bytes: &[u8]) -> String {
     blake3::hash(bytes).to_hex().to_string()
 }
 
+/// What follows the header of a range (§7.5), as the `bao-tree` crate makes it.
+fn range_payload(bytes: &[u8], start: u64, end: u64) -> Vec<u8> {
+    let outboard = PreOrderMemOutboard::create(bytes, BlockSize::from_chunk_log(4));
+    let ranges = ChunkRanges::from(ChunkNum(start * 16)..ChunkNum(end * 16));
+    let mut payload = Vec::new();
+    encode_ranges_validated(bytes, &outboard, &ranges, &mut payload).unwrap();
+    payload
+}
+
 /// Keeps the addresses where a `local_only` script can be: not those of a VPN.
 fn on_the_lan(mut link: Link) -> Link {
     link.addrs.retain(|addr| match addr.ip() {
@@ -140,6 +152,8 @@ struct Wire {
     peer: char,
     /// The latest one it was given.
     challenge: Value,
+    /// The latest `accept` it was given.
+    accepted: Value,
 }
 
 impl Wire {
@@ -357,6 +371,7 @@ impl Script {
             "finish" => self.wires.get_mut(on).unwrap().send.finish().unwrap(),
             "stream" => self.stream(on, with).await,
             "receive" => self.receive(on, with).await,
+            "send_ranges" => self.send_ranges(on, with).await,
             "files" | "has_file" => {
                 let wanted: Vec<_> = with.as_object().unwrap().iter().collect();
                 let wanted: Vec<_> = wanted
@@ -467,6 +482,7 @@ impl Script {
             open: Vec::new(),
             peer: on.chars().next().unwrap(),
             challenge: Value::Null,
+            accepted: Value::Null,
         };
         self.wires.insert(on.to_owned(), wire);
     }
@@ -518,6 +534,9 @@ impl Script {
         assert!(!heard.to_string().contains(&home), "{heard}");
         if heard["type"] == "hello" {
             self.wires.get_mut(on).unwrap().challenge = heard["challenge"].clone();
+        }
+        if heard["type"] == "accept" {
+            self.wires.get_mut(on).unwrap().accepted = heard.clone();
         }
         Some(heard)
     }
@@ -666,6 +685,66 @@ impl Script {
         }
     }
 
+    /// Sends every range of an item that it is asked for, until it hears of
+    /// something else. `change` breaks the one that holds a group.
+    async fn send_ranges(&mut self, on: &str, with: &Value) {
+        let bytes = content(&with["content"]);
+        let transfer = self.filled(&with["transfer_id"], on);
+        let change = &with["change"];
+        let mut times = change["times"].as_u64().unwrap_or(0);
+        let items = self.wires[on].accepted["items"].as_array().unwrap().clone();
+        let item = items.iter().find(|item| item["id"] == with["item"]);
+        let mut asked = item.expect(&self.at)["ranges"].clone();
+        loop {
+            for range in asked.as_array().expect(&self.at) {
+                let (start, end) = (range[0].as_u64().unwrap(), range[1].as_u64().unwrap());
+                let len = (bytes.len() as u64).min(end * 16384) - start * 16384;
+                let mut payload = range_payload(&bytes, start, end);
+                let group = change["group"].as_u64().unwrap_or(0);
+                if times > 0 && (start..end).contains(&group) {
+                    times -= 1;
+                    if change["flip"] == true {
+                        *payload.last_mut().unwrap() ^= 1;
+                    }
+                    payload.truncate(payload.len() - change["cut"].as_u64().unwrap_or(0) as usize);
+                    if change["add_hex"].is_string() {
+                        payload.extend(hex(&change["add_hex"]));
+                    }
+                }
+                let mut out = self.magic(&json!({"mode": 1}));
+                for text in [&transfer, &with["item"]] {
+                    let text = text.as_str().unwrap().as_bytes();
+                    out.extend((text.len() as u16).to_be_bytes());
+                    out.extend(text);
+                }
+                out.extend((start * 16384).to_be_bytes());
+                out.extend(len.to_be_bytes());
+                out.extend(payload);
+                let mut stream = self.wires[on].conn.open_uni().await.unwrap();
+                // The peer may stop it.
+                let _ = stream.write_all(&out).await;
+                let _ = stream.finish();
+            }
+            let heard = self.hear(on).await.expect(&self.at);
+            if heard["type"] == "range_request" {
+                assert_eq!(heard["transfer_id"], transfer, "{}", self.at);
+                assert_eq!(heard["item_id"], with["item"], "{}", self.at);
+                asked = heard["ranges"].clone();
+            } else if heard["type"] == "progress" {
+                asked = json!([]);
+            } else {
+                // For the next step.
+                let payload = serde_json::to_vec(&heard).unwrap();
+                let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+                frame.extend(payload);
+                let wire = self.wires.get_mut(on).unwrap();
+                frame.append(&mut wire.heard);
+                wire.heard = frame;
+                return;
+            }
+        }
+    }
+
     /// Reads one data stream to its end and checks every part of it.
     async fn receive(&mut self, on: &str, with: &Value) {
         let mut stream = self.coming(on).await;
@@ -673,7 +752,7 @@ impl Script {
         let all = all.expect(&self.at).unwrap();
         let bytes = content(&with["content"]);
         let offset = with["offset"].as_u64().unwrap_or(0);
-        let mut start = self.magic(&Value::Null);
+        let mut start = self.magic(&json!({"mode": with["range"].is_array() as u8}));
         for name in ["transfer_id", "item"] {
             let text = self.filled(&with[name], on);
             let text = text.as_str().unwrap().as_bytes();
@@ -691,7 +770,17 @@ impl Script {
             let body = &bytes[offset as usize..];
             [&header(offset)[..], body, blake3::hash(&bytes).as_bytes()].concat()
         };
-        let good = if with["short"] == true {
+        let good = if let Some(range) = with["range"].as_array() {
+            let (first, end) = (range[0].as_u64().unwrap(), range[1].as_u64().unwrap());
+            let at = first * 16384;
+            let len = (bytes.len() as u64).min(end * 16384) - at;
+            let payload = range_payload(&bytes, first, end);
+            let head = [&start[..], &at.to_be_bytes(), &len.to_be_bytes()].concat();
+            match with["short"] == true {
+                true => all.starts_with(&head) && all.len() < head.len() + payload.len(),
+                false => all == [head, payload].concat(),
+            }
+        } else if with["short"] == true {
             // Ended, not reset, and the receiver can tell.
             all.starts_with(&header(0)) && all.len() < whole(0).len()
         } else {
@@ -718,12 +807,19 @@ impl Script {
         let pipe = with["pipe"].as_object().cloned().unwrap_or_default();
         let guarded = (with["token"] == true).then(Secret::generate);
         let labels = (with["labels"] != false).then(profile);
+        let digests = with["digests"] == true;
         initiator.run = Some(tokio::spawn(async move {
             if v2 {
                 let paths = names.iter().map(|name| dir.join(name.as_str().unwrap()));
                 let found = peerdrop::v2::from_paths(&paths.collect::<Vec<_>>());
                 // A pipe alone leaves no path to send.
                 let mut items = found.map(|f| f.items).unwrap_or_default();
+                if digests {
+                    let cache = peerdrop::v2::Outboards::open(dir.join("cache"), 1 << 20).unwrap();
+                    for item in &mut items {
+                        assert!(cache.digest(item).await.unwrap());
+                    }
+                }
                 items.extend(pipe.iter().map(|(name, what)| {
                     let reader = Box::pin(std::io::Cursor::new(content(what)));
                     peerdrop::v2::from_reader(name, reader)

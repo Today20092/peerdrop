@@ -266,7 +266,7 @@ impl Serving<'_> {
         };
         let outcome = Run {
             conn: self.conn,
-            routes,
+            negotiated,
             control: self.control,
             streams: &mut self.streams,
             offer,

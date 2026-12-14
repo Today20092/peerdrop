@@ -84,6 +84,9 @@ In every message, check also that no local path of yours is in it (§3.2).
 | `raw`         | Sends these bytes, in hex, on the control stream                                                                                                                                     |
 | `second`      | Opens another control stream and sends a byte. Your peer must stop it with this code                                                                                                |
 | `stream`      | Also `hex`: the whole stream, as it is. `mode` replaces the mode byte                                                                                                              |
+| `send_ranges` | Sends every range of `item` that your receiver asked for, in its last `accept` and in each `range_request` from now on, until your receiver says something else. `change` breaks the stream that holds `group`, for `times` streams: `flip` (its last byte), `cut` (bytes at its end), `add_hex` |
+| `receive`     | Also `range`: the stream must be exactly that range in mode 1 |
+| `start`       | Also `digests`: your sender gives the `blake3` of each file in its offer |
 | `stopped`     | Your receiver stopped the stream that was left `open` last, with this code                                                                                                          |
 | `stop`        | Takes the next data stream and stops it with this code                                                                                                                              |
 | `receive`     | Also `body_len: "unknown"`. `or_whole`: the whole file from `0` is right too. `short`: the header, then a normal end before the file is complete                                    |

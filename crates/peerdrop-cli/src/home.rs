@@ -10,7 +10,7 @@ use std::time::Duration;
 use data_encoding::HEXLOWER;
 use peerdrop::link::{BadLink, Link};
 use peerdrop::state::{Files, State};
-use peerdrop::v2::RoutePolicy;
+use peerdrop::v2::{Outboards, RoutePolicy};
 use peerdrop::{Canceller, Node, NodeOptions, check_id};
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, IntoDeserializer};
@@ -123,6 +123,12 @@ impl Home {
 
     pub fn state(&self) -> Result<Arc<State>> {
         Ok(Arc::new(State::new(Files::open(self.0.join("state"))?)))
+    }
+
+    /// The digests of files that were sent, so that each is read once for them.
+    pub fn outboards(&self) -> Result<Outboards> {
+        // Those of 256 GB of files.
+        Ok(Outboards::open(self.0.join("outboards"), 1 << 30)?)
     }
 
     /// This machine's lasting identity, made on first use.

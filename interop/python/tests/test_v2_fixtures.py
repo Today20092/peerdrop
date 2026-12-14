@@ -25,7 +25,7 @@ CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS = (
 )
 OURS = hello.frame_limits(hello.OURS)
 # What the baseline does not have (§4.3).
-TYPES = {"profile", "manifest_ack", "fetch", "range_request", "pause", "delivery_check", "delivery_status"}  # fmt: skip
+TYPES = {"profile", "manifest_ack", "fetch", "pause", "delivery_check", "delivery_status"}  # fmt: skip
 FIELDS = {"manifest", "page_index", "first_item", "snapshot_blake3", "total_pages", "item_ids"}
 
 
@@ -49,15 +49,17 @@ def without_nulls(value):
 def test_valid(case):
     message, frame = case["message"], bytes.fromhex(case["frame_hex"])
     ranges = any(i.get("ranges") for i in message.get("items") or ())
-    if message["type"] in TYPES or ranges or any(message.get(f) is not None for f in FIELDS):
+    if message["type"] in TYPES or any(message.get(f) is not None for f in FIELDS):
         with pytest.raises(Malformed):
             read(frame)
         return
     got = read(frame)
+    ranges = ranges or message["type"] == "range_request"
+    assert messages.needs(got) == ["bao_ranges"] * ranges
     assert read(frames.encode(got, OURS)) == got
     # Codes and kinds of a later version read as their fallback.
     later = "later" in json.dumps(message) or "unknown" in case["name"] or "paused" in case["name"]
-    assert later or got == without_nulls(message)
+    assert later or json.loads(json.dumps(got)) == without_nulls(message)
 
 
 @cases(CONTROL["malformed"] + CONTROL["raw"])
@@ -79,6 +81,8 @@ def test_not_negotiated(case):
     if case["message"]["type"] == "offer" and case["result"] == "token_invalid":
         # Known, so that it can be answered: never as an offer without it.
         assert "auth" in parse(case["message"])
+    elif case["capability"] == "bao_ranges":
+        assert messages.needs(parse(case["message"])) == ["bao_ranges"]
     else:  # a `fetch` has no answer either, as nothing can be fetched
         with pytest.raises(Malformed):
             parse(case["message"])

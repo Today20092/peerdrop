@@ -14,7 +14,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import answers, frames, hello, route
+from . import answers, bao, frames, hello, route
 from . import link as links
 from .data import Header
 from .negotiated import Negotiated, Unsupported
@@ -25,7 +25,7 @@ NO_ROUTE = "no route that both devices allow"
 
 
 async def push(
-    peer, link, paths=(), text=None, pipe=None, delivery=None, about=shared.ABOUT
+    peer, link, paths=(), text=None, pipe=None, delivery=None, about=shared.ABOUT, digests=False
 ) -> dict:
     """Sends files and folders, a short text, and a pipe: a name and an open, unbuffered file.
     `about` holds the labels it greets with, and is empty when nobody may know who this is (§4.1).
@@ -34,9 +34,12 @@ async def push(
     this side knows (§6.8): `items`, `cancelled`, and where they apply `declined` and `error`.
 
     One attempt. After a cut, the same `delivery` goes on where the receiver stopped. `resumed`
-    holds the bytes of each item that the receiver had already.
+    holds the bytes of each item that the receiver had already. With `digests`, the receiver can
+    also repair what it has of a file, up to `bao.MOST` bytes, group by group (§7.4).
     """
     items, sources = await asyncio.to_thread(gather, paths, text, pipe)
+    if digests:
+        await asyncio.to_thread(add_digests, items, sources)
     offer = {
         "type": "offer", "transfer_id": secrets.token_hex(16),
         "delivery_id": delivery or secrets.token_hex(16), "items": items,
@@ -106,6 +109,13 @@ def gather(paths, text, pipe) -> tuple[list[dict], dict]:
     return items, sources
 
 
+def add_digests(items, sources):
+    for item in items:
+        if item["kind"] == "file" and item.get("size", bao.MOST + 1) <= bao.MOST:
+            with sources[item["id"]]() as f:
+                item["blake3"] = blake3(f.read()).hexdigest()
+
+
 class Sending:
     def __init__(self, peer, offer, sources, retry):
         self.peer, self.offer, self.sources, self.retry = peer, offer, sources, retry
@@ -116,6 +126,9 @@ class Sending:
         self.cancelled = False
         self.moved = 0  # changes whenever something leaves
         self.resumed = {}
+        self.ranged = {}  # each item that goes in ranges, and how many are asked for and not sent
+        self.trees = {}  # the outboard of each of these
+        self.jobs = set()
 
     async def greet(self, link, about):
         ours = hello.ours(about, self.peer.route_policy)
@@ -135,7 +148,7 @@ class Sending:
         if not await route.reached(self.conn, route.PAYLOAD_PATH, routes.payload_on):
             raise Unsupported(NO_ROUTE)
         self.limits = self.negotiated.limits
-        self.control.limits = hello.frame_limits(self.limits)
+        self.control.greeted(self.negotiated)
         items = self.offer["items"]
         if over_a_cap(items, self.limits):
             raise Declined("too_large")
@@ -189,12 +202,34 @@ class Sending:
     async def _word(self) -> bool:
         """The receiver's next word after `accept`: True for its results, False for a cancel,
         which they follow."""
-        message = await self._next()
+        while (message := await self._next())["type"] == "range_request":
+            self._more_ranges(message)
         if message["type"] == "complete":
             self._completed(message)
         elif message["type"] != "cancel":
             raise Malformed("not expected during a transfer")
         return message["type"] == "complete"
+
+    def _more_ranges(self, message):
+        id = message["item_id"]
+        if id not in self.ranged:
+            raise Malformed("ranges of an item that was not accepted with ranges")
+        item = next(i for i in self.offer["items"] if i["id"] == id)
+        answers.check_ranges(message["ranges"], item)
+        if not self.cancelled:
+            self._send_ranges(item, message["ranges"])
+
+    def _send_ranges(self, item, ranges):
+        open_ = self.ranged[item["id"]] = self.ranged.get(item["id"], 0) + len(ranges)
+        if open_ > 2 * bao.MAX_RANGES:
+            raise Malformed("too many ranges at once")
+        for range_ in ranges:
+            self._start(self._send_range(item, range_))
+
+    def _start(self, work):
+        job = asyncio.create_task(work)
+        self.jobs.add(job)
+        job.add_done_callback(self.jobs.discard)
 
     async def _say_cancel(self, reason):
         await self.control.say({"type": "cancel", "transfer_id": self.transfer, "reason": reason})
@@ -218,11 +253,15 @@ class Sending:
     async def _stream(self, accept):
         """Sends the accepted files until the receiver says how they ended."""
         items = {i["id"]: i for i in self.offer["items"]}
-        gate = asyncio.Semaphore(self.limits["max_concurrent_streams"])
-        wanted = [(items[i["id"]], i) for i in accept["items"] if not self.whole[i["id"]]]
-        jobs = [asyncio.create_task(self._send_file(gate, *want)) for want in wanted]
+        self.gate = asyncio.Semaphore(self.limits["max_concurrent_streams"])
+        for want in accept["items"]:
+            if "ranges" in want:
+                self._send_ranges(items[want["id"]], want["ranges"])
+            elif not self.whole[want["id"]]:
+                self._start(self._send_file(items[want["id"]], want))
 
         async def end_jobs():
+            jobs = list(self.jobs)
             for job in jobs:
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
@@ -254,8 +293,58 @@ class Sending:
         finally:
             await end_jobs()
 
-    async def _send_file(self, gate, item, want):
-        async with gate:
+    async def _outboard(self, item) -> bytes:
+        def build():
+            with self.sources[item["id"]]() as f:
+                root, outboard = bao.outboard(f.read, item["size"])
+            if root.hex() != item["blake3"]:
+                raise OSError("the file changed")
+            return outboard
+
+        if item["id"] not in self.trees:
+            self.trees[item["id"]] = in_thread(build)
+        return await asyncio.shield(self.trees[item["id"]])
+
+    async def _send_range(self, item, range_):
+        """One range, with the hash pairs that prove it (§7.5)."""
+        async with self.gate:
+            stream = None
+            try:
+                stream = await self.conn.open_uni()
+                header = Header(self.transfer, item["id"], *bao.span(range_, item["size"]), 1)
+                await stream.write_all(header.encode())
+                try:
+                    outboard = await self._outboard(item)
+                    with await in_thread(self.sources[item["id"]]) as f:
+                        walk = bao.Walk(bytes.fromhex(item["blake3"]), item["size"], range_)
+                        while part := walk.next():
+                            kind, at, length = part
+                            if kind == "pair":
+                                data = outboard[at : at + length]
+                            else:
+                                f.seek(at)
+                                data = f.read(length)
+                            if not await in_thread(walk.take, data):
+                                raise OSError("the file changed")
+                            if not walk.next():
+                                # The receiver may have had the rest already.
+                                self.whole[item["id"]] = True
+                            await stream.write_all(data)
+                            self.moved += 1
+                except OSError as e:
+                    self.peer.report({"event": "not_sent", "path": item["path"], "what": str(e)})
+                await stream.finish()
+                self.ranged[item["id"]] -= 1
+            except asyncio.CancelledError:
+                if stream:
+                    with suppress(iroh.IrohError):
+                        await stream.reset(frames.DONE)
+                raise
+            except iroh.IrohError:
+                self.ranged[item["id"]] -= 1  # the receiver stopped it, or the connection is gone
+
+    async def _send_file(self, item, want):
+        async with self.gate:
             stream = source = None
             try:
                 stream = await self.conn.open_uni()

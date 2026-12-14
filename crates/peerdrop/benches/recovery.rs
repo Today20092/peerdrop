@@ -1,6 +1,6 @@
 //! What an interrupted transfer costs: a sender and a receiver, each its own
 //! process, one of them or both killed at an exact byte, then started again.
-//! The same input goes over v1 and over v2.
+//! The same input goes over v1, over v2, and over v2 with ranges.
 //!
 //! ```text
 //! cargo bench -p peerdrop --bench recovery -- --out FILE
@@ -9,7 +9,7 @@
 //! `docs/benchmarks/recovery.md` explains every number and holds the results.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
@@ -24,11 +24,13 @@ use iroh::SecretKey;
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Files, State};
+use peerdrop::v2::Outboards;
+use peerdrop::v2::tree::Pair;
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
     Accepted, Canceller, Destination, Error, Event, Events, Folder, FolderDelivery, FolderOptions,
-    Host, Incoming, ItemWriter, Node, NodeOptions, ReceiveReport, SendOptions, SendReport, Source,
-    SourceReader,
+    Host, Incoming, ItemWriter, Node, NodeOptions, Opened, PartReader, PartWriter, ReceiveReport,
+    SendOptions, SendReport, Source, SourceReader, Stored,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
@@ -42,6 +44,8 @@ const FULL: u64 = 400 * PART;
 const SHORT: u64 = 100 * PART;
 /// The receiver holds the last 32 bytes back: they may be the digest.
 const TAIL: u64 = 32;
+/// The least that a range can bring.
+const GROUP: u64 = 16 * 1024;
 const STUCK: Duration = Duration::from_secs(180);
 
 const RECEIVER: [u8; 32] = [1; 32];
@@ -51,6 +55,9 @@ const SENDER: [u8; 32] = [2; 32];
 enum Protocol {
     V1,
     V2,
+    /// v2, and a sender that gives the file's digest in every attempt but the
+    /// first (§7.4).
+    Ranges,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,6 +66,8 @@ enum Cut {
     Never,
     /// The sender stops here, and the receiver wrote all it can.
     Percent(u64),
+    /// As `Percent(50)`. Then one byte changes on the receiver's disk, at 25 %.
+    Damaged,
     /// The receiver has the whole stream, and the file has no name yet.
     Eof,
     /// The file has its name, and the sender does not know.
@@ -78,15 +87,26 @@ impl Protocol {
         match self {
             Self::V1 => "v1-prefix-resume",
             Self::V2 => "v2-prefix-resume",
+            Self::Ranges => "v2-bao-ranges",
         }
     }
 }
 
 impl Cut {
+    /// Where the sender stops.
+    fn at(self, size: u64) -> Option<u64> {
+        match self {
+            Self::Percent(n) => Some(size / 100 * n),
+            Self::Damaged => Some(size / 100 * 50),
+            _ => None,
+        }
+    }
+
     fn label(self) -> String {
         match self {
             Self::Never => "none".into(),
             Self::Percent(n) => format!("{n}%"),
+            Self::Damaged => "50%-and-damaged".into(),
             Self::Eof => "eof-before-save".into(),
             Self::Saved => "saved-before-complete".into(),
         }
@@ -121,12 +141,16 @@ fn expected(protocol: Protocol, cut: Cut, kill: Kill, size: u64) -> Cost {
     let saved = cut == Cut::Saved || (cut == Cut::Eof && kill == Kill::Sender);
     let sent = match cut {
         Cut::Never => 0,
-        Cut::Percent(n) => size / 100 * n,
+        Cut::Percent(_) | Cut::Damaged => cut.at(size).unwrap(),
         Cut::Eof | Cut::Saved => size,
     };
     let (retransmitted, sender_reread, receiver_reread, files) = match protocol {
         Protocol::V1 if saved || cut == Cut::Never => (0, 0, 0, 1),
         Protocol::V1 if cut == Cut::Eof => (0, size, size, 1),
+        // Its whole start is worth nothing then, and both had to read it.
+        Protocol::V1 | Protocol::V2 if cut == Cut::Damaged => {
+            (sent, 2 * sent - TAIL, sent - TAIL, 1)
+        }
         // Both sides hash the part that is there. The held-back bytes go again,
         // and the sender had read them too.
         Protocol::V1 => (TAIL, sent, sent - TAIL, 1),
@@ -136,6 +160,17 @@ fn expected(protocol: Protocol, cut: Cut, kill: Kill, size: u64) -> Cost {
         Protocol::V2 if saved => (0, size, 0, 1),
         Protocol::V2 if cut == Cut::Eof => (0, size, size, 1),
         Protocol::V2 => (TAIL, sent, sent - TAIL, 1),
+        Protocol::Ranges if cut == Cut::Never => (0, 0, 0, 1),
+        // To give the digest, the sender reads its file once more.
+        Protocol::Ranges if saved => (0, size, 0, 1),
+        // All is there. An `accept` has to ask for something, so one group
+        // comes again.
+        Protocol::Ranges if cut == Cut::Eof => (GROUP, size + GROUP, size, 1),
+        // The group that the cut went through, and the one with the damage.
+        Protocol::Ranges => {
+            let again = GROUP * (1 + u64::from(cut == Cut::Damaged));
+            (again, size + again, sent - GROUP, 1)
+        }
     };
     Cost {
         retransmitted,
@@ -184,6 +219,7 @@ fn run(args: &[String]) {
     let cuts = cuts.into_iter().chain([Cut::Eof, Cut::Saved]);
     let mut cases = vec![(Cut::Never, Kill::Nobody)];
     cases.extend(cuts.flat_map(|cut| kills.iter().map(move |kill| (cut, *kill))));
+    cases.push((Cut::Damaged, Kill::Both));
 
     println!(
         "{:<21} {:<22} {:<9} {:>12} {:>12} {:>12} {:>12} {:>6} {:>8} {:>8} {:>7} {:>7}",
@@ -201,7 +237,7 @@ fn run(args: &[String]) {
         "rcv MiB",
     );
     let mut baselines = serde_json::Map::new();
-    for protocol in [Protocol::V1, Protocol::V2] {
+    for protocol in [Protocol::V1, Protocol::V2, Protocol::Ranges] {
         let mut rows = Vec::new();
         for (n, (cut, kill)) in cases.iter().copied().enumerate() {
             let home = work.path().join(format!("{}-{n}", protocol.label()));
@@ -242,28 +278,38 @@ fn case(
     drop(free);
     let home_arg = home.to_str().unwrap();
     let (gate, hold) = match cut {
-        Cut::Percent(n) => {
-            let at = size / 100 * n;
+        Cut::Percent(_) | Cut::Damaged => {
+            let at = cut.at(size).unwrap();
             (at.to_string(), (at - TAIL).to_string())
         }
         Cut::Never => ("-".into(), "-".into()),
         Cut::Eof => ("-".into(), "eof".into()),
         Cut::Saved => ("-".into(), "saved".into()),
     };
+    let ranges = if protocol == Protocol::Ranges {
+        "ranges"
+    } else {
+        "-"
+    };
     let start_receiver = |hold: &str| {
-        let peer = Peer::start(&["child-receive", home_arg, &port, hold]);
+        let peer = Peer::start(&["child-receive", home_arg, &port, hold, ranges]);
         peer.wait("ready", &name);
         peer
     };
-    let start_sender = |gate: &str| {
-        let version = if protocol == Protocol::V1 { "1" } else { "2" };
+    let start_sender = |gate: &str, first: bool| {
+        let version = match protocol {
+            Protocol::V1 => "1",
+            Protocol::V2 => "2",
+            Protocol::Ranges if first => "2 ranges later",
+            Protocol::Ranges => "2 ranges",
+        };
         let input = input.to_str().unwrap();
         Peer::start(&["child-send", input, &port, version, gate])
     };
 
     let mut receiver = start_receiver(&hold);
     let began = Instant::now();
-    let mut sender = start_sender(&gate);
+    let mut sender = start_sender(&gate, true);
     let (mut sent, mut received) = (Stats::default(), Stats::default());
     let mut cut_at = None;
     if cut != Cut::Never {
@@ -283,12 +329,15 @@ fn case(
         }
         if lose_receiver {
             receiver.kill();
+            if cut == Cut::Damaged {
+                damage(&home.join("inbox"), size / 4);
+            }
             receiver = start_receiver("-");
         } else {
             receiver.say("go");
         }
         if lose_sender {
-            sender = start_sender("-");
+            sender = start_sender("-", false);
         }
     }
     sender.wait("arrived", &name);
@@ -303,8 +352,9 @@ fn case(
         let found = blake3::hash(&std::fs::read(file).unwrap());
         assert_eq!(found.to_hex().as_str(), digest, "{name}: {file:?}");
     }
+    let held_back = if cut.at(size).is_some() { TAIL } else { 0 };
     let cost = Cost {
-        retransmitted: sent.read - sent.resumed - size,
+        retransmitted: received.written + held_back - size,
         sender_reread: sent.read - size,
         receiver_reread: received.read,
         files: files.len(),
@@ -344,6 +394,23 @@ fn case(
         "files": cost.files,
         "duplicate_files": cost.files - 1,
     })
+}
+
+/// Changes the byte at `at` in the largest unfinished file.
+fn damage(inbox: &Path, at: u64) {
+    let partials = inbox.join(".peerdrop-partial").read_dir().unwrap();
+    let partials = partials.map(|entry| entry.unwrap().path());
+    let file = partials.max_by_key(|path| path.metadata().unwrap().len());
+    let mut file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(file.unwrap())
+        .unwrap();
+    let mut byte = [0];
+    file.seek(SeekFrom::Start(at)).unwrap();
+    file.read_exact(&mut byte).unwrap();
+    file.seek(SeekFrom::Start(at)).unwrap();
+    file.write_all(&[byte[0] ^ 1]).unwrap();
 }
 
 /// Every file in the inbox that is not an unfinished one.
@@ -407,12 +474,12 @@ impl Peer {
             .split_whitespace()
             .map(|n| n.parse().unwrap())
             .collect();
-        let [read, resumed, udp, peak] = numbers[..] else {
+        let [read, written, udp, peak] = numbers[..] else {
             panic!("{case}: {line}");
         };
         Stats {
             read,
-            resumed,
+            written,
             udp,
             peak,
         }
@@ -435,8 +502,8 @@ impl Drop for Peer {
 struct Stats {
     /// File bytes taken from this side's disk.
     read: u64,
-    /// Of those, the ones that only proved a part the receiver has.
-    resumed: u64,
+    /// File bytes that came from the other side, and were written.
+    written: u64,
     udp: u64,
     peak: u64,
 }
@@ -444,7 +511,7 @@ struct Stats {
 impl Stats {
     fn add(&mut self, other: &Self) {
         self.read += other.read;
-        self.resumed += other.resumed;
+        self.written += other.written;
         self.udp += other.udp;
         self.peak = self.peak.max(other.peak);
     }
@@ -455,7 +522,7 @@ impl Stats {
 #[derive(Default)]
 struct Counts {
     read: AtomicU64,
-    resumed: AtomicU64,
+    written: AtomicU64,
 }
 
 /// Answers the harness until it hangs up. `go` ends a hold.
@@ -471,7 +538,7 @@ fn obey(node: &Node, counts: &Arc<Counts>, go: watch::Sender<bool>) {
             println!(
                 "stats {} {} {} {}",
                 counts.read.load(Relaxed),
-                counts.resumed.load(Relaxed),
+                counts.written.load(Relaxed),
                 socket.send_ipv4.get() + socket.send_ipv6.get(),
                 peak_ram(),
             );
@@ -504,8 +571,12 @@ async fn send(args: &[String]) {
         token: None,
     };
     let mut gate = gate.parse().ok();
+    let mut version = version.as_str();
     loop {
         let sent = attempt(&node, &link, version, input, gate.take(), &counts).await;
+        if version == "2 ranges later" {
+            version = "2 ranges";
+        }
         if sent.as_ref().is_ok_and(SendReport::arrived) {
             println!("arrived");
             return std::future::pending().await;
@@ -525,14 +596,8 @@ async fn attempt(
     counts: &Arc<Counts>,
 ) -> Result<SendReport, Error> {
     let paths = [PathBuf::from(input)];
-    let resumed = counts.clone();
     let options = SendOptions {
         delivery_id: Some("recovery".into()),
-        events: Events::new(move |event| {
-            if let Event::Resumed(bytes) = event {
-                resumed.resumed.fetch_add(bytes, Relaxed);
-            }
-        }),
         ..SendOptions::default()
     };
     let within = Duration::from_secs(10);
@@ -545,7 +610,25 @@ async fn attempt(
         session.send(items, None, options).await
     } else {
         let mut items = peerdrop::v2::from_paths(&paths).unwrap().items;
-        items[0].source = Some(source);
+        items[0].source = Some(if version == "2 ranges" {
+            // This reads the file from start to end, and does not tell.
+            let cache = tempfile::tempdir().unwrap();
+            let cache = Outboards::open(cache.keep(), 1 << 30).unwrap();
+            assert!(cache.digest(&mut items[0]).await.unwrap());
+            let size = paths[0].metadata().unwrap().len();
+            counts.read.fetch_add(size, Relaxed);
+            let (real, counts) = (items[0].source.take().unwrap(), counts.clone());
+            source.with_parts(move || {
+                let (real, counts) = (real.clone(), counts.clone());
+                Box::pin(async move {
+                    let inner = real.parts().await?;
+                    let parts: Arc<dyn PartReader> = Arc::new(CountedReader { inner, counts });
+                    Ok(parts)
+                })
+            })
+        } else {
+            source
+        });
         let session = node
             .connect_v2(link, within, Some(&Profile::default()))
             .await?;
@@ -566,6 +649,33 @@ fn source(path: &Path, gate: Option<u64>, counts: &Arc<Counts>) -> Source {
             });
             Ok(reader)
         })
+    })
+}
+
+/// Counts what is read of a file for ranges, and not of its outboard.
+struct CountedReader {
+    inner: Arc<dyn PartReader>,
+    counts: Arc<Counts>,
+}
+
+impl PartReader for CountedReader {
+    fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<io::Result<Bytes>> {
+        counted(&self.counts, from, self.inner.read(from, at, len))
+    }
+}
+
+fn counted(
+    counts: &Arc<Counts>,
+    from: Stored,
+    reading: BoxFuture<io::Result<Bytes>>,
+) -> BoxFuture<io::Result<Bytes>> {
+    let counts = counts.clone();
+    Box::pin(async move {
+        let bytes = reading.await?;
+        if from == Stored::File {
+            counts.read.fetch_add(bytes.len() as u64, Relaxed);
+        }
+        Ok(bytes)
     })
 }
 
@@ -596,7 +706,7 @@ impl AsyncRead for Counted {
 
 #[tokio::main]
 async fn receive(args: &[String]) {
-    let [home, port, hold] = args else {
+    let [home, port, hold, ranges] = args else {
         panic!("{args:?}");
     };
     let options = NodeOptions {
@@ -615,6 +725,7 @@ async fn receive(args: &[String]) {
         counts,
         hold: hold.clone(),
         go,
+        ranges: ranges == "ranges",
     };
     println!("ready");
     node.serve(Arc::new(host)).await;
@@ -629,6 +740,8 @@ struct Inbox {
     /// The last two also wait there for `go`.
     hold: String,
     go: watch::Sender<bool>,
+    /// Whether it takes ranges. Without, it recovers as v2 did before them.
+    ranges: bool,
 }
 
 impl Host for Inbox {
@@ -646,6 +759,7 @@ impl Host for Inbox {
             counts: self.counts.clone(),
             hold: self.hold.clone(),
             go: self.go.clone(),
+            ranges: self.ranges,
         });
         Box::pin(async move {
             Ok(Accepted {
@@ -679,6 +793,19 @@ struct Watched {
     counts: Arc<Counts>,
     hold: String,
     go: watch::Sender<bool>,
+    ranges: bool,
+}
+
+impl Watched {
+    fn watch(&self, written: u64) -> Watch {
+        Watch {
+            counts: self.counts.clone(),
+            written: Arc::new(AtomicU64::new(written)),
+            cut_at: self.hold.parse().ok(),
+            at_eof: self.hold == "eof",
+            go: self.go.clone(),
+        }
+    }
 }
 
 impl Destination for Watched {
@@ -700,18 +827,24 @@ impl Destination for Watched {
     }
 
     fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
-        let opened = self.inner.open(item, offset);
-        let (cut_at, go) = (self.hold.parse().ok(), self.go.clone());
-        let at_eof = self.hold == "eof";
+        let (opened, watch) = (self.inner.open(item, offset), self.watch(offset));
         Box::pin(async move {
-            let writer: Box<dyn ItemWriter> = Box::new(WatchedWriter {
-                inner: opened.await?,
-                written: Arc::new(AtomicU64::new(offset)),
-                cut_at,
-                at_eof,
-                go,
-            });
+            let inner = opened.await?;
+            let writer: Box<dyn ItemWriter> = Box::new(WatchedWriter { inner, watch });
             Ok(writer)
+        })
+    }
+
+    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
+        if !self.ranges {
+            return Box::pin(async { None });
+        }
+        let (opened, watch) = (self.inner.parts(item, keep), self.watch(0));
+        Box::pin(async move {
+            let mut opened = opened.await?;
+            let inner = opened.file;
+            opened.file = Arc::new(WatchedParts { inner, watch });
+            Some(opened)
         })
     }
 
@@ -739,35 +872,61 @@ impl Destination for Watched {
     }
 }
 
-struct WatchedWriter {
-    inner: Box<dyn ItemWriter>,
+/// Counts what is written of one file, and holds it.
+#[derive(Clone)]
+struct Watch {
+    counts: Arc<Counts>,
     written: Arc<AtomicU64>,
     cut_at: Option<u64>,
     at_eof: bool,
     go: watch::Sender<bool>,
 }
 
-impl ItemWriter for WatchedWriter {
-    fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
-        let (len, cut_at) = (bytes.len() as u64, self.cut_at);
-        let (writing, written) = (self.inner.write(bytes), self.written.clone());
+impl Watch {
+    fn write(
+        &self,
+        len: usize,
+        writing: BoxFuture<Result<(), FailReason>>,
+    ) -> BoxFuture<Result<(), FailReason>> {
+        let (watch, len) = (self.clone(), len as u64);
         Box::pin(async move {
             writing.await?;
+            watch.counts.written.fetch_add(len, Relaxed);
             // The gated sender gives not one byte more, so this is hit once.
-            if Some(written.fetch_add(len, Relaxed) + len) == cut_at {
+            if Some(watch.written.fetch_add(len, Relaxed) + len) == watch.cut_at {
                 println!("cut");
             }
             Ok(())
         })
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
+    fn commit(
+        &self,
+        commit: impl FnOnce() -> BoxFuture<ItemResult> + Send + 'static,
+    ) -> BoxFuture<ItemResult> {
+        let watch = self.clone();
         Box::pin(async move {
-            if self.at_eof {
-                held(self.go).await;
+            if watch.at_eof {
+                held(watch.go).await;
             }
-            self.inner.commit().await
+            commit().await
         })
+    }
+}
+
+struct WatchedWriter {
+    inner: Box<dyn ItemWriter>,
+    watch: Watch,
+}
+
+impl ItemWriter for WatchedWriter {
+    fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
+        self.watch.write(bytes.len(), self.inner.write(bytes))
+    }
+
+    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
+        let Self { inner, watch } = *self;
+        watch.commit(move || inner.commit())
     }
 
     fn keep(self: Box<Self>) -> BoxFuture<()> {
@@ -776,6 +935,33 @@ impl ItemWriter for WatchedWriter {
 
     fn discard(self: Box<Self>) -> BoxFuture<()> {
         self.inner.discard()
+    }
+}
+
+struct WatchedParts {
+    inner: Arc<dyn PartWriter>,
+    watch: Watch,
+}
+
+impl PartReader for WatchedParts {
+    fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<io::Result<Bytes>> {
+        counted(&self.watch.counts, from, self.inner.read(from, at, len))
+    }
+}
+
+impl PartWriter for WatchedParts {
+    fn write(&self, at: u64, bytes: Bytes, pairs: Vec<Pair>) -> BoxFuture<Result<(), FailReason>> {
+        let len = bytes.len();
+        self.watch.write(len, self.inner.write(at, bytes, pairs))
+    }
+
+    fn commit(self: Arc<Self>) -> BoxFuture<ItemResult> {
+        let inner = self.inner.clone();
+        self.watch.commit(move || inner.commit())
+    }
+
+    fn discard(self: Arc<Self>) -> BoxFuture<()> {
+        self.inner.clone().discard()
     }
 }
 

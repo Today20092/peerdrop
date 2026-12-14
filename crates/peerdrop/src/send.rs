@@ -13,6 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Semaphore;
 
 use crate::control::{Cancel, Canceller, Control, Error, Event, Events, LAST_WORD, Meter};
+use crate::parts::PartReader;
 use crate::wire::{
     AcceptItem, DataHeader, DeclineReason, FailReason, Item, ItemKind, ItemResult, MAX_ITEMS,
     MAX_LIST_MESSAGE, Message, Offer, Status, WireError,
@@ -23,17 +24,57 @@ pub type SourceReader = Pin<Box<dyn AsyncRead + Send>>;
 
 /// Opens an item's bytes from the start, again for every attempt.
 #[derive(Clone)]
-pub struct Source(Arc<dyn Fn() -> BoxFuture<std::io::Result<SourceReader>> + Send + Sync>);
+pub struct Source {
+    open: Open<SourceReader>,
+    /// `None` when only whole files can be sent from it.
+    parts: Option<Open<Arc<dyn PartReader>>>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) on_disk: Option<OnDisk>,
+}
+
+type Open<T> = Arc<dyn Fn() -> BoxFuture<std::io::Result<T>> + Send + Sync>;
+
+/// A file of this device, for [`Outboards`](crate::v2::Outboards).
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+pub(crate) struct OnDisk {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) open: Arc<dyn Fn() -> std::io::Result<std::fs::File> + Send + Sync>,
+}
 
 impl Source {
     pub fn new(
         open: impl Fn() -> BoxFuture<std::io::Result<SourceReader>> + Send + Sync + 'static,
     ) -> Self {
-        Self(Arc::new(open))
+        Self {
+            open: Arc::new(open),
+            parts: None,
+            #[cfg(not(target_family = "wasm"))]
+            on_disk: None,
+        }
+    }
+
+    /// Also sends ranges, from what `open` opens for each. The item has to say
+    /// its `size` and its `blake3`.
+    #[must_use]
+    pub fn with_parts(
+        mut self,
+        open: impl Fn() -> BoxFuture<std::io::Result<Arc<dyn PartReader>>> + Send + Sync + 'static,
+    ) -> Self {
+        self.parts = Some(Arc::new(open));
+        self
     }
 
     pub(crate) async fn open(&self) -> std::io::Result<SourceReader> {
-        (self.0)().await
+        (self.open)().await
+    }
+
+    /// Opens what ranges are sent from.
+    pub async fn parts(&self) -> std::io::Result<Arc<dyn PartReader>> {
+        match &self.parts {
+            Some(open) => open().await,
+            None => Err(std::io::ErrorKind::Unsupported.into()),
+        }
     }
 }
 
