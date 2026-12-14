@@ -115,6 +115,7 @@ class Run:
         self.names = {}  # what "$name" stands for
         self.tokens = {}
         self.endpoints, self.connections = {}, {}
+        self.offered = set()  # the peers that made an offer
         self.times_asked, self.yes = 0, asyncio.Event()
         self.person = scenario["setup"].get("person", "yes")
         self.peer = self.serving = self.work = None
@@ -391,9 +392,25 @@ class Run:
             case "start":
                 await self.start(on, arg)
             case "say":
-                await connection.say(await self.value(arg, on))
+                message = await self.value(arg, on)
+                if message.get("type") == "offer":
+                    self.offered.add(on[0])
+                await connection.say(message)
             case "hear":
                 message = await self.hear(on)
+                # An attempt may outlive its connection for a moment, so its sender asks again (§3.7).
+                # To any other peer, "active" is a leak.
+                end = time.monotonic() + 20
+                while (
+                    message
+                    and message.get("state") == "active" != arg.get("state")
+                    and on[0] in self.offered
+                    and time.monotonic() < end
+                ):
+                    await asyncio.sleep(0.5)  # a peer may limit the messages on one stream
+                    delivery = message["delivery_id"]
+                    await connection.say({"type": "delivery_check", "delivery_id": delivery})
+                    message = await self.hear(on)
                 if not message:
                     raise Mismatch("message", arg, f"the end: {await self.why_closed(on)}")
                 if arg.get("type") not in (None, "*", message["type"]):

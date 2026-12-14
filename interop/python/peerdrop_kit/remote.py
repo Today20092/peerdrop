@@ -115,7 +115,7 @@ class AdapterRun(Run):
     def __init__(self, command, scenario, folder):
         super().__init__(scenario, folder, v2=True)
         self.command, self.peer = command, NotHere()
-        self.adapter = self.ended = self.hello = self.last = self.offered = None
+        self.adapter = self.ended = self.hello = self.last = self.delivery = None
         self.questions, self.answering = [], set()
         self.trouble = asyncio.get_running_loop().create_future()
         self.log = folder.parent / f"{folder.name}.log"
@@ -235,7 +235,7 @@ class AdapterRun(Run):
                     conn = await (await self.endpoint(on[0])).connect(addr, self.alpn())
                 self.connections[on] = Connection(on[0], conn, await conn.open_bi())
             case "person" if arg == "cancels":
-                await self.adapter.ask("cancel", delivery_id=self.offered)
+                await self.adapter.ask("cancel", delivery_id=self.delivery)
             case "unfinished":
                 await self.unfinished_now(arg)
             case "revoke" | "forget":
@@ -250,7 +250,7 @@ class AdapterRun(Run):
                 await self.goes_on(on, arg)
             case _:
                 if kind == "say" and arg.get("type") == "offer":
-                    self.offered = arg.get("delivery_id", arg.get("transfer_id"))
+                    self.delivery = arg.get("delivery_id", arg.get("transfer_id"))
                 await super().step(step)
 
     async def unfinished_now(self, want):
