@@ -140,6 +140,8 @@ acceptor("nothing_in_it_can_be_taken", "§6.4", meet(), offer(file("1", "../a"))
 acceptor("strangers_are_refused", "§9.1", meet(), offer(A), decline("unauthorized", transfer_id="t1"), NOTHING, unknown_peers="refuse")
 acceptor("two_items_at_one_path", "§6.3", meet(), offer(A, file("2", "a.txt")), decline("manifest_invalid", transfer_id="t1"), {"asked": 0})
 acceptor("a_file_that_is_also_a_folder", "§6.3", meet(), offer(A, file("2", "a.txt/b")), decline("manifest_invalid", transfer_id="t1"), {"asked": 0})
+TWICE = [A, file("2", "a.txt")]
+acceptor("the_first_reason_is_the_answer", "§6.4", meet(caps=["token"], limits={"max_file_bytes": 4}), offer(*TWICE, auth=PROOF), decline("token_invalid", transfer_id="t1"), offer(*TWICE, t="t2"), decline("manifest_invalid", transfer_id="t2"), {"asked": 0})
 acceptor("a_proof_is_never_ignored", "§4.3", meet(caps=["token"]), offer(A, auth=PROOF), decline("token_invalid", transfer_id="t1"), {"asked": 0}, NOTHING)
 acceptor("a_file_over_the_senders_own_cap", "§4.5", meet(limits={"max_file_bytes": 4}), offer(A), decline("too_large", transfer_id="t1"), {"asked": 0})
 acceptor("more_items_than_the_limit", "§4.5", meet(limits={"max_items_per_page": 1}), offer(A, B), BROKEN, {"asked": 0})
@@ -177,6 +179,7 @@ acceptor(
 acceptor("a_second_stream_for_one_file", "§7.1", meet(), offer(A, B), accept("1", "2"), stream("1"), {"has_file": {"a.txt": TEXT}}, stream("1", end="open"), stopped(), stream("2"), complete(_1="saved", _2="saved"))
 acceptor("a_sender_that_cannot_go_on", "§7.6", meet(), offer(A, file("2", "big", 300_000)), accept("1", "2"), stream("2", BIG, send=200_000), stream("1"), complete(_1="saved", _2=NOT_RECEIVED), IN_A)
 acceptor("a_file_that_never_comes", "§3.4", meet(), offer(A, B), accept("1", "2"), stream("1"), {"silence": 60}, complete(_1="saved", _2=NOT_RECEIVED), IN_A)
+acceptor("a_session_where_nothing_starts", "§3.4", meet("b"), meet(), offer(A), decline("user_declined", transfer_id="t1"), {"silence": 30}, {"on": "b", "closed": 0}, DONE, person="no")
 
 # Cancel (§6.7).
 acceptor("a_cancel_before_the_answer_is_not_answered", "§6.7", meet(), offer(A), {"asked": 1}, say("progress", transfer_id="t1", phase="waiting_consent"), cancel(), {"on": "a", "closed": True}, NOTHING, person="waits")
@@ -838,6 +841,7 @@ def check(state, items=None, on="a2", **pages):
 
 acceptor("a_result_outlives_a_crash", "§9.3", SAVED, meet("a2", caps=CHECKS), check("ended", saved("1")), IN_A)
 acceptor("what_a_crash_cut_short_is_unknown", "§9.3", meet(), offer(A, file("2", "big", 300_000), **D), accept("1", "2"), stream("1"), {"has_file": {"a.txt": TEXT}}, stream("2", BIG, send=250_000, end="open"), {"unfinished": 1}, {"restart": True}, meet("a2", caps=CHECKS), check("ended", [*saved("1"), {"id": "2", "status": "unknown"}]), IN_A)
+acceptor("an_unknown_item_is_taken_again", "§9.4", CUT[:-1], {"restart": True}, meet("a2", caps=CHECKS), check("ended", [{"id": "1", "status": "unknown"}]), offer(CUT_FILE, t="t2", on="a2", **D), hear("accept", "a2", transfer_id="t2", items=[{"id": "1"}]), stream("1", BIG, t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), IN_BIG, {"file_count": 1})
 # The second offer may also be declined as `busy`, so what it hears is left open.
 acceptor(
     "two_attempts_at_once_save_one_copy", "§9.4",
