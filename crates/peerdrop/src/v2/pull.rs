@@ -18,7 +18,7 @@ use super::{Auth, Close, Message, Offer, Session, capability};
 use crate::client::FetchOptions;
 use crate::control::{Cancel, Error, Events};
 use crate::receive::{Destination, ReceiveReport};
-use crate::serve::{Accepted, Host, Incoming, PROMPT};
+use crate::serve::{Accepted, Host, Incoming, PROMPT, Slot};
 use crate::state::{State, lock};
 use crate::token::{Operation, Secret, new_id};
 use crate::wire::{DeclineReason, Item, Profile, valid_id};
@@ -135,14 +135,14 @@ impl Session {
         };
         let paths = self.conn.paths();
         let nearby = paths.iter().any(|path| is_local(path.remote_addr()));
-        let known = AtomicBool::new(true);
+        let slot = Slot::alone();
         let mut serving = Serving {
             conn: &self.conn,
             control: &mut self.control,
             streams: Streams::new(&self.conn),
             me: &self.me,
             host: &host,
-            known: &known,
+            slot: &slot,
             number: self.number.clone(),
             nearby: watch::channel(nearby).1,
             route: &self.ours,

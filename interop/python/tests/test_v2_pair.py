@@ -286,6 +286,10 @@ def test_an_unpaired_peer_stays_out_where_strangers_may_ask(tmp_path):
         assert (await push(guest.peer, host.link, text="hi"))["declined"] == "unauthorized"
         assert (await guest.peer.push(host.link, [], text="hi"))["declined"] == "unauthorized"
         assert not host.asked
+        assert await probe(guest.peer, host.link) is None
+        stranger = await Device("stranger", tmp_path / "stranger").start()
+        assert await probe(stranger.peer, host.link)
+        await stranger.stop()
         known = host.peer.trust.peer(guest.peer.id)
         assert known["trust"] == "revoked" and known["revoked"] >= known["paired"]
         await host.stop()

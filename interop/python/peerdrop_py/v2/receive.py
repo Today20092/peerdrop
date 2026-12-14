@@ -101,15 +101,14 @@ class Serving:
     async def run(self):
         first = await self.control.hear(frames.FIRST_MESSAGE)
         if first["type"] == "probe":
-            # shortcut: shows itself to paired peers alone; to strangers too once v2 peers find each
-            # other on the local network (#12).
-            if self.peer.trust.paired(self.from_id):
+            visible = self.peer.inbox and self.peer.open_to(self.from_id)
+            if visible or self.peer.trust.paired(self.from_id):
                 return await self.control.say(hello.profile_of(self.peer.about))
             return await self.control.say({"type": "refused", "reason": "not_discoverable"})
         if first["type"] != "hello":
             raise Malformed("no hello")
         no_route = {"type": "decline", "reason": "route_policy"}
-        # Without labels, as a probe gets none either (§4.1).
+        # Without labels: who wants them sends a probe (§4.1).
         ours = hello.ours(route_policy=self.peer.route_policy)
         if self.peer.short_code:
             ours = meet.greeting(ours)

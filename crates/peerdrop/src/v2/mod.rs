@@ -11,6 +11,7 @@
 //! | `hello` | §4.1 greeting |
 //! | `capability` | §4.3 the registry, and which of it this peer implements |
 //! | `negotiated` | §4.3 to §5.2 what both `hello`s make, §4.4 fail closed |
+//! | `profile` | §10.2 the answer to a `probe` |
 //! | `identity` | §8.1 fingerprints, §4.1 labels fit to show |
 //! | `session` | §4.2 control stream 0 |
 //! | `limits` | §4.5 |
@@ -134,6 +135,8 @@ pub use source::from_text;
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use streams::UNFINISHED;
 pub use token::{Direction, Proof, token_id};
 pub use trust::{PairAs, PairedPeer, Trust};
 

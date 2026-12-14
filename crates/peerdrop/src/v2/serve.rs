@@ -1,7 +1,6 @@
 //! The side that was connected to: greets, and receives what is offered.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iroh::endpoint::Connection;
@@ -23,7 +22,7 @@ use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, un
 use crate::counted::Counted;
 use crate::delivery::{Key, Record, Reservation, Side};
 use crate::receive::{Destination, ReceiveReport, Received};
-use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path, revoked};
+use crate::serve::{Accepted, Host, Incoming, PROMPT, Slot, TURN, find_local_path, revoked};
 use crate::state::State;
 use crate::token::{Operation, Token};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
@@ -32,12 +31,12 @@ use crate::wire::{self, DeclineReason, ItemResult, Status};
 /// a question.
 const OFFERS: usize = 64;
 
-/// Serves `conn`, and sets `known` once the host took an offer from this peer.
+/// Serves `conn`, and keeps its slot once the host took an offer from this peer.
 pub(crate) async fn serve(
     conn: Connection,
     me: &str,
     host: &dyn Host,
-    known: &AtomicBool,
+    slot: &Slot,
     nearby: watch::Receiver<bool>,
     route: &Ours,
 ) -> Result<(), Error> {
@@ -49,7 +48,7 @@ pub(crate) async fn serve(
         streams: Streams::new(&conn),
         me,
         host,
-        known,
+        slot,
         number: None,
         nearby,
         route,
@@ -74,7 +73,7 @@ pub(super) struct Serving<'a> {
     /// This endpoint's own id, which token proofs bind.
     pub(super) me: &'a str,
     pub(super) host: &'a dyn Host,
-    pub(super) known: &'a AtomicBool,
+    pub(super) slot: &'a Slot,
     /// What the people may compare, once this peer proved that it knows the
     /// host's code (§11.2).
     pub(super) number: Option<String>,
@@ -214,7 +213,7 @@ impl Serving<'_> {
         if !self.route.honours(&theirs) {
             return self.decline(None, DeclineReason::RoutePolicy).await;
         }
-        // Without labels, as a `probe` gets none either (§4.1).
+        // Without labels: who wants them sends a `probe` (§4.1).
         let mut ours = Hello::ours(None);
         if self.host.short_code() {
             ours.capabilities.push(capability::X_SHORT_CODE.into());
@@ -237,6 +236,7 @@ impl Serving<'_> {
         // Only the first thing after the `hello`s, and once.
         let may_pair = negotiated.has(capability::X_PAKE_PAIR);
         let mut may_meet = may_pair || negotiated.has(capability::X_SHORT_CODE);
+        let questions = self.slot.questions();
         while seen.len() < OFFERS {
             let first = std::mem::take(&mut may_meet);
             let message = match self.control.reply().await {
@@ -246,11 +246,18 @@ impl Serving<'_> {
                     let Some((extension, number)) = met.await? else {
                         return self.decline(None, DeclineReason::Unauthorized).await;
                     };
-                    self.known.store(true, Ordering::Relaxed);
+                    self.slot.keep();
                     if extension == capability::X_PAKE_PAIR {
                         let number = Some(number);
-                        return pair::answer(self.conn, self.control, self.host, number, None)
-                            .await;
+                        return pair::answer(
+                            self.conn,
+                            self.control,
+                            self.host,
+                            questions,
+                            number,
+                            None,
+                        )
+                        .await;
                     }
                     self.number = Some(number);
                     continue;
@@ -261,7 +268,15 @@ impl Serving<'_> {
                         return self.decline(None, DeclineReason::Unauthorized).await;
                     }
                     let theirs = Some(theirs);
-                    return pair::answer(self.conn, self.control, self.host, None, theirs).await;
+                    return pair::answer(
+                        self.conn,
+                        self.control,
+                        self.host,
+                        questions,
+                        None,
+                        theirs,
+                    )
+                    .await;
                 }
                 Ok(message @ (Message::Offer(_) | Message::Fetch(_))) => message,
                 // Late word on what was just declined (§6.2).
@@ -305,16 +320,14 @@ impl Serving<'_> {
         Ok(())
     }
 
-    /// shortcut: shows itself to paired peers alone; ask the host about
-    /// strangers too once v2 peers find each other on the local network (#12).
     async fn probe(&mut self) -> Result<(), Error> {
+        let nearby = find_local_path(&mut self.nearby).await;
         let peer = self.conn.remote_id().to_string();
-        let shown = match self.host.state().paired(&peer)? {
-            Some(_) => {
-                let nearby = find_local_path(&mut self.nearby).await;
-                self.host.profile(&peer, nearby)
-            }
-            None => None,
+        // One that was unpaired is kept out, also where a stranger is not.
+        let trusted = self.host.state().peer(&peer)?;
+        let shown = match trusted.is_some_and(|p| p.trust == Trust::Revoked) {
+            true => None,
+            false => self.host.profile(&peer, nearby),
         };
         let answer = match shown {
             Some(profile) => Message::Profile(Hello::ours(Some(&profile)).into()),
@@ -367,6 +380,12 @@ impl Serving<'_> {
         Ok(Ok(known.filter(|p| !revoked(p))))
     }
 
+    /// Whether nothing lets the peer in but a person's answer. What this side
+    /// asked for itself is no stranger's either.
+    pub(super) fn stranger(&self, token: Option<&Token>, paired: Option<&PairedPeer>) -> bool {
+        !self.fetching && self.number.is_none() && token.is_none() && paired.is_none()
+    }
+
     /// Why `token` is no good any more: it may have gone, or run out, while
     /// something was waited for.
     pub(super) fn gone(
@@ -401,14 +420,23 @@ impl Serving<'_> {
         }
         let state = self.host.state().clone();
         // It could not be taken in the end, so nothing of it is kept.
-        if let Err(reason) = self.trust(&negotiated.peer().to_string(), token.as_ref())? {
-            return Ok(Handled::Declined(reason));
-        }
+        let peer = negotiated.peer().to_string();
+        let paired = match self.trust(&peer, token.as_ref())? {
+            Ok(paired) => paired,
+            Err(reason) => return Ok(Handled::Declined(reason)),
+        };
+        // As for the questions: one whose offer was taken before is no stranger.
+        let before = state.record(&Key::new(Side::Receiver, &peer, first.delivery()))?;
+        let stranger = before.is_none() && self.stranger(token.as_ref(), paired.as_ref());
+        let place = stranger.then(|| state.manifests_of_strangers.try_acquire());
+        let Ok(_place) = place.transpose() else {
+            return Ok(Handled::Declined(DeclineReason::Busy));
+        };
         let Ok(_room) = state.manifests.clone().try_acquire_owned() else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
         // An attempt that broke off, and did not notice, may still write.
-        let name = Pages::name(&negotiated.peer().to_string(), &first, &manifest);
+        let name = Pages::name(&peer, &first, &manifest);
         let Some(_turn) = state.attempt(&Key::pages(&name), TURN).await else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
@@ -528,7 +556,7 @@ impl Serving<'_> {
         };
         if paired.is_some() {
             // Strangers can't push it out.
-            self.known.store(true, Ordering::Relaxed);
+            self.slot.keep();
         }
         let key = Key::new(Side::Receiver, &peer, offer.delivery());
         let Some(_turn) = state.attempt(&key, TURN).await else {
@@ -578,7 +606,16 @@ impl Serving<'_> {
                 token: token.as_ref(),
                 paired: paired.as_ref(),
             };
-            match self.take(offer, negotiated, ways, &mut take, &here).await? {
+            // One whose offer was taken before is no stranger.
+            let stranger = known.is_none() && self.stranger(token.as_ref(), paired.as_ref());
+            let question = match self.slot.questions().ask(stranger) {
+                Ok(question) => question,
+                Err(reason) => return Ok(Handled::Declined(reason)),
+            };
+            let taking = self.take(offer, negotiated, ways, &mut take, &here);
+            let asked = taking.await?;
+            drop(question);
+            match asked {
                 Asked::Yes(accepted) => Some(accepted),
                 Asked::No(reason) => return Ok(Handled::Declined(reason)),
                 Asked::Withdrawn => return Ok(Handled::Over),
@@ -598,7 +635,7 @@ impl Serving<'_> {
             inner: &*accepted.destination,
             allowance: reserved.as_ref().and_then(Reservation::allowance),
         });
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         let (cancel, events) = match &accepted {
             Some(accepted) => (accepted.cancel.clone(), accepted.events.clone()),
             None => (Cancel::never(), Events::default()),
@@ -725,7 +762,7 @@ impl Serving<'_> {
         };
         let token = proof.check(auth, self.host.state())?;
         // Strangers can't push out one who waits for a person's answer.
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         Ok(Some(token))
     }
 

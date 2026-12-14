@@ -172,7 +172,13 @@ async fn open(home: &Home, args: &ServeArgs) -> Result<(Node, Option<Nearby>, Li
         None => home::start(home.key()?, &args.network, None).await?,
     };
     let nearby = match args.inbox {
-        Some(_) => Some(node.nearby(true)?),
+        // A code is found only here.
+        Some(_) if args.experimental_code => Some(node.nearby(true)?),
+        // Its link still works where the system allows no multicast.
+        Some(_) => node
+            .nearby(true)
+            .inspect_err(|error| eprintln!("others can't find this device nearby: {error}"))
+            .ok(),
         None => None,
     };
     let link = node.link(Mode::Push, None).await;

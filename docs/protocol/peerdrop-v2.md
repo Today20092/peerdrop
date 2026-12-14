@@ -899,6 +899,13 @@ A path is on the **local network** if it is direct, and its remote address is lo
 
 A receiver bounds the work that strangers can cause, before they prove anything: handshakes at once, open prompts, and streams with an unfinished header. Peers it knows still get through.
 
+- **Handshakes:** nobody has proved a key yet, so no peer is known. Keep a fixed number, and when there are more, end the oldest one of the address that has the most. Refusing new ones instead lets a few that never end lock everyone out. Connections of strangers make room in the same way. Count an IPv6 address by its first 64 bits.
+- **Prompts:** strangers share a fixed number, and the next one gets `"busy"`. One that holds a token, or that goes on with a delivery that was accepted before, does not count.
+- **Offers in pages** (§6.5): strangers get only a part of the places, until their offer has an answer.
+- **Headers:** bound the data streams that the other peer may have open.
+
+The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts, 8 streams, and 8 offers in pages, 4 of them for strangers.
+
 ### 9.2 Writing files
 
 1. **Reserve first.** Before `accept`, the receiver reserves what it will write: the accepted sizes, plus proofs (§7.5), plus any second copy, less the bytes of partial files that it has **verified**. The length of a sparse file is not proof of its contents. A file that starts again from `0` needs all its room again. Transfers that share a drive share one budget. Too little room: `"storage_full"`, or accept fewer items. Every end of a transfer frees its room. Free space that the system cannot report is no reason to decline.
@@ -1057,7 +1064,11 @@ Optional. A peer that shows itself advertises with DNS-SD over mDNS:
 - **TXT:** `user-data=v=2 rev=<r>`: the major version, and up to 8 characters that change when the labels or capabilities change. `relay=<url>` is optional and follows the route policy. `slot=<n>` belongs to the experiment of §11.2. Readers ignore parts they do not know.
 - **No names in the clear:** no label of a person or device is in these records.
 
-One peer is one `EndpointId`, however many addresses and interfaces announce it. Dial its local addresses first.
+A peer that speaks version 1 too has the same one record, with the newest version that it speaks. A link-local IPv6 address comes without a zone, so a reader tries it on each of its local networks.
+
+One peer is one `EndpointId`, however many addresses and interfaces announce it. Dial its local addresses first: those on a network that this device is attached to (§9.1).
+
+**Without mDNS** (a network that blocks multicast, a system that does not permit it, or a hotspot that a phone opens), a link with an `a=` or `h=` hint is enough, as text or as a QR code. It needs no internet.
 
 **`probe`** asks such a peer for its labels. It is alone on its connection: the initiator opens control stream 0, sends `probe` without any `hello`, reads one answer and closes with code `0`. A `probe` after a `hello`, or the reverse, is malformed.
 
