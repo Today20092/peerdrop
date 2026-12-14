@@ -218,7 +218,7 @@ Give the agent the name of a link file, not the link. The command refuses a secr
 python scripts/package.py
 ```
 
-It needs Rust, a C compiler and Python 3.11, and writes an archive for the system it runs on to `dist`, with the checksum beside it. Inside are the program, the skill that belongs to it, and the licences. Then it unpacks the archive in an empty folder and runs the commands of this guide with it, as two new users. It does this over the normal network, so the computer needs an address there.
+It needs Rust, a C compiler and Python 3.12, and writes an archive for the system it runs on to `dist`, with the checksum beside it. Inside are the program, the skill that belongs to it, and the licences. Then it unpacks the archive in an empty folder and runs the commands of this guide with it, as two new users. It does this over the normal network, so the computer needs an address there.
 
 Commit first and add `--twice`, and it builds the commit again in another folder and compares every byte. The same commit gives the same archive if the rest is the same too: the Rust version, the linker and system libraries, and the Python version, which compresses the archive. It prints the commit and the Rust version. Another Python may pack the same program into another archive.
 

@@ -34,6 +34,8 @@ echo "== build a separate program on the library"
 mkdir -p program/src
 {
   printf '[package]\nname = "peerdrop-clean-room"\nversion = "0.0.0"\nedition = "2024"\n\n'
+  # Cargo would join it to a workspace in a folder above, if there is one.
+  printf '[workspace]\n\n'
   sed -n '/^```toml$/,/^```$/{/^```/!p;}' "$here/crates/peerdrop/README.md" |
     sed "s|https://github.com/Today20092/peerdrop|$repo|; s|COMMIT|$rev|"
 } > program/Cargo.toml

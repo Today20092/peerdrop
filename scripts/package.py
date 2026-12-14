@@ -1,6 +1,6 @@
 """Build the release archive for this system, with its checksum, and try it as a new user would.
 
-    python scripts/package.py            # needs cargo and Python 3.11
+    python scripts/package.py            # needs cargo and Python 3.12
     python scripts/package.py --twice    # also build it again elsewhere, and compare every byte
 
 Writes peerdrop-VERSION-SYSTEM.zip (Windows) or .tar.gz, and the same name with .sha256, to `dist`.
@@ -96,10 +96,8 @@ def unpack(archive, into):
     checksum, name = pathlib.Path(f"{archive}.sha256").read_text().split()
     if (name, checksum) != (archive.name, hashlib.sha256(archive.read_bytes()).hexdigest()):
         sys.exit(f"{archive} does not match its checksum")
-    if archive.suffix == ".zip":
-        shutil.unpack_archive(archive, into)
-    else:
-        shutil.unpack_archive(archive, into, filter="data")
+    safely = {} if archive.suffix == ".zip" else {"filter": "data"}
+    shutil.unpack_archive(archive, into, **safely)
     [folder] = into.iterdir()
     return folder
 
