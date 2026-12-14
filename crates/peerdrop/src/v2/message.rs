@@ -1,10 +1,14 @@
 //! Every control message this peer knows (§3). The type of a capability it does
-//! not have is as malformed as an unknown one (§4.3), so it is not here.
+//! not have is as malformed as an unknown one (§4.3), so it is not here. One that
+//! only the other peer lacks is refused by `session`.
 
 use serde::{Deserialize, Serialize};
 
 use super::frame::code;
-use super::{Accept, Cancel, Complete, Decline, Hello, Offer, PakeConfirm, PakeShare, Progress};
+use super::{
+    Accept, Cancel, Complete, Decline, Hello, Offer, PakeConfirm, PakeShare, Pause, Progress,
+    capability,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -16,6 +20,7 @@ pub enum Message {
     Accept(Accept),
     Decline(Decline),
     Progress(Progress),
+    Pause(Pause),
     Cancel(Cancel),
     Complete(Complete),
     /// Only with an experiment of §11.2. Elsewhere it is out of place.
@@ -47,6 +52,20 @@ impl Message {
         matches!(self, Self::Offer(_) | Self::Accept(_) | Self::Complete(_))
     }
 
+    /// The capabilities without which it is malformed (§4.3). A proof in an
+    /// `offer` is not one of them: it has an answer.
+    #[must_use]
+    pub fn needs(&self) -> Vec<&'static str> {
+        let pause = match self {
+            Self::Pause(_) => true,
+            Self::Cancel(cancel) => cancel.item_ids.is_some(),
+            _ => false,
+        };
+        let needs = [(capability::PAUSE, pause)];
+        let needs = needs.iter().filter(|(_, needed)| *needed);
+        needs.map(|(name, _)| *name).collect()
+    }
+
     /// Whether it keeps the rules that its types do not hold.
     pub(crate) fn valid(&self) -> bool {
         match self {
@@ -56,6 +75,7 @@ impl Message {
             Self::Accept(accept) => accept.valid(),
             Self::Decline(decline) => decline.valid(),
             Self::Progress(progress) => progress.valid(),
+            Self::Pause(pause) => pause.valid(),
             Self::Cancel(cancel) => cancel.valid(),
             Self::Complete(complete) => complete.valid(),
             Self::PakeShare(share) => share.valid(),
