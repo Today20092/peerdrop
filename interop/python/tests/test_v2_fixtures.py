@@ -2,9 +2,13 @@
 
 import asyncio
 import json
+import os
 import struct
+import subprocess
 
 import pytest
+from peerdrop_py import peer as shared
+from peerdrop_py import rules
 from peerdrop_py.rules import Malformed
 from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, route
 from peerdrop_py.v2 import link as links
@@ -213,20 +217,83 @@ def test_paths():
     assert not fine("a", "unknown")
 
 
-@pytest.mark.parametrize(
-    "one, other, wrong",
-    [
-        (("file", "a"), ("file", "a"), True),
-        (("file", "a"), ("file", "a/b"), True),
-        (("dir", "x/a/b"), ("file", "x/a"), True),
-        (("dir", "a"), ("file", "a/b"), False),
-        (("file", "a"), ("file", "A"), False),
-        (("file", "a"), ("file", "ab/c"), False),
-    ],
-)
-def test_contradictions(one, other, wrong):
-    items = [{"kind": kind, "path": path} for kind, path in (one, other)]
-    assert offer.contradicts_itself(items) == wrong
+def test_contradictions():
+    for key, wrong in ("contradictions", True), ("no_contradictions", False):
+        for pair in PATHS[key]:
+            items = [{"kind": kind, "path": path} for kind, path in pair]
+            assert offer.contradicts_itself(items) == wrong, pair
+            assert offer.contradicts_itself(items[::-1]) == wrong, pair
+
+
+@pytest.mark.parametrize("pair", PATHS["same_place"] + PATHS["file_and_folder"], ids=ascii)
+@pytest.mark.parametrize("turn", [1, -1])
+def test_two_names_for_one_place(tmp_path, pair, turn):
+    paths = pair[::turn]
+    for n, name in enumerate(rules.without_clashes(paths)):
+        part = tmp_path / f"part{n}"
+        part.write_text(paths[n], "utf-8")
+        shared.Peer._move(part, tmp_path, name)
+    saved = [p.read_text("utf-8") for p in tmp_path.rglob("*") if p.is_file()]
+    assert sorted(saved) == sorted(paths)
+
+
+def test_chosen_names(tmp_path):
+    for number, case in enumerate(PATHS["roots"]):
+        chosen = [tmp_path / str(number) / name for name in case["chosen"]]
+        for path in chosen:
+            (path.parent if path.suffix else path).mkdir(parents=True, exist_ok=True)
+            if path.suffix:
+                path.touch()
+        items, _ = shared.collect(chosen)
+        assert [i["path"] for i in items] == case["offered"]
+
+
+def test_a_name_that_is_not_unicode_is_reported(tmp_path, monkeypatch):
+    # What Python makes of such bytes on POSIX, and of half a surrogate pair on Windows.
+    names = [bytes.fromhex(h).decode("utf-8", "surrogateescape") for h in PATHS["not_unicode_hex"]]
+    for name in names:
+        monkeypatch.setattr(os, "walk", lambda path, name=name: [(path, [], [name])])
+        with pytest.raises(ValueError, match="not Unicode"):
+            shared.collect([tmp_path])
+
+
+def test_a_path_too_long_for_windows():
+    for prefix in "", "\\\\?\\":
+        assert not [c for c in PATHS["windows_fits"] if rules.too_long(prefix + c["root"], c["path"])]
+        assert all(rules.too_long(prefix + c["root"], c["path"]) for c in PATHS["windows_too_long"])
+
+
+def lead(at, to):
+    """A folder that leads elsewhere. A junction needs no rights, unlike a symlink."""
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", at, to], check=True, capture_output=True)
+    else:
+        at.symlink_to(to)
+
+
+def test_no_link_leads_outside(tmp_path):
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    lead(root / "docs", outside)
+    part = root / "part"
+    part.write_text("x")
+    shared.Peer._move(part, root, "docs/a")
+    assert (root / "docs (2)" / "a").read_text() == "x"
+    lead(root / rules.PARTIALS, outside)
+    with pytest.raises(OSError):
+        shared.partials_in(root)
+    (outside / "a").write_text("secret")
+    with pytest.raises(OSError):
+        shared.still_there(root / "docs" / "a")
+    assert os.listdir(outside) == ["a"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the mark of Windows")
+def test_a_file_is_marked(tmp_path):
+    (tmp_path / "part").write_text("x")
+    shared.Peer._move(tmp_path / "part", tmp_path, "setup.exe")
+    assert "ZoneId=3" in open(f"{tmp_path / 'setup.exe'}:Zone.Identifier").read()
 
 
 # --- links (§10.1) ---

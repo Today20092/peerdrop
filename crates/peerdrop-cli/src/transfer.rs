@@ -13,7 +13,7 @@ use peerdrop::token::new_id;
 use peerdrop::wire::{DeviceKind, ItemResult, Offer, Profile, Status};
 use peerdrop::{
     Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery, FolderOptions,
-    Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, from_paths,
+    LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, from_paths,
     from_reader, from_text, v2,
 };
 use serde_json::json;
@@ -157,7 +157,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     home.save(&record)?;
     let mut reply = run_send(home, record, once, false, &args.trying).await?;
     if !skipped.is_empty() {
-        let skipped: Vec<_> = skipped.iter().map(|p| p.display().to_string()).collect();
+        let skipped: Vec<_> = skipped.iter().map(ToString::to_string).collect();
         reply = reply.with("left_out", skipped);
     }
     Ok(reply)
@@ -692,6 +692,9 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     reply = resumed(reply, &peer.kept);
     if let Some((_, delivery)) = &*lock(&offered) {
         reply = reply.with("saved", saved(delivery));
+        if delivery.unmarked() {
+            reply = reply.with("unmarked", true);
+        }
     }
     finish(
         home,
@@ -878,7 +881,7 @@ fn outcomes(record: &Record, results: &[ItemResult]) -> (Vec<reply::Ended>, bool
 }
 
 /// What a record sends, and what was left out of it.
-fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<PathBuf>)> {
+fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<LeftOut>)> {
     let mut items = Vec::new();
     let mut skipped = Vec::new();
     if !record.paths.is_empty() {
