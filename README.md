@@ -63,7 +63,7 @@ The reply says `"state": "arrived"` once the receiver has checked and saved ever
 
 If you write your own, implement one role first. Check its exact messages against the fixtures, then exchange files with a separate program.
 
-Version 2 is planned and isn't available yet. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
+Version 2 is a draft: only its baseline works so far, with `peerdrop send --protocol 2`. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
 
 ## Contribute
 
@@ -79,6 +79,7 @@ From `interop/python`, run the Python tests, then the cross-language tests with 
 ```sh
 uv run --frozen pytest
 uv run --frozen python live.py --peer PATH
+uv run --frozen python live_v2.py --peer PATH
 ```
 
 A change to the wire format needs the rule, language-neutral fixtures and observable results in both implementations. Keep v1 compatible, or use a separate experimental binding.

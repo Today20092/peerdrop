@@ -1,0 +1,275 @@
+"""Live checks of /peerdrop/2 on one machine, between this implementation and another program.
+
+    uv run python live_v2.py --peer PATH_TO_PEERDROP
+
+Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
+a token that the other side can't check, and streams that break the rules. The own side runs in
+this process, the other one as separate processes. `live.py` has the checks of version 1.
+"""
+
+import asyncio
+import os
+import secrets
+import subprocess
+import sys
+from contextlib import suppress
+
+import live
+from blake3 import blake3
+from iroh import iroh_ffi as iroh
+from live import check, digests, exe, exe_serves, exe_token, same, until
+from peerdrop_py import rules
+from peerdrop_py.peer import Peer
+from peerdrop_py.v2 import frames, hello
+from peerdrop_py.v2.data import Header
+from peerdrop_py.v2.send import push
+from peerdrop_py.v2.session import Control
+
+RICH = {
+    "capabilities": ["multi_transfer", "pause", "bao_ranges", "paged_manifest", "token", "fetch",
+                     "delivery", "x-preview"],
+    "challenge": "5f" * 32,
+    "limits": hello.OURS | {"max_concurrent_transfers": 4},
+}  # fmt: skip
+
+
+class ItCanDoMore:
+    """Own hellos claim every capability meanwhile. One case runs at a time."""
+
+    def __enter__(self):
+        self.ours = hello.ours
+        hello.ours = lambda about=None: self.ours(about) | RICH
+
+    def __exit__(self, *_):
+        hello.ours = self.ours
+
+
+def ends(out):
+    return {i["path"]: i["status"] for i in out["items"]}
+
+
+class Person:
+    """Answers what the other program asks, each question once."""
+
+    def __init__(self, home, serve):
+        self.home, self.serve, self.heard = home, serve, 0
+
+    def questions(self):
+        return [e for e in self.serve.lines() if e.get("event") == "asked"]
+
+    async def says(self, word):
+        await asyncio.to_thread(until, lambda: len(self.questions()) > self.heard, "a question")
+        id = self.questions()[self.heard]["id"]
+        self.heard += 1
+        return (await asyncio.to_thread(exe(self.home, word, id).wait)).code
+
+
+def partial_bytes(folder):
+    return live.bytes_under(folder / rules.PARTIALS) if folder.exists() else 0
+
+
+def without_a_token(peer):
+    addrs = peer.endpoint.addr().direct_addresses()
+    return rules.Link(peer.id, "push", [], addrs, None)
+
+
+async def own_dials_the_peer():
+    into = live.WORK / "v2-exe-in"
+    serve = await asyncio.to_thread(exe_serves, "v2-exe-r", "--inbox", into)
+    person = Person("v2-exe-r", serve)
+    link = rules.parse_link(serve.lines()[0]["link"])
+    me = await Peer.open(live.WORK / "v2-own-s")
+
+    async def send(word, **what):
+        sending = asyncio.create_task(push(me, link, **what))
+        await person.says(word)
+        return await sending
+
+    out = await send("approve", paths=[live.ALBUM])
+    good = set(ends(out).values()) == {"saved"} and digests(into) == digests(live.ALBUM.parent)
+    check("v2: own -> peer, a folder", good, out if not good else "")
+    with ItCanDoMore():
+        out = await send("approve", text="hi")
+    good = ends(out) == {"message.txt": "saved"} and (into / "message.txt").read_text() == "hi"
+    check("v2: own -> peer, a text, and own can do more", good, out)
+    with open(live.ALBUM / "a" / "ten.bin", "rb", buffering=0) as pipe:
+        out = await send("approve", pipe=("pipe.bin", pipe))
+    good = (into / "pipe.bin").read_bytes() == (live.ALBUM / "a" / "ten.bin").read_bytes()
+    check("v2: own -> peer, a length nobody knows", good and ends(out) == {"pipe.bin": "saved"})
+    with open(os.devnull, "rb", buffering=0) as pipe:
+        out = await send("approve", pipe=("nothing", pipe))
+    good = (into / "nothing").read_bytes() == b"" and ends(out) == {"nothing": "saved"}
+    check("v2: own -> peer, a pipe of zero bytes", good)
+    before = digests(into)
+    out = await send("decline", text="no")
+    check("v2: own -> peer, the peer declines", out.get("declined") == "user_declined", out)
+
+    for who in ("own", "the peer"):
+        reader, writer = os.pipe()
+        os.write(writer, b"x" * 4000)  # and then it says nothing more
+        sender = await Peer.open(live.WORK / f"v2-cancel-{who[:3]}")
+        pipe = open(reader, "rb", buffering=0)
+        sending = asyncio.create_task(push(sender, link, pipe=("endless", pipe), delivery="endless"))
+        await person.says("approve")
+        await asyncio.to_thread(until, lambda: partial_bytes(into), "the first bytes")
+        if who == "own":
+            sender.cancel()
+        else:
+            await asyncio.to_thread(exe("v2-exe-r", "cancel", "endless").wait)
+        out = await sending
+        os.close(writer)
+        good = out["cancelled"] and ends(out) == {"endless": "cancelled"} and digests(into) == before
+        check(f"v2: own -> peer, {who} cancels", good and not partial_bytes(into), out)
+        await sender.endpoint.close()
+
+    secret = await asyncio.to_thread(exe_token, "v2-exe-r", "--into", into)
+    asked = len(person.questions())
+    out = await push(me, rules.parse_link(secret.read_text()), text="secret")
+    good = "token" in out.get("error", "") and ends(out) == {"message.txt": "not_delivered"}
+    nothing = len(person.questions()) == asked and digests(into) == before
+    check("v2: own -> peer, a token stops it before the offer", good and nothing, out.get("error"))
+
+    await break_the_rules(me, link, person)
+    check("v2: none of the broken ones was saved", digests(into) == before)
+    await me.endpoint.close()
+    serve.stop()
+
+
+async def break_the_rules(me, link, person):
+    async def attempt(what, want, stream=None, raw=b"", **greeting):
+        conn = await me._connect(link, frames.ALPN)
+        control = Control(await conn.open_bi())
+        await control.say(hello.ours() | greeting)
+        got = None
+        with suppress(rules.Lost):
+            await control.hear(10)
+            control.limits = hello.frame_limits(hello.OURS)
+            if raw:
+                await control._send.write_all(raw)
+            if stream:
+                item = {"id": "1", "kind": "file", "path": "broken", "size": 4}
+                transfer = secrets.token_hex(16)
+                await control.say({"type": "offer", "transfer_id": transfer, "items": [item]})
+                await person.says("approve")
+                await control.hear(10)
+                out = await conn.open_uni()
+                with suppress(iroh.IrohError):
+                    await out.write_all(stream(transfer))
+                    await out.finish()
+            message = await control.hear(10)
+            got = message["type"], message["items"][0].get("reason")
+        if got is None:
+            async with asyncio.timeout(10):
+                # "closed by peer: why (code 1)"
+                got = "closed", int((await conn.closed()).rstrip(")")[-1])
+        control.drop()
+        conn.close(0, b"")
+        check(f"v2: the peer about {what}", got == want, got)
+
+    broken = "closed", frames.PROTOCOL_ERROR
+
+    def stream(body=b"good", digest=None, flags=0, mode=0):
+        def build(transfer):
+            head = bytearray(Header(transfer, "1", 0, 4).encode())
+            head[4:6] = mode, flags
+            return bytes(head) + body + (digest or blake3(b"good").digest())
+
+        return build
+
+    await attempt("a wrong digest", ("complete", "hash_mismatch"), stream(digest=bytes(32)))
+    await attempt("a body that is too short", ("complete", "not_received"), stream(b"g", b" "))
+    await attempt("flags", broken, stream(flags=1))
+    await attempt("a mode that does not exist", broken, stream(mode=2))
+    await attempt("a frame over the limit", broken, raw=(2_097_153).to_bytes(4, "big"))
+    await attempt("another version's number", broken, protocol=1)
+
+
+async def the_peer_dials_own():
+    into = live.WORK / "v2-own-in"
+    own = await Peer.open(live.WORK / "v2-own-r", True)
+    asked, answers = [], []
+
+    async def ask(offer):
+        asked.append(offer)
+        answer = answers.pop(0)
+        return answer(offer) if callable(answer) else answer
+
+    own.inbox, own.ask = into, ask
+    serving = asyncio.create_task(own.serve())
+    open_link, secret_link = live.WORK / "v2-own.link", live.WORK / "v2-own-secret.link"
+    open_link.write_text(rules.format_link(without_a_token(own)))
+    secret_link.write_text(rules.format_link(own.issue("push", into)))
+
+    def send(*what, link=open_link, **kw):
+        return exe("v2-exe-s", "send", *what, "--to", link, "--local", "--protocol", "2", **kw)
+
+    async def sent(answer, *what, **kw):
+        answers.append(answer)
+        run = send(*what, **kw)
+        await asyncio.to_thread(run.wait)
+        return run
+
+    same("v2: peer -> own, a folder", live.ALBUM, into, await sent(True, live.ALBUM))
+    with ItCanDoMore():
+        run = await sent(True, "--text", "hi")
+    good = run.code == 0 and (into / "message.txt").read_text() == "hi"
+    check("v2: peer -> own, a text, and own can do more", good, run.text() if not good else "")
+    ten = live.ALBUM / "a" / "ten.bin"
+    with open(ten, "rb") as pipe:
+        run = await sent(True, "--stdin", "pipe.bin", stdin=pipe)
+    good = run.code == 0 and (into / "pipe.bin").read_bytes() == ten.read_bytes()
+    check("v2: peer -> own, a length nobody knows", good, run.text() if not good else "")
+    run = await sent(True, "--stdin", "nothing")
+    good = run.code == 0 and (into / "nothing").read_bytes() == b""
+    check("v2: peer -> own, a pipe of zero bytes", good, run.text() if not good else "")
+
+    def only_one(offer):
+        return {i["id"] for i in offer["items"] if i["path"] == "one.txt"}
+
+    for name in ("one.txt", "two.txt"):
+        (live.WORK / name).write_text(name)
+    run = await sent(only_one, live.WORK / "one.txt", live.WORK / "two.txt")
+    left = run.lines()[-1]["items"]["not_arrived"]
+    good = (into / "one.txt").exists() and not (into / "two.txt").exists()
+    good = good and left == [{"path": "two.txt", "status": "skipped"}]
+    check("v2: peer -> own, only some items", good and run.code == 5, run.text())
+    before = digests(into)
+    run = await sent(False, "--text", "no")
+    check("v2: peer -> own, own declines", run.lines()[-1]["reason"] == "user_declined")
+
+    for who in ("own", "the peer"):
+        answers.append(True)
+        run = send("--stdin", "endless", "--id", f"c-{who[:3]}", stdin=subprocess.PIPE)
+        # It reads this only once own, in this thread, took the offer. Then nothing more comes.
+        await asyncio.to_thread(os.write, run.process.stdin.fileno(), b"x" * 300_000)
+        await asyncio.to_thread(until, lambda: partial_bytes(into), "the first bytes")
+        if who == "own":
+            own.cancel()
+        else:
+            await asyncio.to_thread(exe("v2-exe-s", "cancel", f"c-{who[:3]}").wait)
+        run.process.stdin.close()  # the program ends only once its stdin does
+        await asyncio.to_thread(run.wait)
+        own.cancelled.clear()
+        good = run.code == 7 and digests(into) == before and not partial_bytes(into)
+        check(f"v2: peer -> own, {who} cancels", good, f"exit {run.code}")
+
+    count = len(asked)
+    run = send("--text", "secret", link=secret_link)
+    await asyncio.to_thread(run.wait)
+    good = run.code == 1 and len(asked) == count and digests(into) == before
+    check("v2: peer -> own, a token stops it before the offer", good, run.text()[:200])
+    serving.cancel()
+    await asyncio.gather(serving, *own.serving, return_exceptions=True)
+    await own.endpoint.close()
+
+
+def both_ways():
+    async def one_by_one():
+        await own_dials_the_peer()
+        await the_peer_dials_own()
+
+    asyncio.run(one_by_one())
+
+
+if __name__ == "__main__":
+    sys.exit(live.main([both_ways]))

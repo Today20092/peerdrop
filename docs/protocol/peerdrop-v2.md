@@ -1038,6 +1038,7 @@ number = word mod 1000000, as 6 digits, written 000-000
 | [`bao-v2.json`](fixtures/bao-v2.json) | Mode 1 payloads written by the `bao-tree` crate, around every boundary, and damaged ones (§7.4, §7.5) |
 | [`fingerprints-v2.json`](fixtures/fingerprints-v2.json) | Fingerprints, with words that are passed over (§8.1) |
 | [`tokens-v2.json`](fixtures/tokens-v2.json) | `token_id`, proofs, and proofs used in the wrong place (§8) |
+| [`scenarios-v2.json`](fixtures/scenarios-v2.json) | Conversations of the baseline, for both roles: orders, cancels, close codes, and the streams of `data-v2.json` over a connection (§3 to §7). [The guide](conformance.md#write-a-runner-for-the-scenarios) explains the steps |
 | [`links-v2.json`](fixtures/links-v2.json), [`paths-v2.json`](fixtures/paths-v2.json) | §10.1 and §6.3 |
 
-The schema cannot compare two fields or two messages. The `semantic` list of `control-v2.json` holds messages that pass the schema and are malformed all the same, and `not_negotiated` those that need a capability. Regenerate everything with `uv run docs/protocol/fixtures/generate_v2.py`, and the Bao file with `PEERDROP_WRITE_VECTORS=1 cargo test -p peerdrop --test v2_bao`.
+The schema cannot compare two fields or two messages. The `semantic` list of `control-v2.json` holds messages that pass the schema and are malformed all the same, and `not_negotiated` those that need a capability. Regenerate everything with `uv run docs/protocol/fixtures/generate_v2.py`, then the conversations with `uv run docs/protocol/fixtures/scenarios_v2.py`, and the Bao file with `PEERDROP_WRITE_VECTORS=1 cargo test -p peerdrop --test v2_bao`.
