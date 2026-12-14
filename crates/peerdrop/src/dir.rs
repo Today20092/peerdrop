@@ -98,6 +98,15 @@ impl Unpublished {
         to.sync()
     }
 
+    /// Writing far behind the end then costs no room for what is between, where
+    /// the disk can do that. Unix files always do.
+    pub(crate) fn sparse(&self, on: bool) {
+        #[cfg(windows)]
+        sys::sparse(&self.file, on);
+        #[cfg(not(windows))]
+        let _ = on;
+    }
+
     pub(crate) fn remove(&self) -> io::Result<()> {
         #[cfg(unix)]
         return self.at.0.remove_file(&self.at.1);
@@ -353,7 +362,8 @@ mod sys {
         GetFinalPathNameByHandleW, GetVolumeInformationByHandleW, ReOpenFile, SYNCHRONIZE,
         SetFileInformationByHandle,
     };
-    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+    use windows_sys::Win32::System::Ioctl::{FILE_SET_SPARSE_BUFFER, FSCTL_SET_SPARSE};
     use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
 
     /// `FILE_TRAVERSE` also makes the share mode count.
@@ -616,6 +626,25 @@ mod sys {
                 FileRenameInformation,
             )
         })
+    }
+
+    /// FAT has no sparse files: there the system writes zeros.
+    pub(super) fn sparse(file: &File, on: bool) {
+        let wish = FILE_SET_SPARSE_BUFFER { SetSparse: on };
+        let mut returned = 0;
+        // SAFETY: `wish` is what this code takes, and as large.
+        unsafe {
+            DeviceIoControl(
+                file.as_raw_handle(),
+                FSCTL_SET_SPARSE,
+                (&raw const wish).cast(),
+                size_of::<FILE_SET_SPARSE_BUFFER>() as u32,
+                ptr::null_mut(),
+                0,
+                &mut returned,
+                ptr::null_mut(),
+            )
+        };
     }
 
     pub(super) fn taken(file: &File) -> io::Result<u64> {

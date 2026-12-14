@@ -14,6 +14,7 @@ from .. import rules
 from ..rules import UNKNOWN_LENGTH, Declined, ItemFailed, Lost, Malformed
 from . import capability, frames, hello, meet, pair, route
 from . import token as proofs
+from .fetch import Fetch, outboard_of
 from .manifest import Intake, Invalid, answer
 from .negotiated import Negotiated
 from .offer import acceptable, contradicts_itself, over_a_cap
@@ -391,13 +392,18 @@ class Serving:
             return "too_large"
         peer._prune_partials(root)
         partials = {id: peer._partial(root, self.from_id, delivery, id) for id in files}
-        starts = {}
+        starts, fetches = {}, {}
         for id, item in files.items():
+            if self.negotiated.has("bao_ranges") and Fetch.can_take(item):
+                fetches[id] = fetch = Fetch(item, partials[id])
+                await asyncio.to_thread(fetch.look, not first)
+                continue
             have = partials[id].stat().st_size if partials[id].exists() else 0
             # Only a delivery that is remembered has the same target for sure.
             if not first and 0 < have <= item.get("size", 0):
                 starts[id] = have, await self._hash(board, id, partials[id], have)
-        need = total - sum(have for have, _ in starts.values())
+        here = sum(have for have, _ in starts.values()) + sum(f.here for f in fetches.values())
+        need = total - here + sum(f.outboard_len for f in fetches.values())
         if files and need > peer._room(root):
             return "storage_full"
         results, all_there = {}, asyncio.Event()
@@ -422,7 +428,8 @@ class Serving:
         )
         # The files that still wait for their stream, and the work on the others.
         proofs = {i["id"]: i for i in offer["items"] if i["id"] in prove}
-        waiting, jobs = files | proofs, {}
+        waiting = {id: i for id, i in (files | proofs).items() if id not in fetches}
+        jobs = {}
         # The sender hashes what is there of these first, and tells how far it is.
         hashes = {id: have for id, (have, _) in starts.items()}
         hashes |= {id: i["size"] for id, i in proofs.items()}
@@ -433,13 +440,15 @@ class Serving:
             wishes.add(Stop("cancel"))
 
         async def end_jobs(ids):
-            ids = [id for id in ids if id in jobs]
-            for id in ids:
-                jobs[id].cancel()
-            await asyncio.gather(*(jobs[id] for id in ids), return_exceptions=True)
+            ended = [job for id in ids for job in jobs.get(id, ())]
+            for job in ended:
+                job.cancel()
+            await asyncio.gather(*ended, return_exceptions=True)
 
         async def halt(stop):
             """Stops the items that `stop` names. One that was given its name stays."""
+            for id in stop.ids & fetches.keys():
+                fetches[id].halt()
             await end_jobs(stop.ids)
             for id in stop.ids & (files.keys() | prove.keys()):
                 waiting.pop(id, None)
@@ -450,6 +459,7 @@ class Serving:
                     continue
                 if id in partials:
                     partials[id].unlink(missing_ok=True)
+                    outboard_of(partials[id]).unlink(missing_ok=True)
                 settle(id, "cancelled", dropped=True)
 
         def patience():
@@ -468,6 +478,8 @@ class Serving:
                 if want["id"] in starts:
                     have, hasher = starts[want["id"]]
                     want |= {"offset": have, "prefix_blake3": hasher.hexdigest()}
+                elif want["id"] in fetches:
+                    want["ranges"] = fetches[want["id"]].first()
             wants += [
                 {"id": id, "offset": i["size"], "prefix_blake3": prove[id]}
                 for id, i in proofs.items()
@@ -476,6 +488,8 @@ class Serving:
                 turn = {i["id"]: n for n, i in enumerate(offer["items"])}
                 wants.sort(key=lambda want: turn[want["id"]])
             await self._say_all({"type": "accept", "transfer_id": transfer}, wants, offer)
+            for fetch in fetches.values():
+                await self._ask_ranges(inc, fetch)
             for item in take:
                 if item["kind"] == "dir":
                     settle(item["id"], *peer._save_inline(root, item, names[item["id"]]))
@@ -484,7 +498,7 @@ class Serving:
                 # others keeps anyone waiting.
                 works = {
                     "no_route": route.lost(self.conn, self.negotiated.routes.payload_on),
-                    "never": self._take_streams(inc, waiting, prove, jobs, board),
+                    "never": self._take_streams(inc, waiting, prove, fetches, jobs, board),
                     "silent": stands_still(lambda: (self.moved, self.told.total), patience),
                 }
                 works = {name: asyncio.create_task(work) for name, work in works.items()}
@@ -534,6 +548,8 @@ class Serving:
                 # What is left of a pipe can't be used again.
                 if "size" not in files[id] or stops.halt() == "cancel":
                     partial.unlink(missing_ok=True)
+                if not partial.exists():
+                    outboard_of(partial).unlink(missing_ok=True)
             with suppress(OSError):  # others are in there, or it is gone
                 (root / rules.PARTIALS).rmdir()
         for id in files.keys() | prove.keys():
@@ -548,7 +564,9 @@ class Serving:
         if take:
             event = {
                 "event": "received", "from": self.from_id, "into": str(root),
-                "delivery_id": delivery, "resumed": {id: have for id, (have, _) in starts.items()},
+                "delivery_id": delivery, 
+                "resumed": {id: have for id, (have, _) in starts.items()}
+                | {id: f.here for id, f in fetches.items()},
             }  # fmt: skip
         await self._tell(offer, settled | results, event)
         return None
@@ -584,10 +602,20 @@ class Serving:
         board.ended(id)
         return work.result()
 
-    async def _take_streams(self, inc, waiting, prove, jobs, board):
+    async def _take_streams(self, inc, waiting, prove, fetches, jobs, board):
         """Hands each stream to the file it fits, and stops the others (§7.1)."""
         while True:
             header, stream = await self.streams.next()
+            if header.transfer == inc.transfer and header.mode == 1:
+                fetch = fetches.get(header.item)
+                range_ = fetch and fetch.arrived(header)
+                if not range_:
+                    await stop(stream)
+                    continue
+                self.moved += 1
+                work = self._take_range(inc, fetch, range_, stream)
+                jobs.setdefault(header.item, []).append(asyncio.create_task(work))
+                continue
             ours = header.transfer == inc.transfer and header.mode == 0
             # Taken out: a second stream for a file finds nothing.
             item = waiting.pop(header.item, None) if ours else None
@@ -600,7 +628,50 @@ class Serving:
                 work = self._prove(inc, item, digest, header, stream)
             else:
                 work = self._take(inc, item, header, stream, board)
-            jobs[item["id"]] = asyncio.create_task(work)
+            jobs[item["id"]] = [asyncio.create_task(work)]
+
+    async def _ask_ranges(self, inc, fetch):
+        if ranges := fetch.more():
+            id = fetch.item["id"]
+            request = {"type": "range_request", "transfer_id": inc.transfer, "item_id": id}
+            await self.control.say(request | {"ranges": ranges})
+
+    async def _take_range(self, inc, fetch, range_, stream):
+        """Takes one range. With the last one the file is whole."""
+        id = fetch.item["id"]
+
+        def wrote(length):
+            self.moved += 1
+            inc.held[1] = max(0, inc.held[1] - length)
+
+        try:
+            shared.partials_in(inc.root)
+            try:
+                torn = await fetch.take(range_, stream.read, wrote)
+            finally:
+                await stop(stream)
+            if fetch.over or self.conn.close_reason() is not None:
+                return  # `_receive` learns of a lost connection too
+            if torn:
+                fetch.again(*torn)
+            await self._ask_ranges(inc, fetch)
+            if not fetch.whole():
+                return
+            await asyncio.to_thread(fetch.sync)
+            # Nothing from here on waits, so a cancel cannot come in between.
+            self.peer._move(fetch.partial, inc.root, inc.names[id])
+            fetch.over = True
+            inc.settle(id, "saved", digest=fetch.item["blake3"])
+        except ItemFailed as e:
+            reason = e.reason
+        except OSError as e:
+            reason = "storage_full" if e.errno == errno.ENOSPC else "not_saved"
+        else:
+            return
+        # What was checked stays for the next attempt.
+        if not fetch.over:
+            fetch.over = True
+            inc.settle(id, "failed", reason)
 
     async def _prove(self, inc, item, digest, header, stream):
         """Whether the sender's file still has `digest`, from a stream with only that or with the

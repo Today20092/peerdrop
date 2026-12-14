@@ -25,13 +25,15 @@ class Drive(Meeting):
 
     async def __aenter__(self):
         await super().__aenter__()
+        self.a.short_code = False
         self.inbox, self.free = (self.home / "in"), 10**15
         # Unfinished files take from it. Finished ones do not, so each case finds the same drive.
         self.a.free = lambda _: self.free - sum(f.stat().st_size for f in self.parts())
         return self
 
     def file(self, name, size) -> Path:
-        path = self.home / name
+        path = self.home / "src" / name
+        path.parent.mkdir(exist_ok=True)
         path.write_bytes(os.urandom(size))
         return path
 
@@ -193,7 +195,7 @@ def test_the_holes_of_a_sparse_file_still_need_room(tmp_path, stuck):
 
     async def go():
         async with Drive(tmp_path) as p:
-            file = p.home / "huge"
+            file = p.file("huge", 0)
             sparse(file, size)
             part = await paused(p, file, stuck)
             part.unlink()

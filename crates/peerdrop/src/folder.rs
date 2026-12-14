@@ -13,10 +13,13 @@ use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 
 use crate::dir::{Dir, Unpublished, taken};
+use crate::parts::{Opened, PartReader, PartWriter, Stored, read_at, write_at, write_pairs};
 use crate::path::{fit, fold, local_parts, numbered};
 use crate::receive::{Destination, ItemWriter};
 use crate::send::SourceReader;
 use crate::state::lock;
+use crate::v2::ranges::GROUP;
+use crate::v2::tree::{Pair, outboard_len};
 use crate::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
 
 /// Holds unfinished files until a retry: a folder per delivery.
@@ -234,12 +237,36 @@ fn partial_name(item: &Item) -> String {
     format!("{name}{end}")
 }
 
-/// How much of `item` an unfinished file has, as far as `prepare` counts on it.
-/// Holes are no bytes, and the disk's last block is no more than the file.
-fn reusable(partials: &Dir, item: &Item) -> u64 {
-    let file = partials.read(&partial_name(item));
-    let here = file.and_then(|file| Ok(file.metadata()?.len().min(taken(&file)?)));
-    here.unwrap_or(0).min(item.size.unwrap_or(0))
+/// How much of a file is on the disk. Holes are no bytes, and the rest of its
+/// last block is none either.
+fn on_disk(file: &fs::File) -> io::Result<u64> {
+    Ok(file.metadata()?.len().min(taken(file)?))
+}
+
+/// The name of its outboard, beside it.
+fn outboard_name(item: &Item) -> String {
+    partial_name(item) + ".tree"
+}
+
+/// The room for the outboard of a file that may come in ranges.
+fn outboard_room(item: &Item) -> u64 {
+    let size = item
+        .size
+        .filter(|size| *size > GROUP && item.blake3.is_some());
+    size.map_or(0, outboard_len)
+}
+
+/// The room for `item` when nothing of it is here.
+fn full_room(item: &Item) -> u64 {
+    item.size.unwrap_or(0).saturating_add(outboard_room(item))
+}
+
+/// How much of that room what an earlier attempt left has already.
+fn kept(partials: &Dir, item: &Item) -> u64 {
+    let here = |name: &str| partials.read(name).and_then(|file| on_disk(&file));
+    let file = here(&partial_name(item)).unwrap_or(0);
+    let outboard = here(&outboard_name(item)).unwrap_or(0);
+    file.min(item.size.unwrap_or(0)) + outboard.min(outboard_room(item))
 }
 
 impl Drop for Delivery {
@@ -357,8 +384,10 @@ impl Delivery {
         let name = partial_name(item);
         let _folders = lock(&FOLDERS);
         let partials = self.partials(true)?;
+        let deleted = kept(&partials, item);
+        // It stops short of what is written from here on.
+        let _ = partials.remove_file(&outboard_name(item));
         if offset == 0 {
-            let deleted = reusable(&partials, item);
             // Never cut in place: after a crash between the two steps of a
             // rename by hard link, the saved file has this name too.
             match partials.remove_file(&name) {
@@ -426,7 +455,8 @@ impl Destination for FolderDelivery {
             for item in files {
                 let size = item.size.unwrap_or(0);
                 total = total.checked_add(size).ok_or(DeclineReason::TooLarge)?;
-                needed += size - partials.as_ref().map_or(0, |dir| reusable(dir, item));
+                let kept = partials.as_ref().map_or(0, |dir| kept(dir, item));
+                needed = needed.saturating_add(full_room(item) - kept);
             }
             if let Some(allowance) = &delivery.allowance {
                 let mut left = lock(allowance);
@@ -456,11 +486,49 @@ impl Destination for FolderDelivery {
             let writer: Box<dyn ItemWriter> = Box::new(Writer {
                 file: Arc::new(file),
                 known: item.size.is_some(),
-                held: Arc::new(item.size.unwrap_or(0).saturating_sub(offset).into()),
+                held: Arc::new(full_room(&item).saturating_sub(offset).into()),
                 delivery: delivery.clone(),
                 item,
             });
             Ok(writer)
+        }))
+    }
+
+    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
+        let (delivery, item) = (self.0.clone(), item.clone());
+        Box::pin(blocking(move || {
+            let name = partial_name(&item);
+            let here = |file: &Unpublished| on_disk(&file.file).unwrap_or(0);
+            let old = {
+                let _folders = lock(&FOLDERS);
+                let partials = || delivery.partials(false).ok().filter(|_| keep);
+                let file = partials().and_then(|dir| dir.write(&name, false).ok());
+                let outboard = partials()
+                    .filter(|_| file.is_some())
+                    .and_then(|dir| dir.write(&outboard_name(&item), false).ok());
+                file.map(|file| (file, outboard))
+            };
+            let (file, outboard) = match old {
+                Some(old) => old,
+                None => (delivery.open_partial(&item, 0).ok()?, None),
+            };
+            file.sparse(true);
+            let pairs = outboard.as_ref().map_or(0, here);
+            let held = Held {
+                file: item.size.unwrap_or(0).saturating_sub(here(&file)),
+                pairs: outboard_room(&item).saturating_sub(pairs),
+            };
+            Some(Opened {
+                len: file.file.metadata().ok()?.len(),
+                outboard: outboard.is_some(),
+                file: Arc::new(Parts(Arc::new(PartsOf {
+                    file,
+                    outboard: Mutex::new(outboard),
+                    held: Mutex::new(held),
+                    delivery,
+                    item,
+                }))),
+            })
         }))
     }
 
@@ -584,6 +652,134 @@ impl ItemWriter for Writer {
     }
 }
 
+/// An unfinished file that is written in any order, and its outboard.
+struct Parts(Arc<PartsOf>);
+
+struct PartsOf {
+    file: Unpublished,
+    /// Made with the first pair.
+    outboard: Mutex<Option<Unpublished>>,
+    held: Mutex<Held>,
+    item: Item,
+    delivery: Arc<Delivery>,
+}
+
+/// Their part of the delivery's room. Without a digest there is none for pairs.
+#[derive(Default)]
+struct Held {
+    file: u64,
+    pairs: u64,
+}
+
+impl PartsOf {
+    /// Bytes were written. Those that were here before, and wrong, took no
+    /// room, so the disk is asked.
+    fn wrote(&self) {
+        let here = on_disk(&self.file.file).unwrap_or(0);
+        let missing = self.item.size.unwrap_or(0).saturating_sub(here);
+        let mut held = lock(&self.held);
+        let done = held.file.saturating_sub(missing);
+        held.file -= done;
+        self.delivery.room.give_back(done);
+    }
+
+    /// The file needs no more room.
+    fn release(&self) {
+        let held = std::mem::take(&mut *lock(&self.held));
+        self.delivery.room.give_back(held.file + held.pairs);
+    }
+
+    fn write_pairs(&self, pairs: &[Pair]) -> io::Result<()> {
+        let bytes: u64 = pairs.iter().map(|(_, pair)| pair.len() as u64).sum();
+        let room = &self.delivery.room;
+        // Without a digest nobody needs the outboard yet, and `prepare` did
+        // not count it. The file goes first.
+        let extra = outboard_room(&self.item) == 0;
+        if pairs.is_empty() || extra && !room.take(bytes) {
+            return Ok(());
+        }
+        let mut outboard = lock(&self.outboard);
+        if outboard.is_none() {
+            let _folders = lock(&FOLDERS);
+            let partials = self.delivery.partials(true)?;
+            *outboard = Some(partials.write(&outboard_name(&self.item), true)?);
+        }
+        if let Some(outboard) = &*outboard {
+            write_pairs(&outboard.file, 0, pairs)?;
+        }
+        let mut held = lock(&self.held);
+        let done = if extra { bytes } else { bytes.min(held.pairs) };
+        held.pairs = held.pairs.saturating_sub(done);
+        room.give_back(done);
+        Ok(())
+    }
+
+    fn clean(&self) {
+        if let Some(outboard) = lock(&self.outboard).take() {
+            let _ = outboard.remove();
+        }
+    }
+}
+
+impl PartReader for Parts {
+    fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<io::Result<Bytes>> {
+        let this = self.0.clone();
+        Box::pin(blocking(move || match from {
+            Stored::File => read_at(&this.file.file, at, len),
+            Stored::Outboard => lock(&this.outboard).as_ref().map_or_else(
+                || Ok(Bytes::new()),
+                |outboard| read_at(&outboard.file, at, len),
+            ),
+        }))
+    }
+}
+
+impl PartWriter for Parts {
+    fn write(&self, at: u64, bytes: Bytes, pairs: Vec<Pair>) -> BoxFuture<Result<(), FailReason>> {
+        let this = self.0.clone();
+        Box::pin(blocking(move || {
+            write_at(&this.file.file, at, &bytes).map_err(|e| reason(&e))?;
+            this.wrote();
+            this.write_pairs(&pairs).map_err(|e| reason(&e))
+        }))
+    }
+
+    fn commit(self: Arc<Self>) -> BoxFuture<ItemResult> {
+        let this = self.0.clone();
+        // Closed before the sender hears of it.
+        drop(self);
+        Box::pin(blocking(move || {
+            let PartsOf { file, item, .. } = &*this;
+            file.sparse(false);
+            let path = item.path.as_deref().unwrap_or_default();
+            let done = this.delivery.finish(file, item, path);
+            if done.is_err() {
+                let _ = file.remove();
+            }
+            this.clean();
+            this.release();
+            let (result, delivery) = (result(item, done), this.delivery.clone());
+            drop(this);
+            delivery.tidy();
+            result
+        }))
+    }
+
+    fn discard(self: Arc<Self>) -> BoxFuture<()> {
+        let this = self.0.clone();
+        drop(self);
+        Box::pin(blocking(move || {
+            let _ = this.file.file.set_len(0);
+            let _ = this.file.remove();
+            this.clean();
+            this.release();
+            let delivery = this.delivery.clone();
+            drop(this);
+            delivery.tidy();
+        }))
+    }
+}
+
 /// Deletes unfinished files nobody came back for.
 fn prune(dir: &Dir, root: &Path) {
     let _folders = lock(&FOLDERS);
@@ -669,7 +865,7 @@ fn drive_of(path: &Path) -> String {
 #[cfg(unix)]
 // statvfs field widths differ by target.
 #[allow(clippy::useless_conversion)]
-fn free_space(path: &Path) -> Option<u64> {
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: every bit pattern is a valid statvfs.
@@ -680,7 +876,7 @@ fn free_space(path: &Path) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn free_space(path: &Path) -> Option<u64> {
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0;
@@ -697,7 +893,7 @@ fn free_space(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn free_space(_: &Path) -> Option<u64> {
+pub(crate) fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
@@ -1234,6 +1430,81 @@ mod tests {
         for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
             assert_eq!(reason(&kind.into()), FailReason::StorageFull);
         }
+    }
+
+    #[tokio::test]
+    async fn the_hash_pairs_of_a_file_need_room_too() {
+        // 2,560 groups have 2,559 pairs of 64 bytes.
+        let (size, pairs) = (40 << 20, 163_776);
+        let mut item = file("1", "a", Some(size));
+        let full = Err(DeclineReason::StorageFull);
+        for (digest, free, fits) in [
+            (None, size, Ok(())),
+            (Some("ab".repeat(32)), size + pairs - 1, full),
+            (Some("ab".repeat(32)), size + pairs, Ok(())),
+        ] {
+            item.blake3 = digest;
+            let (_dir, folder) = folder(free, None);
+            let to = folder.delivery("p", "d");
+            assert_eq!(to.prepare(std::slice::from_ref(&item)).await, fits);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_holes_of_an_unfinished_file_still_need_room() {
+        let size = 8 << 20;
+        let item = file("1", "a", Some(size));
+        let (dir, whole) = folder(size, None);
+        let to = whole.delivery("p", "d");
+        let part = to.parts(&item, false).await.unwrap();
+        let end = Bytes::from(vec![1; GROUP as usize]);
+        let written = part.file.write(size - GROUP, end, Vec::new()).await;
+        assert_eq!(written, Ok(()));
+        drop((part, to));
+        let kept = whole.delivery("p", "d");
+        assert_eq!(kept.partial(&item).await.unwrap().0, size);
+        drop(kept);
+        for (free, fits) in [
+            (size / 2, Err(DeclineReason::StorageFull)),
+            (size - GROUP, Ok(())),
+        ] {
+            let options = FolderOptions {
+                budget: Some(Arc::new(Budget::with_free_space(move |_| Some(free)))),
+                ..FolderOptions::default()
+            };
+            let folder = Folder::open(dir.path(), options).unwrap();
+            let to = folder.delivery("p", "d");
+            assert_eq!(to.prepare(std::slice::from_ref(&item)).await, fits);
+        }
+    }
+
+    #[tokio::test]
+    async fn mending_a_file_takes_no_room_of_others() {
+        let size: u64 = 1 << 20;
+        let (_dir, folder, free) = changing(2 * size);
+        let item = file("1", "a", Some(size));
+        cut_off(
+            &folder.delivery("p", "d"),
+            &item,
+            &vec![0; size as usize / 2],
+        )
+        .await;
+        // Half of it is here, and wrong.
+        free.store(3 * size / 2, Ordering::Relaxed);
+        let to = folder.delivery("p", "d");
+        let items = [item.clone(), file("2", "b", Some(size))];
+        assert_eq!(to.prepare(&items).await, Ok(()));
+        let parts = to.parts(&item, true).await.unwrap().file;
+        let half = || Bytes::from(vec![1; size as usize / 2]);
+        parts.write(0, half(), Vec::new()).await.unwrap();
+        assert!(!fits(&folder, 1).await, "the same bytes again");
+        parts.write(size / 2, half(), Vec::new()).await.unwrap();
+        free.store(size, Ordering::Relaxed);
+        assert!(!fits(&folder, 1).await, "the other file still comes");
+        parts.discard().await;
+        free.store(2 * size, Ordering::Relaxed);
+        assert!(fits(&folder, size).await);
+        assert!(!fits(&folder, size + 1).await);
     }
 
     #[tokio::test]
