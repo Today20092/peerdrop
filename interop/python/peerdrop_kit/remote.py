@@ -20,7 +20,7 @@ MESSAGE = Draft202012Validator(SCHEMA)
 # What an adapter can be told. A scenario that needs more is reported as unsupported.
 SETUP = {"files", "unknown_peers", "person", "takes", "max_bytes", "tokens", "share"}
 FORGETFUL = "it takes the retry as a new delivery, so it shows no memory of the first attempt"
-START = {"send", "pipe", "token", "labels", "delivery"}
+START = {"send", "pipe", "token", "labels", "delivery", "digests"}
 
 
 class AdapterFailed(Exception):
@@ -214,6 +214,7 @@ class AdapterRun(Run):
             "send", peer_id=await self.id_of(on[0]), addresses=on_the_lan(endpoint), token=token,
             paths=[str(self.folder / name) for name in s["send"]], pipe=pipe,
             delivery_id=s.get("delivery"), labels=s.get("labels", True),
+            digests=s.get("digests", False),
         )  # fmt: skip
         try:
             async with asyncio.timeout(PATIENCE):
@@ -279,6 +280,9 @@ class AdapterRun(Run):
                     got = self.last or {}
                     if kind == "hear" and self.retry and got.get("type") == "accept" and not any(i.get("offset") for i in got["items"]):
                         raise Unsupported(FORGETFUL) from None
+                    wants = [i.get("ranges") for i in arg.get("items", ())] if kind == "hear" else []
+                    if "*" in wants and not any(i.get("ranges") for i in got.get("items", ())):
+                        raise Unsupported("it asks for the whole file, as it may (§7.4)") from None
                     raise
 
     async def unfinished_now(self, want):
@@ -297,7 +301,8 @@ class AdapterRun(Run):
         await self.check({"type": "accept", "transfer_id": s["transfer_id"]}, accept, on)
         (entry,) = accept["items"]
         if entry.get("ranges"):
-            raise Unsupported("it asks for ranges, which the kit cannot send yet (#22)")
+            ids = {"transfer_id": s["transfer_id"], "item": entry["id"]}
+            return await self.send_ranges(on, {**ids, "content": s["content"]})
         if not entry.get("offset"):
             raise Unsupported(FORGETFUL)
         want = await self.value({"$digest_of": s["content"], "length": entry["offset"]}, on)

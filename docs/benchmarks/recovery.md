@@ -2,13 +2,14 @@
 
 This benchmark measures what an interrupted transfer costs. A sender and a receiver run as two processes on one computer. At an exact byte, the harness kills one of them or both, and starts what it killed again. The transfer then continues until the sender hears that the file arrived.
 
-[`recovery-control.json`](recovery-control.json) holds the results from before recovery existed in v2. Issues #21, #22 and #27 compare with it. [`recovery-prefix-resume.json`](recovery-prefix-resume.json) holds the results since #21, where v2 goes on after a cut. [`recovery-commit-intent.json`](recovery-commit-intent.json) holds the results since #24, with the cut `named-before-noted`. All were made with the same input:
+[`recovery-control.json`](recovery-control.json) holds the results from before recovery existed in v2. Issues #21, #22 and #27 compare with it. [`recovery-prefix-resume.json`](recovery-prefix-resume.json) holds the results since #21, where v2 goes on after a cut. [`recovery-bao-ranges.json`](recovery-bao-ranges.json) holds the results since #22, where v2 can also ask for the parts that are missing. [`recovery-commit-intent.json`](recovery-commit-intent.json) holds the results since #24, with the cut `named-before-noted`. All were made with the same input:
 
 | Baseline | File | What it is |
 | --- | --- | --- |
-| `v1-prefix-resume` | Both | v1 keeps the first part of a file, checks it, and sends the rest |
+| `v1-prefix-resume` | All | v1 keeps the first part of a file, checks it, and sends the rest |
 | `v2-restart-from-zero` | `recovery-control.json` | The v2 baseline of #8 sends the whole file again |
-| `v2-prefix-resume` | `recovery-prefix-resume.json`, `recovery-commit-intent.json` | v2 since #21. It does what v1 does. It also remembers what it saved, and checks that the sender's file is still the same |
+| `v2-prefix-resume` | All but `recovery-control.json` | v2 since #21. It does what v1 does. It also remembers what it saved, and checks that the sender's file is still the same |
+| `v2-bao-ranges` | `recovery-bao-ranges.json`, `recovery-commit-intent.json` | v2 since #22, when the offer names the BLAKE3 digest. The receiver checks each 16 KiB group on its disk, and asks only for the groups that are missing or wrong |
 
 ## Run it
 
@@ -17,7 +18,7 @@ cargo bench -p peerdrop --bench recovery                                        
 cargo bench -p peerdrop --bench recovery -- --out ../../docs/benchmarks/NAME.json                 # also write a file
 ```
 
-It takes about 15 minutes, because a peer that stays alive needs up to 30 seconds to notice that the other one died. `--out` starts from `crates/peerdrop`. To compare a change, write to a new file: the files that are there stay as they are.
+It takes about 25 minutes, because a peer that stays alive needs up to 30 seconds to notice that the other one died. `--out` starts from `crates/peerdrop`. To compare a change, write to a new file: the files that are there stay as they are.
 
 `cargo test` runs a short version, with a smaller file and only "both killed". It checks every byte count, hash and file count.
 
@@ -34,9 +35,28 @@ It takes about 15 minutes, because a peer that stays alive needs up to 30 second
 | `named-before-noted` | – | 0 | 100 + 0 MiB | – | 1 |
 | `saved-before-complete` | 100 MiB | 0 | 100 + 0 MiB | 2 | 1 |
 
-**No cut leaves a second copy**, in v1 or v2, whichever side is killed. Before #24, a receiver that died at `named-before-noted` saved the file twice. This harness did not cut there then, so the table has no number for it.
+**No cut leaves a second copy**, in v1, v2 or ranges, whichever side is killed. Before #24, a receiver that died at `named-before-noted` saved the file twice. This harness did not cut there then, so the table has no number for it.
 
 v1 has the same numbers, but for the last two rows: there it reads nothing. It answers for a file by its name, size and time. In v2 the sender reads its file again, because a file can change and keep all three ([§9.4](../protocol/peerdrop-v2.md#94-deliveries-and-retries)).
+
+### With ranges
+
+The same file, both peers killed. "Control" is `v2-restart-from-zero`. It has no damaged case: it sends the whole file again whatever is on the disk.
+
+| Cut | Sent again: control | Prefix | Ranges | Read again (sender + receiver): control | Prefix | Ranges |
+| --- | --- | --- | --- | --- | --- | --- |
+| `1%` | 1 MiB | 32 B | 16 KiB | 1 + 0 MiB | 1 + 1 MiB | 100 + 1 MiB |
+| `50%` | 50 MiB | 32 B | 16 KiB | 50 + 0 MiB | 50 + 50 MiB | 100 + 50 MiB |
+| `99%` | 99 MiB | 32 B | 16 KiB | 99 + 0 MiB | 99 + 99 MiB | 100 + 99 MiB |
+| `eof-before-save` | 100 MiB | 0 | 16 KiB | 100 + 0 MiB | 100 + 100 MiB | 100 + 100 MiB |
+| `named-before-noted` | – | 0 | 0 | – | 100 + 0 MiB | 100 + 0 MiB |
+| `saved-before-complete` | 100 MiB | 0 | 0 | 100 + 0 MiB | 100 + 0 MiB | 100 + 0 MiB |
+| `50%-and-damaged` | – | 50 MiB | 32 KiB | – | 100 + 50 MiB | 100 + 50 MiB |
+
+- **Damage is where ranges win.** One wrong byte costs its group of 16 KiB. The other 16 KiB here is the group that the cut left incomplete. Without ranges, the check of the whole part fails and all of it is sent again.
+- **A plain cut costs a little more:** one group in place of 32 bytes.
+- **The sender reads the whole file again**, because it builds the tree of hashes before it can prove a range. The harness gives it no place to keep that tree. A sender with `v2::Outboards` reads the file once, and after that only the ranges.
+- The tree of hashes itself is 0.39% of the file. `disk_reread_bytes` does not count reads of it. `udp_sent_bytes` does count the proofs.
 
 The bytes that the receiver reads again are its check of the part on its disk. They never cross the network.
 
@@ -50,6 +70,7 @@ Each process held about 25 MiB of memory at most.
 | `eof-before-save` | The receiver has the whole stream. The file does not have its final name yet |
 | `named-before-noted` | The file has its final name. The receiver has not noted that it saved it |
 | `saved-before-complete` | The receiver noted the result. It has not sent `complete` |
+| `50%-and-damaged` | As `50%` with both killed. One byte at 25% of the file is then changed on the receiver's disk |
 
 A receiver that stays alive after `eof-before-save` finishes the save. One that dies at `named-before-noted` knows the name that it was about to give. When it starts again, it hashes the file with that name once, and notes the result. `disk_reread_bytes` does not count that read.
 
@@ -57,7 +78,7 @@ A receiver that stays alive after `eof-before-save` finishes the save. One that 
 
 | Field | Meaning |
 | --- | --- |
-| `wire_retransmitted_bytes` | File bytes sent again. Exact |
+| `wire_retransmitted_bytes` | File bytes sent again, counted from what the receiver wrote. Exact. Without proofs |
 | `disk_reread_bytes` | File bytes that the sender, and the receiver, read again from disk. Exact. The operating system can answer from its cache |
 | `udp_sent_bytes` | Everything both peers sent, with QUIC overhead and lost packets. It changes a little from run to run |
 | `wall_seconds`, `recovery_seconds` | From the first start, and from the cut, until the sender hears the result. One run each, so use them only for large differences |

@@ -133,6 +133,23 @@ impl Host for TestHost {
     }
 }
 
+/// Where a receiver can die around the final name of a file (§9.3).
+pub const BEFORE_THE_NAME: Fault = Fault {
+    key: "will-",
+    nth: 1,
+    after: true,
+};
+/// The first write makes the record, and the second has the results.
+pub const BEFORE_THE_NOTE: Fault = Fault {
+    key: "got-",
+    nth: 2,
+    after: false,
+};
+pub const AFTER_THE_NOTE: Fault = Fault {
+    after: true,
+    ..BEFORE_THE_NOTE
+};
+
 /// The state write at which a process dies: the `nth` one to a key that starts
 /// with `key`, right before it or right after.
 #[derive(Clone, Copy)]

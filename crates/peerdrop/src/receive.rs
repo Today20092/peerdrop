@@ -14,6 +14,7 @@ use crate::control::{
     ActivePath, Cancel, Canceller, Control, Count, Error, Event, Events, LAST_WORD, Meter,
 };
 use crate::delivery::{Intent, Intents, Journal};
+use crate::parts::Opened;
 use crate::path;
 use crate::send::SourceReader;
 use crate::state::lock;
@@ -34,6 +35,12 @@ pub trait Destination: Send + Sync {
     /// Opens a file for its bytes from `offset` on, keeping exactly the bytes
     /// before it. 0 starts it afresh.
     fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>>;
+    /// Opens a file whose parts come in any order. With `keep`, what an earlier
+    /// attempt left stays. `None`: it can't, and takes whole files only.
+    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
+        let _ = (item, keep);
+        Box::pin(async { None })
+    }
     /// Makes an empty folder.
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult>;
     /// Stores or shows a text.

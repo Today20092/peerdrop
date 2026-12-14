@@ -56,9 +56,9 @@ class Devices:
         addrs = self.a.endpoint.addr().direct_addresses()
         return rules.Link(self.a.id, "push", [], addrs, None)
 
-    async def push(self, *names):
+    async def push(self, *names, **how):
         paths = [self.home / "src" / name for name in names]
-        out = await send.push(self.b, self.link, paths, delivery="d")
+        out = await send.push(self.b, self.link, paths, delivery="d", **how)
         return {i["path"]: i["status"] for i in out["items"]}
 
     async def check(self, by=None):
@@ -68,13 +68,15 @@ class Devices:
         return status
 
 
+@pytest.mark.parametrize("ranges", [False, True])
 @pytest.mark.parametrize("point", ["before the name", "before the note", "before the answer"])
-def test_a_crash_around_the_final_name(tmp_path, monkeypatch, point):
+def test_a_crash_around_the_final_name(tmp_path, monkeypatch, point, ranges):
     """It makes no second file, and `delivery_check` tells what the disk proves."""
 
     async def go():
         async with Devices(tmp_path) as both:
-            (tmp_path / "src" / "a.txt").write_text("hello")
+            content = b"hello" * 10_000
+            (tmp_path / "src" / "a.txt").write_bytes(content)
             append, noted = Store.append, []
 
             def dies(store, kind, key, value):
@@ -92,18 +94,18 @@ def test_a_crash_around_the_final_name(tmp_path, monkeypatch, point):
             # A receiver that dies leaves its state as it was: nothing cleans up behind it.
             monkeypatch.setattr(Store, "append", dies)
             monkeypatch.setattr(Peer, "_reconcile", lambda *_: asyncio.sleep(0))
-            assert set((await both.push("a.txt")).values()) == {"unconfirmed"}
+            assert set((await both.push("a.txt", digests=ranges)).values()) == {"unconfirmed"}
             monkeypatch.undo()
             assert noted
             await both.restart()
             saved = point != "before the name"
-            assert tree(tmp_path / "in").get("a.txt") == (b"hello" if saved else None)
+            assert tree(tmp_path / "in").get("a.txt") == (content if saved else None)
             status = await both.check()
             assert status["state"] == "ended"
             want = "saved" if saved else "unconfirmed"
             assert [i["status"] for i in status["items"].values()] == [want]
-            assert await both.push("a.txt") == {"a.txt": "saved"}
-            assert tree(tmp_path / "in") == {"a.txt": b"hello"}
+            assert await both.push("a.txt", digests=ranges) == {"a.txt": "saved"}
+            assert tree(tmp_path / "in") == {"a.txt": content}
             await until(lambda: not both.a.store.all("intents"))  # names do not stay
 
     run(go())

@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use serde::de::IntoDeserializer;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::frame::{Never, code_text, objects};
+use super::frame::{code_text, objects};
 use super::paging::Paging;
+use super::ranges::{self, GroupRange};
 use super::{Item, Offer};
 use crate::wire::{DeclineReason, MAX_INTEGER, WireError, valid_digest, valid_id};
 
@@ -34,9 +35,9 @@ pub struct AcceptItem {
     pub offset: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prefix_blake3: Option<String>,
-    /// Needs `bao_ranges`.
-    #[serde(default, skip_serializing)]
-    ranges: Option<Never>,
+    /// Asks for these parts and no others. Needs `bao_ranges`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ranges: Option<Vec<GroupRange>>,
 }
 
 impl AcceptItem {
@@ -53,7 +54,8 @@ impl AcceptItem {
     pub(crate) fn fits(&self, item: &Item) -> bool {
         let offset = self.offset.unwrap_or(0);
         let inside = item.seekable() && item.size.is_some_and(|size| offset <= size);
-        offset == 0 || inside
+        let ranges = self.ranges.as_ref();
+        (offset == 0 || inside) && ranges.is_none_or(|ranges| ranges::fit(ranges, item))
     }
 }
 
@@ -98,6 +100,9 @@ impl Accept {
                 && offset <= MAX_INTEGER
                 && (offset == 0 || digest.is_some())
                 && digest.is_none_or(valid_digest)
+                && i.ranges.as_ref().is_none_or(|ranges| {
+                    i.offset.is_none() && digest.is_none() && ranges::valid(ranges)
+                })
         };
         valid_id(&self.transfer_id)
             && self.paging().is_ok()

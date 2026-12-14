@@ -106,9 +106,11 @@ impl Sender {
     }
 }
 
-/// The one unfinished file.
+/// The one unfinished file, beside its outboard.
 fn part(inbox: &Path) -> (PathBuf, Vec<u8>) {
-    let path = partials(inbox).pop().unwrap_or_default();
+    let mut all = partials(inbox).into_iter();
+    let path = all.find(|path| path.extension().is_none());
+    let path = path.unwrap_or_default();
     let bytes = std::fs::read(&path).unwrap_or_default();
     (path, bytes)
 }
@@ -146,23 +148,6 @@ async fn a_cut_file_resumes_and_is_saved_once() {
     assert!(partials(&receiver.host.inbox).is_empty());
     assert!(receiver.host.offers.lock().unwrap().is_empty(), "not asked");
 }
-
-/// Where a receiver can die around the final name of a file (§9.3).
-const BEFORE_THE_NAME: Fault = Fault {
-    key: "will-",
-    nth: 1,
-    after: true,
-};
-/// The first write makes the record, and the second has the results.
-const BEFORE_THE_NOTE: Fault = Fault {
-    key: "got-",
-    nth: 2,
-    after: false,
-};
-const AFTER_THE_NOTE: Fault = Fault {
-    after: true,
-    ..BEFORE_THE_NOTE
-};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_around_the_final_name_makes_no_second_file() {

@@ -1,0 +1,373 @@
+//! Files that arrive in ranges (§7.4, §7.5), between two whole peers. What a
+//! broken peer does is in `scenarios-v2.json`, and the bytes of a range are in
+//! `bao-v2.json`.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Mutex};
+
+use bytes::Bytes;
+use common::*;
+use n0_future::boxed::BoxFuture;
+use peerdrop::link::{Link, Mode};
+use peerdrop::v2::ranges::GROUP;
+use peerdrop::v2::tree::Builder;
+use peerdrop::v2::{self, Outboards};
+use peerdrop::wire::FailReason;
+use peerdrop::{
+    Canceller, Node, Outgoing, PartReader, SendEnd, SendOptions, SendReport, Source, SourceReader,
+    Stored,
+};
+
+const MIB: usize = 1 << 20;
+
+/// A file in memory that counts what is read of it, which is what is sent.
+struct Memory {
+    bytes: Vec<u8>,
+    outboard: Vec<u8>,
+    /// How often each group was read.
+    read: Mutex<BTreeMap<u64, usize>>,
+    opened: AtomicUsize,
+    /// Can't be read for now.
+    broken: Mutex<Range<u64>>,
+}
+
+impl Memory {
+    fn new(bytes: Vec<u8>) -> Arc<Self> {
+        let (mut tree, mut pairs) = (Builder::new(bytes.len() as u64), Vec::new());
+        tree.push(&bytes, &mut pairs).unwrap();
+        let mut outboard = vec![0; pairs.len() * 64];
+        for (at, pair) in pairs {
+            outboard[at as usize..][..64].copy_from_slice(&pair);
+        }
+        Arc::new(Self {
+            bytes,
+            outboard,
+            read: Mutex::default(),
+            opened: AtomicUsize::default(),
+            broken: Mutex::new(0..0),
+        })
+    }
+
+    /// The groups that were read since the last call.
+    fn read(&self) -> Vec<u64> {
+        let read = std::mem::take(&mut *self.read.lock().unwrap());
+        assert!(read.values().all(|times| *times == 1), "sent twice");
+        read.into_keys().collect()
+    }
+}
+
+struct Reader(Arc<Memory>);
+
+impl PartReader for Reader {
+    fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<std::io::Result<Bytes>> {
+        let all = match from {
+            Stored::File => &self.0.bytes,
+            Stored::Outboard => &self.0.outboard,
+        };
+        let end = all.len().min(at as usize + len);
+        let bytes = Bytes::copy_from_slice(&all[at as usize..end]);
+        let mut done = Ok(bytes);
+        if from == Stored::File {
+            let broken = self.0.broken.lock().unwrap().clone();
+            if at < broken.end && broken.start < end as u64 {
+                done = Err(std::io::Error::other("broken"));
+            } else {
+                let mut read = self.0.read.lock().unwrap();
+                for group in at / GROUP..(end as u64).div_ceil(GROUP) {
+                    *read.entry(group).or_default() += 1;
+                }
+            }
+        }
+        Box::pin(async { done })
+    }
+}
+
+/// `file` as an item that can go in ranges.
+fn ranged(file: &Arc<Memory>) -> Outgoing {
+    let nothing = Box::pin(tokio::io::empty());
+    let mut outgoing = v2::from_reader("big", nothing);
+    outgoing.item.size = Some(file.bytes.len() as u64);
+    outgoing.item.blake3 = Some(blake3::hash(&file.bytes).to_hex().to_string());
+    let (whole, parts) = (file.clone(), file.clone());
+    let source = Source::new(move || {
+        let reader: SourceReader = Box::pin(std::io::Cursor::new(whole.bytes.clone()));
+        Box::pin(async { Ok(reader) })
+    });
+    outgoing.source = Some(source.with_parts(move || {
+        parts.opened.fetch_add(1, Relaxed);
+        let reader: Arc<dyn PartReader> = Arc::new(Reader(parts.clone()));
+        Box::pin(async { Ok(reader) })
+    }));
+    outgoing
+}
+
+async fn give(node: &Node, link: &Link, items: Vec<Outgoing>) -> SendReport {
+    let options = SendOptions {
+        delivery_id: Some("d".into()),
+        ..SendOptions::default()
+    };
+    let session = node.connect_v2(link, SOON, Some(&profile())).await.unwrap();
+    session.send(items, None, options).await.unwrap()
+}
+
+/// The unfinished file, beside its outboard.
+fn part(receiver: &Receiver) -> PathBuf {
+    let all = partials(&receiver.host.inbox);
+    let mut all = all.into_iter().filter(|p| p.extension().is_none());
+    all.next().unwrap_or_default()
+}
+
+/// Sends the first `len` bytes of `file` whole, in mode 0 and without its
+/// digest, until the sender is gone.
+async fn cut(receiver: &mut Receiver, node: Node, file: &Arc<Memory>, len: usize) {
+    use tokio::io::AsyncReadExt;
+    let mut outgoing = ranged(file);
+    outgoing.item.blake3 = None;
+    let bytes = file.bytes[..len].to_vec();
+    outgoing.source = Some(Source::new(move || {
+        let (more, never) = tokio::io::duplex(1);
+        std::mem::forget(more);
+        let reader: SourceReader = Box::pin(std::io::Cursor::new(bytes.clone()).chain(never));
+        Box::pin(async { Ok(reader) })
+    }));
+    let link = receiver.link(Mode::Push, None).await;
+    let sending = give(&node, &link, vec![outgoing]);
+    let watching = async {
+        until("the part is on disk", || {
+            std::fs::metadata(part(receiver)).is_ok_and(|m| m.len() as usize >= len - 32)
+        })
+        .await;
+        node.close().await;
+    };
+    tokio::join!(sending, watching);
+    receiver.report().await;
+}
+
+/// Nobody can come back as the sender without its key.
+fn key() -> Option<[u8; 32]> {
+    Some([7; 32])
+}
+
+#[tokio::test]
+async fn one_damaged_byte_costs_one_group() {
+    let file = Memory::new(noise(6 * MIB + 100));
+    let mut receiver = Receiver::start(true).await;
+    cut(&mut receiver, node(key()).await, &file, 4 * MIB).await;
+    let path = part(&receiver);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let there = bytes.len() as u64 / GROUP;
+    bytes[3_000_000] ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+
+    let link = receiver.link(Mode::Push, None).await;
+    let report = give(&node(key()).await, &link, vec![ranged(&file)]).await;
+    assert!(report.arrived(), "{report:?}");
+    assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
+    let mut sent = vec![3_000_000 / GROUP];
+    sent.extend(there..=6 * MIB as u64 / GROUP);
+    assert_eq!(file.read(), sent);
+    assert!(partials(&receiver.host.inbox).is_empty());
+}
+
+#[tokio::test]
+async fn streams_share_a_file_and_put_it_together() {
+    // Any size that ends inside a group, and one that does not.
+    for size in [18 * MIB + 16_383, 5 * MIB] {
+        let file = Memory::new(noise(size));
+        let receiver = Receiver::start(true).await;
+        let link = receiver.link(Mode::Push, None).await;
+        let report = give(&node(None).await, &link, vec![ranged(&file)]).await;
+        assert!(report.arrived(), "{report:?}");
+        assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
+        let groups = (size as u64).div_ceil(GROUP);
+        assert_eq!(file.read(), (0..groups).collect::<Vec<_>>());
+        // The last group, and a piece for each stream that may run at once.
+        assert_eq!(file.opened.load(Relaxed), 5);
+    }
+}
+
+#[tokio::test]
+async fn what_arrived_around_a_hole_is_not_sent_again() {
+    let file = Memory::new(noise(8 * MIB));
+    let receiver = Receiver::start(true).await;
+    *file.broken.lock().unwrap() = 100 * GROUP..101 * GROUP;
+    let sender = node(key()).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let report = give(&sender, &link, vec![ranged(&file)]).await;
+    let lost = SendEnd::Failed(FailReason::NotReceived);
+    assert_eq!(report.items[0].end, lost);
+    assert!(receiver.names().is_empty(), "nothing looks finished");
+    file.read.lock().unwrap().clear();
+
+    *file.broken.lock().unwrap() = 0..0;
+    // And one byte goes bad meanwhile, before the hole.
+    let path = part(&receiver);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[MIB] ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    bytes.resize(8 * MIB, 0);
+    // The other pieces stopped wherever they were when the file was lost.
+    let groups = bytes.chunks(GROUP as usize);
+    let groups = groups.zip(file.bytes.chunks(GROUP as usize)).zip(0..);
+    let lacks = groups.filter(|((here, right), _)| here != right);
+    let lacks: Vec<u64> = lacks.map(|(_, group)| group).collect();
+    assert!(lacks.starts_with(&[64, 96]), "{lacks:?}");
+    let receiver = receiver.restart().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let report = give(&sender, &link, vec![ranged(&file)]).await;
+    assert!(report.arrived(), "{report:?}");
+    assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
+    assert_eq!(file.read(), lacks);
+}
+
+#[tokio::test]
+async fn a_file_that_is_not_what_was_offered_is_not_saved() {
+    let file = Memory::new(noise(5 * MIB));
+    let mut outgoing = ranged(&file);
+    outgoing.item.blake3 = Some(blake3::hash(b"other").to_hex().to_string());
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let report = give(&node(None).await, &link, vec![outgoing]).await;
+    assert!(matches!(report.items[0].end, SendEnd::Failed(_)));
+    assert!(receiver.names().is_empty());
+}
+
+#[tokio::test]
+async fn a_cancel_leaves_nothing_behind() {
+    let file = Memory::new(noise(64 * MIB));
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let stop = Canceller::default();
+    let options = SendOptions {
+        cancel: stop.token(),
+        ..SendOptions::default()
+    };
+    let node = node(None).await;
+    let session = node
+        .connect_v2(&link, SOON, Some(&profile()))
+        .await
+        .unwrap();
+    let sending = session.send(vec![ranged(&file)], None, options);
+    let (report, ()) = tokio::join!(sending, async {
+        until("some of it is sent", || file.opened.load(Relaxed) > 1).await;
+        stop.cancel();
+    });
+    let report = report.unwrap();
+    assert!(report.cancelled);
+    until("the parts are gone", || {
+        partials(&receiver.host.inbox).is_empty()
+    })
+    .await;
+    assert!(receiver.names().is_empty());
+}
+
+/// The cache holds one outboard at a time here, so each file drops the one of
+/// the other, also while both are sent.
+#[tokio::test]
+async fn outboards_that_were_dropped_are_made_again() {
+    let home = tempfile::tempdir().unwrap();
+    let path = |name: &str| home.path().join(name);
+    let (one, other) = (noise(5 * MIB), noise(6 * MIB));
+    std::fs::write(path("one"), &one).unwrap();
+    std::fs::write(path("other"), &other).unwrap();
+    // 64 bytes for each 16 KiB, and the digest.
+    let limit = 6 * 64 * 64 + 32;
+    let cache = path("cache");
+    let outboards = Outboards::open(&cache, limit).unwrap();
+    let mut items = v2::from_paths(&[path("one"), path("other")]).unwrap().items;
+    for item in &mut items {
+        assert!(outboards.digest(item).await.unwrap());
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+    }
+    let digest = |bytes: &[u8]| Some(blake3::hash(bytes).to_hex().to_string());
+    assert_eq!(items[0].item.blake3, digest(&one));
+    assert_eq!(items[1].item.blake3, digest(&other));
+
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let report = give(&node(None).await, &link, items).await;
+    assert!(report.arrived(), "{report:?}");
+    assert!(receiver.files() == [("one".to_owned(), one), ("other".to_owned(), other)]);
+    let kept = std::fs::read_dir(&cache).unwrap().flatten();
+    let kept: u64 = kept.map(|entry| entry.metadata().unwrap().len()).sum();
+    assert!(kept <= limit, "{kept}");
+}
+
+#[tokio::test]
+async fn a_full_disk_keeps_no_outboards() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("a");
+    std::fs::write(&path, noise(MIB)).unwrap();
+    let cache = home.path().join("cache");
+    let full = Outboards::with_free_space(&cache, u64::MAX, |_| Some(4000)).unwrap();
+    let mut items = v2::from_paths(&[path]).unwrap().items;
+    assert!(!full.digest(&mut items[0]).await.unwrap());
+    assert_eq!(items[0].item.blake3, None);
+    assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+}
+
+/// An edit that keeps the length and the time of a file fits no outboard: the
+/// attempt fails, and the next one reads the file again.
+#[tokio::test]
+async fn an_outboard_of_an_older_file_is_dropped() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("a");
+    let mut bytes = noise(5 * MIB);
+    std::fs::write(&path, &bytes).unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let outboards = Outboards::open(home.path().join("cache"), 1 << 30).unwrap();
+    let item = async || {
+        let mut items = v2::from_paths(std::slice::from_ref(&path)).unwrap().items;
+        assert!(outboards.digest(&mut items[0]).await.unwrap());
+        items
+    };
+    item().await;
+    bytes[4 * MIB] ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let sender = node(None).await;
+    let report = give(&sender, &link, item().await).await;
+    let lost = SendEnd::Failed(FailReason::NotReceived);
+    assert_eq!(report.items[0].end, lost);
+    assert!(receiver.names().is_empty());
+    let items = item().await;
+    assert_eq!(
+        items[0].item.blake3,
+        Some(blake3::hash(&bytes).to_hex().to_string())
+    );
+    // Another file now, so it is no retry of that delivery: here, of a peer
+    // that never made it.
+    let report = give(&node(None).await, &link, items).await;
+    assert!(report.arrived(), "{report:?}");
+    assert!(receiver.files() == [("a".to_owned(), bytes)]);
+}
+
+/// As `v2_recovery` has it for a file that comes whole (§9.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_around_the_final_name_makes_no_second_file() {
+    let file = Memory::new(noise(100_000));
+    for fault in [BEFORE_THE_NAME, BEFORE_THE_NOTE, AFTER_THE_NOTE] {
+        let receiver = Receiver::start(true).await.restart_to_die(fault).await;
+        let link = receiver.link(Mode::Push, None).await;
+        let node = node(key()).await;
+        let report = give(&node, &link, vec![ranged(&file)]).await;
+        assert_eq!(report.items[0].end, SendEnd::Unconfirmed, "never told");
+        assert!(file.opened.swap(0, Relaxed) > 0, "it went in ranges");
+        let receiver = receiver.restart().await;
+        let link = receiver.link(Mode::Push, None).await;
+        assert!(give(&node, &link, vec![ranged(&file)]).await.arrived());
+        assert_eq!(receiver.names(), ["big"]);
+        assert_eq!(receiver.state_keys("will-"), 0, "names do not stay");
+    }
+}

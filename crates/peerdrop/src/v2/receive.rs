@@ -8,22 +8,26 @@ use bytes::BytesMut;
 use iroh::endpoint::Connection;
 use n0_future::{FuturesUnordered, StreamExt};
 
+use super::fetch::{Fetches, Next, work};
 use super::frame::{HASHING, data_deadline};
+use super::pieces::Recorded;
 use super::progress::{Board, Told};
-use super::route::{Ours, Permissions, lost};
+use super::ranges::GROUP;
+use super::route::{Ours, lost};
 use super::send::CROSSING;
 use super::session::{Control, Quiet};
 use super::streams::{Arrived, Streams};
-use super::{Accept, AcceptItem, Complete, Limits, Message, Mode, Offer, capability, paging};
+use super::{
+    Accept, AcceptItem, Complete, Limits, Message, Mode, Negotiated, Offer, capability, paging,
+};
 use crate::control::{self, Cancel, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter};
 use crate::delivery::{Intents, Journal};
-use crate::receive::{Body, Cut, Destination, kept};
+use crate::receive::{Body, Cut, Destination, ItemWriter, kept};
 use crate::wire::{FailReason, Item, ItemKind, ItemResult, Status, TRAILER};
 
 pub(crate) struct Run<'a> {
     pub(crate) conn: &'a Connection,
-    /// What both policies allow.
-    pub(crate) routes: Permissions,
+    pub(crate) negotiated: &'a Negotiated,
     pub(crate) ours: &'a Ours,
     pub(crate) control: &'a mut Control,
     pub(crate) streams: &'a mut Streams,
@@ -77,6 +81,8 @@ struct Plan<'a> {
 enum Way<'a> {
     Save {
         to: &'a dyn Destination,
+        /// So that a break can be mended group by group later.
+        record: bool,
         /// Fed with the part that is here, if there is one: it is large, and
         /// there can be very many files.
         hasher: Option<Box<blake3::Hasher>>,
@@ -90,13 +96,14 @@ impl<'a> Run<'a> {
     /// Telling the sender is the caller's, once the journal is written.
     pub(crate) async fn go(mut self) -> Outcome {
         let board = Board::new(&self.offer.transfer_id);
-        let (plans, wants) = self.plan(&board).await;
+        let mut fetches = Fetches::new(&self.offer.transfer_id, self.negotiated.limits());
+        let (plans, wants) = self.plan(&mut fetches, &board).await;
         let mut results = HashMap::new();
         let stop = match self.accept(wants).await {
             Ok(()) => {
                 self.events.emit(Event::Accepted);
                 match self.folders(&mut results).await {
-                    Ok(()) => self.files(plans, &board, &mut results).await,
+                    Ok(()) => self.files(plans, fetches, &board, &mut results).await,
                     Err(error) => Some(Stop::Lost(error)),
                 }
             }
@@ -170,8 +177,14 @@ impl<'a> Run<'a> {
     }
 
     /// What each file's stream must carry, and what to ask for: the rest of
-    /// what is here (§7.2), or no more than a proof (§9.4).
-    async fn plan(&mut self, board: &Board) -> (HashMap<String, Plan<'a>>, Vec<AcceptItem>) {
+    /// what is here (§7.2), or no more than a proof (§9.4). Files that come in
+    /// ranges go to `fetches`.
+    async fn plan(
+        &mut self,
+        fetches: &mut Fetches<'a>,
+        board: &Board,
+    ) -> (HashMap<String, Plan<'a>>, Vec<AcceptItem>) {
+        let record = self.negotiated.has(capability::BAO_RANGES);
         let ids = self.take.iter().map(|item| &item.id);
         let ids = ids.chain(self.prove.iter().map(|(item, _)| &item.id));
         let mut wants: Vec<_> = ids.map(|id| AcceptItem::whole(id)).collect();
@@ -180,8 +193,16 @@ impl<'a> Run<'a> {
             let Some(to) = self.destination.filter(|_| item.kind == ItemKind::File) else {
                 continue;
             };
+            let hashed = |n| board.hashed(&item.id, n, n);
+            if record {
+                let planning = fetches.plan(to, item, self.resume, want, &hashed);
+                if self.telling(board, &item.id, planning).await {
+                    continue;
+                }
+            }
             let (offset, hasher) = if self.resume {
-                let (offset, hasher) = self.kept(to, item, board).await;
+                let keeping = kept(to, item, &hashed);
+                let (offset, hasher) = self.telling(board, &item.id, keeping).await;
                 (offset, (offset > 0).then(|| Box::new(hasher)))
             } else {
                 (0, None)
@@ -190,7 +211,7 @@ impl<'a> Run<'a> {
                 want.offset = Some(offset);
                 want.prefix_blake3 = Some(hasher.finalize().to_hex().to_string());
             }
-            let way = Way::Save { to, hasher };
+            let way = Way::Save { to, record, hasher };
             plans.insert(item.id.clone(), Plan { item, offset, way });
         }
         for ((item, digest), want) in self.prove.iter().zip(&mut wants[self.take.len()..]) {
@@ -206,26 +227,20 @@ impl<'a> Run<'a> {
         (plans, wants)
     }
 
-    /// [`kept`], while the sender hears how far that is.
-    async fn kept(
-        &mut self,
-        to: &dyn Destination,
-        item: &Item,
-        board: &Board,
-    ) -> (u64, blake3::Hasher) {
-        let hashed = |n| board.hashed(&item.id, n, n);
-        let hashing = kept(to, item, &hashed);
-        tokio::pin!(hashing);
+    /// Does `work` that hashes what is here of an item, while the sender hears
+    /// how far that is.
+    async fn telling<T>(&mut self, board: &Board, id: &str, work: impl Future<Output = T>) -> T {
+        tokio::pin!(work);
         let mut look = n0_future::time::interval(Quiet::STEP);
-        let found = loop {
+        let done = loop {
             tokio::select! {
-                found = &mut hashing => break found,
+                done = &mut work => break done,
                 // Where it can't be said, `accept` fails next.
                 _ = look.tick() => drop(self.control.advise(board).await),
             }
         };
-        board.ended(&item.id);
-        found
+        board.ended(id);
+        done
     }
 
     /// Makes the empty folders.
@@ -247,24 +262,27 @@ impl<'a> Run<'a> {
     async fn files(
         &mut self,
         mut waiting: HashMap<String, Plan<'a>>,
+        mut fetches: Fetches<'a>,
         board: &Board,
         results: &mut HashMap<String, ItemResult>,
     ) -> Option<Stop> {
         let total = waiting.values();
         let total = total.map(|plan| plan.item.size.map(|size| size - plan.offset));
         let total = total.sum::<Option<u64>>();
+        let total = total.map(|total| total + fetches.missing());
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
         let taken: HashMap<_, _> = self.take.iter().map(|i| (i.id.as_str(), i)).collect();
         let stops = Canceller::default();
-        let can_pause = self.control.has(capability::PAUSE);
+        let can_pause = self.negotiated.has(capability::PAUSE);
         let hashed = waiting.values().filter(|plan| plan.offset > 0);
         let mut told = Told::of(hashed.map(|plan| (plan.item.id.clone(), Some(plan.offset))));
-        let (conn, routes) = (self.conn, self.routes);
+        let (conn, routes) = (self.conn, self.negotiated.routes());
         let lost = lost(conn, self.ours, |path| routes.payload_on(path));
         tokio::pin!(lost);
         let mut stopped = None;
         let intents = self.journal.intents.clone();
         let mut jobs = FuturesUnordered::new();
+        let mut pieces = FuturesUnordered::new();
         // What each running stream moves, and each one that starts or ends,
         // breaks the silence.
         let mut turns = 0;
@@ -276,16 +294,37 @@ impl<'a> Run<'a> {
             let open = stopped.is_none();
             // A cancel still comes through behind a pause.
             let hears = open || matches!(stopped, Some(Stop::Paused));
-            if jobs.is_empty() && (!open || waiting.is_empty()) {
+            let idle = jobs.is_empty() && pieces.is_empty();
+            if idle && (!open || waiting.is_empty() && fetches.is_empty()) {
                 return stopped;
+            }
+            let mut ended = None;
+            if open {
+                for request in fetches.ask() {
+                    if let Err(error) = self.control.say(&Message::RangeRequest(request)).await {
+                        ended = Some(Stop::Lost(error));
+                        break;
+                    }
+                }
+            }
+            if ended.is_some() {
+                stops.cancel();
+                stopped = ended;
+                continue;
             }
             let now = tokio::select! {
                 error = &mut lost, if open => Stop::Lost(error),
                 arrived = self.streams.next(), if open => match arrived {
                     Ok(arrived) => {
                         turns += 1;
-                        let ours = arrived.header.transfer_id == self.offer.transfer_id
-                            && arrived.header.mode == Mode::Whole;
+                        let ours = arrived.header.transfer_id == self.offer.transfer_id;
+                        if ours && arrived.header.mode == Mode::Range {
+                            match fetches.arrived(arrived, stops.token()) {
+                                Ok(job) => pieces.push(work(job, &intents, &meter, board)),
+                                Err(arrived) => arrived.refuse(),
+                            }
+                            continue;
+                        }
                         // Taken out: a second stream for a file finds nothing.
                         let item = arrived.header.item_id.as_str();
                         told.forget(item);
@@ -303,22 +342,31 @@ impl<'a> Run<'a> {
                 Some(ended) = jobs.next() => {
                     turns += 1;
                     board.ended(&ended.id);
-                    let Some(result) = ended.result else {
-                        if let Err(error) = self.halted(&ended.id, &taken, &stops, results).await {
-                            stops.cancel();
-                            stopped = Some(Stop::Lost(error));
-                        }
-                        continue;
-                    };
-                    let noted = match &ended.digest {
-                        Some(digest) => self.journal.note_file(&result, digest),
-                        None => self.journal.note(&result),
-                    };
-                    results.insert(ended.id, result);
-                    match noted {
+                    match self.note(ended, &taken, &stops, results).await {
                         Ok(()) => continue,
-                        // Not remembered, so not told either (§9.3).
-                        Err(error) => Stop::Lost(error.into()),
+                        Err(error) => Stop::Lost(error),
+                    }
+                }
+                Some(done) = pieces.next() => {
+                    turns += 1;
+                    let ended = match fetches.done(done) {
+                        // After a stop, nothing new starts.
+                        Next::Work(job) if open => {
+                            pieces.push(work(job, &intents, &meter, board));
+                            continue;
+                        }
+                        Next::Work(_) | Next::Nothing => continue,
+                        Next::Stopped(id) => Ended { id, result: None, digest: None },
+                        Next::Over(result, digest) => Ended {
+                            id: result.id.clone(),
+                            result: Some(result),
+                            digest,
+                        },
+                    };
+                    board.ended(&ended.id);
+                    match self.note(ended, &taken, &stops, results).await {
+                        Ok(()) => continue,
+                        Err(error) => Stop::Lost(error),
                     }
                 }
                 heard = self.control.hear_short(), if hears => match heard {
@@ -327,7 +375,7 @@ impl<'a> Run<'a> {
                         continue;
                     }
                     Ok(stop) => match control::Stop::heard(stop, self.offer) {
-                        Ok(stop) => match self.halt(stop, &mut waiting, &taken, &stops, results).await {
+                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches), &taken, &stops, results).await {
                             Ok(None) => continue,
                             Ok(Some(stop)) => stop,
                             Err(error) => Stop::Lost(error),
@@ -348,7 +396,7 @@ impl<'a> Run<'a> {
                         let saying = n0_future::time::timeout(LAST_WORD, saying).await;
                         said = saying.map(drop).map_err(|_| Error::Timeout);
                     }
-                    match self.halt(stop, &mut waiting, &taken, &stops, results).await {
+                    match self.halt(stop, (&mut waiting, &mut fetches), &taken, &stops, results).await {
                         Err(error) => Stop::Lost(error),
                         Ok(Some(Stop::Paused)) if !can_pause => Stop::Left,
                         Ok(Some(stop)) => stop,
@@ -367,6 +415,9 @@ impl<'a> Run<'a> {
                     //
                     // A sender that hashes first tells how far it is. One that
                     // never did has longer (§3.4).
+                    if fetches.busy() {
+                        turns += 1;
+                    }
                     let hashes = waiting.values().any(|plan| plan.offset > 0);
                     let mute = hashes && told.total() == 0;
                     let patience = if mute { HASHING } else { data_deadline() };
@@ -384,11 +435,31 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// Remembers how a file ended. One that can't be remembered is not told
+    /// either (§9.3).
+    async fn note(
+        &mut self,
+        ended: Ended,
+        taken: &HashMap<&str, &Item>,
+        stops: &Canceller,
+        results: &mut HashMap<String, ItemResult>,
+    ) -> Result<(), Error> {
+        let Some(result) = ended.result else {
+            return self.halted(&ended.id, taken, stops, results).await;
+        };
+        let noted = match &ended.digest {
+            Some(digest) => self.journal.note_file(&result, digest),
+            None => self.journal.note(&result),
+        };
+        results.insert(ended.id, result);
+        Ok(noted?)
+    }
+
     /// Stops what `stop` names. `Some` if that is all of the transfer.
     async fn halt(
         &mut self,
         stop: control::Stop,
-        waiting: &mut HashMap<String, Plan<'a>>,
+        (waiting, fetches): (&mut HashMap<String, Plan<'a>>, &mut Fetches<'a>),
         taken: &HashMap<&str, &Item>,
         stops: &Canceller,
         results: &mut HashMap<String, ItemResult>,
@@ -403,7 +474,7 @@ impl<'a> Run<'a> {
         stops.stop(stop);
         for id in &ids {
             let paused = results.get(id).is_some_and(|r| r.status == Status::Paused);
-            if waiting.remove(id).is_some() || paused {
+            if waiting.remove(id).is_some() || fetches.halt(id) || paused {
                 self.halted(id, taken, stops, results).await?;
             }
         }
@@ -471,8 +542,10 @@ async fn receive_file(
         arrived.refuse();
         return failed(FailReason::NotReceived);
     }
-    let (to, hasher) = match plan.way {
-        Way::Save { to, hasher } => (to, hasher.map(|hasher| *hasher).unwrap_or_default()),
+    let (to, record, hasher) = match plan.way {
+        Way::Save { to, record, hasher } => {
+            (to, record, hasher.map(|hasher| *hasher).unwrap_or_default())
+        }
         Way::Prove(digest) => {
             let proved = tokio::select! {
                 biased;
@@ -485,7 +558,21 @@ async fn receive_file(
             };
         }
     };
-    let mut writer = match to.open(item, offset).await {
+    let size = item
+        .size
+        .filter(|size| record && offset == 0 && *size > GROUP);
+    let recorded = match size {
+        Some(size) => to.parts(item, false).await.map(|opened| {
+            let writer: Box<dyn ItemWriter> = Box::new(Recorded::new(opened.file, size));
+            writer
+        }),
+        None => None,
+    };
+    let opened = match recorded {
+        Some(writer) => Ok(writer),
+        None => to.open(item, offset).await,
+    };
+    let mut writer = match opened {
         Ok(writer) => writer,
         Err(reason) => {
             arrived.refuse();

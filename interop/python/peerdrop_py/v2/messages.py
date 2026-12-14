@@ -15,6 +15,7 @@ CHECKS = {
     "offer": offer,
     "manifest_ack": manifest_ack,
     "accept": answers.accept,
+    "range_request": answers.range_request,
     "decline": answers.decline,
     "progress": answers.progress,
     "pause": answers.pause,
@@ -34,8 +35,11 @@ def needs(message: dict) -> list[str]:
     kind = message["type"]
     paged = kind == "manifest_ack" or "page_index" in message
     delivery = kind in ("delivery_check", "delivery_status")
+    items = message["items"] if kind == "accept" else ()
+    ranges = kind == "range_request" or any("ranges" in i for i in items)
     pause = kind == "pause" or kind == "cancel" and "item_ids" in message
-    return ["paged_manifest"] * paged + ["delivery"] * delivery + ["pause"] * pause
+    needs = {"paged_manifest": paged, "delivery": delivery, "bao_ranges": ranges, "pause": pause}
+    return [name for name, needed in needs.items() if needed]
 
 
 def decode(payload: bytes, limits: frames.FrameLimits) -> dict:

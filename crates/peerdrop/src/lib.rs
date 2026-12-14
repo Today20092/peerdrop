@@ -26,6 +26,7 @@ pub mod nearby;
 mod node;
 #[cfg(not(target_family = "wasm"))]
 pub mod owner_only;
+mod parts;
 pub mod path;
 #[cfg(not(target_family = "wasm"))]
 mod private;
@@ -46,6 +47,7 @@ pub use delivery::Intent;
 pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
 #[cfg(not(target_family = "wasm"))]
 pub use node::{Node, NodeOptions};
+pub use parts::{Opened, PartReader, PartWriter, Stored};
 #[cfg(not(target_family = "wasm"))]
 pub use private::{Lookup, Private};
 pub use receive::{Destination, ItemWriter, ReceiveReport, Received};

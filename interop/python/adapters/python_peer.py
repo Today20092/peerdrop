@@ -47,13 +47,14 @@ class Adapter:
         if not answer.done():  # the offer may be gone
             answer.set_result(accept)
 
-    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels):
+    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels, digests):
         to = rules.Link(peer_id, "push", [], addresses, token)
         pipe = pipe and (pipe["name"], open(pipe["file"], "rb", buffering=0))
         about = {} if labels else {"about": {}}
 
         async def work():
-            out = await push(self.peer, to, paths, pipe=pipe, delivery=delivery_id, **about)
+            more = about | {"digests": digests}
+            out = await push(self.peer, to, paths, pipe=pipe, delivery=delivery_id, **more)
             ends = {
                 i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "")
                 for i in out["items"]

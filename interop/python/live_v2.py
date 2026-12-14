@@ -108,6 +108,11 @@ async def own_dials_the_peer():
         out = await send("approve", pipe=("pipe.bin", pipe))
     good = (into / "pipe.bin").read_bytes() == (live.ALBUM / "a" / "ten.bin").read_bytes()
     check("v2: own -> peer, a length nobody knows", good and ends(out) == {"pipe.bin": "saved"})
+    ranged = live.WORK / "ranged.bin"
+    ranged.write_bytes(os.urandom(100_000))
+    out = await send("approve", paths=[ranged], digests=True)
+    good = (into / "ranged.bin").read_bytes() == ranged.read_bytes() and not out.get("resumed")
+    check("v2: own -> peer, a file in ranges", good and ends(out) == {"ranged.bin": "saved"}, out)
     with open(os.devnull, "rb", buffering=0) as pipe:
         out = await send("approve", pipe=("nothing", pipe))
     good = (into / "nothing").read_bytes() == b"" and ends(out) == {"nothing": "saved"}

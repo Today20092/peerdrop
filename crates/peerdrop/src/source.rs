@@ -8,7 +8,7 @@ use std::time::SystemTime;
 
 use crate::dir::Dir;
 use crate::path::{local_parts, numbered};
-use crate::send::{Outgoing, Source, SourceReader};
+use crate::send::{OnDisk, Outgoing, Source, SourceReader};
 use crate::state::lock;
 use crate::wire::{Item, ItemKind, MAX_INTEGER, MAX_ITEMS, MAX_TEXT};
 
@@ -249,17 +249,22 @@ fn file(here: &Here, base: &Arc<Dir>, meta: &std::fs::Metadata) -> Outgoing {
         ..Item::default()
     };
     let (base, below) = (base.clone(), here.below.clone());
-    let source = Source::new(move || {
-        let (base, below) = (base.clone(), below.clone());
+    // Through no link: what became one since is not what was chosen.
+    let open = Arc::new(move || base.read_below(&below));
+    let on_disk = OnDisk {
+        path: std::path::absolute(&here.path).unwrap_or_else(|_| here.path.clone()),
+        open: open.clone(),
+    };
+    let mut source = Source::new(move || {
+        let open = open.clone();
         Box::pin(async move {
-            // Through no link: what became one since is not what was chosen.
-            let open = move || base.read_below(&below);
-            let file = tokio::task::spawn_blocking(open);
+            let file = tokio::task::spawn_blocking(move || open());
             let file = file.await.map_err(io::Error::other)??;
             let reader: SourceReader = Box::pin(tokio::fs::File::from_std(file));
             Ok(reader)
         })
     });
+    source.on_disk = Some(on_disk);
     Outgoing {
         item,
         source: Some(source),
