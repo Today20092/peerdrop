@@ -57,8 +57,15 @@ class Person:
     def questions(self):
         return [e for e in self.serve.lines() if e.get("event") == "asked"]
 
-    async def says(self, word):
-        await asyncio.to_thread(until, lambda: len(self.questions()) > self.heard, "a question")
+    async def says(self, word, sending=None):
+        """`sending` is what makes the other program ask. It must not end before the question."""
+
+        def asked_or_over():
+            return len(self.questions()) > self.heard or sending and sending.done()
+
+        await asyncio.to_thread(until, asked_or_over, "a question")
+        if len(self.questions()) <= self.heard:
+            raise RuntimeError(f"it ended without a question: {sending.result()}")
         id = self.questions()[self.heard]["id"]
         self.heard += 1
         return (await asyncio.to_thread(exe(self.home, word, id).wait)).code
@@ -82,7 +89,7 @@ async def own_dials_the_peer():
 
     async def send(word, **what):
         sending = asyncio.create_task(push(me, link, **what))
-        await person.says(word)
+        await person.says(word, sending)
         return await sending
 
     out = await send("approve", paths=[live.ALBUM])
@@ -110,7 +117,7 @@ async def own_dials_the_peer():
         sender = await Peer.open(live.WORK / f"v2-cancel-{who[:3]}")
         pipe = open(reader, "rb", buffering=0)
         sending = asyncio.create_task(push(sender, link, pipe=("endless", pipe), delivery="endless"))
-        await person.says("approve")
+        await person.says("approve", sending)
         await asyncio.to_thread(until, lambda: partial_bytes(into), "the first bytes")
         if who == "own":
             sender.cancel()

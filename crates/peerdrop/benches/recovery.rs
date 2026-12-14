@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use iroh::SecretKey;
-use iroh::endpoint::Connection;
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Files, State};
@@ -635,7 +634,7 @@ impl Host for Inbox {
         &self.state
     }
 
-    fn profile(&self, _: &str, _: &Connection) -> Option<Profile> {
+    fn profile(&self, _: &str, _: bool) -> Option<Profile> {
         None
     }
 
