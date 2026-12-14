@@ -398,7 +398,10 @@ class Peer:
 
     def _wishes(self) -> Stops:
         """Hears what the person stops from now on."""
-        stops = Stops()
+        return self.hears(Stops())
+
+    def hears(self, stops: Stops) -> Stops:
+        """Has `stops`, those of one transfer, hear too what the person stops of all."""
         self._stopping.add(stops)
         if self.cancelled.is_set():
             stops.add(Stop("cancel"))
@@ -416,6 +419,11 @@ class Peer:
     def open_to(self, peer: str) -> bool:
         """Whether a peer without a token, a code or a pairing may ask the person."""
         return not (self.short_code or self.contacts_only or self.trust.revoked(peer))
+
+    async def connected(self, session, first):
+        """Runs a v2 session that can carry several transfers (v2 §4.2) to its end. An app that
+        wants to start some over it gets hold of it here."""
+        await session.run(first)
 
     def _stop(self, token) -> asyncio.Event:
         return self._stops.setdefault(token, asyncio.Event()) if token else self.cancelled
@@ -464,7 +472,7 @@ class Peer:
         try:
             async with asyncio.timeout(FIRST_MESSAGE):
                 conn = await (await incoming.accept()).connect()
-                conn.set_max_concurrent_uni_streams(8)
+                conn.set_max_concurrent_uni_streams(32)  # 4 for each of 8 transfers of v2
                 if conn.alpn() != v2.ALPN:
                     control = Control(await conn.accept_bi())
             if conn.alpn() == v2.ALPN:
@@ -1197,7 +1205,7 @@ class Peer:
                 conn = await self.endpoint.connect(addr, alpn)
         except (iroh.IrohError, TimeoutError) as e:
             raise Lost from e
-        conn.set_max_concurrent_uni_streams(8)
+        conn.set_max_concurrent_uni_streams(32)
         return conn
 
     async def _dial(self, link):

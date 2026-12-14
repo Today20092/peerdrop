@@ -126,17 +126,26 @@ def test_ranges_that_end_together_save_one_file(tmp_path, monkeypatch):
 
 
 def test_only_what_is_missing_or_damaged_comes_again(tmp_path, monkeypatch):
-    size, sent, broken = 7 * GROUP + 100, [], [(2, 4)]
-    real = send.Sending._send_range
+    size, sent, taken, broken = 7 * GROUP + 100, [], [], [(2, 4)]
+    real, real_take = send.Sending._send_range, fetch.Fetch.take
+
+    async def take(self, range_, read, wrote):
+        out = await real_take(self, range_, read, wrote)
+        taken.append(range_)
+        return out
 
     async def send_range(self, item, range_):
         sent.append(range_)
         if range_ in broken:
-            # It breaks inside its first group, each time.
+            # It breaks inside its first group, each time. The second time ends
+            # the file, so the others have to be there first.
+            while sent.count(range_) == 2 and len(taken) < 4:
+                await asyncio.sleep(0.01)
             item = item | {"blake3": "00" * 32}
         await real(self, item, range_)
 
     monkeypatch.setattr(send.Sending, "_send_range", send_range)
+    monkeypatch.setattr(fetch.Fetch, "take", take)
     monkeypatch.setattr(fetch, "PIECE", 2)
     file = tmp_path / "file.bin"
     file.write_bytes(blake3(b"").digest(length=size))

@@ -1635,6 +1635,8 @@ mod tests {
             let part = dir.path().join(PARTIALS).join(&to.0.key);
             old.push((part.join(partial_name(&item)), to));
         }
+        // Windows can give the same time to all that is made in some 16 ms.
+        tokio::time::sleep(Duration::from_millis(100)).await;
         for n in 0..KEEP {
             fs::create_dir(dir.path().join(PARTIALS).join(n.to_string())).unwrap();
         }

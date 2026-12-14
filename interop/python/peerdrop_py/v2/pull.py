@@ -12,6 +12,8 @@ from ..rules import Declined, Lost, Malformed
 from . import frames, hello, route, token
 from . import link as links
 from .negotiated import NO_ROUTE, Unsupported, greet
+from .pause import Stops
+from .persistent import Session, one_of
 from .receive import Serving
 from .session import Control, Streams, race, refuse_others
 
@@ -32,43 +34,28 @@ async def fetch(
     have these files already: the error is `another_delivery` and nothing was taken, until the
     person says yes with `accept_new`.
     """
-    into = Path(into).resolve()
-    key = [link.peer, link.token, str(into), "v2"]
-    before = peer.store.read("fetches", key)
-    wanted = delivery or (before[-1]["delivery"] if before else None)
-    out = {"items": [], "cancelled": False}
+    fetching = Fetching(peer, link.peer, link.token, into, delivery)
+    fetching.accept_new, fetching.choose = accept_new, choose
     conn = control = streams = others = None
     closing = frames.DONE
-    try:
+
+    async def work():
+        nonlocal conn, control, streams, others
         reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
         conn = await peer._connect(reachable, frames.ALPN)
-        control, streams = Control(await conn.open_bi()), Streams(conn)
-        others = asyncio.create_task(refuse_others(conn))
-        asking = Serving(peer, conn, control, streams)
-        asking.into, asking.ask = into, choose
-        asking.paired = peer.trust.paired(link.peer)
-        asking.negotiated = await greet(conn, control, hello.ours(about, peer.route_policy))
-        asking.limits = asking.negotiated.limits
-        control.greeted(asking.negotiated)
-        who, offer = await race(
-            offer=_ask(peer, conn, control, asking.negotiated, link, wanted),
-            cancelled=peer.stopped(asking.paired),
-            timeout=asyncio.sleep(frames.ANSWER),
-        )
-        if who == "cancelled":
-            out["cancelled"] = True
-        elif who == "timeout":
-            out["error"] = who
-        else:
-            await _take(asking, offer, out, key, wanted if not accept_new else None)
-    except Malformed as e:
-        closing, out["error"] = frames.PROTOCOL_ERROR, f"broken protocol: {e}"
-    except Declined as e:
-        out["declined"] = e.reason
-    except (Unsupported, ValueError) as e:
-        out["error"] = str(e)
-    except (Lost, iroh.IrohError):
-        out["error"] = "connection_lost"
+        control = Control(await conn.open_bi())
+        negotiated = await greet(conn, control, hello.ours(about, peer.route_policy))
+        control.greeted(negotiated)
+        if negotiated.has("multi_transfer"):
+            async with one_of(Session(peer, conn, control, negotiated, True, takes=False)) as s:
+                await s.run_fetching(fetching)
+            return
+        others, streams = asyncio.create_task(refuse_others(conn)), Streams(conn)
+        transfer = secrets.token_hex(16)
+        await fetching.run(conn, control, streams, negotiated, True, transfer)
+
+    try:
+        closing = await fetching.attempt(work())
     finally:
         if others:
             others.cancel()
@@ -78,33 +65,83 @@ async def fetch(
             control.drop()
         if conn:
             conn.close(closing, b"")
-    return out
+    return fetching.out
 
 
-async def _ask(peer, conn, control, negotiated, link, wanted) -> dict:
-    """Asks for the share, and returns the `offer`, or its first page."""
-    # Before anything is said: without its proof it would be another request (§4.4).
-    if not negotiated.has("fetch"):
-        raise Unsupported("the other peer does not support fetching, so this can't be opened")
-    request = {"type": "fetch", "transfer_id": secrets.token_hex(16)}
-    request |= {"delivery_id": wanted} if wanted else {}
-    if link.token:
-        negotiated.require("token")
-        challenge = negotiated.theirs["challenge"]
-        request["auth"] = token.auth(link.token, challenge, link.peer, peer.id, request)
-    if not await route.reached(conn, route.PAYLOAD_PATH, negotiated.routes.payload_on):
-        raise Unsupported(NO_ROUTE)
-    await control.say(request)
-    while True:
-        message = await control.hear()
-        if message.get("transfer_id") != request["transfer_id"]:
-            raise Malformed("another transfer")
-        if message["type"] == "decline":
-            raise Declined(message["reason"])
-        if message["type"] == "offer" and "auth" not in message and not message.get("page_index"):
-            return message
-        if message["type"] != "progress":  # its person is being asked
-            raise Malformed("not an answer to a fetch")
+class Fetching:
+    """One attempt at one share, and in `out` how it ended."""
+
+    def __init__(self, peer, holder, token, into, delivery=None):
+        self.peer, self.holder, self.token, self.into = peer, holder, token, Path(into).resolve()
+        self.key = [holder, token, str(self.into), "v2"]
+        before = peer.store.read("fetches", self.key)
+        self.wanted = delivery or (before[-1]["delivery"] if before else None)
+        self.out = {"items": [], "cancelled": False}
+        self.accept_new, self.choose = False, None
+        self.wishes = Stops()  # what stops only this one
+
+    async def attempt(self, work) -> int:
+        """Does `work`, and notes why it failed. Returns the code that ends its connection."""
+        try:
+            await work
+        except Malformed as e:
+            self.out["error"] = f"broken protocol: {e}"
+            return frames.PROTOCOL_ERROR
+        except Declined as e:
+            self.out["declined"] = e.reason
+        except (Unsupported, ValueError) as e:
+            self.out["error"] = str(e)
+        except (Lost, iroh.IrohError):
+            self.out["error"] = "connection_lost"
+        return frames.DONE
+
+    async def run(self, conn, control, streams, negotiated, initiator, transfer):
+        asking, out = Serving(self.peer, conn, control, streams), self.out
+        asking.into, asking.ask = self.into, self.choose
+        asking.wishes = wishes = self.peer.hears(self.wishes)
+        asking.paired = self.peer.trust.paired(self.holder)
+        asking.initiator = initiator
+        asking.agreed(negotiated)
+        who, offer = await race(
+            offer=self._ask(conn, control, negotiated, initiator, transfer),
+            cancelled=self.peer.stopped(asking.paired),
+            wished=wishes.until(lambda: wishes.halt() == "cancel"),
+            timeout=asyncio.sleep(frames.ANSWER),
+        )
+        if who in ("cancelled", "wished"):
+            # The end of the stream says it: no `cancel` could name a transfer yet (§6.9).
+            out["cancelled"] = True
+        elif who == "timeout":
+            out["error"] = who
+        else:
+            await _take(asking, offer, out, self.key, None if self.accept_new else self.wanted)
+
+    async def _ask(self, conn, control, negotiated, initiator, transfer) -> dict:
+        """Asks for the share, and returns the `offer`, or its first page."""
+        # Before anything is said: without its proof it would be another request (§4.4).
+        if not negotiated.has("fetch"):
+            raise Unsupported("the other peer does not support fetching, so this can't be opened")
+        request = {"type": "fetch", "transfer_id": transfer}
+        request |= {"delivery_id": self.wanted} if self.wanted else {}
+        if self.token:
+            negotiated.require("token")
+            challenge, stream = negotiated.theirs["challenge"], await control.number()
+            between = self.holder, self.peer.id, initiator, stream
+            request["auth"] = token.auth(self.token, challenge, *between, request)
+        if not await route.reached(conn, route.PAYLOAD_PATH, negotiated.routes.payload_on):
+            raise Unsupported(NO_ROUTE)
+        await control.say(request)
+        while True:
+            message = await control.hear()
+            if message.get("transfer_id") != transfer:
+                raise Malformed("another transfer")
+            if message["type"] == "decline":
+                raise Declined(message["reason"])
+            first = "auth" not in message and not message.get("page_index")
+            if message["type"] == "offer" and first:
+                return message
+            if message["type"] != "progress":  # its person is being asked
+                raise Malformed("not an answer to a fetch")
 
 
 async def _take(asking, page, out, key, wanted):
@@ -138,6 +175,8 @@ async def _take(asking, page, out, key, wanted):
         if reason == "delivery_conflict":
             store.remove("fetches", key)
     await asking.control.say({"type": "decline", "transfer_id": transfer, "reason": reason})
+    if asking.negotiated.has("multi_transfer"):
+        return
     await asking.control.finish()
     with suppress(TimeoutError, Lost, Malformed):  # it must arrive before the connection goes
         async with asyncio.timeout(5):

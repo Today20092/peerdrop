@@ -13,11 +13,11 @@ A program on the same network can also offer files without a link, when Waft's d
 
 ## Get files from Waft
 
-1. Run `peerdrop serve`, and `peerdrop token create --into ./inbox --link-file inbox.secret`.
+1. Run `peerdrop serve`, and `peerdrop token create --into ./inbox --protocol 1 --link-file inbox.secret`. Waft doesn't read links of version 2 yet.
 2. The person pastes that link into **Link or code** on Waft's Receive screen. Waft sees that the link takes files and asks what to send.
 3. Done when `serve` prints the finished transfer.
 
-To hand files to a person, run `peerdrop token create --share ./album --link-file album.secret` instead. They paste that link in the same place and choose **Receive**.
+To hand files to a person, run `peerdrop token create --share ./album --protocol 1 --link-file album.secret` instead. They paste that link in the same place and choose **Receive**.
 
 ## What works where
 
@@ -59,7 +59,7 @@ Waft itself has no command line. [`waft-holder`](https://github.com/Today20092/w
 
 PeerDrop lets an app send to or fetch from another app directly, with no server or account. An app can hold a token that allows one thing only: sending into one folder, or fetching one share.
 
-The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`. [Version 2](peerdrop-v2.md) is a separate draft. The `peerdrop` command and the Python implementation speak its baseline; no app does yet.
+The spec is written to be implemented without Waft's code. It is free to use: CC0-1.0, or MIT OR Apache-2.0. Version 1 is frozen, and its name on the wire is `/peerdrop/1`. [Version 2](peerdrop-v2.md) is a separate draft. The `peerdrop` command and the Python implementation speak it; no app does yet. To build version 2 with an AI agent, give it [the skill for that](../../skills/implement-peerdrop/SKILL.md).
 
 Read [the spec](peerdrop-v1.md) by what you build:
 

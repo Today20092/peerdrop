@@ -1,0 +1,338 @@
+//! `pair` and `unpair`: two devices that know each other from now on (v2
+//! §11.3). Both `pair open` and `pair join` ask their person, so they print one
+//! line for each event, and the result as the last one.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use n0_future::boxed::BoxFuture;
+use peerdrop::link::Mode;
+use peerdrop::state::State;
+use peerdrop::token::new_id;
+use peerdrop::v2::capability::X_PAKE_PAIR;
+use peerdrop::v2::{self, PairAs, PairBy, PairRequest, PairedPeer, Trust};
+use peerdrop::wire::{DeclineReason, Profile};
+use peerdrop::{Accepted, Error, Host, Incoming, ReceiveReport};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::home::{Home, Network, POLL, now_ms, read_code, read_link, write_link};
+use crate::reply::{Exit, Reply, Result};
+use crate::serve::{CODE, already_serving, question, say};
+use crate::transfer::{CONNECT, WRONG_CODE, find_code, profile};
+
+#[derive(Debug, clap::Subcommand)]
+pub enum PairCommand {
+    /// Show a code, and wait for the other device to pair with it
+    ///
+    /// Example: peerdrop pair open --experimental-code
+    Open {
+        /// An experiment whose cryptography nobody outside the project has
+        /// reviewed: pair by a code, good for ten minutes and three tries. Say
+        /// it to the other person
+        #[arg(long, required = true)]
+        experimental_code: bool,
+        #[command(flatten)]
+        how: How,
+    },
+    /// Pair with the device that shows a code
+    ///
+    /// Example: peerdrop pair join --experimental-code code.secret
+    Join {
+        /// An experiment whose cryptography nobody outside the project has
+        /// reviewed: pair by the code that `pair open` printed on the other
+        /// machine. The file that holds the code, or `-` to type it
+        #[arg(long, value_name = "CODE_FILE")]
+        experimental_code: String,
+        /// The file that holds the link `pair open` printed. Without it, the
+        /// other machine is looked for on this network
+        #[arg(long, value_name = "LINK_FILE")]
+        to: Option<String>,
+        #[command(flatten)]
+        how: How,
+    },
+    /// Show the paired devices, and those that were unpaired
+    List,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct How {
+    /// The name the other device gets to see
+    #[arg(long, default_value = "peerdrop")]
+    name: String,
+    /// What to call the other device here. Without it, the name that it gives
+    /// itself
+    #[arg(long)]
+    label: Option<String>,
+    /// Pair also if another device has that name already, and unpair that one.
+    /// Only a person can tell that the device was set up anew, so ask them
+    #[arg(long)]
+    replace: bool,
+    /// Stop after this long
+    #[arg(long, value_parser = crate::duration, default_value = "10m", value_name = "TIME")]
+    timeout: Duration,
+    #[command(flatten)]
+    network: Network,
+}
+
+impl How {
+    fn pair_as(&self) -> PairAs {
+        PairAs {
+            label: self.label.clone(),
+            replace: self.replace,
+        }
+    }
+}
+
+pub async fn run(home: &Home, command: PairCommand) -> Result<Reply> {
+    let ended = match command {
+        PairCommand::List => return list(home),
+        PairCommand::Open { how, .. } => open(home, how).await,
+        PairCommand::Join {
+            experimental_code,
+            to,
+            how,
+        } => {
+            let within = how.timeout;
+            let joining = join(home, &experimental_code, to.as_deref(), how);
+            let late = tokio::time::timeout(within, joining).await;
+            late.unwrap_or_else(|_| Err(Error::Timeout.into()))
+        }
+    };
+    let reply = ended.unwrap_or_else(|reply| reply);
+    Ok(reply.with("event", "ended"))
+}
+
+async fn open(home: &Home, how: How) -> Result<Reply> {
+    let Some(_claim) = home.claim_serving().await? else {
+        return Err(already_serving());
+    };
+    home.forget_pending()?;
+    let node = home.start_as_me(&how.network, None).await?;
+    let nearby = node.nearby(true)?;
+    let link = node.link(Mode::Push, None).await;
+    let state = home.state()?;
+    let taken = nearby.slots(Duration::from_secs(2)).await;
+    // One of a run that crashed is over, though its time is not.
+    state.close_codes(X_PAKE_PAIR)?;
+    let code = state.open_code(X_PAKE_PAIR, CODE, &taken);
+    let code = code.map_err(|e| Reply::fail(Exit::Failed, "io", e.to_string()))?;
+    nearby.show_slot(Some(code.slot()));
+    let (tell, mut heard) = mpsc::unbounded_channel();
+    let within = how.timeout;
+    let host = Arc::new(Opener {
+        home: home.clone(),
+        state: state.clone(),
+        how,
+        tell,
+    });
+    let ready = json!({ "peer": link.peer, "link": write_link(&link, 2) });
+    say("ready", &Reply::ok(ready));
+    let shown = json!({ "code": code.expose(), "expires_in_s": CODE.as_secs() });
+    say("code", &Reply::ok(shown));
+    let waiting = async {
+        while let Some((event, reply)) = heard.recv().await {
+            if event == "ended" {
+                // The other device hears the result only now.
+                tokio::time::sleep(POLL).await;
+                return reply;
+            }
+            say(event, &reply);
+        }
+        Error::Timeout.into()
+    };
+    let last = tokio::select! {
+        last = waiting => last,
+        () = node.serve(host) => Error::Timeout.into(),
+        () = tokio::time::sleep(within) => Error::Timeout.into(),
+        _ = tokio::signal::ctrl_c() => Error::Cancelled.into(),
+    };
+    state.close_codes(X_PAKE_PAIR)?;
+    let _ = tokio::time::timeout(Duration::from_secs(5), node.close()).await;
+    Ok(last)
+}
+
+/// The device that shows a code. It does nothing but pair meanwhile.
+struct Opener {
+    home: Home,
+    state: Arc<State>,
+    how: How,
+    tell: mpsc::UnboundedSender<(&'static str, Reply)>,
+}
+
+impl Host for Opener {
+    fn state(&self) -> &Arc<State> {
+        &self.state
+    }
+
+    fn profile(&self, peer: &str, _: bool) -> Option<Profile> {
+        let paired = self.state.paired(peer).ok().flatten();
+        paired.map(|_| profile(&self.how.name))
+    }
+
+    fn incoming(&self, _: Incoming) -> BoxFuture<std::result::Result<Accepted, DeclineReason>> {
+        Box::pin(async { Err(DeclineReason::Unauthorized) })
+    }
+
+    fn received(&self, _: ReceiveReport) {}
+
+    fn pairing(&self) -> Option<PairBy> {
+        Some(PairBy::Code)
+    }
+
+    fn pairing_number(&self, peer: &str, number: &str) {
+        let number = json!({ "peer": peer, "number": number });
+        let _ = self.tell.send(("number", Reply::ok(number)));
+    }
+
+    fn pair(
+        &self,
+        request: PairRequest,
+    ) -> BoxFuture<std::result::Result<(Profile, PairAs), DeclineReason>> {
+        let how = self.how.pair_as();
+        if let Some(other) = &request.key_changed
+            && how == PairAs::default()
+        {
+            let changed = Error::KeyChanged(other.label.clone()).into();
+            let _ = self.tell.send(("ended", changed));
+            return Box::pin(async { Err(DeclineReason::Unauthorized) });
+        }
+        let (home, tell) = (self.home.clone(), self.tell.clone());
+        let ours = profile(&self.how.name);
+        let asked = json!({
+            "pairing": true,
+            "peer": request.peer,
+            "claims": request.claims.device_name.unwrap_or_default(),
+            "fingerprint": request.fingerprint,
+            "number": request.number,
+        });
+        Box::pin(async move {
+            let ask = |asked| drop(tell.send(("asked", asked)));
+            let said = question(&home, &new_id(), asked, ask).await;
+            if said.is_err() {
+                let _ = tell.send(("ended", nobody_agreed()));
+            }
+            said.map(|()| (ours, how))
+        })
+    }
+
+    fn paired(&self, peer: PairedPeer) {
+        let _ = self.tell.send(("ended", paired(&peer)));
+    }
+}
+
+async fn join(home: &Home, code: &str, to: Option<&str>, how: How) -> Result<Reply> {
+    if (code, to) == ("-", Some("-")) {
+        let both = "stdin holds either the link or the code; put the other one in a file";
+        return Err(Reply::fail(Exit::Usage, "usage", both));
+    }
+    how.network.check()?;
+    let code = read_code(code)?;
+    let link = match to {
+        Some(to) => read_link(to)?.0,
+        None => find_code(&code, &how.network).await?,
+    };
+    let state = home.state()?;
+    // shortcut: a `serve` that runs here now has the same id, and a relay knows
+    // only the last one to come; pair inside `serve` if that ever matters.
+    let node = home.start_as_me(&how.network, None).await?;
+    let pairing = node.pair(&link, CONNECT, &state, Some(&code)).await;
+    let pairing = pairing.map_err(|error| {
+        let wrong = matches!(error, Error::Declined(DeclineReason::Unauthorized));
+        let reply = Reply::from(error);
+        if wrong {
+            return reply.with("message", WRONG_CODE);
+        }
+        reply
+    })?;
+    let asked = json!({
+        "pairing": true,
+        "peer": link.peer,
+        "fingerprint": pairing.fingerprint(),
+        "number": pairing.number(),
+    });
+    let ask = |asked: Reply| say("asked", &asked);
+    let ended = if question(home, &new_id(), asked, ask).await.is_ok() {
+        let ours = profile(&how.name);
+        let confirmed = pairing.confirm(&state, &ours, how.pair_as()).await;
+        confirmed.map_or_else(Reply::from, |peer| paired(&peer))
+    } else {
+        pairing.decline().await;
+        nobody_agreed()
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(3), node.close()).await;
+    Ok(ended)
+}
+
+fn nobody_agreed() -> Reply {
+    let message = "nobody here said yes, so nothing was paired";
+    Reply::fail(Exit::Declined, "user_declined", message)
+}
+
+fn paired(peer: &PairedPeer) -> Reply {
+    Reply::ok(describe(peer)).next(format!("peerdrop send PATHS --to {}", peer.peer))
+}
+
+fn describe(peer: &PairedPeer) -> Value {
+    let id = peer.peer.parse();
+    json!({
+        "peer": peer.peer,
+        "label": peer.label,
+        "fingerprint": id.map(|id| v2::fingerprint(&id)).unwrap_or_default(),
+        "paired": peer.trust == Trust::Paired,
+        "paired_ms": peer.paired_ms,
+    })
+}
+
+fn list(home: &Home) -> Result<Reply> {
+    let peers = home.state()?.peers()?;
+    let peers: Vec<_> = peers.iter().map(describe).collect();
+    Ok(Reply::ok(json!({ "peers": peers })))
+}
+
+/// Ends the trust in a device, by its id or its name here. A token is a
+/// permission of its own, so it says which ones still stand.
+pub fn unpair(home: &Home, peer: &str, revoke_tokens: bool) -> Result<Reply> {
+    let state = home.state()?;
+    let peers = state.peers()?;
+    let by_id = peers.iter().find(|p| p.peer.eq_ignore_ascii_case(peer));
+    let named = |p: &&PairedPeer| p.trust == Trust::Paired && p.label == peer;
+    let Some(found) = by_id.or_else(|| peers.iter().find(named)) else {
+        let none = format!("no paired device has the id or name {peer}");
+        return Err(Reply::fail(Exit::Failed, "not_found", none).next("peerdrop pair list"));
+    };
+    let unpaired = state.unpair(&found.peer)?;
+    let (mut its, mut open) = (Vec::new(), Vec::new());
+    for token in state.tokens()? {
+        if token.expires_ms.is_some_and(|at| at <= now_ms()) {
+            continue;
+        }
+        match state.holder(&token)? {
+            Some(holder) if holder == found.peer => its.push(token.id()),
+            Some(_) => {}
+            None => open.push(token.id()),
+        }
+    }
+    let mut reply = Reply::ok(json!({ "peer": found.peer, "unpaired": unpaired }));
+    if revoke_tokens {
+        for id in &its {
+            state.revoke(id)?;
+        }
+        reply = reply.with("revoked", std::mem::take(&mut its));
+    }
+    if its.is_empty() && open.is_empty() {
+        return Ok(reply);
+    }
+    let message = "a link that this device got from you still works: unpairing does not end its \
+                   token. Those in `its_tokens` are for this device alone. Those in `open_tokens` \
+                   work for anyone who has the link, so ask the user whether this device has one";
+    reply = reply.with("message", message);
+    if !its.is_empty() {
+        let again = format!("peerdrop unpair {} --revoke-tokens", found.peer);
+        reply = reply.with("its_tokens", its).next(again);
+    }
+    if !open.is_empty() {
+        reply = reply.with("open_tokens", open).next("peerdrop token list");
+    }
+    Ok(reply)
+}

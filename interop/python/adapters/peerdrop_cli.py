@@ -53,7 +53,7 @@ class Adapter:
         ready = json.loads(await serving.stdout.readline())
         self.tasks.append(asyncio.create_task(self.listen(serving)))
         link = ready["link"]
-        link = v2.parse(link) if link.startswith("peerdrop://v2/") else rules.parse_link(link)
+        link = v2.parse(link)
         return {"peer_id": link.peer, "addresses": link.addrs}
 
     async def listen(self, serving):
@@ -74,8 +74,7 @@ class Adapter:
             raise Unsupported("`peerdrop send` gives a digest only to a file that it sent before")
         if pipe and paths:
             raise Unsupported("`peerdrop send` takes a pipe or files, not both")
-        link = Path(self.home).with_name("kit.link")
-        link.write_text(v2.write(rules.Link(peer_id, "push", [], addresses, token)))
+        link = self.link("push", peer_id, addresses, token)
         what = ["--stdin", pipe["name"]] if pipe else paths
         with open(pipe["file"] if pipe else os.devnull, "rb") as stdin:
             self.sent = delivery_id or SENT
@@ -86,13 +85,34 @@ class Adapter:
         names = [pipe["name"]] if pipe else [Path(p).name for p in paths]
         self.tasks.append(asyncio.create_task(self.ended(sending, names)))
 
+    def link(self, mode, peer_id, addresses, token):
+        file = Path(self.home).with_name("kit.link")
+        file.write_text(v2.write(rules.Link(peer_id, mode, [], addresses, token)))
+        return file
+
     async def fetch(self, peer_id, addresses, token, delivery_id):
-        raise Unsupported("`peerdrop fetch` speaks only version 1 yet (#48)")
+        link = self.link("pull", peer_id, addresses, token)
+        self.sent = SENT
+        fetch = ["fetch", "--from", str(link), "--into", str(self.inbox), "--local", "--attempts", "1", "--id", SENT]
+        record = Path(self.home) / "transfers" / f"t-{SENT}.json"
+        if delivery_id and not record.exists():
+            # The command goes on only with a delivery that it was offered, and
+            # nobody offered this one: a fetch that reaches nobody, then its id.
+            self.link("pull", peer_id, ["127.0.0.1:9"], token)
+            await self.command(*fetch, "--timeout", "1s")
+            record.write_text(json.dumps(json.loads(record.read_text()) | {"delivery": delivery_id}))
+            self.link("pull", peer_id, addresses, token)
+        fetching = await self.start(*fetch)
+        self.tasks.append(asyncio.create_task(self.ended(fetching, None)))
 
     async def ended(self, sending, names):
         out, _ = await sending.communicate()
+        self.running.discard(sending)
         said = json.loads(out)
         items = said.get("items", {})
+        if names is None:
+            # What was fetched is known by where it is now.
+            names = [Path(p).relative_to(self.inbox.resolve()).as_posix() for p in said.get("saved", ())]
         # It lists those that did not arrive, and only counts the others.
         otherwise = "cancelled" if sending.returncode == 7 else "not_delivered"
         good = [k for k in items.get("counts", {}) if k in ("saved", "received")]
@@ -102,15 +122,15 @@ class Adapter:
             ends[item["path"]] = item["status"] + why
         ends |= dict.fromkeys(said.get("unconfirmed", ()), "unconfirmed")
         more = {}
-        if sending.returncode == 7:
+        if sending.returncode == 7 and said.get("state") != "partial":
             more["cancelled"] = True
-        if sending.returncode in (3, 8) and not items:
+        if said.get("reason") == "delivery_gone":
+            more["other_delivery"] = True
+        elif sending.returncode in (3, 8) and not items:
             more["declined"] = said["reason"]
         event("ended", items=ends, **more)
 
     async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer, text):
-        if text:
-            raise Unsupported("`peerdrop token create` shares files, and no text")
         file = Path(self.home).with_name(f"{secrets.token_hex(4)}.link")
         # The person of the script is asked about each offer, also about those with a token.
         what = ["--into", target, "--ask"] if grant == "push" else ["--share", target]
@@ -119,21 +139,29 @@ class Adapter:
         what += [] if max_total_bytes is None else ["--max-total-bytes", str(max_total_bytes)]
         what += ["--peer", peer] if peer else []
         what += ["--first-peer"] if first_peer else []
+        what += ["--text", text] if text else []
         await self.command("token", "create", *what, "--link-file", str(file))
         if expired:
             await asyncio.sleep(1.1)  # the shortest time that it can give a token
-        return {"token": rules.parse_link(file.read_text()).token}
+        return {"token": v2.parse(file.read_text()).token}
 
     async def revoke(self, token):
         await self.command("token", "revoke", rules.token_id(rules.token_secret(token)))
 
     async def pause(self, delivery_id, item_ids):
-        raise Unsupported("the `peerdrop` command cannot pause")
+        await self.stop("pause", delivery_id, item_ids)
 
     async def cancel(self, delivery_id, item_ids):
-        if item_ids:
-            raise Unsupported("`peerdrop cancel` stops a transfer as a whole")
-        self.tasks.append(asyncio.create_task(self.command("cancel", delivery_id or self.sent)))
+        await self.stop("cancel", delivery_id, item_ids)
+
+    async def stop(self, word, delivery_id, item_ids):
+        items = [part for id in item_ids or () for part in ("--item", id)]
+        stopping = self.command(word, delivery_id or self.sent, *items)
+        if not items:
+            # It answers once the transfer has ended, which the kit takes part in.
+            self.tasks.append(asyncio.create_task(stopping))
+        elif not (said := await stopping)["ok"]:
+            raise RuntimeError(said)
 
     async def unfinished(self):
         return unfinished(self.inbox)

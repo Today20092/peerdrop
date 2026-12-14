@@ -352,7 +352,7 @@ def test_token_proofs():
     first = tokens["proofs"][0]
     plain = [first[k] for k in ("challenge", "issuer", "holder")]
     message = {"type": first["operation"], "transfer_id": first["transfer_id"]}
-    assert token.auth(tokens["token"], *plain, message)["mac"] == first["mac"]
+    assert token.auth(tokens["token"], *plain, True, 0, message)["mac"] == first["mac"]
 
 
 # --- offers in pages (§6.5) ---

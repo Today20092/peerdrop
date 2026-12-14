@@ -43,7 +43,7 @@ Each scenario has a `role`, which is what **your** implementation plays, a `setu
 
 Contents are `{"text": "..."}` or `{"pattern": n}`: `n` bytes, of which byte `i` is `(i * 7 + i / 251) mod 256`, with whole-number division.
 
-**Steps.** `on` names the script's connection. Its first letter is the peer, so `a` and `a2` are two connections of one peer, and `b` is another peer.
+**Steps.** `on` names the script's connection. Its first letter is the peer, so `a` and `a2` are two connections of one peer, and `b` is another peer. In version 2, `a/1` is another control stream of the connection `a`: every step works on it as on the first one.
 
 | Step                | The script                                                                                                                                                                                                                                                               |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -79,10 +79,12 @@ In every message, check also that no local path of yours is in it (§3.2).
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `takes`       | Setup: the paths your person wants. The rest is left out of `accept`                                                                                                                 |
 | `start`       | Also `pipe`: files by name whose length your initiator does not know. `token: true`: the link has a token, which no baseline peer can check. A name: the link has that token. `labels: false`: your initiator meets a peer by code, so it names neither itself nor its device                                          |
-| `$prove`, `$proof` | As above, with the fields of §8.3: `transfer_id`, `stream` (`0` if left out) and `direction` (`initiator_to_acceptor` if left out) |
+| `$prove`, `$proof` | As above, with the fields of §8.3: `transfer_id`, `stream` (the number of the control stream that `on` names, if left out, §2.1) and `direction` (`initiator_to_acceptor` if left out) |
 | `connect`     | Your peer uses no relay in these scripts, so it can keep every policy. Use only local network addresses (§9.1), here and in the link of `start`: a script that says `local_only` is on no other, such as that of a VPN |
 | `closed`      | With a number: the connection closes with this code (§3.5), and no message comes before that                                                                                        |
 | `raw`         | Sends these bytes, in hex, on the control stream                                                                                                                                     |
+| `operation`   | `opens`: the script opens the control stream that `on` names. Nothing is sent yet. `comes`: your peer opens it |
+| `broken`      | Your peer reset this control stream with this code, and said nothing on it before. The connection stays |
 | `second`      | Opens another control stream and sends a byte. Your peer must stop it with this code                                                                                                |
 | `stream`      | Also `hex`: the whole stream, as it is. `mode` replaces the mode byte                                                                                                              |
 | `send_ranges` | Sends every range of `item` that your receiver asked for, in its last `accept` and in each `range_request` from now on, until your receiver says something else. `change` breaks the stream that holds `group`, for `times` streams: `flip` (its last byte), `cut` (bytes at its end), `add_hex`, `hold` (it stays open, and the step ends there) |

@@ -18,7 +18,8 @@ Each file holds one part of it:
 | answers | §6.4 accept and decline, §6.6 progress and pause, §6.7 cancel, §6.8 complete |
 | pause | §6.6, §6.7 what stops items, and what is told of them |
 | data | §7.1 header of a data stream |
-| session | §4.2 control stream 0, §7.1 the one reader of data streams |
+| session | §4.2 control streams, §7.1 the one reader of data streams |
+| persistent | §4.2 many transfers over one connection |
 | receive | the side that is connected to, and receives |
 | send | the side that connects, and sends |
 | share | §6.9, §8.4 the side that a `fetch` asks for files |
