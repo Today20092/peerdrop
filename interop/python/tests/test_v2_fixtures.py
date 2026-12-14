@@ -6,13 +6,14 @@ import struct
 
 import pytest
 from peerdrop_py.rules import Malformed
-from peerdrop_py.v2 import answers, frames, hello, messages, offer
+from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, route
 from peerdrop_py.v2.data import Header, read_header
+from peerdrop_py.v2.negotiated import Negotiated, Unsupported
 from test_fixtures import FOLDER, cases, reader
 
-CONTROL, DATA, LIMITS, PATHS = (
+CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES = (
     json.loads((FOLDER / f"{n}-v2.json").read_text("utf-8"))
-    for n in ("control", "data", "limits", "paths")
+    for n in ("control", "data", "limits", "paths", "hello", "fingerprints", "routes")
 )
 OURS = hello.frame_limits(hello.OURS)
 # What the baseline does not have (§4.3).
@@ -110,6 +111,75 @@ def test_effective_limits(case):
     ]
     for one, other in (sides, sides[::-1]):
         assert hello.effective(one, other).get(name) == want
+
+
+PEER = PRINTS["cases"][0]["peer_id"]
+
+
+def negotiated(one: dict, other: dict) -> Negotiated:
+    least = {"challenge": "5f" * 32, "limits": hello.OURS | {"max_concurrent_transfers": 4}}
+    return Negotiated(PEER, *(parse(hello.ours() | least | h) for h in (one, other)))
+
+
+@cases(HELLO["capabilities"])
+def test_capabilities_that_both_have(case):
+    one, other = ({"capabilities": case[k]} for k in ("one", "other"))
+    for both in (negotiated(one, other), negotiated(other, one)):
+        for name in case["negotiated"]:
+            assert both.has(name)
+            both.require(name)
+        for name in case["refused"]:
+            assert not both.has(name)
+            with pytest.raises(Unsupported):
+                both.require(name)
+
+
+def test_the_registry_is_the_one_of_the_spec():
+    assert list(capability.REGISTRY) == HELLO["capabilities"][1]["one"]
+    parse(hello.ours())
+
+
+@cases(HELLO["labels"])
+def test_labels_are_apart_from_who_the_peer_is(case):
+    both = negotiated({}, case["sent"])
+    assert both.labels == {k: v for k, v in case["show"].items() if v is not None}
+    assert (both.peer_id, both.fingerprint) == (PEER, PRINTS["cases"][0]["fingerprint"])
+
+
+def test_labels_hold_nothing_that_disguises_them():
+    assert identity.labels({"app": " \u202egnp.exe\u200b " + "x" * 99}) == {"app": "gnp.exe " + "x" * 56}
+
+
+@pytest.mark.parametrize("case", PRINTS["cases"], ids=lambda c: c["fingerprint"])
+def test_fingerprints(case):
+    assert identity.fingerprint(case["peer_id"]) == case["fingerprint"]
+
+
+@pytest.mark.parametrize("case", ROUTES["pairs"], ids=lambda c: f"{c['one']}-{c['other']}")
+def test_every_pair_of_route_policies(case):
+    routes = negotiated(*({"route_policy": case[k]} for k in ("one", "other"))).routes
+    got = routes._asdict()
+    want = case["permissions"]
+    assert got.pop("direct_paths") == {"any": {"lan", "other"}, "lan": {"lan"}}[want["direct_paths"]]
+    assert got == {k: set(want[k]) for k in got}
+    for on, allowed in (("control_on", routes.control_on), ("payload_on", routes.payload_on)):
+        assert {path: allowed(path) for path in case[on]} == case[on]
+
+
+def test_where_a_path_runs():
+    for address in ("192.168.1.2:1", "127.0.0.1:1", "[fe80::1]:1", "[::ffff:10.0.0.1]:1"):
+        assert route.kind(address, True) == "lan_direct"
+    for address in ("192.0.2.7:1", "100.64.0.1:1", "[2001:db8::1]:1"):
+        assert route.kind(address, True) == "other_direct"
+    assert route.kind("https://relay.example/", False) == "public_relay"
+
+
+def test_a_session_waits_only_so_long_for_a_path():
+    class Conn:
+        def paths(self):
+            return []
+
+    assert not asyncio.run(route.reached(Conn(), 0.05, lambda _: True))
 
 
 def header(data: bytes) -> Header:

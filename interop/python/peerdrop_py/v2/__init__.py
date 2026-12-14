@@ -8,13 +8,21 @@ Each file holds one part of it:
 | --- | --- |
 | frames | §3 framing, JSON rules, deadlines, close codes |
 | messages | §3 every message this peer knows |
-| hello | §4.1 greeting, §4.3 capabilities, §4.5 limits, §5 route policy |
+| hello | §4.1 greeting, §4.5 limits |
+| capability | §4.3 the registry, and which of it this peer implements |
+| negotiated | §4.3 to §5.2 what both hellos make, §4.4 fail closed |
+| identity | §8.1 fingerprints, §4.1 labels fit to show |
+| route | §5 route policy |
 | offer | §6.1 items, §6.3 paths |
 | answers | §6.4 accept and decline, §6.6 progress, §6.7 cancel, §6.8 complete |
 | data | §7.1 header of a data stream |
 | session | §4.2 control stream 0, §7.1 the one reader of data streams |
 | receive | the side that is connected to, and receives |
 | send | the side that connects, and sends |
+
+To add a capability: say True in its line of `capability.REGISTRY`, put what it needs in the hello
+in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read, or
+`Negotiated.require` before an operation that cannot do without it.
 
 Only the baseline is here: this peer lists no capability, and a request that needs one fails
 before anything is offered (§4.4).

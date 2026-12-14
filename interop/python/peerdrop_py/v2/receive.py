@@ -11,7 +11,8 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import UNKNOWN_LENGTH, ItemFailed, Lost, Malformed
-from . import frames, hello
+from . import frames, hello, route
+from .negotiated import Negotiated
 from .offer import acceptable, contradicts_itself, over_a_cap
 from .session import Control, Streams, race, refuse_others, stands_still, stop
 
@@ -41,7 +42,7 @@ async def serve(peer, conn):
 
 class Serving:
     def __init__(self, peer, conn, control, streams):
-        self.peer, self.control, self.streams = peer, control, streams
+        self.peer, self.conn, self.control, self.streams = peer, conn, control, streams
         self.from_id = conn.remote_id().to_bytes().hex()
         self.moved = 0  # changes whenever something arrives
 
@@ -53,11 +54,17 @@ class Serving:
             return await self.control.say({"type": "refused", "reason": "not_discoverable"})
         if first["type"] != "hello":
             raise Malformed("no hello")
-        if not hello.honoured(first["route_policy"]):
-            return await self.control.say({"type": "decline", "reason": "route_policy"})
+        no_route = {"type": "decline", "reason": "route_policy"}
+        if not route.honoured(first["route_policy"]):
+            return await self.control.say(no_route)
         # Without labels, as a probe gets none either (§4.1).
-        await self.control.say(hello.ours())
-        self.limits = hello.effective(hello.OURS, first["limits"])
+        ours = hello.ours()
+        self.negotiated = Negotiated(self.from_id, ours, first)
+        routes = self.negotiated.routes
+        if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
+            return await self.control.say(no_route)
+        await self.control.say(ours)
+        self.limits = self.negotiated.limits
         self.control.limits = hello.frame_limits(self.limits)
         seen, last = set(), None
         while len(seen) < OFFERS:
@@ -92,6 +99,10 @@ class Serving:
             return "manifest_invalid"
         if over_a_cap(offer["items"], self.limits):
             return "too_large"
+        # Nobody is asked about files that have no way to come (§5.2).
+        routes = self.negotiated.routes
+        if not await route.reached(self.conn, route.CONTROL_PATH, routes.payload_on):
+            return "route_policy"
         self.peer.inbox.mkdir(parents=True, exist_ok=True)
         root = self.peer.inbox.resolve()
         take = [

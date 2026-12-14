@@ -401,6 +401,38 @@ FILES["limits-v2.json"] = {
     ],
 }
 
+# --- what two hellos make (§4.1, §4.3, §4.4) ----------------------------------
+
+FILES["hello-v2.json"] = {
+    "about": "What two hellos make. `capabilities`: those in both lists are `negotiated` (§4.3). An operation that needs one of "
+    "`refused` stops before its offer or fetch (§4.4), from either side. `labels`: what a peer `sent` about itself, and what an app "
+    "may `show` (§4.1); null is absent.",
+    "capabilities": [
+        {"name": n, "one": a, "other": b, "negotiated": both, "refused": refused}
+        for n, a, b, both, refused in (
+            ("two minimal peers", [], [], [], CORE),
+            ("two full peers", CORE, CORE, CORE, ["x-preview"]),
+            ("a full and a minimal peer", CORE, [], [], CORE),
+            ("only what both have", ["token", "fetch", "pause"], ["pause", "token", "delivery"], ["pause", "token"], ["fetch", "delivery"]),
+            ("order and repeats mean nothing", ["token", "pause", "token"], ["pause", "token"], ["pause", "token"], ["fetch"]),
+            ("strings nobody knows", ["later", "token"], ["newer", "token"], ["token"], ["later", "newer"]),
+            ("names are compared as they are", ["token", "Pause"], ["TOKEN", "pause", " token"], [], ["token", "pause"]),
+            ("an experiment only one turned on", ["x-preview"], [], [], ["x-preview"]),
+            ("a token is never dropped for a peer without it", ["token"], ["fetch"], [], ["token"]),
+        )
+    ],
+    "labels": [
+        {"name": n, "sent": sent, "show": {"app": None, "app_version": None, "device_name": None, "device_kind": None} | show}
+        for n, sent, show in (
+            ("none", {}, {}),
+            ("all four", {k: full[k] for k in ("app", "app_version", "device_name", "device_kind")}, {"app": "example", "app_version": "1.0", "device_name": "Büro", "device_kind": "cli"}),
+            ("control characters", {"app": "a\nb", "app_version": "1\u001b[2J", "device_name": "\u0000x\u007f\u0085"}, {"app": "ab", "app_version": "1[2J", "device_name": "x"}),
+            ("a kind nobody knows", {"device_kind": "fridge"}, {"device_kind": "other"}),
+            ("nothing is left", {"device_name": "\r\n"}, {}),
+        )
+    ],
+}
+
 # --- route policy (§5) -------------------------------------------------------
 
 BOTH, PRIVATE, NONE = ["public", "private"], ["private"], []
