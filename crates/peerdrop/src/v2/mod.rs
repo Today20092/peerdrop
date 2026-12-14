@@ -34,6 +34,7 @@
 //! | `receive` | §6.2, §7.3 the file receiver |
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
+//! | `token` | §8.2, §8.3 proofs; the records and limits of §8.4 are `crate::token` |
 //! | `link` | §10.1 links, and which of their hints may be used |
 //! | `source` | files on this device as items |
 //! | `outboards` | §7.4 their digests and hash trees, kept in a folder |
@@ -94,6 +95,7 @@ mod session;
 mod source;
 mod status;
 mod streams;
+mod token;
 pub mod tree;
 mod trust;
 
@@ -127,6 +129,7 @@ pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader, from_text};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
+pub use token::{Direction, Proof, token_id};
 pub use trust::{PairAs, PairedPeer, Trust};
 
 /// The iroh binding's protocol name (§2.2).

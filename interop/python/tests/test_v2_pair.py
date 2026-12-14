@@ -292,3 +292,52 @@ def test_an_unpaired_peer_stays_out_where_strangers_may_ask(tmp_path):
         await guest.stop()
 
     run(go())
+
+
+@pytest.mark.parametrize("says", ["waits", "yes"])
+@pytest.mark.parametrize("gone", ["pairing", "token"])
+def test_a_pairing_and_a_token_are_two_ways_in(tmp_path, gone, says):
+    """Each lets the peer in, and each ends, by itself."""
+
+    async def go():
+        host, guest = [await Device(n, tmp_path / n).start() for n in ("host", "guest")]
+        id, secret = guest.peer.id, host.peer.issue("push", host.home / "in" / "by-token")
+        host.peer.trust.pin(id, [], "guest")
+
+        def unpair():
+            assert host.peer.trust.unpair(id)
+
+        def revoke():
+            host.peer.revoke(rules.token_id(rules.token_secret(secret.token)))
+
+        async def ends(link, **what):
+            async with asyncio.timeout(20):
+                out = await push(guest.peer, link, **(what or {"text": "hi"}))
+            statuses = {i["status"] for i in out["items"]}
+            return out.get("declined") or ("cancelled" if out["cancelled"] else statuses.pop())
+
+        assert [await ends(host.link), await ends(secret)] == ["saved", "saved"]
+        host.to_offers, before = says, len(host.asked)
+        reader, writer = os.pipe()
+        os.write(writer, b"x" * 4000)  # and then it says nothing more
+        pipe = ("endless", open(reader, "rb", buffering=0))
+        sending = asyncio.create_task(ends(secret, pipe=pipe))
+        running = host.home / "in" / "by-token" / rules.PARTIALS
+        await until(lambda: len(host.asked) > before and (says != "yes" or any(running.glob("**/*"))))
+        unpair() if gone == "pairing" else revoke()
+        refused = {"pairing": "unauthorized", "token": "token_invalid"}
+        assert await sending == ("cancelled" if says == "yes" else refused[gone])
+        os.close(writer)
+
+        # The other way stands, and does not stand in for the one that is gone.
+        host.to_offers = "yes"
+        last = [await ends(host.link), await ends(secret)]
+        assert last == (["unauthorized", "saved"] if gone == "pairing" else ["saved", "token_invalid"])
+        revoke() if gone == "pairing" else unpair()
+        before = len(host.asked)
+        assert [await ends(host.link), await ends(secret)] == ["unauthorized", "token_invalid"]
+        assert len(host.asked) == before
+        await host.stop()
+        await guest.stop()
+
+    run(go())

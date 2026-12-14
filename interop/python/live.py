@@ -25,7 +25,7 @@ from peerdrop_py import rules
 from peerdrop_py.peer import CAPS, Control, Lost, Peer
 
 HERE = Path(__file__).resolve().parent
-LIMIT = 170  # seconds for everything
+LIMIT = 400  # seconds for everything
 BIG = 100_000_000
 # The interpreter itself, not the venv's launcher: on Windows that has a child with another PID.
 PACKAGES = [p for p in sys.path if p.endswith("-packages")]

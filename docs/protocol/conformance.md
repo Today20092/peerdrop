@@ -78,7 +78,8 @@ In every message, check also that no local path of yours is in it (§3.2).
 | Setup or step | Meaning                                                                                                                                                                            |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `takes`       | Setup: the paths your person wants. The rest is left out of `accept`                                                                                                                 |
-| `start`       | Also `pipe`: files by name whose length your initiator does not know. `token: true`: the link has a token, which no baseline peer can check. `labels: false`: your initiator meets a peer by code, so it names neither itself nor its device                                          |
+| `start`       | Also `pipe`: files by name whose length your initiator does not know. `token: true`: the link has a token, which no baseline peer can check. A name: the link has that token. `labels: false`: your initiator meets a peer by code, so it names neither itself nor its device                                          |
+| `$prove`, `$proof` | As above, with the fields of §8.3: `transfer_id`, `stream` (`0` if left out) and `direction` (`initiator_to_acceptor` if left out) |
 | `connect`     | Your peer uses no relay in these scripts, so it can keep every policy. Use only local network addresses (§9.1), here and in the link of `start`: a script that says `local_only` is on no other, such as that of a VPN |
 | `closed`      | With a number: the connection closes with this code (§3.5), and no message comes before that                                                                                        |
 | `raw`         | Sends these bytes, in hex, on the control stream                                                                                                                                     |
@@ -169,6 +170,8 @@ A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one o
 | `cancel` | `delivery_id`, `item_ids` | The person stops the transfer, or only these items if `item_ids` is not null |
 | `pause` | `delivery_id`, `item_ids` | The same, but what arrived is kept |
 | `unfinished` | – | `files` and `bytes` of unfinished files on the disk now |
+| `grant` | `grant`, `target`, `expired`, `max_uses`, `max_total_bytes`, `peer`, `first_peer` | Issues a token, and returns its secret as `token` (`pdt_...`). `grant` is `push` into the folder `target`, or `pull` of the file `target`. The person is still asked about each push. `expired`: its time is over when you answer. The limits are null or false if there are none: uses, bytes, the one peer id, or only the first peer that uses it. Say `unsupported` for a limit that your peer does not have |
+| `revoke` | `token` | Ends that token at once |
 | `forget` | – | Your peer forgets every delivery, as it may do with old ones (§9.3), and keeps its unfinished files |
 | `vector` | `kind`, `input` | Computes one thing: `link`, `link_hints`, `fingerprint`, `labels`, `route`, `snapshot`, `token` or `proof`. [`checks.py`](../../interop/python/peerdrop_kit/checks.py) has the fields. `{"invalid": true}` refuses the input |
 | `crash` | – | Ends your peer and the adapter at once, as a crash would. No answer. The end of stdin means the same |
@@ -187,7 +190,7 @@ The kit reaches a peer only by a direct local address. A peer in a real browser 
 1. **A conversation:** add it to `scenarios_v2.py`. It is a check named `scenario.NAME` by itself. **A vector:** a new case in a fixture file that the kit reads is a check too. Anything else goes into `checks.py`.
 2. Name the check at the rule it shows, in `checks` of `rules-v2.json`. A test fails until you do.
 3. When a rule is fully covered, delete its `later`. Then run `uv run --project interop/python python interop/python/kit.py --write-docs`.
-4. If the peer has to do something new, such as revoke a token, add an `op` to `remote.py`, to both adapters and to the table above. Until then the check is `unsupported`.
+4. If the peer has to do something new, such as pause, add an `op` to `remote.py`, to both adapters and to the table above. Until then the check is `unsupported`.
 5. `adapters/python_peer.py` says `unsupported` for every vector that has no v2 code. Add yours to its `vector`.
 
 The kit keeps out of the peer what it should find by itself: capabilities come from the peer's `hello`. `tests/broken_peer.py` breaks a peer on purpose, and `tests/test_kit.py` proves that the kit notices.

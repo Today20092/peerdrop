@@ -14,7 +14,7 @@ use n0_future::future::FutureExt;
 use n0_future::join_all;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Files, State};
-use peerdrop::token::{Secret, Token};
+use peerdrop::token::{Grant, Policy, Secret, Token};
 use peerdrop::v2::capability::X_PAKE_PAIR;
 use peerdrop::v2::{
     self, Code, FrameLimits, Frames, Hello, Limits, Message, PairAs, PairBy, PairRequest,
@@ -105,7 +105,7 @@ impl Host for Person {
     }
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
-        if offer.paired.is_none() {
+        if offer.paired.is_none() && offer.token.is_none() {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let folder = Folder::open(self.home.path().join("inbox"), FolderOptions::default());
@@ -573,10 +573,7 @@ async fn an_unpaired_peer_stays_out_over_v1_as_well() {
     assert!(probe().await.unwrap().is_some());
 
     // A token is another kind of right, and neither touches the other.
-    let token = Token::new(
-        peerdrop::token::Grant::Push("in".into()),
-        peerdrop::token::Policy::AutoAccept,
-    );
+    let token = Token::new(Grant::Push("in".into()), Policy::AutoAccept);
     host.state().issue(&token).unwrap();
     assert!(host.state().unpair(&id).unwrap());
     assert!(!host.state().unpair(&id).unwrap(), "once");
@@ -586,4 +583,103 @@ async fn an_unpaired_peer_stays_out_over_v1_as_well() {
     let known = guest.state().peer(&paired.peer).unwrap().unwrap();
     assert_eq!(known.trust, Trust::Revoked);
     assert!(known.revoked_ms.unwrap() >= known.paired_ms);
+}
+
+/// A peer that is paired and holds a token: each lets it in, and each ends, by
+/// itself.
+#[tokio::test]
+async fn a_pairing_and_a_token_are_two_ways_in() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    let id = guest.node.id();
+    let link = host.link().await;
+    let profile = guest.person.profile();
+    let pair = async || {
+        host.open(PairBy::Qr);
+        let answers = &host.person.answers;
+        let yes = Answer::default();
+        answers.lock().unwrap().insert(id.clone(), yes);
+        let pairing = guest.node.pair(&link, SOON, guest.state(), None).await;
+        let how = PairAs::default();
+        let paired = pairing.unwrap().confirm(guest.state(), &profile, how).await;
+        paired.unwrap();
+        until("the host knows", || host.trusts().contains(&id)).await;
+    };
+    let issue = || {
+        let token = Token::new(Grant::Push("in".into()), Policy::AutoAccept);
+        host.state().issue(&token).unwrap();
+        token
+    };
+    let send = async |item: Outgoing, token: Option<&Token>| {
+        let session = guest.node.connect_v2(&link, SOON, Some(&profile)).await;
+        let token = token.map(|token| &token.secret);
+        let sending = session
+            .unwrap()
+            .send(vec![item], token, SendOptions::default());
+        let report = tokio::time::timeout(SOON, sending).await;
+        report.expect("it ends soon").unwrap()
+    };
+    let hi = async |token: Option<&Token>| send(v2::from_text("hi"), token).await;
+    let says = |answer: &str| *host.person.to_offers.lock().unwrap() = answer.into();
+    let asked = || host.person.asked.lock().unwrap().len();
+    let refused = |reason| move |r: &SendReport| r.declined == Some(reason);
+    let unauthorized = refused(DeclineReason::Unauthorized);
+    let invalid = refused(DeclineReason::TokenInvalid);
+    /// What is taken back while an offer with the token is open.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Gone {
+        Pairing,
+        Token,
+    }
+
+    for (gone, says_what) in [
+        (Gone::Pairing, "waits"),
+        (Gone::Token, "waits"),
+        (Gone::Pairing, "yes"),
+        (Gone::Token, "yes"),
+    ] {
+        if host.trusts().is_empty() {
+            pair().await;
+        }
+        let token = issue();
+        says("yes");
+        assert!(hi(None).await.arrived() && hi(Some(&token)).await.arrived());
+
+        says(says_what);
+        let before = asked();
+        // The writer stays: a file that never ends.
+        let (reader, _writer) = tokio::io::duplex(64);
+        let endless = v2::from_reader("endless", Box::pin(reader));
+        let take_back = async {
+            until("the person is asked", || asked() > before).await;
+            let inbox = host.person.home.path().join("inbox");
+            if says_what == "yes" {
+                until("it runs", || !common::partials(&inbox).is_empty()).await;
+            }
+            match gone {
+                Gone::Pairing => assert!(host.state().unpair(&id).unwrap()),
+                Gone::Token => assert!(host.state().revoke(&token.id()).unwrap()),
+            }
+        };
+        let (report, ()) = tokio::join!(send(endless, Some(&token)), take_back);
+        let ended = match (says_what, gone) {
+            ("yes", _) => report.cancelled,
+            (_, Gone::Pairing) => unauthorized(&report),
+            (_, Gone::Token) => invalid(&report),
+        };
+        assert!(ended, "{says_what}: {report:?}");
+
+        // The other way stands, and does not stand in for the one that is gone.
+        says("yes");
+        let (bare, with_token) = (hi(None).await, hi(Some(&token)).await);
+        match gone {
+            Gone::Pairing => assert!(unauthorized(&bare) && with_token.arrived()),
+            Gone::Token => assert!(bare.arrived() && invalid(&with_token)),
+        }
+        // Without both, nothing is left.
+        host.state().unpair(&id).unwrap();
+        host.state().revoke(&token.id()).unwrap();
+        let before = asked();
+        assert!(unauthorized(&hi(None).await) && invalid(&hi(Some(&token)).await));
+        assert_eq!(asked(), before);
+    }
 }
