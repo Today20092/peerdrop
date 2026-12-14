@@ -917,7 +917,7 @@
       "id": "nearby.advertise",
       "section": "§10.2",
       "rule": "A peer that shows itself advertises v=2 without names, and answers probe with its profile",
-      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "inapplicable", "agent-cli": "optional"},
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "inapplicable", "agent-cli": "optional"},
       "checks": [
         "scenario.a_visible_peer_answers_a_probe",
         "scenario.a_hello_after_the_probe"
