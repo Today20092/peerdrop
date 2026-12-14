@@ -8,10 +8,10 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 
 | Issue | Ticket | Blocked by | Track / Gate | Outcome |
 |---|---|---|---|---|
-| `#46` | Define the PeerDrop v2 standalone wire contract | – | v2.0 · Agent | Publish complete standalone `peerdrop-v2.md` (baseline + 7 core capabilities, exact `PDD2` byte layout, 4×4 route matrix, limits floors/ceilings, SAS math, paged receipts, hex/JSON fixtures). |
+| `#46` | Define the PeerDrop v2 standalone wire contract | – | v2.0 · Agent | Publish complete standalone `peerdrop-v2.md` + canonical JSON Schema catalog (baseline + 7 core capabilities, exact `PDD2` byte layout, 4×4 route matrix, limits floors/ceilings, SAS math, paged receipts, hex/JSON fixtures). |
 | `#8` | Run a minimal cross-app transfer | `#46` | v2.0 · Agent | Implement minimal `/peerdrop/2` baseline in Rust and Python (`hello`, `offer`, `accept`, `decline`, `cancel`, `complete`, `PDD2` `mode=0`), fail-closed checks, and bidirectional live tests. |
 | `#9` | Negotiate identity, features, limits and route policy | `#8` | v2.0 · Agent | Separate `peer_id` vs. untrusted labels, hide labels during unauthenticated pairing, exact fingerprint math, full limit bounds (`min` + floors/ceilings), 4×4 route intersection, and fail-closed downgrade tests. |
-| `#10` | Publish profile checks | `#9` | v2.0 · Agent | Versioned mandatory/optional/inapplicable role matrix (`minimal-sender`, `minimal-receiver`, `full-peer`, `browser-peer`, `agent-cli`), offline self-certification CLI, and deliberately failing adapter test. |
+| `#10` | Publish profile checks | `#9` | v2.0 · Agent | Versioned mandatory/optional/inapplicable role matrix (`minimal-sender`, `minimal-receiver`, `full-peer`, `browser-peer`, `agent-cli`), one-command offline Verification Kit with actionable agent-readable JSON errors, and deliberately failing adapter test. |
 | `#11` | Open a universal invitation | `#9` | v2.0 · Agent | `peerdrop://v2/...` (`a=`, `r=`, `h=` with pre-dial policy check), ≤250 B QR budget + non-QR fallback, exact percent-decoding, script-free HTTPS wrapper, and `RFC 8252 §8.1` handler threat model. |
 
 ## Connection (`#2`)
@@ -67,10 +67,10 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 
 | Issue | Ticket | Blocked by | Track / Gate | Outcome |
 |---|---|---|---|---|
-| `#48` | Upgrade CLI, agent skill and redacted diagnostics for v2 | `#9`, `#14`, `#15`, `#16`, `#17`, `#23`, `#28` | v2.0 · Agent | Upgrade `peerdrop-cli` & `SKILL.md` for v2 (one JSON object for one-shot commands, JSONL for `serve`/traces), allowlist-only diagnostic export (`peerdrop doctor`), full secret-file permission audit, and agent trials proving zero agent reads of secret files. |
+| `#48` | Upgrade CLI, agent skills and redacted diagnostics for v2 | `#9`, `#14`, `#15`, `#16`, `#17`, `#23`, `#28` | v2.0 · Agent | Upgrade `peerdrop-cli`, ship both `peerdrop` (CLI) and `implement-peerdrop` (builder) skills + `llms.txt` & short `AGENTS.md` router (≤32 KiB), add allowlist-only diagnostic export (`peerdrop doctor`), and pass agent trials with zero agent secret reads. |
 | `#40` | Install outside the repository | `#8`, `#17`, `#48` | v2.0 · Agent | Checksummed prebuilt CLI archives (Windows/Linux/macOS) and standalone external Rust consumer test outside this workspace. |
 | `#41` | Verify registry packaging | `#40` | v2.0 · Human review | Remove `[patch.crates-io]` `swarm-discovery` blocker, verify clean-room `cargo package` across OSes (including Windows mDNS), and document release order. |
-| `#42` | Build a non-Rust app integration | `#8`, `#9` | v2.0 · Agent | Clean-room third-party baseline client outside this workspace exchanging bidirectionally with **both** Rust and Python; defer speculative multi-language binding prototypes until needed. |
+| `#42` | Build a non-Rust app integration | `#8`, `#9`, `#10`, `#48` | v2.0 · Agent | Prove third-party implementability via a fresh AI agent build trial (using only `llms.txt`, `peerdrop-v2.md`, `implement-peerdrop` skill, and `#10` Verification Kit) producing a clean-room client exchanging bidirectionally with **both** Rust and Python; record calls/tokens/stalls and sharpen spec wherever it stalls. |
 | `#43` | Publish governance, diagnostics and compatibility results | `#10`, `#42`, `#48` | v2.0 · Agent | Extension RFC process, `SECURITY.md`, versioning policy, allowlist diagnostic bug-report guide, and reproducible `#10` compatibility reports. |
 
 ## Release (`#7`)
