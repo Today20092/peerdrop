@@ -955,7 +955,7 @@
       "section": "§9.5",
       "rule": "delivery_check is answered with the stored results, only for the peer that sent them",
       "capability": "delivery",
-      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [
         "scenario.complete_is_lost_and_the_delivery_is_found",
         "scenario.a_delivery_in_pages_is_found_in_pages",
