@@ -1196,6 +1196,24 @@ fn a_spoken_code_sends_once_and_only_when_it_is_turned_on() {
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
 }
 
+#[test]
+fn a_peer_nearby_says_its_version_and_is_sent_to_by_its_id() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--inbox", "inbox"]);
+    let id = serve.ready["peer"].as_str().unwrap().to_owned();
+    let (_, found) = b.run(&["discover"]);
+    let peers = found["peers"].as_array().unwrap();
+    let peer = peers.iter().find(|p| p["id"] == id.as_str()).expect("a");
+    assert_eq!(peer["protocol"], 2);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    let send = ["send", "a.txt", "--to", &id, "--local"];
+    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
+    let offer = serve.until("asked");
+    a.run(&["approve", offer["id"].as_str().unwrap()]);
+    let (code, sent) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!((code, &sent["protocol"]), (0, &2.into()), "{sent}");
+}
+
 /// Pairs `b` with `a`, and gives their ids.
 fn pair(a: &Machine, b: &Machine) -> (String, String) {
     let mut open = a.stream(&["pair", "open", "--experimental-code", "--local"]);

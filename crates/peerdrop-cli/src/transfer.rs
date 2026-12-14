@@ -88,8 +88,8 @@ pub struct SendArgs {
     pub id: Option<String>,
     #[command(flatten)]
     pub network: Network,
-    /// The PeerDrop version to speak. Without it the link says which, and 1 is
-    /// for a peer named by its id alone
+    /// The PeerDrop version to speak. Without it the link says which, or the
+    /// peer itself if it is nearby
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
     pub protocol: Option<u8>,
     #[command(flatten)]
@@ -143,7 +143,13 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     let protocol = match code {
         Some(_) => 2,
         None if paired => 2,
-        None => args.protocol.or(version).unwrap_or(1),
+        None => match args.protocol.or(version) {
+            Some(protocol) => protocol,
+            None => match earlier_version(home, args.id.as_deref())? {
+                Some(protocol) => protocol,
+                None => version_of(&link.peer, &args.network).await,
+            },
+        },
     };
     if version > Some(protocol) {
         let wrong = "that link is for PeerDrop 2; leave `--protocol 1` out";
@@ -221,15 +227,52 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     Ok(reply)
 }
 
-/// The peer on this network that shows the slot of `code`.
-pub async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
-    // This network alone, so without the relays and lookup of a private one.
+/// A peer to look around on this network alone, so without the relays and
+/// lookup of a private one.
+async fn looker(network: &Network) -> Result<Node> {
     let here = Network {
         local: true,
         route: network.route,
         ..Network::default()
     };
-    let node = home::start(home::parse_key(&home::new_key())?, &here, None).await?;
+    home::start(home::parse_key(&home::new_key())?, &here, None).await
+}
+
+/// The version that transfer `id` began with: each has deliveries of its own.
+fn earlier_version(home: &Home, id: Option<&str>) -> Result<Option<u8>> {
+    let Some(id) = id else { return Ok(None) };
+    Ok(home.load(id)?.map(|earlier| earlier.protocol))
+}
+
+/// The version that peer `id` speaks, as it says on this network. Version 1 if
+/// it is not seen in a short time.
+async fn version_of(id: &str, network: &Network) -> u8 {
+    use n0_future::StreamExt;
+    let Ok(node) = looker(network).await else {
+        return 1;
+    };
+    let look = async {
+        let nearby = node.nearby(false).ok()?;
+        let mut sightings = nearby.watch().await;
+        while let Some(sighting) = sightings.next().await {
+            match sighting {
+                Sighting::Seen { link, protocol } if link.peer == id => return Some(protocol),
+                _ => {}
+            }
+        }
+        None
+    };
+    let seen = tokio::time::timeout(Duration::from_secs(3), look).await;
+    node.close().await;
+    // A later version comes with those before it.
+    seen.ok()
+        .flatten()
+        .map_or(1, |version| version.min(2) as u8)
+}
+
+/// The peer on this network that shows the slot of `code`.
+pub async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
+    let node = looker(network).await?;
     let nearby = node.nearby(false)?;
     let found = nearby.find_slot(code.slot(), CONNECT).await;
     node.close().await;
@@ -513,7 +556,7 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
     let _ = tokio::time::timeout(time, watch).await;
     let mut peers = Vec::new();
     for (id, (link, protocol)) in found {
-        let mut peer = json!({ "id": id });
+        let mut peer = json!({ "id": id, "protocol": protocol });
         let probe = async {
             let within = Duration::from_secs(3);
             if protocol == 1 {
