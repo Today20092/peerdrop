@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
-    BindOpts, Builder, Connection, IncomingAddr, PortmapperConfig, QuicTransportConfig, presets,
+    BindOpts, Builder, ConnectError, ConnectingError, Connection, ConnectionError, IncomingAddr,
+    PortmapperConfig, QuicTransportConfig, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use n0_future::{StreamExt, join_all};
@@ -319,20 +320,23 @@ impl Node {
         // Nothing of the link is left, so what fails is at most the lookup.
         let nowhere = policy == RoutePolicy::PrivateOnly && addr.is_empty();
         let connecting = self.endpoint.connect(addr, alpn);
-        let conn = tokio::time::timeout(within, connecting)
-            .await
-            .map_err(|_| match policy {
-                RoutePolicy::DirectOnly => Error::NoRoute(
-                    "`direct_only` uses no relay, and the other device did not answer directly. \
-                     Two devices behind routers need the same network, IPv6 or a forwarded port",
-                ),
-                RoutePolicy::PrivateOnly => NOT_BY_THE_LIST,
-                _ => Error::Timeout,
-            })?
-            .map_err(|e| match nowhere {
-                true => NOT_BY_THE_LIST,
-                false => Error::connection(e),
-            })?;
+        let conn = match tokio::time::timeout(within, connecting).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(error)) if !nowhere && !unanswered(&error) => {
+                return Err(Error::connection(error));
+            }
+            _ => {
+                return Err(match policy {
+                    RoutePolicy::DirectOnly => Error::NoRoute(
+                        "`direct_only` uses no relay, and the other device did not answer \
+                         directly. Two devices behind routers need the same network, IPv6 or a \
+                         forwarded port",
+                    ),
+                    RoutePolicy::PrivateOnly => NOT_BY_THE_LIST,
+                    _ => Error::Timeout,
+                });
+            }
+        };
         self.stay_local(&conn);
         Ok(conn)
     }
@@ -441,6 +445,25 @@ fn trusted(state: &State, peer: &str) -> Result<(v2::PairedPeer, Link), Error> {
     let paired = paired.ok_or_else(|| Error::Invalid("that peer is not paired".into()))?;
     let link = paired.link()?;
     Ok((paired, link))
+}
+
+/// Whether QUIC gave up on a silent peer, which it does after 30 s: there was
+/// no connection that could be lost.
+fn unanswered(error: &ConnectError) -> bool {
+    use ConnectionError::TimedOut;
+    matches!(
+        error,
+        ConnectError::Connection {
+            source: TimedOut,
+            ..
+        } | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError {
+                source: TimedOut,
+                ..
+            },
+            ..
+        }
+    )
 }
 
 const NOT_BY_THE_LIST: Error = Error::NoRoute(
@@ -572,6 +595,42 @@ mod tests {
                 }
             };
             assert_eq!(called, looks, "{route_policy:?}, internet: {internet}");
+            node.close().await;
+        }
+    }
+
+    /// QUIC gives up after 30 s by itself, which may be before `within` ends.
+    #[tokio::test]
+    async fn silence_has_one_reason_whichever_clock_ends_first() {
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = SecretKey::generate().public();
+        let link = format!(
+            "peerdrop://v1/{peer}?m=push&a={}",
+            silent.local_addr().unwrap()
+        );
+        let link = Link::parse(&link).unwrap();
+        for route_policy in [
+            RoutePolicy::Auto,
+            RoutePolicy::DirectOnly,
+            RoutePolicy::PrivateOnly,
+        ] {
+            let options = NodeOptions {
+                route_policy,
+                ..NodeOptions::default()
+            };
+            let node = Node::start(options).await.unwrap();
+            // Nothing will answer, so the waits need not be real.
+            tokio::time::pause();
+            for within in [1, 60] {
+                let dialled = node.dial(&link, Duration::from_secs(within), v2::ALPN);
+                let error = dialled.await.unwrap_err();
+                let told = match route_policy {
+                    RoutePolicy::Auto => matches!(error, Error::Timeout),
+                    _ => matches!(error, Error::NoRoute(_)),
+                };
+                assert!(told, "{route_policy:?}, {within} s: {error}");
+            }
+            tokio::time::resume();
             node.close().await;
         }
     }

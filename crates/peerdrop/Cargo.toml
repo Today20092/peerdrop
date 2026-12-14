@@ -61,7 +61,7 @@ iroh-relay = { version = "1.6", features = ["server"] }
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }

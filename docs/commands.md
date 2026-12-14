@@ -67,6 +67,8 @@ It prints a code such as `417-abandon-zebra-useful`. Say it to the other person,
 peerdrop send ./report.pdf --experimental-code -
 ```
 
+On a Mac with macOS 15 or later, an app that runs the command for you, such as an editor, needs your permission: System Settings > Privacy & Security > Local Network. Without it, nobody is found. The Terminal app needs none.
+
 Both machines then show the same six-digit `number`. Compare it, and answer with `peerdrop approve ID` on the machine that receives.
 
 ## Share files for a program to fetch

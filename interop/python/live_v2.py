@@ -11,6 +11,7 @@ this process, the other one as separate processes. `live.py` has the checks of v
 import asyncio
 import os
 import secrets
+import socket
 import subprocess
 import sys
 from contextlib import suppress
@@ -355,6 +356,17 @@ async def the_peers_sender_dies():
     await own.endpoint.close()
 
 
+def multicast_leaves():
+    """Says so if this system stops the mDNS that the next checks need: the programs only find nobody."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.sendto(b"", ("224.0.0.251", 9))  # mDNS's group, at a port where nobody listens
+            good, why = True, ""
+        except OSError as e:
+            good, why = False, repr(e)
+    check("v2: this system lets programs send multicast", good, why)
+
+
 async def own_says_the_peers_code():
     """An experiment that is off by default (§11.2). Each side finds the other by the slot alone."""
     into = live.WORK / "v2-code-exe-in"
@@ -522,6 +534,7 @@ def both_ways():
         await the_peer_dials_own()
         await the_peers_receiver_dies()
         await the_peers_sender_dies()
+        multicast_leaves()
         await own_says_the_peers_code()
         await the_peer_says_owns_code()
         await the_peer_reports_results_in_pages()
