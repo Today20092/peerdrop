@@ -8,6 +8,8 @@ These reports show what three version 2 peers of this repository do when the [ve
 | `peerdrop-py` | The [Python peer](../../../interop/python/README.md), written from the specification |
 | `clean-room-sender`, `clean-room-receiver` | The [client that a fresh agent built](../../../interop/clean-room/README.md) from the documents. It claims the two smallest roles, so it has two reports. Nobody maintains it |
 
+The [web page](../../../interop/web/README.md) has no report here. It needs a browser and a build for the web, which the one command below does not set up.
+
 We made these reports ourselves, with our own kit. No outside party has checked them. The kit runs over loopback on one computer, so a report says nothing about real networks or other systems.
 
 ## How to read a result
