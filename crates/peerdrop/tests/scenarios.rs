@@ -390,6 +390,13 @@ impl Script {
             }
             "forget" => self.receiver().forget_deliveries(),
             "restart" => {
+                // A file is in the inbox a moment before its result is on
+                // disk. A crash in between may forget the item (§3.7), which
+                // is not what these scenarios are about.
+                until(&self.at, || {
+                    self.receiver().remembered() >= self.files().len()
+                })
+                .await;
                 self.wires.clear();
                 let receiver = self.receiver.take().unwrap();
                 self.receiver = Some(receiver.restart().await);
