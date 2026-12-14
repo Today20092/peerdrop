@@ -6,6 +6,7 @@ use std::sync::Arc;
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 
+use crate::delivery::Intent;
 use crate::v2::tree::Pair;
 use crate::wire::{FailReason, ItemResult};
 
@@ -31,9 +32,10 @@ pub trait PartReader: Send + Sync {
 pub trait PartWriter: PartReader {
     /// Writes bytes that are checked at `at`, and pairs at their places.
     fn write(&self, at: u64, bytes: Bytes, pairs: Vec<Pair>) -> BoxFuture<Result<(), FailReason>>;
-    /// Every byte is checked: gives the file its final name. Runs to its end
-    /// even when the transfer is cancelled meanwhile.
-    fn commit(self: Arc<Self>) -> BoxFuture<ItemResult>;
+    /// Every byte is checked: gives the file its final name, and tells
+    /// `intent` that name first. Runs to its end even when the transfer is
+    /// cancelled meanwhile.
+    fn commit(self: Arc<Self>, intent: Intent) -> BoxFuture<ItemResult>;
     fn discard(self: Arc<Self>) -> BoxFuture<()>;
 }
 

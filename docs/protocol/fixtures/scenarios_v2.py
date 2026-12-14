@@ -825,4 +825,35 @@ for name, answer in [
 q = paged(A, B, t="$t")
 puller("a_fetch_is_answered_in_pages", "§6.9", fetches(*ASKS, *PAGED), fetched(), q[0], ack(0, 1, "$t"), q[1], ack(1, 2, "$t"), in_pages("accept", [A, B], [want("1", "2")], t="$t"), stream("1", t="$t"), stream("2", t="$t"), in_pages("complete", [A, B], [saved("1", "2")], t="$t"), hang_up(), files(**{"a.txt": TEXT, "b.txt": TEXT}), {"report": {"items": {"a.txt": "saved", "b.txt": "saved"}}})
 
+# What the receiver remembers (§9.3), one attempt at a time (§9.4), and asking about it (§9.5).
+CHECKS = ["delivery"]
+NOW = file("1", "a.txt", blake3=WHOLE)
+
+
+def check(state, items=None, on="a2", **pages):
+    return [say("delivery_check", on, delivery_id="d1"), hear("delivery_status", on, delivery_id="d1", state=state, items=items, **pages)]
+
+
+acceptor("a_result_outlives_a_crash", "§9.3", SAVED, meet("a2", caps=CHECKS), check("ended", saved("1")), IN_A)
+acceptor("what_a_crash_cut_short_is_unknown", "§9.3", meet(), offer(A, file("2", "big", 300_000), **D), accept("1", "2"), stream("1"), {"has_file": {"a.txt": TEXT}}, stream("2", BIG, send=250_000, end="open"), {"unfinished": 1}, {"restart": True}, meet("a2", caps=CHECKS), check("ended", [*saved("1"), {"id": "2", "status": "unknown"}]), IN_A)
+# The second offer may also be declined as `busy`, so what it hears is left open.
+acceptor(
+    "two_attempts_at_once_save_one_copy", "§9.4",
+    meet(), offer(A, **D), {"asked": 1}, meet("a2", caps=CHECKS), check("active"), offer(NOW, t="t2", on="a2", **D), {"silence": 1}, {"asked": 1},
+    {"person": "yes"}, accept("1"), stream("1"), complete(_1="saved"), hang_up(),
+    meet("a3", caps=CHECKS), check("ended", saved("1"), "a3"), {"asked": 1}, {"file_count": 1}, IN_A, person="waits",
+)  # fmt: skip
+acceptor("complete_is_lost_and_the_delivery_is_found", "§9.5", meet(), offer(A, **D), accept("1"), stream("1"), IN_A, hang_up(), meet("a2", caps=CHECKS), check("ended", saved("1")), offer(NOW, t="t2", on="a2", **D), complete(t="t2", on="a2", _1="saved"), {"asked": 1}, {"file_count": 1})
+FOUND = {"snapshot_blake3": digest_of(THREE), "total_pages": 3}
+acceptor(
+    "a_delivery_in_pages_is_found_in_pages", "§9.5",
+    meet(**ONE_EACH), paged(*THREE, size=1)[0], ack(0, 1), paged(*THREE)[1], ack(1, 2), paged(*THREE)[2], ack(2, 3),
+    in_pages("accept", THREE, [want("1"), want("2"), want("3")]), stream("1"), stream("2"), files(**{"a.txt": TEXT, "b.txt": TEXT}), hang_up(), {"restart": True},
+    meet("a2", caps=[*CHECKS, *PAGED], limits={"max_items_per_page": 1}), check("ended", saved("1"), **FOUND, page_index=0, transfer_id=None),
+    [hear("delivery_status", "a2", delivery_id="d1", state="ended", items=saved(i), **FOUND, page_index=n) for n, i in [(1, "2"), (2, "3")]],
+)  # fmt: skip
+acceptor("another_peer_learns_nothing", "§9.5", SAVED, meet("b", caps=CHECKS), check("unknown", on="b"))
+acceptor("a_forgotten_delivery_is_unknown", "§9.5", SAVED, {"forget": True}, meet("a2", caps=CHECKS), check("unknown"))
+acceptor("a_check_nobody_agreed_on", "§4.3", SAVED, meet("a2"), say("delivery_check", "a2", delivery_id="d1"), closed("a2", code=1))
+
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

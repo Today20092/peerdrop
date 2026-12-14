@@ -13,6 +13,7 @@ use super::ranges::{self, GROUP, GroupRange, MAX_RANGES, groups, range_of};
 use super::streams::Arrived;
 use super::{AcceptItem, FrameLimits, Limits, RangeRequest};
 use crate::control::{Cancel, Canceller, Meter};
+use crate::delivery::Intents;
 use crate::parts::PartWriter;
 use crate::receive::Destination;
 use crate::wire::{FailReason, Item, ItemResult};
@@ -90,7 +91,12 @@ enum How {
     Saved(ItemResult),
 }
 
-pub(super) async fn work(job: Job<'_>, meter: &Meter, board: &Board) -> Done {
+pub(super) async fn work(
+    job: Job<'_>,
+    intents: &Arc<Intents>,
+    meter: &Meter,
+    board: &Board,
+) -> Done {
     let (item, claim) = (job.item, job.claim);
     let file = job.file.get(item).await;
     let how = match (job.what, file) {
@@ -106,7 +112,7 @@ pub(super) async fn work(job: Job<'_>, meter: &Meter, board: &Board) -> Done {
             How::Missing(missing(&*file, claim, range, &hashed).await)
         }
         (Work::Check(range), None) => How::Missing(vec![range]),
-        (Work::Commit, Some(file)) => How::Saved(file.commit().await),
+        (Work::Commit, Some(file)) => How::Saved(file.commit(intents.of(&item.id, claim.0)).await),
         (Work::Commit, None) => How::Saved(ItemResult::failed(&item.id, FailReason::NotSaved)),
     };
     Done {

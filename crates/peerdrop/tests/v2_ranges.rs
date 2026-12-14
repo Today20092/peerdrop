@@ -352,3 +352,22 @@ async fn an_outboard_of_an_older_file_is_dropped() {
     assert!(report.arrived(), "{report:?}");
     assert!(receiver.files() == [("a".to_owned(), bytes)]);
 }
+
+/// As `v2_recovery` has it for a file that comes whole (§9.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_around_the_final_name_makes_no_second_file() {
+    let file = Memory::new(noise(100_000));
+    for fault in [BEFORE_THE_NAME, BEFORE_THE_NOTE, AFTER_THE_NOTE] {
+        let receiver = Receiver::start(true).await.restart_to_die(fault).await;
+        let link = receiver.link(Mode::Push, None).await;
+        let node = node(key()).await;
+        let report = give(&node, &link, vec![ranged(&file)]).await;
+        assert_eq!(report.items[0].end, SendEnd::Unconfirmed, "never told");
+        assert!(file.opened.swap(0, Relaxed) > 0, "it went in ranges");
+        let receiver = receiver.restart().await;
+        let link = receiver.link(Mode::Push, None).await;
+        assert!(give(&node, &link, vec![ranged(&file)]).await.arrived());
+        assert_eq!(receiver.names(), ["big"]);
+        assert_eq!(receiver.state_keys("will-"), 0, "names do not stay");
+    }
+}

@@ -285,8 +285,19 @@ pub async fn check(home: &Home, id: &str) -> Result<Reply> {
         return Ok(reply(Exit::Partial, "not_arrived").next(again));
     }
     let answer = if record.protocol == 2 {
-        // shortcut: v2 has no way to ask yet, until `deliveries` is here (#24).
-        Answer::Unknown
+        // Without the code of a meeting, as that works once: only this peer's
+        // own identity counts here.
+        let peer = Peer::start(&record).await?;
+        let us = profile("peerdrop");
+        let node = peer.node();
+        let mut session = node.connect_v2(&peer.link, CONNECT, Some(&us)).await?;
+        let answer = match session.check(id).await {
+            Err(Error::Unsupported(_)) => Answer::Unknown,
+            answer => answer?,
+        };
+        session.close();
+        peer.close().await;
+        answer
     } else {
         let peer = Peer::start(&record).await?;
         let mut session = peer.dial().await?;
@@ -564,8 +575,6 @@ async fn run_send(
     if sent_before && !accept_copy {
         doubt.extend(record.files.iter().map(|f| f.id.clone()));
     }
-    // Whether the receiver may hold a finished file of this transfer already.
-    let mut landed = home.has_word("sent", &id);
     let mut peer = Peer::start(&record).await?;
     if let Some(code) = code {
         peer.code = Some((code, home.state()?));
@@ -588,10 +597,7 @@ async fn run_send(
                 send_once(home, &id, &peer, items, &mut doubt, &canceller, trying).await
             };
             let broken = match &tried {
-                Ok(Tried::Sent(report)) => {
-                    landed |= report.items.iter().any(|i| i.end == SendEnd::Saved);
-                    report.error.as_ref()
-                }
+                Ok(Tried::Sent(report)) => report.error.as_ref(),
                 Ok(Tried::Forgotten) => None,
                 Err(error) => Some(error),
             };
@@ -606,7 +612,6 @@ async fn run_send(
     };
     let (tried, late) = bounded(home, &id, &canceller, trying.timeout, &peer, work).await?;
     peer.close().await;
-    landed |= tried.is_none();
     let mut last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
             doubt.clear();
@@ -632,11 +637,7 @@ async fn run_send(
         last = last.with("message", message);
     }
     if doubt.is_empty() {
-        // A v2 receiver can't say later what it saved of these, so that some
-        // were is kept.
-        if !v2 || !landed {
-            home.take_word("sent", &id)?;
-        }
+        home.take_word("sent", &id)?;
         return finish(home, &mut record, last);
     }
     // Whatever went wrong last, these may have arrived before it.
@@ -674,21 +675,8 @@ async fn send_once(
     trying: &Trying,
 ) -> std::result::Result<Tried, Error> {
     let mut session = peer.dial().await?;
-    if !doubt.is_empty() {
-        match session.check(id).await {
-            Ok(Answer::Ended(results)) => {
-                for result in results {
-                    doubt.remove(&result.id);
-                }
-                if !doubt.is_empty() {
-                    return Ok(Tried::Forgotten);
-                }
-            }
-            // The offer waits for that attempt's end, and hears its results.
-            Ok(Answer::Active) => doubt.clear(),
-            Ok(Answer::Unknown) | Err(Error::Unsupported(_)) => return Ok(Tried::Forgotten),
-            Err(error) => return Err(error),
-        }
+    if !doubt.is_empty() && !settled(session.check(id).await, doubt)? {
+        return Ok(Tried::Forgotten);
     }
     let options = send_options(home, id, peer, canceller, trying);
     let report = session
@@ -698,7 +686,26 @@ async fn send_once(
     Ok(Tried::Sent(report))
 }
 
-/// One attempt over v2, where nobody can be asked about items in `doubt`.
+/// Whether the receiver's answer leaves no item in `doubt`.
+fn settled(
+    answer: std::result::Result<Answer, Error>,
+    doubt: &mut HashSet<String>,
+) -> std::result::Result<bool, Error> {
+    match answer {
+        Ok(Answer::Ended(results)) => {
+            for result in results {
+                doubt.remove(&result.id);
+            }
+        }
+        // The offer waits for that attempt's end, and hears its results.
+        Ok(Answer::Active) => doubt.clear(),
+        Ok(Answer::Unknown) | Err(Error::Unsupported(_)) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(doubt.is_empty())
+}
+
+/// [`send_once`] over v2.
 async fn send_once_v2(
     home: &Home,
     id: &str,
@@ -708,11 +715,8 @@ async fn send_once_v2(
     canceller: &Canceller,
     trying: &Trying,
 ) -> std::result::Result<Tried, Error> {
-    if !doubt.is_empty() {
-        return Ok(Tried::Forgotten);
-    }
     let us = profile("peerdrop");
-    let session = match &peer.code {
+    let mut session = match &peer.code {
         Some((code, state)) => {
             let (node, link) = (peer.node(), &peer.link);
             let session = node.connect_by_code(link, CONNECT, state, code).await?;
@@ -728,6 +732,9 @@ async fn send_once_v2(
             node.connect_v2(&peer.link, CONNECT, Some(&us)).await?
         }
     };
+    if !doubt.is_empty() && !settled(session.check(id).await, doubt)? {
+        return Ok(Tried::Forgotten);
+    }
     let options = send_options(home, id, peer, canceller, trying);
     let report = session
         .send(items, peer.link.token.as_ref(), options)

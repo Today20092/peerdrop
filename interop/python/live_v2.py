@@ -29,6 +29,7 @@ from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.pair import pair, probe
+from peerdrop_py.v2.send import check as ask_about
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
 
@@ -329,6 +330,9 @@ async def the_peers_receiver_dies():
     out = await again(link)
     good = ends(out) == {"hundred.bin": "saved"} and digests(into) == before
     check("v2: own -> peer, again makes no copy", good and len(person.questions()) == 1, out)
+    known = await ask_about(me, link, "big")
+    good = [i["status"] for i in known["items"].values()] == ["saved"]
+    check("v2: own asks the peer what arrived", good, known)
 
     about = source.stat()
     with open(source, "r+b") as file:
@@ -358,8 +362,8 @@ async def the_peers_sender_dies():
     where = "--to", link, "--local", "--protocol", "2", "--id", "big"
     run = exe(home, "send", live.LARGE, *where)
     await asyncio.to_thread(live.cut, "v2: the peer's sender", run, into)
-    # It can't ask a v2 receiver yet what arrived, so it wants to hear that a copy is fine.
-    run = exe(home, "retry", "big", "--accept-copy")
+    # It asks what arrived, and needs nobody to say that a copy is fine.
+    run = exe(home, "retry", "big")
     await asyncio.to_thread(run.wait)
     same("v2: peer -> own, after its death", live.LARGE, into, run)
     at = run.lines()[-1].get("resumed_bytes", 0)

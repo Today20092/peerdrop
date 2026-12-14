@@ -29,7 +29,7 @@ use peerdrop::v2::tree::Pair;
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
     Accepted, Canceller, Destination, Error, Events, Folder, FolderDelivery, FolderOptions, Host,
-    Incoming, ItemWriter, Node, NodeOptions, Opened, PartReader, PartWriter, ReceiveReport,
+    Incoming, Intent, ItemWriter, Node, NodeOptions, Opened, PartReader, PartWriter, ReceiveReport,
     SendOptions, SendReport, Source, SourceReader, Stored,
 };
 use serde_json::{Value, json};
@@ -70,7 +70,9 @@ enum Cut {
     Damaged,
     /// The receiver has the whole stream, and the file has no name yet.
     Eof,
-    /// The file has its name, and the sender does not know.
+    /// The file has its name, and the receiver did not note that yet.
+    Named,
+    /// The receiver noted it, and the sender does not know.
     Saved,
 }
 
@@ -108,6 +110,7 @@ impl Cut {
             Self::Percent(n) => format!("{n}%"),
             Self::Damaged => "50%-and-damaged".into(),
             Self::Eof => "eof-before-save".into(),
+            Self::Named => "named-before-noted".into(),
             Self::Saved => "saved-before-complete".into(),
         }
     }
@@ -138,11 +141,11 @@ struct Cost {
 /// What the two protocols must cost, from their rules.
 fn expected(protocol: Protocol, cut: Cut, kill: Kill, size: u64) -> Cost {
     // The receiver lives on after a lost sender, and saves what it has.
-    let saved = cut == Cut::Saved || (cut == Cut::Eof && kill == Kill::Sender);
+    let saved = matches!(cut, Cut::Named | Cut::Saved) || (cut == Cut::Eof && kill == Kill::Sender);
     let sent = match cut {
         Cut::Never => 0,
         Cut::Percent(_) | Cut::Damaged => cut.at(size).unwrap(),
-        Cut::Eof | Cut::Saved => size,
+        Cut::Eof | Cut::Named | Cut::Saved => size,
     };
     let (retransmitted, sender_reread, receiver_reread, files) = match protocol {
         Protocol::V1 if saved || cut == Cut::Never => (0, 0, 0, 1),
@@ -216,7 +219,7 @@ fn run(args: &[String]) {
         false => &[Kill::Both],
     };
     let cuts = [1, 50, 99].map(Cut::Percent);
-    let cuts = cuts.into_iter().chain([Cut::Eof, Cut::Saved]);
+    let cuts = cuts.into_iter().chain([Cut::Eof, Cut::Named, Cut::Saved]);
     let mut cases = vec![(Cut::Never, Kill::Nobody)];
     cases.extend(cuts.flat_map(|cut| kills.iter().map(move |kill| (cut, *kill))));
     cases.push((Cut::Damaged, Kill::Both));
@@ -284,6 +287,7 @@ fn case(
         }
         Cut::Never => ("-".into(), "-".into()),
         Cut::Eof => ("-".into(), "eof".into()),
+        Cut::Named => ("-".into(), "named".into()),
         Cut::Saved => ("-".into(), "saved".into()),
     };
     let ranges = if protocol == Protocol::Ranges {
@@ -737,8 +741,8 @@ struct Inbox {
     state: Arc<State>,
     folder: Folder,
     counts: Arc<Counts>,
-    /// Where to say "cut": a number of written bytes, `eof`, `saved` or `-`.
-    /// The last two also wait there for `go`.
+    /// Where to say "cut": a number of written bytes, `eof`, `named`, `saved`
+    /// or `-`. Those with a name also wait there for `go`.
     hold: String,
     go: watch::Sender<bool>,
     /// Whether it takes ranges. Without, it recovers as v2 did before them.
@@ -804,6 +808,7 @@ impl Watched {
             written: Arc::new(AtomicU64::new(written)),
             cut_at: self.hold.parse().ok(),
             at_eof: self.hold == "eof",
+            at_name: self.hold == "named",
             go: self.go.clone(),
         }
     }
@@ -880,6 +885,7 @@ struct Watch {
     written: Arc<AtomicU64>,
     cut_at: Option<u64>,
     at_eof: bool,
+    at_name: bool,
     go: watch::Sender<bool>,
 }
 
@@ -908,9 +914,13 @@ impl Watch {
         let watch = self.clone();
         Box::pin(async move {
             if watch.at_eof {
+                held(watch.go.clone()).await;
+            }
+            let end = commit().await;
+            if watch.at_name {
                 held(watch.go).await;
             }
-            commit().await
+            end
         })
     }
 }
@@ -925,9 +935,9 @@ impl ItemWriter for WatchedWriter {
         self.watch.write(bytes.len(), self.inner.write(bytes))
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         let Self { inner, watch } = *self;
-        watch.commit(move || inner.commit())
+        watch.commit(move || inner.commit(intent))
     }
 
     fn keep(self: Box<Self>) -> BoxFuture<()> {
@@ -956,9 +966,9 @@ impl PartWriter for WatchedParts {
         self.watch.write(len, self.inner.write(at, bytes, pairs))
     }
 
-    fn commit(self: Arc<Self>) -> BoxFuture<ItemResult> {
+    fn commit(self: Arc<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         let inner = self.inner.clone();
-        self.watch.commit(move || inner.commit())
+        self.watch.commit(move || inner.commit(intent))
     }
 
     fn discard(self: Arc<Self>) -> BoxFuture<()> {

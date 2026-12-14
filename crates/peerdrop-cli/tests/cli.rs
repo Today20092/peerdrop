@@ -8,12 +8,20 @@ mod servers;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use peerdrop::owner_only;
+use n0_future::boxed::BoxFuture;
+use peerdrop::link::Mode;
+use peerdrop::state::{Files, State};
+use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
+use peerdrop::{
+    Accepted, Canceller, Destination, Events, Folder, FolderDelivery, FolderOptions, Host,
+    Incoming, ItemWriter, Node, NodeOptions, ReceiveReport, SourceReader, owner_only,
+};
 use serde_json::Value;
 use servers::PrivateServers;
+use tokio::sync::watch;
 
 const SOON: Duration = Duration::from_secs(60);
 
@@ -314,23 +322,110 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     assert_eq!(b.run(&["check", "x"]).0, 0);
 }
 
+/// A receiver that reads no file until `go`.
+struct Slow {
+    state: Arc<State>,
+    inbox: Folder,
+    go: watch::Sender<bool>,
+}
+
+impl Host for Slow {
+    fn state(&self) -> &Arc<State> {
+        &self.state
+    }
+
+    fn profile(&self, _: &str, _: bool) -> Option<Profile> {
+        None
+    }
+
+    fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        let inner = self.inbox.delivery(&offer.peer, &offer.delivery_id);
+        let destination = Box::new(SlowFolder(Arc::new(inner), self.go.subscribe()));
+        Box::pin(async move {
+            Ok(Accepted {
+                items: None,
+                destination,
+                cancel: Canceller::default().token(),
+                events: Events::default(),
+            })
+        })
+    }
+
+    fn received(&self, _: ReceiveReport) {}
+}
+
+struct SlowFolder(Arc<FolderDelivery>, watch::Receiver<bool>);
+
+impl Destination for SlowFolder {
+    fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        self.0.prepare(items)
+    }
+
+    fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        self.0.partial(item)
+    }
+
+    fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        let (inner, mut go, item) = (self.0.clone(), self.1.clone(), item.clone());
+        Box::pin(async move {
+            let _ = go.wait_for(|go| *go).await;
+            inner.open(&item, offset).await
+        })
+    }
+
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.0.dir(item)
+    }
+
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.0.text(item)
+    }
+
+    fn discard_partials(&self) -> BoxFuture<()> {
+        self.0.discard_partials()
+    }
+
+    fn finish(&self, whole: bool) -> BoxFuture<Result<(), FailReason>> {
+        self.0.finish(whole)
+    }
+}
+
 #[test]
 fn the_time_given_is_kept_and_the_transfer_goes_on_later() {
-    let (a, b) = (Machine::new(), Machine::new());
-    let _serve = a.serve(&[]);
-    link(&a, &b, &["--into", "inbox"]);
-    std::fs::write(b.path("big"), noise(80_000_000)).unwrap();
-    let start = std::time::Instant::now();
-    let send = ["send", "big", "--to", "peer.link", "--local", "--id", "t"];
-    let (code, reply) = b.run(&[&send[..], &["--timeout", "1s"]].concat());
-    // A fast machine may finish in time.
-    if code != 0 {
-        assert_eq!((code, &reply["reason"]), (6, &"timeout".into()), "{reply}");
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    // Far more than goes out before the receiver reads, and so little that all
+    // of it does. Then nobody can say any more that nothing arrived.
+    for (len, within, ends) in [
+        (80_000_000, "1s", (6, "timeout")),
+        (10_000, "5s", (4, "unconfirmed")),
+    ] {
+        let (a, b) = (Machine::new(), Machine::new());
+        let host = Arc::new(Slow {
+            state: Arc::new(State::new(Files::open(a.path("state")).unwrap())),
+            inbox: Folder::open(a.path("inbox"), FolderOptions::default()).unwrap(),
+            go: watch::channel(false).0,
+        });
+        let node = runtime.block_on(Node::start(NodeOptions::default()));
+        let node = node.unwrap();
+        let link = runtime.block_on(node.link(Mode::Push, None));
+        std::fs::write(b.path("peer.link"), link.expose()).unwrap();
+        runtime.spawn({
+            let (node, host) = (node.clone(), host.clone());
+            async move { node.serve(host).await }
+        });
+        std::fs::write(b.path("big"), noise(len)).unwrap();
+        let start = std::time::Instant::now();
+        let send = ["send", "big", "--to", "peer.link", "--local", "--id", "t"];
+        let (code, reply) = b.run(&[&send[..], &["--timeout", within]].concat());
+        assert_eq!((code, reply["reason"].as_str().unwrap()), ends, "{reply}");
         assert!(start.elapsed() < Duration::from_secs(25));
+        host.go.send_replace(true);
+        // Either way it finds out by itself what is missing, and asks nobody.
+        let (code, reply) = b.run(&["retry", "t"]);
+        assert_eq!(code, 0, "{reply}");
+        assert_eq!(names(&a.path("inbox")), ["big"]);
+        runtime.block_on(node.close());
     }
-    let (code, reply) = b.run(&["retry", "t"]);
-    assert_eq!(code, 0, "{reply}");
-    assert_eq!(names(&a.path("inbox")), ["big"]);
 }
 
 #[test]
@@ -611,6 +706,19 @@ fn version_2_sends_with_a_token_and_without_one() {
         let (got, reply) = ended(&sending.wait_with_output().unwrap());
         assert_eq!(got, code, "{word}: {reply}");
     }
+    // As if the sender had died before it heard the answer: it asks, and
+    // nothing is sent or put to the person again.
+    let forget = || {
+        let record = b.path("home/transfers/t-job.json");
+        let text = std::fs::read_to_string(&record).unwrap();
+        std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
+        std::fs::write(b.path("home/say/sent-job"), "").unwrap();
+    };
+    for word in ["check", "retry"] {
+        forget();
+        let (code, reply) = b.run(&[word, "job"]);
+        assert_eq!((code, &reply["state"]), (0, &"arrived".into()), "{reply}");
+    }
     // The same id again makes no second copy.
     assert_eq!(b.run(&asked).1["state"], "arrived");
     assert_eq!(b.run(&["retry", "job"]).0, 0);
@@ -648,7 +756,8 @@ fn a_file_that_was_sent_before_is_offered_with_its_digest() {
     let record = b.path("home/transfers/t-job.json");
     let text = std::fs::read_to_string(&record).unwrap();
     std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
-    let (code, reply) = b.run(&["retry", "job", "--accept-copy"]);
+    std::fs::write(b.path("home/say/sent-job"), "").unwrap();
+    let (code, reply) = b.run(&["retry", "job"]);
     assert_eq!(code, 0, "{reply}");
     assert_eq!(names(&a.path("inbox")), ["big"]);
     assert_eq!(names(&b.path("home/outboards")).len(), 1);
