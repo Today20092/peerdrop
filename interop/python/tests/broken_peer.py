@@ -32,10 +32,19 @@ def false_saved():
     peer.Peer._move = lambda self, partial, root, name: partial.unlink()
 
 
+def claims_a_download():
+    """It hands its files to a browser, and still says `saved` (§6.8)."""
+
+    async def describe(self):
+        return {"name": "broken", "version": "1", "storage": "handed_off"}
+
+    Adapter.describe = describe
+
+
 def no_adapter():
     sys.exit("it broke")
 
 
 if __name__ == "__main__":
-    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, no_adapter)}[sys.argv[1]]()
+    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, claims_a_download, no_adapter)}[sys.argv[1]]()
     asyncio.run(serve(Adapter()))

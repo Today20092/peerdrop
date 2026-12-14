@@ -34,6 +34,7 @@ def broken(how, role, *only):
         ("wrong_trailer", "minimal-sender", "scenario.a_file_is_sent", "§1.1", "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f", "0" * 64),
         ("downgrade", "minimal-sender", "scenario.a_token_is_not_dropped_for_a_minimal_peer", "§4.4", "code 0", "offer"),
         ("false_saved", "minimal-receiver", "scenario.a_file_arrives", "§1.1", "a.txt", "{}"),
+        ("claims_a_download", "browser-peer", "scenario.a_file_arrives", "§1.1", "received", "saved"),
     ],
 )  # fmt: skip
 def test_a_broken_peer_fails_and_the_report_says_how(how, role, test_id, section, expected, actual):
