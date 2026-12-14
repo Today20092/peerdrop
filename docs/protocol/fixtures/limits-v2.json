@@ -1,0 +1,1156 @@
+{
+ "about": "Limits (\u00a74.5). `boundaries` are whole `limits` objects; an invalid one makes the hello malformed. They are in a hello without multi_transfer, which is why max_concurrent_transfers may be missing. `effective` gives what two values make: null is no cap.",
+ "table": {
+  "max_control_bytes": {
+   "floor": 4096,
+   "ceiling": 65536,
+   "optional": false
+  },
+  "max_list_bytes": {
+   "floor": 65536,
+   "ceiling": 2097152,
+   "optional": false
+  },
+  "max_items_per_page": {
+   "floor": 1,
+   "ceiling": 10000,
+   "optional": false
+  },
+  "max_total_items": {
+   "floor": 1,
+   "ceiling": 250000,
+   "optional": false
+  },
+  "max_concurrent_streams": {
+   "floor": 1,
+   "ceiling": 64,
+   "optional": false
+  },
+  "max_concurrent_transfers": {
+   "floor": 1,
+   "ceiling": 16,
+   "optional": true
+  },
+  "max_path_bytes": {
+   "floor": 255,
+   "ceiling": 1024,
+   "optional": false
+  },
+  "max_file_bytes": {
+   "floor": 1,
+   "ceiling": 9007199254740991,
+   "optional": true
+  },
+  "max_transfer_bytes": {
+   "floor": 1,
+   "ceiling": 9007199254740991,
+   "optional": true
+  }
+ },
+ "bao_chunk_log": 4,
+ "boundaries": [
+  {
+   "name": "max_control_bytes: zero",
+   "limits": {
+    "max_control_bytes": 0,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_control_bytes: below the floor",
+   "limits": {
+    "max_control_bytes": 4095,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_control_bytes: the floor",
+   "limits": {
+    "max_control_bytes": 4096,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_control_bytes: the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_control_bytes: above the ceiling",
+   "limits": {
+    "max_control_bytes": 65537,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_control_bytes: null",
+   "limits": {
+    "max_control_bytes": null,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_control_bytes: left out",
+   "limits": {
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_control_bytes: text",
+   "limits": {
+    "max_control_bytes": "4096",
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_list_bytes: zero",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 0,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_list_bytes: below the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 65535,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_list_bytes: the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 65536,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_list_bytes: the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_list_bytes: above the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097153,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_list_bytes: null",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": null,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_list_bytes: left out",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_list_bytes: text",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": "65536",
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_items_per_page: zero",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 0,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_items_per_page: below the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 0,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_items_per_page: the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 1,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_items_per_page: the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_items_per_page: above the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10001,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_items_per_page: null",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": null,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_items_per_page: left out",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_items_per_page: text",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": "1",
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_total_items: zero",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 0,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_total_items: below the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 0,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_total_items: the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 1,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_total_items: the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_total_items: above the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250001,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_total_items: null",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": null,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_total_items: left out",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_total_items: text",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": "1",
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_streams: zero",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 0,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_streams: below the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 0,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_streams: the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 1,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_concurrent_streams: the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_concurrent_streams: above the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 65,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_streams: null",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": null,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_streams: left out",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_streams: text",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": "1",
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_transfers: zero",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 0,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_transfers: below the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 0,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_transfers: the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 1,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_concurrent_transfers: the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_concurrent_transfers: above the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 17,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_concurrent_transfers: null",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": null,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_concurrent_transfers: left out",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_concurrent_transfers: text",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": "1",
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_path_bytes: zero",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 0,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_path_bytes: below the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 254,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_path_bytes: the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 255,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_path_bytes: the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_path_bytes: above the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1025,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_path_bytes: null",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": null,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_path_bytes: left out",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_path_bytes: text",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": "255",
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_file_bytes: zero",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 0,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_file_bytes: below the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 0,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_file_bytes: the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 1,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_file_bytes: the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_file_bytes: above the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740992,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_file_bytes: null",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": null,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_file_bytes: left out",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_file_bytes: text",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": "1",
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": false
+  },
+  {
+   "name": "max_transfer_bytes: zero",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 0
+   },
+   "valid": false
+  },
+  {
+   "name": "max_transfer_bytes: below the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 0
+   },
+   "valid": false
+  },
+  {
+   "name": "max_transfer_bytes: the floor",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 1
+   },
+   "valid": true
+  },
+  {
+   "name": "max_transfer_bytes: the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_transfer_bytes: above the ceiling",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": 9007199254740992
+   },
+   "valid": false
+  },
+  {
+   "name": "max_transfer_bytes: null",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": null
+   },
+   "valid": true
+  },
+  {
+   "name": "max_transfer_bytes: left out",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991
+   },
+   "valid": true
+  },
+  {
+   "name": "max_transfer_bytes: text",
+   "limits": {
+    "max_control_bytes": 65536,
+    "max_list_bytes": 2097152,
+    "max_items_per_page": 10000,
+    "max_total_items": 250000,
+    "max_concurrent_streams": 64,
+    "max_concurrent_transfers": 16,
+    "max_path_bytes": 1024,
+    "max_file_bytes": 9007199254740991,
+    "max_transfer_bytes": "1"
+   },
+   "valid": false
+  }
+ ],
+ "effective": [
+  {
+   "limit": "max_control_bytes",
+   "one": 4096,
+   "other": 65536,
+   "effective": 4096
+  },
+  {
+   "limit": "max_items_per_page",
+   "one": 10000,
+   "other": 500,
+   "effective": 500
+  },
+  {
+   "limit": "max_file_bytes",
+   "one": null,
+   "other": null,
+   "effective": null
+  },
+  {
+   "limit": "max_file_bytes",
+   "one": null,
+   "other": 1000,
+   "effective": 1000
+  },
+  {
+   "limit": "max_transfer_bytes",
+   "one": 2000,
+   "other": 1000,
+   "effective": 1000
+  }
+ ]
+}

@@ -63,7 +63,7 @@ The reply says `"state": "arrived"` once the receiver has checked and saved ever
 
 If you write your own, implement one role first. Check its exact messages against the fixtures, then exchange files with a separate program.
 
-Version 2 is planned and isn't available yet. The [v2 working specification](docs/draft.md) and [v2 wire architecture contract](docs/protocol/v2-architecture.md) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
+Version 2 is planned and isn't available yet. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
 
 ## Contribute
 
