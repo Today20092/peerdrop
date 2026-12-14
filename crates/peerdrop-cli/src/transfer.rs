@@ -564,6 +564,10 @@ async fn run_send(
     };
     if let Some(number) = peer.number.get() {
         last = last.with("number", number.as_str());
+    } else if peer.code.is_some() && last.reason() == Some("unauthorized") {
+        let message =
+            "that code is wrong, or it was used, tried too often or is over; ask for a new one";
+        last = last.with("message", message);
     }
     if doubt.is_empty() {
         // A v2 receiver can't say later what it saved of these, so that they
