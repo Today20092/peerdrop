@@ -6,6 +6,7 @@ It starts the program as a person or script would, and reads only what it prints
 import asyncio
 import json
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -101,6 +102,23 @@ class Adapter:
         if sending.returncode in (3, 8) and not items:
             more["declined"] = said["reason"]
         event("ended", items=ends, **more)
+
+    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer):
+        file = Path(self.home).with_name(f"{secrets.token_hex(4)}.link")
+        # The person of the script is asked about each offer, also about those with a token.
+        what = ["--into", target, "--ask"] if grant == "push" else ["--share", target]
+        what += ["--expires", "1s"] if expired else []
+        what += ["--uses", str(max_uses)] if max_uses else []
+        what += [] if max_total_bytes is None else ["--max-total-bytes", str(max_total_bytes)]
+        what += ["--peer", peer] if peer else []
+        what += ["--first-peer"] if first_peer else []
+        await self.command("token", "create", *what, "--link-file", str(file))
+        if expired:
+            await asyncio.sleep(1.1)  # the shortest time that it can give a token
+        return {"token": rules.parse_link(file.read_text()).token}
+
+    async def revoke(self, token):
+        await self.command("token", "revoke", rules.token_id(rules.token_secret(token)))
 
     async def pause(self, delivery_id, item_ids):
         raise Unsupported("the `peerdrop` command cannot pause")

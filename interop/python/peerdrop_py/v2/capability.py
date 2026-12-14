@@ -12,7 +12,7 @@ REGISTRY = {
     # §6.5
     "paged_manifest": True,
     # §8.2, §8.3
-    "token": False,
+    "token": True,
     # §6.9
     "fetch": False,
     # §9.5

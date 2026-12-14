@@ -98,6 +98,9 @@ impl State {
     /// Ends the trust in `peer`: its probes and offers are refused from now on,
     /// and its transfers are cancelled within a second, also those of another
     /// process. Only this side forgets. False if it was not paired.
+    ///
+    /// A token that the peer holds still opens its folder after that: revoke it
+    /// too, if the peer should get nothing any more.
     pub fn unpair(&self, peer: &str) -> Result<bool> {
         let _peers = lock(&self.peers);
         self.revoke_peer(peer)
