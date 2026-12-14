@@ -17,6 +17,7 @@ data-encoding = "2.8"
 hkdf = "0.13"
 hmac = "0.13"
 n0-future = "0.3"
+noq-proto = { version = "1.6", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 scrypt = { version = "0.12", default-features = false }
@@ -33,7 +34,6 @@ iroh-mainline-address-lookup = "0.6.1"
 iroh-mdns-address-lookup = "0.6.1"
 # The version netwatch uses, so nothing is built twice.
 netdev = { version = "0.48.1", default-features = false }
-noq-proto = { version = "1.6", default-features = false }
 rustls-pki-types = "1"
 tokio = { workspace = true, features = ["rt", "time", "fs", "net"] }
 

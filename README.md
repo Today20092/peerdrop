@@ -58,6 +58,7 @@ The reply says `"state": "arrived"` once the receiver has checked and saved ever
 | Add transfers to a Rust program | [Rust library](crates/peerdrop) |
 | Use it from a script or an agent | [`peerdrop` command](crates/peerdrop-cli) |
 | See it in another language | [Python example](interop/python) |
+| Try version 2 in a web page (draft) | [Web page](interop/web) |
 | Exchange files with the Waft app | [Connect to Waft](docs/protocol/README.md) |
 | Write your own implementation | [v1 specification](docs/protocol/peerdrop-v1.md), [conformance cases](docs/protocol/conformance.md) and [JSON fixtures](docs/protocol/fixtures) |
 

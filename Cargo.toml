@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/peerdrop", "crates/peerdrop-cli"]
+members = ["crates/peerdrop", "crates/peerdrop-cli", "crates/peerdrop-web"]
 exclude = ["vendor"]
 resolver = "3"
 

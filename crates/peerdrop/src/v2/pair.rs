@@ -98,6 +98,7 @@ pub struct Pairing {
 impl Pairing {
     /// `link` leads to the other peer. Without a `code` it has to come from the
     /// screen of that peer. `me` is this endpoint's own id.
+    #[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
     pub(crate) async fn open(
         conn: Connection,
         me: &str,

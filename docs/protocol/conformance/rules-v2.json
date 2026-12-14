@@ -260,6 +260,15 @@
       ]
     },
     {
+      "id": "capability.fits_storage",
+      "section": "§4.3",
+      "rule": "A peer that keeps no parts of files announces neither pause nor bao_ranges",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "storage.*"
+      ]
+    },
+    {
       "id": "capability.not_negotiated",
       "section": "§4.3",
       "rule": "A message or field of a capability that was not negotiated is malformed",

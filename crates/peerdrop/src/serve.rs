@@ -110,8 +110,11 @@ async fn had_local_path(conn: &Connection) -> bool {
 
 /// Whether the peer is on this network. Waits a moment for a local path: a
 /// connection opens on the first path that answers, such as a VPN's, and finds
-/// the others after.
+/// the others after. A browser never has one.
 pub(crate) async fn find_local_path(nearby: &mut watch::Receiver<bool>) -> bool {
+    if cfg!(target_family = "wasm") {
+        return false;
+    }
     let found = n0_future::time::timeout(LOCAL_PATH, nearby.wait_for(|found| *found));
     matches!(found.await, Ok(Ok(_)))
 }
@@ -139,6 +142,14 @@ pub trait Host: Send + Sync + 'static {
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
     /// whose policy is `Ask` still needs a person's yes.
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
+
+    /// Whether what an attempt left of a file is still here for the next one,
+    /// also after this peer was started again. Say `false` where files are only
+    /// handed on, such as to a browser's downloads: then the peer does not say
+    /// that it can pause or go on (v2 §4.3), and takes whole files.
+    fn keeps_parts(&self) -> bool {
+        true
+    }
 
     /// A v2 peer connected, with which both sides may start any number of
     /// transfers over this one connection (v2 §4.2). Keep `session` to start
