@@ -245,7 +245,7 @@ fn earlier_version(home: &Home, id: Option<&str>) -> Result<Option<u8>> {
 }
 
 /// The version that peer `id` speaks, as it says on this network. Version 1 if
-/// it is not seen in a short time.
+/// it is not seen in time.
 async fn version_of(id: &str, network: &Network) -> u8 {
     use n0_future::StreamExt;
     let Ok(node) = looker(network).await else {
@@ -262,7 +262,13 @@ async fn version_of(id: &str, network: &Network) -> u8 {
         }
         None
     };
-    let seen = tokio::time::timeout(Duration::from_secs(3), look).await;
+    // With `--local` nothing else finds it either, so this waits as long as the
+    // connection would. Without, it may be somewhere else.
+    let within = match network.local {
+        true => CONNECT,
+        false => Duration::from_secs(3),
+    };
+    let seen = tokio::time::timeout(within, look).await;
     node.close().await;
     // A later version comes with those before it.
     seen.ok()
