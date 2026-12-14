@@ -21,6 +21,7 @@ from iroh import iroh_ffi as iroh
 from . import rules
 from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
+from .v2.code import Codes
 from .v2 import receive as receive_v2
 
 FINAL = {"saved", "received"}
@@ -209,6 +210,10 @@ class Peer:
         # async (offer) -> the person's answer, needed for such offers: a bool, or over v2 also
         # the ids of the items to take
         self.ask = None
+        # Whether only peers that know a code of `codes` may offer without a token (v2 §11.2). An
+        # experiment without an outside review of its cryptography: only a person turns it on.
+        self.short_code = False
+        self.codes = Codes(store.home)
         self.max_bytes = None  # the most that one transfer may bring
         self.attempts = 6
         self.free = free_space
@@ -308,7 +313,8 @@ class Peer:
 
     async def _answer(self, conn, peer, control):
         caps, challenge = None, None
-        about = ABOUT if self.inbox else {}
+        shown = self.inbox and not self.short_code
+        about = ABOUT if shown else {}
         while True:
             try:
                 message = await control.receive(FIRST_MESSAGE if caps is None else 2 * FIRST_MESSAGE)
@@ -321,7 +327,7 @@ class Peer:
             elif kind == "probe":
                 profile = {"type": "profile", "protocol": 1, "capabilities": CAPS, **about}
                 refused = {"type": "refused", "reason": "not_discoverable"}
-                await control.send(profile if self.inbox else refused)
+                await control.send(profile if shown else refused)
                 return await self._linger(conn, control)
             elif kind == "hello":
                 caps, challenge = set(message["capabilities"]), secrets.token_hex(32)
@@ -357,7 +363,7 @@ class Peer:
         """The token's id and record, or two Nones for a stranger who may ask the person."""
         operation = message["type"]
         if "auth" not in message:
-            if operation == "offer" and self.inbox and self.ask:
+            if operation == "offer" and self.inbox and self.ask and not self.short_code:
                 return None, None
             raise Declined("unauthorized")
         auth = message["auth"]

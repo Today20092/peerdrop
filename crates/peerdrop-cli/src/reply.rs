@@ -56,10 +56,11 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 19] = [
+pub const REASONS: [(&str, &str); 20] = [
     ("already_serving", "another `serve` runs in this home"),
     ("busy", "this transfer is running already"),
     ("cancelled", "the transfer was cancelled"),
+    ("code_damaged", "the text is not a code"),
     ("connection_lost", "the connection broke"),
     (
         "delivery_gone",
@@ -73,7 +74,7 @@ pub const REASONS: [(&str, &str); 19] = [
     ("not_found", "nothing here has that id"),
     (
         "not_repeatable",
-        "it came from stdin, which cannot be read twice",
+        "it came from stdin, which cannot be read twice, or went by a code, which works once",
     ),
     ("not_serving", "no `serve` runs in this home"),
     ("nothing_to_send", "no file was found"),

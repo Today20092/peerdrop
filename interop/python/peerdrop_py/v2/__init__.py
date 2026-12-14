@@ -19,6 +19,9 @@ Each file holds one part of it:
 | session | §4.2 control stream 0, §7.1 the one reader of data streams |
 | receive | the side that is connected to, and receives |
 | send | the side that connects, and sends |
+| code | §11.2 spoken codes, and the limit on guesses |
+| pake | §11.2 SPAKE2 and the number people compare |
+| meet | §11.2 the exchange over the control stream |
 
 To add a capability: say True in its line of `capability.REGISTRY`, put what it needs in the hello
 in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read, or
@@ -26,4 +29,7 @@ in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read,
 
 Only the baseline is here: this peer lists no capability, and a request that needs one fails
 before anything is offered (§4.4).
+
+The exchange of §11.2 is an experiment, off unless `Peer.short_code` or `push(code=...)` turns it
+on, and its cryptography has had no outside review.
 """

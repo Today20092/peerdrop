@@ -11,6 +11,8 @@ Rust test `crates/peerdrop/tests/v2_bao.rs` writes it with the bao-tree crate.
 
 import base64
 import copy
+import hashlib
+import hmac
 import itertools
 import json
 import pathlib
@@ -761,6 +763,316 @@ FILES["paths-v2.json"] = {
     ],
     "refused_on_windows": ["CON", "con.txt", "a/NUL", "COM1", "LPT9.log", "a.txt:x", "a.", "a ", "a/b./c", "a<b", "a|b", "a?b", "a*b", 'a"b'],
     "same_place": [["a.txt", "A.TXT"], ["\u00e9.txt", "e\u0301.txt"]],
+}
+
+
+# --- meeting by code (Â§11.2) -------------------------------------------------
+
+# Published: RFC 9382 appendix B, P256-SHA256-HKDF-HMAC without AAD. It proves TT, the key schedule
+# and the MACs, which do not depend on the curve. A, B, w, pA, pB, K, Ke, Ka, KcA, KcB, A conf, B conf.
+RFC9382 = [
+    ("server", "client",
+     "2ee57912099d31560b3a44b1184b9b4866e904c49d12ac5042c97dca461b1a5f",
+     "04a56fa807caaa53a4d28dbb9853b9815c61a411118a6fe516a8798434751470f9010153ac33d0d5f2047ffdb1a3e42c9b4e6be662766e1eeb4116988ede5f912c",
+     "0406557e482bd03097ad0cbaa5df82115460d951e3451962f1eaf4367a420676d09857ccbc522686c83d1852abfa8ed6e4a1155cf8f1543ceca528afb591a1e0b7",
+     "0412af7e89717850671913e6b469ace67bd90a4df8ce45c2af19010175e37eed69f75897996d539356e2fa6a406d528501f907e04d97515fbe83db277b715d3325",
+     "0e0672dc86f8e45565d338b0540abe69",
+     "15bdf72e2b35b5c9e5663168e960a91b",
+     "00c12546835755c86d8c0db7851ae86f",
+     "a9fa3406c3b781b93d804485430ca27a",
+     "58ad4aa88e0b60d5061eb6b5dd93e80d9c4f00d127c65b3b35b1b5281fee38f0",
+     "d3e2e547f1ae04f2dbdbf0fc4b79f8ecff2dff314b5d32fe9fcef2fb26dc459b",
+    ),
+    ("", "client",
+     "0548d8729f730589e579b0475a582c1608138ddf7054b73b5381c7e883e2efae",
+     "04a897b769e681c62ac1c2357319a3d363f610839c4477720d24cbe32f5fd85f44fb92ba966578c1b712be6962498834078262caa5b441ecfa9d4a9485720e918a",
+     "04e0f816fd1c35e22065d5556215c097e799390d16661c386e0ecc84593974a61b881a8c82327687d0501862970c64565560cb5671f696048050ca66ca5f8cc7fc",
+     "048f83ec9f6e4f87cc6f9dc740bdc2769725f923364f01c84148c049a39a735ebda82eac03e00112fd6a5710682767cff5361f7e819e53d8d3c3a2922e0d837aa6",
+     "642f05c473c2cd79909f9a841e2f30a7",
+     "0bf89b18180af97353ba198789c2b963",
+     "c6be376fc7cd1301fd0a13adf3e7bffd",
+     "b7243f4ae60440a49b3f8cab3c1fba07",
+     "47d29e6666af1b7dd450d571233085d7a9866e4d49d2645e2df975489521232b",
+     "3313c5cefc361d27fb16847a91c2a73b766ffa90a4839122a9b70a2f6bd1d6df",
+    ),
+    ("server", "",
+     "626e0cdc7b14c9db3e52a0b1b3a768c98e37852d5db30febe0497b14eae8c254",
+     "04f88fb71c99bfffaea370966b7eb99cd4be0ff1a7d335caac4211c4afd855e2e15a873b298503ad8ba1d9cbb9a392d2ba309b48bfd7879aefd0f2cea6009763b0",
+     "040c269d6be017dccb15182ac6bfcd9e2a14de019dd587eaf4bdfd353f031101e7cca177f8eb362a6e83e7d5e729c0732e1b528879c086f39ba0f31a9661bd34db",
+     "0445ee233b8ecb51ebd6e7da3f307e88a1616bae2166121221fdc0dadb986afaf3ec8a988dc9c626fa3b99f58a7ca7c9b844bb3e8dd9554aafc5b53813504c1cbe",
+     "005184ff460da2ce59062c87733c299c",
+     "3521297d736598fc0a1127600efa1afb",
+     "f3da53604f0aeecea5a33be7bddf6edf",
+     "9e3f86848736f159bd92b6e107ec6799",
+     "bc9f9bbe99f26d0b2260e6456e05a86196a3307ec6663a18bf6ac825736533b2",
+     "c2370e1bf813b086dff0d834e74425a06e6390f48f5411900276dcccc5a297ec",
+    ),
+    ("", "",
+     "7bf46c454b4c1b25799527d896508afd5fc62ef4ec59db1efb49113063d70cca",
+     "04a65b367a3f613cf9f0654b1b28a1e3a8a40387956c8ba6063e8658563890f46ca1ef6a676598889fc28de2950ab8120b79a5ef1ea4c9f44bc98f585634b46d66",
+     "04589f13218822710d98d8b2123a079041052d9941b9cf88c6617ddb2fcc0494662eea8ba6b64692dc318250030c6af045cb738bc81ba35b043c3dcb46adf6f58d",
+     "041a3c03d51b452537ca2a1fea6110353c6d5ed483c4f0f86f4492ca3f378d40a994b4477f93c64d928edbbcd3e85a7c709b7ea73ee97986ce3d1438e135543772",
+     "fc6374762ba5cf11f4b2caa08b2cd1b9",
+     "907ae0e26e8d6234318d91583cd74c86",
+     "5dbd2f477166b7fb6d61febbd77a5563",
+     "7689b4654407a5faeffdc8f18359d8a3",
+     "dfb4db8d48ae5a675963ea5e6c19d98d4ea028d8e898dad96ea19a80ade95dca",
+     "d0f0609d1613138d354f7e95f19fb556bf52d751947241e8c7118df5ef0ae175",
+    ),
+]
+
+# Published: RFC 9588 appendix, the edwards25519 group. It proves the points. Scalars are
+# little-endian: w, x, y, X, Y, T, S, K. Its x and y hold the cofactor, so its K is x(S - wN).
+RFC9588 = [
+    ("des3-cbc-sha1",
+     "a1f1a25cbd8e3092667e2fddba8ecd24f2c9cef124f7a3371ae81e11cad42a07",
+     "201012d07bfd48ddfa33c4aac4fb1e229fb0d043cfe65ebfb14399091c71a723",
+     "500b294797b8b042aca1bedc0f5931a4f52c537b3608b2d05cc8a2372f439f25",
+     "ec274df1920dc0f690c8741b794127233745444161016ef950ad75c51db58c3e",
+     "d90974f1c42dac1cd4454561ac2d49af762f2ac87bf02436d461e7b661b43028",
+     "18f511e750c97b592acd30db7d9e5fca660389102e6bf610c1bfbed4616c8362",
+     "5d10705e0d1e43d5dbf30240ccfbde4a0230c70d4c79147ab0b317edad2f8ae7",
+     "25bde0d875f0feb5755f45ba5e857889d916ecf7476f116aa31dc3e037ec4292",
+    ),
+    ("rc4-hmac",
+     "2713c1583c53861520b849bfef0525cd4fe82215b3ea6fcd896561d48048f40c",
+     "c8a62e7b626f44cad807b2d695450697e020d230a738c5cd5691cc781dce8754",
+     "18fe7c1512708c7fd06db270361f04593775bc634ceaf45347e5c11c38aae017",
+     "b0bcbbdd25aa031f4608d0442dd4924be7731d49c089a8301859d77343ffb567",
+     "7d1ab8aeda1a2b1f9eab8d11c0fda60b616005d0f37d1224c5f12b8649f579a5",
+     "7db465f1c08c64983a19f560bce966fe5306c4b447f70a5bca14612a92da1d63",
+     "38f8d4568090148ebc9fd17c241b4cc2769505a7ca6f3f7104417b72b5b5cf54",
+     "03e75edd2cd7e7677642dd68736e91700953ac55dc650e3c2a1b3b4acdb800f8",
+    ),
+    ("aes128-cts-hmac-sha1-96",
+     "17c2a9030afb7c37839bd4ae7fdfeb179e99e710e464e62f1fb7c9b67936f30b",
+     "50be049a5a570fa1459fb9f666e6fd80602e4e87790a0e567f12438a2c96c138",
+     "b877afe8612b406d96be85bd9f19d423e95be96c0e1e0b5824127195c3ed5917",
+     "e73a443c678913eb4a0cad5cbd3086cf82f65a5a91b611e01e949f5c52efd6dd",
+     "473c5b44ed2be9cb50afe1762b535b3930530489816ea6bd962622cccf39f6e8",
+     "9e9311d985c1355e022d7c3c694ad8d6f7ad6d647b68a90b0fe46992818002da",
+     "fbe08f7f96cd5d4139e7c9eccb95e79b8ace41e270a60198c007df18525b628e",
+     "c2f7f99997c585e6b686ceb62db42f17cc70932def3bb4cf009e36f22ea5473d",
+    ),
+    ("aes256-cts-hmac-sha1-96",
+     "35b35ca126156b5bf4ec8b90e9545060f2108f1b6aa97b381012b9400c9e3f0e",
+     "88c6c0a4f0241ef217c9788f02c32d00b72e4310748cd8fb5f94717607e6417d",
+     "88b859df58ef5c69bacdfe681c582754eaab09a74dc29cff50b328613c232f55",
+     "23c48eaff2721051946313840723b38f563c59b92043d6ffd752f95781af0327",
+     "3d51486ec1d9be69bc45386bb675c013db87fd0488f6a9cacf6b43e8c81a0641",
+     "6f301aacae1220e91be42868c163c5009aeea1e9d9e28afcfc339cda5e7105b5",
+     "9e2cc32908fc46273279ec75354b4aeafa70c3d99a4d507175ed70d80b255dda",
+     "cf57f58f6e60169d2ecc8f20bb923a8e4c16e5bc95b9e64b5dc870da7026321b",
+    ),
+]
+
+# Ed25519 in affine coordinates: slow and not constant-time, so for vectors only.
+P25519, L25519 = 2**255 - 19, 2**252 + 27742317777372353535851937790883648493
+D25519 = -121665 * pow(121666, -1, P25519) % P25519
+
+
+def ed_add(p, q):
+    (x1, y1), (x2, y2) = p, q
+    t = D25519 * x1 * x2 * y1 * y2 % P25519
+    return (
+        (x1 * y2 + x2 * y1) * pow(1 + t, -1, P25519) % P25519,
+        (y1 * y2 + x1 * x2) * pow(1 - t, -1, P25519) % P25519,
+    )
+
+
+def ed_mul(k, p):
+    out = (0, 1)
+    while k:
+        if k & 1:
+            out = ed_add(out, p)
+        p, k = ed_add(p, p), k >> 1
+    return out
+
+
+def ed_neg(p):
+    return -p[0] % P25519, p[1]
+
+
+def ed_encode(p):
+    return (p[1] | (p[0] & 1) << 255).to_bytes(32, "little")
+
+
+def ed_decode(data):
+    """None if no point has this y."""
+    number = int.from_bytes(data, "little")
+    y, sign = number & (2**255 - 1), number >> 255
+    square = (y * y - 1) * pow(D25519 * y * y + 1, -1, P25519) % P25519
+    x = pow(square, (P25519 + 3) // 8, P25519)
+    if (x * x - square) % P25519:
+        x = x * pow(2, (P25519 - 1) // 4, P25519) % P25519
+    if (x * x - square) % P25519:
+        return None
+    return (x if x & 1 == sign else -x % P25519), y % P25519
+
+
+G = ed_decode((4 * pow(5, -1, P25519) % P25519).to_bytes(32, "little"))
+M = ed_decode(bytes.fromhex("d048032c6ea0b6d697ddc2e86bda85a33adac920f1bf18e1b0c6d166a5cecdaf"))
+N = ed_decode(bytes.fromhex("d3bfb518f44f3430f29d0c92af503865a1ed3281dc69b35dd868ba85f886c4ab"))
+AAD = b"peerdrop/pake/v2"
+
+
+def hmac256(key, data):
+    return hmac.digest(key, data, "sha256")
+
+
+def key_schedule(a, b, share_a, share_b, k, w, aad):
+    """RFC 9382, sections 3.3 and 4. `w` is big-endian."""
+    tt = b"".join(struct.pack("<Q", len(x)) + x for x in (a, b, share_a, share_b, k, w))
+    digest = hashlib.sha256(tt).digest()
+    ke, ka = digest[:16], digest[16:]
+    # HKDF without salt, for one block of output.
+    confirmation = hmac256(hmac256(bytes(32), ka), b"ConfirmationKeys" + aad + b"\x01")
+    kca, kcb = confirmation[:16], confirmation[16:]
+    return {
+        "tt": tt.hex(), "ke": ke.hex(), "ka": ka.hex(), "kca": kca.hex(), "kcb": kcb.hex(),
+        "confirm_a": hmac256(kca, tt).hex(), "confirm_b": hmac256(kcb, tt).hex(),
+    }  # fmt: skip
+
+
+published_schedules = []
+for a, b, w, share_a, share_b, k, *rest in RFC9382:
+    case_ = key_schedule(a.encode(), b.encode(), *map(bytes.fromhex, (share_a, share_b, k, w)), b"")
+    assert [case_[n] for n in ("ke", "ka", "kca", "kcb", "confirm_a", "confirm_b")] == rest
+    published_schedules.append({"a": a, "b": b, "w": w, "share_a": share_a, "share_b": share_b, "k": k, **case_})
+
+published_groups = []
+for name, w, x, y, X, Y, share_a, share_b, k in RFC9588:
+    nw, nx, ny = (int.from_bytes(bytes.fromhex(v), "little") for v in (w, x, y))
+    assert ed_encode(ed_mul(nx, G)).hex() == X and ed_encode(ed_mul(ny, G)).hex() == Y
+    assert ed_encode(ed_add(ed_mul(nx, G), ed_mul(nw, M))).hex() == share_a
+    assert ed_encode(ed_add(ed_mul(ny, G), ed_mul(nw, N))).hex() == share_b
+    from_b = ed_add(ed_decode(bytes.fromhex(share_b)), ed_neg(ed_mul(nw, N)))
+    assert ed_encode(ed_mul(nx, from_b)).hex() == k
+    # RFC 9382 multiplies by the cofactor once more.
+    k_9382 = ed_encode(ed_mul(8 * nx, from_b)).hex()
+    published_groups.append({"name": name, "w": w, "x": x, "y": y, "share_a": share_a, "share_b": share_b, "k_9588": k, "k": k_9382})
+
+
+def number_of(ke, one, other):
+    """The number people compare, and how many words were passed over."""
+    small, large = sorted((one, other))
+    hasher = blake3(b"peerdrop/sas/v2\0" + lp(ke) + lp(small.encode()) + lp(large.encode()))
+    passed = 0
+    while True:
+        word = int.from_bytes(hasher.digest(length=4, seek=4 * passed), "big")
+        if word < 4_294_000_000:
+            number = f"{word % 1_000_000:06}"
+            return f"{number[:3]}-{number[3:]}", passed
+        passed += 1
+
+
+def password(extension, code):
+    """`w`, as a number."""
+    salt = b"peerdrop/pake/v2\0" + extension.encode()
+    long = hashlib.scrypt(code.encode(), salt=salt, n=32768, r=8, p=1, maxmem=2**26, dklen=64)
+    return int.from_bytes(long, "little") % L25519
+
+
+def meeting(name, extension, code, a, b, seed):
+    w = password(extension, code)
+    x, y = (int.from_bytes(hashlib.sha512(f"{seed} {n}".encode()).digest(), "little") % L25519 for n in "xy")
+    share_a, share_b = ed_add(ed_mul(x, G), ed_mul(w, M)), ed_add(ed_mul(y, G), ed_mul(w, N))
+    k = ed_mul(8 * x, ed_add(share_b, ed_neg(ed_mul(w, N))))
+    assert k == ed_mul(8 * y, ed_add(share_a, ed_neg(ed_mul(w, M)))) and k != (0, 1)
+    keys = key_schedule(a.encode(), b.encode(), ed_encode(share_a), ed_encode(share_b), ed_encode(k), w.to_bytes(32, "big"), AAD)
+    return {
+        "name": name, "extension": extension, "code": code, "initiator": a, "acceptor": b,
+        "w_big_endian": w.to_bytes(32, "big").hex(),
+        "x_little_endian": x.to_bytes(32, "little").hex(), "y_little_endian": y.to_bytes(32, "little").hex(),
+        "share_a": ed_encode(share_a).hex(), "share_b": ed_encode(share_b).hex(), "k": ed_encode(k).hex(),
+        **keys, "number": number_of(bytes.fromhex(keys["ke"]), a, b)[0],
+    }  # fmt: skip
+
+
+meetings = [
+    meeting("the initiator's id is the larger one", "x-short-code", "417-abandon-zebra-useful", B, A, 1),
+    meeting("the same code, the other way round", "x-short-code", "417-abandon-zebra-useful", A, B, 2),
+    meeting("another code", "x-short-code", "7-ability-able-about", A, B, 3),
+    meeting("the code of a meeting does not fit a pairing", "x-pake-pair", "417-abandon-zebra-useful", B, A, 1),
+]
+passes_over = next(ke for n in itertools.count() if number_of(ke := hashlib.sha256(b"%d" % n).digest()[:16], A, B)[1])
+zeros_in_front = next(ke for n in itertools.count() if number_of(ke := hashlib.sha256(b"%d" % n).digest()[:16], A, B)[0].startswith("00"))
+
+w_ = password("x-short-code", "417-abandon-zebra-useful")
+order_8 = next(t for y in itertools.count(2) if (p := ed_decode(y.to_bytes(32, "little"))) and ed_mul(4, t := ed_mul(L25519, p)) != (0, 1))
+small = [("the identity", (0, 1)), ("a point of order 2", ed_mul(4, order_8)), ("a point of order 4", ed_mul(2, order_8)), ("a point of order 8", order_8)]
+no_point = next(y for y in itertools.count(2) if ed_decode(y.to_bytes(32, "little")) is None)
+bad_shares = [{"name": name, "share": ed_encode(p).hex()} for name, p in small]
+bad_shares += [
+    {"name": "a good point with a point of order 8 added", "share": ed_encode(ed_add(G, order_8)).hex()},
+    {"name": "no point of the curve", "share": no_point.to_bytes(32, "little").hex()},
+    {"name": "y is p + 1, so the identity in another spelling", "share": (P25519 + 1).to_bytes(32, "little").hex()},
+    {"name": "x is 0 with the sign bit set", "share": (1 | 1 << 255).to_bytes(32, "little").hex()},
+    {"name": "all ones", "share": "ff" * 32},
+]
+
+WORDS = (HERE / "code-words-v2.txt").read_text("utf-8").split()
+assert len(WORDS) == len(set(WORDS)) == 2048 and WORDS == sorted(WORDS)
+mac_, share_ = meetings[0]["confirm_a"], meetings[0]["share_a"]
+share_message, confirm_message = {"type": "x-pake-share", "slot": 417, "share": share_}, {"type": "x-pake-confirm", "mac": mac_}
+
+FILES["spake2-v2.json"] = {
+    "about": "Meeting by code (Â§11.2), which is experimental, off unless a person turns it on, and has had no outside review of its cryptography. `rfc9382` and `rfc9588` hold published numbers. Everything else here is SELF-GENERATED: no one has published vectors for this suite on this curve. It was made by generate_v2.py, which shares no code with the Rust or the Python peer, and both peers check it.",
+    "rfc9382": {"source": "Published: RFC 9382 appendix B. The suite is P-256 and there is no AAD, so it proves the transcript, the key schedule and the MACs, and no points.", "cases": published_schedules},
+    "rfc9588": {"source": "Published: RFC 9588 appendix, edwards25519. Scalars are little-endian. Its `k_9588` has no cofactor; `k` is 8 times it, as RFC 9382 asks, and is self-generated.", "cases": published_groups},
+    "meetings": {"source": "Self-generated", "aad": AAD.decode(), "cases": meetings},
+    "numbers": {
+        "source": "Self-generated",
+        "cases": [
+            {"name": name, "ke": ke.hex(), "one": A, "other": B, "number": number_of(ke, A, B)[0], "passed_over": number_of(ke, A, B)[1]}
+            for name, ke in [("a word is passed over", passes_over), ("zeros in front", zeros_in_front)]
+        ],
+    },
+    "bad_shares": {"source": "Self-generated", "cases": bad_shares},
+    "cancels": {
+        "source": "Self-generated",
+        "about": "A good point that makes K the identity: the other side sent w times its own constant.",
+        "code": "417-abandon-zebra-useful", "extension": "x-short-code",
+        "from_initiator": ed_encode(ed_mul(w_, M)).hex(), "from_acceptor": ed_encode(ed_mul(w_, N)).hex(),
+    },
+    "codes": {
+        "source": "Self-generated",
+        "words_blake3": blake3("\n".join(WORDS).encode()).hexdigest(),
+        "good": [
+            {"typed": typed, "slot": slot, "code": code}
+            for typed, slot, code in [
+                ("417-abandon-zebra-useful", 417, "417-abandon-zebra-useful"),
+                ("  417 Abandon  ZEBRA\tuseful\n", 417, "417-abandon-zebra-useful"),
+                ("1 - able -- able-able", 1, "1-able-able-able"),
+                ("999-zoo-zoo-zoo", 999, "999-zoo-zoo-zoo"),
+            ]
+        ],
+        "bad": [
+            "", "417", "417-abandon-zebra", "417-abandon-zebra-useful-zoo", "abandon-zebra-useful-417",
+            "0-abandon-zebra-useful", "1000-abandon-zebra-useful", "0417-abandon-zebra-useful", "+7-abandon-zebra-useful",
+            "417-abandon-zebra-peerdrop", "417-abandon-zebra-us\u00e9ful", "\u0664\u0661\u0667-abandon-zebra-useful", "417_abandon_zebra_useful",
+            "417\u00a0abandon\u00a0zebra\u00a0useful",
+        ],
+    },  # fmt: skip
+    "messages": {
+        "source": "Self-generated",
+        "valid": [
+            {"name": "the initiator's share", "message": share_message},
+            {"name": "the acceptor's share", "message": change(share_message, "slot", ...)},
+            {"name": "a null slot", "message": change(share_message, "slot", None)},
+            {"name": "a confirmation", "message": confirm_message},
+        ],
+        "malformed": [
+            {"name": "a share without a share", "message": change(share_message, "share", ...)},
+            {"name": "a share that is too short", "message": change(share_message, "share", share_[:-2])},
+            {"name": "a share in capitals", "message": change(share_message, "share", "AB" * 32)},
+            {"name": "slot 0", "message": change(share_message, "slot", 0)},
+            {"name": "slot 1000", "message": change(share_message, "slot", 1000)},
+            {"name": "a slot as text", "message": change(share_message, "slot", "417")},
+            {"name": "a confirmation without a MAC", "message": change(confirm_message, "mac", ...)},
+            {"name": "a MAC that is too long", "message": change(confirm_message, "mac", mac_ + "00")},
+        ],
+    },
 }
 
 

@@ -6,6 +6,8 @@ requires-python = ">=3.12"
 dependencies = [
     "blake3>=1.0.12",
     "iroh==1.2.0",
+    "pynacl>=1.6.2",
+    "zeroconf>=0.151",
 ]
 
 [dependency-groups]

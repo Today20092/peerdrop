@@ -3,7 +3,7 @@
     uv run python live_v2.py --peer PATH_TO_PEERDROP
 
 Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
-a token that the other side can't check, and streams that break the rules. The own side runs in
+a token that the other side can't check, streams that break the rules, and spoken codes. The own side runs in
 this process, the other one as separate processes. `live.py` has the checks of version 1.
 """
 
@@ -18,9 +18,9 @@ import live
 from blake3 import blake3
 from iroh import iroh_ffi as iroh
 from live import check, digests, exe, exe_serves, exe_token, same, until
-from peerdrop_py import rules
+from peerdrop_py import nearby, rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import frames, hello
+from peerdrop_py.v2 import capability, code, frames, hello
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
@@ -263,10 +263,81 @@ async def the_peer_dials_own():
     await own.endpoint.close()
 
 
+async def own_says_the_peers_code():
+    """An experiment that is off by default (§11.2). Each side finds the other by the slot alone."""
+    into = live.WORK / "v2-code-exe-in"
+    serve = exe("v2-code-r", "serve", "--local", "--inbox", into, "--experimental-code")
+
+    def event(name):
+        return next((e for e in serve.lines() if e.get("event") == name), None)
+
+    shown = await asyncio.to_thread(until, lambda: event("code"), "a code")
+    me = await Peer.open(live.WORK / "v2-code-own-s")
+    said = code.parse(shown["code"].upper().replace("-", " "))
+    link = await nearby.find_slot(me.id, said.slot)
+    check("v2: own finds the peer by the slot of its code", True)
+    out = await push(me, link, text="no code")
+    check("v2: own -> peer, no code", out.get("declined") == "unauthorized", out)
+    other = "zoo" if not said.text.endswith("zoo") else "zone"
+    wrong = code.parse(said.text.rpartition("-")[0] + "-" + other)
+    out = await push(me, link, text="wrong", code=wrong)
+    check("v2: own -> peer, a wrong code", out.get("declined") == "unauthorized", out)
+    sending = asyncio.create_task(push(me, link, text="by code", code=said))
+    asked = await asyncio.to_thread(until, lambda: event("asked"), "a question")
+    await asyncio.to_thread(exe("v2-code-r", "approve", asked["id"]).wait)
+    out = await sending
+    good = ends(out) == {"message.txt": "saved"} and (into / "message.txt").read_text() == "by code"
+    check("v2: own -> peer, a spoken code", good, out)
+    check("v2: own -> peer, both show one number", out["number"] == asked["number"], out["number"])
+    again = await Peer.open(live.WORK / "v2-code-own-again")
+    out = await push(again, link, text="again", code=said)
+    check("v2: own -> peer, a used code", out.get("declined") == "unauthorized", out)
+    await again.endpoint.close()
+    await me.endpoint.close()
+    serve.stop()
+
+
+async def the_peer_says_owns_code():
+    into, events = live.WORK / "v2-code-own-in", []
+    own = await Peer.open(live.WORK / "v2-code-own-r", True)
+
+    async def ask(offer):
+        return True
+
+    own.inbox, own.ask, own.short_code, own.report = into, ask, True, events.append
+    serving = asyncio.create_task(own.serve())
+    said = await asyncio.to_thread(own.codes.open, capability.X_SHORT_CODE, 600)
+    typed = live.WORK / "v2-own.code"
+
+    async def sent(home, text):
+        typed.write_text(text)
+        run = exe(home, "send", "--text", "by code", "--local", "--experimental-code", typed)
+        await asyncio.to_thread(run.wait)
+        return run
+
+    async with nearby.showing(own, said.slot):
+        other = "zoo" if not said.text.endswith("zoo") else "zone"
+        run = await sent("v2-code-s0", said.text.rpartition("-")[0] + "-" + other)
+        good = run.lines()[-1].get("reason") == "unauthorized" and not into.exists()
+        check("v2: peer -> own, a wrong code", good, run.text())
+        run = await sent("v2-code-s1", said.text)
+        good = run.code == 0 and (into / "message.txt").read_text() == "by code"
+        check("v2: peer -> own, a spoken code found by its slot", good, run.text())
+        met = [e["number"] for e in events if e.get("event") == "met"]
+        check("v2: peer -> own, both show one number", met == [run.lines()[-1].get("number")], met)
+        run = await sent("v2-code-s2", said.text)
+        check("v2: peer -> own, a used code", run.lines()[-1].get("reason") == "unauthorized")
+    serving.cancel()
+    await asyncio.gather(serving, *own.serving, return_exceptions=True)
+    await own.endpoint.close()
+
+
 def both_ways():
     async def one_by_one():
         await own_dials_the_peer()
         await the_peer_dials_own()
+        await own_says_the_peers_code()
+        await the_peer_says_owns_code()
 
     asyncio.run(one_by_one())
 

@@ -149,6 +149,8 @@ pub struct State {
     pub(crate) running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Token uses promised to a delivery that is not accepted yet (§3.4).
     pub(crate) reserved: Mutex<HashMap<String, Vec<String>>>,
+    /// Held while a guess at a spoken code is counted (v2 §11.2).
+    pub(crate) codes: Mutex<()>,
 }
 
 impl std::fmt::Debug for State {
@@ -163,6 +165,7 @@ impl State {
             storage: Box::new(storage),
             running: Mutex::default(),
             reserved: Mutex::default(),
+            codes: Mutex::default(),
         }
     }
 

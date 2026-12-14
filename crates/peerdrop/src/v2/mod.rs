@@ -27,6 +27,9 @@
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
 //! | `source` | files on this device as items |
+//! | `code` | §11.2 spoken codes, and the limit on guesses |
+//! | `pake` | §11.2 SPAKE2 and the number people compare |
+//! | `meet` | §11.2 the exchange over the control stream |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -36,20 +39,27 @@
 //!
 //! Only the baseline is here: this peer lists no capability, and a request
 //! that needs one fails before anything is offered (§4.4).
+//!
+//! The exchange of §11.2 is an experiment, off unless `Host::short_code` or
+//! `Node::connect_by_code` turns it on, and its cryptography has had no
+//! outside review.
 
 mod accept;
 mod cancel;
 pub mod capability;
 mod client;
+mod code;
 mod complete;
 mod data;
 mod frame;
 mod hello;
 mod identity;
 mod limits;
+mod meet;
 mod message;
 mod negotiated;
 mod offer;
+mod pake;
 mod progress;
 mod receive;
 mod route;
@@ -63,12 +73,14 @@ mod streams;
 pub use accept::{Accept, AcceptItem, Decline};
 pub use cancel::{Cancel, CancelReason};
 pub use client::Session;
+pub use code::{BadCode, Code, CodeError};
 pub use complete::Complete;
 pub use data::{DataHeader, Mode};
 pub use frame::{Close, FrameLimits, Frames, GREETING};
 pub use hello::Hello;
 pub use identity::{Labels, fingerprint};
 pub use limits::{BAO_CHUNK_LOG, Limits};
+pub use meet::{PakeConfirm, PakeShare};
 pub use message::{Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};

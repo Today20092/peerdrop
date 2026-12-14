@@ -14,7 +14,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import answers, frames, hello, route
+from . import answers, capability, frames, hello, meet, pake, route
 from .data import Header
 from .negotiated import Negotiated, Unsupported
 from .offer import over_a_cap
@@ -24,13 +24,17 @@ NO_ROUTE = "no route that both devices allow"
 
 
 async def push(
-    peer, link, paths=(), text=None, pipe=None, delivery=None, about=shared.ABOUT
+    peer, link, paths=(), text=None, pipe=None, delivery=None, about=shared.ABOUT, code=None
 ) -> dict:
     """Sends files and folders, a short text, and a pipe: a name and an open, unbuffered file.
     `about` holds the labels it greets with, and is empty when nobody may know who this is (§4.1).
 
     It never raises for what the other peer did. The result holds how each item ended, as far as
     this side knows (§6.8): `items`, `cancelled`, and where they apply `declined` and `error`.
+
+    `code`, from `code.parse`, proves to the other peer that this one was invited (§11.2). It then
+    greets without `about`, and the result holds the `number` that both devices show. That is an
+    experiment without an outside review of its cryptography: only a person turns it on.
 
     shortcut: one attempt; go on after a cut once v2 resumes deliveries.
     """
@@ -41,8 +45,13 @@ async def push(
     }  # fmt: skip
     sending = Sending(peer, offer, sources, retry=delivery is not None)
     conn = others = None
-    code = frames.DONE
+    closing = frames.DONE
     try:
+        if code:
+            sending.code, about = code, {}
+            sending.w = await asyncio.to_thread(
+                pake.password, capability.X_SHORT_CODE, code.text
+            )
         conn = await peer._connect(link, frames.ALPN)
         sending.conn, sending.control = conn, Control(await conn.open_bi())
         others = asyncio.create_task(refuse_others(conn))
@@ -50,7 +59,7 @@ async def push(
         await sending.run()
         await sending.control.finish()
     except Malformed as e:
-        code, sending.error = frames.PROTOCOL_ERROR, f"broken protocol: {e}"
+        closing, sending.error = frames.PROTOCOL_ERROR, f"broken protocol: {e}"
     except Declined as e:
         sending.declined = e.reason
     except (Unsupported, ValueError) as e:
@@ -63,7 +72,7 @@ async def push(
         if sending.control:
             sending.control.drop()
         if conn:
-            conn.close(code, b"")
+            conn.close(closing, b"")
     return sending.report()
 
 
@@ -104,6 +113,7 @@ class Sending:
         self.peer, self.offer, self.sources, self.retry = peer, offer, sources, retry
         self.transfer = offer["transfer_id"]
         self.conn = self.control = self.declined = self.error = None
+        self.code = self.w = self.number = None
         self.whole = {}  # each accepted item, and whether it was sent to its end
         self.results = {}
         self.cancelled = False
@@ -111,6 +121,8 @@ class Sending:
 
     async def greet(self, link, about):
         ours = hello.ours(about)
+        if self.code:
+            ours = meet.greeting(ours)
         await self.control.say(ours)
         theirs = await self.control.hear(frames.FIRST_MESSAGE)
         if theirs["type"] == "decline" and "transfer_id" not in theirs:
@@ -123,6 +135,12 @@ class Sending:
         routes = self.negotiated.routes
         if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
             raise Unsupported(NO_ROUTE)
+        if self.code:
+            self.negotiated.require(capability.X_SHORT_CODE)
+            them, codes = self.negotiated.peer_id, self.peer.codes
+            self.number = await meet.join(
+                self.control, codes, self.peer.id, them, self.code, self.w
+            )
         if link.token:
             # An offer without its proof would be another request (§4.4).
             self.negotiated.require("token")
@@ -300,7 +318,7 @@ class Sending:
 
         items = [{"id": i["id"], "path": i["path"], **end(i)} for i in self.offer["items"]]
         out = {"delivery_id": self.offer["delivery_id"], "items": items, "cancelled": self.cancelled}
-        more = {"declined": self.declined, "error": self.error}
+        more = {"declined": self.declined, "error": self.error, "number": self.number}
         return out | {k: v for k, v in more.items() if v}
 
 

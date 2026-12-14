@@ -10,6 +10,7 @@ use std::time::Duration;
 use data_encoding::HEXLOWER;
 use peerdrop::link::Link;
 use peerdrop::state::{Files, State};
+use peerdrop::v2::Code;
 use peerdrop::{Canceller, Node, NodeOptions, check_id};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -37,7 +38,8 @@ pub struct Record {
     /// The identity it was sent with: the receiver ties the delivery to it.
     pub key: String,
     pub created_ms: u64,
-    /// Whether it came from stdin, which cannot be read twice.
+    /// Whether it came from stdin, which cannot be read twice, or went by a
+    /// code, which works once.
     #[serde(default)]
     pub once: bool,
     /// What to send, and how it looked at first.
@@ -98,6 +100,9 @@ pub struct Pending {
     pub names: Vec<String>,
     pub into: String,
     pub token: Option<String>,
+    /// Shown on both devices, if the sender knew the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
 }
 
 impl Home {
@@ -307,6 +312,24 @@ pub fn parse_key(text: &str) -> Result<[u8; 32]> {
         let damaged = "a key file in the PeerDrop home is damaged";
         Reply::fail(Exit::Failed, "io", damaged)
     })
+}
+
+/// Reads a spoken code: from a file, or from stdin (`-`).
+pub fn read_code(from: &str) -> Result<Code> {
+    if Code::parse(from).is_ok() {
+        let message = "others can read a command line; put the code in a file, or pass `-` and \
+                       type it";
+        return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
+    }
+    let typed = match from {
+        "-" => {
+            let mut line = String::new();
+            io::stdin().read_line(&mut line)?;
+            line
+        }
+        file => std::fs::read_to_string(file)?,
+    };
+    Code::parse(&typed).map_err(|e| Reply::fail(Exit::Usage, "code_damaged", e.to_string()))
 }
 
 /// Starts a peer. `local` keeps off every public relay and lookup.

@@ -143,6 +143,31 @@ fn control_messages() {
 }
 
 #[test]
+fn messages_of_a_meeting_by_code() {
+    let all = load("spake2-v2");
+    let parse = |case: &Value| Message::parse(case["message"].to_string().as_bytes());
+    for case in list(&all["messages"], "valid") {
+        let read = parse(case).unwrap_or_else(|e| panic!("{}: {e}", text(case, "name")));
+        let again = read.frame(FrameLimits::of(&Limits::OURS)).unwrap();
+        let again: Value = serde_json::from_slice(&again[4..]).unwrap();
+        assert_eq!(
+            again,
+            as_written(&case["message"]),
+            "{}",
+            text(case, "name")
+        );
+    }
+    for case in list(&all["messages"], "malformed") {
+        assert_eq!(
+            parse(case),
+            Err(WireError::Malformed),
+            "{}",
+            text(case, "name")
+        );
+    }
+}
+
+#[test]
 fn later_codes_read_as_their_fallback() {
     let reason = |code: &str| {
         let message = json!({"type": "decline", "transfer_id": "t", "reason": code});

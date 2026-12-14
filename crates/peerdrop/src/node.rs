@@ -15,6 +15,7 @@ use crate::control::Error;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
 use crate::serve::{Host, Server};
+use crate::state::State;
 use crate::token::Secret;
 use crate::v2;
 use crate::wire::Profile;
@@ -105,6 +106,22 @@ impl Node {
     ) -> Result<v2::Session, Error> {
         let conn = self.dial(link, within, v2::ALPN).await?;
         v2::Session::open(conn, profile).await
+    }
+
+    /// Connects to the peer that showed or said `code`, and proves to it that
+    /// this one knows it (v2 §11.2). [`Nearby::find_slot`] finds its `link`.
+    ///
+    /// Experimental: the cryptography has had no outside review. Use it only
+    /// where a person turned it on.
+    pub async fn connect_by_code(
+        &self,
+        link: &Link,
+        within: Duration,
+        state: &State,
+        code: &v2::Code,
+    ) -> Result<v2::Session, Error> {
+        let conn = self.dial(link, within, v2::ALPN).await?;
+        v2::Session::open_by_code(conn, &self.id(), state, code).await
     }
 
     async fn dial(&self, link: &Link, within: Duration, alpn: &[u8]) -> Result<Connection, Error> {

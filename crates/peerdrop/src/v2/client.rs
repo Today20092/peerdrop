@@ -7,10 +7,11 @@ use iroh::endpoint::Connection;
 use super::route::{CONTROL_PATH, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
-use super::{Close, Hello, Item, Message, Negotiated, Offer, PathKind, capability};
+use super::{Close, Code, Hello, Item, Message, Negotiated, Offer, PathKind, capability, meet};
 use crate::client::SendOptions;
 use crate::control::Error;
 use crate::send::{Outgoing, SendReport, sources};
+use crate::state::State;
 use crate::token::{Secret, new_id};
 use crate::wire::Profile;
 
@@ -20,20 +21,63 @@ pub struct Session {
     conn: Connection,
     control: Control,
     negotiated: Negotiated,
+    number: Option<String>,
 }
 
 impl Session {
     /// Greets the other peer. `profile` is how this one shows itself. `None`
     /// names neither it nor its device, as a meeting by code needs (§4.1).
     pub async fn open(conn: Connection, profile: Option<&Profile>) -> Result<Self, Error> {
-        match alone(&conn, greet(&conn, profile)).await {
+        let ours = Hello::ours(profile);
+        match alone(&conn, greet(&conn, ours)).await {
             Ok((control, negotiated)) => Ok(Self {
                 conn,
                 control,
                 negotiated,
+                number: None,
             }),
             Err(error) => Err(close(&conn, error)),
         }
+    }
+
+    /// Greets without a name, and proves to the other peer that both know
+    /// `code` (§11.2). `me` is this endpoint's own id. `state` counts how often
+    /// this peer tried the code, so keep it over restarts.
+    ///
+    /// Experimental: the cryptography has had no outside review. Use it only
+    /// where a person turned it on.
+    pub async fn open_by_code(
+        conn: Connection,
+        me: &str,
+        state: &State,
+        code: &Code,
+    ) -> Result<Self, Error> {
+        let password = code.password(capability::X_SHORT_CODE);
+        let mut ours = Hello::ours(None);
+        ours.capabilities.push(capability::X_SHORT_CODE.into());
+        let meeting = async {
+            let (mut control, negotiated) = greet(&conn, ours).await?;
+            negotiated.require(capability::X_SHORT_CODE)?;
+            let slot = code.slot();
+            let number = meet::join(&conn, me, &mut control, state, slot, password).await?;
+            Ok((control, negotiated, number))
+        };
+        match alone(&conn, meeting).await {
+            Ok((control, negotiated, number)) => Ok(Self {
+                conn,
+                control,
+                negotiated,
+                number: Some(number),
+            }),
+            Err(error) => Err(close(&conn, error)),
+        }
+    }
+
+    /// The number, such as `064-096`, that both devices show after they met by
+    /// code. It is the same on both, and new for every session.
+    #[must_use]
+    pub fn number(&self) -> Option<&str> {
+        self.number.as_deref()
     }
 
     /// Who the other peer is, and what both can do, take and allow.
@@ -107,12 +151,8 @@ impl Session {
     }
 }
 
-async fn greet(
-    conn: &Connection,
-    profile: Option<&Profile>,
-) -> Result<(Control, Negotiated), Error> {
+async fn greet(conn: &Connection, ours: Hello) -> Result<(Control, Negotiated), Error> {
     let mut control = Control::open(conn).await?;
-    let ours = Hello::ours(profile);
     control.say(&Message::Hello(ours.clone())).await?;
     let theirs = match control.reply().await? {
         Message::Hello(theirs) => theirs,
