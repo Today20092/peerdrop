@@ -402,6 +402,7 @@ impl Node {
 
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
+        tokio::spawn(host.state().clone().recover());
         let server = Server::on(self.route.clone());
         let handshakes = Handshakes::default();
         while let Some(incoming) = self.endpoint.accept().await {

@@ -370,3 +370,22 @@ async fn a_peer_that_keeps_no_parts_does_not_say_that_it_can_go_on() {
         assert!(theirs.iter().any(|c| c == v2::capability::PAGED_MANIFEST));
     }
 }
+
+/// As `v2_recovery` has it for a file that comes whole (§9.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_around_the_final_name_makes_no_second_file() {
+    let file = Memory::new(noise(100_000));
+    for fault in [BEFORE_THE_NAME, BEFORE_THE_NOTE, AFTER_THE_NOTE] {
+        let receiver = Receiver::start(true).await.restart_to_die(fault).await;
+        let link = receiver.link(Mode::Push, None).await;
+        let node = node(key()).await;
+        let report = give(&node, &link, vec![ranged(&file)]).await;
+        assert_eq!(report.items[0].end, SendEnd::Unconfirmed, "never told");
+        assert!(file.opened.swap(0, Relaxed) > 0, "it went in ranges");
+        let receiver = receiver.restart().await;
+        let link = receiver.link(Mode::Push, None).await;
+        assert!(give(&node, &link, vec![ranged(&file)]).await.arrived());
+        assert_eq!(receiver.names(), ["big"]);
+        assert_eq!(receiver.state_keys("will-"), 0, "names do not stay");
+    }
+}

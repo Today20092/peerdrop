@@ -1,8 +1,9 @@
 //! What a peer remembers of deliveries (spec §3.7) and of the token uses they
 //! spent (§3.4): one attempt at a time, saved once, and no names kept.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use n0_future::time::Instant;
@@ -54,6 +55,11 @@ impl Key {
     /// Of the pages of an offer (v2 §6.5).
     pub(crate) fn pages(name: &str) -> Self {
         Self(name.to_owned())
+    }
+
+    /// Where [`Intent`]s of this delivery are.
+    fn intents(&self) -> String {
+        format!("will-{}", self.0)
     }
 
     fn use_of(&self, token: &str) -> String {
@@ -215,11 +221,123 @@ impl Drop for Attempt {
     }
 }
 
+/// The name that a file is about to get. It is not in the [`Record`], as that
+/// stays for a month and holds no names.
+#[derive(Serialize, Deserialize)]
+struct Intended {
+    id: String,
+    blake3: String,
+    path: String,
+}
+
+impl Intended {
+    /// Whether the file is there, whole.
+    #[cfg(not(target_family = "wasm"))]
+    async fn done(self) -> bool {
+        let check = move || {
+            let path = Path::new(&self.path);
+            // Opening anything else, such as a pipe, could wait for ever.
+            let file = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+            let mut hasher = blake3::Hasher::new();
+            let mut read = || hasher.update_reader(std::fs::File::open(path)?).map(drop);
+            file && read().is_ok() && hasher.finalize().to_hex().as_str() == self.blake3
+        };
+        tokio::task::spawn_blocking(check).await.unwrap_or(false)
+    }
+
+    #[cfg(target_family = "wasm")]
+    async fn done(self) -> bool {
+        false
+    }
+}
+
+/// The intentions of one attempt on their way to the disk. Files end at the
+/// same time, so one write takes all that wait for it.
+pub(crate) struct Intents {
+    state: Arc<State>,
+    key: String,
+    /// Those not written yet, and how many there ever were.
+    waiting: Mutex<(Vec<String>, u64)>,
+    /// How many are on disk. Held while writing.
+    written: Mutex<u64>,
+}
+
+impl Intents {
+    /// For the item `id`, whose bytes were checked and have this digest.
+    pub(crate) fn of(self: &Arc<Self>, id: &str, digest: blake3::Hash) -> Intent {
+        Intent(Some((self.clone(), id.to_owned(), digest)))
+    }
+
+    fn add(&self, line: String) -> Result<()> {
+        let mine = {
+            let mut waiting = lock(&self.waiting);
+            waiting.0.push(line);
+            waiting.1 += 1;
+            waiting.1
+        };
+        let mut written = lock(&self.written);
+        if *written >= mine {
+            return Ok(());
+        }
+        let (lines, count) = {
+            let mut waiting = lock(&self.waiting);
+            (std::mem::take(&mut waiting.0), waiting.1)
+        };
+        let text = lines.join("\n");
+        let storage = self.state.storage();
+        let done = storage.append(&self.key, &text).or_else(|error| {
+            // The first ones make the value. Never over others.
+            match storage.load(&self.key)? {
+                None => storage.save(&self.key, &text),
+                Some(_) => Err(error),
+            }
+        });
+        match done {
+            Ok(()) => *written = count,
+            Err(_) => drop(lock(&self.waiting).0.splice(0..0, lines)),
+        }
+        done
+    }
+}
+
+/// Lets a destination store which name a finished file is about to get (v2
+/// §9.3). Only this tells, after a crash, whether the file was saved.
+///
+/// The default one stores nothing, for files that belong to no delivery.
+#[derive(Default)]
+pub struct Intent(Option<(Arc<Intents>, String, blake3::Hash)>);
+
+impl std::fmt::Debug for Intent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Intent")
+    }
+}
+
+impl Intent {
+    /// On disk when it returns: give the file this name only then. A second
+    /// name may follow, if the first one turns out to be taken.
+    ///
+    /// shortcut: a path that is no Unicode is not found again, so such a file
+    /// is `unknown` after a crash; store its bytes if that ever matters.
+    pub fn publish_as(&self, path: &Path) -> Result<()> {
+        let Some((intents, id, digest)) = &self.0 else {
+            return Ok(());
+        };
+        let line = serde_json::to_string(&Intended {
+            id: id.clone(),
+            blake3: digest.to_hex().to_string(),
+            path: path.to_string_lossy().into_owned(),
+        });
+        intents.add(line.map_err(StateError::new)?)
+    }
+}
+
 /// A delivery being received or sent: what is remembered of it on disk
 /// follows what happens.
 pub(crate) struct Journal {
     state: Arc<State>,
     key: Key,
+    pub(crate) intents: Arc<Intents>,
     pub(crate) record: Record,
     /// What is not on disk yet.
     unwritten: Vec<Noted>,
@@ -227,6 +345,22 @@ pub(crate) struct Journal {
 }
 
 impl Journal {
+    fn new(state: &Arc<State>, key: &Key, record: Record) -> Self {
+        Self {
+            state: state.clone(),
+            key: key.clone(),
+            intents: Arc::new(Intents {
+                state: state.clone(),
+                key: key.intents(),
+                waiting: Mutex::default(),
+                written: Mutex::default(),
+            }),
+            record,
+            unwritten: Vec::new(),
+            written: Instant::now(),
+        }
+    }
+
     /// Remembers how an item ended. One that arrived keeps that end.
     pub(crate) fn note(&mut self, result: &ItemResult) -> Result<()> {
         let Some(kept) = self.record.kept_mut(&result.id) else {
@@ -273,6 +407,13 @@ impl Journal {
             kept.result = None;
         }
         self.note(result)
+    }
+
+    /// The last [`write`](Self::write) of an attempt, once none of its files is
+    /// on its way any more: nothing is left to find out after a crash.
+    pub(crate) fn finish(&mut self) -> Result<()> {
+        self.write()?;
+        self.state.storage().remove(&self.key.intents())
     }
 
     pub(crate) fn write(&mut self) -> Result<()> {
@@ -434,18 +575,72 @@ fn size(item: &Item) -> Option<u64> {
 
 impl State {
     /// Takes the delivery's turn, waiting up to `wait` for a running attempt
-    /// to end. `None`: still running.
+    /// to end. `None`: still running, or what it did can't be found out.
     pub(crate) async fn attempt(self: &Arc<Self>, key: &Key, wait: Duration) -> Option<Attempt> {
         let turn = lock(&self.running)
             .entry(key.0.clone())
             .or_default()
             .clone();
-        let guard = n0_future::time::timeout(wait, turn.lock_owned()).await;
-        Some(Attempt {
+        // Made first: also one that gives up may be the last to want the lock.
+        let mut attempt = Attempt {
             state: self.clone(),
             key: key.clone(),
-            guard: Some(guard.ok()?),
-        })
+            guard: None,
+        };
+        let guard = n0_future::time::timeout(wait, turn.lock_owned()).await;
+        attempt.guard = Some(guard.ok()?);
+        self.reconcile(key).await.ok()?;
+        Some(attempt)
+    }
+
+    /// Finds out which files an attempt that broke off did save (v2 §9.3).
+    /// What the disk does not prove stays without a result, so it is unknown.
+    ///
+    /// shortcut: a file may get its name just after its attempt was dropped,
+    /// and this can look a moment too early; let an [`Intent`] hold the turn
+    /// if that is ever seen.
+    async fn reconcile(self: &Arc<Self>, key: &Key) -> Result<()> {
+        let Some(text) = self.storage().load(&key.intents())? else {
+            return Ok(());
+        };
+        let Some(record) = self.record(key)? else {
+            return self.storage().remove(&key.intents());
+        };
+        let mut journal = Journal::new(self, key, record);
+        // A line that a crash cut short is passed over: nothing followed it.
+        for intended in text.lines().flat_map(serde_json::from_str::<Intended>) {
+            let record = &journal.record;
+            let known = record.result(&intended.id).is_some_and(ItemResult::arrived);
+            let Ok(digest) = blake3::Hash::from_hex(&intended.blake3) else {
+                continue;
+            };
+            if known || record.dropped(&intended.id) {
+                continue;
+            }
+            let saved = ItemResult::new(&intended.id, Status::Saved);
+            if intended.done().await {
+                journal.note_file(&saved, &digest)?;
+            }
+        }
+        journal.finish()
+    }
+
+    /// [Reconciles](Self::reconcile) every delivery that needs it. Soon after a
+    /// start, as a person may move or change a file later.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn recover(self: Arc<Self>) {
+        for intents in self.storage().list("will-").unwrap_or_default() {
+            if let Some(key) = intents.strip_prefix("will-") {
+                self.recover_one(&Key(key.to_owned())).await;
+            }
+        }
+    }
+
+    /// Before a delivery is asked about. One that runs needs nothing.
+    pub(crate) async fn recover_one(self: &Arc<Self>, key: &Key) {
+        if let Ok(Some(_)) = self.storage().load(&key.intents()) {
+            drop(self.attempt(key, Duration::ZERO).await);
+        }
     }
 
     pub(crate) fn record(&self, key: &Key) -> Result<Option<Record>> {
@@ -519,13 +714,7 @@ impl State {
         record.items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
         record.touched_ms = crate::now_ms();
         self.put(&key.0, &record)?;
-        Ok(Journal {
-            state: self.clone(),
-            key: key.clone(),
-            record,
-            unwritten: Vec::new(),
-            written: Instant::now(),
-        })
+        Ok(Journal::new(self, key, record))
     }
 
     /// Holds a use of `token`, and the bytes of `items`, for this delivery
@@ -656,7 +845,8 @@ impl State {
         })
     }
 
-    /// Forgets the oldest deliveries, but for those a live token needs.
+    /// Forgets the oldest deliveries, but for those that run or that a live
+    /// token needs.
     fn prune(&self) -> Result<()> {
         for side in ["got-", "gave-"] {
             let keys = self.storage().list(side)?;
@@ -664,7 +854,8 @@ impl State {
             if keys.len() < KEEP + 50 {
                 continue;
             }
-            let mut pinned = std::collections::HashSet::new();
+            // A person may still be asked about one.
+            let mut pinned: HashSet<_> = lock(&self.running).keys().cloned().collect();
             for spent in self.storage().list("use-")? {
                 // "use-<16 hex>-<key>"
                 let (token, key) = (spent.get(4..20), spent.get(21..));
@@ -687,6 +878,7 @@ impl State {
             let limit = crate::now_ms().saturating_sub(KEEP_MS);
             for (n, (touched, key)) in old.into_iter().enumerate() {
                 if n >= KEEP || touched < limit {
+                    self.storage().remove(&Key(key.clone()).intents())?;
                     self.storage().remove(&key)?;
                 }
             }
@@ -942,6 +1134,65 @@ mod tests {
             assert!(record.dropped("2") && !record.dropped("1"));
             drop(state.journal(&key, "p", "d", &items, None).unwrap());
         }
+    }
+
+    /// What a crash left is judged by the disk alone (v2 §9.3).
+    #[tokio::test]
+    async fn a_file_is_saved_if_the_disk_proves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(State::new(Memory::default()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = ["1", "2", "3", "4"].map(|id| file(id, id));
+        let mut journal = state.journal(&key, "p", "d", &items, None).unwrap();
+        for id in ["1", "2", "3", "4"] {
+            let intent = journal.intents.of(id, blake3::hash(b"new"));
+            intent.publish_as(&dir.path().join(id)).unwrap();
+        }
+        let intents = state.storage().load(&key.intents()).unwrap().unwrap();
+        assert_eq!(intents.matches("blake3").count(), 4);
+        state.storage().append(&key.intents(), "{\"id\":").unwrap();
+        std::fs::write(dir.path().join("1"), "new").unwrap();
+        std::fs::write(dir.path().join("2"), "old").unwrap();
+        // A cancel by name is final, whatever is there.
+        journal.drop_item("4").unwrap();
+        std::fs::write(dir.path().join("4"), "new").unwrap();
+        drop(journal);
+        drop(state.attempt(&key, Duration::ZERO).await.unwrap());
+        let record = state.record(&key).unwrap().unwrap();
+        assert_eq!(record.result("1").unwrap().status, Status::Saved);
+        let digest = blake3::hash(b"new").to_hex();
+        assert_eq!(record.digest("1"), Some(digest.as_str()));
+        assert!(record.result("2").is_none() && record.result("3").is_none());
+        assert_eq!(record.result("4").unwrap().status, Status::Cancelled);
+        assert!(record.dropped("4") && !record.dropped("1"));
+        assert!(state.storage().load(&key.intents()).unwrap().is_none());
+    }
+
+    /// A person may take minutes to answer a retry, and many other deliveries
+    /// can come meanwhile.
+    #[tokio::test]
+    async fn a_delivery_that_runs_is_not_forgotten() {
+        let state = Arc::new(State::new(Memory::default()));
+        let items = [file("1", "a")];
+        let key = Key::new(Side::Receiver, "p", "asked about");
+        let mut first = state
+            .journal(&key, "p", "asked about", &items, None)
+            .unwrap();
+        first.note(&ItemResult::new("1", Status::Saved)).unwrap();
+        let turn = state.attempt(&key, Duration::ZERO).await.unwrap();
+        for n in 0..KEEP + 60 {
+            let id = format!("d{n}");
+            let key = Key::new(Side::Receiver, "p", &id);
+            let mut other = state.journal(&key, "p", &id, &items, None).unwrap();
+            // Newer, whatever the clock says.
+            other.record.touched_ms += 1000;
+            state.put(&key.0, &other.record).unwrap();
+        }
+        let retried = state
+            .journal(&key, "p", "asked about", &items, None)
+            .unwrap();
+        assert_eq!(retried.record.result("1").unwrap().status, Status::Saved);
+        drop(turn);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use super::ranges::{GROUP, GroupRange};
 use super::streams::Arrived;
 use super::tree::{Builder, PAIR, Part, Walk, outboard_len};
 use crate::control::{Cancel, Meter};
+use crate::delivery::Intent;
 use crate::parts::{PartReader, PartWriter, Stored};
 use crate::receive::ItemWriter;
 use crate::send::{CHUNK, NotSent};
@@ -262,8 +263,8 @@ impl ItemWriter for Recorded {
         self.file.write(at, bytes, pairs)
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
-        self.file.commit()
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        self.file.commit(intent)
     }
 
     fn keep(self: Box<Self>) -> BoxFuture<()> {

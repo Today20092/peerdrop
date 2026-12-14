@@ -1,14 +1,16 @@
 //! What became of a delivery (§9.5), for a sender that did not hear it.
-//!
-//! The messages and their pages are here. This peer does not say yet that it
-//! has `delivery`: it can't yet tell what a crash left unknown (#24).
+
+use std::collections::HashSet;
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::frame::{code, optional_objects};
 use super::paging::{Gathered, Paging, pages};
+use super::session::Control;
 use super::{Limits, Message, Offer};
+use crate::client::Answer;
+use crate::control::Error;
 use crate::delivery::{Key, Side};
 use crate::state::{Result as Stored, State, lock};
 use crate::wire::{DeliveryState, ItemResult, WireError, valid_id};
@@ -117,6 +119,101 @@ impl DeliveryStatus {
     }
 }
 
+/// Asks about a delivery, and puts the pages of the answer together. Without
+/// the offer at hand, so what can be checked is that they belong together and
+/// name no item twice.
+pub(crate) async fn ask(
+    control: &mut Control,
+    delivery: &str,
+    limits: &Limits,
+) -> Result<Answer, Error> {
+    let check = DeliveryCheck {
+        delivery_id: delivery.to_owned(),
+    };
+    control.say(&Message::DeliveryCheck(check)).await?;
+    let mut answer = Pages::default();
+    loop {
+        let page = match control.reply().await {
+            Ok(Message::DeliveryStatus(page)) if page.delivery_id == delivery => page,
+            Ok(_) => return Err(Error::Unexpected),
+            // What the pages before it say still counts (§6.5).
+            Err(error) if answer.last.is_none() => return Err(error),
+            Err(_) => return Ok(Answer::Ended(answer.known)),
+        };
+        match page.state {
+            DeliveryState::Active if answer.last.is_none() => return Ok(Answer::Active),
+            DeliveryState::Unknown if answer.last.is_none() => return Ok(Answer::Unknown),
+            _ => {}
+        }
+        match answer.add(page, limits) {
+            Ok(false) => {}
+            Ok(true) => return Ok(Answer::Ended(answer.known)),
+            Err(error) if answer.last.is_none() => return Err(error),
+            Err(_) => return Ok(Answer::Ended(answer.known)),
+        }
+    }
+}
+
+/// The pages of one answer, as they come.
+#[derive(Default)]
+struct Pages {
+    known: Vec<ItemResult>,
+    seen: u64,
+    last: Option<Paging>,
+    last_id: String,
+}
+
+impl Pages {
+    /// Adds a page, and says whether it was the last one.
+    fn add(&mut self, page: DeliveryStatus, limits: &Limits) -> Result<bool, Error> {
+        let paging = page.paging().map_err(|_| Error::Unexpected)?;
+        let items = page.items.ok_or(Error::Unexpected)?;
+        let follows = match (&self.last, &paging) {
+            (None, now) => now.as_ref().is_none_or(|now| now.page_index == 0),
+            (Some(last), Some(now)) => {
+                now.page_index == last.page_index + 1
+                    && now.total_pages == last.total_pages
+                    && now.snapshot_blake3 == last.snapshot_blake3
+            }
+            (Some(_), None) => false,
+        };
+        let seen = self.seen + items.len() as u64;
+        // Pages have the order of the ids. An answer without them has any.
+        let once = match &paging {
+            Some(_) => {
+                let ids = std::iter::once(self.last_id.as_str());
+                let ids = ids.chain(items.iter().map(StatusItem::id));
+                ids.is_sorted_by(|a, b| a < b)
+            }
+            None => {
+                items
+                    .iter()
+                    .map(StatusItem::id)
+                    .collect::<HashSet<_>>()
+                    .len()
+                    == items.len()
+            }
+        };
+        if !follows || !once || seen > limits.max_total_items {
+            return Err(Error::Unexpected);
+        }
+        if let Some(item) = items.last() {
+            item.id().clone_into(&mut self.last_id);
+        }
+        self.seen = seen;
+        self.known
+            .extend(items.into_iter().filter_map(|item| match item {
+                StatusItem::Known(result) => Some(result),
+                StatusItem::Unknown(_) => None,
+            }));
+        let whole = paging
+            .as_ref()
+            .is_none_or(|now| now.page_index + 1 == now.total_pages);
+        self.last = paging;
+        Ok(whole)
+    }
+}
+
 impl State {
     /// The answer to a `delivery_check` from `peer`, a message for each page.
     /// It names every item, and changes nothing.
@@ -206,6 +303,23 @@ mod tests {
             |i: &&StatusItem| matches!(i, StatusItem::Known(r) if r.status == Status::Saved);
         assert_eq!(gathered.entries().iter().filter(known).count(), 9);
         assert_eq!(gathered.entries()[9], StatusItem::Unknown("009".into()));
+        let pages = |answer: &[Message]| {
+            let status = answer.iter().map(|message| match message {
+                Message::DeliveryStatus(status) => status.clone(),
+                _ => panic!("no status"),
+            });
+            let mut read = Pages::default();
+            let ends: Vec<_> = status
+                .map_while(|page| read.add(page, &limits).ok())
+                .collect();
+            (ends, read.known.len())
+        };
+        let mut answer = state.delivery_status("p", "d", &limits).unwrap();
+        assert_eq!(pages(&answer), (vec![false, false, true], 9));
+        answer.swap(1, 2);
+        assert_eq!(pages(&answer), (vec![false], 4), "out of order");
+        answer[1] = answer[0].clone();
+        assert_eq!(pages(&answer), (vec![false], 4), "a page twice");
         let none = state.delivery_status("p", "e", &limits).unwrap();
         let Message::DeliveryStatus(none) = &none[0] else {
             panic!("no status");

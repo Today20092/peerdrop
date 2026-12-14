@@ -14,7 +14,9 @@ use n0_future::boxed::BoxFuture;
 use peerdrop::state::{self, StateError, Storage};
 use peerdrop::v2::tree::{Pair, outboard_len};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
-use peerdrop::{Destination, ItemWriter, Opened, PartReader, PartWriter, SourceReader, Stored};
+use peerdrop::{
+    Destination, Intent, ItemWriter, Opened, PartReader, PartWriter, SourceReader, Stored,
+};
 use send_wrapper::SendWrapper;
 use serde_json::json;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -448,7 +450,7 @@ impl ItemWriter for Writing {
         })
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
+    fn commit(self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move { self.to.finish(&self.item, &self.part).await })
     }
 
@@ -521,7 +523,7 @@ impl PartWriter for Parts {
         })
     }
 
-    fn commit(self: Arc<Self>) -> BoxFuture<ItemResult> {
+    fn commit(self: Arc<Self>, _: Intent) -> BoxFuture<ItemResult> {
         let this = self.0.clone();
         Box::pin(async move { this.to.finish(&this.item, &this.file).await })
     }
@@ -617,7 +619,7 @@ impl ItemWriter for HandingOn {
         })
     }
 
-    fn commit(mut self: Box<Self>) -> BoxFuture<ItemResult> {
+    fn commit(mut self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
             let last = async {
                 if let Some(last) = self.held.take() {

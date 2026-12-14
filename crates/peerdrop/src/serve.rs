@@ -462,7 +462,10 @@ impl Serving<'_> {
                     Err(reason) => self.decline(None, reason).await?,
                 },
                 Message::DeliveryCheck { delivery_id } if self.theirs.is_some() => {
-                    let (state, items) = self.host.state().status(&self.peer, &delivery_id)?;
+                    let state = self.host.state().clone();
+                    let key = Key::new(Side::Receiver, &self.peer, &delivery_id);
+                    state.recover_one(&key).await;
+                    let (state, items) = state.status(&self.peer, &delivery_id)?;
                     let status = Message::DeliveryStatus {
                         delivery_id,
                         state,
@@ -694,8 +697,12 @@ impl Serving<'_> {
                 }
             }
         };
-        // Saved, remembered, then told (§3.7).
-        journal.write()?;
+        // Saved, remembered, then told (§3.7). On an error, files may still be
+        // on their way.
+        match &outcome {
+            Ok(_) => journal.finish()?,
+            Err(_) => journal.write()?,
+        }
         let results = receive::results(offer, &journal, &take);
         let mut report = ReceiveReport::new(&self.peer, offer, &results);
         report.path = path;

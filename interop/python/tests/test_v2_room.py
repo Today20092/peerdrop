@@ -213,7 +213,8 @@ def test_the_holes_of_a_sparse_file_still_need_room(tmp_path, stuck):
             part.unlink()
             sparse(part, size)
             assert part.stat().st_size == size
-            p.a.free = lambda _: size - 2**20
+            # APFS can give out some MiB more than was written.
+            p.a.free = lambda _: size - 2**26
             assert await p.ends(file, delivery="d") == "storage_full"
 
     run(go())
