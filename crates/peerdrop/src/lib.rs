@@ -38,7 +38,7 @@ pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
 pub use node::{Node, NodeOptions};
 pub use receive::{Destination, ItemWriter, ReceiveReport, Received};
 pub use send::{Outgoing, SendEnd, SendReport, Sent, Source, SourceReader};
-pub use serve::{Accepted, Host, Incoming, Server, is_nearby};
+pub use serve::{Accepted, Host, Incoming, Server};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{Paths, from_paths, from_reader, from_text};
 
