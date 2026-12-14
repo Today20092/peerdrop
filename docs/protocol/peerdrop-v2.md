@@ -271,9 +271,9 @@ The columns are four separate permissions: `public_lookup`, `signaling_relay`, `
 
 **A peer that cannot enforce a policy MUST refuse it**, locally and before it dials, rather than accept it and watch for a breach. That is common: a browser always uses a relay, so it refuses `direct_only` and `local_only`.
 
-**`direct_only` is enforced by the transport.** No file byte may be queued for, or retransmitted over, a relay. A callback that reports a relay path and then pauses is too late. With current iroh, the only way is an endpoint without relay transport. It can then reach a peer on the local network, over IPv6, at a mapped port or at a known address, but it cannot punch through two NATs. Say so in the error.
+**`direct_only` is enforced by the transport.** No file byte may be queued for, or retransmitted over, a relay. A callback that reports a relay path and then pauses is too late. With current iroh, the only way is an endpoint without relay transport. It can then reach a peer on the local network, over IPv6, at a mapped port or at a known address, but it cannot punch through two NATs. Say so in the error. A peer that asks a public lookup service need not publish its own IP addresses there.
 
-**`local_only` also covers what the transport does by itself.** The endpoint MUST bind to local interfaces only, map no ports, and send no probe outside the local network.
+**`local_only` also covers what the transport does by itself.** The endpoint MUST bind to the addresses of its local networks (§9.1) and to loopback only, send to no address outside those networks, and map no ports. It ignores a connection attempt from outside, without an answer, and closes a connection that gets a path outside. On another network it needs other sockets: with current iroh, a new endpoint.
 
 ### 5.2 Two peers
 
@@ -298,9 +298,9 @@ No pair is empty in itself. `local_only` with `private_only` leaves one thing: a
 
 1. At `hello`: if the connection runs on a path that "Control" does not allow and no allowed path appears within 10 s, the acceptor answers `decline` with `"route_policy"`. An initiator that finds this after both `hello`s closes with code `0`.
 2. The file sender opens no data stream before an allowed path for file bytes exists. The wait is bounded (recommended: 30 s). A receiver SHOULD check before it asks a person, and decline with `"route_policy"`.
-3. During a transfer, a peer that loses its last allowed path stops file bytes **at once**, keeps its partial files, and sends `pause` with `"route_policy"` if it may still use the control path and `pause` is negotiated. Otherwise it says nothing and closes.
+3. During a transfer, a peer that loses its last allowed path stops file bytes **at once**, keeps its partial files, and sends `pause` with `"route_policy"` if it may still use the control path and `pause` is negotiated. Otherwise it says nothing and closes. A transport without any other path cannot leak, so such a loss may first show as silence (§3.4).
 
-A peer that sends `direct_only` or `local_only` in its `hello` promises that its own transport enforces it. A connection has two ends, so that also keeps the other side's bytes off a relay. A peer that does not rely on this promise, and cannot enforce the policy itself, answers `decline` with `"route_policy"`.
+A peer that sends `direct_only` or `local_only` in its `hello` promises that its own transport enforces it. A connection has two ends, so that also keeps the other side's bytes off a relay. A peer that does not rely on this promise, and cannot enforce the policy itself, answers `decline` with `"route_policy"`. `private_only` is no such promise: its relays may be public to the other peer. So a peer whose transport can use relays that are not on its own list declines `private_only`, and one without any relay can always accept it.
 
 ## 6. Transfers
 

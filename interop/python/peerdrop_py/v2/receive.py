@@ -94,10 +94,8 @@ class Serving:
         if first["type"] != "hello":
             raise Malformed("no hello")
         no_route = {"type": "decline", "reason": "route_policy"}
-        if not route.honoured(first["route_policy"]):
-            return await self.control.say(no_route)
         # Without labels, as a probe gets none either (§4.1).
-        ours = hello.ours()
+        ours = hello.ours(route_policy=self.peer.route_policy)
         self.negotiated = Negotiated(self.from_id, ours, first)
         routes = self.negotiated.routes
         if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
@@ -345,6 +343,7 @@ class Serving:
                     done=all_there.wait(),
                     cancelled=self._cancelled(offer),
                     stopped=peer.cancelled.wait(),
+                    no_route=route.lost(self.conn, self.negotiated.routes.payload_on),
                     never=self._take_streams(inc, proofs, prove, jobs),
                     # shortcut: the longer one for all files when the sender has to hash some of
                     # them first; read its `progress` once there is a clock for each (#23).
@@ -355,6 +354,8 @@ class Serving:
             if who == "stopped":
                 cancel = {"type": "cancel", "transfer_id": transfer, "reason": "user_cancelled"}
                 await self.control.say(cancel)
+            if who == "no_route":
+                raise Lost  # what arrived stays (§5.2, step 3)
         finally:
             for job in jobs:
                 job.cancel()
@@ -472,6 +473,8 @@ class Serving:
         except ItemFailed as e:
             reason = e.reason
         except iroh.IrohError:
+            if self.conn.close_reason() is not None:
+                return None  # `_receive` learns it too, and keeps the file
             reason = "not_received"
         except OSError as e:
             reason = "storage_full" if e.errno == errno.ENOSPC else "not_saved"

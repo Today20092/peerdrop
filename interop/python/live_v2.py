@@ -20,7 +20,7 @@ from iroh import iroh_ffi as iroh
 from live import check, digests, exe, exe_serves, exe_token, same, until
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import frames, hello
+from peerdrop_py.v2 import frames, hello, route
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
@@ -38,7 +38,7 @@ class ItCanDoMore:
 
     def __enter__(self):
         self.ours = hello.ours
-        hello.ours = lambda about=None: self.ours(about) | RICH
+        hello.ours = lambda *args, **kwargs: self.ours(*args, **kwargs) | RICH
 
     def __exit__(self, *_):
         hello.ours = self.ours
@@ -259,6 +259,16 @@ async def the_peer_dials_own():
         own.cancelled.clear()
         good = run.code == 7 and digests(into) == before and not partial_bytes(into)
         check(f"v2: peer -> own, {who} cancels", good, f"exit {run.code}")
+
+    for policy in ("direct_only", "local_only", "private_only"):
+        for own.route_policy in route.ENFORCED:
+            name = f"{policy}-{own.route_policy}"
+            (live.WORK / name).write_text(name)
+            run = await sent(True, live.WORK / name, "--route", policy)
+            good = run.code == 0 and (into / name).read_text() == name
+            check(f"v2: peer {policy} -> own {own.route_policy}", good, run.text())
+    own.route_policy = "auto"
+    before = digests(into)
 
     count = len(asked)
     run = send("--text", "secret", link=secret_link)

@@ -132,7 +132,7 @@ acceptor("a_proof_is_never_ignored", "§4.3", meet(caps=["token"]), offer(A, aut
 acceptor("a_file_over_the_senders_own_cap", "§4.5", meet(limits={"max_file_bytes": 4}), offer(A), decline("too_large", transfer_id="t1"), {"asked": 0})
 acceptor("more_items_than_the_limit", "§4.5", meet(limits={"max_items_per_page": 1}), offer(A, B), BROKEN, {"asked": 0})
 acceptor("a_transfer_id_used_twice", "§4.2", meet(), offer(A), decline("user_declined"), offer(A), BROKEN, {"asked": 1}, person="no")
-acceptor("a_policy_this_peer_cannot_keep", "§5.2", connect(), hello(policy="private_only"), decline("route_policy", transfer_id=None))
+acceptor("a_sender_that_allows_only_private_relays", "§5.2", meet(policy="private_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_sender_that_stays_on_the_local_network", "§5.2", meet(policy="local_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_sender_that_wants_no_relayed_bytes", "§5.2", meet(policy="direct_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_probe_shows_nothing_to_strangers", "§10.2", connect(), say("probe"), hear("refused", reason="not_discoverable"))
@@ -271,7 +271,7 @@ initiator("no_answer_to_the_offer", "§6.8", start(), offered(), hang_up(), NO)
 for reason, means in [("user_declined", "user_declined"), ("manifest_invalid", "manifest_invalid"), ("gremlins", "internal")]:
     initiator(f"a_decline_{reason}", "§6.4", start(), offered(), say("decline", transfer_id="$t", reason=reason), DONE, report("not_delivered", declined=means))
 initiator("a_declined_hello", "§4.1", start(say("decline", reason="busy")), DONE, report("not_delivered", declined="busy"))
-initiator("a_receiver_whose_policy_this_peer_cannot_keep", "§5.2", start(hello(policy="private_only")), DONE, NO)
+initiator("a_receiver_that_allows_only_private_relays", "§5.2", start(hello(policy="private_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
 initiator("a_file_over_the_receivers_cap", "§4.5", start(hello(limits={"max_file_bytes": 4})), DONE, report("not_delivered", declined="too_large"))
 initiator("more_files_than_the_receiver_lists", "§4.5", start(hello(limits={"max_items_per_page": 1}), send=["a.txt", "big"]), DONE, {"report": {"items": {"a.txt": "not_delivered", "big": "not_delivered"}}})
 

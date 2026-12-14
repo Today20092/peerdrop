@@ -15,6 +15,7 @@ use tokio::io::AsyncReadExt;
 use super::complete::Known;
 use super::frame::{NO_CHANGE, data_deadline};
 use super::paging::Gathered;
+use super::route::{Permissions, lost};
 use super::session::{Control, Quiet};
 use super::{
     Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
@@ -37,6 +38,8 @@ pub(crate) struct Run<'a> {
     pub(crate) sources: HashMap<String, Source>,
     /// What binds both peers.
     pub(crate) limits: Limits,
+    /// What both policies allow.
+    pub(crate) routes: Permissions,
     /// The receiver may know this delivery, so an item it leaves out may be
     /// there already.
     pub(crate) retry: bool,
@@ -367,6 +370,9 @@ impl Run<'_> {
         let deadline = sleep(LAST_WORD);
         tokio::pin!(deadline);
         let cancel = self.cancel.clone();
+        let (conn, routes) = (self.conn, self.routes);
+        let lost = lost(conn, |path| routes.payload_on(path));
+        tokio::pin!(lost);
         let error = loop {
             let stopping = ledger.cancelled;
             while !stopping && jobs.len() < slots {
@@ -385,6 +391,7 @@ impl Run<'_> {
             }
             tokio::select! {
                 biased;
+                error = &mut lost => break Some(error),
                 heard = self.word() => match heard {
                     Ok(Some(results)) => {
                         ledger.results = results;

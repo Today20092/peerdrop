@@ -5,16 +5,19 @@ import json
 import os
 import struct
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 from peerdrop_py import peer as shared
 from peerdrop_py import rules
-from peerdrop_py.rules import Malformed
+from peerdrop_py.peer import Peer
+from peerdrop_py.rules import Lost, Malformed
 from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, receive, route
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header, read_header
 from peerdrop_py.v2.manifest import Gathered, Intake, Invalid, Paged, answer
 from peerdrop_py.v2.negotiated import Negotiated, Unsupported
+from peerdrop_py.v2.send import push
 from test_fixtures import FOLDER, cases, reader
 
 CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS, MANIFESTS = (
@@ -183,7 +186,7 @@ def test_every_pair_of_route_policies(case):
 def test_where_a_path_runs():
     for address in ("192.168.1.2:1", "127.0.0.1:1", "[fe80::1]:1", "[::ffff:10.0.0.1]:1"):
         assert route.kind(address, True) == "lan_direct"
-    for address in ("192.0.2.7:1", "100.64.0.1:1", "[2001:db8::1]:1"):
+    for address in ("192.0.2.7:1", "100.64.0.1:1", "[2001:db8::1]:1", "[fd7a:115c:a1e0::1]:1"):
         assert route.kind(address, True) == "other_direct"
     assert route.kind("https://relay.example/", False) == "public_relay"
 
@@ -194,6 +197,38 @@ def test_a_session_waits_only_so_long_for_a_path():
             return []
 
     assert not asyncio.run(route.reached(Conn(), 0.05, lambda _: True))
+
+
+def test_a_connection_without_an_allowed_path_is_closed_at_once():
+    class Conn:
+        closed = None
+
+        def paths(self):
+            return [SimpleNamespace(remote_addr="192.0.2.7:1", is_ip=True)]
+
+        def close_reason(self):
+            return self.closed
+
+        def close(self, code, reason):
+            self.closed = code
+
+    async def lost(conn, allowed):
+        async with asyncio.timeout(0.3):
+            await route.lost(conn, allowed)
+
+    conn = Conn()
+    with pytest.raises(TimeoutError):
+        asyncio.run(lost(conn, lambda path: path == "other_direct"))
+    asyncio.run(lost(conn, lambda path: path == "lan_direct"))
+    assert conn.closed == 0
+    with pytest.raises(TimeoutError):  # it ended for another reason
+        asyncio.run(lost(conn, lambda path: False))
+
+
+def test_a_policy_this_peer_cannot_enforce_is_refused_before_there_is_an_endpoint(tmp_path):
+    with pytest.raises(ValueError):
+        asyncio.run(Peer.open(tmp_path / "home", route_policy="local_only"))
+    assert not (tmp_path / "home").exists()
 
 
 def header(data: bytes) -> Header:
@@ -447,3 +482,16 @@ def test_a_name_is_looked_up_only_if_the_policy_allows(policy, monkeypatch):
     assert asked == (["gone.example", "nas.example"] if looks else [])
     found = ["192.168.1.9:4000", "[2001:db8::9]:4000"] if looks else []
     assert got.addrs == ["192.168.1.5:1", *found]
+
+    # A sender goes by the policy its peer was opened with.
+    asked.clear()
+    dialled = []
+
+    async def connect(link, alpn):
+        dialled.extend(link.addrs)
+        raise Lost
+
+    peer = SimpleNamespace(route_policy=policy, _connect=connect)
+    asyncio.run(push(peer, link, [], text="hello"))
+    assert asked == (["gone.example", "nas.example"] if looks else [])
+    assert dialled == got.addrs

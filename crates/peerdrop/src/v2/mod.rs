@@ -59,7 +59,7 @@ mod offer;
 mod paging;
 mod progress;
 mod receive;
-mod route;
+pub(crate) mod route;
 mod send;
 pub(crate) mod serve;
 mod session;

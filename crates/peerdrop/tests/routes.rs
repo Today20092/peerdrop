@@ -1,0 +1,197 @@
+//! Each peer keeps to its route policy from before its endpoint exists (v2 §5).
+//! `scripts/route-capture.sh` checks the same from outside, on the wire.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use common::{Receiver, SOON, noise, partials, profile, routed, until};
+use iroh::endpoint::{RelayMode, presets};
+use iroh::{Endpoint, RelayMap, RelayUrl};
+use peerdrop::link::{Link, Mode};
+use peerdrop::v2::{PathKind, RoutePolicy};
+use peerdrop::{Error, FolderOptions, Node, SendOptions};
+use serde_json::Value;
+
+const POLICIES: [RoutePolicy; 4] = [
+    RoutePolicy::Auto,
+    RoutePolicy::DirectOnly,
+    RoutePolicy::LocalOnly,
+    RoutePolicy::PrivateOnly,
+];
+
+async fn node(policy: RoutePolicy) -> Node {
+    routed(None, policy).await
+}
+
+async fn receiver(policy: RoutePolicy) -> Receiver {
+    Receiver::routed(policy, true, FolderOptions::default()).await
+}
+
+fn fixture() -> Value {
+    let at = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/protocol/fixtures/routes-v2.json"
+    );
+    serde_json::from_slice(&std::fs::read(at).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn all_sixteen_pairs_keep_to_what_both_allow() {
+    let fixture = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
+    for one in POLICIES {
+        for other in POLICIES {
+            let receiver = receiver(one).await;
+            let link = receiver.link(Mode::Push, None).await;
+            let sender = node(other).await;
+            let session = sender.connect_v2(&link, SOON, Some(&profile())).await;
+            let session = session.unwrap();
+            let negotiated = session.negotiated();
+            assert_eq!(negotiated.theirs().route_policy, one);
+            assert_eq!(negotiated.ours().route_policy, other);
+            let name = |policy: RoutePolicy| serde_json::to_value(policy).unwrap();
+            let pairs = fixture["pairs"].as_array().unwrap();
+            let pair = pairs
+                .iter()
+                .find(|p| p["one"] == name(one) && p["other"] == name(other));
+            let routes = negotiated.routes();
+            for (path, key) in [
+                (PathKind::LanDirect, "lan_direct"),
+                (PathKind::OtherDirect, "other_direct"),
+                (PathKind::PrivateRelay, "private_relay"),
+                (PathKind::PublicRelay, "public_relay"),
+            ] {
+                let want = &pair.unwrap();
+                assert_eq!(routes.control_on(path), want["control_on"][key], "{key}");
+                assert_eq!(routes.payload_on(path), want["payload_on"][key], "{key}");
+            }
+            let items = peerdrop::v2::from_paths(&[dir.path().join("a.txt")]);
+            let sent = session.send(items.unwrap().items, None, SendOptions::default());
+            let sent = sent.await.unwrap();
+            assert!(sent.error.is_none() && sent.declined.is_none(), "{sent:?}");
+            assert_eq!(receiver.files(), [("a.txt".into(), b"hello".to_vec())]);
+        }
+    }
+}
+
+/// A server that counts who calls it, and answers nobody.
+async fn trap() -> (RelayUrl, Arc<AtomicUsize>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    tokio::spawn(async move {
+        while listener.accept().await.is_ok() {
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    });
+    (url.parse().unwrap(), calls)
+}
+
+#[tokio::test]
+async fn a_peer_without_relays_calls_none_that_a_link_names() {
+    let (relay, calls) = trap().await;
+    // The trap works: a peer that may use this relay calls it.
+    let map = RelayMap::from_iter([relay.clone()]);
+    let open = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Custom(map));
+    let open = open.bind().await.unwrap();
+    until("the trap was called", || calls.load(Ordering::Relaxed) > 0).await;
+    open.close().await;
+
+    let (relay, calls) = trap().await;
+    for policy in &POLICIES[1..] {
+        let receiver = receiver(RoutePolicy::Auto).await;
+        let mut link = receiver.link(Mode::Push, None).await;
+        link.relays = vec![relay.to_string()];
+        let sender = node(*policy).await;
+        let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+        // Nor later, when iroh looks for better paths.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        drop(session);
+        // Another node, as this one remembers where the receiver was.
+        link.addrs.clear();
+        let sender = node(*policy).await;
+        let failed = sender.connect_v2(&link, Duration::from_secs(1), None).await;
+        assert!(failed.is_err());
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn local_only_is_on_the_local_network_and_nowhere_else() {
+    let node = node(RoutePolicy::LocalOnly).await;
+    for at in node.endpoint().bound_sockets() {
+        let private = match at.ip() {
+            std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
+            std::net::IpAddr::V6(ip) => {
+                let tailscale = ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0];
+                (ip.is_unique_local() || ip.is_loopback()) && !tailscale
+            }
+        };
+        assert!(private, "{at}");
+    }
+    let link = Link {
+        peer: node.id(),
+        mode: Mode::Push,
+        relays: vec!["https://relay.example/".into()],
+        addrs: ["192.0.2.7:1", "100.64.0.1:1", "[fd7a:115c:a1e0::1]:1"]
+            .map(|addr| addr.parse::<SocketAddr>().unwrap())
+            .to_vec(),
+        hosts: Vec::new(),
+        token: None,
+    };
+    let start = Instant::now();
+    let failed = node.connect_v2(&link, SOON, None).await.err().unwrap();
+    assert!(matches!(failed, Error::NoRoute(_)), "{failed}");
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "before any dialling"
+    );
+}
+
+#[tokio::test]
+async fn direct_only_says_why_it_found_no_way() {
+    let node = node(RoutePolicy::DirectOnly).await;
+    let link = Link {
+        peer: common::node(None).await.id(),
+        mode: Mode::Push,
+        relays: Vec::new(),
+        addrs: vec!["192.0.2.7:1".parse().unwrap()],
+        hosts: Vec::new(),
+        token: None,
+    };
+    let failed = node.connect_v2(&link, Duration::from_secs(1), None).await;
+    let failed = failed.err().unwrap().to_string();
+    assert!(failed.contains("`direct_only` uses no relay"), "{failed}");
+}
+
+#[tokio::test]
+async fn a_lost_connection_leaves_the_unfinished_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let big = dir.path().join("big");
+    std::fs::write(&big, noise(64 << 20)).unwrap();
+    let mut receiver = receiver(RoutePolicy::LocalOnly).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let sender = node(RoutePolicy::DirectOnly).await;
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    let items = peerdrop::v2::from_paths(&[big]).unwrap().items;
+    let sending = tokio::spawn(session.send(items, None, SendOptions::default()));
+    let inbox = receiver.host.inbox.clone();
+    let size = || {
+        let parts = partials(&inbox).into_iter().map(std::fs::metadata);
+        parts.flatten().map(|m| m.len()).sum::<u64>()
+    };
+    until("some of it arrived", || size() > 0).await;
+    sender.close().await;
+    assert!(sending.await.unwrap().unwrap().error.is_some());
+    receiver.report().await;
+    assert!(size() > 0, "the unfinished file stays");
+    assert!(receiver.files().is_empty());
+}

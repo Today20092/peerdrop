@@ -7,6 +7,7 @@ use iroh::endpoint::Connection;
 use n0_future::{FuturesUnordered, StreamExt};
 
 use super::frame::{HASHING, data_deadline};
+use super::route::{Permissions, lost};
 use super::session::{Control, Quiet};
 use super::streams::{Arrived, Streams};
 use super::{Accept, AcceptItem, CancelReason, Complete, Limits, Message, Mode, Offer, paging};
@@ -16,6 +17,9 @@ use crate::receive::{Body, Cut, Destination, kept};
 use crate::wire::{FailReason, Item, ItemKind, ItemResult, Status, TRAILER};
 
 pub(crate) struct Run<'a> {
+    pub(crate) conn: &'a Connection,
+    /// What both policies allow.
+    pub(crate) routes: Permissions,
     pub(crate) control: &'a mut Control,
     pub(crate) streams: &'a mut Streams,
     pub(crate) offer: &'a Offer,
@@ -211,6 +215,9 @@ impl<'a> Run<'a> {
         let total = total.sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
         let stop = Canceller::default();
+        let (conn, routes) = (self.conn, self.routes);
+        let lost = lost(conn, |path| routes.payload_on(path));
+        tokio::pin!(lost);
         let mut stopped = None;
         let mut jobs = FuturesUnordered::new();
         // What each running stream moves, and each one that starts or ends,
@@ -225,6 +232,7 @@ impl<'a> Run<'a> {
                 return stopped;
             }
             let now = tokio::select! {
+                error = &mut lost, if open => Stop::Lost(error),
                 arrived = self.streams.next(), if open => match arrived {
                     Ok(arrived) => {
                         turns += 1;

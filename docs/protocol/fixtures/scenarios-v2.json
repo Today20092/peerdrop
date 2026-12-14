@@ -133,10 +133,15 @@
    {"on": "a", "say": {"type": "offer", "transfer_id": "t1", "items": [{"id": "1", "kind": "file", "path": "a.txt", "size": 5}]}},
    {"on": "a", "closed": 1},
    {"asked": 1}]},
-  {"name": "a_policy_this_peer_cannot_keep", "role": "acceptor", "rule": "§5.2", "setup": {}, "steps": [
+  {"name": "a_sender_that_allows_only_private_relays", "role": "acceptor", "rule": "§5.2", "setup": {}, "steps": [
    {"on": "a", "connect": true},
    {"on": "a", "say": {"type": "hello", "protocol": 2, "capabilities": [], "limits": {"max_control_bytes": 65536, "max_list_bytes": 2097152, "max_items_per_page": 10000, "max_total_items": 10000, "max_concurrent_streams": 4, "max_path_bytes": 1024}, "route_policy": "private_only"}},
-   {"on": "a", "hear": {"type": "decline", "reason": "route_policy", "transfer_id": null}}]},
+   {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}},
+   {"on": "a", "say": {"type": "offer", "transfer_id": "t1", "items": [{"id": "1", "kind": "file", "path": "a.txt", "size": 5}]}},
+   {"on": "a", "hear": {"type": "accept", "transfer_id": "t1", "items": [{"id": "1", "offset": null}]}},
+   {"on": "a", "stream": {"transfer_id": "t1", "item": "1", "content": {"text": "hello"}}},
+   {"on": "a", "hear": {"type": "complete", "transfer_id": "t1", "items": [{"id": "1", "status": "saved", "reason": null}]}},
+   {"files": {"a.txt": {"text": "hello"}}}]},
   {"name": "a_sender_that_stays_on_the_local_network", "role": "acceptor", "rule": "§5.2", "setup": {}, "steps": [
    {"on": "a", "connect": true},
    {"on": "a", "say": {"type": "hello", "protocol": 2, "capabilities": [], "limits": {"max_control_bytes": 65536, "max_list_bytes": 2097152, "max_items_per_page": 10000, "max_total_items": 10000, "max_concurrent_streams": 4, "max_path_bytes": 1024}, "route_policy": "local_only"}},
@@ -1122,12 +1127,16 @@
    {"on": "a", "say": {"type": "decline", "reason": "busy"}},
    {"on": "a", "closed": 0},
    {"report": {"items": {"a.txt": "not_delivered"}, "declined": "busy"}}]},
-  {"name": "a_receiver_whose_policy_this_peer_cannot_keep", "role": "initiator", "rule": "§5.2", "setup": {"files": {"a.txt": {"text": "hello"}, "big": {"pattern": 300000}, "empty": {"text": ""}}}, "steps": [
+  {"name": "a_receiver_that_allows_only_private_relays", "role": "initiator", "rule": "§5.2", "setup": {"files": {"a.txt": {"text": "hello"}, "big": {"pattern": 300000}, "empty": {"text": ""}}}, "steps": [
    {"start": {"send": ["a.txt"]}},
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto"}},
    {"on": "a", "say": {"type": "hello", "protocol": 2, "capabilities": [], "limits": {"max_control_bytes": 65536, "max_list_bytes": 2097152, "max_items_per_page": 10000, "max_total_items": 10000, "max_concurrent_streams": 4, "max_path_bytes": 1024}, "route_policy": "private_only"}},
+   {"on": "a", "hear": {"type": "offer", "transfer_id": "$t", "auth": null, "manifest": null, "items": [{"id": "$i", "kind": "file", "path": "a.txt", "size": 5}]}},
+   {"on": "a", "say": {"type": "accept", "transfer_id": "$t", "items": [{"id": "$i"}]}},
+   {"on": "a", "receive": {"transfer_id": "$t", "item": "$i", "content": {"text": "hello"}}},
+   {"on": "a", "say": {"type": "complete", "transfer_id": "$t", "items": [{"id": "$i", "status": "saved"}]}},
    {"on": "a", "closed": 0},
-   {"report": {"items": {"a.txt": "not_delivered"}}}]},
+   {"report": {"items": {"a.txt": "saved"}}}]},
   {"name": "a_file_over_the_receivers_cap", "role": "initiator", "rule": "§4.5", "setup": {"files": {"a.txt": {"text": "hello"}, "big": {"pattern": 300000}, "empty": {"text": ""}}}, "steps": [
    {"start": {"send": ["a.txt"]}},
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto"}},

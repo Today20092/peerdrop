@@ -46,8 +46,7 @@ async def push(
     conn = others = None
     code = frames.DONE
     try:
-        policy = hello.ours(about)["route_policy"]
-        reachable = await links.reachable(link, route.POLICIES[policy])
+        reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
         conn = await peer._connect(reachable, frames.ALPN)
         sending.conn, sending.control = conn, Control(await conn.open_bi())
         others = asyncio.create_task(refuse_others(conn))
@@ -124,15 +123,13 @@ class Sending:
         self.writing = False  # whether a frame of the offer is on its way out
 
     async def greet(self, link, about):
-        ours = hello.ours(about)
+        ours = hello.ours(about, self.peer.route_policy)
         await self.control.say(ours)
         theirs = await self.control.hear(frames.FIRST_MESSAGE)
         if theirs["type"] == "decline" and "transfer_id" not in theirs:
             raise Declined(theirs["reason"])
         if theirs["type"] != "hello":
             raise Malformed("no hello")
-        if not route.honoured(theirs["route_policy"]):
-            raise Unsupported(NO_ROUTE)
         self.negotiated = Negotiated(self.conn.remote_id().to_bytes().hex(), ours, theirs)
         routes = self.negotiated.routes
         if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
@@ -301,10 +298,14 @@ class Sending:
                     waits = {"late": asyncio.sleep(max(0, deadline - time.monotonic()))}
                 else:
                     waits = {
+                        "no_route": route.lost(self.conn, self.negotiated.routes.payload_on),
                         "stopped": self.peer.cancelled.wait(),
                         "late": stands_still(lambda: self.moved, frames.NO_CHANGE),
                     }
                 who, over = await race(word=self._word(), **waits)
+                if who == "no_route":
+                    self.error = NO_ROUTE
+                    return
                 if who == "late":
                     self.error = "timeout"
                 if who == "late" or over is True and who == "word":

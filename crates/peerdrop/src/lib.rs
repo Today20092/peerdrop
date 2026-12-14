@@ -16,6 +16,8 @@ mod delivery;
 mod dir;
 #[cfg(not(target_family = "wasm"))]
 mod folder;
+#[cfg(not(target_family = "wasm"))]
+mod lan;
 pub mod link;
 #[cfg(not(target_family = "wasm"))]
 pub mod nearby;
