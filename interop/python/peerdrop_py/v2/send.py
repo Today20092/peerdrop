@@ -17,12 +17,10 @@ from ..rules import Declined, Lost, Malformed
 from . import answers, capability, frames, hello, meet, pake, route
 from . import link as links
 from .data import Header
-from .negotiated import Negotiated, Unsupported
+from .negotiated import NO_ROUTE, Unsupported, greet
 from .offer import over_a_cap
 from .pause import CROSSING, EVERY, Board, Stop, Stops, Told, heard
 from .session import Control, race, refuse_others, stands_still
-
-NO_ROUTE = "no route that both devices allow"
 
 
 async def push(
@@ -58,6 +56,7 @@ async def push(
             )
         reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
         conn = await peer._connect(reachable, frames.ALPN)
+        sending.paired = peer.trust.paired(link.peer)
         sending.conn, sending.control = conn, Control(await conn.open_bi())
         others = asyncio.create_task(refuse_others(conn))
         await sending.greet(link, about)
@@ -123,6 +122,7 @@ class Sending:
         self.transfer = offer["transfer_id"]
         self.conn = self.control = self.declined = self.error = None
         self.code = self.w = self.number = None
+        self.paired = None  # what is kept of the other peer; unpairing it stops this
         self.whole = {}  # each accepted item, and whether it was sent to its end
         self.results = {}
         self.wishes, self.seen = peer._wishes(), 0  # what this side's person stops
@@ -138,16 +138,8 @@ class Sending:
         ours = hello.ours(about, self.peer.route_policy)
         if self.code:
             ours = meet.greeting(ours)
-        await self.control.say(ours)
-        theirs = await self.control.hear(frames.FIRST_MESSAGE)
-        if theirs["type"] == "decline" and "transfer_id" not in theirs:
-            raise Declined(theirs["reason"])
-        if theirs["type"] != "hello":
-            raise Malformed("no hello")
-        self.negotiated = Negotiated(self.conn.remote_id().to_bytes().hex(), ours, theirs)
+        self.negotiated = await greet(self.conn, self.control, ours)
         routes = self.negotiated.routes
-        if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
-            raise Unsupported(NO_ROUTE)
         if self.code:
             self.negotiated.require(capability.X_SHORT_CODE)
             them, codes = self.negotiated.peer_id, self.peer.codes
@@ -176,7 +168,7 @@ class Sending:
         await self.control.say(self.offer)
         who, answer = await race(
             answer=self._answer(),
-            user_cancelled=self.peer.cancelled.wait(),
+            user_cancelled=self.peer.stopped(self.paired),
             timeout=self._no_answer(),
         )
         if who != "answer":
@@ -270,6 +262,7 @@ class Sending:
         quiet = asyncio.create_task(stands_still(
             lambda: (self.moved, self.board.changes, self.told.total), lambda: frames.NO_CHANGE
         ))  # fmt: skip
+        unpaired = asyncio.create_task(self.peer._cancel_unpaired(self.paired, self.wishes))
         deadline = None
         try:
             while True:
@@ -300,9 +293,9 @@ class Sending:
                     deadline = time.monotonic() + frames.LAST_WORD
         finally:
             await end_jobs(jobs)
-            for task in (no_route, quiet):
+            for task in (no_route, quiet, unpaired):
                 task.cancel()
-            await asyncio.gather(no_route, quiet, return_exceptions=True)
+            await asyncio.gather(no_route, quiet, unpaired, return_exceptions=True)
 
     async def _wish(self, stopping) -> bool:
         """Does what this side's person wants next. False if that ends the connection."""

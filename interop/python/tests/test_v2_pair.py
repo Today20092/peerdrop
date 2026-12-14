@@ -1,0 +1,298 @@
+"""Pairing (§11.3): the scenarios of pairing-v2.json, which the Rust crate plays too, and what a peer
+that breaks the rules gets."""
+
+import asyncio
+import gc
+import json
+import os
+
+import pytest
+from peerdrop_py import rules
+from peerdrop_py.peer import Peer
+from peerdrop_py.rules import Declined, Malformed
+from peerdrop_py.v2 import capability, frames, hello, meet, messages
+from peerdrop_py.v2.identity import fingerprint
+from peerdrop_py.v2.negotiated import Unsupported
+from peerdrop_py.v2.pair import pair, probe
+from peerdrop_py.v2.send import push
+from peerdrop_py.v2.session import Control
+from peerdrop_py.v2.trust import KeyChanged
+from test_fixtures import FOLDER, cases
+from test_peer import run
+
+ALL = json.loads((FOLDER / "pairing-v2.json").read_text("utf-8"))
+FOR = capability.X_PAKE_PAIR
+OURS = hello.frame_limits(hello.OURS)
+
+
+async def until(done):
+    async with asyncio.timeout(20):
+        while not done():
+            await asyncio.sleep(0.01)
+
+
+class Device:
+    """An app that hides from strangers and takes nothing from them, and its person."""
+
+    def __init__(self, name, home):
+        self.name, self.home = name, home
+        self.about = {"app": "test", "device_name": name}
+        self.answers = {}  # id of the other peer -> what the person says to a pairing
+        self.requests, self.asked, self.to_offers = [], [], "yes"
+
+    async def start(self):
+        self.peer = peer = await Peer.open(self.home / "home", True)
+        peer.inbox, peer.contacts_only, peer.about = self.home / "in", True, self.about
+        peer.ask, peer.confirm = self._ask, self._confirm
+        self.serving = asyncio.create_task(peer.serve())
+        return self
+
+    async def stop(self):
+        self.serving.cancel()
+        await asyncio.gather(self.serving, *self.peer.serving, return_exceptions=True)
+        await self.peer.endpoint.close()
+
+    async def _ask(self, offer):
+        self.asked.append(offer)
+        if self.to_offers == "waits":
+            await asyncio.Event().wait()
+        return self.to_offers == "yes"
+
+    async def _confirm(self, request):
+        self.requests.append(request)
+        return self.answers[request["peer"]]
+
+    @property
+    def link(self):
+        return rules.Link(
+            self.peer.id, "push", [], self.peer.endpoint.addr().direct_addresses(), None
+        )
+
+    def trusts(self):
+        return {r["peer"] for r in self.peer.trust.peers() if r["trust"] == "paired"}
+
+    def files(self):
+        inbox = self.home / "in"
+        return [f for f in inbox.rglob("*") if f.is_file() and rules.PARTIALS not in f.parts]
+
+    def partial(self):
+        folder = self.home / "in" / rules.PARTIALS
+        return any(f.stat().st_size for f in folder.glob("**/*") if f.is_file())
+
+
+def answer(step, who):
+    says = step.get("says", {}).get(who, "yes")
+    if says == "no":
+        return None
+    return {"label": step.get("label", {}).get(who), "replace": says == "replace"}
+
+
+class Play:
+    def __init__(self, home):
+        self.home, self.devices, self.ids, self.all = home, {}, {}, []
+
+    async def add(self, who, name):
+        device = await Device(name, self.home / str(len(self.all))).start()
+        self.all.append(device)
+        self.devices[who], self.ids[who] = device, device.peer.id
+
+    async def step(self, step):
+        await getattr(self, step["do"])(**{k: v for k, v in step.items() if k != "do"}, step=step)
+
+    async def pair(self, who, ends, step, warned=(), **_):
+        to = self.devices[step["with"]]
+        assert await self._pair(step) == ends
+        if ends != "key_changed":
+            request = to.requests[-1] if to.requests else {"peer": None}
+            got = request["peer"] == self.ids[who] and bool(request["key_changed"])
+            assert got == (step["with"] in warned), "the warning"
+
+    async def _pair(self, step, code=None):
+        """Plays both sides and both people. Returns how it ended for the one who started."""
+        one, to = self.devices[step["who"]], self.devices[step["with"]]
+        by_code = step["by"] == "code"
+        to.peer.pairing = step["by"]
+        to.answers[one.peer.id] = answer(step, step["with"])
+        code = (code or to.peer.codes.open(FOR, 60)) if by_code else None
+        ours, numbers = answer(step, step["who"]), []
+
+        async def confirm(number, print_):
+            assert print_ == fingerprint(to.peer.id)
+            numbers.append(number)
+            return ours
+
+        try:
+            async with asyncio.timeout(20):
+                record = await pair(one.peer, to.link, confirm, code)
+        except Declined:
+            ended = "declined"
+        except KeyChanged:
+            ended = "key_changed"
+        else:
+            ended = "paired"
+            assert record["peer"] == to.peer.id
+            assert record["label"] == (ours["label"] or to.name)
+        if ours and numbers:
+            request = next(r for r in reversed(to.requests) if r["peer"] == one.peer.id)
+            assert request["number"] == numbers[0], "both see one number"
+            assert bool(numbers[0]) == by_code
+            assert request["claims"]["device_name"] == one.name
+            assert request["fingerprint"] == fingerprint(one.peer.id)
+        return ended
+
+    async def at_once(self, steps, step, wins=None, one_code=False):
+        code = self.devices[steps[0]["with"]].peer.codes.open(FOR, 60) if one_code else None
+        ended = await asyncio.gather(*(self._pair(one, code) for one in steps))
+        assert ended.count("paired") == (len(steps) if wins is None else wins), ended
+
+    async def probe(self, who, of, hears, step):
+        one, other = self.devices[who].peer, self.devices[of]
+        trusted = one.trust.paired(other.peer.id)
+        # Trusted ones are found with what was kept of them.
+        found = await probe(one, one.trust.link(other.peer.id) if trusted else other.link)
+        assert (found and found["device_name"]) == (other.name if hears == "profile" else None)
+
+    async def offer(self, who, to, ends, asked, says, step, during=None):
+        one, other = self.devices[who], self.devices[to]
+        other.to_offers, before = says, len(other.asked)
+        link = other.link
+        if ends == "not_paired":
+            with pytest.raises(ValueError, match="not paired"):
+                one.peer.trust.link(other.peer.id)
+            return
+        if one.peer.trust.paired(other.peer.id):
+            link = one.peer.trust.link(other.peer.id)
+        if not during:
+            out = await push(one.peer, link, text="hello", about=one.about)
+        else:
+            reader, writer = os.pipe()
+            os.write(writer, b"x" * 4000)  # and then it says nothing more
+            pipe = open(reader, "rb", buffering=0)
+            sending = asyncio.create_task(
+                push(one.peer, link, pipe=("endless", pipe), about=one.about)
+            )
+            await until(lambda: len(other.asked) > before and (says != "yes" or other.partial()))
+            await self.step(during)
+            async with asyncio.timeout(20):
+                out = await sending
+            os.close(writer)
+        statuses = {i["status"] for i in out["items"]}
+        ended = out.get("declined") or ("cancelled" if out["cancelled"] else statuses.pop())
+        assert ended == ends, out
+        assert (len(other.asked) > before) == asked
+
+    async def trusts(self, step, who=None, count=None):
+        for one, peers in (who or {}).items():
+            assert self.devices[one].trusts() == {self.ids[p] for p in peers}, one
+        for one, number in (count or {}).items():
+            assert len(self.devices[one].trusts()) == number, one
+
+    async def unpair(self, who, of, step):
+        assert self.devices[who].peer.trust.unpair(self.ids[of])
+
+    async def new_key(self, who, step):
+        self.ids[f"old {who}"] = self.ids[who]
+        await self.add(who, self.devices[who].name)
+
+    async def restart(self, who, step):
+        device = self.devices[who]
+        port_file = device.home / "home" / "port"
+        port = port_file.read_text()
+        async with asyncio.timeout(20):
+            while True:
+                await device.stop()
+                del device.peer
+                gc.collect()  # the old endpoint holds its port until it is gone
+                await asyncio.sleep(0.05)
+                port_file.write_text(port)
+                await device.start()
+                if port_file.read_text() == port:
+                    return
+
+    async def files(self, who, step):
+        for one, number in who.items():
+            assert len(self.devices[one].files()) == number, one
+
+
+@cases(ALL["scenarios"])
+def test_scenarios(case, tmp_path):
+    async def go():
+        play = Play(tmp_path)
+        try:
+            for who, name in ALL["names"].items():
+                await play.add(who, name)
+            for step in case["steps"]:
+                await play.step(step)
+        finally:
+            for device in play.all:
+                await device.stop()
+
+    run(go())
+
+
+def test_messages():
+    def read(message):
+        return messages.decode(json.dumps(message).encode(), OURS)
+
+    for case in ALL["messages"]["valid"]:
+        assert read(case["message"]) == case["message"]
+    for case in ALL["messages"]["malformed"]:
+        with pytest.raises(Malformed):
+            read(case["message"])
+
+
+def test_nobody_gets_around_the_switch_or_the_code(tmp_path):
+    async def go():
+        host, guest = [await Device(n, tmp_path / n).start() for n in ("host", "guest")]
+
+        async def answer_to(said):
+            conn = await guest.peer._connect(host.link, frames.ALPN)
+            control = Control(await conn.open_bi())
+            try:
+                for message in (meet.greeting(hello.ours(), FOR), said):
+                    await control.say(message)
+                    heard = await control.hear(10)
+                return heard
+            except rules.Lost:
+                return None
+            finally:
+                control.drop()
+                conn.close(0, b"")
+
+        async def yes(*_):
+            return {}
+
+        bare = {"type": "x-pair", "device_name": "b"}
+        assert await answer_to(bare) is None  # it is off
+        host.peer.pairing = "code"
+        assert await answer_to(bare) == {"type": "decline", "reason": "unauthorized"}
+        code = host.peer.codes.open(FOR, 60)
+        host.peer.pairing = None  # its codes end with the switch, too
+        with pytest.raises(Unsupported, match=FOR):
+            await pair(guest.peer, host.link, yes, code)
+        assert not host.requests and not host.trusts() and not guest.trusts()
+        await host.stop()
+        await guest.stop()
+
+    run(go())
+
+
+def test_an_unpaired_peer_stays_out_where_strangers_may_ask(tmp_path):
+    async def go():
+        host, guest = [await Device(n, tmp_path / n).start() for n in ("host", "guest")]
+        host.peer.contacts_only = False
+        record = host.peer.trust.pin(guest.peer.id, [], "guest")
+        assert host.peer.trust.unpair(record["peer"]) and not host.peer.trust.unpair(record["peer"])
+        assert (await push(guest.peer, host.link, text="hi"))["declined"] == "unauthorized"
+        assert (await guest.peer.push(host.link, [], text="hi"))["declined"] == "unauthorized"
+        assert not host.asked
+        assert await probe(guest.peer, host.link) is None
+        stranger = await Device("stranger", tmp_path / "stranger").start()
+        assert await probe(stranger.peer, host.link)
+        await stranger.stop()
+        known = host.peer.trust.peer(guest.peer.id)
+        assert known["trust"] == "revoked" and known["revoked"] >= known["paired"]
+        await host.stop()
+        await guest.stop()
+
+    run(go())

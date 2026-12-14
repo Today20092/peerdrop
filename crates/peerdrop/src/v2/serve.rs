@@ -12,10 +12,10 @@ use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
 use super::{
-    Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, Refused, RefusedReason,
-    capability, meet,
+    Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, PairBy, PairedPeer, Refused,
+    RefusedReason, Trust, capability, meet, pair,
 };
-use crate::control::{Cancel, Error, Events, REPLY_TIMEOUT, follow};
+use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::delivery::{Key, Record, Side};
 use crate::receive::{ReceiveReport, Received};
 use crate::serve::{Accepted, Host, Incoming, PROMPT, Slot, TURN, find_local_path};
@@ -155,6 +155,10 @@ impl Serving<'_> {
         if self.host.short_code() {
             ours.capabilities.push(capability::X_SHORT_CODE.into());
         }
+        let pairing = self.host.pairing();
+        if pairing.is_some() {
+            ours.capabilities.push(capability::X_PAKE_PAIR.into());
+        }
         ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
@@ -167,19 +171,49 @@ impl Serving<'_> {
         let mut seen = HashSet::new();
         let mut last = None;
         // Only the first thing after the `hello`s, and once.
-        let mut may_meet = negotiated.has(capability::X_SHORT_CODE);
+        let may_pair = negotiated.has(capability::X_PAKE_PAIR);
+        let mut may_meet = may_pair || negotiated.has(capability::X_SHORT_CODE);
+        let questions = self.slot.questions();
         while seen.len() < OFFERS {
             let first = std::mem::take(&mut may_meet);
             let offer = match self.control.reply().await {
                 Ok(Message::PakeShare(share)) if first => {
                     let state = self.host.state();
                     let met = meet::answer(&negotiated, self.me, self.control, state, &share);
-                    self.number = met.await?;
-                    if self.number.is_none() {
+                    let Some((extension, number)) = met.await? else {
+                        return self.decline(None, DeclineReason::Unauthorized).await;
+                    };
+                    self.slot.keep();
+                    if extension == capability::X_PAKE_PAIR {
+                        let number = Some(number);
+                        return pair::answer(
+                            self.conn,
+                            self.control,
+                            self.host,
+                            questions,
+                            number,
+                            None,
+                        )
+                        .await;
+                    }
+                    self.number = Some(number);
+                    continue;
+                }
+                Ok(Message::Pair(theirs)) if first && may_pair => {
+                    // Where a code is asked for, nobody gets around it.
+                    if pairing != Some(PairBy::Qr) {
                         return self.decline(None, DeclineReason::Unauthorized).await;
                     }
-                    self.slot.keep();
-                    continue;
+                    let theirs = Some(theirs);
+                    return pair::answer(
+                        self.conn,
+                        self.control,
+                        self.host,
+                        questions,
+                        None,
+                        theirs,
+                    )
+                    .await;
                 }
                 Ok(Message::Offer(offer)) => offer,
                 // Late word on the offer that was just declined (§6.2).
@@ -209,7 +243,13 @@ impl Serving<'_> {
     async fn probe(&mut self) -> Result<(), Error> {
         let nearby = find_local_path(&mut self.nearby).await;
         let peer = self.conn.remote_id().to_string();
-        let answer = match self.host.profile(&peer, nearby) {
+        // One that was unpaired is kept out, also where a stranger is not.
+        let trusted = self.host.state().peer(&peer)?;
+        let shown = match trusted.is_some_and(|p| p.trust == Trust::Revoked) {
+            true => None,
+            false => self.host.profile(&peer, nearby),
+        };
+        let answer = match shown {
             Some(profile) => Message::Profile(Hello::ours(Some(&profile)).into()),
             None => Message::Refused(Refused {
                 reason: RefusedReason::NotDiscoverable,
@@ -257,6 +297,16 @@ impl Serving<'_> {
         let peer = negotiated.peer().to_string();
         // One attempt at a delivery runs at a time (§9.4).
         let state = self.host.state().clone();
+        let trusted = state.peer(&peer)?;
+        let revoked = |p: &PairedPeer| p.trust == Trust::Revoked;
+        if trusted.as_ref().is_some_and(revoked) && self.number.is_none() {
+            return Ok(Handled::Declined(DeclineReason::Unauthorized));
+        }
+        let paired = trusted.filter(|p| !revoked(p));
+        if paired.is_some() {
+            // Strangers can't push it out.
+            self.slot.keep();
+        }
         let key = Key::new(Side::Receiver, &peer, offer.delivery());
         let Some(_turn) = state.attempt(&key, TURN).await else {
             return Ok(Handled::Declined(DeclineReason::Busy));
@@ -286,13 +336,14 @@ impl Serving<'_> {
         let accepted = if take.is_empty() {
             None
         } else {
-            // One whose offer was taken before is no stranger.
-            let stranger = known.is_none() && self.number.is_none();
+            // One who is known here, in any way, is no stranger.
+            let stranger = known.is_none() && self.number.is_none() && paired.is_none();
             let question = match self.slot.questions().ask(stranger) {
                 Ok(question) => question,
                 Err(reason) => return Ok(Handled::Declined(reason)),
             };
-            let asked = self.take(offer, negotiated, &mut take, &here).await?;
+            let taking = self.take(offer, negotiated, &mut take, &here, paired.as_ref());
+            let asked = taking.await?;
             drop(question);
             match asked {
                 Asked::Yes(accepted) => Some(accepted),
@@ -307,6 +358,7 @@ impl Serving<'_> {
             Some(accepted) => (accepted.cancel.clone(), accepted.events.clone()),
             None => (Cancel::never(), Events::default()),
         };
+        let canceller = Canceller::default();
         let told = events.clone();
         let running = Run {
             conn: self.conn,
@@ -320,11 +372,13 @@ impl Serving<'_> {
             destination: accepted.as_ref().map(|a| &*a.destination),
             journal: &mut journal,
             resume: known.is_some(),
-            cancel,
+            cancel: canceller.token(),
             events,
         }
         .go();
-        let (outcome, path) = follow(self.conn, &told, running).await;
+        let running = Box::pin(follow(self.conn, &told, running));
+        let unpaired = state.unpaired(paired.as_ref());
+        let (outcome, path) = unless(&cancel, unpaired, &canceller, running).await;
         // Saved, remembered, then told (§9.3).
         let written = journal.write();
         let results = here.results(offer, outcome.results);
@@ -360,10 +414,15 @@ impl Serving<'_> {
         negotiated: &Negotiated,
         take: &mut Vec<wire::Item>,
         here: &Here,
+        paired: Option<&PairedPeer>,
     ) -> Result<Asked, Error> {
+        let peer = negotiated.peer().to_string();
+        let name = negotiated.labels().device_name.unwrap_or_default();
         let nearby = find_local_path(&mut self.nearby).await;
         let incoming = Incoming {
-            peer: negotiated.peer().to_string(),
+            key_changed: self.host.state().key_changed(&name, &peer)?,
+            paired: paired.cloned(),
+            peer,
             sender: negotiated.labels().into(),
             delivery_id: offer.delivery().to_owned(),
             items: take.clone(),
@@ -373,7 +432,7 @@ impl Serving<'_> {
             conn: self.conn.clone(),
             nearby,
         };
-        let accepted = match self.ask(offer, incoming).await? {
+        let accepted = match self.ask(offer, incoming, paired).await? {
             Asked::Yes(accepted) => accepted,
             no => return Ok(no),
         };
@@ -390,8 +449,17 @@ impl Serving<'_> {
         Ok(Asked::Yes(accepted))
     }
 
-    /// Waits for the host's answer, unless the peer gives up first.
-    async fn ask(&mut self, offer: &Offer, incoming: Incoming) -> Result<Asked, Error> {
+    /// Waits for the host's answer, unless the peer gives up first or is
+    /// unpaired.
+    async fn ask(
+        &mut self,
+        offer: &Offer,
+        incoming: Incoming,
+        paired: Option<&PairedPeer>,
+    ) -> Result<Asked, Error> {
+        let state = self.host.state().clone();
+        let unpaired = state.unpaired(paired);
+        tokio::pin!(unpaired);
         let mut asking = self.host.incoming(incoming);
         let patience = n0_future::time::sleep(PROMPT);
         tokio::pin!(patience);
@@ -417,6 +485,7 @@ impl Serving<'_> {
                     Err(error) if broken(&error) => return Err(error),
                     Err(_) => return Ok(Asked::Withdrawn),
                 },
+                () = &mut unpaired => return Ok(Asked::No(DeclineReason::Unauthorized)),
                 answer = &mut asking => return Ok(match answer {
                     Ok(accepted) => Asked::Yes(accepted),
                     Err(reason) => Asked::No(reason),

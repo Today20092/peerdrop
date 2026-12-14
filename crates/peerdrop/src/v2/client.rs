@@ -1,5 +1,6 @@
 //! The side that connects.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::endpoint::Connection;
@@ -7,11 +8,13 @@ use iroh::endpoint::Connection;
 use super::route::{CONTROL_PATH, Ours, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
-use super::{Close, Code, Hello, Item, Message, Negotiated, Offer, PathKind, capability, meet};
+use super::{
+    Close, Code, Hello, Item, Message, Negotiated, Offer, PairedPeer, PathKind, capability, meet,
+};
 #[cfg(not(target_family = "wasm"))]
 use crate::client::Probed;
 use crate::client::SendOptions;
-use crate::control::{Error, follow};
+use crate::control::{Canceller, Error, follow, unless};
 use crate::send::{Outgoing, SendReport, sources};
 use crate::state::State;
 use crate::token::{Secret, new_id};
@@ -25,6 +28,8 @@ pub struct Session {
     negotiated: Negotiated,
     ours: Ours,
     number: Option<String>,
+    /// Unpairing this peer stops the transfer.
+    paired: Option<(Arc<State>, PairedPeer)>,
 }
 
 impl Session {
@@ -50,6 +55,7 @@ impl Session {
                 negotiated,
                 ours: route,
                 number: None,
+                paired: None,
             }),
             Err(error) => Err(close(&conn, error)),
         }
@@ -85,9 +91,17 @@ impl Session {
                 negotiated,
                 ours: route,
                 number: Some(number),
+                paired: None,
             }),
             Err(error) => Err(close(&conn, error)),
         }
+    }
+
+    /// Ends with the trust in `peer`, as `state` has it.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn with_trust(mut self, state: &Arc<State>, peer: PairedPeer) -> Self {
+        self.paired = Some((state.clone(), peer));
+        self
     }
 
     /// The number, such as `064-096`, that both devices show after they met by
@@ -123,6 +137,7 @@ impl Session {
             Ok(offer) => offer,
             Err(error) => return Err(close(&self.conn, error)),
         };
+        let canceller = Canceller::default();
         let events = options.events.clone();
         let running = Run {
             conn: &self.conn,
@@ -134,11 +149,18 @@ impl Session {
             ours: &self.ours,
             retry: options.delivery_id.is_some(),
             answer_within: options.answer_within,
-            cancel: options.cancel,
+            cancel: canceller.token(),
             events: options.events,
         }
         .go();
-        let running = follow(&self.conn, &events, running);
+        let running = Box::pin(follow(&self.conn, &events, running));
+        let unpaired = async {
+            match &self.paired {
+                Some((state, peer)) => state.unpaired(Some(peer)).await,
+                None => std::future::pending().await,
+            }
+        };
+        let running = unless(&options.cancel, unpaired, &canceller, running);
         let (mut report, path) = alone(&self.conn, running).await;
         report.path = path;
         match &report.error {
@@ -197,7 +219,7 @@ pub(crate) async fn probe(conn: &Connection) -> Result<Option<Probed>, Error> {
     Ok(answer)
 }
 
-async fn greet(
+pub(super) async fn greet(
     conn: &Connection,
     mut hello: Hello,
     ours: &Ours,
@@ -238,7 +260,7 @@ async fn route(
 }
 
 /// Ends the connection for `error`, and returns it.
-fn close(conn: &Connection, error: Error) -> Error {
+pub(super) fn close(conn: &Connection, error: Error) -> Error {
     if broken(&error) {
         protocol_error(conn);
     } else {

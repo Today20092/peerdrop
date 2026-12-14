@@ -1,0 +1,292 @@
+//! Pairing (§11.3): two people let their devices know each other from now on.
+//! The devices first prove who they are, by spoken code (`meet`) or by a link
+//! that one person scanned from the other's screen. Then each person says yes.
+//!
+//! Experimental, like the cryptography behind the code.
+
+use std::time::Duration;
+
+use iroh::endpoint::Connection;
+use serde::{Deserialize, Serialize};
+
+use super::client::{close, greet};
+use super::hello::described;
+use super::meet;
+use super::route::Ours;
+use super::session::{Control, alone};
+use super::trust::{PairAs, PairedPeer};
+use super::{Close, Code, Decline, Hello, Labels, Message, capability, fingerprint};
+use crate::control::Error;
+use crate::link::{Link, Mode};
+use crate::serve::{Host, PROMPT, Questions};
+use crate::state::State;
+use crate::wire::{DeclineReason, Profile};
+
+/// `x-pair`: this side's person said yes. Only now it says its name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pair {
+    /// The four labels are for people, and prove nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_kind: Option<String>,
+}
+
+impl Pair {
+    fn ours(profile: &Profile) -> Message {
+        let hello = Hello::ours(Some(profile));
+        Message::Pair(Self {
+            app: hello.app,
+            app_version: hello.app_version,
+            device_name: hello.device_name,
+            device_kind: hello.device_kind,
+        })
+    }
+
+    fn labels(&self) -> Labels {
+        let names = [&self.app, &self.app_version, &self.device_name];
+        Labels::shown(names, self.device_kind.as_deref())
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        let names = [&self.app, &self.app_version, &self.device_name];
+        described(names, self.device_kind.as_ref(), &[])
+    }
+}
+
+/// How a host lets others pair with it at the moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairBy {
+    /// Only with a code of [`State::open_code`] for `x-pake-pair`.
+    Code,
+    /// With the link that it shows as a QR code ([`link::qr`](super::link::qr)).
+    /// Its person has to compare the other device's fingerprint.
+    Qr,
+}
+
+/// Another peer's wish to pair, whose person said yes already.
+#[derive(Debug, Clone)]
+pub struct PairRequest {
+    /// Its id, as the transport proved it.
+    pub peer: String,
+    /// Without a `number`, the person has to compare this with what the other
+    /// device shows as its own.
+    pub fingerprint: String,
+    /// What it calls itself. Not proven.
+    pub claims: Labels,
+    /// The number that both devices show, if they met by code. The person has
+    /// to compare it.
+    pub number: Option<String>,
+    /// A paired peer that has this name with another key. Warn the person:
+    /// [`PairAs`] needs another `label`, or `replace`, or nothing is paired.
+    pub key_changed: Option<PairedPeer>,
+}
+
+/// A pairing this side started. The other peer is the one that the code or the
+/// link said, and nobody is trusted yet.
+pub struct Pairing {
+    conn: Connection,
+    control: Control,
+    link: Link,
+    number: Option<String>,
+}
+
+impl Pairing {
+    /// `link` leads to the other peer. Without a `code` it has to come from the
+    /// screen of that peer. `me` is this endpoint's own id.
+    pub(crate) async fn open(
+        conn: Connection,
+        me: &str,
+        link: &Link,
+        state: &State,
+        code: Option<&Code>,
+        route: Ours,
+    ) -> Result<Self, Error> {
+        let mut ours = Hello::ours(None);
+        ours.capabilities.push(capability::X_PAKE_PAIR.into());
+        let meeting = async {
+            let (mut control, negotiated) = greet(&conn, ours, &route).await?;
+            negotiated.require(capability::X_PAKE_PAIR)?;
+            let Some(code) = code else {
+                return Ok((control, None));
+            };
+            let password = code.password(capability::X_PAKE_PAIR);
+            let slot = code.slot();
+            let number = meet::join(&conn, me, &mut control, state, slot, password).await?;
+            Ok((control, Some(number)))
+        };
+        match alone(&conn, meeting).await {
+            Ok((control, number)) => Ok(Self {
+                control,
+                link: link.clone(),
+                number,
+                conn,
+            }),
+            Err(error) => Err(close(&conn, error)),
+        }
+    }
+
+    /// The number that both devices show after they met by code. The person has
+    /// to see the same one there before [`confirm`](Self::confirm).
+    #[must_use]
+    pub fn number(&self) -> Option<&str> {
+        self.number.as_deref()
+    }
+
+    /// The other peer's fingerprint.
+    #[must_use]
+    pub fn fingerprint(&self) -> String {
+        fingerprint(&self.conn.remote_id())
+    }
+
+    /// This side's person said yes. Waits for the other's, and then trusts the
+    /// peer. `profile` is how this one shows itself there.
+    ///
+    /// [`Error::KeyChanged`] if another key has the peer's name: nothing is
+    /// paired here then. Ask the person, and pair again.
+    pub async fn confirm(
+        mut self,
+        state: &State,
+        profile: &Profile,
+        how: PairAs,
+    ) -> Result<PairedPeer, Error> {
+        let (control, link) = (&mut self.control, &self.link);
+        let agreeing = async {
+            control.say(&Pair::ours(profile)).await?;
+            match hear(control).await? {
+                Ok(theirs) => {
+                    let name = theirs.labels().device_name.unwrap_or_default();
+                    state.pin(link.clone(), &name, &how)
+                }
+                Err(reason) => Err(Error::Declined(reason)),
+            }
+        };
+        let paired = alone(&self.conn, agreeing).await;
+        let paired = paired.map_err(|error| close(&self.conn, error))?;
+        gone(&self.conn);
+        Ok(paired)
+    }
+
+    /// This side's person said no, such as when the numbers differ.
+    pub async fn decline(mut self) {
+        let no = decline(DeclineReason::UserDeclined);
+        if self.control.say(&no).await.is_ok() {
+            self.control.finish();
+            // Gone before the other side read it, it would learn nothing.
+            let wait = Duration::from_secs(5);
+            let _ = n0_future::time::timeout(wait, self.conn.closed()).await;
+        }
+        gone(&self.conn);
+    }
+}
+
+fn decline(reason: DeclineReason) -> Message {
+    Message::Decline(Decline {
+        transfer_id: None,
+        reason,
+    })
+}
+
+/// The other side's `x-pair`, once its person decided, or why there is none.
+async fn hear(control: &mut Control) -> Result<Result<Pair, DeclineReason>, Error> {
+    let heard = n0_future::time::timeout(PROMPT, control.hear_short());
+    match heard.await.map_err(|_| Error::Timeout)?? {
+        Message::Pair(theirs) => Ok(Ok(theirs)),
+        Message::Decline(d) if d.transfer_id.is_none() => Ok(Err(d.reason)),
+        _ => Err(Error::Unexpected),
+    }
+}
+
+/// The acceptor's side, once the other peer proved what it has to. `first` is
+/// its `x-pair`, if that came already.
+pub(super) async fn answer(
+    conn: &Connection,
+    control: &mut Control,
+    host: &dyn Host,
+    questions: &Questions,
+    number: Option<String>,
+    first: Option<Pair>,
+) -> Result<(), Error> {
+    let peer = conn.remote_id().to_string();
+    if let Some(number) = &number {
+        host.pairing_number(&peer, number);
+    }
+    let theirs = match first {
+        Some(theirs) => Ok(theirs),
+        // The other person compares the number meanwhile.
+        None => hear(control).await?,
+    };
+    let Ok(theirs) = theirs else {
+        // It waits for this side to hang up.
+        gone(conn);
+        return Ok(());
+    };
+    // Who knows the code was invited. A bare `x-pair` can come from anyone.
+    let _question = match questions.ask(number.is_none()) {
+        Ok(question) => question,
+        Err(reason) => return control.say(&decline(reason)).await,
+    };
+    let state = host.state();
+    let claims = theirs.labels();
+    let name = claims.device_name.clone().unwrap_or_default();
+    let asking = host.pair(PairRequest {
+        fingerprint: fingerprint(&conn.remote_id()),
+        key_changed: state.key_changed(&name, &peer)?,
+        peer: peer.clone(),
+        claims,
+        number,
+    });
+    let said = tokio::select! {
+        biased;
+        // Nothing but a no may come now.
+        heard = hear(control) => match heard? {
+            Err(_) => {
+                gone(conn);
+                return Ok(());
+            }
+            Ok(_) => return Err(Error::Unexpected),
+        },
+        said = asking => said,
+    };
+    let (profile, how) = match said {
+        Ok(yes) => yes,
+        Err(reason) => return control.say(&decline(reason)).await,
+    };
+    let paired = match state.pin(here(conn, peer), &name, &how) {
+        Ok(paired) => paired,
+        Err(Error::KeyChanged(_)) => {
+            return control.say(&decline(DeclineReason::Unauthorized)).await;
+        }
+        Err(error) => return Err(error),
+    };
+    host.paired(paired);
+    control.say(&Pair::ours(&profile)).await
+}
+
+fn gone(conn: &Connection) {
+    conn.close(Close::Done.into(), b"");
+}
+
+/// Where the other peer is now.
+fn here(conn: &Connection, peer: String) -> Link {
+    let mut link = Link {
+        peer,
+        mode: Mode::Push,
+        relays: Vec::new(),
+        addrs: Vec::new(),
+        hosts: Vec::new(),
+        token: None,
+    };
+    for path in conn.paths().iter() {
+        match path.remote_addr() {
+            iroh::TransportAddr::Ip(addr) => link.addrs.push(*addr),
+            iroh::TransportAddr::Relay(url) => link.relays.push(url.to_string()),
+            _ => {}
+        }
+    }
+    link
+}
