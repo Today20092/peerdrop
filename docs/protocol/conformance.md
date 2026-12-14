@@ -87,6 +87,9 @@ In every message, check also that no local path of yours is in it (§3.2).
 | `stopped`     | Your receiver stopped the stream that was left `open` last, with this code                                                                                                          |
 | `stop`        | Takes the next data stream and stops it with this code                                                                                                                              |
 | `receive`     | Also `body_len: "unknown"`. `or_whole`: the whole file from `0` is right too. `short`: the header, then a normal end before the file is complete                                    |
+| `person`      | Also `pauses`: your person pauses the whole transfer. `{"pauses": [ids]}` and `{"cancels": [ids]}` stop only these items |
+| `hear`        | Passes over every `progress`, unless it wants one: your peer may send it at any time. `closed` does the same |
+| `silence`     | 40 s is less than the 60 s after which a receiver gives up (§3.4), and twice 40 s is more |
 | `change`      | Writes other content into a file that was offered                                                                                                                                    |
 
 `content` may also be `{"hex": "..."}`. `asked` counts the offers that reached your person.

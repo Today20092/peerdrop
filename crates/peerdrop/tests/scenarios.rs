@@ -400,7 +400,10 @@ impl Script {
                 let ids = |key: &str| {
                     let ids = self.filled(&with[key], on);
                     let ids = ids.as_array()?.iter();
-                    Some(ids.map(|id| id.as_str().unwrap().to_owned()).collect::<Vec<_>>())
+                    Some(
+                        ids.map(|id| id.as_str().unwrap().to_owned())
+                            .collect::<Vec<_>>(),
+                    )
                 };
                 let why = PauseReason::UserPaused;
                 match (with.as_str(), ids("pauses"), ids("cancels")) {
