@@ -10,9 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use common::*;
 use peerdrop::link::{Link, Mode};
+use peerdrop::token::Grant;
+use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind};
 use peerdrop::{
-    Budget, Canceller, DeclineReason, Event, Events, FailReason, FolderOptions, Item, ItemKind,
-    Node, Outgoing, SendEnd, SendOptions, SendReport, Source, SourceReader, v2,
+    Budget, Canceller, Event, Events, FolderOptions, Node, Outgoing, SendEnd, SendOptions,
+    SendReport, Source, SourceReader, v2,
 };
 
 /// More than one message may list, so they come in pages.
@@ -29,7 +31,13 @@ impl Drive {
     async fn with(free: u64, max_bytes: Option<u64>) -> Self {
         let free = Arc::new(AtomicU64::new(free));
         let left = free.clone();
-        let budget = Budget::with_free_space(move |_| Some(left.load(Relaxed)));
+        // Unfinished files take from it. Finished ones do not, so that each
+        // case finds the same drive.
+        let budget = Budget::with_free_space(move |inbox| {
+            let parts = partials(inbox).into_iter().map(std::fs::metadata);
+            let used: u64 = parts.flatten().map(|m| m.len()).sum();
+            Some(left.load(Relaxed).saturating_sub(used))
+        });
         let options = FolderOptions {
             max_bytes,
             budget: Some(Arc::new(budget)),
@@ -47,7 +55,8 @@ impl Drive {
     }
 
     async fn offer(&self, items: Vec<Outgoing>, options: SendOptions) -> SendReport {
-        let session = self.sender.connect_v2(&self.link, SOON, Some(&profile()));
+        let me = profile();
+        let session = self.sender.connect_v2(&self.link, SOON, Some(&me));
         let session = session.await.unwrap();
         session.send(items, None, options).await.unwrap()
     }
@@ -220,4 +229,31 @@ async fn two_transfers_that_fit_only_alone_do_not_both_run() {
     assert!(first.cancelled);
     let report = drive.send(vec![known("whole", LIMIT)]).await;
     assert!(report.arrived(), "{report:?}");
+}
+
+/// The room is asked for after the quota is held, and before a use is spent.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_drive_spends_nothing_of_a_token() {
+    let drive = Drive::with(LIMIT as u64 - 1, None).await;
+    let grant = Grant::Push("album".into());
+    let token = drive.receiver.token(grant, Some(1));
+    for (free, declined) in [
+        (LIMIT - 1, Some(DeclineReason::StorageFull)),
+        (LIMIT, None),
+        (LIMIT, Some(DeclineReason::TokenUsedUp)),
+    ] {
+        drive.free.store(free as u64, Relaxed);
+        let session = drive
+            .sender
+            .connect_v2(&drive.link, SOON, Some(&profile()))
+            .await
+            .unwrap();
+        let sent = session.send(
+            vec![known("a", LIMIT)],
+            Some(&token.secret),
+            SendOptions::default(),
+        );
+        assert_eq!(sent.await.unwrap().declined, declined);
+    }
+    assert_eq!(drive.receiver.names(), ["album/a"]);
 }
