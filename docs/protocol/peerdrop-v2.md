@@ -274,7 +274,7 @@ The columns are four separate permissions: `public_lookup`, `signaling_relay`, `
 
 **`direct_only` is enforced by the transport.** No file byte may be queued for, or retransmitted over, a relay. A callback that reports a relay path and then pauses is too late. With current iroh, the only way is an endpoint without relay transport. It can then reach a peer on the local network, over IPv6, at a mapped port or at a known address, but it cannot punch through two NATs. Say so in the error. A peer that asks a public lookup service need not publish its own IP addresses there.
 
-**`local_only` also covers what the transport does by itself.** The endpoint MUST bind to the addresses of its local networks (§9.1) and to loopback only, send to no address outside those networks, and map no ports. It ignores a connection attempt from outside, without an answer, and closes a connection that gets a path outside. On another network it needs other sockets: with current iroh, a new endpoint.
+**`local_only` also covers what the transport does by itself.** The endpoint MUST bind to the addresses of its local networks (§9.1) and to loopback only, send to no address outside those networks, and map no ports. It ignores a connection attempt from outside, without an answer, and closes a connection that gets a path outside. On another network it needs other sockets: with current iroh, a new endpoint, with the same identity and the same delivery records. Binding to an address is not enough where the system may send from it by any interface, as Linux does: once the network is gone, a VPN that leads to the same address would take the packets. There the socket MUST be kept to its interface too.
 
 **`private_only` leaves nothing public to fall back on.** The endpoint MUST be set up without any public relay or lookup service, not with these as a second choice. These rules hold too:
 
@@ -307,7 +307,7 @@ No pair is empty in itself. `local_only` with `private_only` leaves one thing: a
 
 1. At `hello`: if the connection runs on a path that "Control" does not allow and no allowed path appears within 10 s, the acceptor answers `decline` with `"route_policy"`. An initiator that finds this after both `hello`s closes with code `0`.
 2. The file sender opens no data stream before an allowed path for file bytes exists. The wait is bounded (recommended: 30 s). A receiver SHOULD check before it asks a person, and decline with `"route_policy"`.
-3. During a transfer, a peer that loses its last allowed path stops file bytes **at once**, keeps its partial files, and sends `pause` with `"route_policy"` if it may still use the control path and `pause` is negotiated. Otherwise it says nothing and closes. A transport without any other path cannot leak, so such a loss may first show as silence (§3.4).
+3. During a transfer, a peer that loses its last allowed path stops file bytes **at once**, keeps its partial files, and sends `pause` with `"route_policy"` if it may still use the control path and `pause` is negotiated. Otherwise it says nothing and closes. A transport without any other path cannot leak, so such a loss may first show as silence (§3.4). Under a policy pair that allows local direct paths only, a path can also be lost without any change to it, because this device left the network that it runs on. A peer looks for that during the whole transfer (recommended: every 100 ms). A peer whose own policy is wider has sockets that follow any route, so some encrypted bytes may take the other network until it looks again. Only a peer that is `local_only` itself is sure that none does.
 
 A peer that sends `direct_only` or `local_only` in its `hello` promises that its own transport enforces it. A connection has two ends, so that also keeps the other side's bytes off a relay. A peer that does not rely on this promise, and cannot enforce the policy itself, answers `decline` with `"route_policy"`. `private_only` is no such promise: its relays may be public to the other peer. So a peer whose transport can use relays that are not on its own list declines `private_only`, and one without any relay can always accept it.
 
@@ -634,7 +634,7 @@ Needs `fetch`. The file receiver starts the operation, for example from a link w
 
 The other peer checks `auth`, or finds what it shares openly, and answers with an `offer` that has the **same** `transfer_id`, or with `decline`. From the `offer` on, everything is as above.
 
-- `delivery_id` is optional and continues an earlier delivery (§9.4). The `offer` then names that delivery, or a new one if the sender does not know it or its items changed. A receiver that asked for one delivery and is offered another MUST ask its person, because it may already have these files.
+- `delivery_id` is optional and continues an earlier delivery (§9.4). The `offer` then names that delivery, or a new one if the sender does not know it or its items changed. A token pays for a new one again (§8.4). A receiver that asked for one delivery and is offered another MUST ask its person, because it may already have these files.
 - The proof in `fetch` covers the `offer` that answers it. That `offer` has no `auth`.
 
 ## 7. Data streams
@@ -875,7 +875,9 @@ The issuer checks in this order:
 
 - **Reserve, then spend.** A use and its bytes are reserved, in one atomic step over all transfers, before a person is asked (`push`) or the `offer` goes out (`pull`). They are spent, and stored durably, just before `accept` is sent (`push`) or when it arrives (`pull`). No file byte moves before that. A decline, a cancel or a lost connection before that point gives them back.
 - A spent use is never given back. Another attempt at the same delivery needs a new proof, but no new use, and bytes that were counted are not counted again.
-- All spent: `"token_used_up"`. Only reserved, and may come back: `"busy"`.
+- All spent, or the offer needs more bytes than are not spent: `"token_used_up"`. It would fit, but not beside what is reserved: `"busy"`.
+- **An unknown length** is counted in steps, each stored before its bytes are kept, so that a crash never counts too little. It needs at least one byte that is not spent to start. When no more are left, that item ends with `"too_large"`, and what arrived stays counted.
+- **What a `pull` gives.** A share is live: each new delivery offers the files as they are then. A delivery is fixed by its first `offer` (§9.4). If the files changed when the holder comes back with that `delivery_id`, the answer is a new delivery, which needs a use and bytes of its own, or else `"token_used_up"`. The spent use stays with the first delivery, which can still go on if the files are as they were. Sharing a copy that nobody edits avoids this.
 
 Without `max_total_bytes`, the limits of §9.2 still hold.
 
@@ -1208,6 +1210,11 @@ A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, 
 - cancels running transfers with the peer, in both directions (§6.7), and answers an open question of it with `"unauthorized"`;
 - answers its `probe` with `refused`, and its `offer` without a token or a new code with `"unauthorized"`;
 - keeps the record as `revoked`, so that the peer also stays out where strangers may ask, and after a restart.
+
+**With a token as well.** Each of the two lets the peer in by itself, and ends by itself:
+
+- Unpairing also cancels what runs with a token. The token still admits the next offer that proves it, so an app SHOULD tell its person about the tokens that this peer can still use.
+- Revoking the token ends only what used it (§8.4), and the peer stays paired. An offer with a proof stands or falls with its token: one that fails is `"token_invalid"`, and never an offer of the paired peer.
 
 The other device is not told. It finds out when it is refused.
 

@@ -67,6 +67,8 @@ It prints a code such as `417-abandon-zebra-useful`. Say it to the other person,
 peerdrop send ./report.pdf --experimental-code -
 ```
 
+On a Mac with macOS 15 or later, an app that runs the command for you, such as an editor, needs your permission: System Settings > Privacy & Security > Local Network. Without it, nobody is found. The Terminal app needs none.
+
 Both machines then show the same six-digit `number`. Compare it, and answer with `peerdrop approve ID` on the machine that receives.
 
 ## Share files for a program to fetch
@@ -131,7 +133,7 @@ In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:40
 The reply has a `reason` that never changes its name, and the `id` of the transfer. Go on with that id. What arrived is not sent again.
 
 - `connection_lost`, `timeout` or `items_failed`: run `peerdrop retry ID`.
-- `no_route`: the `--route` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route.
+- `no_route`: the `--route` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
 - `user_declined`: a person said no. Stop.
@@ -148,7 +150,9 @@ peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 
 ## Take access away
 
-`peerdrop token list` shows the permissions you gave. `peerdrop token revoke ID` ends one, and stops what it is transferring. In Waft, use **Settings > App access > Remove**.
+Give less in the first place. When you create a token, add `--uses 1`, `--max-total-bytes 1000000000`, `--first-peer` (a copy of the link is of no use once somebody used it) or `--peer PEER_ID`. The `peerdrop` command has a new id for each transfer. So from it, `--first-peer` allows one transfer and its retries, and `--peer` is for other programs.
+
+`peerdrop token list` shows the permissions you gave, and what is used of them. `peerdrop token revoke ID` ends one, and stops what it is transferring. In Waft, use **Settings > App access > Remove**.
 
 ## Give it to an AI agent
 

@@ -230,7 +230,7 @@ def test_a_joiner_names_nobody(tmp_path):
                 out = await push(p.b, p.link, text="hi", code=parse("1-able-able-able"))
             assert "broken protocol" in out["error"]
             assert [m["type"] for m in heard] == ["hello", "x-pake-share", "x-pake-confirm"]
-            assert set(heard[0]) == {"type", "protocol", "capabilities", "limits", "route_policy"}
+            assert set(heard[0]) == {"type", "protocol", "capabilities", "limits", "route_policy", "challenge"}
             assert set(heard[1]) | set(heard[2]) == {"type", "slot", "share", "mac"}
 
     run(go())

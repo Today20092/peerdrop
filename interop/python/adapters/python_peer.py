@@ -3,6 +3,7 @@
 import asyncio
 import shutil
 import sys
+import time
 from dataclasses import asdict
 from pathlib import Path
 
@@ -11,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import identity, link, route
+from peerdrop_py.v2 import identity, link, route, token
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
@@ -61,6 +62,15 @@ class Adapter:
 
         self.tasks.append(asyncio.create_task(work()))
 
+    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer):
+        if max_total_bytes is not None or peer or first_peer:
+            raise Unsupported("peerdrop_py limits a token only by its uses and its time")
+        expires = time.time() + (-1 if expired else 3600)
+        return {"token": self.peer.issue(grant, target, None, max_uses, expires).token}
+
+    async def revoke(self, token):
+        self.peer.revoke(rules.token_id(rules.token_secret(token)))
+
     async def cancel(self, delivery_id, item_ids):
         self.peer.cancel_items(item_ids) if item_ids else self.peer.cancel()
 
@@ -89,6 +99,15 @@ class Adapter:
                 shown = identity.labels(input["sent"])
                 names = ("app", "app_version", "device_name", "device_kind")
                 return {name: shown.get(name) for name in names}
+            case "token":
+                try:
+                    return {"token_id": token.token_id(rules.token_secret(input["token"]))}
+                except ValueError:
+                    return {"invalid": True}
+            case "proof":
+                names = ("challenge", "issuer", "holder", "direction", "operation", "stream_id", "transfer_id")
+                secret = rules.token_secret(input["token"])
+                return {"mac": token.mac(secret, *(input[name] for name in names))}
             case "snapshot":
                 snapshot = Snapshot(len(input["items"]))
                 for item in sorted(input["items"], key=lambda i: i["id"]):

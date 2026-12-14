@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters"))
 
 from python_peer import Adapter, serve
 from peerdrop_py import peer
-from peerdrop_py.v2 import negotiated, send
+from peerdrop_py.v2 import send
 
 
 def wrong_trailer():
@@ -26,7 +26,12 @@ def wrong_trailer():
 
 def downgrade():
     """It offers without the proof that the other peer cannot check."""
-    negotiated.Negotiated.require = lambda self, capability: None
+    right = Adapter.send
+
+    async def send(self, **request):
+        await right(self, **{**request, "token": None})
+
+    Adapter.send = send
 
 
 def false_saved():

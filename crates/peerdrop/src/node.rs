@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
-    BindOpts, Builder, Connection, IncomingAddr, PortmapperConfig, QuicTransportConfig, presets,
+    BindOpts, Builder, ConnectError, ConnectingError, Connection, ConnectionError, IncomingAddr,
+    PortmapperConfig, QuicTransportConfig, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
 use n0_future::{StreamExt, join_all};
@@ -42,7 +43,8 @@ pub struct NodeOptions {
     ///
     /// `direct_only` has no relay, also none to find a way through two routers
     /// that hide their devices. `local_only` uses the networks that this device
-    /// is on when the node starts: on others, start it again.
+    /// is on when the node starts: on others, start it again. [`Node::moved`]
+    /// says when.
     pub route_policy: RoutePolicy,
     /// The relays and lookup services for `private_only`. Any other policy
     /// would use public ones beside them, so it refuses a list.
@@ -74,6 +76,11 @@ pub struct Node {
     endpoint: Endpoint,
     internet: bool,
     route: Ours,
+    /// The only networks that its sockets are on, under `local_only`.
+    lan: Option<Lan>,
+    /// Ends with the last clone of this node.
+    #[cfg(target_os = "linux")]
+    pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
 }
 
 impl Node {
@@ -110,8 +117,9 @@ impl Node {
             .secret_key(key.unwrap_or_else(SecretKey::generate))
             .transport_config(transport())
             .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
-        if policy == RoutePolicy::LocalOnly {
-            builder = on_the_lan(builder, options.port.unwrap_or(0))?;
+        let lan = (policy == RoutePolicy::LocalOnly).then(|| Lan::now().bindable());
+        if let Some(lan) = &lan {
+            builder = on_the_lan(builder, lan, options.port.unwrap_or(0))?;
         } else if let Some(port) = options.port {
             let any = SocketAddr::from(([0, 0, 0, 0], port));
             builder = builder
@@ -122,6 +130,9 @@ impl Node {
         let endpoint = builder.bind().await.map_err(Error::connection)?;
         private.look_up(&endpoint, &relays)?;
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
+            lan,
             endpoint,
             internet: options.internet,
             route: Ours {
@@ -141,6 +152,24 @@ impl Node {
     #[must_use]
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    /// Whether this device has other local networks than when this node
+    /// started, so that only a new node can use them. Only under `local_only`:
+    /// any other node follows by itself.
+    #[must_use]
+    pub fn has_moved(&self) -> bool {
+        let lan = self.lan.as_ref();
+        lan.is_some_and(|lan| Lan::now().bindable() != *lan)
+    }
+
+    /// Resolves once this node [has moved](Self::has_moved). Give a new one the
+    /// same key and the same [`State`], and let what still runs on this one end
+    /// first.
+    pub async fn moved(&self) {
+        while !self.has_moved() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     }
 
     /// A link to this peer as it can be reached now (§4.3).
@@ -182,7 +211,7 @@ impl Node {
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
-        v2::Session::open_on(conn, profile, self.route.clone()).await
+        v2::Session::open_on(conn, self.id(), profile, self.route.clone()).await
     }
 
     async fn dial_v2(&self, link: &Link, within: Duration) -> Result<Connection, Error> {
@@ -317,20 +346,23 @@ impl Node {
         // Nothing of the link is left, so what fails is at most the lookup.
         let nowhere = policy == RoutePolicy::PrivateOnly && addr.is_empty();
         let connecting = self.endpoint.connect(addr, alpn);
-        let conn = tokio::time::timeout(within, connecting)
-            .await
-            .map_err(|_| match policy {
-                RoutePolicy::DirectOnly => Error::NoRoute(
-                    "`direct_only` uses no relay, and the other device did not answer directly. \
-                     Two devices behind routers need the same network, IPv6 or a forwarded port",
-                ),
-                RoutePolicy::PrivateOnly => NOT_BY_THE_LIST,
-                _ => Error::Timeout,
-            })?
-            .map_err(|e| match nowhere {
-                true => NOT_BY_THE_LIST,
-                false => Error::connection(e),
-            })?;
+        let conn = match tokio::time::timeout(within, connecting).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(error)) if !nowhere && !unanswered(&error) => {
+                return Err(Error::connection(error));
+            }
+            _ => {
+                return Err(match policy {
+                    RoutePolicy::DirectOnly => Error::NoRoute(
+                        "`direct_only` uses no relay, and the other device did not answer \
+                         directly. Two devices behind routers need the same network, IPv6 or a \
+                         forwarded port",
+                    ),
+                    RoutePolicy::PrivateOnly => NOT_BY_THE_LIST,
+                    _ => Error::Timeout,
+                });
+            }
+        };
         self.stay_local(&conn);
         Ok(conn)
     }
@@ -394,6 +426,11 @@ impl Node {
 
     /// Lets the last messages out, then ends every connection.
     pub async fn close(&self) {
+        // It holds the sockets, and the next node may want the same port.
+        #[cfg(target_os = "linux")]
+        if let Some(pinned) = &self.pinned {
+            pinned.abort();
+        }
         self.endpoint.close().await;
     }
 }
@@ -404,6 +441,25 @@ fn trusted(state: &State, peer: &str) -> Result<(v2::PairedPeer, Link), Error> {
     let paired = paired.ok_or_else(|| Error::Invalid("that peer is not paired".into()))?;
     let link = paired.link()?;
     Ok((paired, link))
+}
+
+/// Whether QUIC gave up on a silent peer, which it does after 30 s: there was
+/// no connection that could be lost.
+fn unanswered(error: &ConnectError) -> bool {
+    use ConnectionError::TimedOut;
+    matches!(
+        error,
+        ConnectError::Connection {
+            source: TimedOut,
+            ..
+        } | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError {
+                source: TimedOut,
+                ..
+            },
+            ..
+        }
+    )
 }
 
 const NOT_BY_THE_LIST: Error = Error::NoRoute(
@@ -420,17 +476,11 @@ const MOST_NAMES: usize = 8;
 /// Sockets on the local networks only. Each takes what is for its own network,
 /// and none is the default, so iroh drops what is for any other address. No
 /// router is asked to open a port.
-///
-/// shortcut: IPv6 addresses that are only link-local are left out, as a link
-/// can't say on which network they are.
-fn on_the_lan(builder: Builder, port: u16) -> Result<Builder, Error> {
+fn on_the_lan(builder: Builder, lan: &Lan, port: u16) -> Result<Builder, Error> {
     let mut builder = builder
         .clear_ip_transports()
         .portmapper_config(PortmapperConfig::Disabled);
-    for net in Lan::now().networks() {
-        if matches!(net.addr(), IpAddr::V6(ip) if ip.is_unicast_link_local()) {
-            continue;
-        }
+    for net in lan.networks() {
         let opts = BindOpts::default()
             .set_prefix_len(net.prefix_len())
             .set_is_default_route(false)
@@ -441,6 +491,83 @@ fn on_the_lan(builder: Builder, port: u16) -> Result<Builder, Error> {
             .map_err(Error::connection)?;
     }
     Ok(builder)
+}
+
+/// Keeps each socket of a `local_only` endpoint to the network it is on, and to
+/// what it reaches there without a router. Linux would send by any other that
+/// leads to the address, such as a VPN, once that one is gone. Windows does
+/// not: it sends only by the interface that has the address of the socket.
+///
+/// shortcut: macOS may do as Linux does, and then a few packets leave before
+/// [`route::lost`] sees the change; set `IP_BOUND_IF` there too once a real Mac
+/// can show it.
+#[cfg(target_os = "linux")]
+fn keep_pinned(endpoint: &Endpoint) -> Result<Arc<n0_future::task::AbortOnDropHandle<()>>, Error> {
+    pin(endpoint).map_err(Error::connection)?;
+    let endpoint = endpoint.clone();
+    // iroh opens new sockets when the networks change, and has no hook for it.
+    let again = n0_future::task::spawn(async move {
+        while !endpoint.is_closed() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // A socket whose network is gone has nothing to be kept to.
+            let _ = pin(&endpoint);
+        }
+    });
+    Ok(Arc::new(n0_future::task::AbortOnDropHandle::new(again)))
+}
+
+#[cfg(target_os = "linux")]
+fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
+    use std::mem::{ManuallyDrop, size_of};
+    use std::net::UdpSocket;
+    use std::os::fd::FromRawFd;
+
+    let interfaces = netdev::get_interfaces();
+    let mut bound = endpoint.bound_sockets();
+    bound.retain(|at| !at.ip().is_loopback());
+    for entry in std::fs::read_dir("/proc/self/fd")?.flatten() {
+        let name = entry.file_name();
+        let Some(fd) = name.to_str().and_then(|fd| fd.parse().ok()) else {
+            continue;
+        };
+        // SAFETY: it is only asked for its address, and never closed here.
+        let socket = ManuallyDrop::new(unsafe { UdpSocket::from_raw_fd(fd) });
+        let Ok(at) = socket.local_addr() else {
+            continue;
+        };
+        let Some(found) = bound.iter().position(|bound| *bound == at) else {
+            continue;
+        };
+        let mut on = interfaces.iter();
+        let Some(on) = on.find(|i| i.ip_addrs().contains(&at.ip())) else {
+            continue;
+        };
+        let (level, option) = match at.ip() {
+            IpAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_UNICAST_IF),
+            IpAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_IF),
+        };
+        for (level, option, value) in [
+            (level, option, on.index.to_be()),
+            (libc::SOL_SOCKET, libc::SO_DONTROUTE, 1),
+        ] {
+            // SAFETY: `value` is the four bytes that each of these takes.
+            let set = unsafe {
+                let value = std::ptr::from_ref(&value).cast();
+                let len = size_of::<u32>() as libc::socklen_t;
+                libc::setsockopt(fd, level, option, value, len)
+            };
+            if set != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        bound.swap_remove(found);
+    }
+    if bound.is_empty() {
+        return Ok(());
+    }
+    Err(std::io::Error::other(
+        "a socket can't be kept to its local network, as `local_only` needs",
+    ))
 }
 
 /// The most that may be on its way in one stream. noq ends the connection once
@@ -510,6 +637,42 @@ mod tests {
                 }
             };
             assert_eq!(called, looks, "{route_policy:?}, internet: {internet}");
+            node.close().await;
+        }
+    }
+
+    /// QUIC gives up after 30 s by itself, which may be before `within` ends.
+    #[tokio::test]
+    async fn silence_has_one_reason_whichever_clock_ends_first() {
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = SecretKey::generate().public();
+        let link = format!(
+            "peerdrop://v1/{peer}?m=push&a={}",
+            silent.local_addr().unwrap()
+        );
+        let link = Link::parse(&link).unwrap();
+        for route_policy in [
+            RoutePolicy::Auto,
+            RoutePolicy::DirectOnly,
+            RoutePolicy::PrivateOnly,
+        ] {
+            let options = NodeOptions {
+                route_policy,
+                ..NodeOptions::default()
+            };
+            let node = Node::start(options).await.unwrap();
+            // Nothing will answer, so the waits need not be real.
+            tokio::time::pause();
+            for within in [1, 60] {
+                let dialled = node.dial(&link, Duration::from_secs(within), v2::ALPN);
+                let error = dialled.await.unwrap_err();
+                let told = match route_policy {
+                    RoutePolicy::Auto => matches!(error, Error::Timeout),
+                    _ => matches!(error, Error::NoRoute(_)),
+                };
+                assert!(told, "{route_policy:?}, {within} s: {error}");
+            }
+            tokio::time::resume();
             node.close().await;
         }
     }
