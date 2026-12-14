@@ -90,3 +90,22 @@ def test_a_token_in_the_log_is_a_leak_however_it_got_there(shown, tmp_path, caps
 def test_a_log_with_no_use_of_a_link_proves_nothing():
     assert not trials.audit([])["ok"]
     assert not trials.audit([call("Bash", command="ls"), result("pdt_... is a token")])["ok"]
+
+
+def test_a_call_that_the_log_holds_twice_is_one_call():
+    copy = json.dumps({**json.loads(SEND), "type": "api-request-blob"})
+    found = trials.audit([SEND, copy, call("Bash", command="ls"), call("Read", file_path="a.secret")])
+    assert found["tool_calls"] == 3
+    assert len(found["cli"]) == len(found["agent"]) == 1
+
+
+@pytest.mark.parametrize("command", ["peerdrop list; peerdrop check backup-0412", "../peerdrop retry ab12 --timeout 9m"])
+def test_check_and_retry_use_the_link_of_the_transfer(command):
+    found = trials.audit([call("Bash", command=command)])
+    assert found["ok"], found
+    assert len(found["cli"]) == 1
+
+
+@pytest.mark.parametrize("command", ["peerdrop list", "peerdrop retry --help", "echo peerdrop check ab12"])
+def test_a_command_that_uses_no_link_proves_nothing(command):
+    assert not trials.audit([call("Bash", command=command)])["ok"]
