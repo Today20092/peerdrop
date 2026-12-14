@@ -353,7 +353,7 @@ async fn a_pull_is_held_to_its_bytes() {
     let link = receiver.link(Mode::Pull, Some(&token)).await;
     let state = Arc::new(State::new(Memory::default()));
     let (me, to) = (node(None).await, tempfile::tempdir().unwrap());
-    let mut get = async || fetch(&me, &link, &state, to.path(), FetchOptions::default()).await;
+    let get = async || fetch(&me, &link, &state, to.path(), FetchOptions::default()).await;
     assert!(get().await.unwrap().arrived());
     let more = get().await;
     assert!(
@@ -405,7 +405,7 @@ async fn give(
     };
     match report.declined {
         Some(reason) => Err(reason),
-        None => Ok(report.items[0].end.clone()),
+        None => Ok(report.items[0].end),
     }
 }
 

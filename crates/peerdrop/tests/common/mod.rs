@@ -58,7 +58,7 @@ impl Host for TestHost {
         &self.state
     }
 
-    fn profile(&self, _: &str, _: &Connection) -> Option<Profile> {
+    fn profile(&self, _: &str, _: bool) -> Option<Profile> {
         self.open.then(|| Profile {
             app: "test".into(),
             device_name: "receiver".into(),
@@ -208,6 +208,18 @@ impl Receiver {
     /// The folder everything of this device is in.
     pub fn home(&self) -> &Path {
         self.home.path()
+    }
+
+    /// How many items the records on disk call saved.
+    pub fn remembered(&self) -> usize {
+        let state = std::fs::read_dir(self.home.path().join("state")).unwrap();
+        let records = state.flatten().filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("got-") && name.ends_with(".json")
+        });
+        let texts = records.flat_map(|entry| std::fs::read_to_string(entry.path()));
+        texts.map(|text| text.matches(r#""saved""#).count()).sum()
     }
 
     /// As if the deliveries were so old that they were dropped.

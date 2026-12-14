@@ -6,8 +6,8 @@
 
 mod common;
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -177,6 +177,8 @@ struct Script {
     tokens: HashMap<String, Token>,
     peers: HashMap<char, Node>,
     wires: HashMap<String, Wire>,
+    /// The peers that made an offer.
+    offered: HashSet<char>,
     receiver: Option<Receiver>,
     initiator: Option<Initiator>,
 }
@@ -203,6 +205,7 @@ impl Script {
             tokens,
             peers: HashMap::new(),
             wires: HashMap::new(),
+            offered: HashSet::new(),
             receiver: None,
             initiator: None,
         };
@@ -267,15 +270,31 @@ impl Script {
             "connect" => self.connect(on).await,
             "say" => {
                 let message = self.filled(with, on);
-                let payload = serde_json::to_vec(&message).unwrap();
-                let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
-                frame.extend(payload);
-                let wire = self.wires.get_mut(on).unwrap();
-                wire.send.write_all(&frame).await.expect(&self.at);
+                if message["type"] == "offer" {
+                    self.offered.insert(self.wires[on].peer);
+                }
+                self.say(on, &message).await;
             }
             "hear" => {
-                let Some(heard) = self.hear(on).await else {
-                    panic!("the peer hung up at {}", self.at);
+                let start = std::time::Instant::now();
+                let heard = loop {
+                    let Some(heard) = self.hear(on).await else {
+                        panic!("the peer hung up at {}", self.at);
+                    };
+                    // An attempt outlives its connection until its last write
+                    // is on disk, so its sender asks again (§3.7). To any
+                    // other peer, "active" is a leak.
+                    let early = heard["state"] == "active"
+                        && with["state"] != "active"
+                        && self.offered.contains(&self.wires[on].peer);
+                    if !early || start.elapsed() > SOON {
+                        break heard;
+                    }
+                    // Slow enough to stay under the acceptor's message limit.
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let id = &heard["delivery_id"];
+                    let ask = json!({ "type": "delivery_check", "delivery_id": id });
+                    self.say(on, &ask).await;
                 };
                 self.compare(with, &heard, on);
             }
@@ -385,6 +404,13 @@ impl Script {
             }
             "forget" => self.receiver().forget_deliveries(),
             "restart" => {
+                // A file is in the inbox a moment before its result is on
+                // disk. A crash in between may forget the item (§3.7), which
+                // is not what these scenarios are about.
+                until(&self.at, || {
+                    self.receiver().remembered() >= self.files().len()
+                })
+                .await;
                 self.wires.clear();
                 let receiver = self.receiver.take().unwrap();
                 self.receiver = Some(receiver.restart().await);
@@ -463,6 +489,14 @@ impl Script {
         } else {
             [&b"PDD1"[..], &[number("flags")]].concat()
         }
+    }
+
+    async fn say(&mut self, on: &str, message: &Value) {
+        let payload = serde_json::to_vec(message).unwrap();
+        let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+        frame.extend(payload);
+        let wire = self.wires.get_mut(on).unwrap();
+        wire.send.write_all(&frame).await.expect(&self.at);
     }
 
     async fn hear(&mut self, on: &str) -> Option<Value> {
