@@ -136,6 +136,7 @@
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
         "scenario.an_offer_before_the_hello",
+        "scenario.a_probe_after_the_hello",
         "scenario.a_second_hello",
         "scenario.the_v1_protocol_number",
         "scenario.an_acceptor_with_the_v1_number"
@@ -890,7 +891,7 @@
       "rule": "A stranger from outside the local network is refused, also by a receiver that shows itself",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Offer over a relay or from a public address. The kit works offline (#12)"
+      "by_hand": "Offer over a relay, a VPN or from a public address. `scripts/nearby-check.sh` does it for `peerdrop` over a VPN"
     },
     {
       "id": "receive.reserve",
@@ -898,7 +899,7 @@
       "rule": "Room is reserved before accept, and shared by transfers on one drive",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Fill a small drive with two transfers at once (#31)"
+      "by_hand": "Offer two transfers at once that fit only alone to a receiver on a small drive: the second is declined. The kit cannot set how much a drive has left"
     },
     {
       "id": "receive.exact_size",
@@ -1073,9 +1074,12 @@
       "id": "nearby.advertise",
       "section": "§10.2",
       "rule": "A peer that shows itself advertises v=2 without names, and answers probe with its profile",
-      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "inapplicable", "agent-cli": "optional"},
-      "checks": [],
-      "later": "#12"
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "inapplicable", "agent-cli": "optional"},
+      "checks": [
+        "scenario.a_visible_peer_answers_a_probe",
+        "scenario.a_hello_after_the_probe"
+      ],
+      "by_hand": "Browse for `_peerdrop._udp.local.` and read its TXT record. `scripts/nearby-check.sh` finds `peerdrop` by it on a network without internet"
     },
     {
       "id": "extensions.off",

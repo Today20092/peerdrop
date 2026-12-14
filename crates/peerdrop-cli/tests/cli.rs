@@ -384,6 +384,10 @@ impl Destination for SlowFolder {
     fn discard_partials(&self) -> BoxFuture<()> {
         self.0.discard_partials()
     }
+
+    fn finish(&self, whole: bool) -> BoxFuture<Result<(), FailReason>> {
+        self.0.finish(whole)
+    }
 }
 
 #[test]

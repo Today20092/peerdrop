@@ -1,6 +1,11 @@
 //! What the list of a very large tree costs: folders only, so that nothing but
 //! the offer and its answers goes over the wire, between two peers in one
-//! process. Ten times the items may cost ten times the time and the memory.
+//! process. Ten times the items may cost ten times the work and the memory.
+//!
+//! The work is the processor time of this process, so that it does not matter
+//! what else the computer does. Each run has one sender, a stranger, and a
+//! receiver with a state of its own: it needs one of the places that strangers
+//! have for offers in pages.
 //!
 //! ```text
 //! cargo bench -p peerdrop --bench paging
@@ -49,6 +54,8 @@ unsafe impl GlobalAlloc for Counting {
 static COUNTING: Counting = Counting;
 
 const RECEIVER: [u8; 32] = [1; 32];
+/// The most runs of one size.
+const RUNS: usize = 3;
 
 struct Nowhere;
 
@@ -96,8 +103,42 @@ impl Host for Anyone {
     fn received(&self, _: ReceiveReport) {}
 }
 
-/// Seconds, and the most memory on top of what the input takes.
-async fn run(count: usize) -> (f64, usize) {
+/// The processor time that this process has used, in seconds.
+#[cfg(windows)]
+fn cpu_time() -> f64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let mut times = [FILETIME::default(); 4];
+    let [created, ended, kernel, user] = &mut times;
+    // SAFETY: all four are writable.
+    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) };
+    assert!(ok != 0, "no process times");
+    let seconds = |t: &FILETIME| {
+        let ticks = (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+        ticks as f64 / 1e7
+    };
+    seconds(kernel) + seconds(user)
+}
+
+#[cfg(unix)]
+fn cpu_time() -> f64 {
+    // SAFETY: every bit pattern is a valid timespec.
+    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: `time` is writable.
+    let ok = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
+    assert_eq!(ok, 0, "no process times");
+    time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+}
+
+struct Cost {
+    seconds: f64,
+    /// Of processor time, for each item.
+    work: f64,
+    /// For each item, on top of what the input takes.
+    bytes: usize,
+}
+
+async fn run(count: usize) -> Cost {
     let home = tempfile::tempdir().unwrap();
     let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = free.local_addr().unwrap().port();
@@ -137,18 +178,26 @@ async fn run(count: usize) -> (f64, usize) {
         .unwrap();
     let before = NOW.load(Relaxed);
     PEAK.store(before, Relaxed);
-    let start = Instant::now();
+    let (start, worked) = (Instant::now(), cpu_time());
     let report = session.send(items, None, SendOptions::default()).await;
-    let (seconds, peak) = (
-        start.elapsed().as_secs_f64(),
-        PEAK.load(Relaxed).saturating_sub(before),
-    );
+    let cost = Cost {
+        seconds: start.elapsed().as_secs_f64(),
+        work: (cpu_time() - worked) / count as f64,
+        bytes: PEAK.load(Relaxed).saturating_sub(before) / count,
+    };
     let report = report.unwrap();
     assert!(report.error.is_none(), "{:?}", report.error);
     let saved = report.items.iter().filter(|i| i.end == SendEnd::Saved);
     assert_eq!((report.items.len(), saved.count()), (count, count));
     serving.abort();
-    (seconds, peak)
+    let Cost {
+        seconds,
+        work,
+        bytes,
+    } = cost;
+    let (work, mib) = (work * 1e6, (bytes * count) >> 20);
+    println!("| {count} | {seconds:.1} | {work:.0} | {mib} MiB | {bytes} |");
+    cost
 }
 
 #[tokio::main]
@@ -159,18 +208,22 @@ async fn main() {
     if other || args.iter().any(|a| a == "--list") {
         return;
     }
-    println!("| Items | Seconds | µs per item | Peak heap | Bytes per item |");
+    println!("| Items | Seconds | CPU µs per item | Peak heap | Bytes per item |");
     println!("| --- | --- | --- | --- | --- |");
-    let mut costs = Vec::new();
-    for count in [25_000, 250_000] {
-        let (seconds, peak) = run(count).await;
-        let each = seconds * 1e6 / count as f64;
-        let (mib, bytes) = (peak >> 20, peak / count);
-        println!("| {count} | {seconds:.1} | {each:.0} | {mib} MiB | {bytes} |");
-        costs.push((each, bytes));
+    // Whatever disturbs a run only adds to it, so the cheapest one counts.
+    let mut small = run(25_000).await;
+    for _ in 1..RUNS {
+        small.work = small.work.min(run(25_000).await.work);
     }
-    // Room for noise, and far from the 10 times that a square would cost.
-    let (small, large) = (costs[0], costs[1]);
-    assert!(large.0 < small.0 * 4.0, "the time is not linear");
-    assert!(large.1 < small.1 * 2, "the memory is not linear");
+    let mut work = f64::INFINITY;
+    for _ in 0..RUNS {
+        let large = run(250_000).await;
+        assert!(large.bytes < small.bytes * 2, "the memory is not linear");
+        work = work.min(large.work);
+        // Far from the 10 times that a square would cost.
+        if work < small.work * 4.0 {
+            return;
+        }
+    }
+    panic!("the work is not linear");
 }

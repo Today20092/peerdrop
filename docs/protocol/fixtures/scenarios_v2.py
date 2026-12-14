@@ -145,7 +145,10 @@ acceptor("a_transfer_id_used_twice", "§4.2", meet(), offer(A), decline("user_de
 acceptor("a_sender_that_allows_only_private_relays", "§5.2", meet(policy="private_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_sender_that_stays_on_the_local_network", "§5.2", meet(policy="local_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_sender_that_wants_no_relayed_bytes", "§5.2", meet(policy="direct_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
-acceptor("a_probe_shows_nothing_to_strangers", "§10.2", connect(), say("probe"), hear("refused", reason="not_discoverable"))
+acceptor("a_probe_shows_nothing_to_strangers", "§10.2", connect(), say("probe"), hear("refused", reason="not_discoverable"), unknown_peers="refuse")
+acceptor("a_visible_peer_answers_a_probe", "§10.2", connect(), say("probe"), hear("profile", protocol=2, app="*", device_name="*", capabilities="*"))
+acceptor("a_probe_after_the_hello", "§10.2", meet(), say("probe"), BROKEN)
+acceptor("a_hello_after_the_probe", "§10.2", connect(), say("probe"), hear("profile"), hello(), {"on": "a", "closed": True})
 
 # Malformed: no answer, and the connection closes with code 1.
 acceptor("the_v1_protocol_number", "§4.1", connect(), hello(protocol=1), BROKEN)
