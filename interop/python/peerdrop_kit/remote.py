@@ -117,7 +117,7 @@ class AdapterRun(Run):
         super().__init__(scenario, folder, v2=True)
         self.command, self.peer = command, NotHere()
         self.adapter = self.ended = self.hello = self.last = self.delivery = None
-        self.questions, self.answering = [], set()
+        self.questions, self.answering, self.refused = [], set(), False
         self.deliveries, self.retry = set(), False  # what was offered, and whether it is offered again
         self.trouble = asyncio.get_running_loop().create_future()
         self.log = folder.parent / f"{folder.name}.log"
@@ -220,7 +220,13 @@ class AdapterRun(Run):
         )  # fmt: skip
         try:
             async with asyncio.timeout(PATIENCE):
-                conn = await (await (await endpoint.accept_next()).accept()).connect()
+                coming = asyncio.ensure_future(endpoint.accept_next())
+                await asyncio.wait({coming, self.ended}, return_when=asyncio.FIRST_COMPLETED)
+                if s.get("token") is True and not coming.done():
+                    coming.cancel()
+                    self.refused = True  # before it dialled, which is as good (§4.4)
+                    return
+                conn = await (await (await coming).accept()).connect()
                 self.connections[on] = Connection(on[0], conn, await conn.accept_bi())
         except TimeoutError:
             told = self.ended.result() if self.ended.done() else "nothing"
@@ -243,6 +249,8 @@ class AdapterRun(Run):
     async def step(self, step):
         on = step.get("on", "a")
         ((kind, arg),) = [(k, v) for k, v in step.items() if k != "on"]
+        if self.refused and kind != "report":
+            return
         match kind:
             case "connect":
                 peer, lan = self.where["peer_id"], self.where["addresses"]
@@ -282,7 +290,7 @@ class AdapterRun(Run):
                     got = self.last or {}
                     if kind == "hear" and self.retry and got.get("type") == "accept" and not any(i.get("offset") for i in got["items"]):
                         raise Unsupported(FORGETFUL) from None
-                    wants = [i.get("ranges") for i in arg.get("items", ())] if kind == "hear" else []
+                    wants = [i.get("ranges") for i in arg.get("items") or ()] if kind == "hear" else []
                     if "*" in wants and not any(i.get("ranges") for i in got.get("items", ())):
                         raise Unsupported("it asks for the whole file, as it may (§7.4)") from None
                     raise

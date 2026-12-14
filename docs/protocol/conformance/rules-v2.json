@@ -203,7 +203,16 @@
       "rule": "A transfer_id that was used before in the session is malformed",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
-        "scenario.a_transfer_id_used_twice",
+        "scenario.a_transfer_id_used_twice"
+      ]
+    },
+    {
+      "id": "session.unique_transfers",
+      "section": "§4.2",
+      "rule": "With multi_transfer, that holds for all control streams, and what runs goes on",
+      "capability": "multi_transfer",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
         "scenario.an_id_of_a_running_transfer_is_used_again",
         "scenario.an_id_of_an_earlier_transfer_is_used_again"
       ]
@@ -271,8 +280,7 @@
       "rule": "An offer with a proof is never read as one without it",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
-        "scenario.a_proof_is_never_ignored",
-        "scenario.a_proof_without_the_capability"
+        "scenario.a_proof_is_never_ignored"
       ]
     },
     {
@@ -281,7 +289,7 @@
       "rule": "A requirement that the other peer cannot meet stops the operation before its offer",
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
-        "scenario.a_token_is_not_dropped_for_*"
+        "scenario.a_token_is_not_dropped_for_a_minimal_peer"
       ]
     },
     {
@@ -469,7 +477,9 @@
       "rule": "The sender tells its user the reason of a decline, and an unknown one as internal",
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
-        "scenario.a_decline_*"
+        "scenario.a_decline_user_declined",
+        "scenario.a_decline_manifest_invalid",
+        "scenario.a_decline_gremlins"
       ]
     },
     {
@@ -863,7 +873,8 @@
         "scenario.a_pull_token_does_not_push",
         "scenario.a_proof_is_for_one_fetch",
         "scenario.a_fetch_is_not_good_twice",
-        "scenario.a_push_token_does_not_fetch"
+        "scenario.a_push_token_does_not_fetch",
+        "scenario.a_proof_without_the_capability"
       ]
     },
     {
@@ -1013,6 +1024,7 @@
       "id": "recovery.remembers",
       "section": "§9.3",
       "rule": "Each result is stored before it is reported, and unknown if a crash hides it",
+      "capability": "delivery",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [
         "scenario.a_result_outlives_a_crash",
@@ -1047,6 +1059,7 @@
       "id": "delivery.one_at_a_time",
       "section": "§9.4",
       "rule": "One attempt per delivery runs at a time",
+      "capability": "delivery",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [
         "scenario.two_attempts_at_once_save_one_copy"
