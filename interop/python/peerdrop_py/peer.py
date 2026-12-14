@@ -182,6 +182,17 @@ def named(items: list[dict], results: dict) -> list[dict]:
     return [results[i["id"]] | paths[i["id"]] for i in items if i["id"] in results]
 
 
+def holds(path: str, digest: str) -> bool:
+    """Whether the file is there, whole. A pipe would keep a reader waiting."""
+    file = Path(path)
+    try:
+        if not file.is_file() or is_link(file):
+            return False
+        return hash_start(file, file.stat().st_size).hexdigest() == digest
+    except OSError:
+        return False
+
+
 class Store:
     """One append-only file of JSON lines per record: a crash loses at most the last line."""
 
@@ -274,6 +285,7 @@ class Incoming:
     held: list  # [drive, bytes not yet written] (§3.6)
     spare: float  # bytes of unknown size that the receiver's own limit still allows
     settle: Callable
+    delivery: list  # the key of its record
 
 
 class Peer:
@@ -412,6 +424,14 @@ class Peer:
         self._stop(token).set()
 
     async def serve(self):
+        # Soon after the start: a person may move or change a file later.
+        recovering = asyncio.create_task(self._recover())
+        try:
+            await self._accept()
+        finally:
+            recovering.cancel()
+
+    async def _accept(self):
         while incoming := await self.endpoint.accept_next():
             # shortcut: one limit for everybody; make it per peer before facing the internet
             if len(self.serving) >= 64:
@@ -465,6 +485,7 @@ class Peer:
                     "challenge": challenge, **about,
                 })  # fmt: skip
             elif kind == "delivery_check" and caps is not None:
+                await self._recover_one(peer, message["delivery_id"])
                 await control.send(self._delivery_status(peer, message["delivery_id"]))
             elif kind == "offer" or kind == "fetch" and caps is not None:
                 regarding = {"transfer_id": message["transfer_id"]} if kind == "offer" else {}
@@ -584,9 +605,47 @@ class Peer:
     def _remember(self, peer, delivery, place, marks, snapshot=None):
         first = {"place": place, "items": marks} | ({"snapshot": snapshot} if snapshot else {})
         self.store.append("deliveries", [peer, delivery], first)
-        # A spent use needs its delivery for as long as the token exists.
+        # A person may still be asked about one that runs. A spent use needs its delivery for as
+        # long as the token exists.
+        runs = [key for key, lock in self._locks.items() if lock.locked()]
         uses = [line["use"] for token in self.store.all("tokens") for line in token[1:]]
-        self.store.prune("deliveries", 500, {self.store.file("deliveries", u) for u in uses})
+        self.store.prune("deliveries", 500, {self.store.file("deliveries", k) for k in uses + runs})
+
+    def _intend(self, inc: "Incoming", id, digest):
+        """Stores each name that a finished file is about to get. Only this tells, after a crash,
+        whether it was saved (v2 §9.3)."""
+
+        def intend(target):
+            line = {"of": inc.delivery, "id": id, "blake3": digest, "path": str(target)}
+            self.store.append("intents", inc.delivery, line)
+
+        return intend
+
+    async def _reconcile(self, peer, delivery):
+        """Finds out which files an attempt saved and did not note. Only while its lock is held."""
+        key = [peer, delivery]
+        if not (lines := self.store.read("intents", key)):
+            return
+        known, results = self._remembered(peer, delivery)
+        for line in lines:
+            over = results.get(line["id"], {}).get("status") in FINAL
+            if not known or over or line["id"] in known.get("dropped", ()):
+                continue
+            if await asyncio.to_thread(holds, line["path"], line["blake3"]):
+                saved = {"id": line["id"], "status": "saved"}
+                self.store.append("deliveries", key, saved | {"blake3": line["blake3"]})
+        self.store.remove("intents", key)
+
+    async def _recover_one(self, peer, delivery):
+        lock = self._lock(peer, delivery)
+        if not lock.locked() and self.store.file("intents", [peer, delivery]).exists():
+            async with lock:
+                await self._reconcile(peer, delivery)
+
+    async def _recover(self):
+        for lines in self.store.all("intents"):
+            if lines:
+                await self._recover_one(*lines[0]["of"])
 
     async def _linger(self, conn, control, on_cancel=lambda: None):
         """Keeps the connection until the other side closes it, or for 15 seconds."""
@@ -607,11 +666,15 @@ class Peer:
         results = None
         if await self._until_cancel(control, transfer, lock.acquire(), stop, waits=True):
             try:
+                await self._reconcile(peer, delivery)
                 results = await self._receive_one(
                     conn, peer, control, offer, delivery, into, caps, place, spend, stop, ask
                 )
             finally:
-                lock.release()
+                try:
+                    await self._reconcile(peer, delivery)
+                finally:
+                    lock.release()
         if results is None:  # cancelled before the answer
             if stop.is_set():
                 await self._linger(conn, control)
@@ -707,7 +770,7 @@ class Peer:
                 if files:
                     arrived = await self._until_cancel(control, transfer, self._take_files(
                         conn, Incoming(transfer, root, files, partials, starts, names, held,
-                                       limit - total, settle),
+                                       limit - total, settle, [peer, delivery]),
                     ), stop)  # fmt: skip
             for item in refused:
                 settle(item["id"], "skipped")
@@ -787,7 +850,8 @@ class Peer:
                     await rules.read_file_body(stream.read, length, item, offset, hasher, write)
                     await asyncio.to_thread(os.fsync, f.fileno())
                 # Nothing from here to the return waits, so a cancel cannot come in between.
-                self._move(partial, inc.root, inc.names[id])
+                intend = self._intend(inc, id, hasher.hexdigest())
+                self._move(partial, inc.root, inc.names[id], intend)
                 return inc.settle(id, "saved")
             except ItemFailed as e:
                 reason = e.reason
@@ -858,8 +922,9 @@ class Peer:
                         file.unlink()
 
     @staticmethod
-    def _move(source: Path, root: Path, name: str):
-        """Gives a finished file its final name, and never replaces another file."""
+    def _move(source: Path, root: Path, name: str, intend=lambda target: None):
+        """Gives a finished file its final name, and never replaces another file. `intend` hears
+        each name before it is tried."""
         *folders, name = name.split("/")
         folder = folder_below(root, folders)
         mark(source)
@@ -869,8 +934,9 @@ class Peer:
         while True:
             target = folder / rules.numbered(name, n)
             n += 1
-            if rules.fold(target.name) in taken:
+            if rules.fold(target.name) in taken or os.path.lexists(target):
                 continue
+            intend(target)
             try:
                 if os.name == "nt":
                     os.rename(source, target)  # fails if the name is taken, on Windows only

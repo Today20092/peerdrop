@@ -31,12 +31,12 @@ def downgrade():
 
 def false_saved():
     """It says `saved`, and throws the file away."""
-    peer.Peer._move = lambda self, partial, root, name: partial.unlink()
+    peer.Peer._move = lambda self, partial, root, name, intend: partial.unlink()
 
 
 def writes_over():
     """It puts the second of two names for one place over the first."""
-    peer.Peer._move = lambda self, partial, root, name: os.replace(partial, root / "one")
+    peer.Peer._move = lambda self, partial, root, name, intend: os.replace(partial, root / "one")
 
 
 def forgetful():

@@ -70,8 +70,7 @@ def what_is_here(items, known, before) -> tuple[dict, dict] | None:
 
 
 def delivery_status(peer, from_id, delivery, limits) -> list[dict]:
-    """The answer to a `delivery_check` of `from_id` (§9.5), a message for each page. Nothing asks
-    for it yet: this peer does not say that it has `delivery` (#24)."""
+    """The answer to a `delivery_check` of `from_id` (§9.5), a message for each page."""
     head = {"type": "delivery_status", "delivery_id": delivery}
     lock = peer._locks.get((from_id, delivery))
     if lock and lock.locked():
@@ -120,8 +119,8 @@ class Serving:
         may_pair = self.negotiated.has(capability.X_PAKE_PAIR)
         may_meet = may_pair or self.negotiated.has(capability.X_SHORT_CODE)
         unauthorized = {"type": "decline", "reason": "unauthorized"}
-        seen, last = set(), None
-        while len(seen) < OFFERS:
+        seen, last, checks = set(), None, 0
+        while len(seen) + checks < OFFERS:
             self.control.lists = True
             try:
                 message = await self.control.hear(2 * frames.FIRST_MESSAGE)
@@ -144,6 +143,13 @@ class Serving:
                     return await self.control.say(unauthorized)
                 return await pair.answer(self.peer, self.conn, self.control, None, message)
             may_meet = False
+            if message["type"] == "delivery_check":
+                checks += 1
+                delivery = message["delivery_id"]
+                await self.peer._recover_one(self.from_id, delivery)
+                for page in delivery_status(self.peer, self.from_id, delivery, self.limits):
+                    await self.control.say(page)
+                continue
             transfer = message.get("transfer_id")
             if message["type"] in ("cancel", "progress") and transfer == last:
                 continue  # late word on the offer that was just declined (§6.2)
@@ -266,6 +272,7 @@ class Serving:
         except TimeoutError:
             return "busy"
         try:
+            await self.peer._reconcile(self.from_id, delivery)
             place = shared.short_hash(str(root), False)
             marks = {i["id"]: [rules.item_digest(i), i.get("blake3")] for i in offer["items"]}
             known, before = self.peer._remembered(self.from_id, delivery)
@@ -302,7 +309,10 @@ class Serving:
             first = None if known else (place, marks, snapshot)
             return await self._receive(offer, take, root, delivery, first, settled, prove)
         finally:
-            lock.release()
+            try:
+                await self.peer._reconcile(self.from_id, delivery)
+            finally:
+                lock.release()
 
     async def _cancelled(self, offer):
         """Returns once the sender cancels the open offer."""
@@ -371,8 +381,9 @@ class Serving:
         names = rules.without_clashes([i["path"] for i in take])
         names = {i["id"]: name for i, name in zip(take, names)}
         inc = shared.Incoming(
-            transfer, root, files, partials, starts, names, [root.drive, need], limit - total, settle
-        )
+            transfer, root, files, partials, starts, names, [root.drive, need], limit - total, settle,
+            [self.from_id, delivery],
+        )  # fmt: skip
         # The files that still wait for their stream, and the work on the others.
         proofs = {i["id"]: i for i in offer["items"] if i["id"] in prove}
         waiting, jobs = files | proofs, {}
@@ -600,8 +611,9 @@ class Serving:
                 await rules.read_file_body(stream.read, length, item, offset, hasher, write)
                 await asyncio.to_thread(os.fsync, f.fileno())
             # Nothing from here to the return waits, so a cancel cannot come in between.
-            self.peer._move(partial, inc.root, inc.names[id])
-            return inc.settle(id, "saved", digest=hasher.hexdigest())
+            digest = hasher.hexdigest()
+            self.peer._move(partial, inc.root, inc.names[id], self.peer._intend(inc, id, digest))
+            return inc.settle(id, "saved", digest=digest)
         except ItemFailed as e:
             reason = e.reason
         except iroh.IrohError:

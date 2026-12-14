@@ -145,6 +145,26 @@ def delivery_status(v):
     return out
 
 
+def check_status(pages: list[dict], delivery: str):
+    """Whether the last of these goes on with the answer about `delivery`."""
+    page, first = pages[-1], pages[0]
+    if page["type"] != "delivery_status" or page["delivery_id"] != delivery:
+        raise Malformed("no delivery_status")
+    if page.get("page_index", 0) != len(pages) - 1 or any(
+        page.get(k) != first.get(k) for k in ("snapshot_blake3", "total_pages")
+    ):
+        raise Malformed("not the next page")
+    if "page_index" not in page:
+        ids = [i["id"] for i in page.get("items", ())]
+        if len(set(ids)) < len(ids):
+            raise Malformed("an item twice")
+        return
+    # Pages have one order, so that it is enough to look at the end of the last one.
+    ids = [i["id"] for p in pages[-2:] for i in p["items"]]
+    if any(a >= b for a, b in zip(ids, ids[1:])):
+        raise Malformed("an item twice, or out of order")
+
+
 def check_complete(message: dict, offer: dict):
     """Whether it names every offered item, once each."""
     _same(message, offer)

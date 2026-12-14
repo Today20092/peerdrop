@@ -1,0 +1,170 @@
+"""What a receiver still knows after a crash, and tells a sender that did not hear it (§9.3 to
+§9.5)."""
+
+import asyncio
+import os
+
+import pytest
+from peerdrop_py import rules
+from peerdrop_py.peer import Peer, Store
+from peerdrop_py.v2 import hello, send
+from test_peer import run, tree
+from test_v2_pair import until
+
+
+class Died(BaseException):
+    """The process ends here."""
+
+
+async def yes(offer):
+    return True
+
+
+class Devices:
+    """A receiver that can die, and a sender."""
+
+    def __init__(self, home):
+        self.home = home
+        (home / "src").mkdir()
+
+    async def __aenter__(self):
+        await self.start()
+        self.b = await Peer.open(self.home / "b")
+        return self
+
+    async def __aexit__(self, *_):
+        await self.stop()
+        await self.b.endpoint.close()
+
+    async def start(self):
+        self.a = a = await Peer.open(self.home / "a", True)
+        a.inbox, a.ask = self.home / "in", yes
+        self.serving = asyncio.create_task(a.serve())
+
+    async def stop(self):
+        self.serving.cancel()
+        await asyncio.gather(self.serving, *self.a.serving, return_exceptions=True)
+        await self.a.endpoint.close()
+
+    async def restart(self):
+        await self.stop()
+        await self.start()
+
+    @property
+    def link(self):
+        addrs = self.a.endpoint.addr().direct_addresses()
+        return rules.Link(self.a.id, "push", [], addrs, None)
+
+    async def push(self, *names):
+        paths = [self.home / "src" / name for name in names]
+        out = await send.push(self.b, self.link, paths, delivery="d")
+        return {i["path"]: i["status"] for i in out["items"]}
+
+    async def check(self, by=None):
+        """Once the receiver found out itself what it knows."""
+        while (status := await send.check(by or self.b, self.link, "d"))["state"] == "active":
+            await asyncio.sleep(0.01)
+        return status
+
+
+@pytest.mark.parametrize("point", ["before the name", "before the note", "before the answer"])
+def test_a_crash_around_the_final_name(tmp_path, monkeypatch, point):
+    """It makes no second file, and `delivery_check` tells what the disk proves."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "a.txt").write_text("hello")
+            append, noted = Store.append, []
+
+            def dies(store, kind, key, value):
+                if noted:
+                    raise Died  # a dead process writes nothing more
+                intends = kind == "intents"
+                saves = kind == "deliveries" and value.get("status") == "saved"
+                if intends and point == "before the name" or saves:
+                    noted.append(asyncio.create_task(both.a.endpoint.close()))
+                    if point != "before the note":
+                        append(store, kind, key, value)
+                    raise Died
+                append(store, kind, key, value)
+
+            # A receiver that dies leaves its state as it was: nothing cleans up behind it.
+            monkeypatch.setattr(Store, "append", dies)
+            monkeypatch.setattr(Peer, "_reconcile", lambda *_: asyncio.sleep(0))
+            assert set((await both.push("a.txt")).values()) == {"unconfirmed"}
+            monkeypatch.undo()
+            assert noted
+            await both.restart()
+            saved = point != "before the name"
+            assert tree(tmp_path / "in").get("a.txt") == (b"hello" if saved else None)
+            status = await both.check()
+            assert status["state"] == "ended"
+            want = "saved" if saved else "unconfirmed"
+            assert [i["status"] for i in status["items"].values()] == [want]
+            assert await both.push("a.txt") == {"a.txt": "saved"}
+            assert tree(tmp_path / "in") == {"a.txt": b"hello"}
+            await until(lambda: not both.a.store.all("intents"))  # names do not stay
+
+    run(go())
+
+
+def test_the_sender_may_ask(tmp_path, monkeypatch):
+    """In one answer or in pages, and nobody else learns a thing (§9.5)."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            names = [f"{n}.txt" for n in range(9)]
+            for name in names:
+                (tmp_path / "src" / name).write_text(name)
+            assert (await both.check())["state"] == "unknown"
+            monkeypatch.setitem(hello.OURS, "max_items_per_page", 4)
+            assert set((await both.push(*names)).values()) == {"saved"}
+            before = tree(tmp_path / "in")
+            status = await both.check()
+            assert status["state"] == "ended" and len(status["items"]) == 9
+            assert {i["status"] for i in status["items"].values()} == {"saved"}
+            stranger = await Peer.open(tmp_path / "c")
+            assert await both.check(by=stranger) == {"state": "unknown", "items": {}}
+            await stranger.endpoint.close()
+            both.a.store.remove("deliveries", [both.b.id, "d"])
+            assert (await both.check())["state"] == "unknown"
+            assert tree(tmp_path / "in") == before
+
+    run(go())
+
+
+def test_a_delivery_that_runs_is_not_forgotten(tmp_path):
+    """A person may take minutes to answer a retry, and many others can come meanwhile."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "a.txt").write_text("a")
+            (tmp_path / "src" / "b.txt").write_text("b")
+            answer, asked = asyncio.Event(), []
+
+            async def only_a(offer):
+                return {i["id"] for i in offer["items"] if i["path"] == "a.txt"}
+
+            async def waits(offer):
+                asked.append(offer)
+                await answer.wait()
+                return True
+
+            both.a.ask = only_a
+            assert await both.push("a.txt", "b.txt") == {"a.txt": "saved", "b.txt": "skipped"}
+            record = both.a.store.file("deliveries", [both.b.id, "d"])
+            os.utime(record, (1, 1))
+            both.a.ask = waits
+            retry = asyncio.create_task(both.push("a.txt", "b.txt"))
+            await until(lambda: asked)
+            assert (await send.check(both.b, both.link, "d"))["state"] == "active"
+            for n in range(500):
+                file = both.a.store.file("deliveries", ["other", str(n)])
+                file.write_text("{}")
+            both.a._remember("other", "last", "", {})
+            assert record.exists()
+            answer.set()
+            assert set((await retry).values()) == {"saved"}
+            assert set(tree(tmp_path / "in")) == {"a.txt", "b.txt"}
+
+    run(go())

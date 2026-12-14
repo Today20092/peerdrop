@@ -81,6 +81,45 @@ async def push(
     return sending.report()
 
 
+async def check(peer, link, delivery, about=shared.ABOUT) -> dict:
+    """What the receiver knows of a delivery (§9.5): its `state`, and once that is `ended` the
+    result of each item in `items`, by id. `unconfirmed` is what the receiver can't prove, and then
+    a person decides about another copy.
+
+    It raises what went wrong: `Lost`, `Declined`, `Malformed`, or `Unsupported`.
+    """
+    reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
+    conn = await peer._connect(reachable, frames.ALPN)
+    control, closing = None, frames.DONE
+    others = asyncio.create_task(refuse_others(conn))
+    try:
+        control = Control(await conn.open_bi())
+        negotiated = await greet(conn, control, hello.ours(about, peer.route_policy))
+        negotiated.require("delivery")
+        control.greeted(negotiated)
+        await control.say({"type": "delivery_check", "delivery_id": delivery})
+        pages = []
+        while not pages or len(pages) < pages[0].get("total_pages", 1):
+            pages.append(await control.hear(frames.FIRST_MESSAGE))
+            answers.check_status(pages, delivery)
+        items = [i for page in pages for i in page.get("items", ())]
+        for item in items:
+            if item["status"] == "unknown":
+                item["status"] = "unconfirmed"
+        await control.finish()
+        return {"state": pages[0]["state"], "items": {i["id"]: i for i in items}}
+    except Malformed:
+        closing = frames.PROTOCOL_ERROR
+        raise
+    except iroh.IrohError as e:
+        raise Lost from e
+    finally:
+        others.cancel()
+        if control:
+            control.drop()
+        conn.close(closing, b"")
+
+
 def gather(paths, text, pipe) -> tuple[list[dict], dict]:
     """The items to offer, and behind each id what opens its content."""
     most = hello.OURS["max_total_items"]

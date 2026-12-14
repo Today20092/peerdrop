@@ -16,7 +16,7 @@ REGISTRY = {
     # §6.9
     "fetch": False,
     # §9.5
-    "delivery": False,
+    "delivery": True,
 }
 
 # Experiments (§11.2, §11.3), so they are not in the registry: only a peer whose person turned one on
