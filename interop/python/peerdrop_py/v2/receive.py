@@ -405,20 +405,25 @@ class Serving:
         if total > limit:
             return "too_large"
         peer._prune_partials(root)
-        partials = {id: peer._partial(root, self.from_id, delivery, id) for id in files}
-        starts, fetches = {}, {}
+        partials = {id: peer._partial(root, self.from_id, delivery, i) for id, i in files.items()}
+        starts, parts, fetches = {}, {}, {}
+        held = {id: i.get("size", 0) for id, i in files.items()}  # what each file still needs
         for id, item in files.items():
             if self.negotiated.has("bao_ranges") and Fetch.can_take(item):
                 fetches[id] = fetch = Fetch(item, partials[id])
                 await asyncio.to_thread(fetch.look, not first)
+                held[id] += fetch.outboard_len - fetch.here
                 continue
             have = partials[id].stat().st_size if partials[id].exists() else 0
             # Only a delivery that is remembered has the same target for sure.
             if not first and 0 < have <= item.get("size", 0):
-                starts[id] = have, await self._hash(board, id, partials[id], have)
-        here = sum(have for have, _ in starts.values()) + sum(f.here for f in fetches.values())
-        need = total - here + sum(f.outboard_len for f in fetches.values())
-        if files and need > peer._room(root):
+                parts[id] = have
+                held[id] -= shared.on_disk(partials[id])
+        if not peer._fits(root, held):
+            return "storage_full"
+        for id, have in parts.items():
+            starts[id] = have, await self._hash(board, id, partials[id], have)
+        if not peer._fits(root, held):  # that may have taken a while
             return "storage_full"
         results, all_there = {}, asyncio.Event()
         unsettled = files.keys() | prove.keys()
@@ -426,6 +431,7 @@ class Serving:
         def settle(id, status, reason=None, digest=None, dropped=False):
             results[id] = {"id": id, "status": status} | ({"reason": reason} if reason else {})
             board.ended(id)
+            held.pop(id, None)
             if id not in prove:
                 line = results[id] | ({"blake3": digest} if digest else {})
                 line |= {"dropped": True} if dropped else {}
@@ -438,7 +444,7 @@ class Serving:
         names = rules.without_clashes([i["path"] for i in take])
         names = {i["id"]: name for i, name in zip(take, names)}
         inc = shared.Incoming(
-            transfer, root, files, partials, starts, names, [root.drive, need], limit - total, settle
+            transfer, root, files, partials, starts, names, held, limit - total, settle
         )
         # The files that still wait for their stream, and the work on the others.
         proofs = {i["id"]: i for i in offer["items"] if i["id"] in prove}
@@ -482,7 +488,7 @@ class Serving:
             return frames.HASHING if mute else frames.DATA
 
         key, who, tasks = object(), "done", []
-        peer._room_held[key] = inc.held
+        peer._room_held[key] = root.stat().st_dev, held
         if first:  # on disk before `accept` leaves, so that a retry matches after a crash
             peer._remember(self.from_id, delivery, *first)
         try:
@@ -656,7 +662,7 @@ class Serving:
 
         def wrote(length):
             self.moved += 1
-            inc.held[1] = max(0, inc.held[1] - length)
+            inc.held[id] = max(0, inc.held.get(id, 0) - length)
 
         try:
             shared.partials_in(inc.root)
@@ -672,6 +678,8 @@ class Serving:
             if not fetch.whole():
                 return
             await asyncio.to_thread(fetch.sync)
+            if fetch.over:
+                return  # a range that ended beside this one has saved it
             # Nothing from here on waits, so a cancel cannot come in between.
             self.peer._move(fetch.partial, inc.root, inc.names[id])
             fetch.over = True
@@ -727,6 +735,8 @@ class Serving:
             if offset != start or (header.body_len is None) != ("size" not in item):
                 raise ItemFailed("not_received")
             shared.partials_in(inc.root)
+            if not offset:  # the old part goes, if there was one
+                inc.held[id] = item.get("size", 0)
             with open(partial, "r+b" if offset else "wb", buffering=0) as f:
                 f.seek(offset)
                 save = self.peer._writer(f, inc, item)
