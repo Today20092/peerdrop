@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use peerdrop::link::Link;
+use peerdrop::link::{BadLink, Link};
 use peerdrop::state::{Files, State};
 use peerdrop::{Canceller, Node, NodeOptions, check_id, private};
 use serde::de::DeserializeOwned;
@@ -324,14 +324,21 @@ pub async fn start(key: [u8; 32], local: bool, port: Option<u16>) -> Result<Node
     Ok(Node::start(options).await?)
 }
 
+/// A link of v1, or also one of v2 where that is what the transfer speaks.
+pub fn parse_link(text: &str, protocol: u8) -> std::result::Result<Link, BadLink> {
+    match Link::parse(text) {
+        Err(BadLink::Version) if protocol == 2 => peerdrop::v2::link::parse(text),
+        read => read,
+    }
+}
+
 /// Reads a link: from a file, from stdin (`-`), or given as it is if it holds
 /// no secret. Others can read a command line, so a secret there is refused.
-pub fn read_link(from: &str) -> Result<Link> {
+pub fn read_link(from: &str, protocol: u8) -> Result<Link> {
     let from = from.trim();
-    let damaged =
-        |e: peerdrop::link::BadLink| Reply::fail(Exit::Usage, "link_damaged", e.to_string());
+    let damaged = |e: BadLink| Reply::fail(Exit::Usage, "link_damaged", e.to_string());
     if from.starts_with("peerdrop:") {
-        let link = Link::parse(from).map_err(damaged)?;
+        let link = parse_link(from, protocol).map_err(damaged)?;
         if link.token.is_some() {
             let message = "a link with a token is a secret, and others can read a command line; \
                            put it in a file and pass the file, or pass - and write it to stdin";
@@ -345,6 +352,7 @@ pub fn read_link(from: &str) -> Result<Link> {
             mode: peerdrop::link::Mode::Push,
             relays: Vec::new(),
             addrs: Vec::new(),
+            hosts: Vec::new(),
             token: None,
         });
     }
@@ -358,7 +366,7 @@ pub fn read_link(from: &str) -> Result<Link> {
     };
     // No link is longer; a wrong file may be.
     source.take(64 << 10).read_to_string(&mut text)?;
-    Link::parse(text.trim()).map_err(damaged)
+    parse_link(text.trim(), protocol).map_err(damaged)
 }
 
 /// Writes a new file only this user can read. Never replaces one.

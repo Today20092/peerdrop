@@ -2,11 +2,12 @@
 //! `peerdrop::v2`. They were made without this library.
 #![allow(clippy::unwrap_used)]
 
+use peerdrop::link::{Link, Mode as LinkMode};
 use peerdrop::token::{Operation, Secret};
 use peerdrop::v2::{
     BAO_CHUNK_LOG, DataHeader, Direct, Direction, FrameLimits, Frames, GREETING, Hello, Item,
     Limits, Message, Mode, Negotiated, PathKind, Proof, RoutePolicy, Services, capability,
-    fingerprint, token_id,
+    fingerprint, link, token_id,
 };
 use peerdrop::wire::{DeclineReason, WireError};
 use serde_json::{Value, json};
@@ -464,4 +465,55 @@ fn token_proofs() {
     for not_one in list(&all, "not_tokens") {
         assert!(Secret::parse(not_one.as_str().unwrap()).is_err());
     }
+}
+
+#[test]
+fn links() {
+    let all = load("links-v2");
+    let as_json = |link: &Link| {
+        let addrs: Vec<_> = link.addrs.iter().map(ToString::to_string).collect();
+        json!({"relays": link.relays, "addrs": addrs, "hosts": link.hosts})
+    };
+    let hints = |case: &Value| json!({"relays": case["relays"], "addrs": case["addrs"], "hosts": case["hosts"]});
+    for case in list(&all, "valid") {
+        let read = link::parse(text(case, "link")).unwrap_or_else(|e| panic!("{case}: {e}"));
+        assert_eq!(read.peer, text(case, "peer"));
+        assert_eq!(read.mode == LinkMode::Pull, case["mode"] == "pull");
+        assert_eq!(as_json(&read), hints(case));
+        assert_eq!(
+            json!(read.token.as_ref().map(Secret::expose)),
+            case["token"]
+        );
+        assert_eq!(link::parse(&link::expose(&read)), Ok(read));
+    }
+    for case in list(&all, "invalid") {
+        let read = link::parse(text(case, "link"));
+        assert!(read.is_err(), "{}: {read:?}", text(case, "name"));
+    }
+    for case in list(&all, "qr") {
+        let (name, full) = (text(case, "name"), text(case, "link"));
+        let read = link::parse(full).unwrap();
+        assert_eq!(link::expose(&read), full, "{name}");
+        let short = link::qr(&read);
+        assert_eq!(json!(short), case["qr"], "{name}");
+        assert!(short.is_none_or(|s| s.len() <= link::QR_BYTES), "{name}");
+    }
+    for case in list(&all, "routes") {
+        let policy: RoutePolicy = serde_json::from_value(case["policy"].clone()).unwrap();
+        let read = link::parse(text(case, "link")).unwrap();
+        let left = link::allowed(&read, policy.permissions());
+        assert_eq!(as_json(&left), hints(case), "{policy:?}");
+    }
+}
+
+/// What a peer knows of itself may be more than a link can say.
+#[test]
+fn a_link_leaves_out_what_no_reader_takes() {
+    let mut mine = link::parse(&format!("peerdrop://v2/{PEER}")).unwrap();
+    let bare = link::expose(&mine);
+    mine.relays.push("http://relay.example/".into());
+    mine.addrs.push("[fe80::1%3]:4000".parse().unwrap());
+    mine.hosts.push("192.0.2.7:4000".into());
+    assert_eq!(link::expose(&mine), bare);
+    assert_eq!(link::qr(&mine), Some(bare));
 }

@@ -15,6 +15,7 @@ from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
 from . import answers, frames, hello, route, token
+from . import link as links
 from .data import Header
 from .negotiated import Negotiated, Unsupported
 from .offer import over_a_cap
@@ -43,7 +44,9 @@ async def push(
     conn = others = None
     code = frames.DONE
     try:
-        conn = await peer._connect(link, frames.ALPN)
+        policy = hello.ours(about)["route_policy"]
+        reachable = await links.reachable(link, route.POLICIES[policy])
+        conn = await peer._connect(reachable, frames.ALPN)
         sending.conn, sending.control = conn, Control(await conn.open_bi())
         others = asyncio.create_task(refuse_others(conn))
         await sending.greet(link, about)

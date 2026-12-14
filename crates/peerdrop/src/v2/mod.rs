@@ -27,6 +27,7 @@
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
 //! | `token` | §8.2, §8.3 proofs; the records and limits of §8.4 are `crate::token` |
+//! | `link` | §10.1 links, and which of their hints may be used |
 //! | `source` | files on this device as items |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
@@ -48,6 +49,7 @@ mod frame;
 mod hello;
 mod identity;
 mod limits;
+pub mod link;
 mod message;
 mod negotiated;
 mod offer;

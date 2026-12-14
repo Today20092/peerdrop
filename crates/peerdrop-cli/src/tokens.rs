@@ -147,6 +147,7 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
         mode,
         relays: Vec::new(),
         addrs: Vec::new(),
+        hosts: Vec::new(),
         token: Some(token.secret.clone()),
     };
     let running = serving.is_some();

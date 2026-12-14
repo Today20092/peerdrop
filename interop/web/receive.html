@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-fWB+HP7gsj1sYI8Xwhnbr/Z4hfpUR+NLfMJAnGOjkxM='; style-src 'sha256-bdogF2PuKxeuuPoLjzjqm8tu1/yEm765/D72o+bFypI='; base-uri 'none'; form-action 'none'" />
+    <meta name="referrer" content="no-referrer" />
+    <script>
+      // First of all, before anything else of the page is read (§10.1).
+      let secret = location.hash.slice(1);
+      history.replaceState(null, "", location.pathname);
+
+      // This also keeps another kind of address, such as `javascript:`, out of the button.
+      const LINK = /^peerdrop:\/\/v2\/[0-9a-f]{64}(\?[!"$-~]*)?(#pdt_[A-Za-z0-9_-]{43})?$/;
+
+      function show() {
+        let link = "";
+        try {
+          link = decodeURIComponent(secret);
+        } catch {}
+        secret = "";
+        const good = LINK.test(link);
+        const pull = /[?&]m=pull(&|#|$)/.test(link);
+        const id = (name) => document.getElementById(name);
+        id("found").hidden = !good;
+        id("missing").hidden = good;
+        id("copied").textContent = "";
+        id("what").textContent = pull ? "Someone is sharing files with you." : "Someone asks you for files.";
+        if (good) id("open").href = link;
+        else id("open").removeAttribute("href");
+      }
+
+      addEventListener("DOMContentLoaded", () => {
+        show();
+        document.getElementById("copy").addEventListener("click", async () => {
+          let said = "Copied. Paste it into your PeerDrop app, then clear your clipboard.";
+          try {
+            await navigator.clipboard.writeText(document.getElementById("open").getAttribute("href"));
+          } catch {
+            said = "Your browser did not allow copying. Use the button above.";
+          }
+          document.getElementById("copied").textContent = said;
+        });
+      });
+      // Another link opened in the same tab does not load the page again.
+      addEventListener("hashchange", () => {
+        secret = location.hash.slice(1);
+        history.replaceState(null, "", location.pathname);
+        show();
+      });
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Open a PeerDrop link</title>
+    <style>
+      :root { color-scheme: light dark; --text: light-dark(#111827, #f3f6ff); --page: light-dark(#ffffff, #111827); --blue: light-dark(#2453e6, #b3cbff); --on-blue: light-dark(#ffffff, #111827); }
+      body { margin: 0; background: var(--page); color: var(--text); font: 1.125rem/1.5 system-ui, sans-serif; }
+      main { max-width: 34rem; margin: 0 auto; padding: 3rem 1.25rem; }
+      h1 { margin: 0 0 0.5rem; font-size: 1.75rem; line-height: 1.2; }
+      #open, #copy { display: inline-block; min-height: 2.75rem; box-sizing: border-box; padding: 0.6rem 1.25rem; border: 2px solid var(--blue); border-radius: 0.5rem; font: inherit; cursor: pointer; }
+      #open { background: var(--blue); color: var(--on-blue); font-weight: 600; text-decoration: none; }
+      #copy { background: transparent; color: var(--blue); }
+      :focus-visible { outline: 3px solid var(--text); outline-offset: 3px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Open a PeerDrop link</h1>
+      <noscript><p>This page needs JavaScript to read the link. Copy the link into your PeerDrop app instead.</p></noscript>
+      <div id="found" hidden>
+        <p id="what"></p>
+        <p><a id="open">Open in your PeerDrop app</a></p>
+        <p>The link works like a key. Continue only if your device names an app that you trust: any app can ask to open PeerDrop links, and the one that opens this link can use it.</p>
+        <p><button id="copy" type="button">Copy the link</button></p>
+        <p id="copied" role="status"></p>
+      </div>
+      <div id="missing" hidden>
+        <p>There is no working PeerDrop link here. This page forgets the link when you reload it, so open the link you were sent again. If that does not help, ask for a new one.</p>
+      </div>
+    </main>
+  </body>
+</html>

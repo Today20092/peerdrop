@@ -15,6 +15,7 @@ import itertools
 import json
 import pathlib
 import struct
+from urllib.parse import quote
 
 from blake3 import blake3
 
@@ -721,14 +722,41 @@ def link(text, **read):
     return {"link": text, "peer": A, "mode": "push", "relays": [], "addrs": [], "hosts": [], "token": None, **read}
 
 
+R1, R2 = "https://relay.example/", "https://relay2.example./a%20b"
+RELAY_1, RELAY_2 = "&r=https://relay.example/", "&r=https://relay2.example./a%2520b"
+V6 = "&a=%5B2001:db8:1111:2222:3333:4444:5555:6666%5D:40000"
+MANY = ["10.0.0.5:4000", "172.17.0.1:4000", "192.168.1.5:4000", "198.51.100.7:4000", "203.0.113.9:4000"]
+
+
+def a(*addrs):
+    return "".join("&a=" + x for x in addrs)
+
+
+# One address of each kind, a relay and a name, and what each policy leaves of them.
+EVERY_HINT = P + A + "?m=push" + RELAY_1 + a("192.168.1.5:4000", "198.51.100.7:4000", "100.64.0.1:4000") + "&h=nas.example:4000"
+
+
+def kept(policy, relays, addrs, hosts):
+    return {"policy": policy, "relays": relays, "addrs": addrs, "hosts": hosts}
+
+
+
 FILES["links-v2.json"] = {
-    "about": "Links (§10.1). A reader refuses every link in `invalid`.",
+    "about": "Links (§10.1). A reader refuses every link in `invalid`. `qr`: `link` is the full link as it is written, and `qr` the "
+    "short one for a QR code, or null if there is none and people get the full link as text or a file. `routes`: the hints "
+    "of `link` that a peer may use, by its own policy and without any private relay on its list; a name that is left out is "
+    "never looked up. `wrapped`: the same link behind a web page.",
     "valid": [
         link(P + A),
         link(P + A + "?m=pull#" + TOKEN, mode="pull", token=TOKEN),
         link(P + A + "?a=192.0.2.7:4000&a=%5B2001%3Adb8%3A%3A1%5D%3A4000", addrs=["192.0.2.7:4000", "[2001:db8::1]:4000"]),
         link(P + A + "?r=https%3A%2F%2Frelay.example%2F&h=nas.local:4000", relays=["https://relay.example/"], hosts=["nas.local:4000"]),
         link(P + A + "?later=1&later=2"),
+        link(P + A + "?later&&m=pull&", mode="pull"),
+        link(P + A + "?m=%70ull&r=https%3a%2f%2Frelay.example/a+b", mode="pull", relays=["https://relay.example/a+b"]),
+        link(P + A + "?m=push" + RELAY_1 + RELAY_2, relays=[R1, R2]),
+        link(P + A + "?h=xn--bcher-kva.example:1&h=NAS-1.local:65535", hosts=["xn--bcher-kva.example:1", "NAS-1.local:65535"]),
+        link(P + A + "?a=[2001:DB8:0::1]:4000", addrs=["[2001:db8::1]:4000"]),
     ],
     "invalid": [
         {"name": n, "link": x}
@@ -747,7 +775,90 @@ FILES["links-v2.json"] = {
             ("port 0", P + A + "?a=192.0.2.7:0"),
             ("a broken escape", P + A + "?r=%2"),
             ("a relay that is not https", P + A + "?r=http%3A%2F%2Frelay.example%2F"),
+            ("no version", "peerdrop://" + A),
+            ("version 3", "peerdrop://v3/" + A),
+            ("version 20", "peerdrop://v20/" + A),
+            ("two modes that disagree", P + A + "?m=push&m=pull"),
+            ("a mode without a value", P + A + "?m"),
+            ("a name with an escape, which some readers take for a second mode", P + A + "?m=push&%6D=pull"),
+            ("an escape that is not hex", P + A + "?later=%zz"),
+            ("an escape with a sign", P + A + "?later=%+1"),
+            ("a value that is not UTF-8", P + A + "?later=%FF"),
+            ("an empty token", P + A + "#"),
+            ("port 65536", P + A + "?a=192.0.2.7:65536"),
+            ("a port with a sign", P + A + "?a=192.0.2.7:+80"),
+            ("a port with a leading zero", P + A + "?a=192.0.2.7:080"),
+            ("an IPv6 address without brackets", P + A + "?a=2001:db8::1:4000"),
+            ("an IPv6 address with a zone", P + A + "?a=%5Bfe80::1%253%5D:4000"),
+            ("a relay without a host", P + A + "?r=https://"),
+            ("a relay with a user name", P + A + "?r=https://relay.example%40192.0.2.7/"),
+            ("a relay with a line break", P + A + "?r=https://relay.example/%0A"),
+            ("a host with port 0", P + A + "?h=nas.local:0"),
+            ("a host with port 65536", P + A + "?h=nas.local:65536"),
+            ("no host", P + A + "?h=:4000"),
+            ("an address in the place of a host", P + A + "?h=192.0.2.7:4000"),
+            ("an IPv6 address in the place of a host", P + A + "?h=%5B2001:db8::1%5D:4000"),
+            ("a number that some systems read as an address", P + A + "?h=0x7f000001:4000"),
+            ("a host with a space", P + A + "?h=nas%20one.local:4000"),
+            ("a host with a zero byte", P + A + "?h=nas.local%00.example:4000"),
+            ("a host that is a path", P + A + "?h=nas.local/a:4000"),
+            ("a host that is not in ASCII", P + A + "?h=b%C3%BCcher.example:4000"),
+            ("a host with an empty label", P + A + "?h=nas..local:4000"),
+            ("a label that starts with a hyphen", P + A + "?h=-nas.local:4000"),
+            ("a label of 64 characters", P + A + "?h=" + "x" * 64 + ".local:4000"),
+            ("a host of 254 characters", P + A + "?h=" + ("x" * 49 + ".") * 5 + "com2:4000"),
         )
+    ],
+    "qr": [
+        {"name": n, "link": full, "qr": short}
+        for n, full, short in (
+            ("no hints", P + A + "?m=push#" + TOKEN, P + A + "?m=push#" + TOKEN),
+            (
+                "many addresses: one public and one private, and not that of a container",
+                P + A + "?m=push" + RELAY_1 + RELAY_2 + a(*MANY) + "#" + TOKEN,
+                P + A + "?m=push" + RELAY_1 + a("198.51.100.7:4000", "10.0.0.5:4000") + "#" + TOKEN,
+            ),
+            (
+                "a name before an address",
+                P + A + "?m=pull" + a(*MANY) + "&h=nas.example:4000",
+                P + A + "?m=pull" + a("10.0.0.5:4000") + "&h=nas.example:4000",
+            ),
+            (
+                "only private addresses",
+                P + A + "?m=push" + a("127.0.0.1:1", "172.17.0.1:1", "192.168.1.5:1", "192.168.2.5:1"),
+                P + A + "?m=push" + a("192.168.1.5:1", "192.168.2.5:1"),
+            ),
+            (
+                "a container, a VPN and the same computer come last",
+                P + A + "?m=push" + a("100.64.0.1:1", "127.0.0.1:1", "172.17.0.1:1"),
+                P + A + "?m=push" + a("100.64.0.1:1", "172.17.0.1:1"),
+            ),
+            (
+                "an address and a relay that do not fit together",
+                P + A + "?m=push&r=https://" + "r" * 63 + ".example/" + V6 + "#" + TOKEN,
+                None,
+            ),
+            (
+                "a second address that does not fit, and one that does",
+                P + A + "?m=push&r=https://" + "r" * 40 + ".example/" + a("192.0.2.7:1") + V6 + V6.replace("6666", "7777") + a("%5Bfe80::1%5D:1") + "#" + TOKEN,
+                P + A + "?m=push&r=https://" + "r" * 40 + ".example/" + a("192.0.2.7:1") + a("%5Bfe80::1%5D:1") + "#" + TOKEN,
+            ),
+            ("a relay that does not fit", P + A + "?m=push&r=https://relay.example/" + "x" * 160 + a(*MANY), None),
+            ("a name that does not fit", P + A + "?m=push&h=" + ("x" * 49 + ".") * 4 + "example:4000", None),
+        )
+    ],
+    "routes": [
+        {"link": EVERY_HINT, **kept(*row)}
+        for row in (
+            ("auto", [R1], ["192.168.1.5:4000", "198.51.100.7:4000", "100.64.0.1:4000"], ["nas.example:4000"]),
+            ("direct_only", [R1], ["192.168.1.5:4000", "198.51.100.7:4000", "100.64.0.1:4000"], ["nas.example:4000"]),
+            ("local_only", [], ["192.168.1.5:4000"], []),
+            ("private_only", [], ["192.168.1.5:4000", "198.51.100.7:4000", "100.64.0.1:4000"], []),
+        )
+    ],
+    "wrapped": [
+        {"link": x, "page": "https://example.app/receive#" + quote(x, safe="")}
+        for x in (P + A, P + A + "?m=push" + RELAY_2 + V6 + "&h=nas.example:4000#" + TOKEN)
     ],
 }
 LONGEST = "/".join(["x" * 127] * 8) + "y"
