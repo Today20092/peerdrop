@@ -1,0 +1,937 @@
+{
+  "about": "Every rule of peerdrop-v2.md and what it is for each role. docs/protocol/conformance.md explains the fields. After a change, run `uv run --project interop/python python interop/python/kit.py --write-docs`.",
+  "version": "2.0-draft.1",
+  "roles": {
+    "minimal-sender": {"sides": ["initiator"], "about": "Connects, offers and sends. It has no capability"},
+    "minimal-receiver": {"sides": ["acceptor"], "about": "Is connected to, and receives. It has no capability"},
+    "full-peer": {"sides": ["initiator", "acceptor"], "about": "Sends and receives, with all seven capabilities"},
+    "browser-peer": {"sides": ["initiator", "acceptor"], "about": "A web page. Its transport always uses a relay, and what it can call saved depends on the storage that it shows"},
+    "agent-cli": {"sides": ["initiator", "acceptor"], "about": "A program that works without a person: it needs tokens, fetch and delivery checks"}
+  },
+  "rules": [
+    {
+      "id": "transport.identity",
+      "section": "§2.1",
+      "rule": "The transport is reliable, ordered and encrypted, and proves both identities",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_is_sent",
+        "scenario.a_file_arrives"
+      ]
+    },
+    {
+      "id": "transport.no_addresses",
+      "section": "§2.1",
+      "rule": "Control messages never carry transport addresses or local paths",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_is_sent",
+        "scenario.a_file_arrives"
+      ]
+    },
+    {
+      "id": "transport.no_downgrade",
+      "section": "§2.2",
+      "rule": "The connection uses the name /peerdrop/2 and never changes version",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.the_v1_protocol_number",
+        "scenario.an_acceptor_with_the_v1_number"
+      ]
+    },
+    {
+      "id": "transport.window",
+      "section": "§2.2",
+      "rule": "One stream gets a window of at most 2 MiB",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [],
+      "by_hand": "Read the transport's settings. The wire does not show why a sender waits"
+    },
+    {
+      "id": "control.length_first",
+      "section": "§3.1",
+      "rule": "A frame over the limit in force is refused on its length alone",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_hello_too_long",
+        "scenario.an_offer_too_long",
+        "scenario.a_list_where_none_may_come",
+        "scenario.a_greeting_too_long",
+        "scenario.an_answer_too_long"
+      ]
+    },
+    {
+      "id": "control.json",
+      "section": "§3.2",
+      "rule": "Payloads keep the JSON rules: one object, UTF-8, no field twice, integers as digits",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "raw.*",
+        "scenario.not_json"
+      ]
+    },
+    {
+      "id": "control.lenient",
+      "section": "§3.2",
+      "rule": "Unknown fields are ignored, and null is the same as leaving a field out",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "offer.*",
+        "hello.*"
+      ]
+    },
+    {
+      "id": "control.malformed",
+      "section": "§3.3",
+      "rule": "A malformed message is not answered, and the connection closes with code 1",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "malformed.*"
+      ]
+    },
+    {
+      "id": "control.sent_well",
+      "section": "§3.3",
+      "rule": "Every message that the peer sends passes the schema. The kit checks this in every conversation",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_is_sent",
+        "scenario.a_file_arrives"
+      ]
+    },
+    {
+      "id": "control.deadlines",
+      "section": "§3.4",
+      "rule": "Every wait ends: data that never comes is settled as not_received",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_that_never_comes"
+      ]
+    },
+    {
+      "id": "control.close_codes",
+      "section": "§3.5",
+      "rule": "A normal end has code 0, and a protocol error code 1",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_is_sent",
+        "scenario.a_second_hello",
+        "scenario.an_accept_of_nothing"
+      ]
+    },
+    {
+      "id": "hello.first",
+      "section": "§4.1",
+      "rule": "hello is the first message, once from each side, and has protocol 2",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.an_offer_before_the_hello",
+        "scenario.a_probe_after_the_hello",
+        "scenario.a_second_hello",
+        "scenario.the_v1_protocol_number",
+        "scenario.an_acceptor_with_the_v1_number"
+      ]
+    },
+    {
+      "id": "hello.private_labels",
+      "section": "§4.1",
+      "rule": "An acceptor leaves its labels out, unless it would answer a probe with them",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_arrives"
+      ]
+    },
+    {
+      "id": "hello.meeting",
+      "section": "§4.1",
+      "rule": "In a meeting by code the initiator leaves its labels out too",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "inapplicable", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "scenario.a_meeting_shows_no_labels"
+      ]
+    },
+    {
+      "id": "hello.declined",
+      "section": "§4.1",
+      "rule": "A decline in place of the hello ends the attempt, and the user hears the reason",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_declined_hello"
+      ]
+    },
+    {
+      "id": "hello.labels_shown",
+      "section": "§4.1",
+      "rule": "Labels are shown apart from the identity, cut, and without control characters",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "vector.labels.*"
+      ]
+    },
+    {
+      "id": "session.single",
+      "section": "§4.2",
+      "rule": "Without multi_transfer, one operation runs at a time on control stream 0",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.after_a_no_the_sender_may_offer_again",
+        "scenario.a_second_control_stream"
+      ]
+    },
+    {
+      "id": "session.sender_closes",
+      "section": "§4.2",
+      "rule": "The file sender closes with code 0 once it has complete",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_is_sent"
+      ]
+    },
+    {
+      "id": "session.unique_transfer",
+      "section": "§4.2",
+      "rule": "A transfer_id that was used before in the session is malformed",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_transfer_id_used_twice"
+      ]
+    },
+    {
+      "id": "session.persistent",
+      "section": "§4.2",
+      "rule": "With multi_transfer, every operation has a control stream of its own, and they run side by side",
+      "capability": "multi_transfer",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [],
+      "later": "#47"
+    },
+    {
+      "id": "capability.negotiated",
+      "section": "§4.3",
+      "rule": "A capability counts only if both lists hold it. Unknown ones are ignored",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_richer_peer_sends_to_a_minimal_one",
+        "scenario.a_minimal_peer_sends_to_a_richer_one"
+      ]
+    },
+    {
+      "id": "capability.not_negotiated",
+      "section": "§4.3",
+      "rule": "A message or field of a capability that was not negotiated is malformed",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "unagreed.*",
+        "scenario.a_fetch_from_a_peer_that_shares_nothing",
+        "scenario.a_page_nobody_agreed_on",
+        "scenario.a_cancel_of_one_item_nobody_agreed_on",
+        "scenario.an_accept_of_ranges_nobody_agreed_on"
+      ]
+    },
+    {
+      "id": "capability.auth_not_ignored",
+      "section": "§4.3",
+      "rule": "An offer with a proof is never read as one without it",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_proof_is_never_ignored"
+      ]
+    },
+    {
+      "id": "capability.fail_closed",
+      "section": "§4.4",
+      "rule": "A requirement that the other peer cannot meet stops the operation before its offer",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_token_is_not_dropped_for_*"
+      ]
+    },
+    {
+      "id": "capability.experiments",
+      "section": "§4.4",
+      "rule": "Experiments stay off unless a person turns them on",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "experiments.*"
+      ]
+    },
+    {
+      "id": "limits.bounds",
+      "section": "§4.5",
+      "rule": "A limit that is missing or out of its bounds makes the hello malformed",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "limits.*",
+        "scenario.an_acceptor_without_limits"
+      ]
+    },
+    {
+      "id": "limits.effective",
+      "section": "§4.5",
+      "rule": "The smaller of the two values binds both peers",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_over_the_senders_own_cap",
+        "scenario.more_items_than_the_limit",
+        "scenario.a_file_over_the_receivers_cap",
+        "scenario.more_files_than_the_receiver_lists"
+      ]
+    },
+    {
+      "id": "route.pairs",
+      "section": "§5.2",
+      "rule": "A session allows what both policies allow, for all 16 pairs",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "vector.route.*"
+      ]
+    },
+    {
+      "id": "route.fail_closed",
+      "section": "§5.2",
+      "rule": "A policy that cannot be kept is refused, and nothing is offered",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [],
+      "by_hand": "Give the peer a relay that is not on its own list, and greet it with private_only. No peer of the kit has a relay"
+    },
+    {
+      "id": "route.local",
+      "section": "§5.2",
+      "rule": "A peer that permits only some paths is served on one of them",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "inapplicable", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_sender_that_stays_on_the_local_network",
+        "scenario.a_sender_that_wants_no_relayed_bytes",
+        "scenario.a_receiver_that_stays_on_the_local_network",
+        "scenario.a_receiver_that_wants_no_relayed_bytes",
+        "scenario.a_sender_that_allows_only_private_relays",
+        "scenario.a_receiver_that_allows_only_private_relays"
+      ]
+    },
+    {
+      "id": "route.before_dialling",
+      "section": "§5.1",
+      "rule": "The peer's own policy holds before it publishes, looks up, resolves or dials",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [],
+      "by_hand": "Capture the traffic of a peer with each policy, from before it starts. `scripts/route-capture.sh` does it for `peerdrop`"
+    },
+    {
+      "id": "route.no_relayed_bytes",
+      "section": "§5.1",
+      "rule": "With direct_only, the transport itself keeps file bytes off every relay, or the peer refuses the policy",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [],
+      "by_hand": "Capture the traffic while the direct path is blocked, as `scripts/route-capture.sh` does. A browser shows that it refuses the policy"
+    },
+    {
+      "id": "offer.sent",
+      "section": "§6.1",
+      "rule": "A sender offers items with ids, kinds and paths, and sends what was accepted",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_is_sent",
+        "scenario.an_empty_file_is_sent"
+      ]
+    },
+    {
+      "id": "offer.received",
+      "section": "§6.1",
+      "rule": "A receiver takes files, empty files, folders and unknown lengths, and leaves out other kinds",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_arrives",
+        "scenario.empty_files_and_folders_arrive",
+        "scenario.a_length_nobody_knows",
+        "scenario.a_kind_nobody_knows_is_left_out"
+      ]
+    },
+    {
+      "id": "offer.pipe",
+      "section": "§6.1",
+      "rule": "A source without a known length is offered without size, and sent as an unknown length",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "inapplicable", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "scenario.a_pipe_is_sent"
+      ]
+    },
+    {
+      "id": "transfer.order",
+      "section": "§6.2",
+      "rule": "A message out of order, or for another transfer, is malformed",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.another_transfer_is_cancelled"
+      ]
+    },
+    {
+      "id": "paths.refused",
+      "section": "§6.3",
+      "rule": "An item whose path breaks the rules is left out, and nothing is written for it",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "paths.refused_*",
+        "scenario.a_bad_path_loses_only_that_item"
+      ]
+    },
+    {
+      "id": "paths.contradiction",
+      "section": "§6.3",
+      "rule": "Two items at one path, or a file in the place of a folder, are manifest_invalid",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "paths.contradiction_*",
+        "scenario.two_items_at_one_path",
+        "scenario.a_file_that_is_also_a_folder"
+      ]
+    },
+    {
+      "id": "paths.same_place",
+      "section": "§6.3",
+      "rule": "Two names that are one place on this device never end as one file",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "paths.same_place_*"
+      ]
+    },
+    {
+      "id": "answer.checked",
+      "section": "§6.4",
+      "rule": "An accept that names nothing, an item twice, an unknown item or a wrong offset is malformed",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.an_accept_of_nothing",
+        "scenario.an_accept_of_an_item_never_offered",
+        "scenario.an_accept_given_twice",
+        "scenario.an_accept_past_the_end",
+        "scenario.an_accept_with_no_digest"
+      ]
+    },
+    {
+      "id": "answer.left_out",
+      "section": "§6.4",
+      "rule": "An item that accept leaves out is not sent, and is skipped",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_receiver_leaves_one_out"
+      ]
+    },
+    {
+      "id": "answer.some_items",
+      "section": "§6.4",
+      "rule": "The person can take some items and leave others",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "scenario.only_some_items_are_taken"
+      ]
+    },
+    {
+      "id": "answer.decline_heard",
+      "section": "§6.4",
+      "rule": "The sender tells its user the reason of a decline, and an unknown one as internal",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_decline_*"
+      ]
+    },
+    {
+      "id": "answer.decline_said",
+      "section": "§6.4",
+      "rule": "An offer with nothing to take is declined",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.nothing_in_it_can_be_taken",
+        "scenario.after_a_no_the_sender_may_offer_again"
+      ]
+    },
+    {
+      "id": "manifest.digest",
+      "section": "§6.5",
+      "rule": "snapshot_blake3 is the digest of the items in canonical order",
+      "capability": "paged_manifest",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "vector.snapshot.*"
+      ]
+    },
+    {
+      "id": "manifest.pages",
+      "section": "§6.5",
+      "rule": "Pages are acknowledged, and checked as a whole before a person is asked. Results come in pages too",
+      "capability": "paged_manifest",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [],
+      "later": "#28"
+    },
+    {
+      "id": "progress.advice",
+      "section": "§6.6",
+      "rule": "progress is taken from either side, and changes nothing",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.progress_is_only_advice"
+      ]
+    },
+    {
+      "id": "progress.rate",
+      "section": "§6.6",
+      "rule": "At most 4 progress messages a second for one transfer",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [],
+      "by_hand": "Count the progress messages of a long transfer"
+    },
+    {
+      "id": "pause.items",
+      "section": "§6.6",
+      "rule": "pause stops items and keeps what arrived. cancel can name items",
+      "capability": "pause",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [],
+      "later": "#23"
+    },
+    {
+      "id": "cancel.sent",
+      "section": "§6.7",
+      "rule": "A sender that cancels after accept tells its user only what complete says, or unconfirmed",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_cancel_of_an_open_offer_is_at_once",
+        "scenario.a_cancel_that_crosses_the_accept",
+        "scenario.a_cancel_that_came_too_late",
+        "scenario.a_cancel_nobody_answers"
+      ]
+    },
+    {
+      "id": "cancel.by_receiver",
+      "section": "§6.7",
+      "rule": "A receiver can cancel a running transfer, and says what was saved before",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_receiver_cancels"
+      ]
+    },
+    {
+      "id": "cancel.heard_by_receiver",
+      "section": "§6.7",
+      "rule": "A receiver that hears cancel deletes what is unfinished and keeps what is saved",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_sender_cancels",
+        "scenario.a_cancel_before_the_answer_is_not_answered",
+        "scenario.a_cancel_after_the_results"
+      ]
+    },
+    {
+      "id": "cancel.heard_by_sender",
+      "section": "§6.7",
+      "rule": "A sender that hears cancel stops, and waits for complete",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.the_receiver_cancels"
+      ]
+    },
+    {
+      "id": "result.saved",
+      "section": "§6.8",
+      "rule": "saved means: checked, with its final name, in storage that this peer controls",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_arrives",
+        "scenario.stream_a_small_file"
+      ],
+      "by_hand": "That the bytes outlast a loss of power needs a look at the code, or such a test"
+    },
+    {
+      "id": "result.every_item",
+      "section": "§6.8",
+      "rule": "complete names every offered item once, with its true status",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_bad_path_loses_only_that_item",
+        "scenario.a_sender_that_cannot_go_on"
+      ]
+    },
+    {
+      "id": "result.claims",
+      "section": "§6.8",
+      "rule": "A sender claims delivery only for saved. Without a result it says unconfirmed or not delivered",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.received_is_not_called_saved",
+        "scenario.a_full_disk",
+        "scenario.a_status_nobody_knows",
+        "scenario.a_reason_nobody_knows",
+        "scenario.no_word_after_the_last_byte",
+        "scenario.no_answer_to_the_offer",
+        "scenario.a_result_for_another_item"
+      ]
+    },
+    {
+      "id": "result.no_names",
+      "section": "§6.8",
+      "rule": "No message tells a local path, a new name or a system error",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_arrives"
+      ],
+      "by_hand": "Offer a name that is taken, and read every message"
+    },
+    {
+      "id": "fetch.asks",
+      "section": "§6.9",
+      "rule": "fetch is answered with an offer of the same transfer_id",
+      "capability": "fetch",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [],
+      "later": "#17"
+    },
+    {
+      "id": "data.header",
+      "section": "§7.1",
+      "rule": "A header that breaks a rule closes the connection with code 1",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.header_*"
+      ]
+    },
+    {
+      "id": "data.one_reader",
+      "section": "§7.1",
+      "rule": "A good stream that fits nothing is stopped with code 0, and nothing else changes",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.streams_that_fit_nothing_are_stopped",
+        "scenario.a_second_stream_for_one_file"
+      ]
+    },
+    {
+      "id": "data.trailer_sent",
+      "section": "§7.2",
+      "rule": "Every stream ends with the digest of the whole file, then the end",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_is_sent",
+        "scenario.an_empty_file_is_sent"
+      ]
+    },
+    {
+      "id": "data.rest_sent",
+      "section": "§7.2",
+      "rule": "Asked for the rest of a file, the sender sends that or the whole file",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_receiver_may_ask_for_the_rest",
+        "scenario.a_receiver_may_ask_only_for_the_digest",
+        "scenario.a_receiver_whose_part_is_damaged"
+      ]
+    },
+    {
+      "id": "data.checked",
+      "section": "§7.3",
+      "rule": "A file is saved only if its length and digest are right",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.stream_*"
+      ]
+    },
+    {
+      "id": "ranges.bao",
+      "section": "§7.4",
+      "rule": "Ranges of a file are checked against its digest before a byte is written",
+      "capability": "bao_ranges",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [],
+      "later": "#22"
+    },
+    {
+      "id": "ranges.payload",
+      "section": "§7.5",
+      "rule": "A range has the pre-order encoding with 16 KiB chunk groups, and ends where the range ends",
+      "capability": "bao_ranges",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [],
+      "later": "#22"
+    },
+    {
+      "id": "data.short_stream",
+      "section": "§7.6",
+      "rule": "A sender that cannot go on ends the stream early, and does not reset it or fill the gap",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_file_that_changed_is_cut_short"
+      ]
+    },
+    {
+      "id": "data.stopped",
+      "section": "§7.6",
+      "rule": "A stream that the receiver stops ends only that item",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_receiver_stops_a_stream"
+      ]
+    },
+    {
+      "id": "data.short_heard",
+      "section": "§7.6",
+      "rule": "A stream that ends early is not_received, and the other items go on",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_sender_that_cannot_go_on"
+      ]
+    },
+    {
+      "id": "identity.fingerprint",
+      "section": "§8.1",
+      "rule": "A fingerprint that is shown is the one this document computes",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "vector.fingerprint.*"
+      ]
+    },
+    {
+      "id": "token.form",
+      "section": "§8.2",
+      "rule": "A token is read exactly, and token_id comes from its secret",
+      "capability": "token",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "vector.token.*"
+      ]
+    },
+    {
+      "id": "token.proof",
+      "section": "§8.3",
+      "rule": "Each operation has a fresh proof, bound to the session, both peers, the stream and the transfer",
+      "capability": "token",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "vector.proof.*"
+      ],
+      "later": "#17"
+    },
+    {
+      "id": "token.limits",
+      "section": "§8.4",
+      "rule": "Expiry, revoking, the bound peer, uses and bytes hold, also after a crash",
+      "capability": "token",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [],
+      "later": "#17"
+    },
+    {
+      "id": "token.storage",
+      "section": "§8.2",
+      "rule": "Secrets are readable by their owner only, from the moment the file is made",
+      "capability": "token",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [],
+      "by_hand": "Read the file's permissions on each system (#17)"
+    },
+    {
+      "id": "receive.strangers",
+      "section": "§9.1",
+      "rule": "A receiver that does not show itself refuses strangers",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.strangers_are_refused"
+      ]
+    },
+    {
+      "id": "receive.remote_strangers",
+      "section": "§9.1",
+      "rule": "A stranger from outside the local network is refused, also by a receiver that shows itself",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [],
+      "by_hand": "Offer over a relay, a VPN or from a public address. `scripts/nearby-check.sh` does it for `peerdrop` over a VPN"
+    },
+    {
+      "id": "receive.reserve",
+      "section": "§9.2",
+      "rule": "Room is reserved before accept, and shared by transfers on one drive",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [],
+      "by_hand": "Fill a small drive with two transfers at once (#31)"
+    },
+    {
+      "id": "receive.exact_size",
+      "section": "§9.2",
+      "rule": "Nothing is written past the offered size",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.stream_one_byte_after_the_trailer",
+        "scenario.stream_a_length_that_is_not_the_offered_one"
+      ]
+    },
+    {
+      "id": "receive.contained",
+      "section": "§9.2",
+      "rule": "No link or swapped folder leads a write outside the destination",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "inapplicable", "agent-cli": "mandatory"},
+      "checks": [],
+      "by_hand": "Swap a folder for a link during a transfer"
+    },
+    {
+      "id": "receive.no_overwrite",
+      "section": "§9.2",
+      "rule": "A file that is there is never written over without a person's choice",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "files.a_taken_name"
+      ]
+    },
+    {
+      "id": "receive.quarantine",
+      "section": "§9.2.1",
+      "rule": "Files from others are marked as downloaded before they get their final name",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "inapplicable", "agent-cli": "mandatory"},
+      "checks": [],
+      "by_hand": "Read Zone.Identifier on Windows and com.apple.quarantine on macOS"
+    },
+    {
+      "id": "receive.partials",
+      "section": "§9.2",
+      "rule": "Unfinished files never look finished, and those that cannot be used again are deleted",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_sender_cancels",
+        "scenario.a_sender_that_cannot_go_on"
+      ]
+    },
+    {
+      "id": "recovery.saved_stays",
+      "section": "§9.3",
+      "rule": "A file that was called saved is still there after the peer crashed",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "recovery.a_saved_file_is_there_after_a_crash"
+      ]
+    },
+    {
+      "id": "recovery.goes_on",
+      "section": "§7.2",
+      "rule": "After a crash, a retry goes on from the bytes that are kept",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "recovery.a_partial_file_is_used_after_a_crash",
+        "scenario.a_cut_file_goes_on_where_it_stopped",
+        "scenario.a_sender_may_start_over_instead_of_going_on"
+      ]
+    },
+    {
+      "id": "recovery.only_its_own",
+      "section": "§7.2",
+      "rule": "A kept part is used only for the same peer, delivery and item",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.another_peer_never_hears_of_a_part",
+        "scenario.a_part_of_another_delivery_is_not_used"
+      ]
+    },
+    {
+      "id": "recovery.forgotten",
+      "section": "§7.2",
+      "rule": "A kept part is not used once its delivery is forgotten",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "scenario.a_part_of_a_forgotten_delivery_is_not_used"
+      ]
+    },
+    {
+      "id": "recovery.remembers",
+      "section": "§9.3",
+      "rule": "Each result is stored before it is reported, and unknown if a crash hides it",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [],
+      "later": "#24"
+    },
+    {
+      "id": "delivery.answered_at_once",
+      "section": "§9.4",
+      "rule": "A sender takes complete as the answer to its offer",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.complete_may_answer_an_offer"
+      ]
+    },
+    {
+      "id": "delivery.no_second_copy",
+      "section": "§9.4",
+      "rule": "A retry of a delivery saves no second copy, a saved file is proved again, and a changed item is a conflict",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_saved_file_with_its_digest_is_known",
+        "scenario.a_saved_file_is_proved_without_its_bytes",
+        "scenario.a_saved_file_is_proved_by_sending_it_all",
+        "scenario.an_edited_file_never_gets_the_old_receipt",
+        "scenario.a_changed_item_is_another_delivery",
+        "scenario.a_saved_pipe_cannot_be_proved",
+        "scenario.only_the_lost_item_is_sent_again"
+      ]
+    },
+    {
+      "id": "delivery.one_at_a_time",
+      "section": "§9.4",
+      "rule": "One attempt per delivery runs at a time",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [],
+      "later": "#24"
+    },
+    {
+      "id": "delivery.check",
+      "section": "§9.5",
+      "rule": "delivery_check is answered with the stored results, only for the peer that sent them",
+      "capability": "delivery",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [],
+      "later": "#24"
+    },
+    {
+      "id": "link.read",
+      "section": "§10.1",
+      "rule": "A link is read exactly, and a broken one is refused",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "vector.link.*"
+      ]
+    },
+    {
+      "id": "link.policy",
+      "section": "§10.1",
+      "rule": "Only the hints that the route policy allows are used",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "vector.link_hints.*"
+      ],
+      "by_hand": "Capture the traffic for a link with r, a and h hints"
+    },
+    {
+      "id": "nearby.private",
+      "section": "§10.2",
+      "rule": "A peer that does not show itself answers a probe with not_discoverable",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "inapplicable", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_probe_shows_nothing_to_strangers"
+      ]
+    },
+    {
+      "id": "nearby.advertise",
+      "section": "§10.2",
+      "rule": "A peer that shows itself advertises v=2 without names, and answers probe with its profile",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "inapplicable", "agent-cli": "optional"},
+      "checks": [
+        "scenario.a_visible_peer_answers_a_probe",
+        "scenario.a_hello_after_the_probe"
+      ],
+      "by_hand": "Browse for `_peerdrop._udp.local.` and read its TXT record. `scripts/nearby-check.sh` finds `peerdrop` by it on a network without internet"
+    },
+    {
+      "id": "extensions.off",
+      "section": "§11",
+      "rule": "Extensions stay off unless a user turns them on, and are never claimed in a report",
+      "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "experiments.*"
+      ]
+    }
+  ]
+}

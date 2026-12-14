@@ -11,7 +11,10 @@ use super::receive::{self, Run};
 use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
-use super::{Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, Refused, RefusedReason};
+use super::{
+    Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, Refused, RefusedReason,
+    capability, meet,
+};
 use crate::control::{Cancel, Error, Events, REPLY_TIMEOUT};
 use crate::delivery::{Key, Record, Side};
 use crate::receive::{ReceiveReport, Received};
@@ -25,6 +28,7 @@ const OFFERS: usize = 64;
 /// Serves `conn`, and keeps its slot once the host took an offer from this peer.
 pub(crate) async fn serve(
     conn: Connection,
+    me: &str,
     host: &dyn Host,
     slot: &Slot,
     nearby: watch::Receiver<bool>,
@@ -34,10 +38,12 @@ pub(crate) async fn serve(
     let mut control = opened.await.map_err(|_| Error::Timeout)??;
     let serving = Serving {
         conn: &conn,
+        me,
         control: &mut control,
         streams: Streams::new(&conn),
         host,
         slot,
+        number: None,
         nearby,
         route,
     };
@@ -55,10 +61,14 @@ pub(crate) async fn serve(
 
 struct Serving<'a> {
     conn: &'a Connection,
+    me: &'a str,
     control: &'a mut Control,
     streams: Streams,
     host: &'a dyn Host,
     slot: &'a Slot,
+    /// What the people may compare, once this peer proved that it knows the
+    /// host's code (§11.2).
+    number: Option<String>,
     /// Whether a local path was found yet.
     nearby: watch::Receiver<bool>,
     route: Ours,
@@ -138,6 +148,9 @@ impl Serving<'_> {
         }
         // Without labels: who wants them sends a `probe` (§4.1).
         let mut ours = Hello::ours(None);
+        if self.host.short_code() {
+            ours.capabilities.push(capability::X_SHORT_CODE.into());
+        }
         ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
@@ -148,8 +161,21 @@ impl Serving<'_> {
         self.control.greeted(&negotiated);
         let mut seen = HashSet::new();
         let mut last = None;
+        // Only the first thing after the `hello`s, and once.
+        let mut may_meet = negotiated.has(capability::X_SHORT_CODE);
         while seen.len() < OFFERS {
+            let first = std::mem::take(&mut may_meet);
             let offer = match self.control.reply().await {
+                Ok(Message::PakeShare(share)) if first => {
+                    let state = self.host.state();
+                    let met = meet::answer(&negotiated, self.me, self.control, state, &share);
+                    self.number = met.await?;
+                    if self.number.is_none() {
+                        return self.decline(None, DeclineReason::Unauthorized).await;
+                    }
+                    self.slot.keep();
+                    continue;
+                }
                 Ok(Message::Offer(offer)) => offer,
                 // Late word on the offer that was just declined (§6.2).
                 Ok(Message::Cancel(c)) if Some(&c.transfer_id) == last.as_ref() => continue,
@@ -255,7 +281,8 @@ impl Serving<'_> {
             None
         } else {
             // One whose offer was taken before is no stranger.
-            let question = match self.slot.questions().ask(known.is_none()) {
+            let stranger = known.is_none() && self.number.is_none();
+            let question = match self.slot.questions().ask(stranger) {
                 Ok(question) => question,
                 Err(reason) => return Ok(Handled::Declined(reason)),
             };
@@ -333,6 +360,7 @@ impl Serving<'_> {
             items: take.clone(),
             already_here: here.settled.len() + here.prove.len(),
             token: None,
+            met_by_code: self.number.clone(),
             conn: self.conn.clone(),
             nearby,
         };

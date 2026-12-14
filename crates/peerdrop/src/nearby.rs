@@ -1,7 +1,9 @@
 //! Finding peers on the local network (v2 §10.2, spec §4.2). What is advertised names
 //! nobody: a name comes only from a `probe` the peer chooses to answer.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use iroh::address_lookup::{
     AddressLookup, EndpointData, EndpointInfo, Error as LookupError, Item, UserData,
@@ -14,16 +16,50 @@ use n0_future::boxed::BoxStream;
 use crate::control::Error;
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
+use crate::state::lock;
 use crate::token::random;
 use crate::v2;
 
 /// `_peerdrop._udp.local.`
 pub const SERVICE: &str = "peerdrop";
+/// How long to look for a second peer in the same slot.
+const OTHERS: Duration = Duration::from_secs(2);
 
 /// mDNS on an endpoint, while it lives.
 #[derive(Debug)]
 pub struct Nearby {
     mdns: MdnsAddressLookup,
+    endpoint: Endpoint,
+    /// The TXT text, for as long as the endpoint publishes.
+    details: Arc<Mutex<String>>,
+}
+
+/// mDNS as the endpoint sees it. The endpoint publishes again whenever its
+/// addresses change, and knows nothing of the details. A peer whose link has no
+/// address is dialled as one that was seen.
+#[derive(Debug)]
+struct OnThisNetwork {
+    mdns: MdnsAddressLookup,
+    details: Arc<Mutex<String>>,
+}
+
+impl AddressLookup for OnThisNetwork {
+    fn publish(&self, data: &EndpointData) {
+        let mut data = data.clone();
+        data.set_user_data(UserData::try_from(lock(&self.details).clone()).ok());
+        self.mdns.publish(&data);
+    }
+
+    fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, LookupError>>> {
+        let found = self.mdns.resolve(id)?;
+        Some(Box::pin(found.map(|item| {
+            item.map(|item| {
+                let (from, at) = (item.provenance(), item.last_updated());
+                let addr = on_this_network(item.into_endpoint_addr());
+                Item::new(EndpointInfo::from(addr), from, at)
+            })
+        })))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -46,16 +82,96 @@ impl Nearby {
             .advertise(advertise)
             .build(endpoint.id())
             .map_err(Error::connection)?;
+        let details = Arc::new(Mutex::new(details(None)));
+        let nearby = Self {
+            mdns,
+            endpoint: endpoint.clone(),
+            details,
+        };
         endpoint
             .address_lookup()
             .map_err(Error::connection)?
-            .add(OnThisNetwork(mdns.clone()));
-        if advertise {
-            let mut data = EndpointData::new(endpoint.addr().addrs.into_iter().collect());
-            data.set_user_data(UserData::try_from(details()).ok());
-            mdns.publish(&data);
+            .add(nearby.published());
+        nearby.publish();
+        Ok(nearby)
+    }
+
+    fn published(&self) -> OnThisNetwork {
+        OnThisNetwork {
+            mdns: self.mdns.clone(),
+            details: self.details.clone(),
         }
-        Ok(Self { mdns })
+    }
+
+    fn publish(&self) {
+        let addrs = self.endpoint.addr().addrs;
+        self.published()
+            .publish(&EndpointData::new(addrs.into_iter().collect()));
+    }
+
+    /// Shows everyone here that this peer has a code in `slot`, or no longer
+    /// has one (v2 §11.2).
+    pub fn show_slot(&self, slot: Option<u16>) {
+        *lock(&self.details) = details(slot);
+        self.publish();
+    }
+
+    /// The slots that others here show, as far as `within` lets them be seen.
+    pub async fn slots(&self, within: Duration) -> HashSet<u16> {
+        let mut slots = BTreeMap::new();
+        let _ = n0_future::time::timeout(within, self.watch_slots(&mut slots, None)).await;
+        slots.into_values().map(|(slot, _)| slot).collect()
+    }
+
+    /// The one peer here that shows a code in `slot`. If two do, one of them
+    /// may be after the code, so it is neither.
+    pub async fn find_slot(&self, slot: u16, within: Duration) -> Result<Link, Error> {
+        let mut found = BTreeMap::new();
+        let first = self.watch_slots(&mut found, Some(slot));
+        n0_future::time::timeout(within, first)
+            .await
+            .map_err(|_| Error::Timeout)?;
+        let others = self.watch_slots(&mut found, None);
+        let _ = n0_future::time::timeout(OTHERS, others).await;
+        found.retain(|_, (shown, _)| *shown == slot);
+        match (found.pop_first(), found.is_empty()) {
+            (Some((_, (_, link))), true) => Ok(link),
+            (None, _) => Err(Error::Timeout),
+            _ => {
+                let two = "two devices show a code with this number; make a new code";
+                Err(Error::Invalid(two.into()))
+            }
+        }
+    }
+
+    /// Keeps `found` up to date, until a peer shows `wanted`.
+    async fn watch_slots(
+        &self,
+        found: &mut BTreeMap<EndpointId, (u16, Link)>,
+        wanted: Option<u16>,
+    ) {
+        let mut events = self.mdns.subscribe().await;
+        while let Some(event) = events.next().await {
+            match event {
+                DiscoveryEvent::Discovered { endpoint_info, .. } => {
+                    let details = endpoint_info.data.user_data().map(ToString::to_string);
+                    let slot = details.as_deref().and_then(slot_in);
+                    let id = endpoint_info.endpoint_id;
+                    let Some(slot) = slot.filter(|_| id != self.endpoint.id()) else {
+                        found.remove(&id);
+                        continue;
+                    };
+                    found.insert(id, (slot, link(endpoint_info.into_endpoint_addr())));
+                    if wanted == Some(slot) {
+                        return;
+                    }
+                }
+                DiscoveryEvent::Expired { endpoint_id } => {
+                    found.remove(&endpoint_id);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// Who is here now, and who comes and goes.
@@ -67,43 +183,24 @@ impl Nearby {
 
 fn sighting(event: DiscoveryEvent) -> Option<Sighting> {
     match event {
-        DiscoveryEvent::Discovered { endpoint_info, .. } => {
-            let protocol = protocol(endpoint_info.data.user_data());
-            let addr = on_this_network(endpoint_info.into_endpoint_addr());
-            let link = Link {
-                peer: addr.id.to_string(),
-                mode: Mode::Push,
-                relays: addr.relay_urls().map(ToString::to_string).collect(),
-                addrs: addr.ip_addrs().copied().collect(),
-                hosts: Vec::new(),
-                token: None,
-            };
-            Some(Sighting::Seen { link, protocol })
-        }
+        DiscoveryEvent::Discovered { endpoint_info, .. } => Some(Sighting::Seen {
+            protocol: protocol(endpoint_info.data.user_data()),
+            link: link(endpoint_info.into_endpoint_addr()),
+        }),
         DiscoveryEvent::Expired { endpoint_id } => Some(Sighting::Gone(endpoint_id.to_string())),
         _ => None,
     }
 }
 
-/// mDNS for a peer whose link has no address: it is dialled as one that was
-/// seen.
-#[derive(Debug)]
-struct OnThisNetwork(MdnsAddressLookup);
-
-impl AddressLookup for OnThisNetwork {
-    fn publish(&self, data: &EndpointData) {
-        self.0.publish(data);
-    }
-
-    fn resolve(&self, id: EndpointId) -> Option<BoxStream<Result<Item, LookupError>>> {
-        let found = self.0.resolve(id)?;
-        Some(Box::pin(found.map(|item| {
-            item.map(|item| {
-                let (from, at) = (item.provenance(), item.last_updated());
-                let addr = on_this_network(item.into_endpoint_addr());
-                Item::new(EndpointInfo::from(addr), from, at)
-            })
-        })))
+fn link(addr: EndpointAddr) -> Link {
+    let addr = on_this_network(addr);
+    Link {
+        peer: addr.id.to_string(),
+        mode: Mode::Push,
+        relays: addr.relay_urls().map(ToString::to_string).collect(),
+        addrs: addr.ip_addrs().copied().collect(),
+        hosts: Vec::new(),
+        token: None,
     }
 }
 
@@ -128,12 +225,13 @@ fn at(mut addr: EndpointAddr, lan: &Lan) -> EndpointAddr {
     addr
 }
 
-/// The TXT text: the newest major version, and a word that changes with this
-/// peer's name or features. Everyone on the network reads it, so it names
-/// nobody.
-fn details() -> String {
+/// The TXT text: the newest major version, a word that changes with this peer's
+/// name or features, and where there is one, the slot of a code. Everyone on
+/// the network reads it, so it names nobody.
+fn details(slot: Option<u16>) -> String {
     let rev = data_encoding::HEXLOWER.encode(&random::<4>());
-    format!("v={} rev={rev}", v2::PROTOCOL)
+    let slot = slot.map(|slot| format!(" slot={slot}"));
+    format!("v={} rev={rev}{}", v2::PROTOCOL, slot.unwrap_or_default())
 }
 
 /// Version 1 for a text that does not say: every later peer has to.
@@ -141,6 +239,11 @@ fn protocol(details: Option<&UserData>) -> u32 {
     let mut parts = details.map_or("", |d| d.as_ref()).split(' ');
     let version = parts.find_map(|part| part.strip_prefix("v="));
     version.and_then(|v| v.parse().ok()).unwrap_or(1)
+}
+
+fn slot_in(details: &str) -> Option<u16> {
+    let mut parts = details.split(' ');
+    parts.find_map(|part| part.strip_prefix("slot=")?.parse().ok())
 }
 
 #[cfg(test)]
@@ -152,6 +255,13 @@ mod tests {
     fn addr(id: EndpointId, ips: &[&str]) -> EndpointAddr {
         let ips = ips.iter().map(|ip| TransportAddr::Ip(ip.parse().unwrap()));
         EndpointAddr::from_parts(id, ips)
+    }
+
+    #[test]
+    fn a_slot_is_shown_beside_the_other_details() {
+        assert_eq!(slot_in(&details(Some(417))), Some(417));
+        assert_eq!(slot_in(&details(None)), None);
+        assert_eq!(slot_in("slot=x"), None);
     }
 
     #[test]
@@ -195,7 +305,7 @@ mod tests {
 
     #[test]
     fn what_everyone_reads_has_a_version_and_names_nobody() {
-        let text = details();
+        let text = details(None);
         let rev = text.strip_prefix("v=2 rev=").unwrap();
         assert!(rev.len() == 8 && rev.bytes().all(|b| b.is_ascii_hexdigit()));
         let version = |text: &str| protocol(Some(&text.parse().unwrap()));
