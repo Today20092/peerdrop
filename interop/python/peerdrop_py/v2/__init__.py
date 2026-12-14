@@ -13,6 +13,7 @@ Each file holds one part of it:
 | negotiated | §4.3 to §5.2 what both hellos make, §4.4 fail closed |
 | identity | §8.1 fingerprints, §4.1 labels fit to show |
 | route | §5 route policy |
+| link | §10.1 links, and which of their hints may be used |
 | offer | §6.1 items, §6.3 paths |
 | answers | §6.4 accept and decline, §6.6 progress, §6.7 cancel, §6.8 complete |
 | data | §7.1 header of a data stream |

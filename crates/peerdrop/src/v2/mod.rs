@@ -26,6 +26,7 @@
 //! | `receive` | §6.2, §7.3 the file receiver |
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
+//! | `link` | §10.1 links, and which of their hints may be used |
 //! | `source` | files on this device as items |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
@@ -47,6 +48,7 @@ mod frame;
 mod hello;
 mod identity;
 mod limits;
+pub mod link;
 mod message;
 mod negotiated;
 mod offer;

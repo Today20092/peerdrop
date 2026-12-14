@@ -129,7 +129,7 @@ impl Permissions {
 }
 
 impl PathKind {
-    fn of(addr: &TransportAddr) -> Self {
+    pub(super) fn of(addr: &TransportAddr) -> Self {
         match addr {
             addr if is_local(addr) => Self::LanDirect,
             TransportAddr::Ip(_) => Self::OtherDirect,
