@@ -65,7 +65,7 @@ If you write your own, implement one role first. Check its exact messages agains
 
 AI agents start at [llms.txt](llms.txt). [One skill](crates/peerdrop-cli/skill/SKILL.md) teaches the command, [another](skills/implement-peerdrop/SKILL.md) how to build version 2 into an app.
 
-Version 2 is a draft. The command, the Rust library and the Python peer speak it: `peerdrop token create` writes version 2 links unless you add `--protocol 1`. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
+Version 2 is a draft. The command, the Rust library and the Python peer speak it, and the command writes version 2 links unless you add `--protocol 1`. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
 
 ## Contribute
 
