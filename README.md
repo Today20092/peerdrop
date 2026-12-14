@@ -83,7 +83,13 @@ uv run --frozen python live.py --peer PATH
 
 A change to the wire format needs the rule, language-neutral fixtures and observable results in both implementations. Keep v1 compatible, or use a separate experimental binding.
 
-To [report a problem](https://github.com/Today20092/peerdrop/issues), include a redacted message sequence. Never include access links or private keys.
+| You want to | Read |
+| --- | --- |
+| Report a bug without giving away names or secrets | [Report a bug](docs/report-a-bug.md) |
+| Report a security problem in private | [Security](SECURITY.md) |
+| Know what may change, and when | [Versions and compatibility](docs/versioning.md) |
+| Propose a new feature of the protocol | [Extensions](docs/extensions.md) |
+| See which rules each peer was shown to keep | [Compatibility reports](docs/protocol/compatibility/README.md) |
 
 ## Origin
 

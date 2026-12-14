@@ -1,0 +1,49 @@
+"""The published reports: valid, the same as what the page says, and nothing private in them."""
+
+import json
+
+import pytest
+from compatibility import OUT, PRIVATE, REPORTS, published, readme, stored
+from jsonschema import Draft202012Validator
+from kit import REPORT
+
+
+@pytest.mark.parametrize("name", REPORTS)
+def test_a_published_report_is_whole_and_holds_nothing_private(name):
+    report = stored()[name]
+    Draft202012Validator(REPORT).validate(report)
+    role, adapter = REPORTS[name]
+    assert (report["role"], report["peer"]["adapter"]) == (role, adapter)
+    assert report["rules"] and report["summary"]["pass"]
+    report["kit"]["contract_blake3"] = ""
+    assert not PRIVATE.search(json.dumps(report))
+
+
+def test_the_page_says_what_the_reports_say():
+    page = (OUT / "README.md").read_text("utf-8")
+    assert page == readme(stored())
+    assert not PRIVATE.search(page)
+
+
+def failing(reason="x"):
+    report = stored()["clean-room-sender"]
+    check = report["checks"][-1]
+    check |= {"status": "fail", "reason": reason, "expected": "x", "actual": "pdt_x", "seconds": 1.5}
+    check |= {"next_command": "C:/Users/alice/kit.py", "peer_log": "/home/alice/tax.pdf"}
+    return report, check["test_id"]
+
+
+def test_a_failed_check_stays_without_what_the_peer_said():
+    report, id = failing("at 203.0.113.7")
+    made = published(report, ["adapter"], "0" * 40)
+    check = next(c for c in made["checks"] if c["test_id"] == id)
+    assert check["status"] == "fail" and check["next_command"].endswith(f"--only {id} -- adapter")
+    assert not PRIVATE.search(json.dumps(check)) and "alice" not in json.dumps(check)
+
+
+@pytest.mark.parametrize("text", ["C:\\Users\\alice", "/home/alice/x", "203.0.113.7:1", "pdt_abc", "6b1f" * 16])
+def test_a_report_with_something_private_is_not_written(text):
+    report, _ = failing()
+    report["checks"][0] |= {"status": "unsupported", "reason": f"no {text}"}
+    with pytest.raises(ValueError, match="not published"):
+        published(report, ["adapter"], "0" * 40)

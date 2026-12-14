@@ -113,6 +113,8 @@ uv run --project interop/python python interop/python/kit.py --role minimal-rece
 | The `peerdrop` program | `python interop/python/adapters/peerdrop_cli.py target/debug/peerdrop` |
 | The Python implementation | `python interop/python/adapters/python_peer.py` |
 
+[The published reports](compatibility/README.md) have the results of three peers.
+
 `--only TEST_ID` runs one check, or those of a pattern such as `'limits.*'`. `--report FILE` writes the report there and prints only its summary and failures. `--list` prints the checks of a role.
 
 ### Roles
