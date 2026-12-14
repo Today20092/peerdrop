@@ -76,7 +76,8 @@ In every message, check also that no local path of yours is in it (§3.2).
 | Setup or step | Meaning                                                                                                                                                                            |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `takes`       | Setup: the paths your person wants. The rest is left out of `accept`                                                                                                                 |
-| `start`       | Also `pipe`: files by name whose length your initiator does not know. `token: true`: the link has a token, which no baseline peer can check                                          |
+| `start`       | Also `pipe`: files by name whose length your initiator does not know. `token: true`: the link has a token, which no baseline peer can check. `labels: false`: your initiator meets a peer by code, so it names neither itself nor its device                                          |
+| `connect`     | Use only local network addresses (§9.1), here and in the link of `start`: a script that says `local_only` is on no other, such as that of a VPN |
 | `closed`      | With a number: the connection closes with this code (§3.5), and no message comes before that                                                                                        |
 | `raw`         | Sends these bytes, in hex, on the control stream                                                                                                                                     |
 | `second`      | Opens another control stream and sends a byte. Your peer must stop it with this code                                                                                                |

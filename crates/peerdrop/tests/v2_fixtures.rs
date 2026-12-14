@@ -3,7 +3,8 @@
 #![allow(clippy::unwrap_used)]
 
 use peerdrop::v2::{
-    DataHeader, FrameLimits, Frames, GREETING, Item, Limits, Message, Mode, RoutePolicy,
+    BAO_CHUNK_LOG, DataHeader, Direct, FrameLimits, Frames, GREETING, Hello, Item, Limits, Message,
+    Mode, Negotiated, PathKind, RoutePolicy, Services, capability, fingerprint,
 };
 use peerdrop::wire::{DeclineReason, WireError};
 use serde_json::{Value, json};
@@ -233,6 +234,124 @@ fn limits() {
         }
     }
     assert!(Limits::OURS.valid());
+    assert_eq!(all["bao_chunk_log"], BAO_CHUNK_LOG);
+}
+
+const PEER: &str = "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6";
+
+/// A checked hello, with `fields` over the smallest one.
+fn hello(fields: Value) -> Hello {
+    let mut hello = json!({
+        "type": "hello",
+        "protocol": 2,
+        "capabilities": [],
+        "limits": Limits { max_concurrent_transfers: Some(4), ..Limits::OURS },
+        "route_policy": "auto",
+        "challenge": "5f".repeat(32),
+    });
+    for (name, value) in fields.as_object().unwrap() {
+        hello[name] = value.clone();
+    }
+    match Message::parse(hello.to_string().as_bytes()) {
+        Ok(Message::Hello(hello)) => hello,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn negotiated(one: Value, other: Value) -> Negotiated {
+    Negotiated::new(PEER.parse().unwrap(), hello(one), hello(other))
+}
+
+#[test]
+fn capabilities_that_both_have() {
+    let all = load("hello-v2");
+    let names = |value: &Value| -> Vec<&'static str> {
+        // `require` names what is missing, in code.
+        let names = value.as_array().unwrap().iter();
+        names
+            .map(|n| &*n.as_str().unwrap().to_owned().leak())
+            .collect()
+    };
+    for case in list(&all, "capabilities") {
+        let name = text(case, "name");
+        let [one, other] = ["one", "other"].map(|k| json!({"capabilities": case[k]}));
+        for both in [
+            negotiated(one.clone(), other.clone()),
+            negotiated(other, one),
+        ] {
+            for capability in names(&case["negotiated"]) {
+                assert!(both.has(capability), "{name}: {capability}");
+                assert!(both.require(capability).is_ok(), "{name}: {capability}");
+            }
+            for capability in names(&case["refused"]) {
+                assert!(!both.has(capability), "{name}: {capability}");
+                assert!(both.require(capability).is_err(), "{name}: {capability}");
+            }
+        }
+    }
+    // What this peer lists is in the registry of the spec, and valid.
+    let ours = Hello::ours(None);
+    let full = &list(&all, "capabilities")[1]["one"];
+    let registry: Vec<_> = capability::REGISTRY.iter().map(|(name, _)| *name).collect();
+    assert_eq!(&json!(registry), full);
+    assert!(Message::Hello(ours.clone()).frame(GREETING).is_ok());
+    assert!(Message::parse(&serde_json::to_vec(&Message::Hello(ours)).unwrap()).is_ok());
+}
+
+#[test]
+fn labels_are_apart_from_who_the_peer_is() {
+    for case in list(&load("hello-v2"), "labels") {
+        let both = negotiated(json!({}), case["sent"].clone());
+        let shown = serde_json::to_value(both.labels()).unwrap();
+        assert_eq!(shown, case["show"], "{}", text(case, "name"));
+        assert_eq!(both.peer().to_string(), PEER);
+        assert_eq!(both.fingerprint(), "8949-4911-1055");
+    }
+}
+
+#[test]
+fn fingerprints() {
+    for case in list(&load("fingerprints-v2"), "cases") {
+        let peer = text(case, "peer_id").parse().unwrap();
+        assert_eq!(fingerprint(&peer), text(case, "fingerprint"));
+    }
+}
+
+#[test]
+fn every_pair_of_route_policies() {
+    let all = load("routes-v2");
+    let services = |allowed: Services| match allowed {
+        Services::None => json!([]),
+        Services::Private => json!(["private"]),
+        Services::All => json!(["public", "private"]),
+    };
+    let pairs = list(&all, "pairs");
+    assert_eq!(pairs.len(), 16);
+    for case in pairs {
+        let [one, other] = ["one", "other"].map(|k| json!({"route_policy": case[k]}));
+        let routes = negotiated(one, other).routes();
+        let direct = match routes.direct_paths {
+            Direct::Lan => "lan",
+            Direct::Any => "any",
+        };
+        let permissions = json!({
+            "public_lookup": services(routes.public_lookup),
+            "signaling_relay": services(routes.signaling_relay),
+            "direct_paths": direct,
+            "payload_relay": services(routes.payload_relay),
+        });
+        assert_eq!(permissions, case["permissions"], "{case}");
+        let on = |allowed: &dyn Fn(PathKind) -> bool| {
+            json!({
+                "lan_direct": allowed(PathKind::LanDirect),
+                "other_direct": allowed(PathKind::OtherDirect),
+                "private_relay": allowed(PathKind::PrivateRelay),
+                "public_relay": allowed(PathKind::PublicRelay),
+            })
+        };
+        assert_eq!(on(&|p| routes.control_on(p)), case["control_on"], "{case}");
+        assert_eq!(on(&|p| routes.payload_on(p)), case["payload_on"], "{case}");
+    }
 }
 
 #[test]

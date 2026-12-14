@@ -14,18 +14,20 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import answers, frames, hello
+from . import answers, frames, hello, route
 from .data import Header
+from .negotiated import Negotiated, Unsupported
 from .offer import over_a_cap
 from .session import Control, race, refuse_others, stands_still
 
-
-class Unsupported(Exception):
-    """The other peer lacks what this transfer needs, so nothing was offered (§4.4)."""
+NO_ROUTE = "no route that both devices allow"
 
 
-async def push(peer, link, paths=(), text=None, pipe=None, delivery=None) -> dict:
+async def push(
+    peer, link, paths=(), text=None, pipe=None, delivery=None, about=shared.ABOUT
+) -> dict:
     """Sends files and folders, a short text, and a pipe: a name and an open, unbuffered file.
+    `about` holds the labels it greets with, and is empty when nobody may know who this is (§4.1).
 
     It never raises for what the other peer did. The result holds how each item ended, as far as
     this side knows (§6.8): `items`, `cancelled`, and where they apply `declined` and `error`.
@@ -44,7 +46,7 @@ async def push(peer, link, paths=(), text=None, pipe=None, delivery=None) -> dic
         conn = await peer._connect(link, frames.ALPN)
         sending.conn, sending.control = conn, Control(await conn.open_bi())
         others = asyncio.create_task(refuse_others(conn))
-        await sending.greet(link)
+        await sending.greet(link, about)
         await sending.run()
         await sending.control.finish()
     except Malformed as e:
@@ -107,19 +109,26 @@ class Sending:
         self.cancelled = False
         self.moved = 0  # changes whenever something leaves
 
-    async def greet(self, link):
-        await self.control.say(hello.ours(shared.ABOUT))
+    async def greet(self, link, about):
+        ours = hello.ours(about)
+        await self.control.say(ours)
         theirs = await self.control.hear(frames.FIRST_MESSAGE)
         if theirs["type"] == "decline" and "transfer_id" not in theirs:
             raise Declined(theirs["reason"])
         if theirs["type"] != "hello":
             raise Malformed("no hello")
-        if not hello.honoured(theirs["route_policy"]):
-            raise Unsupported("no route that both devices allow")
+        if not route.honoured(theirs["route_policy"]):
+            raise Unsupported(NO_ROUTE)
+        self.negotiated = Negotiated(self.conn.remote_id().to_bytes().hex(), ours, theirs)
+        routes = self.negotiated.routes
+        if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
+            raise Unsupported(NO_ROUTE)
         if link.token:
             # An offer without its proof would be another request (§4.4).
-            raise Unsupported("access by token does not work over v2 yet")
-        self.limits = hello.effective(hello.OURS, theirs["limits"])
+            self.negotiated.require("token")
+        if not await route.reached(self.conn, route.PAYLOAD_PATH, routes.payload_on):
+            raise Unsupported(NO_ROUTE)
+        self.limits = self.negotiated.limits
         self.control.limits = hello.frame_limits(self.limits)
         items = self.offer["items"]
         if over_a_cap(items, self.limits):
