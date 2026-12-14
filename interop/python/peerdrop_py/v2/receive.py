@@ -201,7 +201,7 @@ class Serving:
         fell silent."""
         self.control.lists = True
         try:
-            return await self.control.hear(2 * frames.FIRST_MESSAGE)
+            return await self.control.hear(frames.FIRST_MESSAGE)
         except Lost:
             return None
 
@@ -340,10 +340,6 @@ class Serving:
             return "manifest_invalid"
         if over_a_cap(offer["items"], self.limits):
             return "too_large"
-        # Nobody is asked about files that have no way to come (§5.2).
-        routes = self.negotiated.routes
-        if not await route.reached(self.conn, route.CONTROL_PATH, routes.payload_on):
-            return "route_policy"
         into = Path(record["target"]) if record else self.into or peer.inbox
         into.mkdir(parents=True, exist_ok=True)
         root = into.resolve()
@@ -354,6 +350,10 @@ class Serving:
         ]
         if not take:
             return "unsupported"
+        # Nobody is asked about files that have no way to come (§5.2).
+        routes = self.negotiated.routes
+        if not await route.reached(self.conn, route.CONTROL_PATH, routes.payload_on):
+            return "route_policy"
         # One attempt at a delivery runs at a time (§9.4).
         delivery = offer.get("delivery_id", offer["transfer_id"])
         lock = peer._lock(self.from_id, delivery)
@@ -398,7 +398,8 @@ class Serving:
         peer = self.peer
         if token and not peer.store.read("tokens", token):
             return "token_invalid"  # gone while this waited for its turn
-        place = shared.short_hash(str(root), "fetch" if self.into else bool(token))
+        # Without a token the folder is no part of the delivery (§9.4).
+        place = shared.short_hash(str(root), True) if token else "fetch" if self.into else "none"
         marks = {i["id"]: [rules.item_digest(i), i.get("blake3")] for i in offer["items"]}
         known, before = peer._remembered(self.from_id, delivery)
         snapshot = offer.get("manifest", {}).get("snapshot_blake3")
@@ -489,7 +490,7 @@ class Serving:
                 held[id] += fetch.outboard_len - fetch.here
                 continue
             have = partials[id].stat().st_size if partials[id].exists() else 0
-            # Only a delivery that is remembered has the same target for sure.
+            # A part is not used once its delivery is forgotten (§7.2).
             if not first and 0 < have <= item.get("size", 0):
                 parts[id] = have
                 held[id] -= shared.on_disk(partials[id])

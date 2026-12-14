@@ -506,9 +506,9 @@ fn its_message_is_read_as_the_fixture_says() {
     }
 }
 
-/// What the host answers to `said` after both `hello`s; `None` if it hung up.
-async fn answer_to(host: &Device, said: Message) -> Option<Message> {
-    let node = common::node(None).await;
+/// What the host answers to what `node` says after both `hello`s; `None` if it
+/// hung up.
+async fn answer_to(host: &Device, node: &Node, said: Message) -> Option<Message> {
     let link = host.link().await;
     let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
     for ip in &link.addrs {
@@ -541,14 +541,15 @@ async fn answer_to(host: &Device, said: Message) -> Option<Message> {
 #[tokio::test]
 async fn nobody_gets_around_the_switch_or_the_code() {
     let host = Device::new("host").await;
+    let stranger = common::node(None).await;
     let bare = || read(&serde_json::json!({"type": "x-pair", "device_name": "b"})).unwrap();
-    assert_eq!(answer_to(&host, bare()).await, None, "it is off");
+    assert_eq!(answer_to(&host, &stranger, bare()).await, None, "it is off");
     host.open(PairBy::Code);
     let no = Message::Decline(v2::Decline {
         transfer_id: None,
         reason: DeclineReason::Unauthorized,
     });
-    assert_eq!(answer_to(&host, bare()).await, Some(no));
+    assert_eq!(answer_to(&host, &stranger, bare()).await, Some(no));
     assert!(host.person.requests.lock().unwrap().is_empty());
 
     // Its codes end with the switch, too.
@@ -590,6 +591,15 @@ async fn an_unpaired_peer_stays_out_over_v1_as_well() {
     host.person.visible.store(true, Ordering::Relaxed);
     assert!(probe().await.unwrap().is_none());
     assert!(guest.node.probe_v2(&link, SOON).await.unwrap().is_none());
+    // It hears that before anything about its items (§6.4).
+    let items = ["1", "2"].map(|id| serde_json::json!({"id": id, "kind": "file", "path": "a"}));
+    let twice = serde_json::json!({"type": "offer", "transfer_id": "t", "items": items});
+    let no = Message::Decline(v2::Decline {
+        transfer_id: Some("t".into()),
+        reason: DeclineReason::Unauthorized,
+    });
+    let answer = answer_to(&host, &guest.node, read(&twice).unwrap()).await;
+    assert_eq!(answer, Some(no));
     let stranger = common::node(None).await;
     assert!(stranger.probe_v2(&link, SOON).await.unwrap().is_some());
     assert!(host.state().token(&token.id()).unwrap().is_some());
