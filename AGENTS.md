@@ -14,6 +14,7 @@ An open protocol that sends files straight between two programs, with a Rust lib
 | Build and try the release archive, or the library from another project | `scripts/package.py`, `scripts/peerdrop-clean-room.sh` |
 | See what is built and what waits | `docs/roadmap.md` |
 | Try the command and its skill on agents | `docs/protocol/agent-trials.md` |
+| Have a fresh agent build a peer from the documents | `docs/protocol/agent-build-trial.md` |
 
 ## The check
 

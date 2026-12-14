@@ -39,7 +39,7 @@ A minimal peer implements the **baseline** and sends `"capabilities": []`. Two b
 | You build | Read |
 | --- | --- |
 | A minimal sender | §2 to §5, §6.1 to §6.4, `progress` in §6.6, §6.7, §6.8, §7.1 to §7.3, §7.6, §10.1 |
-| A minimal receiver | The same, and §9.1, §9.2 |
+| A minimal receiver | The same, and §9.1, §9.2, and `probe` in §10.2, which it answers |
 
 The exchange of a minimal sender and receiver, all on control stream 0 but for the file bytes:
 
@@ -115,7 +115,7 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | Wait | Recommended |
 | --- | --- |
 | Connection open to `hello`, and any stream open to its first message | 30 s |
-| `offer` to `accept` or `decline`, or `fetch` to `offer` or `decline`: a person decides | 5 min |
+| `offer` to `accept` or `decline`, or `fetch` to `offer` or `decline`: a person decides. No answer is a no: `"user_declined"` | 5 min |
 | Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
 | The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
 | Data that should arrive but does not, also the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
@@ -128,7 +128,7 @@ After the data deadline, a receiver settles the items that wait as `"not_receive
 
 | Code | Name | Use |
 | --- | --- | --- |
-| `0` | done | Normal end, also after a decline, and for streams stopped by `cancel` or `pause` |
+| `0` | done | Normal end, also after a decline or a deadline of §3.4, and for streams stopped by `cancel` or `pause` |
 | `1` | protocol_error | Something was malformed |
 
 They are the QUIC application codes for closing a connection, resetting a stream, or asking the other side to stop one. Other codes read as `1`. **A code proves nothing about files.** Only `complete` and `delivery_status` do.
@@ -220,12 +220,16 @@ This is the whole v2.0 registry. A capability is **negotiated** if both lists ho
 
 A peer MUST NOT send a message or field of a capability that is not negotiated. The receiver does not ignore one, because the rest would then mean something else: a `cancel` of one item would stop them all.
 
-- `auth` in an `offer` or `fetch`: `decline` with `"token_invalid"`. **It is never read as a request without `auth`.**
+- `auth` in an `offer`, or in a `fetch` where `fetch` is negotiated: `decline` with `"token_invalid"`. **It is never read as a request without `auth`.**
 - `manifest`, `page_index`, `first_item`, `snapshot_blake3`, `total_pages`, `item_ids` and `ranges`: malformed. So is a message type of that capability.
 
+<<<<<<< HEAD
 **A peer announces what it can do now.** One that keeps no parts of files, such as a page that hands them to the browser's downloads, MUST NOT announce `pause` or `bao_ranges`: both promise that what arrived is there for the next attempt.
 
 A minimal peer checks for these fields too. In `hello`, `challenge` and `max_concurrent_transfers` without their capability are ignored.
+=======
+A minimal peer checks for these fields too. In `hello`, `challenge` and `max_concurrent_transfers` without their capability are ignored, but a value that the schema forbids is still malformed.
+>>>>>>> feat/peerdrop-v2
 
 ### 4.4 Fail closed, and experiments
 
@@ -592,7 +596,7 @@ The receiver sends `complete` when every offered item has a result. After `accep
 }
 ```
 
-It names every offered item exactly once. A missing, repeated or foreign item is malformed. In a paged result, §6.5 says the same over all pages.
+It names every offered item exactly once. A missing, repeated or foreign item is malformed. In a paged result, §6.5 says the same over all pages. Without pages, the sender offers only what leaves room for the longest `complete`, with every item `"failed"` as `"hash_mismatch"`, in effective `max_list_bytes`. A receiver MAY decline more with `"too_large"`.
 
 | `status` | Meaning |
 | --- | --- |
@@ -786,7 +790,7 @@ A range that ends early, does not verify, or has bytes after it did not arrive. 
 ### 7.6 Stopping a stream
 
 - **A sender that cannot go on** (its source changed, or cannot be read) ends the stream early with a normal end, **not** with a reset. A reset can overtake the header, and then the receiver cannot know which file it was for. The short stream tells it. The sender MUST NOT fill the gap with other bytes.
-- **After a `cancel` or `pause`** that the sender sent or read, it resets the streams it names with code `0`. The message on the control stream names the items.
+- **After a `cancel` or `pause`** that the sender sent or read, it resets the streams it names with code `0`. The message on the control stream names the items. The reset can overtake it, so a receiver waits for it a moment (recommended: 1 s) before it calls the item `"not_received"`.
 - A receiver that does not want the rest of a stream asks the sender to stop it with code `0`. The sender then ends that stream, and the item's result comes in `complete`.
 - **A receiver counts bytes and ranges, never streams.** A stream that is reset before its header tells nothing; the deadlines of §3.4 settle its item.
 
@@ -901,7 +905,7 @@ Without `max_total_bytes`, the limits of §9.2 still hold.
 - **A peer that was unpaired** is refused everywhere, also where a stranger may ask. Only a token that fits or a new code still lets it in.
 - **From anywhere else**, it MUST refuse strangers: `"unauthorized"`. A stranger has no token that fits, is not paired, and meets no session that the person opened to receive.
 
-A path is on the **local network** if it is direct, and its remote address is loopback, link-local or private (RFC 1918, or IPv6 ULA), and it belongs to a network that this device is attached to. A relay never is. Nor is a VPN or tunnel, unless its owner says so: `100.64.0.0/10`, `fd7a:115c:a1e0::/48` and tunnel interfaces are not local. A connection can start on another path and find the local one later, so a receiver SHOULD wait up to 6 s before it refuses. It SHOULD NOT wait for a peer that it refuses from nowhere, such as a paired one. A local path that was open and closed again still counts for that connection: iroh keeps only the path it prefers, and may close the local one within a millisecond. It also counts for the next connections of the same peer, for 6 s: iroh looks for the paths to a peer only every 5 s, so one that connects again at once would keep its person waiting.
+A path is on the **local network** if it is direct, and its remote address is loopback, link-local or private (RFC 1918, or IPv6 ULA), and it belongs to a network that this device is attached to. A relay never is. Nor is a VPN or tunnel, unless its owner says so: `100.64.0.0/10`, `fd7a:115c:a1e0::/48` and tunnel interfaces (point-to-point, PPP, or on Windows of the type "proprietary virtual") are not local. A connection can start on another path and find the local one later, so a receiver SHOULD wait up to 6 s before it refuses. It SHOULD NOT wait for a peer that it refuses from nowhere, such as a paired one. A local path that was open and closed again still counts for that connection: iroh keeps only the path it prefers, and may close the local one within a millisecond. It also counts for the next connections of the same peer, for 6 s: iroh looks for the paths to a peer only every 5 s, so one that connects again at once would keep its person waiting.
 
 A receiver bounds the work that strangers can cause, before they prove anything: handshakes at once, open prompts, and streams with an unfinished header. Peers it knows still get through.
 

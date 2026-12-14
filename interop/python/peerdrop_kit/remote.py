@@ -118,7 +118,7 @@ class AdapterRun(Run):
         self.relay, self.storage = relay, storage
         self.command, self.peer = command, NotHere()
         self.adapter = self.ended = self.hello = self.last = self.delivery = None
-        self.questions, self.answering = [], set()
+        self.questions, self.answering, self.refused = [], set(), False
         self.deliveries, self.retry = set(), False  # what was offered, and whether it is offered again
         self.folders, self.restarted, self.flat = set(), False, False
         self.trouble = asyncio.get_running_loop().create_future()
@@ -146,6 +146,8 @@ class AdapterRun(Run):
         if self.adapter:
             adapter, self.adapter = self.adapter, None
             await adapter.crash()
+            for connection in self.connections.values():  # or iroh looks for a new port only after 30 s
+                connection.conn.close(0, b"")
 
     def fail(self, error):
         if self.adapter and not self.trouble.done():
@@ -225,7 +227,13 @@ class AdapterRun(Run):
         )  # fmt: skip
         try:
             async with asyncio.timeout(PATIENCE):
-                conn = await (await (await endpoint.accept_next()).accept()).connect()
+                coming = asyncio.ensure_future(endpoint.accept_next())
+                await asyncio.wait({coming, self.ended}, return_when=asyncio.FIRST_COMPLETED)
+                if s.get("token") is True and not coming.done():
+                    coming.cancel()
+                    self.refused = True  # before it dialled, which is as good (§4.4)
+                    return
+                conn = await (await (await coming).accept()).connect()
                 self.connections[on] = Connection(on[0], conn, await conn.accept_bi())
         except TimeoutError:
             told = self.ended.result() if self.ended.done() else "nothing"
@@ -248,6 +256,8 @@ class AdapterRun(Run):
     async def step(self, step):
         on = step.get("on", "a")
         ((kind, arg),) = [(k, v) for k, v in step.items() if k != "on"]
+        if self.refused and kind != "report":
+            return
         match kind:
             case "connect":
                 peer, lan = self.where["peer_id"], self.where.get("addresses", ())
@@ -303,7 +313,7 @@ class AdapterRun(Run):
                         raise Unsupported(FORGETFUL) from None
                     if '"paused"' in json.dumps(arg) and "pause" not in self.hello["capabilities"]:
                         raise Unsupported("the peer does not announce pause") from None
-                    wants = [i.get("ranges") for i in arg.get("items", ())] if kind == "hear" else []
+                    wants = [i.get("ranges") for i in arg.get("items") or ()] if kind == "hear" else []
                     if "*" in wants and not any(i.get("ranges") for i in got.get("items", ())):
                         raise Unsupported("it asks for the whole file, as it may (§7.4)") from None
                     raise

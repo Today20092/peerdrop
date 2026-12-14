@@ -1,0 +1,19 @@
+[project]
+name = "peerdrop-lite"
+version = "0.1.0"
+description = "A small PeerDrop v2 client: a baseline sender and receiver"
+requires-python = ">=3.13"
+dependencies = ["blake3==1.0.12", "iroh==1.2.0", "psutil>=7.1"]
+
+[project.scripts]
+peerdrop-lite = "peerdrop_lite.cli:run"
+
+[dependency-groups]
+dev = ["jsonschema>=4.23", "pytest>=9"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

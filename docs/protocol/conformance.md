@@ -156,7 +156,7 @@ Every failed check says what to do next:
 }
 ```
 
-**Version 2 is not finished, so no peer passes yet as `full-peer` or `agent-cli`.** A rule with `later` in the matrix waits for the ticket that builds it, and is `unsupported` until the kit can check it.
+A rule with `later` in the matrix waits for the ticket that builds it, and is `unsupported` until the kit can check it.
 
 ### Write an adapter
 
@@ -166,10 +166,15 @@ A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one o
 
 | `op` | Fields | What it does, and its result |
 | --- | --- | --- |
+<<<<<<< HEAD
 | `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads. Of such a peer the kit asks for no unfinished parts, lets it leave out empty folders and drop the folders of a path, and says `unsupported` where a check needs what it knew before a restart |
 | `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox`, and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
+=======
+| `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads |
+| `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox` (unfinished ones may be there only under a folder `.peerdrop-partial`), and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
+>>>>>>> feat/peerdrop-v2
 | `answer` | `question`, `accept`, `paths` | The person answers an `asked` event. With `paths`, they take only those |
-| `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels`, `digests` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token. `labels: false`: a meeting by code. `digests`: offer each file with its `blake3`. Fields that do not apply are null |
+| `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels`, `digests` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token: a peer without `token` refuses it and reports each file as `not_delivered`, so it is not `unsupported`. `labels: false`: a meeting by code. `digests`: offer each file with its `blake3`. Fields that do not apply are null |
 | `fetch` | `peer_id`, `addresses`, `token`, `delivery_id` | Starts one attempt to fetch what that peer shares into the folder `inbox`, and answers before it ends. With a `delivery_id`, it goes on with that delivery. Nobody is there to agree to another one |
 | `cancel` | `delivery_id`, `item_ids` | The person stops the transfer, or only these items if `item_ids` is not null |
 | `pause` | `delivery_id`, `item_ids` | The same, but what arrived is kept |
@@ -185,7 +190,7 @@ Two lines come by themselves, `asked` and `ended`:
 | Event | Meaning |
 | --- | --- |
 | `{"event": "asked", "question": "..."}` | Your person is asked about an offer. `question` is a name of yours |
-| `{"event": "ended", "items": {"a.txt": "saved"}, "declined": null, "cancelled": false}` | What `send` or `fetch` tells its user. `items` has an end from §6.8 for each path, and `failed:` with the reason. `other_delivery`: `true` if a fetch asked for one delivery and was offered another. Leave `declined`, `cancelled` or `other_delivery` out if your peer does not tell it |
+| `{"event": "ended", "items": {"a.txt": "saved"}, "declined": null, "cancelled": false}` | What `send` or `fetch` tells its user. `items` has an end from §6.8 for each path, and `failed:` with the reason. `other_delivery`: `true` if a fetch asked for one delivery and was offered another. `declined` is the reason also if your own side refused, such as `too_large` for a file over the other peer's cap. Leave `declined`, `cancelled` or `other_delivery` out if your peer does not tell it |
 
 The kit reaches a peer by a direct local address. **A peer in a browser is only reached by a relay.** With `--relay URL`, the kit also waits at that relay. `open` and `send` then have `relay` with this URL, your peer has to use the same one, and it leaves `addresses` out. `cargo run -p peerdrop-web --example web -- relay` runs one for this device alone, and prints its URL. It has no encryption of its own, so a link leaves it out: use the field.
 
