@@ -714,6 +714,7 @@ The receiver asks for ranges in `accept`, and for more of them later:
 - `ranges` is malformed for an item without `size` or `blake3`, and `range_request` for an item that was not accepted with `ranges`, or that has a result.
 - **The sender opens one stream per range**, with `mode` `1`, `offset` = `start * 16384` and `body_len` = `min(end * 16384, size) - offset`. The receiver thus decides how a file is split over streams. Ranges wait in order when `max_concurrent_streams` is reached.
 - The receiver may ask again for a range that did not arrive or did not verify. After two failures of one range it gives the item up.
+- The receiver SHOULD NOT have more than 1,024 ranges of one item open. The sender MAY close the connection with code `1` above twice that number.
 
 **Which way to recover:**
 

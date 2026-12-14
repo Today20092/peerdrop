@@ -1188,6 +1188,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_hash_pairs_of_a_file_need_room_too() {
+        // 2,560 groups have 2,559 pairs of 64 bytes.
+        let (size, pairs) = (40 << 20, 163_776);
+        let mut item = file("1", "a", Some(size));
+        let full = Err(DeclineReason::StorageFull);
+        for (digest, free, fits) in [
+            (None, size, Ok(())),
+            (Some("ab".repeat(32)), size + pairs - 1, full),
+            (Some("ab".repeat(32)), size + pairs, Ok(())),
+        ] {
+            item.blake3 = digest;
+            let (_dir, folder) = folder(free, None);
+            let to = folder.delivery("p", "d");
+            assert_eq!(to.prepare(std::slice::from_ref(&item)).await, fits);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_holes_of_an_unfinished_file_still_need_room() {
+        let size = 8 << 20;
+        let item = file("1", "a", Some(size));
+        let (dir, whole) = folder(size, None);
+        let to = whole.delivery("p", "d");
+        let part = to.parts(&item, false).await.unwrap();
+        let end = Bytes::from(vec![1; GROUP as usize]);
+        let written = part.file.write(size - GROUP, end, Vec::new()).await;
+        assert_eq!(written, Ok(()));
+        drop((part, to));
+        let kept = whole.delivery("p", "d");
+        assert_eq!(kept.partial(&item).await.unwrap().0, size);
+        drop(kept);
+        for (free, fits) in [
+            (size / 2, Err(DeclineReason::StorageFull)),
+            (size - GROUP, Ok(())),
+        ] {
+            let options = FolderOptions {
+                budget: Some(Arc::new(Budget::with_free_space(move |_| Some(free)))),
+                ..FolderOptions::default()
+            };
+            let folder = Folder::open(dir.path(), options).unwrap();
+            let to = folder.delivery("p", "d");
+            assert_eq!(to.prepare(std::slice::from_ref(&item)).await, fits);
+        }
+    }
+
+    #[tokio::test]
     async fn the_limit_holds_to_the_byte() {
         for (size, known, unknown) in [
             (9, Ok(()), Status::Saved),
