@@ -141,7 +141,9 @@ impl Session {
             heard: send::Heard::default(),
         }
         .go();
-        let running = follow(&self.conn, &events, running);
+        // On the heap: it is too much for the 1 MB stack of a main thread on
+        // Windows.
+        let running = follow(&self.conn, &events, Box::pin(running));
         let (mut report, path) = alone(&self.conn, running).await;
         report.path = path;
         match &report.error {
