@@ -4,15 +4,12 @@
 
 mod common;
 
-use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
-use common::{Receiver, SOON, node, noise, profile, send, until};
-use n0_future::task::AbortOnDropHandle;
+use common::{Receiver, SOON, node, profile, send, until};
 use peerdrop::link::{Link, Mode};
 use peerdrop::token::Grant;
 use peerdrop::wire::DeclineReason;
@@ -105,9 +102,10 @@ async fn strangers_open_only_so_many_questions() {
         until("both were asked about", || asked() == 10).await;
         receiver.host.answer.send_replace(Some(Ok(())));
     };
+    let (one, both): ([&Path; 1], [&Path; 2]) = ([&a], [&a, &b]);
     let (with_token, again, ()) = tokio::join!(
-        send(&holder, &push, &[&a], "d"),
-        send_v2(&known, &link, &[&a, &b], "known"),
+        send(&holder, &push, &one, "d"),
+        send_v2(&known, &link, &both, "known"),
         questions
     );
     assert!(with_token.arrived() && again.arrived());
@@ -134,74 +132,81 @@ async fn one_way(to: SocketAddr) -> SocketAddr {
     at
 }
 
+/// Three waves, each with as many connections as there are places, so that
+/// every one pushes out the one before. It is no endless loop: the order is
+/// what matters, and not the load.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_flood_of_fresh_keys_keeps_no_token_or_known_peer_out() {
     let mut receiver = Receiver::start(true).await;
     let dir = tempfile::tempdir().unwrap();
-    let (a, big) = (dir.path().join("a"), dir.path().join("big"));
+    let a = dir.path().join("a");
     std::fs::write(&a, "x").unwrap();
-    std::fs::write(&big, noise(8 << 20)).unwrap();
     let link = receiver.link(Mode::Push, None).await;
     let token = receiver.token(Grant::Push("mine".into()), None);
     let push = receiver.link(Mode::Push, Some(&token)).await;
-    let known = node(None).await;
+    let (holder, known) = (node(None).await, node(None).await);
     assert!(send_v2(&known, &link, &[&a], "known").await.arrived());
     receiver.report().await;
 
+    // More handshakes than there are places, and none of them ends.
     let sockets = receiver.node.endpoint().bound_sockets();
     let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
     let mut stalled = link.clone();
     stalled.addrs = vec![one_way(([127, 0, 0, 1], port).into()).await];
-    let keys = Arc::new(AtomicUsize::new(0));
     let mut flood = tokio::task::JoinSet::new();
-    // Twice as many handshakes as there are places, and none of them ends.
-    for _ in 0..8 {
-        let stranger = node(None).await;
-        for _ in 0..16 {
-            let (stranger, stalled) = (stranger.clone(), stalled.clone());
-            flood.spawn(async move {
-                loop {
-                    let _ = stranger.connect_v2(&stalled, SOON, None).await;
-                }
-            });
-        }
-    }
-    for _ in 0..4 {
-        let (link, a, keys) = (link.clone(), a.clone(), keys.clone());
+    let stalling = node(None).await;
+    for _ in 0..80 {
+        let (stalling, stalled) = (stalling.clone(), stalled.clone());
         flood.spawn(async move {
-            let mut held = VecDeque::new();
-            loop {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                if held.len() > 8 {
-                    held.pop_front();
-                }
-                let stranger = node(None).await;
-                keys.fetch_add(1, Ordering::Relaxed);
-                // One connection asks a question, and the other holds a place.
-                let Ok(session) = stranger.connect_v2(&link, SOON, None).await else {
-                    continue;
-                };
-                let items = v2::from_paths(&[&a]).unwrap().items;
-                let asking = session.send(items, None, SendOptions::default());
-                let asking = AbortOnDropHandle::new(tokio::spawn(asking));
-                let idle = stranger.connect_v2(&link, SOON, None).await;
-                held.push_back((stranger, idle, asking));
-            }
+            let _ = stalling.connect_v2(&stalled, 3 * SOON, None).await;
         });
     }
-    until("the flood is there", || keys.load(Ordering::Relaxed) > 40).await;
-    receiver.host.answer.send_replace(Some(Ok(())));
-    let (before, start) = (keys.load(Ordering::Relaxed), Instant::now());
-    for n in 0..5 {
-        let holder = node(None).await;
-        let sent = send(&holder, &push, &[&big], &format!("d{n}")).await;
-        assert!(sent.arrived(), "{sent:?}");
-        let again = send_v2(&known, &link, &[&a], "known").await;
-        assert!(again.arrived(), "{again:?}");
-        tokio::time::sleep(Duration::from_millis(200)).await;
+    // Strangers hold every question.
+    receiver.host.answer.send_replace(None);
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let (stranger, link, a) = (node(None).await, link.clone(), a.clone());
+        flood.spawn(async move {
+            send_v2(&stranger, &link, &[&a], "d").await;
+        });
     }
-    let during = keys.load(Ordering::Relaxed) - before;
-    eprintln!("{during} fresh keys in {:?}", start.elapsed());
-    assert!(during > 0, "the flood went on");
+    let asked = || receiver.host.offers.lock().unwrap().len();
+    until("every question is taken", || asked() == 1 + 8).await;
+
+    for n in 0..3 {
+        let wave = async {
+            for _ in 0..8 {
+                let stranger = node(None).await;
+                let connections = (0..8).map(|_| stranger.connect_v2(&link, SOON, None));
+                let connections = n0_future::join_all(connections).await;
+                held.push((stranger.clone(), connections));
+            }
+        };
+        // The person's yes comes when the whole wave is there.
+        let before = asked();
+        let sent = async {
+            let (delivery, files): (_, [&Path; 1]) = (format!("d{n}"), [&a]);
+            tokio::join!(
+                send(&holder, &push, &files, &delivery),
+                send_v2(&known, &link, &files, "known"),
+            )
+        };
+        let answered = async {
+            wave.await;
+            until("the holder is asked about", || asked() > before).await;
+            receiver.host.answer.send_replace(Some(Ok(())));
+        };
+        let ((with_token, again), ()) = tokio::join!(sent, answered);
+        assert!(with_token.arrived(), "wave {n}: {with_token:?}");
+        assert!(again.arrived(), "wave {n}: {again:?}");
+        receiver.host.answer.send_replace(None);
+    }
+    // Nobody else was let in to ask, or pushed the holder out.
+    assert_eq!(held.len(), 24);
+    let open = held.iter().flat_map(|(_, all)| all).flatten();
+    assert!(
+        open.count() > 0,
+        "the waves got through the stalled handshakes"
+    );
     flood.shutdown().await;
 }
