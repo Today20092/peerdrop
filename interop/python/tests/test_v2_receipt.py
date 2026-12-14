@@ -9,7 +9,8 @@ import pytest
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Lost, Malformed
-from peerdrop_py.v2 import hello, send
+from peerdrop_kit.script import play
+from peerdrop_py.v2 import hello, route, send
 from peerdrop_py.v2.pull import fetch
 from test_peer import run, tree
 from test_v2_pair import until
@@ -142,6 +143,59 @@ def test_a_fetch_after_a_crash(tmp_path, monkeypatch):
             assert tree(into) == {"a.txt": b"hello"}
 
     run(go())
+
+
+@pytest.mark.parametrize("fetched", [False, True])
+def test_a_delivery_goes_on_in_another_folder(tmp_path, fetched):
+    """Without a token the folder is no part of it: what is saved stays where it is (§9.4)."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            src = tmp_path / "src"
+            (src / "a.txt").write_text("a")
+            (src / "b.txt").write_text("b")
+            both.a.shared = src
+            link = both.link
+
+            async def take(into, *names):
+                async def choose(offer):
+                    return {i["id"] for i in offer["items"] if i["path"].endswith(names)}
+
+                if not fetched:
+                    both.a.inbox, both.a.ask = tmp_path / into, choose
+                    return await both.push("a.txt", "b.txt", digests=True)
+                out = await fetch(both.b, link, tmp_path / into, delivery=known, choose=choose)
+                ends = {i["path"].split("/")[-1]: i["status"] for i in out["items"]}
+                return ends | {"delivery": out["delivery_id"]}
+
+            known = None
+            first = await take("in", "a.txt")
+            known = first.pop("delivery", None)
+            assert first == {"a.txt": "saved", "b.txt": "skipped"}
+            second = await take("other", "b.txt")
+            assert second.pop("delivery", None) == known
+            assert second == {"a.txt": "saved", "b.txt": "saved"}
+            names = [{p.split("/")[-1] for p in tree(tmp_path / i)} for i in ("in", "other")]
+            assert names == ([{"src", "a.txt"}, {"src", "b.txt"}] if fetched else [{"a.txt"}, {"b.txt"}])
+
+    run(go())
+
+
+def test_no_route_is_said_after_what_no_new_try_can_mend(tmp_path, monkeypatch):
+    async def reached(conn, within, allowed):
+        return allowed.__name__ == "control_on"
+
+    monkeypatch.setattr(route, "reached", reached)
+    hi = {"protocol": 2, "capabilities": [], "limits": hello.OURS, "route_policy": "auto"}
+    steps = [{"connect": True}, {"say": {"type": "hello", **hi}}, {"hear": {"type": "hello"}}]
+    for path, reason in [("../a", "unsupported"), ("a", "route_policy")]:
+        item = {"id": "1", "kind": "file", "path": path, "size": 1}
+        steps += [
+            {"say": {"type": "offer", "transfer_id": reason, "items": [item]}},
+            {"hear": {"type": "decline", "reason": reason}},
+        ]
+    steps = [{"on": "a", **step} for step in steps]
+    play({"name": "route", "role": "acceptor", "setup": {}, "steps": steps}, tmp_path, v2=True)
 
 
 def test_the_sender_may_ask(tmp_path, monkeypatch):
