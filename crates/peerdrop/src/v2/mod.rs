@@ -13,7 +13,8 @@
 //! | `negotiated` | §4.3 to §5.2 what both `hello`s make, §4.4 fail closed |
 //! | `profile` | §10.2 the answer to a `probe` |
 //! | `identity` | §8.1 fingerprints, §4.1 labels fit to show |
-//! | `session` | §4.2 control stream 0 |
+//! | `session` | §4.2 control streams |
+//! | `persistent` | §4.2 many transfers over one connection |
 //! | `limits` | §4.5 |
 //! | `route` | §5 |
 //! | `offer` | §6.1 items, §6.3 paths |
@@ -85,6 +86,7 @@ mod paging;
 mod pair;
 mod pake;
 mod pause;
+mod persistent;
 mod pieces;
 mod profile;
 mod progress;
@@ -126,6 +128,7 @@ pub use outboards::Outboards;
 pub use paging::{Gathered, Paging};
 pub use pair::{Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
+pub use persistent::Persistent;
 pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use pull::{Chosen, Fetch};

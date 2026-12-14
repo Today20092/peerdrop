@@ -19,7 +19,7 @@ async def answer(serving, fetch) -> bool:
     from . import send  # it needs all of `peer`, which needs this module
 
     peer, holder = serving.peer, serving.from_id
-    token, record = serving._check_proof(fetch) if "auth" in fetch else (None, None)
+    token, record = await serving._check_proof(fetch) if "auth" in fetch else (None, None)
     serving.paired = paired = peer.trust.paired(holder)
     if not token and not (
         peer.shared and (serving.number or paired or peer.open_to(holder))
@@ -88,9 +88,10 @@ async def _run(sending, holder) -> bool:
         sending.error = "connection_lost"
     finally:
         sending.peer.report({"event": "shared", "to": holder, **sending.report()})
-    # The file sender ends the session (§4.2).
-    await sending.control.finish()
-    sending.conn.close(frames.DONE, b"")
+    if not sending.negotiated.has("multi_transfer"):
+        # The file sender ends a session with one transfer (§4.2).
+        await sending.control.finish()
+        sending.conn.close(frames.DONE, b"")
     return True
 
 

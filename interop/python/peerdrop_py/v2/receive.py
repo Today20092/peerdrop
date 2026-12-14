@@ -19,6 +19,7 @@ from .manifest import Intake, Invalid, answer
 from .negotiated import Negotiated
 from .offer import acceptable, contradicts_itself, over_a_cap
 from .pause import CROSSING, EVERY, Board, Stop, Stops, Told, heard
+from .persistent import Session
 from .session import Control, Streams, race, refuse_others, stands_still, stop
 
 TURN = 40  # seconds that an attempt waits for an earlier one, whose end takes 30 to notice
@@ -31,9 +32,20 @@ async def serve(peer, conn):
     """Serves one connection for `peer`, a `peerdrop_py.peer.Peer`."""
     async with asyncio.timeout(frames.FIRST_MESSAGE):
         control = Control(await conn.accept_bi())
-    streams, others = Streams(conn), asyncio.create_task(refuse_others(conn))
+    serving = Serving(peer, conn, control, None)
+    others = first = None
     try:
-        await Serving(peer, conn, control, streams).run()
+        negotiated = await serving.greet()
+        if negotiated and negotiated.has("multi_transfer"):
+            over, first = await serving.first()
+            if not over:
+                session = Session(peer, conn, control, negotiated, False, serving.number)
+                await peer.connected(session, first)
+                return
+        elif negotiated:
+            others = asyncio.create_task(refuse_others(conn))
+            serving.streams = Streams(conn)
+            await serving.single()
         await control.finish()
         # The last message must arrive before the connection goes.
         with suppress(TimeoutError):
@@ -43,9 +55,18 @@ async def serve(peer, conn):
         conn.close(frames.PROTOCOL_ERROR, b"protocol error")
         raise
     finally:
-        others.cancel()
-        streams.drop()
+        if others:
+            others.cancel()
+        if serving.streams:
+            serving.streams.drop()
         control.drop()
+
+
+def opens(message) -> str:
+    """The id of the operation that this message starts."""
+    if message["type"] not in ("offer", "fetch") or message.get("page_index"):
+        raise Malformed("this starts nothing")
+    return message["transfer_id"]
 
 
 def what_is_here(items, known, before) -> tuple[dict, dict] | None:
@@ -85,6 +106,14 @@ def delivery_status(peer, from_id, delivery, limits) -> list[dict]:
     return answer(head | {"state": "ended"}, ends, delivery, known.get("snapshot"), limits)
 
 
+async def tell_status(peer, control, from_id, message):
+    """Answers a `delivery_check`. Any peer may ask, and hears only of what it sent itself."""
+    delivery = message["delivery_id"]
+    await peer._recover_one(from_id, delivery)
+    for page in delivery_status(peer, from_id, delivery, control.negotiated.limits):
+        await control.say(page)
+
+
 class Serving:
     def __init__(self, peer, conn, control, streams):
         self.peer, self.conn, self.control, self.streams = peer, conn, control, streams
@@ -92,12 +121,19 @@ class Serving:
         self.moved = 0  # changes whenever something arrives
         # What the people may compare, once the other peer proved that it knows a code (§11.2).
         self.number = None
+        self.initiator = False  # whether this side connected, which a proof covers (§8.3)
+        self.wishes = None  # what stops only this transfer, from this side
         self.paired = None  # what is kept of the sender, if it is paired (§11.3)
         # Where to, and async (offer) -> the person's answer, for what this side fetched (§6.9).
         self.into, self.ask = None, peer.ask
         self.stops, self.results = Stops(), None  # how the items ended, once the sender hears it
 
-    async def run(self):
+    def agreed(self, negotiated):
+        """Both hellos are over, and made this."""
+        self.negotiated, self.limits = negotiated, negotiated.limits
+
+    async def greet(self) -> Negotiated | None:
+        """None when the session is over already."""
         first = await self.control.hear(frames.FIRST_MESSAGE)
         if first["type"] == "probe":
             visible = self.peer.inbox and self.peer.open_to(self.from_id)
@@ -113,79 +149,107 @@ class Serving:
             ours = meet.greeting(ours)
         if self.peer.pairing:
             ours = meet.greeting(ours, capability.X_PAKE_PAIR)
-        self.negotiated = Negotiated(self.from_id, ours, first)
-        routes = self.negotiated.routes
-        if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
+        negotiated = Negotiated(self.from_id, ours, first)
+        if not await route.reached(self.conn, route.CONTROL_PATH, negotiated.routes.control_on):
             return await self.control.say(no_route)
         await self.control.say(ours)
-        self.limits = self.negotiated.limits
-        self.control.greeted(self.negotiated)
-        # Only the first thing after the hellos, and once.
-        may_pair = self.negotiated.has(capability.X_PAKE_PAIR)
-        may_meet = may_pair or self.negotiated.has(capability.X_SHORT_CODE)
+        self.agreed(negotiated)
+        self.control.greeted(negotiated)
+        return negotiated
+
+    async def first(self) -> tuple:
+        """Runs the experiments of §11: only the first thing after the hellos may start one, and
+        once. Returns whether the session is over, and what came first if that was something else:
+        a message on stream 0, or the control stream of an operation."""
+        negotiated, peer, control = self.negotiated, self.peer, self.control
+        may_pair = negotiated.has(capability.X_PAKE_PAIR)
+        if not may_pair and not negotiated.has(capability.X_SHORT_CODE):
+            return False, None
+        works = {"message": self._heard()}
+        if persistent := negotiated.has("multi_transfer"):
+            works["stream"] = self.conn.accept_bi()
+        who, message = await race(**works)
+        if who == "stream":
+            return False, Control(message)
         unauthorized = {"type": "decline", "reason": "unauthorized"}
+        if not message:
+            return True, None
+        if message["type"] == "x-pake-share":
+            met = await meet.answer(control, peer.codes, peer.id, negotiated, message)
+            if not met:
+                await control.say(unauthorized)
+                return True, None
+            extension, self.number = met
+            if extension == capability.X_PAKE_PAIR:
+                await pair.answer(peer, self.conn, control, self.number)
+                return True, None
+            peer.report({"event": "met", "from": self.from_id, "number": self.number})
+            return False, None
+        if message["type"] == "x-pair" and may_pair:
+            # Where a code is asked for, nobody gets around it.
+            if peer.pairing == "qr":
+                await pair.answer(peer, self.conn, control, None, message)
+            else:
+                await control.say(unauthorized)
+            return True, None
+        if persistent:
+            raise Malformed("stream 0 holds the hellos and nothing more")
+        return False, message
+
+    async def _heard(self) -> dict | None:
+        """The next message outside a transfer. None once the other peer said all it had to, or
+        fell silent."""
+        self.control.lists = True
+        try:
+            return await self.control.hear(2 * frames.FIRST_MESSAGE)
+        except Lost:
+            return None
+
+    async def single(self):
+        """A session that carries one transfer, on control stream 0 (§4.2)."""
+        over, first = await self.first()
         seen, last, checks = set(), None, 0
-        while len(seen) + checks < OFFERS:
-            self.control.lists = True
-            try:
-                message = await self.control.hear(2 * frames.FIRST_MESSAGE)
-            except Lost:
+        while not over and len(seen) + checks < OFFERS:
+            message, first = first or await self._heard(), None
+            if not message:
                 return
-            if message["type"] == "x-pake-share" and may_meet:
-                may_meet = False
-                peer, control = self.peer, self.control
-                met = await meet.answer(control, peer.codes, peer.id, self.negotiated, message)
-                if not met:
-                    return await control.say(unauthorized)
-                extension, self.number = met
-                if extension == capability.X_PAKE_PAIR:
-                    return await pair.answer(peer, self.conn, control, self.number)
-                peer.report({"event": "met", "from": self.from_id, "number": self.number})
-                continue
-            if message["type"] == "x-pair" and may_meet and may_pair:
-                # Where a code is asked for, nobody gets around it.
-                if self.peer.pairing != "qr":
-                    return await self.control.say(unauthorized)
-                return await pair.answer(self.peer, self.conn, self.control, None, message)
-            may_meet = False
             if message["type"] == "delivery_check":
                 checks += 1
-                delivery = message["delivery_id"]
-                await self.peer._recover_one(self.from_id, delivery)
-                for page in delivery_status(self.peer, self.from_id, delivery, self.limits):
-                    await self.control.say(page)
+                await tell_status(self.peer, self.control, self.from_id, message)
                 continue
             transfer = message.get("transfer_id")
             if message["type"] in ("cancel", "progress") and transfer == last:
                 continue  # late word on what was just declined (§6.2)
-            starts = message["type"] in ("offer", "fetch")
-            if not starts or transfer in seen or message.get("page_index"):
-                raise Malformed("not an offer or a fetch, or an old one")
+            if opens(message) in seen:
+                raise Malformed("an old one")
             seen.add(transfer)
-            reason = None
-            if message["type"] == "fetch":
-                try:
-                    if await share.answer(self, message):
-                        return
-                    last = transfer  # it took nothing, and may start something else
-                    continue
-                except Declined as e:
-                    message, reason = None, e.reason
-            elif "manifest" in message:
-                message, reason = await self._pages(message)
-            if message:
-                self.control.lists = False
-                reason = await self._offer(message)
-            if not reason:
-                return
             last = transfer
-            self.peer.report({"event": "declined", "from": self.from_id, "reason": reason})
-            await self.control.say({"type": "decline", "transfer_id": transfer, "reason": reason})
+            over, reason = await self.operate(message)
+            if reason:
+                self.peer.report({"event": "declined", "from": self.from_id, "reason": reason})
+                no = {"type": "decline", "transfer_id": transfer, "reason": reason}
+                await self.control.say(no)
+
+    async def operate(self, message) -> tuple[bool, str | None]:
+        """Runs the operation that `message` starts. Returns whether it ran to its end, and why it
+        is declined. Neither: the other peer took nothing of a share."""
+        reason = None
+        if message["type"] == "fetch":
+            try:
+                return await share.answer(self, message), None
+            except Declined as e:
+                return False, e.reason
+        if "manifest" in message:
+            message, reason = await self._pages(message)
+        if message:
+            self.control.lists = False
+            reason = await self._offer(message)
+        return not reason, reason
 
     async def _pages(self, page) -> tuple[dict | None, str | None]:
         """Takes an offer in pages, which starts with `page`. Returns the whole of it, or why it is
         declined, or neither when the sender is gone."""
-        if reason := self._refused(page)[2]:
+        if reason := (await self._refused(page))[2]:
             return None, reason
         manifest, transfer = page["manifest"], page["transfer_id"]
         most = self.limits.get("max_transfer_bytes", UNKNOWN_LENGTH)
@@ -246,7 +310,7 @@ class Serving:
             if message["type"] != "progress":
                 raise Malformed("not a page")
 
-    def _refused(self, offer) -> tuple:
+    async def _refused(self, offer) -> tuple:
         """The id and the record of the token that lets `offer` in, if one does, and why nothing
         does. Of an offer in pages, the first one is enough (§6.5)."""
         peer, token, record = self.peer, None, None
@@ -254,7 +318,7 @@ class Serving:
             return None, None, None
         if "auth" in offer:
             try:
-                token, record = self._check_proof(offer)
+                token, record = await self._check_proof(offer)
             except Declined as e:
                 return None, None, e.reason
         elif not peer.inbox or not peer.ask:
@@ -269,7 +333,7 @@ class Serving:
         """Receives what `offer` holds. Returns why it is declined, or None when it is over."""
         peer = self.peer
         # Once more for one that came in pages: the token may have gone or run out meanwhile.
-        token, record, reason = self._refused(offer)
+        token, record, reason = await self._refused(offer)
         if reason:
             return reason
         if "manifest" not in offer and contradicts_itself(offer["items"]):
@@ -310,7 +374,7 @@ class Serving:
             finally:
                 lock.release()
 
-    def _check_proof(self, message) -> tuple:
+    async def _check_proof(self, message) -> tuple:
         """The id and the record of the token that this `offer` or `fetch` proves (§8.3)."""
         auth, peer = message["auth"], self.peer
         if not self.negotiated.has("token"):
@@ -322,7 +386,8 @@ class Serving:
         if not record:
             raise Declined("token_invalid")
         secret, challenge = rules.token_secret(record["token"]), self.negotiated.ours["challenge"]
-        mac = proofs.of_message(secret, challenge, peer.id, self.from_id, message)
+        of = not self.initiator, await self.control.number(), message
+        mac = proofs.of_message(secret, challenge, peer.id, self.from_id, *of)
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
         peer._admit(record, message["type"])
@@ -406,7 +471,7 @@ class Serving:
         remember of a delivery that is new.
         `spend` runs before `accept` leaves, and `over` ends it."""
         peer, transfer = self.peer, offer["transfer_id"]
-        wishes, seen, can_pause = peer._wishes(), 0, self.control.has("pause")
+        wishes, seen, can_pause = self.wishes or peer._wishes(), 0, self.control.has("pause")
         stops, board = self.stops, Board(transfer)
         files = {i["id"]: i for i in take if i["kind"] == "file"}
         total = sum(i.get("size", 0) for i in files.values())
@@ -608,13 +673,16 @@ class Serving:
             await self.control.say(page)
 
     async def _tell(self, offer, results, event=None):
-        """Sends the results, and stays until the sender ends the connection."""
+        """Sends the results. If the session has only this transfer, stays until the sender ends the
+        connection."""
         skipped = {i["id"]: {"id": i["id"], "status": "skipped"} for i in offer["items"]}
         items = self.results = list((skipped | results).values())
         transfer = offer["transfer_id"]
         await self._say_all({"type": "complete", "transfer_id": transfer}, items, offer)
         if event:
             self.peer.report(event | {"items": items})
+        if self.negotiated.has("multi_transfer"):
+            return
         with suppress(TimeoutError, Lost):  # until the sender ends the connection
             async with asyncio.timeout(frames.LAST_WORD):
                 while True:

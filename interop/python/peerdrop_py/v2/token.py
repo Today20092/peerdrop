@@ -20,18 +20,18 @@ def mac(secret: bytes, challenge, issuer, holder, direction, operation, stream, 
     return blake3(message, key=secret).hexdigest()
 
 
-def of_message(secret: bytes, challenge, issuer, holder, message) -> str:
-    """The mac of an `offer` or a `fetch` of the peer that connected: it starts every operation so
-    far, on the only control stream."""
-    way, stream = "initiator_to_acceptor", 0
+def of_message(secret: bytes, challenge, issuer, holder, initiator, stream, message) -> str:
+    """The mac of an `offer` or a `fetch` that the holder says on the control stream with this
+    number (§2.1). `initiator`: whether the holder is the one that connected."""
+    way = "initiator_to_acceptor" if initiator else "acceptor_to_initiator"
     ids = message["type"], stream, message["transfer_id"]
     return mac(secret, challenge, issuer, holder, way, *ids)
 
 
-def auth(token: str, challenge, issuer, holder, message) -> dict:
+def auth(token: str, challenge, issuer, holder, initiator, stream, message) -> dict:
     """The holder's proof for one `offer` or `fetch`."""
     secret = rules.token_secret(token)
     return {
         "token_id": token_id(secret),
-        "mac": of_message(secret, challenge, issuer, holder, message),
+        "mac": of_message(secret, challenge, issuer, holder, initiator, stream, message),
     }

@@ -1,6 +1,7 @@
 //! The side that was connected to: greets, and receives what is offered.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::endpoint::Connection;
@@ -10,13 +11,15 @@ use tokio::sync::watch;
 use super::client::protocol_error;
 use super::frame::data_deadline;
 use super::manifest::{Intake, Invalid, Manifest, Pages};
+use super::persistent::{Answers, Hub, Persistent};
 use super::receive::{self, Run};
 use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
-use super::streams::Streams;
+use super::streams::{Reader, Streams};
 use super::{
-    Auth, Close, Decline, Direction, Hello, ItemKind, ManifestAck, Message, Negotiated, Offer,
-    PairBy, PairedPeer, Proof, Refused, RefusedReason, Trust, capability, meet, pair,
+    Auth, Close, Decline, DeliveryCheck, Direction, Hello, ItemKind, ManifestAck, Message,
+    Negotiated, Offer, PairBy, PairedPeer, Proof, Refused, RefusedReason, Trust, capability, meet,
+    pair,
 };
 use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::counted::Counted;
@@ -27,9 +30,9 @@ use crate::state::State;
 use crate::token::{Operation, Token};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
 
-/// The most offers and checks of one connection. Nobody needs more, and each
-/// one can cost a question or a look at the disk.
-const OFFERS: usize = 64;
+/// The most offers and checks of one connection that come to nothing. Nobody
+/// needs more, and each one can cost a question or a look at the disk.
+pub(super) const OFFERS: usize = 64;
 
 /// Serves `conn`, and keeps its slot once the host took an offer from this peer.
 pub(crate) async fn serve(
@@ -42,10 +45,10 @@ pub(crate) async fn serve(
 ) -> Result<(), Error> {
     let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
     let mut control = opened.await.map_err(|_| Error::Timeout)??;
-    let serving = Serving {
+    let mut serving = Serving {
         conn: &conn,
         control: &mut control,
-        streams: Streams::new(&conn),
+        streams: Streams::Alone(Reader::new(&conn)),
         me,
         host,
         slot,
@@ -53,8 +56,24 @@ pub(crate) async fn serve(
         nearby,
         route,
         fetching: false,
+        initiator: false,
     };
-    let served = alone(&conn, serving.run()).await;
+    let served = match serving.begin().await {
+        Ok(Some((negotiated, first))) => {
+            let (number, nearby) = (serving.number.take(), serving.nearby.clone());
+            let mut hub = Hub::new(conn, me.into(), negotiated, route.clone(), false);
+            (hub.number, hub.slot) = (number, slot.share());
+            let hub = Arc::new(hub);
+            host.connected(Persistent::of(&hub));
+            let side = Answers {
+                host: Some(host),
+                nearby,
+            };
+            return hub.run(control, side, first).await;
+        }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    };
     if served.as_ref().is_err_and(broken) {
         protocol_error(&conn);
     } else {
@@ -83,6 +102,47 @@ pub(super) struct Serving<'a> {
     /// This side asked for what is offered (§6.9): its own person started it,
     /// and hears how it ended also when nothing was left to take.
     pub(super) fetching: bool,
+    /// Whether this side connected, which a proof covers (§8.3).
+    pub(super) initiator: bool,
+}
+
+/// What comes after the `hello`s.
+enum First {
+    /// Nothing that was looked at yet.
+    Open,
+    /// A message on control stream 0.
+    Message(Box<Message>),
+    /// A control stream of its own.
+    Stream(Box<Control>),
+    /// The session is over.
+    Over,
+}
+
+/// The id of the operation that `message` starts.
+pub(super) fn opens(message: &Message) -> Result<&str, Error> {
+    match message {
+        // Of one in pages the first page starts it (§6.5).
+        Message::Offer(offer) if offer.page_index.unwrap_or(0) == 0 => Ok(&offer.transfer_id),
+        Message::Fetch(fetch) => Ok(&fetch.transfer_id),
+        _ => Err(Error::Unexpected),
+    }
+}
+
+/// Tells the sender of a delivery what became of it (§9.5). Any peer may ask,
+/// and hears only of what it sent itself.
+pub(super) async fn status(
+    control: &mut Control,
+    state: &Arc<State>,
+    check: &DeliveryCheck,
+    negotiated: &Negotiated,
+) -> Result<(), Error> {
+    let peer = negotiated.peer().to_string();
+    let key = Key::new(Side::Receiver, &peer, &check.delivery_id);
+    state.recover_one(&key).await;
+    for page in state.delivery_status(&peer, &check.delivery_id, negotiated.limits())? {
+        control.say(&page).await?;
+    }
+    Ok(())
 }
 
 /// What became of an offer, or of a `fetch`.
@@ -204,22 +264,42 @@ fn report(peer: String, offer: &Offer, results: &[ItemResult]) -> ReceiveReport 
 }
 
 impl Serving<'_> {
-    async fn run(mut self) -> Result<(), Error> {
+    /// Greets, and runs a session that carries one transfer to its end. `Some`:
+    /// a persistent one starts, and this may be its first control stream.
+    async fn begin(&mut self) -> Result<Option<(Negotiated, Option<Control>)>, Error> {
+        let Some(negotiated) = self.greet().await? else {
+            return Ok(None);
+        };
+        if !negotiated.has(capability::MULTI_TRANSFER) {
+            return alone(self.conn, self.single(&negotiated))
+                .await
+                .map(|()| None);
+        }
+        Ok(match self.first(&negotiated).await? {
+            First::Open => Some((negotiated, None)),
+            First::Stream(control) => Some((negotiated, Some(*control))),
+            First::Over => None,
+            // Stream 0 only says how long the session lasts (§4.2, rule 1).
+            First::Message(_) => return Err(Error::Unexpected),
+        })
+    }
+
+    async fn greet(&mut self) -> Result<Option<Negotiated>, Error> {
         let theirs = match self.control.reply().await? {
-            Message::Probe => return self.probe().await,
+            Message::Probe => return self.probe().await.map(|()| None),
             Message::Hello(hello) => hello,
             _ => return Err(Error::Unexpected),
         };
         if !self.route.honours(&theirs) {
-            return self.decline(None, DeclineReason::RoutePolicy).await;
+            let declined = self.decline(None, DeclineReason::RoutePolicy).await;
+            return declined.map(|()| None);
         }
         // Without labels: who wants them sends a `probe` (§4.1).
         let mut ours = Hello::ours(None);
         if self.host.short_code() {
             ours.capabilities.push(capability::X_SHORT_CODE.into());
         }
-        let pairing = self.host.pairing();
-        if pairing.is_some() {
+        if self.host.pairing().is_some() {
             ours.capabilities.push(capability::X_PAKE_PAIR.into());
         }
         ours.route_policy = self.route.policy;
@@ -227,94 +307,99 @@ impl Serving<'_> {
         let routes = negotiated.routes();
         let control_on = |path| routes.control_on(path);
         if !reached(self.conn, self.route, CONTROL_PATH, control_on).await {
-            return self.decline(None, DeclineReason::RoutePolicy).await;
+            let declined = self.decline(None, DeclineReason::RoutePolicy).await;
+            return declined.map(|()| None);
         }
         self.control.say(&Message::Hello(ours)).await?;
         self.control.greeted(&negotiated);
+        Ok(Some(negotiated))
+    }
+
+    /// Runs the experiments of §11. Only the first thing after the `hello`s may
+    /// start one, and once.
+    async fn first(&mut self, negotiated: &Negotiated) -> Result<First, Error> {
+        let may_pair = negotiated.has(capability::X_PAKE_PAIR);
+        if !may_pair && !negotiated.has(capability::X_SHORT_CODE) {
+            return Ok(First::Open);
+        }
+        let several = negotiated.has(capability::MULTI_TRANSFER);
+        let questions = self.slot.questions();
+        let heard = tokio::select! {
+            biased;
+            heard = self.control.reply() => heard,
+            opened = self.conn.accept_bi(), if several => {
+                let (send, recv) = opened.map_err(Error::connection)?;
+                return Ok(First::Stream(Control::new(send, recv).into()));
+            }
+        };
+        match heard {
+            Ok(Message::PakeShare(share)) => {
+                let state = self.host.state();
+                let met = meet::answer(negotiated, self.me, self.control, state, &share);
+                let Some((extension, number)) = met.await? else {
+                    self.decline(None, DeclineReason::Unauthorized).await?;
+                    return Ok(First::Over);
+                };
+                self.slot.keep();
+                if extension == capability::X_PAKE_PAIR {
+                    let (host, number) = (self.host, Some(number));
+                    pair::answer(self.conn, self.control, host, questions, number, None).await?;
+                    return Ok(First::Over);
+                }
+                self.number = Some(number);
+                Ok(First::Open)
+            }
+            Ok(Message::Pair(theirs)) if may_pair => {
+                // Where a code is asked for, nobody gets around it.
+                if self.host.pairing() == Some(PairBy::Qr) {
+                    let (host, theirs) = (self.host, Some(theirs));
+                    pair::answer(self.conn, self.control, host, questions, None, theirs).await?;
+                } else {
+                    self.decline(None, DeclineReason::Unauthorized).await?;
+                }
+                Ok(First::Over)
+            }
+            Ok(message) => Ok(First::Message(message.into())),
+            // It said all it had to, or fell silent.
+            Err(Error::Connection(_) | Error::Timeout) => Ok(First::Over),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// A session that carries one transfer, on control stream 0 (§4.2).
+    async fn single(&mut self, negotiated: &Negotiated) -> Result<(), Error> {
+        let mut first = match self.first(negotiated).await? {
+            First::Message(message) => Some(*message),
+            First::Open => None,
+            First::Over | First::Stream(_) => return Ok(()),
+        };
         let mut seen = HashSet::new();
         let mut last = None;
-        // Only the first thing after the `hello`s, and once.
-        let may_pair = negotiated.has(capability::X_PAKE_PAIR);
-        let mut may_meet = may_pair || negotiated.has(capability::X_SHORT_CODE);
-        let questions = self.slot.questions();
         let mut checks = 0;
         while seen.len() + checks < OFFERS {
-            let first = std::mem::take(&mut may_meet);
-            let message = match self.control.reply().await {
-                Ok(Message::PakeShare(share)) if first => {
-                    let state = self.host.state();
-                    let met = meet::answer(&negotiated, self.me, self.control, state, &share);
-                    let Some((extension, number)) = met.await? else {
-                        return self.decline(None, DeclineReason::Unauthorized).await;
-                    };
-                    self.slot.keep();
-                    if extension == capability::X_PAKE_PAIR {
-                        let number = Some(number);
-                        return pair::answer(
-                            self.conn,
-                            self.control,
-                            self.host,
-                            questions,
-                            number,
-                            None,
-                        )
-                        .await;
-                    }
-                    self.number = Some(number);
-                    continue;
-                }
-                Ok(Message::Pair(theirs)) if first && may_pair => {
-                    // Where a code is asked for, nobody gets around it.
-                    if pairing != Some(PairBy::Qr) {
-                        return self.decline(None, DeclineReason::Unauthorized).await;
-                    }
-                    let theirs = Some(theirs);
-                    return pair::answer(
-                        self.conn,
-                        self.control,
-                        self.host,
-                        questions,
-                        None,
-                        theirs,
-                    )
-                    .await;
-                }
-                Ok(message @ (Message::Offer(_) | Message::Fetch(_))) => message,
+            let heard = match first.take() {
+                Some(message) => Ok(message),
+                None => self.control.reply().await,
+            };
+            let message = match heard {
                 Ok(Message::DeliveryCheck(check)) => {
                     checks += 1;
-                    self.status(&check.delivery_id, &negotiated).await?;
+                    status(self.control, self.host.state(), &check, negotiated).await?;
                     continue;
                 }
-                // Late word on what was just declined (§6.2).
                 Ok(Message::Cancel(c)) if Some(&c.transfer_id) == last.as_ref() => continue,
+                // Late word on what was just declined (§6.2).
                 Ok(Message::Progress(p)) if Some(&p.transfer_id) == last.as_ref() => continue,
-                Ok(_) => return Err(Error::Unexpected),
+                Ok(message) => message,
                 // It said all it had to, or fell silent.
                 Err(Error::Connection(_) | Error::Timeout) => return Ok(()),
                 Err(error) => return Err(error),
             };
-            let (id, page) = match &message {
-                Message::Offer(offer) => (&offer.transfer_id, offer.page_index),
-                Message::Fetch(fetch) => (&fetch.transfer_id, None),
-                _ => return Err(Error::Unexpected),
-            };
-            let id = id.clone();
-            if page.is_some_and(|page| page > 0) || !seen.insert(id.clone()) {
+            let id = opens(&message)?.to_owned();
+            if !seen.insert(id.clone()) {
                 return Err(Error::Unexpected);
             }
-            let handled = match message {
-                Message::Fetch(fetch) => Box::pin(self.fetch(&fetch, &negotiated)).await?,
-                Message::Offer(offer) => {
-                    // Of one in pages the proof comes with the first (§6.5).
-                    let auth = offer.auth.as_ref();
-                    match self.prove(auth, Operation::Offer, &id, &negotiated) {
-                        Err(reason) => Handled::Declined(reason),
-                        Ok(token) => self.offered(offer, &negotiated, token).await?,
-                    }
-                }
-                _ => return Err(Error::Unexpected),
-            };
-            match handled {
+            match self.handle(message, negotiated).await? {
                 Handled::Over | Handled::Lost => return Ok(()),
                 Handled::Declined(reason) => {
                     self.decline(Some(id.clone()), reason).await?;
@@ -326,16 +411,24 @@ impl Serving<'_> {
         Ok(())
     }
 
-    /// Tells the sender of a delivery what became of it (§9.5). Any peer may ask,
-    /// and hears only of what it sent itself.
-    async fn status(&mut self, delivery: &str, negotiated: &Negotiated) -> Result<(), Error> {
-        let (peer, state) = (negotiated.peer().to_string(), self.host.state().clone());
-        let key = Key::new(Side::Receiver, &peer, delivery);
-        state.recover_one(&key).await;
-        for page in state.delivery_status(&peer, delivery, negotiated.limits())? {
-            self.control.say(&page).await?;
+    /// Runs the operation that `message` starts, whose id is new.
+    pub(super) async fn handle(
+        &mut self,
+        message: Message,
+        negotiated: &Negotiated,
+    ) -> Result<Handled, Error> {
+        match message {
+            Message::Fetch(fetch) => Box::pin(self.fetch(&fetch, negotiated)).await,
+            Message::Offer(offer) => {
+                // Of one in pages the proof comes with the first (§6.5).
+                let (auth, id) = (offer.auth.as_ref(), &offer.transfer_id);
+                match self.prove(auth, Operation::Offer, id, negotiated) {
+                    Err(reason) => Ok(Handled::Declined(reason)),
+                    Ok(token) => self.offered(offer, negotiated, token).await,
+                }
+            }
+            _ => Err(Error::Unexpected),
         }
-        Ok(())
     }
 
     async fn probe(&mut self) -> Result<(), Error> {
@@ -772,10 +865,12 @@ impl Serving<'_> {
             challenge: negotiated.ours().challenge.as_deref().unwrap_or(""),
             issuer: self.me,
             holder: &negotiated.peer().to_string(),
-            direction: Direction::InitiatorToAcceptor,
+            direction: match self.initiator {
+                true => Direction::AcceptorToInitiator,
+                false => Direction::InitiatorToAcceptor,
+            },
             operation,
-            // Every other control stream is refused.
-            stream: 0,
+            stream: self.control.number(),
             transfer_id,
         };
         let token = proof.check(auth, self.host.state())?;

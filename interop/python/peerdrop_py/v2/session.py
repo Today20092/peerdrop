@@ -1,5 +1,5 @@
-"""Control stream 0 of a session that carries one transfer (§4.2), and the one reader of its data
-streams (§7.1)."""
+"""Control streams (§4.2), and the reader of the data streams of a session that carries one transfer
+(§7.1)."""
 
 import asyncio
 import time
@@ -14,7 +14,13 @@ from .hello import frame_limits
 from .messages import decode, needs
 
 
+class Ended(Lost):
+    """The other peer finished its side of a control stream."""
+
+
 class Control:
+    """One end of a control stream: stream 0, or that of one operation of a persistent session."""
+
     def __init__(self, bi):
         self._send, self._recv, self._next = bi.send(), bi.recv(), None
         self.limits = frames.GREETING
@@ -60,7 +66,9 @@ class Control:
 
         try:
             payload = await frames.read_frame(self._recv.read, largest)
-        except (iroh.IrohError, EOFError) as e:
+        except EOFError as e:
+            raise Ended from e
+        except iroh.IrohError as e:
             raise Lost from e
         message = decode(payload, self.limits)
         if not all(self.has(name) for name in needs(message)):
@@ -85,6 +93,24 @@ class Control:
         with suppress(iroh.IrohError):
             await self._send.finish()
 
+    async def number(self) -> int:
+        """What a token proof covers (§2.1). iroh says "server bidirectional stream 3"."""
+        side, *_, index = (await self._send.id()).split()
+        return 4 * int(index) + (side == "server")
+
+    async def refuse(self):
+        """Ends only this stream, whose messages broke the protocol (§3.3)."""
+        with suppress(iroh.IrohError):
+            await self._send.reset(frames.PROTOCOL_ERROR)
+        with suppress(iroh.IrohError):
+            await self._recv.stop(frames.PROTOCOL_ERROR)
+
+    async def ended(self):
+        """Returns once the other peer finishes its side. It may say nothing before."""
+        with suppress(Ended):
+            await self.hear()
+            raise Malformed("stream 0 holds the hellos and nothing more")
+
     def drop(self):
         if self._next:
             self._next.cancel()
@@ -94,11 +120,7 @@ async def refuse_others(conn):
     """Resets every further control stream (§4.2, rule 4)."""
     with suppress(iroh.IrohError):
         while True:
-            bi = await conn.accept_bi()
-            with suppress(iroh.IrohError):
-                await bi.send().reset(frames.PROTOCOL_ERROR)
-            with suppress(iroh.IrohError):
-                await bi.recv().stop(frames.PROTOCOL_ERROR)
+            await Control(await conn.accept_bi()).refuse()
 
 
 class Streams:
