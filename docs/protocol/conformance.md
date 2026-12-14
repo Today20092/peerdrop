@@ -65,7 +65,7 @@ Contents are `{"text": "..."}` or `{"pattern": n}`: `n` bytes, of which byte `i`
 | `revoke`, `forget`  | You revoke that token; you forget every delivery                                                                                                                                                                                                                         |
 | `restart`           | Your process dies and starts again, with the same key and stored state. It dies only after it stored the result of every file in the inbox: a crash just before that may forget the item (§3.7)                                                                          |
 | `silence`           | Sends nothing for this many seconds                                                                                                                                                                                                                                      |
-| `report`            | What your initiator tells its user: for each path an end from §3.2 (`failed:` with the reason), and `declined` and `cancelled`                                                                                                                                           |
+| `report`            | What your initiator tells its user: for each path an end from §3.2 (`failed:` with the reason), and `declined` and `cancelled`. Version 2 also has `other_delivery`: a fetch asked for one delivery, was offered another and took nothing                                                                                                                                           |
 
 **`"active"`.** Your receiver may still write down an attempt after its connection ended, and then `delivery_status` is rightly `"active"`. If a `hear` wants another `state`, and that peer made an offer before, the script waits half a second and sends the `delivery_check` again, for up to 20 seconds. A peer that made no offer must never hear `"active"`.
 
@@ -167,10 +167,11 @@ A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one o
 | `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox`, and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
 | `answer` | `question`, `accept`, `paths` | The person answers an `asked` event. With `paths`, they take only those |
 | `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels`, `digests` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token. `labels: false`: a meeting by code. `digests`: offer each file with its `blake3`. Fields that do not apply are null |
+| `fetch` | `peer_id`, `addresses`, `token`, `delivery_id` | Starts one attempt to fetch what that peer shares into the folder `inbox`, and answers before it ends. With a `delivery_id`, it goes on with that delivery. Nobody is there to agree to another one |
 | `cancel` | `delivery_id`, `item_ids` | The person stops the transfer, or only these items if `item_ids` is not null |
 | `pause` | `delivery_id`, `item_ids` | The same, but what arrived is kept |
 | `unfinished` | – | `files` and `bytes` of unfinished files on the disk now |
-| `grant` | `grant`, `target`, `expired`, `max_uses`, `max_total_bytes`, `peer`, `first_peer` | Issues a token, and returns its secret as `token` (`pdt_...`). `grant` is `push` into the folder `target`, or `pull` of the file `target`. The person is still asked about each push. `expired`: its time is over when you answer. The limits are null or false if there are none: uses, bytes, the one peer id, or only the first peer that uses it. Say `unsupported` for a limit that your peer does not have |
+| `grant` | `grant`, `target`, `expired`, `max_uses`, `max_total_bytes`, `peer`, `first_peer`, `text` | Issues a token, and returns its secret as `token` (`pdt_...`). `grant` is `push` into the folder `target`, or `pull` of the file `target`, and of `text` as a small file if it is not null. The person is still asked about each push. `expired`: its time is over when you answer. The limits are null or false if there are none: uses, bytes, the one peer id, or only the first peer that uses it. Say `unsupported` for a limit that your peer does not have |
 | `revoke` | `token` | Ends that token at once |
 | `forget` | – | Your peer forgets every delivery, as it may do with old ones (§9.3), and keeps its unfinished files |
 | `vector` | `kind`, `input` | Computes one thing: `link`, `link_hints`, `fingerprint`, `labels`, `route`, `snapshot`, `token` or `proof`. [`checks.py`](../../interop/python/peerdrop_kit/checks.py) has the fields. `{"invalid": true}` refuses the input |
@@ -181,7 +182,7 @@ Two lines come by themselves, `asked` and `ended`:
 | Event | Meaning |
 | --- | --- |
 | `{"event": "asked", "question": "..."}` | Your person is asked about an offer. `question` is a name of yours |
-| `{"event": "ended", "items": {"a.txt": "saved"}, "declined": null, "cancelled": false}` | What `send` tells its user. `items` has an end from §6.8 for each path, and `failed:` with the reason. Leave `declined` or `cancelled` out if your peer does not tell it |
+| `{"event": "ended", "items": {"a.txt": "saved"}, "declined": null, "cancelled": false}` | What `send` or `fetch` tells its user. `items` has an end from §6.8 for each path, and `failed:` with the reason. `other_delivery`: `true` if a fetch asked for one delivery and was offered another. Leave `declined`, `cancelled` or `other_delivery` out if your peer does not tell it |
 
 The kit reaches a peer only by a direct local address. A peer in a real browser needs a relay, so its adapter has to wait for [#27](https://github.com/Today20092/peerdrop/issues/27).
 

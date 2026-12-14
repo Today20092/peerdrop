@@ -3,12 +3,14 @@
 
 import asyncio
 import os
+from contextlib import suppress
 
 import pytest
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Lost, Malformed
 from peerdrop_py.v2 import hello, send
+from peerdrop_py.v2.pull import fetch
 from test_peer import run, tree
 from test_v2_pair import until
 
@@ -107,6 +109,37 @@ def test_a_crash_around_the_final_name(tmp_path, monkeypatch, point, ranges):
             assert await both.push("a.txt", digests=ranges) == {"a.txt": "saved"}
             assert tree(tmp_path / "in") == {"a.txt": content}
             await until(lambda: not both.a.store.all("intents"))  # names do not stay
+
+    run(go())
+
+
+def test_a_fetch_after_a_crash(tmp_path, monkeypatch):
+    """It makes no second file, and the share counts one use."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "a.txt").write_text("hello")
+            link = both.a.issue("pull", tmp_path / "src" / "a.txt", max_uses=1)
+            append, closing = Store.append, []
+
+            def dies(store, kind, key, value):
+                saves = kind == "deliveries" and value.get("status") == "saved"
+                if saves and store is both.b.store:
+                    closing.append(asyncio.create_task(both.b.endpoint.close()))
+                    raise Died
+                append(store, kind, key, value)
+
+            into = tmp_path / "in"
+            monkeypatch.setattr(Store, "append", dies)
+            with suppress(Died):
+                assert not (await fetch(both.b, link, into))["items"]
+            monkeypatch.undo()
+            assert tree(into) == {"a.txt": b"hello"}
+            await asyncio.gather(*closing)
+            both.b = await Peer.open(tmp_path / "b")
+            out = await fetch(both.b, link, into)
+            assert [i["status"] for i in out["items"]] == ["saved"], out
+            assert tree(into) == {"a.txt": b"hello"}
 
     run(go())
 

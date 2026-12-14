@@ -627,6 +627,7 @@ impl State {
 
     /// [Reconciles](Self::reconcile) every delivery that needs it. Soon after a
     /// start, as a person may move or change a file later.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn recover(self: Arc<Self>) {
         for intents in self.storage().list("will-").unwrap_or_default() {
             if let Some(key) = intents.strip_prefix("will-") {

@@ -1,12 +1,16 @@
 //! Keeps files of unknown length within what their token allows (v2 §8.4).
 
+use std::pin::Pin;
+use std::task::{Context, Poll, ready};
+
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
+use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::delivery::{Allowance, Intent};
 use crate::parts::Opened;
 use crate::receive::{Destination, ItemWriter};
-use crate::send::SourceReader;
+use crate::send::{Source, SourceReader};
 use crate::wire::{DeclineReason, FailReason, Item, ItemResult};
 
 /// `inner`, with every byte counted that could not be counted beforehand.
@@ -32,16 +36,10 @@ impl Destination for Counted<'_> {
         };
         let item = item.id.clone();
         Box::pin(async move {
-            let before = allowance.book(&item, 0).map_err(|_| FailReason::NotSaved)?;
+            let count = Count::new(allowance, item)?;
             let counting = Counting {
                 inner: opened.await?,
-                count: Count {
-                    allowance,
-                    item,
-                    before,
-                    booked: before,
-                    came: 0,
-                },
+                count,
             };
             Ok(Box::new(counting) as Box<dyn ItemWriter>)
         })
@@ -83,6 +81,33 @@ struct Count {
     came: u64,
 }
 
+impl Count {
+    fn new(allowance: Allowance, item: String) -> Result<Self, FailReason> {
+        let before = allowance.book(&item, 0).map_err(|_| FailReason::NotSaved)?;
+        Ok(Self {
+            allowance,
+            item,
+            before,
+            booked: before,
+            came: 0,
+        })
+    }
+
+    /// Counts `bytes` more, before anybody has them.
+    fn add(&mut self, bytes: usize) -> Result<(), FailReason> {
+        let came = self.came + bytes as u64;
+        if came > self.booked {
+            let booked = self.allowance.book(&self.item, came);
+            self.booked = booked.map_err(|_| FailReason::NotSaved)?;
+        }
+        if came > self.booked {
+            return Err(FailReason::TooLarge);
+        }
+        self.came = came;
+        Ok(())
+    }
+}
+
 impl Drop for Count {
     fn drop(&mut self) {
         // If it fails, more stays spent than came, and never less.
@@ -92,19 +117,10 @@ impl Drop for Count {
 
 impl ItemWriter for Counting {
     fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
-        let count = &mut self.count;
-        let came = count.came + bytes.len() as u64;
-        if came > count.booked {
-            match count.allowance.book(&count.item, came) {
-                Ok(booked) => count.booked = booked,
-                Err(_) => return Box::pin(async { Err(FailReason::NotSaved) }),
-            }
+        match self.count.add(bytes.len()) {
+            Ok(()) => self.inner.write(bytes),
+            Err(reason) => Box::pin(async move { Err(reason) }),
         }
-        if came > count.booked {
-            return Box::pin(async { Err(FailReason::TooLarge) });
-        }
-        count.came = came;
-        self.inner.write(bytes)
     }
 
     fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
@@ -117,5 +133,41 @@ impl ItemWriter for Counting {
 
     fn discard(self: Box<Self>) -> BoxFuture<()> {
         self.inner.discard()
+    }
+}
+
+/// `source` of an item whose length nobody knows, with every byte counted
+/// before it leaves. It fails once the token has no more.
+pub(crate) fn counted_source(source: Source, item: &str, allowance: &Allowance) -> Source {
+    let (item, allowance) = (item.to_owned(), allowance.clone());
+    Source::new(move || {
+        let (source, item, allowance) = (source.clone(), item.clone(), allowance.clone());
+        Box::pin(async move {
+            let full = |_| std::io::Error::other("the token's bytes can't be counted");
+            let reader = CountedReader {
+                count: Count::new(allowance, item).map_err(full)?,
+                inner: source.open().await?,
+            };
+            Ok(Box::pin(reader) as SourceReader)
+        })
+    })
+}
+
+struct CountedReader {
+    inner: SourceReader,
+    count: Count,
+}
+
+impl AsyncRead for CountedReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(self.inner.as_mut().poll_read(cx, buf))?;
+        let new = buf.filled().len() - before;
+        let none_left = |_| std::io::Error::other("the token has no bytes left");
+        Poll::Ready(self.count.add(new).map_err(none_left))
     }
 }

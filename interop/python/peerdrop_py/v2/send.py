@@ -160,7 +160,10 @@ def gather(paths, text, pipe) -> tuple[list[dict], dict]:
     sources = {id: opener(file, offered[id]) for id, file in files.items()}
     if text is not None:  # v2 has no text item (§6.1)
         data = text.encode()
-        items.append({"id": "text", "kind": "file", "path": "message.txt", "size": len(data)})
+        taken = {i["path"] for i in items}
+        names = ("message.txt", *(f"message-{n}.txt" for n in range(2, len(items) + 3)))
+        path = next(name for name in names if name not in taken)
+        items.append({"id": "text", "kind": "file", "path": path, "size": len(data)})
         sources["text"] = lambda: io.BytesIO(data)
     if pipe:
         name, stream = pipe
@@ -187,6 +190,8 @@ class Sending:
         self.conn = self.control = self.declined = self.error = None
         self.code = self.w = self.number = None
         self.paired = None  # what is kept of the other peer; unpairing it stops this
+        self.token = None  # the id of the token that pays for this; revoking it stops this too
+        self.spend = lambda: None  # spends a use of it, before the first byte leaves
         self.whole = {}  # each accepted item, and whether it was sent to its end
         self.results = {}
         self.wishes, self.seen = peer._wishes(), 0  # what this side's person stops
@@ -221,12 +226,17 @@ class Sending:
             self.negotiated.require("token")
             self.offer["auth"] = token.auth(
                 link.token, self.negotiated.theirs["challenge"], self.negotiated.peer_id,
-                self.peer.id, self.transfer,
+                self.peer.id, self.offer,
             )
         if not await route.reached(self.conn, route.PAYLOAD_PATH, routes.payload_on):
             raise Unsupported(NO_ROUTE)
-        self.limits = self.negotiated.limits
         self.control.greeted(self.negotiated)
+        await self.lay_out()
+
+    async def lay_out(self):
+        """Cuts the offer in pages if it does not fit one frame. It raises for one that the other
+        peer can't take."""
+        self.limits = self.negotiated.limits
         items = self.offer["items"]
         if over_a_cap(items, self.limits):
             raise Declined("too_large")
@@ -249,8 +259,7 @@ class Sending:
         frames.encode(worst, self.control.limits)
 
     async def run(self):
-        stopped = self.peer.stopped(self.paired)
-        who, _ = await race(offered=self._propose(), user_cancelled=stopped)
+        who, _ = await race(offered=self._propose(), user_cancelled=self._over())
         if who == "user_cancelled":
             self.stops.add(Stop("cancel"))
             if not self.writing:  # no word fits behind half a frame
@@ -258,13 +267,27 @@ class Sending:
             return
         who, answer = await race(
             answer=self._answer(),
-            user_cancelled=self.peer.stopped(self.paired),
+            user_cancelled=self._over(),
             timeout=self._no_answer(),
         )
         if who != "answer":
             await self._withdraw(who)
         elif answer["type"] == "accept":
+            try:
+                self.spend()
+            except Declined as e:
+                self.error = e.reason  # the token went meanwhile
+                return
             await self._stream(answer)
+
+    async def _over(self):
+        """Returns once what let this go on is gone, or the person cancelled it all."""
+        revoked = self.peer._stop(self.token).wait()
+        await race(stopped=self.peer.stopped(self.paired), revoked=revoked)
+
+    async def _cancel_when_over(self):
+        await self._over()
+        self.wishes.add(Stop("cancel"))
 
     async def _propose(self):
         """Sends the offer, and all its pages."""
@@ -427,7 +450,7 @@ class Sending:
         quiet = asyncio.create_task(stands_still(
             lambda: (self.moved, self.board.changes, self.told.total), lambda: frames.NO_CHANGE
         ))  # fmt: skip
-        unpaired = asyncio.create_task(self.peer._cancel_unpaired(self.paired, self.wishes))
+        over = asyncio.create_task(self._cancel_when_over())
         deadline = None
         try:
             while True:
@@ -439,7 +462,7 @@ class Sending:
                     waits["late"] = asyncio.sleep(max(0, deadline - time.monotonic()))
                 else:
                     waits |= {"late": asyncio.shield(quiet), "look": asyncio.sleep(EVERY)}
-                who, over = await race(
+                who, last = await race(
                     word=self._word(), no_route=asyncio.shield(no_route), **waits
                 )
                 if who == "no_route":
@@ -449,7 +472,7 @@ class Sending:
                     who = "late"
                 if who == "late":
                     self.error = "timeout"
-                if who == "late" or over is True and who == "word":
+                if who == "late" or last is True and who == "word":
                     return
                 if who == "wish" and not await self._wish(deadline is not None):
                     return
@@ -457,7 +480,7 @@ class Sending:
                 if self.stops.halt() and not deadline:
                     deadline = time.monotonic() + frames.LAST_WORD
         finally:
-            others = (*senders, no_route, quiet, unpaired)
+            others = (*senders, no_route, quiet, over)
             for task in others:
                 task.cancel()
             await asyncio.gather(*others, return_exceptions=True)

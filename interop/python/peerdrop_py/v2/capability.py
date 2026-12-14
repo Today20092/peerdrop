@@ -14,7 +14,7 @@ REGISTRY = {
     # §8.2, §8.3
     "token": True,
     # §6.9
-    "fetch": False,
+    "fetch": True,
     # §9.5
     "delivery": True,
 }

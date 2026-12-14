@@ -13,7 +13,7 @@ use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{self, Files, State, StateError, Storage};
 use peerdrop::token::{Grant, Policy, Secret, Token};
-use peerdrop::v2::RoutePolicy;
+use peerdrop::v2::{Chosen, RoutePolicy};
 use peerdrop::wire::{
     DeclineReason, Frames, Hello, Item, ItemKind, MAX_LIST_MESSAGE, Message, Offer, PROTOCOL,
     Profile,
@@ -53,6 +53,10 @@ pub struct TestHost {
     pub canceller: Mutex<Canceller>,
     pub share: Mutex<Vec<PathBuf>>,
     pub text: Mutex<Option<String>>,
+    /// Shared too, as a file whose length nobody knows.
+    pub pipe: Mutex<Option<Vec<u8>>>,
+    /// Shares without a token too.
+    pub shares_openly: AtomicBool,
     pub shared: Mutex<Vec<SendReport>>,
     pub refused: Mutex<Vec<DeclineReason>>,
     reports: mpsc::UnboundedSender<ReceiveReport>,
@@ -120,10 +124,14 @@ impl Host for TestHost {
     ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
         let paths = self.share.lock().unwrap().clone();
         let text = self.text.lock().unwrap().clone();
+        let pipe = self.pipe.lock().unwrap().clone();
+        let allowed = token.is_some() || self.shares_openly.load(Ordering::Relaxed);
         Box::pin(async move {
-            token.ok_or(DeclineReason::Unauthorized)?;
+            allowed.then_some(()).ok_or(DeclineReason::Unauthorized)?;
             let mut items = from_paths(&paths).unwrap().items;
             items.extend(text.map(|t| peerdrop::from_text(&t).unwrap()));
+            let pipe = pipe.map(|bytes| Box::pin(std::io::Cursor::new(bytes)));
+            items.extend(pipe.map(|reader| peerdrop::v2::from_reader("pipe", reader)));
             Ok(items)
         })
     }
@@ -211,6 +219,19 @@ impl Storage for Dying {
     }
 }
 
+/// What a process finds in `dir`, until it dies at `fault`.
+pub fn state_in(dir: &Path, fault: Option<Fault>) -> State {
+    let files = Files::open(dir).unwrap();
+    match fault {
+        None => State::new(files),
+        Some(fault) => State::new(Dying {
+            files,
+            fault,
+            seen: Mutex::default(),
+        }),
+    }
+}
+
 impl Receiver {
     pub async fn start(open: bool) -> Self {
         Self::with(open, FolderOptions::default()).await
@@ -243,15 +264,7 @@ impl Receiver {
         fault: Option<Fault>,
     ) -> Self {
         let (tx, reports) = mpsc::unbounded_channel();
-        let files = Files::open(home.path().join("state")).unwrap();
-        let state = match fault {
-            None => State::new(files),
-            Some(fault) => State::new(Dying {
-                files,
-                fault,
-                seen: Mutex::default(),
-            }),
-        };
+        let state = state_in(&home.path().join("state"), fault);
         let host = Arc::new(TestHost {
             state: Arc::new(state),
             inbox: home.path().join("inbox"),
@@ -264,6 +277,8 @@ impl Receiver {
             canceller: Mutex::default(),
             share: Mutex::new(share),
             text: Mutex::default(),
+            pipe: Mutex::default(),
+            shares_openly: AtomicBool::default(),
             shared: Mutex::default(),
             refused: Mutex::default(),
             reports: tx,
@@ -469,6 +484,24 @@ pub async fn fetch(
     session
         .fetch(state, link.token.as_ref(), options, choose)
         .await
+}
+
+/// [`fetch`] over v2, with this `token`.
+pub async fn fetch_v2(
+    node: &Node,
+    link: &Link,
+    token: Option<&Secret>,
+    state: &Arc<State>,
+    to: &Path,
+    options: FetchOptions,
+) -> Result<ReceiveReport, Error> {
+    let folder = Folder::open(to, FolderOptions::default()).unwrap();
+    let session = node.connect_v2(link, SOON, Some(&profile())).await?;
+    let choose = move |offer: Incoming| -> BoxFuture<Chosen> {
+        let to: Box<dyn Destination> = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
+        Box::pin(async move { Ok((offer.items, to)) })
+    };
+    session.fetch(state, token, options, choose).await
 }
 
 /// Keeps the addresses where a `local_only` script can be: not those of a VPN.
