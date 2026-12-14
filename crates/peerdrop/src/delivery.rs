@@ -9,7 +9,7 @@ use n0_future::time::Instant;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OwnedMutexGuard;
 
-use crate::state::{Result, State, lock};
+use crate::state::{Result, State, StateError, lock};
 use crate::token::Token;
 use crate::wire::{DeclineReason, DeliveryState, Item, ItemKind, ItemResult, Status};
 
@@ -47,6 +47,15 @@ impl Key {
         Self(format!("{side}-{hash}"))
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// Of the pages of an offer (v2 §6.5).
+    pub(crate) fn pages(name: &str) -> Self {
+        Self(name.to_owned())
+    }
+
     fn use_of(&self, token: &str) -> String {
         format!("use-{token}-{}", self.0)
     }
@@ -78,16 +87,36 @@ pub(crate) struct Record {
     /// Whether the receiver ever answered this offer (§3.4, inline text).
     #[serde(default)]
     pub(crate) answered: bool,
+    /// The digest of the items, of a delivery that came in pages (v2 §6.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) snapshot: Option<String>,
+    /// In the order of their ids, so that each one is found at once.
     items: Vec<Kept>,
+}
+
+/// What changed in a [`Record`] since its last write: a line behind it.
+#[derive(Serialize, Deserialize)]
+struct Change {
+    touched_ms: u64,
+    answered: bool,
+    items: Vec<Noted>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Noted {
+    id: String,
+    result: Option<ItemResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dropped: bool,
 }
 
 impl Record {
     /// Whether every offered item is one of this delivery's, unchanged (§3.7).
     pub(crate) fn matches(&self, items: &[Item]) -> bool {
-        let known: std::collections::HashMap<_, _> =
-            self.items.iter().map(|k| (k.id.as_str(), k)).collect();
         items.iter().all(|item| {
-            known.get(item.id.as_str()).is_some_and(|kept| {
+            self.kept(&item.id).is_some_and(|kept| {
                 let same_bytes = match (&kept.blake3, &item.blake3) {
                     (Some(before), Some(now)) => before == now,
                     _ => true,
@@ -97,22 +126,67 @@ impl Record {
         })
     }
 
-    pub(crate) fn result(&self, id: &str) -> Option<&ItemResult> {
+    /// Whether an offer with the digest `snapshot`, or without one, can be a
+    /// retry. One in pages offers every item, as it did before (v2 §9.4).
+    pub(crate) fn is_of(&self, snapshot: Option<&str>, items: usize) -> bool {
+        match (self.snapshot.as_deref(), snapshot) {
+            (_, None) => true,
+            (None, Some(_)) => self.items.len() == items,
+            (before, now) => before == now,
+        }
+    }
+
+    fn kept(&self, id: &str) -> Option<&Kept> {
+        let at = self.items.binary_search_by(|k| k.id.as_str().cmp(id));
+        at.ok().map(|at| &self.items[at])
+    }
+
+    fn kept_mut(&mut self, id: &str) -> Option<&mut Kept> {
+        let at = self.items.binary_search_by(|k| k.id.as_str().cmp(id));
+        at.ok().map(|at| &mut self.items[at])
+    }
+
+    /// Every item's id and result, in the order of the ids.
+    pub(crate) fn ends(&self) -> impl Iterator<Item = (&str, Option<&ItemResult>)> {
         self.items
             .iter()
-            .find(|k| k.id == id)
-            .and_then(|k| k.result.as_ref())
+            .map(|k| (k.id.as_str(), k.result.as_ref()))
+    }
+
+    /// Reads what [`Journal`] wrote.
+    fn read(text: &str) -> Result<Self> {
+        let mut lines = text.split('\n');
+        let first = lines.next().unwrap_or_default();
+        let mut record: Self = serde_json::from_str(first).map_err(StateError::new)?;
+        // Those of an earlier version are in the order of the offer.
+        record.items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        // A line that a crash cut short is passed over.
+        for change in lines.flat_map(serde_json::from_str::<Change>) {
+            record.touched_ms = change.touched_ms;
+            record.answered |= change.answered;
+            for noted in change.items {
+                if let Some(kept) = record.kept_mut(&noted.id) {
+                    kept.result = noted.result;
+                    kept.blake3 = noted.blake3.or(kept.blake3.take());
+                    kept.dropped |= noted.dropped;
+                }
+            }
+        }
+        Ok(record)
+    }
+
+    pub(crate) fn result(&self, id: &str) -> Option<&ItemResult> {
+        self.kept(id)?.result.as_ref()
     }
 
     /// The digest an item was offered with, or was saved with over v2.
     pub(crate) fn digest(&self, id: &str) -> Option<&str> {
-        let kept = self.items.iter().find(|k| k.id == id)?;
-        kept.blake3.as_deref()
+        self.kept(id)?.blake3.as_deref()
     }
 
     /// Whether the item was cancelled for good.
     pub(crate) fn dropped(&self, id: &str) -> bool {
-        self.items.iter().any(|k| k.id == id && k.dropped)
+        self.kept(id).is_some_and(|kept| kept.dropped)
     }
 
     fn results(&self) -> Vec<ItemResult> {
@@ -147,21 +221,29 @@ pub(crate) struct Journal {
     state: Arc<State>,
     key: Key,
     pub(crate) record: Record,
-    written: Option<Instant>,
+    /// What is not on disk yet.
+    unwritten: Vec<Noted>,
+    written: Instant,
 }
 
 impl Journal {
     /// Remembers how an item ended. One that arrived keeps that end.
     pub(crate) fn note(&mut self, result: &ItemResult) -> Result<()> {
-        let Some(kept) = self.record.items.iter_mut().find(|k| k.id == result.id) else {
+        let Some(kept) = self.record.kept_mut(&result.id) else {
             return Ok(());
         };
         if kept.result.as_ref().is_some_and(ItemResult::arrived) {
             return Ok(());
         }
         kept.result = Some(result.clone());
-        let recent = |at: Instant| at.elapsed() < Duration::from_secs(1);
-        if self.record.items.len() > WRITE_EACH && self.written.is_some_and(recent) {
+        self.unwritten.push(Noted {
+            id: result.id.clone(),
+            result: kept.result.clone(),
+            blake3: kept.blake3.clone(),
+            dropped: kept.dropped,
+        });
+        let recent = self.written.elapsed() < Duration::from_secs(1);
+        if self.record.items.len() > WRITE_EACH && recent {
             return Ok(());
         }
         self.write()
@@ -170,7 +252,7 @@ impl Journal {
     /// [`note`](Self::note) for a file that arrived with this digest. A later
     /// offer of other content then does not match (v2 §9.4).
     pub(crate) fn note_file(&mut self, result: &ItemResult, digest: &blake3::Hash) -> Result<()> {
-        let kept = self.record.items.iter_mut().find(|k| k.id == result.id);
+        let kept = self.record.kept_mut(&result.id);
         if let Some(kept) = kept.filter(|_| result.arrived()) {
             kept.blake3 = Some(digest.to_hex().to_string());
         }
@@ -179,7 +261,7 @@ impl Journal {
 
     /// Remembers that an item was cancelled for good.
     pub(crate) fn drop_item(&mut self, id: &str) -> Result<()> {
-        if let Some(kept) = self.record.items.iter_mut().find(|k| k.id == id) {
+        if let Some(kept) = self.record.kept_mut(id) {
             kept.dropped = true;
         }
         self.note(&ItemResult::new(id, Status::Cancelled))
@@ -187,7 +269,7 @@ impl Journal {
 
     /// Takes back an item's arrival: its destination never handed it over.
     pub(crate) fn withdraw(&mut self, result: &ItemResult) -> Result<()> {
-        if let Some(kept) = self.record.items.iter_mut().find(|k| k.id == result.id) {
+        if let Some(kept) = self.record.kept_mut(&result.id) {
             kept.result = None;
         }
         self.note(result)
@@ -195,8 +277,17 @@ impl Journal {
 
     pub(crate) fn write(&mut self) -> Result<()> {
         self.record.touched_ms = crate::now_ms();
-        self.state.put(&self.key.0, &self.record)?;
-        self.written = Some(Instant::now());
+        let change = Change {
+            touched_ms: self.record.touched_ms,
+            answered: self.record.answered,
+            items: std::mem::take(&mut self.unwritten),
+        };
+        let line = serde_json::to_string(&change).map_err(StateError::new)?;
+        // Where the record is gone meanwhile, all of it is written again.
+        if self.state.storage().append(&self.key.0, &line).is_err() {
+            self.state.put(&self.key.0, &self.record)?;
+        }
+        self.written = Instant::now();
         Ok(())
     }
 }
@@ -358,7 +449,12 @@ impl State {
     }
 
     pub(crate) fn record(&self, key: &Key) -> Result<Option<Record>> {
-        self.get(&key.0)
+        self.read_record(&key.0)
+    }
+
+    fn read_record(&self, key: &str) -> Result<Option<Record>> {
+        let text = self.storage().load(key)?;
+        text.map(|text| Record::read(&text)).transpose()
     }
 
     /// Starts or carries on the record of a delivery with these items, and
@@ -371,14 +467,32 @@ impl State {
         items: &[Item],
         scope: Option<String>,
     ) -> Result<Journal> {
-        let record = match self.record(key)? {
+        self.journal_of(key, peer, delivery, items, scope, None)
+    }
+
+    /// [`journal`](Self::journal), with the digest of items that came in pages.
+    pub(crate) fn journal_of(
+        self: &Arc<Self>,
+        key: &Key,
+        peer: &str,
+        delivery: &str,
+        items: &[Item],
+        scope: Option<String>,
+        snapshot: Option<String>,
+    ) -> Result<Journal> {
+        let mut record = match self.record(key)? {
             Some(mut known) => {
                 // How the last attempt failed says nothing about this one. If
                 // it crashes after a save, the item is unknown, not failed.
                 for kept in &mut known.items {
                     kept.result.take_if(|result| !result.arrived());
                 }
-                Record { scope, ..known }
+                let snapshot = snapshot.or(known.snapshot.take());
+                Record {
+                    scope,
+                    snapshot,
+                    ..known
+                }
             }
             None => {
                 self.prune()?;
@@ -388,6 +502,7 @@ impl State {
                     touched_ms: 0,
                     scope,
                     answered: false,
+                    snapshot,
                     items: items
                         .iter()
                         .map(|item| Kept {
@@ -401,14 +516,16 @@ impl State {
                 }
             }
         };
-        let mut journal = Journal {
+        record.items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        record.touched_ms = crate::now_ms();
+        self.put(&key.0, &record)?;
+        Ok(Journal {
             state: self.clone(),
             key: key.clone(),
             record,
-            written: None,
-        };
-        journal.write()?;
-        Ok(journal)
+            unwritten: Vec::new(),
+            written: Instant::now(),
+        })
     }
 
     /// Holds a use of `token`, and the bytes of `items`, for this delivery
@@ -508,7 +625,7 @@ impl State {
     pub(crate) fn unanswered(&self, token: &str, peer: &str) -> Result<Option<Record>> {
         let mut last: Option<Record> = None;
         for key in self.storage().list("gave-")? {
-            let Some(record) = self.get::<Record>(&key)? else {
+            let Some(record) = self.read_record(&key)? else {
                 continue;
             };
             let ours = record.scope.as_deref() == Some(token) && record.peer == peer;
@@ -562,7 +679,7 @@ impl State {
             let mut old: Vec<(u64, String)> = Vec::new();
             for key in keys {
                 if !pinned.contains(&key) {
-                    let touched = self.get::<Record>(&key).ok().flatten();
+                    let touched = self.read_record(&key).ok().flatten();
                     old.push((touched.map_or(0, |r| r.touched_ms), key));
                 }
             }
@@ -817,6 +934,14 @@ mod tests {
         let (_, known) = state.status("p", "d").unwrap();
         let known: Vec<_> = known.unwrap().into_iter().map(|r| r.id).collect();
         assert_eq!(known, ["1"]);
+        // What was cancelled by name stays so, in every later attempt.
+        let mut third = state.journal(&key, "p", "d", &items, None).unwrap();
+        third.drop_item("2").unwrap();
+        for _ in 0..2 {
+            let record = state.record(&key).unwrap().unwrap();
+            assert!(record.dropped("2") && !record.dropped("1"));
+            drop(state.journal(&key, "p", "d", &items, None).unwrap());
+        }
     }
 
     #[test]

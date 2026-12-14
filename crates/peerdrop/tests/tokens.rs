@@ -11,7 +11,9 @@ use common::*;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Policy, Token};
-use peerdrop::wire::{Auth, DeclineReason, FailReason, Hello, Message, PROTOCOL, capability};
+use peerdrop::wire::{
+    Auth, DeclineReason, FailReason, Hello, ItemKind, Message, PROTOCOL, capability,
+};
 use peerdrop::{Error, Event, Events, FetchOptions, Node, SendEnd, SendOptions, from_reader};
 
 /// A proof made by hand for the greeting `hello`.
@@ -443,6 +445,47 @@ async fn pushes_are_held_to_their_bytes_in_both_versions() {
         assert_eq!(more.err(), Some(DeclineReason::TokenUsedUp));
         assert_eq!(receiver.names(), ["one", "two"]);
     }
+}
+
+/// More items than one page holds, with a file on the first and on the last.
+#[tokio::test]
+async fn an_offer_in_pages_is_held_to_the_bytes_of_them_all() {
+    let items = || {
+        let file = |at: &str, size| {
+            let mut file = peerdrop::v2::from_text(&"x".repeat(size));
+            file.item.id = at.into();
+            file.item.path = Some(at.into());
+            file
+        };
+        let dir = |n: u32| {
+            let mut dir = file(&format!("{n:05}"), 0);
+            (dir.item.kind, dir.item.size) = (ItemKind::Dir, None);
+            (dir.item.mime, dir.source) = (None, None);
+            dir
+        };
+        let mut items: Vec<_> = (1..=10_000).map(dir).collect();
+        items.insert(0, file("00000", 600));
+        items.push(file("99999", 400));
+        items
+    };
+    let receiver = Receiver::start(false).await;
+    // Whoever asks got past the token, and nothing has to be saved.
+    let no = DeclineReason::UserDeclined;
+    receiver.host.answer.send_replace(Some(Err(no)));
+    let me = node(None).await;
+    for (bytes, reason) in [(1000, no), (999, DeclineReason::TokenUsedUp)] {
+        let token = limited(&receiver, Grant::Push(".".into()), |t| {
+            t.max_total_bytes = Some(bytes);
+        });
+        let link = receiver.link(Mode::Push, Some(&token)).await;
+        let session = me.connect_v2(&link, SOON, Some(&profile())).await.unwrap();
+        let report = session.send(items(), link.token.as_ref(), SendOptions::default());
+        assert_eq!(report.await.unwrap().declined, Some(reason), "{bytes}");
+    }
+    let asked: Vec<_> = receiver.host.offers.lock().unwrap().drain(..).collect();
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].items.len(), 10_002);
+    assert!(asked[0].token.is_some());
 }
 
 /// Nor what it left unfinished (v2 §8.4): a retry is checked like any offer.

@@ -3,9 +3,9 @@
     uv run python live_v2.py --peer PATH_TO_PEERDROP
 
 Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
-a token that opens its folder, streams that break the rules, a killed process, spoken codes, and
-pairing with the `pair` example. The own side runs in this process, the other one as separate
-processes. `live.py` has the checks of version 1.
+a token that opens its folder, streams that break the rules, a killed process, results in pages,
+spoken codes, and pairing with the `pair` example. The own side runs in this process, the other one
+as separate processes. `live.py` has the checks of version 1.
 """
 
 import asyncio
@@ -429,6 +429,20 @@ async def the_peer_says_owns_code():
     await own.endpoint.close()
 
 
+async def the_peer_reports_results_in_pages():
+    """Some results are known and others are not, and its user hears both."""
+    names = ("no_page_is_sent_that_the_receiver_has", "a_page_of_results_that_never_comes",
+             "a_result_that_is_not_in_any_page")  # fmt: skip
+    only = [x for name in names for x in ("--only", f"scenario.{name}")]
+    adapter = ["python", "adapters/peerdrop_cli.py", str(live.EXE)]
+    command = [sys.executable, "kit.py", "--role", "full-peer", *only, "--", *adapter]
+    run = await asyncio.to_thread(
+        subprocess.run, command, capture_output=True, encoding="utf-8",
+        stdin=subprocess.DEVNULL, cwd=live.HERE,
+    )  # fmt: skip
+    check("v2: the peer reports results in pages", run.returncode == 0, run.stdout)
+
+
 def example(home, *args):
     """The `pair` example of the Rust crate, which says yes to everything."""
     folder = live.EXE.parent / "examples"
@@ -515,6 +529,7 @@ def both_ways():
         await the_peers_sender_dies()
         await own_says_the_peers_code()
         await the_peer_says_owns_code()
+        await the_peer_reports_results_in_pages()
         for by in ("code", "qr"):
             await own_pairs_with_the_peer(by)
             await the_peer_pairs_with_own(by)

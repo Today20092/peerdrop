@@ -364,7 +364,7 @@ class Run:
             about = {} if s.get("labels", True) else {"about": {}}
             paths = [self.folder / name for name in s["send"]]
             pipe = next(((k, io.BytesIO(content(v))) for k, v in s.get("pipe", {}).items()), None)
-            work = v2_send.push(self.peer, link, paths, pipe=pipe, **about)
+            work = v2_send.push(self.peer, link, paths, pipe=pipe, delivery=s.get("delivery"), **about)
         elif s.get("fetch"):
             work = self.peer.fetch(link, self.inbox, s.get("delivery"))
         else:

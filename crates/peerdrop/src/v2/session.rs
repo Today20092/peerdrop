@@ -91,8 +91,12 @@ impl Control {
     async fn hear_within(&mut self, limits: FrameLimits) -> Result<Message, Error> {
         loop {
             if let Some(message) = self.frames.next(limits)? {
-                if !message.needs().iter().all(|needed| self.has(needed)) {
-                    return Err(Error::Unexpected);
+                let negotiated = self.negotiated.as_ref();
+                let most = negotiated.map(|n| n.limits().max_items_per_page);
+                let too_many = most.is_some_and(|most| message.listed() as u64 > most);
+                // Never read as if it were not there (§4.3).
+                if too_many || !message.needs().iter().all(|needed| self.has(needed)) {
+                    return Err(WireError::Malformed.into());
                 }
                 return Ok(message);
             }

@@ -13,6 +13,7 @@ from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import identity, link, route, token
+from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
 
@@ -107,6 +108,11 @@ class Adapter:
                 names = ("challenge", "issuer", "holder", "direction", "operation", "stream_id", "transfer_id")
                 secret = rules.token_secret(input["token"])
                 return {"mac": token.mac(secret, *(input[name] for name in names))}
+            case "snapshot":
+                snapshot = Snapshot(len(input["items"]))
+                for item in sorted(input["items"], key=lambda i: i["id"]):
+                    snapshot.add(item)
+                return {"snapshot_blake3": snapshot.digest()}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
                 lists = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}

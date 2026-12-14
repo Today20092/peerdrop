@@ -1,7 +1,7 @@
 //! The receiver's side of a transfer (spec §3.2, §3.3, §3.6, §3.7), whoever
 //! connected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use bytes::{Bytes, BytesMut};
@@ -224,7 +224,7 @@ impl Run<'_> {
             .map(|p| p.item.size.map(|s| s - p.offset))
             .sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
-        let mut waiting: Vec<String> = plans.keys().cloned().collect();
+        let mut waiting: HashSet<String> = plans.keys().cloned().collect();
         let plans = Mutex::new(plans);
         let stop = Canceller::default();
         let mut jobs = FuturesUnordered::new();
@@ -253,7 +253,7 @@ impl Run<'_> {
                 done = jobs.next(), if !jobs.is_empty() => {
                     ended += 1;
                     if let Some(Some(result)) = done {
-                        waiting.retain(|id| *id != result.id);
+                        waiting.remove(&result.id);
                         self.journal.note(&result)?;
                     }
                 }

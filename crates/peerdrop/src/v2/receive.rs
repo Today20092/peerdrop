@@ -13,7 +13,7 @@ use super::route::{Ours, Permissions, lost};
 use super::send::CROSSING;
 use super::session::{Control, Quiet};
 use super::streams::{Arrived, Streams};
-use super::{Accept, Complete, Message, Mode, Offer, capability};
+use super::{Accept, AcceptItem, Complete, Limits, Message, Mode, Offer, capability, paging};
 use crate::control::{self, Cancel, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter};
 use crate::delivery::Journal;
 use crate::receive::{Body, Cut, Destination, kept};
@@ -27,6 +27,8 @@ pub(crate) struct Run<'a> {
     pub(crate) control: &'a mut Control,
     pub(crate) streams: &'a mut Streams,
     pub(crate) offer: &'a Offer,
+    /// What binds both peers.
+    pub(crate) limits: Limits,
     /// The items to take.
     pub(crate) take: &'a [Item],
     /// Files that an earlier attempt saved, with their digests: the sender
@@ -74,8 +76,9 @@ struct Plan<'a> {
 enum Way<'a> {
     Save {
         to: &'a dyn Destination,
-        /// Fed with the part that is here.
-        hasher: Box<blake3::Hasher>,
+        /// Fed with the part that is here, if there is one: it is large, and
+        /// there can be very many files.
+        hasher: Option<Box<blake3::Hasher>>,
     },
     /// Only to see whether the sender's file still has this digest.
     Prove(&'a str),
@@ -86,9 +89,9 @@ impl<'a> Run<'a> {
     /// Telling the sender is the caller's, once the journal is written.
     pub(crate) async fn go(mut self) -> Outcome {
         let board = Board::new(&self.offer.transfer_id);
-        let (plans, accept) = self.plan(&board).await;
+        let (plans, wants) = self.plan(&board).await;
         let mut results = HashMap::new();
-        let stop = match self.control.say(&Message::Accept(accept)).await {
+        let stop = match self.accept(wants).await {
             Ok(()) => {
                 self.events.emit(Event::Accepted);
                 match self.folders(&mut results).await {
@@ -153,28 +156,39 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// What each file's stream must carry, and the `accept` that asks for it:
-    /// the rest of what is here (§7.2), or no more than a proof (§9.4).
-    async fn plan(&mut self, board: &Board) -> (HashMap<String, Plan<'a>>, Accept) {
+    async fn accept(&mut self, mut wants: Vec<AcceptItem>) -> Result<(), Error> {
+        let snapshot = self.offer.snapshot();
+        if snapshot.is_some() {
+            wants.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        }
+        for (page, items) in paging::pages(self.offer.delivery(), snapshot, &wants, &self.limits) {
+            let accept = Accept::new(&self.offer.transfer_id, items).paged(page);
+            self.control.say(&Message::Accept(accept)).await?;
+        }
+        Ok(())
+    }
+
+    /// What each file's stream must carry, and what to ask for: the rest of
+    /// what is here (§7.2), or no more than a proof (§9.4).
+    async fn plan(&mut self, board: &Board) -> (HashMap<String, Plan<'a>>, Vec<AcceptItem>) {
         let ids = self.take.iter().map(|item| &item.id);
         let ids = ids.chain(self.prove.iter().map(|(item, _)| &item.id));
-        let mut accept = Accept::new(&self.offer.transfer_id, ids.map(String::as_str));
+        let mut wants: Vec<_> = ids.map(|id| AcceptItem::whole(id)).collect();
         let mut plans = HashMap::new();
-        let wants = &mut accept.items;
         for (item, want) in self.take.iter().zip(wants.iter_mut()) {
             let Some(to) = self.destination.filter(|_| item.kind == ItemKind::File) else {
                 continue;
             };
             let (offset, hasher) = if self.resume {
-                self.kept(to, item, board).await
+                let (offset, hasher) = self.kept(to, item, board).await;
+                (offset, (offset > 0).then(|| Box::new(hasher)))
             } else {
-                (0, blake3::Hasher::new())
+                (0, None)
             };
-            if offset > 0 {
+            if let Some(hasher) = &hasher {
                 want.offset = Some(offset);
                 want.prefix_blake3 = Some(hasher.finalize().to_hex().to_string());
             }
-            let hasher = Box::new(hasher);
             let way = Way::Save { to, hasher };
             plans.insert(item.id.clone(), Plan { item, offset, way });
         }
@@ -188,7 +202,7 @@ impl<'a> Run<'a> {
             };
             plans.insert(item.id.clone(), plan);
         }
-        (plans, accept)
+        (plans, wants)
     }
 
     /// [`kept`], while the sender hears how far that is.
@@ -239,6 +253,7 @@ impl<'a> Run<'a> {
         let total = total.map(|plan| plan.item.size.map(|size| size - plan.offset));
         let total = total.sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
+        let taken: HashMap<_, _> = self.take.iter().map(|i| (i.id.as_str(), i)).collect();
         let stops = Canceller::default();
         let can_pause = self.control.has(capability::PAUSE);
         let hashed = waiting.values().filter(|plan| plan.offset > 0);
@@ -286,7 +301,7 @@ impl<'a> Run<'a> {
                     turns += 1;
                     board.ended(&ended.id);
                     let Some(result) = ended.result else {
-                        if let Err(error) = self.halted(&ended.id, &stops, results).await {
+                        if let Err(error) = self.halted(&ended.id, &taken, &stops, results).await {
                             stops.cancel();
                             stopped = Some(Stop::Lost(error));
                         }
@@ -309,7 +324,7 @@ impl<'a> Run<'a> {
                         continue;
                     }
                     Ok(stop) => match control::Stop::heard(stop, self.offer) {
-                        Ok(stop) => match self.halt(stop, &mut waiting, &stops, results).await {
+                        Ok(stop) => match self.halt(stop, &mut waiting, &taken, &stops, results).await {
                             Ok(None) => continue,
                             Ok(Some(stop)) => stop,
                             Err(error) => Stop::Lost(error),
@@ -330,7 +345,7 @@ impl<'a> Run<'a> {
                         let saying = n0_future::time::timeout(LAST_WORD, saying).await;
                         said = saying.map(drop).map_err(|_| Error::Timeout);
                     }
-                    match self.halt(stop, &mut waiting, &stops, results).await {
+                    match self.halt(stop, &mut waiting, &taken, &stops, results).await {
                         Err(error) => Stop::Lost(error),
                         Ok(Some(Stop::Paused)) if !can_pause => Stop::Left,
                         Ok(Some(stop)) => stop,
@@ -371,6 +386,7 @@ impl<'a> Run<'a> {
         &mut self,
         stop: control::Stop,
         waiting: &mut HashMap<String, Plan<'a>>,
+        taken: &HashMap<&str, &Item>,
         stops: &Canceller,
         results: &mut HashMap<String, ItemResult>,
     ) -> Result<Option<Stop>, Error> {
@@ -385,7 +401,7 @@ impl<'a> Run<'a> {
         for id in &ids {
             let paused = results.get(id).is_some_and(|r| r.status == Status::Paused);
             if waiting.remove(id).is_some() || paused {
-                self.halted(id, stops, results).await?;
+                self.halted(id, taken, stops, results).await?;
             }
         }
         Ok(None)
@@ -395,6 +411,7 @@ impl<'a> Run<'a> {
     async fn halted(
         &mut self,
         id: &str,
+        taken: &HashMap<&str, &Item>,
         stops: &Canceller,
         results: &mut HashMap<String, ItemResult>,
     ) -> Result<(), Error> {
@@ -405,7 +422,7 @@ impl<'a> Run<'a> {
             None => return Ok(()),
         };
         // A file that only has to be proved is saved, and stays.
-        let taken = self.take.iter().find(|item| item.id == id);
+        let taken = taken.get(id);
         if let (Status::Cancelled, Some(item), Some(to)) = (status, taken, self.destination) {
             // `open` from 0 throws away what is there.
             if to.partial(item).await.is_some()
@@ -451,7 +468,7 @@ async fn receive_file(
         return failed(FailReason::NotReceived);
     }
     let (to, hasher) = match plan.way {
-        Way::Save { to, hasher } => (to, *hasher),
+        Way::Save { to, hasher } => (to, hasher.map(|hasher| *hasher).unwrap_or_default()),
         Way::Prove(digest) => {
             let proved = tokio::select! {
                 biased;
@@ -564,10 +581,13 @@ pub(crate) async fn tell(
     conn: &Connection,
     control: &mut Control,
     offer: &Offer,
-    results: Vec<ItemResult>,
+    limits: &Limits,
+    results: &[ItemResult],
 ) -> Result<(), Error> {
-    let complete = Complete::new(&offer.transfer_id, results);
-    control.say(&Message::Complete(complete)).await?;
+    for (page, items) in paging::pages(offer.delivery(), offer.snapshot(), results, limits) {
+        let complete = Complete::new(&offer.transfer_id, items).paged(page);
+        control.say(&Message::Complete(complete)).await?;
+    }
     let stay = async {
         loop {
             // These were on their way: too late to change a result (§6.2).
