@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import struct
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import quote, unquote
 
@@ -255,16 +256,49 @@ def numbered(path: str, n: int) -> str:
     return f"{folder}{slash}{stem} ({n}){ext}"
 
 
+def fold(name: str) -> str:
+    """Equal for two names that some system takes for one: Unicode form and case do not count."""
+    same = unicodedata.normalize("NFD", name).upper().casefold()
+    return unicodedata.normalize("NFD", same)
+
+
 def without_clashes(paths: list[str]) -> list[str]:
-    """Gives a path that differs from an earlier one only in case a name of its own."""
+    """Gives a path that some system takes for an earlier one a name of its own. Where a folder
+    has a file's name, `Peer._move` finds another one on the disk."""
     taken, out = set(), []
     for path in paths:
         n = 1
-        while numbered(path, n).casefold() in taken:
+        while fold(numbered(path, n)) in taken:
             n += 1
         out.append(numbered(path, n))
-        taken.add(out[-1].casefold())
+        taken.add(fold(out[-1]))
     return out
+
+
+def too_long(root: str, path: str) -> bool:
+    """Whether other programs on Windows could not open `path` below `root` (v2 §6.3).
+
+    Room for a number on a taken name counts too: else the answer would say that it is taken.
+    """
+
+    def units(text):
+        return len(text.encode("utf-16-le")) // 2
+
+    *folders, name = path.split("/")
+    length = units(root.removeprefix("\\\\?\\")) + sum(units(f) + 8 for f in folders)
+    return length > 247 or length + units(name) + 8 > 259
+
+
+def distinct(chosen: list[tuple[str, str]]) -> list[str]:
+    """A name of its own for each (name, full path): the same in any order (v2 §6.3)."""
+    wanted, taken, out = {name for name, _ in chosen}, set(), {}
+    for name, full in sorted(chosen, key=lambda c: c[1]):
+        n = 1
+        while (new := numbered(name, n)) in taken or (n > 1 and new in wanted):
+            n += 1
+        taken.add(new)
+        out[full] = new
+    return [out[full] for _, full in chosen]
 
 
 def item_digest(item: dict) -> str:

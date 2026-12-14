@@ -105,8 +105,9 @@ class Serving:
         root = self.peer.inbox.resolve()
         take = [
             i for i in offer["items"]
-            if acceptable(i, self.limits) and (root / i["path"]).resolve().is_relative_to(root)
-        ]  # fmt: skip
+            if acceptable(i, self.limits)
+            and not (os.name == "nt" and rules.too_long(str(root), i["path"]))
+        ]
         if not take:
             return "unsupported"
         # One attempt at a delivery runs at a time (§9.4).
@@ -245,7 +246,7 @@ class Serving:
             # Only a whole file was asked for (§7.3).
             if header.offset or header.body_len != item.get("size"):
                 raise ItemFailed("not_received")
-            partial.parent.mkdir(exist_ok=True)
+            shared.partials_in(inc.root)
             with open(partial, "wb", buffering=0) as f:
                 save = self.peer._writer(f, inc, item)
 
