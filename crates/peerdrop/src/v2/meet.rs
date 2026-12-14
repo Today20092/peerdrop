@@ -56,6 +56,7 @@ fn bytes(hex: &str) -> Result<[u8; 32], Error> {
 }
 
 /// The other side's next message. The acceptor may decline in place of it.
+#[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
 async fn hear(control: &mut Control) -> Result<Message, Error> {
     match control.reply().await? {
         Message::Decline(d) if d.transfer_id.is_none() => Err(Error::Declined(d.reason)),
@@ -64,6 +65,7 @@ async fn hear(control: &mut Control) -> Result<Message, Error> {
 }
 
 /// The initiator's side. Returns the number that the people may compare.
+#[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
 pub(super) async fn join(
     conn: &Connection,
     me: &str,

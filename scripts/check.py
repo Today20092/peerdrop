@@ -3,6 +3,10 @@
     python scripts/check.py            # needs cargo-nextest and uv
     python scripts/check.py --real-timeouts --no-live
 
+The web page also needs Rust's wasm32-unknown-unknown target, a clang that can build for it, and
+Chromium (`uv run playwright install chromium` in interop/python). Without one of them its steps
+are skipped, and the last line says so. GitHub (CI=true) skips nothing.
+
 A clean commit whose files already passed is not checked again (--force does).
 """
 
@@ -10,6 +14,7 @@ import argparse
 import os
 import pathlib
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,6 +23,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PYTHON = ROOT / "interop" / "python"
+WASM = "wasm32-unknown-unknown"
+# Apple's own clang cannot build for wasm, and Windows does not put LLVM in the PATH.
+LLVM = (None, "C:/Program Files/LLVM/bin", "/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin")
 # Since macOS 15, programs under GitHub's runner may not use multicast, so no mDNS; root may. Terminal may
 # too: developer.apple.com/documentation/technotes/tn3179, github.com/actions/runner-images/issues/10924
 NEEDS_ROOT = sys.platform == "darwin" and bool(os.environ.get("GITHUB_ACTIONS"))
@@ -39,6 +47,50 @@ def step(name, *command, cwd=ROOT, env=None):
         tail = done.stdout.decode("utf-8", "replace").splitlines()[-60:]
         print("\n".join(tail), f"\nfull log: {log}\nrerun only this, in {cwd}: {subprocess.list2cmdline(command)}", flush=True)
     return ok
+
+
+def output(*command, cwd=ROOT):
+    try:
+        return subprocess.run(command, cwd=cwd, text=True, capture_output=True).stdout.strip()
+    except OSError:
+        return ""
+
+
+def wasm_tools():
+    """What cargo needs in its environment to build the C code for wasm, or what is missing."""
+    if not os.path.isdir(output("rustc", "--print", "target-libdir", "--target", WASM)):
+        return None, f"Rust's target is missing: rustup target add {WASM}"
+    for folder in LLVM:
+        clang, ar = shutil.which("clang", path=folder), shutil.which("llvm-ar", path=folder)
+        if clang and ar and "wasm32" in output(clang, "--print-targets"):
+            name = WASM.replace("-", "_")
+            return {f"CC_{name}": clang, f"AR_{name}": ar}, None
+    return None, "no clang and llvm-ar that build for wasm: install LLVM"
+
+
+def web():
+    """The engine for browsers, and the web page in Chromium. Returns whether it is right, and what was skipped."""
+    env, missing = wasm_tools()
+    if missing:
+        return not os.environ.get("CI"), f"the web page ({missing})"
+    cargo = lambda name, *rest, **more: step(name, "cargo", *rest, **more)
+    page = ("--locked", "-p", "peerdrop-web")
+    if not (
+        cargo("wasm lints", "clippy", "--locked", "-p", "peerdrop", "-p", "peerdrop-web", "--target", WASM, "--", "-D", "warnings", env=env)
+        and cargo("build page", "build", *page, "--release", "--target", WASM, env=env)
+        and cargo("build page tool", "build", *page, "--example", "web")
+    ):
+        return False, None
+    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
+    tool = str(target / "debug" / "examples" / ("web.exe" if os.name == "nt" else "web"))
+    if not step("bundle page", tool, "bundle", str(target / WASM / "release" / "peerdrop_web.wasm"), str(target / "web")):
+        return False, None
+    find = "from playwright.sync_api import sync_playwright as p\nwith p() as it: print(it.chromium.executable_path)"
+    if not os.path.exists(output("uv", "run", "--frozen", "python", "-c", find, cwd=PYTHON)):
+        return not os.environ.get("CI"), "the web page in a browser (no Chromium: uv run playwright install chromium, in interop/python)"
+    # Each one starts browsers, so only two at once.
+    where = {"PEERDROP_WEB": str(target / "web"), "PEERDROP_WEB_TOOL": tool}
+    return step("browser tests", "uv", "run", "--frozen", "pytest", "browser", "-q", "-n", "2", cwd=PYTHON, env=where), None
 
 
 def rust(args):
@@ -86,9 +138,14 @@ def main():
         ok &= step("python lint", "uv", "run", "--frozen", "ruff", "check", ".", cwd=PYTHON)
         ok &= rust(args)
         ok &= python.result()
-    print(f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s")
+    # Browsers and their deadlines get the computer for themselves.
+    right, skipped = web()
+    ok &= right
+    if skipped:
+        print(f"{'SKIP' if right else 'FAIL'} {skipped}", flush=True)
+    print(f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s{', but NOT CHECKED: ' + skipped if skipped else ''}")
     # Only a full run on files that did not change underneath it counts.
-    if ok and clean and not args.no_live and (tree, "") == (git("rev-parse", "HEAD^{tree}"), git("status", "--porcelain")):
+    if ok and clean and not skipped and not args.no_live and (tree, "") == (git("rev-parse", "HEAD^{tree}"), git("status", "--porcelain")):
         with passed.open("a") as file:
             file.write(tree + "\n")
     return 0 if ok else 1

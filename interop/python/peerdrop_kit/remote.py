@@ -113,12 +113,14 @@ class NotHere:
 
 
 class AdapterRun(Run):
-    def __init__(self, command, scenario, folder):
+    def __init__(self, command, scenario, folder, relay=None, storage="durable"):
         super().__init__(scenario, folder, v2=True)
+        self.relay, self.storage = relay, storage
         self.command, self.peer = command, NotHere()
         self.adapter = self.ended = self.hello = self.last = self.delivery = None
         self.questions, self.answering, self.refused = [], set(), False
         self.deliveries, self.retry = set(), False  # what was offered, and whether it is offered again
+        self.folders, self.restarted, self.flat = set(), False, False
         self.trouble = asyncio.get_running_loop().create_future()
         self.log = folder.parent / f"{folder.name}.log"
 
@@ -132,8 +134,11 @@ class AdapterRun(Run):
         self.where = await self.adapter.ask(
             "open", side=self.role, home=str(self.home), inbox=str(self.inbox),
             strangers=self.setup.get("unknown_peers", "ask"),
-            max_bytes=self.setup.get("max_bytes"),
+            max_bytes=self.setup.get("max_bytes"), **self.by_relay(),
         )  # fmt: skip
+
+    def by_relay(self) -> dict:
+        return {"relay": self.relay} if self.relay else {}
 
     async def stop_peer(self):
         for task in self.answering:
@@ -218,7 +223,7 @@ class AdapterRun(Run):
         }  # fmt: skip
         await self.adapter.ask(
             "fetch" if s.get("fetch") else "send", peer_id=await self.id_of(on[0]),
-            addresses=on_the_lan(endpoint), token=token, delivery_id=s.get("delivery"), **more,
+            addresses=on_the_lan(endpoint), token=token, delivery_id=s.get("delivery"), **more, **self.by_relay(),
         )  # fmt: skip
         try:
             async with asyncio.timeout(PATIENCE):
@@ -255,9 +260,9 @@ class AdapterRun(Run):
             return
         match kind:
             case "connect":
-                peer, lan = self.where["peer_id"], self.where["addresses"]
+                peer, lan = self.where["peer_id"], self.where.get("addresses", ())
                 lan = [a for a in lan if route.kind(a, True) == "lan_direct"]
-                addr = iroh.EndpointAddr(iroh.EndpointId.from_string(peer), None, lan)
+                addr = iroh.EndpointAddr(iroh.EndpointId.from_string(peer), self.relay, lan)
                 async with asyncio.timeout(PATIENCE):
                     conn = await (await self.endpoint(on[0])).connect(addr, self.alpn())
                 self.connections[on] = Connection(on[0], conn, await conn.open_bi())
@@ -266,6 +271,8 @@ class AdapterRun(Run):
                 ((does, ids),) = what.items()
                 op, ids = does.removesuffix("s"), await self.value(ids, on)
                 await self.adapter.ask(op, delivery_id=self.delivery, item_ids=ids)
+            case "unfinished" if self.storage == "handed_off" and arg:
+                pass  # it keeps no parts, and the rest of the check still counts
             case "unfinished":
                 await self.unfinished_now(arg)
             case "forget":
@@ -273,6 +280,11 @@ class AdapterRun(Run):
             case "no_experiments":
                 found = [c for c in self.hello["capabilities"] if c.startswith("x-")]
                 same("experiments that nobody turned on", [], found)
+            case "fits_storage" if self.storage == "handed_off":
+                found = [c for c in self.hello["capabilities"] if c in ("pause", "bao_ranges")]
+                same("capabilities that need parts of files to be kept", [], found)
+            case "fits_storage":
+                pass  # what a peer with storage announces, its other checks show
             case "settled":
                 while self.last and self.last["type"] not in ("complete", "decline"):
                     await self.hear(on)
@@ -284,18 +296,48 @@ class AdapterRun(Run):
                 if kind == "say" and arg.get("type") == "offer":
                     self.delivery = arg.get("delivery_id", arg.get("transfer_id"))
                     self.retry = arg.get("delivery_id") in self.deliveries
+                    self.folders |= {i["id"] for i in arg.get("items", ()) if i.get("kind") == "dir"}
                     if "delivery_id" in arg:
                         self.deliveries.add(arg["delivery_id"])
+                self.restarted |= kind == "restart"
+                self.flat = kind in ("files", "has_file") and self.storage == "handed_off"
+                if self.flat:
+                    step = {kind: {path.rpartition("/")[2]: data for path, data in arg.items()}}
                 try:
                     await super().step(step)
                 except Mismatch:
                     got = self.last or {}
                     if kind == "hear" and self.retry and got.get("type") == "accept" and not any(i.get("offset") for i in got["items"]):
                         raise Unsupported(FORGETFUL) from None
+                    if kind == "hear" and self.restarted and self.storage == "handed_off" and self.forgot(arg, got):
+                        raise Unsupported(FORGETFUL) from None
+                    if '"paused"' in json.dumps(arg) and "pause" not in self.hello["capabilities"]:
+                        raise Unsupported("the peer does not announce pause") from None
                     wants = [i.get("ranges") for i in arg.get("items") or ()] if kind == "hear" else []
                     if "*" in wants and not any(i.get("ranges") for i in got.get("items", ())):
                         raise Unsupported("it asks for the whole file, as it may (§7.4)") from None
                     raise
+
+    def found(self):
+        found = super().found()
+        # Downloads go into one folder, so only the last part of a path is left.
+        return {name.rpartition("/")[2]: data for name, data in found.items()} if self.flat else found
+
+    @staticmethod
+    def forgot(want, got):
+        """Whether `got` is what a peer says that knows nothing of an earlier attempt."""
+        if want.get("type") != got.get("type"):
+            return False
+        if got["type"] == "delivery_status":
+            return got["state"] == "unknown"
+        return got["type"] == "manifest_ack" and got["next_item"] < want["next_item"]
+
+    async def check(self, want, got, on, at="message"):
+        if self.storage == "handed_off" and isinstance(want, dict) and isinstance(got, dict):
+            # There is no download of an empty folder, so a peer may leave it out.
+            if got.get("id") in self.folders and (want.get("status"), got.get("status")) == ("received", "skipped"):
+                want = {**want, "status": "skipped"}
+        await super().check(want, got, on, at)
 
     async def unfinished_now(self, want):
         what, end = "bytes" if want else "files", time.monotonic() + PATIENCE

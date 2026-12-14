@@ -128,7 +128,7 @@ pub use outboards::Outboards;
 pub use paging::{Gathered, Paging};
 pub use pair::{Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
-pub use persistent::Persistent;
+pub use persistent::{Persistent, transport};
 pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use pull::{Chosen, Fetch};
@@ -138,8 +138,6 @@ pub use source::from_text;
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
-#[cfg(not(target_family = "wasm"))]
-pub(crate) use streams::UNFINISHED;
 pub use token::{Direction, Proof, token_id};
 pub use trust::{PairAs, PairedPeer, Trust};
 

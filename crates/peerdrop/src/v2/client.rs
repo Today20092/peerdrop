@@ -48,6 +48,17 @@ impl Session {
         Self::open_on(conn, me, profile, Ours::default()).await
     }
 
+    /// [`open`](Self::open) for a peer whose
+    /// [`Host::keeps_parts`](crate::Host::keeps_parts) is `false`.
+    pub async fn open_without_storage(
+        conn: Connection,
+        me: impl Into<String>,
+        profile: Option<&Profile>,
+    ) -> Result<Self, Error> {
+        let hello = Hello::ours(profile).without_storage();
+        Self::greeted(conn, me.into(), hello, Ours::default()).await
+    }
+
     /// [`open`](Self::open) on an endpoint that keeps to `route`.
     pub(crate) async fn open_on(
         conn: Connection,
@@ -55,9 +66,18 @@ impl Session {
         profile: Option<&Profile>,
         route: Ours,
     ) -> Result<Self, Error> {
-        match greet(&conn, Hello::ours(profile), &route).await {
+        Self::greeted(conn, me.into(), Hello::ours(profile), route).await
+    }
+
+    async fn greeted(
+        conn: Connection,
+        me: String,
+        hello: Hello,
+        route: Ours,
+    ) -> Result<Self, Error> {
+        match greet(&conn, hello, &route).await {
             Ok((control, negotiated)) => {
-                let hub = Hub::new(conn, me.into(), negotiated, route, true);
+                let hub = Hub::new(conn, me, negotiated, route, true);
                 Ok(Self { hub, control })
             }
             Err(error) => Err(close(&conn, error)),
@@ -70,6 +90,7 @@ impl Session {
     ///
     /// Experimental: the cryptography has had no outside review. Use it only
     /// where a person turned it on.
+    #[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
     pub(crate) async fn open_by_code(
         conn: Connection,
         me: &str,

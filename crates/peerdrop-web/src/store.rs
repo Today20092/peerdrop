@@ -1,0 +1,644 @@
+//! Where a page keeps what arrives. One that has storage of its own keeps every
+//! part of a file, checks it again after a reload, and calls a file `saved`.
+//! One without hands each file to the browser's downloads, remembers nothing,
+//! and only calls it `received` (v2 §6.8).
+
+use std::ops::Deref;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
+
+use bytes::Bytes;
+use n0_future::boxed::BoxFuture;
+use peerdrop::state::{self, StateError, Storage};
+use peerdrop::v2::tree::{Pair, outboard_len};
+use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
+use peerdrop::{
+    Destination, Intent, ItemWriter, Opened, PartReader, PartWriter, SourceReader, Stored,
+};
+use send_wrapper::SendWrapper;
+use serde_json::json;
+use tokio::io::{AsyncRead, ReadBuf};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+extern "C" {
+    /// What `store.js` describes.
+    pub type Store;
+    #[wasm_bindgen(method, getter)]
+    fn durable(this: &Store) -> bool;
+
+    #[wasm_bindgen(method, catch)]
+    fn load(this: &Store, key: &str) -> Result<Option<String>, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn save(this: &Store, key: &str, value: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn append(this: &Store, key: &str, line: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn remove(this: &Store, key: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn list(this: &Store, prefix: &str) -> Result<Vec<String>, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    async fn room(this: &Store) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn size(this: &Store, name: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn open(this: &Store, name: &str, make: bool) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn keep(this: &Store, name: &str, about: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn clear(this: &Store, prefix: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn download(this: &Store, about: &str) -> Result<JsValue, JsValue>;
+
+    /// A file of the store. Closed when nobody has it open any more.
+    type Part;
+    #[wasm_bindgen(method, catch)]
+    fn size(this: &Part) -> Result<f64, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn read(this: &Part, at: f64, len: usize) -> Result<Vec<u8>, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn write(this: &Part, at: f64, bytes: &[u8]) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn truncate(this: &Part, len: f64) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn flush(this: &Part) -> Result<(), JsValue>;
+    #[wasm_bindgen(method)]
+    fn close(this: &Part);
+
+    /// A file on its way into the browser's downloads.
+    type Download;
+    #[wasm_bindgen(method, catch)]
+    async fn write(this: &Download, bytes: Vec<u8>) -> Result<(), JsValue>;
+    /// Resolves once the browser took all of it.
+    #[wasm_bindgen(method, catch)]
+    async fn close(this: &Download) -> Result<(), JsValue>;
+    #[wasm_bindgen(method)]
+    fn abort(this: &Download);
+}
+
+/// Why the browser did not write something.
+fn reason(error: &JsValue) -> FailReason {
+    let error = error.dyn_ref::<js_sys::Error>();
+    match error.is_some_and(|e| e.name() == "QuotaExceededError") {
+        true => FailReason::StorageFull,
+        false => FailReason::NotSaved,
+    }
+}
+
+fn text(error: &JsValue) -> String {
+    format!("{error:?}")
+}
+
+/// The page's one store, for the state of its peer and for its files.
+#[derive(Clone)]
+pub struct Shared {
+    store: Arc<SendWrapper<Store>>,
+    /// Room that was promised to transfers, and not written yet.
+    promised: Arc<AtomicU64>,
+    /// For a store that keeps nothing.
+    memory: Arc<state::Memory>,
+}
+
+impl Shared {
+    pub fn new(store: Store) -> Self {
+        Self {
+            store: Arc::new(SendWrapper::new(store)),
+            promised: Arc::default(),
+            memory: Arc::default(),
+        }
+    }
+
+    pub fn durable(&self) -> bool {
+        self.store.durable()
+    }
+
+    /// Where the items of one delivery go. `cap`: the most bytes it may bring.
+    pub fn delivery(&self, peer: &str, delivery: &str, cap: Option<u64>) -> Box<dyn Destination> {
+        let left = Arc::new(Mutex::new(cap));
+        if !self.durable() {
+            let store = self.store.clone();
+            return Box::new(HandedOn { store, left });
+        }
+        let key = blake3::hash(format!("{peer}\0{delivery}").as_bytes());
+        Box::new(Kept(Arc::new(Delivery {
+            shared: self.clone(),
+            key: key.to_hex()[..32].to_owned(),
+            peer: peer.to_owned(),
+            left,
+            promised: AtomicU64::new(0),
+        })))
+    }
+}
+
+impl Storage for Shared {
+    fn load(&self, key: &str) -> state::Result<Option<String>> {
+        if !self.durable() {
+            return self.memory.load(key);
+        }
+        self.store.load(key).map_err(|e| StateError(text(&e)))
+    }
+
+    fn save(&self, key: &str, value: &str) -> state::Result<()> {
+        if !self.durable() {
+            return self.memory.save(key, value);
+        }
+        let saved = self.store.save(key, value);
+        saved.map_err(|e| StateError(text(&e)))
+    }
+
+    fn append(&self, key: &str, line: &str) -> state::Result<()> {
+        if !self.durable() {
+            return self.memory.append(key, line);
+        }
+        let added = self.store.append(key, line);
+        added.map_err(|e| StateError(text(&e)))
+    }
+
+    fn remove(&self, key: &str) -> state::Result<()> {
+        if !self.durable() {
+            return self.memory.remove(key);
+        }
+        self.store.remove(key).map_err(|e| StateError(text(&e)))
+    }
+
+    fn list(&self, prefix: &str) -> state::Result<Vec<String>> {
+        if !self.durable() {
+            return self.memory.list(prefix);
+        }
+        self.store.list(prefix).map_err(|e| StateError(text(&e)))
+    }
+}
+
+/// Takes `bytes` from what a transfer may still bring.
+fn spend(left: &Mutex<Option<u64>>, bytes: u64) -> Option<()> {
+    let mut left = left.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(left) = &mut *left {
+        *left = left.checked_sub(bytes)?;
+    }
+    Some(())
+}
+
+/// Takes the known sizes of `items` from what the transfer may bring.
+fn admit(items: &[Item], left: &Mutex<Option<u64>>) -> Result<(), DeclineReason> {
+    let sizes = items.iter().map(|item| item.size.unwrap_or(0));
+    let total = sizes.fold(0u64, u64::saturating_add);
+    spend(left, total).ok_or(DeclineReason::TooLarge)
+}
+
+// --- Storage of the page's own ---
+
+struct Lease(SendWrapper<Part>);
+
+impl Deref for Lease {
+    type Target = Part;
+
+    fn deref(&self) -> &Part {
+        &self.0
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+struct Kept(Arc<Delivery>);
+
+struct Delivery {
+    shared: Shared,
+    key: String,
+    peer: String,
+    left: Arc<Mutex<Option<u64>>>,
+    /// This delivery's part of what is promised.
+    promised: AtomicU64,
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        self.wrote(u64::MAX);
+    }
+}
+
+impl Delivery {
+    fn name(&self, item: &Item) -> String {
+        let item = blake3::hash(item.identity().as_bytes());
+        format!("{}-{}", self.key, &item.to_hex()[..32])
+    }
+
+    async fn open(&self, name: &str, make: bool) -> Result<Option<Lease>, JsValue> {
+        let part = self.shared.store.open(name, make).await?;
+        let there = !part.is_undefined();
+        Ok(there.then(|| Lease(SendWrapper::new(part.unchecked_into()))))
+    }
+
+    /// Opens the unfinished file of `item`, or makes it.
+    async fn part(&self, item: &Item) -> Result<Lease, JsValue> {
+        let part = self.open(&self.name(item), true).await?;
+        part.ok_or_else(|| JsValue::from_str("it was not made"))
+    }
+
+    /// These bytes are written, so they are no longer only promised.
+    fn wrote(&self, bytes: u64) {
+        let mine = self.promised.load(Relaxed).min(bytes);
+        self.promised.fetch_sub(mine, Relaxed);
+        self.shared.promised.fetch_sub(mine, Relaxed);
+    }
+
+    async fn has_room(&self, items: &[Item]) -> Result<bool, JsValue> {
+        let store = &self.shared.store;
+        let mut needed = 0u64;
+        for item in items.iter().filter(|item| item.kind == ItemKind::File) {
+            let size = item.size.unwrap_or(0);
+            let there = store.size(&self.name(item)).await?;
+            let there = there.as_f64().unwrap_or(0.0) as u64;
+            needed = needed
+                .saturating_add(size.saturating_sub(there))
+                .saturating_add(outboard_len(size));
+        }
+        // A browser that can't tell is no reason to decline (v2 §9.2).
+        let free = store.room().await?.as_f64().map_or(u64::MAX, |n| n as u64);
+        let others = self.shared.promised.load(Relaxed);
+        if needed > free.saturating_sub(others) {
+            return Ok(false);
+        }
+        self.promised.fetch_add(needed, Relaxed);
+        self.shared.promised.fetch_add(needed, Relaxed);
+        Ok(true)
+    }
+
+    /// Gives a file that is whole its place among the finished ones.
+    async fn save(&self, item: &Item, part: Option<&Part>) -> Result<(), JsValue> {
+        // Only this makes the browser write what it still holds back.
+        if let Some(part) = part {
+            part.flush()?;
+        }
+        let about = json!({
+            "path": item.path,
+            "size": item.size,
+            "type": item.mime,
+            "modified": item.modified_ms,
+            "folder": item.kind == ItemKind::Dir,
+            "peer": self.peer,
+        });
+        let name = self.name(item);
+        self.shared.store.keep(&name, &about.to_string()).await
+    }
+
+    async fn forget(&self, item: &Item) {
+        let _ = self.shared.store.clear(&self.name(item)).await;
+    }
+
+    /// Saves a file, or forgets it.
+    async fn finish(&self, item: &Item, part: &Part) -> ItemResult {
+        let result = result(item, self.save(item, Some(part)).await);
+        if !result.arrived() {
+            self.forget(item).await;
+        }
+        result
+    }
+}
+
+fn result(item: &Item, done: Result<(), JsValue>) -> ItemResult {
+    match done {
+        Ok(()) => ItemResult::new(&item.id, Status::Saved),
+        Err(error) => ItemResult::failed(&item.id, reason(&error)),
+    }
+}
+
+impl Destination for Kept {
+    fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        let (this, items) = (self.0.clone(), items.to_vec());
+        Box::pin(async move {
+            admit(&items, &this.left)?;
+            match this.has_room(&items).await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(DeclineReason::StorageFull),
+                Err(_) => Err(DeclineReason::Internal),
+            }
+        })
+    }
+
+    fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        let (this, name) = (self.0.clone(), self.0.name(item));
+        Box::pin(async move {
+            let part = this.open(&name, false).await.ok()??;
+            let len = part.size().ok()? as u64;
+            let reader: SourceReader = Box::pin(Reading { part, at: 0 });
+            Some((len, reader))
+        })
+    }
+
+    fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        let (this, item) = (self.0.clone(), item.clone());
+        Box::pin(async move {
+            let opening = async {
+                let part = this.part(&item).await?;
+                part.truncate(offset as f64)?;
+                // It stops short of what is written from here on.
+                let tree = format!("{}.tree", this.name(&item));
+                this.shared.store.clear(&tree).await?;
+                Ok(part)
+            };
+            let part = opening.await.map_err(|e: JsValue| reason(&e))?;
+            let writer: Box<dyn ItemWriter> = Box::new(Writing {
+                part: Arc::new(part),
+                at: offset,
+                item,
+                to: this,
+            });
+            Ok(writer)
+        })
+    }
+
+    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
+        let (this, item) = (self.0.clone(), item.clone());
+        Box::pin(async move {
+            let opening = async {
+                let file = this.part(&item).await?;
+                let tree = format!("{}.tree", this.name(&item));
+                if !keep {
+                    file.truncate(0.0)?;
+                    this.shared.store.clear(&tree).await?;
+                }
+                let tree = this.open(&tree, false).await?;
+                Ok::<_, JsValue>((file.size()? as u64, file, tree))
+            };
+            let (len, file, tree) = opening.await.ok()?;
+            Some(Opened {
+                len,
+                outboard: tree.is_some(),
+                file: Arc::new(Parts(Arc::new(PartsOf {
+                    file,
+                    tree: tokio::sync::Mutex::new(tree),
+                    item,
+                    to: this,
+                }))),
+            })
+        })
+    }
+
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        let (this, item) = (self.0.clone(), item.clone());
+        Box::pin(async move { result(&item, this.save(&item, None).await) })
+    }
+
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        // v2 has none (§6.1).
+        let result = ItemResult::failed(&item.id, FailReason::NotSaved);
+        Box::pin(async { result })
+    }
+
+    fn discard_partials(&self) -> BoxFuture<()> {
+        let this = self.0.clone();
+        Box::pin(async move {
+            let _ = this.shared.store.clear(&this.key).await;
+        })
+    }
+
+    fn finish(&self, _: bool) -> BoxFuture<Result<(), FailReason>> {
+        // Whoever asks what was saved may keep this for long.
+        self.0.wrote(u64::MAX);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// An unfinished file from its start.
+struct Reading {
+    part: Lease,
+    at: u64,
+}
+
+impl AsyncRead for Reading {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let read = self.part.read(self.at as f64, buf.remaining());
+        let bytes = read.map_err(|e| std::io::Error::other(text(&e)))?;
+        buf.put_slice(&bytes);
+        self.at += bytes.len() as u64;
+        Poll::Ready(Ok(()))
+    }
+}
+
+/// A file that is written in order.
+struct Writing {
+    part: Arc<Lease>,
+    at: u64,
+    item: Item,
+    to: Arc<Delivery>,
+}
+
+impl ItemWriter for Writing {
+    fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
+        let (part, to, at) = (self.part.clone(), self.to.clone(), self.at);
+        let known = self.item.size.is_some();
+        self.at += bytes.len() as u64;
+        Box::pin(async move {
+            let len = bytes.len() as u64;
+            if !known {
+                spend(&to.left, len).ok_or(FailReason::TooLarge)?;
+            }
+            part.write(at as f64, &bytes).map_err(|e| reason(&e))?;
+            to.wrote(len);
+            Ok(())
+        })
+    }
+
+    fn commit(self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
+        Box::pin(async move { self.to.finish(&self.item, &self.part).await })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        Box::pin(async move { drop(self) })
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        Box::pin(async move { self.to.forget(&self.item).await })
+    }
+}
+
+/// A file whose parts come in any order, and its outboard.
+struct Parts(Arc<PartsOf>);
+
+struct PartsOf {
+    file: Lease,
+    /// Made with the first pair.
+    tree: tokio::sync::Mutex<Option<Lease>>,
+    item: Item,
+    to: Arc<Delivery>,
+}
+
+impl PartsOf {
+    async fn write(&self, at: u64, bytes: &[u8], pairs: &[Pair]) -> Result<(), JsValue> {
+        self.file.write(at as f64, bytes)?;
+        self.to.wrote(bytes.len() as u64);
+        if pairs.is_empty() {
+            return Ok(());
+        }
+        let mut tree = self.tree.lock().await;
+        if tree.is_none() {
+            let name = format!("{}.tree", self.to.name(&self.item));
+            *tree = self.to.open(&name, true).await?;
+        }
+        let tree = tree.as_ref().ok_or("it was not made")?;
+        // Neighbours together: each write is a call into the browser.
+        for run in pairs.chunk_by(|one, other| one.0 + one.1.len() as u64 == other.0) {
+            let bytes: Vec<u8> = run.iter().flat_map(|(_, pair)| *pair).collect();
+            tree.write(run[0].0 as f64, &bytes)?;
+            self.to.wrote(bytes.len() as u64);
+        }
+        Ok(())
+    }
+}
+
+impl PartReader for Parts {
+    fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<std::io::Result<Bytes>> {
+        let this = self.0.clone();
+        Box::pin(async move {
+            let read = match from {
+                Stored::File => this.file.read(at as f64, len),
+                Stored::Outboard => match &*this.tree.lock().await {
+                    Some(tree) => tree.read(at as f64, len),
+                    None => Ok(Vec::new()),
+                },
+            };
+            let read = read.map_err(|e| std::io::Error::other(text(&e)))?;
+            Ok(read.into())
+        })
+    }
+}
+
+impl PartWriter for Parts {
+    fn write(&self, at: u64, bytes: Bytes, pairs: Vec<Pair>) -> BoxFuture<Result<(), FailReason>> {
+        let this = self.0.clone();
+        Box::pin(async move {
+            let written = this.write(at, &bytes, &pairs).await;
+            written.map_err(|e| reason(&e))
+        })
+    }
+
+    fn commit(self: Arc<Self>, _: Intent) -> BoxFuture<ItemResult> {
+        let this = self.0.clone();
+        Box::pin(async move { this.to.finish(&this.item, &this.file).await })
+    }
+
+    fn discard(self: Arc<Self>) -> BoxFuture<()> {
+        let this = self.0.clone();
+        Box::pin(async move { this.to.forget(&this.item).await })
+    }
+}
+
+// --- The browser's downloads ---
+
+struct HandedOn {
+    store: Arc<SendWrapper<Store>>,
+    left: Arc<Mutex<Option<u64>>>,
+}
+
+impl Destination for HandedOn {
+    fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        let fits = admit(items, &self.left);
+        Box::pin(async move { fits })
+    }
+
+    fn partial(&self, _: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        Box::pin(async { None })
+    }
+
+    fn open(&self, item: &Item, _: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        let (store, left, item) = (self.store.clone(), self.left.clone(), item.clone());
+        Box::pin(async move {
+            let about = json!({ "path": item.path, "size": item.size, "type": item.mime });
+            let download = store.download(&about.to_string()).await;
+            let download = download.map_err(|e| reason(&e))?.unchecked_into();
+            let writer: Box<dyn ItemWriter> = Box::new(HandingOn {
+                download: Arc::new(Ongoing(SendWrapper::new(download))),
+                held: None,
+                left,
+                item,
+            });
+            Ok(writer)
+        })
+    }
+
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        // There are no downloads of empty folders.
+        let result = ItemResult::new(&item.id, Status::Skipped);
+        Box::pin(async { result })
+    }
+
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        let result = ItemResult::failed(&item.id, FailReason::NotSaved);
+        Box::pin(async { result })
+    }
+
+    fn discard_partials(&self) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+}
+
+/// A download that is not whole fails as soon as nobody feeds it any more.
+struct Ongoing(SendWrapper<Download>);
+
+impl Drop for Ongoing {
+    fn drop(&mut self) {
+        // Does nothing to one that was closed.
+        self.0.abort();
+    }
+}
+
+struct HandingOn {
+    download: Arc<Ongoing>,
+    /// The last bytes wait until the file was checked: a download that has them
+    /// all looks whole.
+    held: Option<Bytes>,
+    left: Arc<Mutex<Option<u64>>>,
+    item: Item,
+}
+
+impl ItemWriter for HandingOn {
+    fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
+        let known = self.item.size.is_some();
+        let fits = known || spend(&self.left, bytes.len() as u64).is_some();
+        let (download, ready) = (self.download.clone(), self.held.replace(bytes));
+        Box::pin(async move {
+            if !fits {
+                return Err(FailReason::TooLarge);
+            }
+            if let Some(ready) = ready {
+                let written = download.0.write(ready.into()).await;
+                written.map_err(|e| reason(&e))?;
+            }
+            Ok(())
+        })
+    }
+
+    fn commit(mut self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
+        Box::pin(async move {
+            let last = async {
+                if let Some(last) = self.held.take() {
+                    self.download.0.write(last.into()).await?;
+                }
+                self.download.0.close().await
+            };
+            match last.await {
+                Ok(()) => ItemResult::new(&self.item.id, Status::Received),
+                Err(error) => ItemResult::failed(&self.item.id, reason(&error)),
+            }
+        })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        Box::pin(async move { drop(self) })
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        Box::pin(async move { drop(self) })
+    }
+}
