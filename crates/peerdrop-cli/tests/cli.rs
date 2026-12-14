@@ -419,7 +419,7 @@ fn a_transfer_is_cancelled_from_another_process_on_either_side() {
 #[test]
 fn version_2_sends_without_a_token_and_never_drops_one() {
     let (a, b) = (Machine::new(), Machine::new());
-    let mut serve = a.serve(&[]);
+    let serve = a.serve(&[]);
     std::fs::write(b.path("a.txt"), "x").unwrap();
     link(&a, &b, &["--into", "inbox"]);
     let send = ["send", "a.txt", "--local", "--protocol", "2", "--to"];
