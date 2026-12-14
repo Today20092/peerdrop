@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iroh::endpoint::Connection;
+use tokio::sync::watch;
 
 use super::client::protocol_error;
 use super::receive::{self, Run};
@@ -30,6 +31,7 @@ pub(crate) async fn serve(
     me: &str,
     host: &dyn Host,
     known: &AtomicBool,
+    nearby: watch::Receiver<bool>,
 ) -> Result<(), Error> {
     let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
     let mut control = opened.await.map_err(|_| Error::Timeout)??;
@@ -41,6 +43,7 @@ pub(crate) async fn serve(
         host,
         known,
         number: None,
+        nearby,
     };
     let served = alone(&conn, serving.run()).await;
     if served.as_ref().is_err_and(broken) {
@@ -64,6 +67,8 @@ struct Serving<'a> {
     /// What the people may compare, once this peer proved that it knows the
     /// host's code (§11.2).
     number: Option<String>,
+    /// Whether a local path was found yet.
+    nearby: watch::Receiver<bool>,
 }
 
 /// What became of an offer.
@@ -195,7 +200,7 @@ impl Serving<'_> {
         let Some(_turn) = self.host.state().attempt(&key, TURN).await else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
-        find_local_path(self.conn).await;
+        let nearby = find_local_path(&mut self.nearby).await;
         let incoming = Incoming {
             peer: peer.clone(),
             sender: negotiated.labels().into(),
@@ -205,6 +210,7 @@ impl Serving<'_> {
             token: None,
             met_by_code: self.number.clone(),
             conn: self.conn.clone(),
+            nearby,
         };
         let accepted = match self.ask(offer, incoming).await? {
             Asked::Yes(accepted) => accepted,

@@ -13,7 +13,7 @@ use peerdrop::v2::capability::X_SHORT_CODE;
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
     Accepted, Budget, Canceller, Events, Folder, FolderDelivery, FolderOptions, Host, Incoming,
-    Outgoing, ReceiveReport, SendReport, from_paths, is_nearby,
+    Outgoing, ReceiveReport, SendReport, from_paths,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -238,8 +238,8 @@ impl Host for CliHost {
         &self.state
     }
 
-    fn profile(&self, _: &str, conn: &iroh::endpoint::Connection) -> Option<Profile> {
-        let shown = self.inbox.is_some() && !self.by_code && is_nearby(conn);
+    fn profile(&self, _: &str, nearby: bool) -> Option<Profile> {
+        let shown = self.inbox.is_some() && !self.by_code && nearby;
         shown.then(|| profile(&self.name))
     }
 
