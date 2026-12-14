@@ -11,7 +11,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import UNKNOWN_LENGTH, ItemFailed, Lost, Malformed
-from . import frames, hello, route
+from . import capability, frames, hello, route
 from .negotiated import Negotiated
 from .offer import acceptable, contradicts_itself, over_a_cap
 from .session import Control, Streams, race, refuse_others, stands_still, stop
@@ -71,13 +71,14 @@ class Serving:
     async def run(self):
         first = await self.control.hear(frames.FIRST_MESSAGE)
         if first["type"] == "probe":
-            # shortcut: shows itself to nobody over v2; answer with a profile once v2 peers find
-            # each other on the local network.
-            return await self.control.say({"type": "refused", "reason": "not_discoverable"})
+            if not self.peer.inbox:
+                return await self.control.say({"type": "refused", "reason": "not_discoverable"})
+            about = {"capabilities": capability.ours(), **shared.ABOUT}
+            return await self.control.say({"type": "profile", "protocol": frames.PROTOCOL, **about})
         if first["type"] != "hello":
             raise Malformed("no hello")
         no_route = {"type": "decline", "reason": "route_policy"}
-        # Without labels, as a probe gets none either (§4.1).
+        # Without labels: who wants them sends a probe (§4.1).
         ours = hello.ours(route_policy=self.peer.route_policy)
         self.negotiated = Negotiated(self.from_id, ours, first)
         routes = self.negotiated.routes

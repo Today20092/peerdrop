@@ -160,10 +160,26 @@
    {"on": "a", "stream": {"transfer_id": "t1", "item": "1", "content": {"text": "hello"}}},
    {"on": "a", "hear": {"type": "complete", "transfer_id": "t1", "items": [{"id": "1", "status": "saved", "reason": null}]}},
    {"files": {"a.txt": {"text": "hello"}}}]},
-  {"name": "a_probe_shows_nothing_to_strangers", "role": "acceptor", "rule": "§10.2", "setup": {}, "steps": [
+  {"name": "a_probe_shows_nothing_to_strangers", "role": "acceptor", "rule": "§10.2", "setup": {"unknown_peers": "refuse"}, "steps": [
    {"on": "a", "connect": true},
    {"on": "a", "say": {"type": "probe"}},
    {"on": "a", "hear": {"type": "refused", "reason": "not_discoverable"}}]},
+  {"name": "a_visible_peer_answers_a_probe", "role": "acceptor", "rule": "§10.2", "setup": {}, "steps": [
+   {"on": "a", "connect": true},
+   {"on": "a", "say": {"type": "probe"}},
+   {"on": "a", "hear": {"type": "profile", "protocol": 2, "app": "*", "device_name": "*", "capabilities": "*"}}]},
+  {"name": "a_probe_after_the_hello", "role": "acceptor", "rule": "§10.2", "setup": {}, "steps": [
+   {"on": "a", "connect": true},
+   {"on": "a", "say": {"type": "hello", "protocol": 2, "capabilities": [], "limits": {"max_control_bytes": 65536, "max_list_bytes": 2097152, "max_items_per_page": 10000, "max_total_items": 10000, "max_concurrent_streams": 4, "max_path_bytes": 1024}, "route_policy": "auto"}},
+   {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}},
+   {"on": "a", "say": {"type": "probe"}},
+   {"on": "a", "closed": 1}]},
+  {"name": "a_hello_after_the_probe", "role": "acceptor", "rule": "§10.2", "setup": {}, "steps": [
+   {"on": "a", "connect": true},
+   {"on": "a", "say": {"type": "probe"}},
+   {"on": "a", "hear": {"type": "profile"}},
+   {"on": "a", "say": {"type": "hello", "protocol": 2, "capabilities": [], "limits": {"max_control_bytes": 65536, "max_list_bytes": 2097152, "max_items_per_page": 10000, "max_total_items": 10000, "max_concurrent_streams": 4, "max_path_bytes": 1024}, "route_policy": "auto"}},
+   {"on": "a", "closed": true}]},
   {"name": "the_v1_protocol_number", "role": "acceptor", "rule": "§4.1", "setup": {}, "steps": [
    {"on": "a", "connect": true},
    {"on": "a", "say": {"type": "hello", "protocol": 1, "capabilities": [], "limits": {"max_control_bytes": 65536, "max_list_bytes": 2097152, "max_items_per_page": 10000, "max_total_items": 10000, "max_concurrent_streams": 4, "max_path_bytes": 1024}, "route_policy": "auto"}},
