@@ -8,6 +8,8 @@ use super::route::{CONTROL_PATH, Ours, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
 use super::{Close, Hello, Item, Message, Negotiated, Offer, PathKind, capability};
+#[cfg(not(target_family = "wasm"))]
+use crate::client::Probed;
 use crate::client::SendOptions;
 use crate::control::Error;
 use crate::send::{Outgoing, SendReport, sources};
@@ -118,6 +120,27 @@ impl Session {
         send::fits(&offer, self.negotiated.limits())?;
         Ok(offer)
     }
+}
+
+/// Asks who is there, without starting anything (§10.2). `None`: it hides.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn probe(conn: &Connection) -> Result<Option<Probed>, Error> {
+    let asking = async {
+        let mut control = Control::open(conn).await?;
+        control.say(&Message::Probe).await?;
+        match control.reply().await? {
+            Message::Profile(profile) => Ok(Some(Probed {
+                profile: profile.labels().into(),
+                capabilities: profile.capabilities,
+            })),
+            Message::Refused(_) => Ok(None),
+            _ => Err(Error::Unexpected),
+        }
+    };
+    let answer = alone(conn, asking).await;
+    let answer = answer.map_err(|error| close(conn, error))?;
+    conn.close(Close::Done.into(), b"");
+    Ok(answer)
 }
 
 async fn greet(

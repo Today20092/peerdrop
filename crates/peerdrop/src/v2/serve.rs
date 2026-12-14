@@ -1,7 +1,6 @@
 //! The side that was connected to: greets, and receives what is offered.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iroh::endpoint::Connection;
@@ -16,18 +15,18 @@ use super::{Close, Decline, Hello, ItemKind, Message, Negotiated, Offer, Refused
 use crate::control::{Cancel, Error, Events, REPLY_TIMEOUT};
 use crate::delivery::{Key, Record, Side};
 use crate::receive::{ReceiveReport, Received};
-use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path};
+use crate::serve::{Accepted, Host, Incoming, PROMPT, Slot, TURN, find_local_path};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
 
 /// The most offers of one connection. Nobody needs more, and each one can cost
 /// a question.
 const OFFERS: usize = 64;
 
-/// Serves `conn`, and sets `known` once the host took an offer from this peer.
+/// Serves `conn`, and keeps its slot once the host took an offer from this peer.
 pub(crate) async fn serve(
     conn: Connection,
     host: &dyn Host,
-    known: &AtomicBool,
+    slot: &Slot,
     nearby: watch::Receiver<bool>,
     route: Ours,
 ) -> Result<(), Error> {
@@ -38,7 +37,7 @@ pub(crate) async fn serve(
         control: &mut control,
         streams: Streams::new(&conn),
         host,
-        known,
+        slot,
         nearby,
         route,
     };
@@ -59,7 +58,7 @@ struct Serving<'a> {
     control: &'a mut Control,
     streams: Streams,
     host: &'a dyn Host,
-    known: &'a AtomicBool,
+    slot: &'a Slot,
     /// Whether a local path was found yet.
     nearby: watch::Receiver<bool>,
     route: Ours,
@@ -130,22 +129,14 @@ impl Here {
 impl Serving<'_> {
     async fn run(mut self) -> Result<(), Error> {
         let theirs = match self.control.reply().await? {
-            // shortcut: shows itself to nobody over v2; answer with a profile
-            // once v2 peers find each other on the local network.
-            Message::Probe => {
-                let reason = RefusedReason::NotDiscoverable;
-                return self
-                    .control
-                    .say(&Message::Refused(Refused { reason }))
-                    .await;
-            }
+            Message::Probe => return self.probe().await,
             Message::Hello(hello) => hello,
             _ => return Err(Error::Unexpected),
         };
         if !self.route.honours(&theirs) {
             return self.decline(None, DeclineReason::RoutePolicy).await;
         }
-        // Without labels, as a `probe` gets none either (§4.1).
+        // Without labels: who wants them sends a `probe` (§4.1).
         let mut ours = Hello::ours(None);
         ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
@@ -182,6 +173,18 @@ impl Serving<'_> {
             }
         }
         Ok(())
+    }
+
+    async fn probe(&mut self) -> Result<(), Error> {
+        let nearby = find_local_path(&mut self.nearby).await;
+        let peer = self.conn.remote_id().to_string();
+        let answer = match self.host.profile(&peer, nearby) {
+            Some(profile) => Message::Profile(Hello::ours(Some(&profile)).into()),
+            None => Message::Refused(Refused {
+                reason: RefusedReason::NotDiscoverable,
+            }),
+        };
+        self.control.say(&answer).await
     }
 
     async fn decline(&mut self, id: Option<String>, reason: DeclineReason) -> Result<(), Error> {
@@ -251,7 +254,14 @@ impl Serving<'_> {
         let accepted = if take.is_empty() {
             None
         } else {
-            match self.take(offer, negotiated, &mut take, &here).await? {
+            // One whose offer was taken before is no stranger.
+            let question = match self.slot.questions().ask(known.is_none()) {
+                Ok(question) => question,
+                Err(reason) => return Ok(Handled::Declined(reason)),
+            };
+            let asked = self.take(offer, negotiated, &mut take, &here).await?;
+            drop(question);
+            match asked {
                 Asked::Yes(accepted) => Some(accepted),
                 Asked::No(reason) => return Ok(Handled::Declined(reason)),
                 Asked::Withdrawn => return Ok(Handled::Over),
@@ -259,7 +269,7 @@ impl Serving<'_> {
         };
         // On disk before `accept` leaves, so a retry matches after a crash.
         let mut journal = state.journal(&key, &peer, offer.delivery(), &offered, None)?;
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         let (cancel, events) = match &accepted {
             Some(accepted) => (accepted.cancel.clone(), accepted.events.clone()),
             None => (Cancel::never(), Events::default()),

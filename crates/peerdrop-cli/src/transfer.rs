@@ -368,20 +368,25 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
         let mut sightings = nearby.watch().await;
         while let Some(sighting) = sightings.next().await {
             match sighting {
-                Sighting::Seen(link) => found.insert(link.peer.clone(), link),
-                Sighting::Gone(peer) => found.remove(&peer),
-            };
+                Sighting::Seen { link, protocol } => {
+                    found.insert(link.peer.clone(), (link, protocol));
+                }
+                Sighting::Gone(peer) => {
+                    found.remove(&peer);
+                }
+            }
         }
     };
     let _ = tokio::time::timeout(time, watch).await;
     let mut peers = Vec::new();
-    for (id, link) in found {
+    for (id, (link, protocol)) in found {
         let mut peer = json!({ "id": id });
         let probe = async {
-            node.connect(&link, Duration::from_secs(3))
-                .await?
-                .probe()
-                .await
+            let within = Duration::from_secs(3);
+            if protocol == 1 {
+                return node.connect(&link, within).await?.probe().await;
+            }
+            node.probe_v2(&link, within).await
         };
         if let Ok(Some(probed)) = probe.await {
             let profile = probed.profile.cleaned();

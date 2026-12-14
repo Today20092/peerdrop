@@ -2,24 +2,26 @@
 //! don't have one already.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
     BindOpts, Builder, Connection, IncomingAddr, PortmapperConfig, QuicTransportConfig, presets,
 };
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use n0_future::{StreamExt, join_all};
 use noq_proto::congestion::Bbr3Config;
+use tokio::sync::oneshot;
 
 use crate::ALPN;
-use crate::client::Session;
+use crate::client::{Probed, Session};
 use crate::control::Error;
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
-use crate::serve::{Host, Server};
+use crate::serve::{Host, Server, came_from, surplus};
+use crate::state::lock;
 use crate::token::Secret;
 use crate::v2::route::{self, Ours};
 use crate::v2::{self, RoutePolicy};
@@ -153,6 +155,12 @@ impl Node {
         v2::Session::open_on(conn, profile, self.route).await
     }
 
+    /// Asks who is behind `link`, over PeerDrop v2, without starting anything
+    /// (v2 §10.2). `None`: it hides. What it says of itself proves nothing.
+    pub async fn probe_v2(&self, link: &Link, within: Duration) -> Result<Option<Probed>, Error> {
+        v2::probe(&self.dial(link, within, v2::ALPN).await?).await
+    }
+
     /// What this peer may use to reach another (§5.1 of v2).
     fn routes(&self) -> v2::Permissions {
         let mut routes = self.route.policy.permissions();
@@ -179,13 +187,14 @@ impl Node {
             }
         }
         let policy = self.route.policy;
-        let lan = (policy == RoutePolicy::LocalOnly).then(Lan::now);
+        let (lan, local_only) = (Lan::now(), policy == RoutePolicy::LocalOnly);
         for ip in &link.addrs {
-            if lan.as_ref().is_none_or(|lan| lan.holds(ip)) {
-                addr = addr.with_ip_addr(*ip);
+            if !local_only || lan.holds(ip) {
+                let dialled = lan.dialled(*ip).into_iter();
+                addr.addrs.extend(dialled.map(TransportAddr::Ip));
             }
         }
-        if lan.is_some() && addr.is_empty() && !(link.addrs.is_empty() && link.relays.is_empty()) {
+        if local_only && addr.is_empty() && !(link.addrs.is_empty() && link.relays.is_empty()) {
             return Err(Error::NoRoute(
                 "`local_only` stays on this network, and the other device is not on it",
             ));
@@ -236,6 +245,7 @@ impl Node {
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
         let server = Server::on(self.route);
+        let handshakes = Handshakes::default();
         while let Some(incoming) = self.endpoint.accept().await {
             // Not even a refusal leaves the local network.
             if self.route.policy == RoutePolicy::LocalOnly
@@ -246,9 +256,17 @@ impl Node {
             }
             let (host, server, me) = (host.clone(), server.clone(), self.id());
             let node = self.clone();
+            let from = match incoming.remote_addr() {
+                IncomingAddr::Ip(addr) => came_from(Some(addr.ip())),
+                _ => None,
+            };
+            let pushed_out = handshakes.begin(from);
             tokio::spawn(async move {
-                let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), incoming).await
-                else {
+                let conn = tokio::select! {
+                    conn = tokio::time::timeout(Duration::from_secs(20), incoming) => conn,
+                    _ = pushed_out => return,
+                };
+                let Ok(Ok(conn)) = conn else {
                     return;
                 };
                 node.stay_local(&conn);
@@ -261,6 +279,33 @@ impl Node {
     /// Lets the last messages out, then ends every connection.
     pub async fn close(&self) {
         self.endpoint.close().await;
+    }
+}
+
+/// How many connections may be in their handshake at once.
+const HANDSHAKES: usize = 64;
+
+/// The handshakes that run, oldest first. Nobody has proved a key yet, so no
+/// peer is known here: when there are too many, one of the busiest address
+/// makes room. An honest one ends within a few round trips.
+#[derive(Default)]
+struct Handshakes(Mutex<Vec<(Option<IpAddr>, oneshot::Sender<()>)>>);
+
+impl Handshakes {
+    /// The handshake has to drop the receiver when it is over, and to end when
+    /// that resolves.
+    fn begin(&self, from: Option<IpAddr>) -> oneshot::Receiver<()> {
+        let mut running = lock(&self.0);
+        running.retain(|(_, push_out)| !push_out.is_closed());
+        if running.len() >= HANDSHAKES {
+            let all: Vec<_> = running.iter().map(|(from, _)| *from).collect();
+            if let Some(at) = surplus(&all) {
+                running.remove(at);
+            }
+        }
+        let (push_out, pushed_out) = oneshot::channel();
+        running.push((from, push_out));
+        pushed_out
     }
 }
 
@@ -316,6 +361,9 @@ const WINDOW: u32 = 2 << 20;
 fn transport() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         .max_concurrent_bidi_streams(4u32.into())
+        // As many as may wait with an unfinished header, and more than the four
+        // that bring files at once.
+        .max_concurrent_uni_streams((v2::UNFINISHED as u32).into())
         .stream_receive_window(WINDOW.into())
         .receive_window((4 * WINDOW).into())
         // Keeps peers with larger windows safe too.
@@ -328,7 +376,29 @@ fn transport() -> QuicTransportConfig {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use tokio::sync::oneshot::error::TryRecvError;
+
     use super::*;
+
+    #[test]
+    fn handshakes_are_bounded_and_the_busiest_address_makes_room() {
+        let handshakes = Handshakes::default();
+        let from = |last| Some(IpAddr::from([192, 168, 8, last]));
+        let mut honest = handshakes.begin(from(1));
+        let mut flood: Vec<_> = (0..200).map(|_| handshakes.begin(from(2))).collect();
+        let waits = |r: &mut oneshot::Receiver<()>| r.try_recv() == Err(TryRecvError::Empty);
+        assert!(
+            waits(&mut honest),
+            "the oldest, but the only one from there"
+        );
+        let left: Vec<_> = flood.iter_mut().map(waits).collect();
+        assert_eq!(left.iter().filter(|waits| **waits).count(), HANDSHAKES - 1);
+        assert!(left[200 - (HANDSHAKES - 1)..].iter().all(|waits| *waits));
+        // One that is over takes no place.
+        drop(flood);
+        let mut next: Vec<_> = (1..HANDSHAKES).map(|_| handshakes.begin(None)).collect();
+        assert!(waits(&mut honest) && next.iter_mut().all(waits));
+    }
 
     /// `internet` is set by hand, so that this reaches no public server.
     #[tokio::test]

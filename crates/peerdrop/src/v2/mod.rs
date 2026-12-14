@@ -11,6 +11,7 @@
 //! | `hello` | §4.1 greeting |
 //! | `capability` | §4.3 the registry, and which of it this peer implements |
 //! | `negotiated` | §4.3 to §5.2 what both `hello`s make, §4.4 fail closed |
+//! | `profile` | §10.2 the answer to a `probe` |
 //! | `identity` | §8.1 fingerprints, §4.1 labels fit to show |
 //! | `session` | §4.2 control stream 0 |
 //! | `limits` | §4.5 |
@@ -52,6 +53,7 @@ pub mod link;
 mod message;
 mod negotiated;
 mod offer;
+mod profile;
 mod progress;
 mod receive;
 pub(crate) mod route;
@@ -65,6 +67,8 @@ mod streams;
 pub use accept::{Accept, AcceptItem, Decline};
 pub use cancel::{Cancel, CancelReason};
 pub use client::Session;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use client::probe;
 pub use complete::Complete;
 pub use data::{DataHeader, Mode};
 pub use frame::{Close, FrameLimits, Frames, GREETING};
@@ -74,10 +78,13 @@ pub use limits::{BAO_CHUNK_LOG, Limits};
 pub use message::{Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
+pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader, from_text};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use streams::UNFINISHED;
 
 /// The iroh binding's protocol name (§2.2).
 pub const ALPN: &[u8] = b"/peerdrop/2";

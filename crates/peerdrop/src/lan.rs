@@ -1,34 +1,58 @@
 //! Which networks this device is attached to (v2 §9.1).
 
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
 use netdev::Interface;
 use netdev::interface::types::InterfaceType;
 use netdev::ipnet::IpNet;
 
-/// The local networks at one moment.
+/// The local networks at one moment, each with the scope id that an IPv6
+/// address on it has here, or 0.
 ///
 /// shortcut: a VPN that looks like a network card to the system, such as a TAP
 /// device or ZeroTier, counts as local; let its owner name it if that matters.
 #[derive(Debug)]
-pub(crate) struct Lan(Vec<IpNet>);
+pub(crate) struct Lan(Vec<(IpNet, u32)>);
 
 impl Lan {
     pub(crate) fn now() -> Self {
         let interfaces = netdev::get_interfaces();
         let attached = interfaces.iter().filter(|i| i.is_up() && !is_tunnel(i));
-        let networks = attached.flat_map(Interface::ip_addrs_with_prefix);
-        Self(networks.filter(is_local_network).collect())
+        let networks = attached.flat_map(|i| {
+            let v4 = i.ipv4.iter().map(|net| (IpNet::V4(*net), 0));
+            let scopes = i.ipv6_scope_ids.iter().copied();
+            v4.chain(i.ipv6.iter().map(|net| IpNet::V6(*net)).zip(scopes))
+        });
+        Self(networks.filter(|(net, _)| is_local_network(net)).collect())
     }
 
     /// This device's own address on each of them, with its prefix.
     pub(crate) fn networks(&self) -> impl Iterator<Item = IpNet> {
-        self.0.iter().copied()
+        self.0.iter().map(|(net, _)| *net)
     }
 
     pub(crate) fn holds(&self, addr: &SocketAddr) -> bool {
         let ip = addr.ip().to_canonical();
-        is_private(ip) && (ip.is_loopback() || self.0.iter().any(|net| net.contains(&ip)))
+        // Every network has the same link-local addresses, a VPN's too.
+        let scope = match addr {
+            SocketAddr::V6(addr) if addr.ip().is_unicast_link_local() => addr.scope_id(),
+            _ => 0,
+        };
+        let on = |(net, here): &(IpNet, u32)| net.contains(&ip) && (scope == 0 || scope == *here);
+        is_private(ip) && (ip.is_loopback() || self.0.iter().any(on))
+    }
+
+    /// What to dial for `addr`. A link-local IPv6 address from a link or from
+    /// mDNS does not say on which network it is, so it is tried on each.
+    pub(crate) fn dialled(&self, addr: SocketAddr) -> Vec<SocketAddr> {
+        match addr {
+            SocketAddr::V6(v6) if v6.ip().is_unicast_link_local() && v6.scope_id() == 0 => {
+                let on = self.0.iter().filter(|(net, _)| net.contains(&addr.ip()));
+                on.map(|(_, scope)| SocketAddrV6::new(*v6.ip(), v6.port(), 0, *scope).into())
+                    .collect()
+            }
+            _ => vec![addr],
+        }
     }
 }
 
@@ -60,15 +84,21 @@ fn is_tunnel(interface: &Interface) -> bool {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
+pub(crate) fn lan(networks: &[(&str, u32)]) -> Lan {
+    let networks = networks.iter();
+    Lan(networks
+        .map(|(net, scope)| (net.parse().unwrap(), *scope))
+        .collect())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
     #[test]
     fn local_is_private_and_on_a_network_of_this_device() {
-        let lan = Lan(vec![
-            "192.168.8.2/24".parse().unwrap(),
-            "fd00:1::2/64".parse().unwrap(),
-        ]);
+        let lan = lan(&[("192.168.8.2/24", 0), ("fd00:1::2/64", 4)]);
         let holds = |addr: &str| lan.holds(&addr.parse().unwrap());
         assert!(holds("192.168.8.9:1"));
         assert!(holds("[::ffff:192.168.8.9]:1"));
@@ -78,6 +108,22 @@ mod tests {
         assert!(!holds("[fd00:2::9]:1"));
         assert!(!holds("192.0.2.7:1"));
         assert!(!holds("100.64.0.1:1"));
+    }
+
+    #[test]
+    fn a_link_local_address_is_of_one_network() {
+        let lan = lan(&[("fe80::2/64", 4), ("fe80::2/64", 7)]);
+        let holds = |addr: &str| lan.holds(&addr.parse().unwrap());
+        assert!(holds("[fe80::9%4]:1") && holds("[fe80::9%7]:1"));
+        assert!(!holds("[fe80::9%5]:1"), "on a VPN");
+        let dialled = |addr: &str| {
+            let all = lan.dialled(addr.parse().unwrap()).into_iter();
+            all.map(|addr| addr.to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(dialled("[fe80::9]:1"), ["[fe80::9%4]:1", "[fe80::9%7]:1"]);
+        assert_eq!(dialled("[fe80::9%5]:1"), ["[fe80::9%5]:1"]);
+        assert_eq!(dialled("[fd00:2::9]:1"), ["[fd00:2::9]:1"]);
+        assert_eq!(dialled("192.168.8.9:1"), ["192.168.8.9:1"]);
     }
 
     #[test]

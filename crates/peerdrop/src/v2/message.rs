@@ -4,12 +4,13 @@
 use serde::{Deserialize, Serialize};
 
 use super::frame::code;
-use super::{Accept, Cancel, Complete, Decline, Hello, Offer, Progress};
+use super::{Accept, Cancel, Complete, Decline, Hello, Offer, Profile, Progress};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Message {
     Probe,
+    Profile(Profile),
     Refused(Refused),
     Hello(Hello),
     Offer(Offer),
@@ -46,6 +47,7 @@ impl Message {
     pub(crate) fn valid(&self) -> bool {
         match self {
             Self::Probe | Self::Refused(_) => true,
+            Self::Profile(profile) => profile.valid(),
             Self::Hello(hello) => hello.valid(),
             Self::Offer(offer) => offer.valid(),
             Self::Accept(accept) => accept.valid(),

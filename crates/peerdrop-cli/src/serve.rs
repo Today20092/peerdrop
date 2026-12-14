@@ -67,7 +67,11 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         None => home::start(home.key()?, args.network, None).await?,
     };
     let _nearby = match args.inbox {
-        Some(_) => Some(node.nearby(true)?),
+        // Its link still works where the system allows no multicast.
+        Some(_) => node
+            .nearby(true)
+            .inspect_err(|error| eprintln!("others can't find this device nearby: {error}"))
+            .ok(),
         None => None,
     };
     let link = node.link(peerdrop::link::Mode::Push, None).await;
