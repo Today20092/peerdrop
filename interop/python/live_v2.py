@@ -3,7 +3,7 @@
     uv run python live_v2.py --peer PATH_TO_PEERDROP
 
 Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
-a token that opens its folder, and streams that break the rules. The own side runs in
+a token that opens its folder, streams that break the rules, and a killed process. The own side runs in
 this process, the other one as separate processes. `live.py` has the checks of version 1.
 """
 
@@ -20,7 +20,7 @@ from iroh import iroh_ffi as iroh
 from live import check, digests, exe, exe_serves, exe_token, same, until
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import frames, hello
+from peerdrop_py.v2 import frames, hello, route
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
@@ -38,7 +38,7 @@ class ItCanDoMore:
 
     def __enter__(self):
         self.ours = hello.ours
-        hello.ours = lambda about=None: self.ours(about) | RICH
+        hello.ours = lambda *args, **kwargs: self.ours(*args, **kwargs) | RICH
 
     def __exit__(self, *_):
         hello.ours = self.ours
@@ -262,6 +262,14 @@ async def the_peer_dials_own():
         good = run.code == 7 and digests(into) == before and not partial_bytes(into)
         check(f"v2: peer -> own, {who} cancels", good, f"exit {run.code}")
 
+    for policy in ("direct_only", "local_only", "private_only"):
+        for own.route_policy in route.ENFORCED:
+            name = f"{policy}-{own.route_policy}"
+            (live.WORK / name).write_text(name)
+            run = await sent(True, live.WORK / name, "--route", policy)
+            good = run.code == 0 and (into / name).read_text() == name
+            check(f"v2: peer {policy} -> own {own.route_policy}", good, run.text())
+    own.route_policy = "auto"
     (live.WORK / "by-token-2.txt").write_text("from the peer")
     run = await sent(True, live.WORK / "by-token-2.txt", link=secret_link)
     good = run.code == 0 and (into / "by-token-2.txt").read_text() == "from the peer"
@@ -277,10 +285,84 @@ async def the_peer_dials_own():
     await own.endpoint.close()
 
 
+async def the_peers_receiver_dies():
+    """Then the same file again, once as it was and once with other content."""
+    into, home = live.WORK / "v2-cut-exe-in", "v2-cut-exe-r"
+    me = await Peer.open(live.WORK / "v2-cut-own-s")
+
+    async def starts():
+        serve = await asyncio.to_thread(exe_serves, home, "--inbox", into)
+        return serve, Person(home, serve), rules.parse_link(serve.lines()[0]["link"])
+
+    def again(link):
+        return push(me, link, paths=[source], delivery="big")
+
+    source = live.WORK / "v2-cut" / "hundred.bin"
+    source.parent.mkdir()
+    source.write_bytes(live.LARGE.read_bytes())
+    serve, person, link = await starts()
+    sending = asyncio.create_task(again(link))
+    await person.says("approve")
+    await asyncio.to_thread(live.cut, "v2: the peer's receiver", serve, into)
+    check("v2: own hears of no success", set(ends(await sending).values()) != {"saved"})
+
+    serve, person, link = await starts()
+    sending = asyncio.create_task(again(link))
+    await person.says("approve")
+    out = await sending
+    good = ends(out) == {"hundred.bin": "saved"} and digests(into) == digests(source.parent)
+    at = max(out.get("resumed", {"": 0}).values())
+    check("v2: own -> peer, from where it stopped", good and at > 0, f"from byte {at:,}")
+    before = digests(into)
+    out = await again(link)
+    good = ends(out) == {"hundred.bin": "saved"} and digests(into) == before
+    check("v2: own -> peer, again makes no copy", good and len(person.questions()) == 1, out)
+
+    about = source.stat()
+    with open(source, "r+b") as file:
+        file.seek(-1, os.SEEK_END)
+        last = file.read(1)[0]
+        file.seek(-1, os.SEEK_END)
+        file.write(bytes([last ^ 1]))
+    os.utime(source, ns=(about.st_atime_ns, about.st_mtime_ns))
+    out = await again(link)
+    good = ends(out) == {"hundred.bin": "failed"} and digests(into) == before
+    check("v2: own -> peer, an edit gets no receipt", good, out)
+    await me.endpoint.close()
+    serve.stop()
+
+
+async def the_peers_sender_dies():
+    into, home = live.WORK / "v2-cut-own-in", "v2-cut-exe-s"
+    own = await Peer.open(live.WORK / "v2-cut-own-r", True)
+
+    async def ask(offer):
+        return True
+
+    own.inbox, own.ask = into, ask
+    serving = asyncio.create_task(own.serve())
+    link = live.WORK / "v2-cut-own.link"
+    link.write_text(rules.format_link(without_a_token(own)))
+    where = "--to", link, "--local", "--protocol", "2", "--id", "big"
+    run = exe(home, "send", live.LARGE, *where)
+    await asyncio.to_thread(live.cut, "v2: the peer's sender", run, into)
+    # It can't ask a v2 receiver yet what arrived, so it wants to hear that a copy is fine.
+    run = exe(home, "retry", "big", "--accept-copy")
+    await asyncio.to_thread(run.wait)
+    same("v2: peer -> own, after its death", live.LARGE, into, run)
+    at = run.lines()[-1].get("resumed_bytes", 0)
+    check("v2: peer -> own, from where it stopped", at > 0, f"from byte {at:,}")
+    serving.cancel()
+    await asyncio.gather(serving, *own.serving, return_exceptions=True)
+    await own.endpoint.close()
+
+
 def both_ways():
     async def one_by_one():
         await own_dials_the_peer()
         await the_peer_dials_own()
+        await the_peers_receiver_dies()
+        await the_peers_sender_dies()
 
     asyncio.run(one_by_one())
 

@@ -1,0 +1,645 @@
+//! Folders held open by handle. Every step below one takes a single name and
+//! follows no link, so a folder that is swapped for a link while a transfer
+//! runs cannot lead outside.
+//!
+//! What this reaches: a link is refused at the call that would go through it,
+//! on every system. On Windows a folder also cannot be moved while something
+//! below it is held. On Unix it can: someone with write access here who moves
+//! a real folder away in the moment between entering it and the final rename
+//! takes that one file along.
+
+use std::fs::File;
+use std::io;
+use std::path::{Component, Path};
+
+#[derive(Debug)]
+pub(crate) struct Dir(File);
+
+impl Dir {
+    /// Opens the folder a person named, also through a link.
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        sys::open(path).map(Self)
+    }
+
+    /// The folder `name` in this one, made if it is missing and `make` says
+    /// so. A link, a file, or (on Windows) the short name of another folder is
+    /// [`io::ErrorKind::NotADirectory`].
+    pub(crate) fn enter(&self, name: &str, make: bool) -> io::Result<Self> {
+        sys::enter(&self.0, plain(name)?, make).map(Self)
+    }
+
+    /// Opens the file `name` for reading. A link is an error.
+    pub(crate) fn read(&self, name: &str) -> io::Result<File> {
+        sys::read(&self.0, plain(name)?)
+    }
+
+    /// Opens the file at `path` below this folder for reading.
+    pub(crate) fn read_below(&self, path: &Path) -> io::Result<File> {
+        let mut names = path.components().map(|part| match part {
+            Component::Normal(name) => name.to_str().ok_or_else(bad_name),
+            _ => Err(bad_name()),
+        });
+        let file = names.next_back().ok_or_else(bad_name)??;
+        let mut at = None;
+        for name in names {
+            at = Some(at.as_ref().unwrap_or(self).enter(name?, false)?);
+        }
+        at.as_ref().unwrap_or(self).read(file)
+    }
+
+    /// Makes the file `name`, or opens the one there when `new` is false.
+    pub(crate) fn write(self, name: &str, new: bool) -> io::Result<Unpublished> {
+        let file = sys::write(&self.0, plain(name)?, new)?;
+        Ok(Unpublished {
+            file,
+            #[cfg(unix)]
+            at: (self, name.to_owned()),
+        })
+    }
+
+    pub(crate) fn remove_file(&self, name: &str) -> io::Result<()> {
+        sys::remove(&self.0, plain(name)?, false)
+    }
+
+    /// Removes the folder `name` if it is empty.
+    pub(crate) fn remove_dir(&self, name: &str) -> io::Result<()> {
+        sys::remove(&self.0, plain(name)?, true)
+    }
+
+    /// Makes new names in this folder last through a power cut.
+    pub(crate) fn sync(&self) -> io::Result<()> {
+        sys::sync(&self.0)
+    }
+}
+
+/// A file under its temporary name.
+#[derive(Debug)]
+pub(crate) struct Unpublished {
+    pub(crate) file: File,
+    #[cfg(unix)]
+    at: (Dir, String),
+}
+
+impl Unpublished {
+    /// Marks the file as one that came from somebody else. `false`: this
+    /// system has such a mark and this disk has no place for it.
+    pub(crate) fn mark(&self) -> io::Result<bool> {
+        sys::mark(&self.file)
+    }
+
+    /// Gives the file its final name. A name that is taken is
+    /// [`io::ErrorKind::AlreadyExists`], unless `replace` is set.
+    pub(crate) fn publish(&self, to: &Dir, name: &str, replace: bool) -> io::Result<()> {
+        let name = plain(name)?;
+        #[cfg(unix)]
+        sys::rename(&self.at.0.0, &self.at.1, &to.0, name, replace)?;
+        #[cfg(windows)]
+        sys::rename(&self.file, &to.0, name, replace)?;
+        to.sync()
+    }
+
+    pub(crate) fn remove(&self) -> io::Result<()> {
+        #[cfg(unix)]
+        return self.at.0.remove_file(&self.at.1);
+        #[cfg(windows)]
+        sys::remove_open(&self.file)
+    }
+}
+
+fn bad_name() -> io::Error {
+    io::ErrorKind::InvalidInput.into()
+}
+
+/// `name`, if it is one name and nothing the system reads as more.
+fn plain(name: &str) -> io::Result<&str> {
+    let separates = |c| matches!(c, '/' | '\0') || (cfg!(windows) && matches!(c, '\\' | ':'));
+    if matches!(name, "" | "." | "..") || name.contains(separates) {
+        return Err(bad_name());
+    }
+    Ok(name)
+}
+
+#[cfg(unix)]
+mod sys {
+    use std::ffi::{CStr, CString, c_int};
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    // Needs no right to list the folder, where the system has such a flag.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const FOLDER: c_int = libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const FOLDER: c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+    const IN: c_int = libc::O_NOFOLLOW | libc::O_CLOEXEC;
+
+    fn done(result: c_int) -> io::Result<c_int> {
+        if result < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(result)
+        }
+    }
+
+    fn file(fd: c_int) -> io::Result<File> {
+        // SAFETY: `fd` was just opened, and nobody else has it.
+        done(fd).map(|fd| unsafe { File::from_raw_fd(fd) })
+    }
+
+    fn openat(dir: &File, name: &CStr, flags: c_int) -> io::Result<File> {
+        let mode: libc::c_uint = 0o666;
+        // SAFETY: `name` is a C string, and `dir` is open.
+        file(unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags, mode) })
+    }
+
+    pub(super) fn open(path: &Path) -> io::Result<File> {
+        let path = CString::new(path.as_os_str().as_bytes())?;
+        // SAFETY: `path` is a C string.
+        file(unsafe { libc::open(path.as_ptr(), FOLDER) })
+    }
+
+    pub(super) fn enter(dir: &File, name: &str, make: bool) -> io::Result<File> {
+        let name = CString::new(name)?;
+        if make {
+            // SAFETY: `name` is a C string, and `dir` is open.
+            match done(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) }) {
+                Ok(_) => sync(dir)?,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        openat(dir, &name, FOLDER | IN).map_err(|e| match e.raw_os_error() {
+            Some(libc::ELOOP) => io::ErrorKind::NotADirectory.into(),
+            _ => e,
+        })
+    }
+
+    pub(super) fn read(dir: &File, name: &str) -> io::Result<File> {
+        // A pipe in the file's place must not keep us waiting.
+        let flags = libc::O_RDONLY | libc::O_NONBLOCK | IN;
+        regular(openat(dir, &CString::new(name)?, flags)?)
+    }
+
+    pub(super) fn write(dir: &File, name: &str, new: bool) -> io::Result<File> {
+        let new = if new { libc::O_CREAT | libc::O_EXCL } else { 0 };
+        let flags = libc::O_RDWR | libc::O_NONBLOCK | new | IN;
+        regular(openat(dir, &CString::new(name)?, flags)?)
+    }
+
+    fn regular(file: File) -> io::Result<File> {
+        if file.metadata()?.is_file() {
+            Ok(file)
+        } else {
+            Err(io::Error::other("not a file"))
+        }
+    }
+
+    pub(super) fn remove(dir: &File, name: &str, folder: bool) -> io::Result<()> {
+        let name = CString::new(name)?;
+        let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
+        // SAFETY: `name` is a C string, and `dir` is open.
+        done(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) }).map(drop)
+    }
+
+    pub(super) fn sync(dir: &File) -> io::Result<()> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        openat(dir, c".", flags)?.sync_all()
+    }
+
+    pub(super) fn rename(
+        from: &File,
+        old: &str,
+        to: &File,
+        new: &str,
+        replace: bool,
+    ) -> io::Result<()> {
+        let (old, new) = (CString::new(old)?, CString::new(new)?);
+        let (from, to) = (from.as_raw_fd(), to.as_raw_fd());
+        // SAFETY: both names are C strings, and both folders are open.
+        let over = || done(unsafe { libc::renameat(from, old.as_ptr(), to, new.as_ptr()) });
+        if replace {
+            return over().map(drop);
+        }
+        match rename_new(from, &old, to, &new) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {}
+            ended => return ended,
+        }
+        // A hard link fails on a taken name too.
+        // SAFETY: as above.
+        let linked = unsafe { libc::linkat(from, old.as_ptr(), to, new.as_ptr(), 0) };
+        match done(linked) {
+            Ok(_) => {
+                // SAFETY: as above.
+                let _ = unsafe { libc::unlinkat(from, old.as_ptr(), 0) };
+                Ok(())
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
+            // This filesystem has neither: hold the name with an empty file,
+            // then replace that.
+            Err(_) => {
+                let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | IN;
+                // SAFETY: as above.
+                file(unsafe { libc::openat(to, new.as_ptr(), flags, 0o666 as libc::c_uint) })?;
+                over().map(drop).inspect_err(|_| {
+                    // SAFETY: as above.
+                    let _ = unsafe { libc::unlinkat(to, new.as_ptr(), 0) };
+                })
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn rename_new(from: c_int, old: &CStr, to: c_int, new: &CStr) -> io::Result<()> {
+        // SAFETY: both names are C strings, and both folders are open.
+        let result = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                from,
+                old.as_ptr(),
+                to,
+                new.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        done(result as c_int).map(drop)
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn rename_new(from: c_int, old: &CStr, to: c_int, new: &CStr) -> io::Result<()> {
+        // SAFETY: both names are C strings, and both folders are open.
+        let result =
+            unsafe { libc::renameatx_np(from, old.as_ptr(), to, new.as_ptr(), libc::RENAME_EXCL) };
+        done(result).map(drop)
+    }
+
+    /// Android's older versions end a process that makes this call.
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    fn rename_new(_: c_int, _: &CStr, _: c_int, _: &CStr) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn mark(file: &File) -> io::Result<bool> {
+        use std::time::SystemTime;
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let now = now.map_or(0, |d| d.as_secs());
+        // Flags (downloaded, not opened yet), time in hex, app, event id.
+        let value = format!("0081;{now:x};PeerDrop;");
+        // SAFETY: the name is a C string, and `value` is as long as it says.
+        let result = unsafe {
+            libc::fsetxattr(
+                file.as_raw_fd(),
+                c"com.apple.quarantine".as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+                0,
+            )
+        };
+        match done(result) {
+            Ok(_) => Ok(true),
+            Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// No such mark exists here.
+    #[cfg(not(target_os = "macos"))]
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn mark(_: &File) -> io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[cfg(windows)]
+mod sys {
+    use std::ffi::c_void;
+    use std::fs::File;
+    use std::io::{self, Write};
+    use std::mem::{offset_of, size_of};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use std::path::Path;
+    use std::ptr;
+
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_NON_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_IF,
+        FILE_OPEN_REPARSE_POINT, FILE_OVERWRITE_IF, FILE_RENAME_INFORMATION,
+        FILE_SYNCHRONOUS_IO_NONALERT, FileRenameInformation, NtCreateFile, NtSetInformationFile,
+    };
+    use windows_sys::Win32::Foundation::{
+        GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, NTSTATUS, OBJ_CASE_INSENSITIVE,
+        RtlNtStatusToDosError, UNICODE_STRING,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO,
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_TRAVERSE, FileAttributeTagInfo, FileDispositionInfo,
+        FileDispositionInfoEx, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
+        GetVolumeInformationByHandleW, ReOpenFile, SYNCHRONIZE, SetFileInformationByHandle,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows_sys::Win32::System::SystemServices::FILE_NAMED_STREAMS;
+
+    /// `FILE_TRAVERSE` also makes the share mode count.
+    const FOLDER: u32 = FILE_TRAVERSE | FILE_READ_ATTRIBUTES | SYNCHRONIZE;
+    const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    /// Without `FILE_SHARE_DELETE`: a folder that is held cannot be moved.
+    const SHARE_FOLDER: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE;
+
+    fn done(status: NTSTATUS) -> io::Result<()> {
+        if status >= 0 {
+            return Ok(());
+        }
+        // SAFETY: takes any status.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        Err(io::Error::from_raw_os_error(code as i32))
+    }
+
+    fn yes(result: windows_sys::core::BOOL) -> io::Result<()> {
+        if result == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    }
+
+    struct How {
+        access: u32,
+        share: u32,
+        disposition: u32,
+        options: u32,
+    }
+
+    /// Opens `name` relative to `at`, and the link itself if it is one.
+    fn open_in(at: &File, name: &str, how: &How) -> io::Result<File> {
+        let mut name: Vec<u16> = name.encode_utf16().collect();
+        let bytes = u16::try_from(name.len() * 2).map_err(|_| super::bad_name())?;
+        let name = UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: name.as_mut_ptr(),
+        };
+        let object = OBJECT_ATTRIBUTES {
+            Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: at.as_raw_handle(),
+            ObjectName: &name,
+            Attributes: OBJ_CASE_INSENSITIVE,
+            SecurityDescriptor: ptr::null(),
+            SecurityQualityOfService: ptr::null(),
+        };
+        let mut status = IO_STATUS_BLOCK::default();
+        let mut handle: HANDLE = ptr::null_mut();
+        // SAFETY: every pointer is to a value that outlives the call.
+        done(unsafe {
+            NtCreateFile(
+                &mut handle,
+                how.access | SYNCHRONIZE,
+                &object,
+                &mut status,
+                ptr::null(),
+                FILE_ATTRIBUTE_NORMAL,
+                how.share,
+                how.disposition,
+                how.options | FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+                ptr::null(),
+                0,
+            )
+        })?;
+        // SAFETY: `handle` was just opened, and nobody else has it.
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    /// A second handle to the same file, whatever is at its name now.
+    fn reopen(file: &File, access: u32) -> io::Result<File> {
+        // SAFETY: `file` is open.
+        let handle = unsafe { ReOpenFile(file.as_raw_handle(), access, SHARE_ALL, 0) };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `handle` was just opened, and nobody else has it.
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    /// The reparse tag, or 0.
+    fn tag(file: &File) -> io::Result<u32> {
+        let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: `info` is as large as the call is told.
+        yes(unsafe {
+            GetFileInformationByHandleEx(
+                file.as_raw_handle(),
+                FileAttributeTagInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+            )
+        })?;
+        let tagged = info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+        Ok(if tagged { info.ReparseTag } else { 0 })
+    }
+
+    /// A symlink, a junction or another name for something elsewhere. Other
+    /// tags, such as OneDrive's, are on the file itself.
+    fn is_link(tag: u32) -> bool {
+        tag & 0x2000_0000 != 0
+    }
+
+    pub(super) fn open(path: &Path) -> io::Result<File> {
+        File::options()
+            .access_mode(FOLDER)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .and_then(|dir| {
+                if dir.metadata()?.is_dir() {
+                    Ok(dir)
+                } else {
+                    Err(io::ErrorKind::NotADirectory.into())
+                }
+            })
+    }
+
+    pub(super) fn enter(dir: &File, name: &str, make: bool) -> io::Result<File> {
+        let how = How {
+            access: FOLDER,
+            share: SHARE_FOLDER,
+            disposition: if make { FILE_OPEN_IF } else { FILE_OPEN },
+            options: FILE_DIRECTORY_FILE,
+        };
+        let found = open_in(dir, name, &how)?;
+        if is_link(tag(&found)?) || !named(&found, name) {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Ok(found)
+    }
+
+    /// Whether `name` is the folder's own name, and not its short one.
+    fn named(dir: &File, name: &str) -> bool {
+        if !name.contains('~') {
+            return true;
+        }
+        let mut path = vec![0; 32 * 1024];
+        // SAFETY: `path` is as long as the call is told.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(dir.as_raw_handle(), path.as_mut_ptr(), path.len() as u32, 0)
+        };
+        let path = path.get(..len as usize).unwrap_or_default();
+        let path = String::from_utf16_lossy(path);
+        let real = path.rsplit('\\').next().unwrap_or_default();
+        crate::path::fold(real) == crate::path::fold(name)
+    }
+
+    pub(super) fn read(dir: &File, name: &str) -> io::Result<File> {
+        let how = How {
+            access: GENERIC_READ,
+            share: SHARE_ALL,
+            disposition: FILE_OPEN,
+            options: FILE_NON_DIRECTORY_FILE,
+        };
+        let file = open_in(dir, name, &how)?;
+        match tag(&file)? {
+            0 => Ok(file),
+            tag if is_link(tag) => Err(io::Error::other("a link")),
+            // Opened as it is, OneDrive's placeholder has no contents.
+            _ => reopen(&file, GENERIC_READ),
+        }
+    }
+
+    pub(super) fn write(dir: &File, name: &str, new: bool) -> io::Result<File> {
+        let how = How {
+            access: GENERIC_READ | GENERIC_WRITE | DELETE,
+            // Nobody else writes: the bytes that were checked are published.
+            share: FILE_SHARE_READ | FILE_SHARE_DELETE,
+            disposition: if new { FILE_CREATE } else { FILE_OPEN },
+            options: FILE_NON_DIRECTORY_FILE,
+        };
+        let file = open_in(dir, name, &how)?;
+        if is_link(tag(&file)?) {
+            return Err(io::Error::other("a link"));
+        }
+        Ok(file)
+    }
+
+    pub(super) fn remove(dir: &File, name: &str, folder: bool) -> io::Result<()> {
+        let kind = if folder {
+            FILE_DIRECTORY_FILE
+        } else {
+            FILE_NON_DIRECTORY_FILE
+        };
+        let how = How {
+            access: DELETE,
+            share: SHARE_ALL,
+            disposition: FILE_OPEN,
+            options: kind,
+        };
+        delete(&open_in(dir, name, &how)?)
+    }
+
+    pub(super) fn remove_open(file: &File) -> io::Result<()> {
+        // The name goes when the handle that deletes it closes, and others
+        // may still have this one.
+        delete(&reopen(file, DELETE)?)
+    }
+
+    fn delete(file: &File) -> io::Result<()> {
+        let now = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_FLAG_DELETE
+                | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS
+                | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+        };
+        // SAFETY: `now` is what this class takes, and as large.
+        let result = yes(unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfoEx,
+                (&raw const now).cast(),
+                size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+            )
+        });
+        match result {
+            Err(e) if e.kind() != io::ErrorKind::DirectoryNotEmpty => {}
+            ended => return ended,
+        }
+        // FAT knows only the older way.
+        let soon = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: `soon` is what this class takes, and as large.
+        yes(unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileDispositionInfo,
+                (&raw const soon).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        })
+    }
+
+    /// Windows has no such call for a folder.
+    #[allow(clippy::unnecessary_wraps)]
+    pub(super) fn sync(_: &File) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// The native call: the Win32 one refuses a folder handle.
+    pub(super) fn rename(file: &File, to: &File, name: &str, replace: bool) -> io::Result<()> {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        let at = offset_of!(FILE_RENAME_INFORMATION, FileName);
+        let len = (at + name.len() * 2).max(size_of::<FILE_RENAME_INFORMATION>());
+        // Of u64, so that it is aligned for the struct.
+        let mut buffer = vec![0u64; len.div_ceil(8)];
+        let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+        let mut status = IO_STATUS_BLOCK::default();
+        // SAFETY: `buffer` holds the struct and the whole name after it.
+        done(unsafe {
+            (*info).Anonymous.ReplaceIfExists = replace;
+            (*info).RootDirectory = to.as_raw_handle();
+            (*info).FileNameLength = (name.len() * 2) as u32;
+            let place = info.cast::<u8>().add(at).cast::<u16>();
+            ptr::copy_nonoverlapping(name.as_ptr(), place, name.len());
+            NtSetInformationFile(
+                file.as_raw_handle(),
+                &mut status,
+                info.cast::<c_void>(),
+                len as u32,
+                FileRenameInformation,
+            )
+        })
+    }
+
+    /// Writes the Mark of the Web, zone 3: from the internet.
+    pub(super) fn mark(file: &File) -> io::Result<bool> {
+        let how = How {
+            access: GENERIC_WRITE,
+            share: SHARE_ALL,
+            disposition: FILE_OVERWRITE_IF,
+            options: FILE_NON_DIRECTORY_FILE,
+        };
+        let written = open_in(file, ":Zone.Identifier", &how)
+            .and_then(|mut stream| stream.write_all(b"[ZoneTransfer]\r\nZoneId=3\r\n"));
+        match written {
+            Ok(()) => Ok(true),
+            Err(_) if !has_streams(file) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn has_streams(file: &File) -> bool {
+        let mut flags = 0;
+        // SAFETY: `flags` is writable, and null leaves the rest out.
+        let known = unsafe {
+            GetVolumeInformationByHandleW(
+                file.as_raw_handle(),
+                ptr::null_mut(),
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                &mut flags,
+                ptr::null_mut(),
+                0,
+            )
+        };
+        known != 0 && flags & FILE_NAMED_STREAMS != 0
+    }
+}

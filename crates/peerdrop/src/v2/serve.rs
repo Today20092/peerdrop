@@ -1,7 +1,6 @@
 //! The side that was connected to: greets, and receives what is offered.
 
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -10,19 +9,18 @@ use tokio::sync::watch;
 
 use super::client::protocol_error;
 use super::receive::{self, Run};
-use super::route::{CONTROL_PATH, reached};
+use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
 use super::{
-    Close, Decline, Direction, Hello, Message, Negotiated, Offer, Proof, Refused, RefusedReason,
-    capability,
+    Close, Decline, Direction, Hello, ItemKind, Message, Negotiated, Offer, Proof, Refused,
+    RefusedReason, capability,
 };
-use crate::control::{Cancel, Canceller, Error, REPLY_TIMEOUT};
+use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT};
 use crate::counted::Counted;
-use crate::delivery::{Journal, Key, Record, Reservation, Side};
-use crate::receive::{ReceiveReport, Received};
+use crate::delivery::{Key, Record, Reservation, Side};
+use crate::receive::{Destination, ReceiveReport, Received};
 use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path, stopped};
-use crate::state::State;
 use crate::token::{Operation, Token};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
 
@@ -37,6 +35,7 @@ pub(crate) async fn serve(
     host: &dyn Host,
     known: &AtomicBool,
     nearby: watch::Receiver<bool>,
+    route: Ours,
 ) -> Result<(), Error> {
     let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
     let mut control = opened.await.map_err(|_| Error::Timeout)??;
@@ -48,6 +47,7 @@ pub(crate) async fn serve(
         host,
         known,
         nearby,
+        route,
     };
     let served = alone(&conn, serving.run()).await;
     if served.as_ref().is_err_and(broken) {
@@ -71,6 +71,7 @@ struct Serving<'a> {
     known: &'a AtomicBool,
     /// Whether a local path was found yet.
     nearby: watch::Receiver<bool>,
+    route: Ours,
 }
 
 /// What became of an offer.
@@ -80,73 +81,59 @@ enum Handled {
     Over,
 }
 
-/// An offer that a token pays for. What is known of its delivery is what keeps
-/// a use from paying for other files (§8.4, §9.4).
-struct Paid {
-    reserved: Reservation,
-    key: Key,
-    scope: String,
-    known: Option<Record>,
-}
-
-impl Paid {
-    fn new(
-        state: &Arc<State>,
-        token: &Token,
-        key: Key,
-        offered: &[wire::Item],
-        take: &[wire::Item],
-    ) -> Result<Result<Self, DeclineReason>, Error> {
-        // It may have gone while the attempt waited for its turn.
-        if state.token(&token.id())?.is_none() {
-            return Ok(Err(DeclineReason::TokenInvalid));
-        }
-        let reserved = match state.reserve(token, &key, take) {
-            Ok(reserved) => reserved,
-            Err(reason) => return Ok(Err(reason)),
-        };
-        let (scope, known) = (token.grant.digest(), state.record(&key)?);
-        let other = |k: &Record| k.scope.as_ref() != Some(&scope) || !k.matches(offered);
-        if known.as_ref().is_some_and(other) {
-            return Ok(Err(DeclineReason::DeliveryConflict));
-        }
-        Ok(Ok(Self {
-            reserved,
-            key,
-            scope,
-            known,
-        }))
-    }
-
-    /// How the item ended, if an earlier attempt saved it.
-    fn saved(&self, id: &str) -> Option<ItemResult> {
-        let result = self.known.as_ref()?.result(id)?;
-        result.arrived().then(|| result.clone())
-    }
-
-    fn count(&self) -> usize {
-        self.known.as_ref().map_or(0, Record::arrived)
-    }
-
-    fn spend(
-        &mut self,
-        state: &Arc<State>,
-        peer: &str,
-        delivery: &str,
-        offered: &[wire::Item],
-        take: &[wire::Item],
-    ) -> Result<Journal, Error> {
-        let scope = Some(self.scope.clone());
-        let journal = state.journal(&self.key, peer, delivery, offered, scope)?;
-        self.reserved.spend(take)?;
-        Ok(journal)
-    }
-}
-
 enum Asked {
     Yes(Accepted),
     No(DeclineReason),
     Withdrawn,
+}
+
+/// What of an offer an earlier attempt brought.
+#[derive(Default)]
+struct Here {
+    /// Known to be the same as what is offered, with their results.
+    settled: HashMap<String, ItemResult>,
+    /// Saved, with the digest. Size and time don't show that the sender's
+    /// file is still the same (§9.4).
+    prove: Vec<(wire::Item, String)>,
+}
+
+impl Here {
+    /// `None` when the sender has no way to show that an item is the same.
+    fn of(known: &Record, offer: &Offer, offered: &[wire::Item]) -> Option<Self> {
+        let mut here = Self::default();
+        for (item, plain) in offer.items.iter().zip(offered) {
+            let result = known.result(&item.id).filter(|r| r.arrived());
+            let Some(result) = result else {
+                continue;
+            };
+            let digest = known.digest(&item.id);
+            let content = item.kind == ItemKind::File && item.size != Some(0);
+            // One that differs is no match (`Record::matches`).
+            let same = digest.is_some() && plain.blake3.is_some();
+            if !content || same {
+                here.settled.insert(item.id.clone(), result.clone());
+            } else {
+                let digest = digest.filter(|_| item.seekable())?;
+                here.prove.push((plain.clone(), digest.to_owned()));
+            }
+        }
+        Some(here)
+    }
+
+    fn has(&self, id: &str) -> bool {
+        self.settled.contains_key(id) || self.prove.iter().any(|(item, _)| item.id == id)
+    }
+
+    /// Every offered item's result: this attempt's, an earlier one's, or
+    /// "skipped" for one left out on purpose.
+    fn results(&self, offer: &Offer, mut now: HashMap<String, ItemResult>) -> Vec<ItemResult> {
+        let of = |item: &super::Item| {
+            let known = now.remove(&item.id);
+            let known = known.or_else(|| self.settled.get(&item.id).cloned());
+            known.unwrap_or_else(|| ItemResult::new(&item.id, Status::Skipped))
+        };
+        offer.items.iter().map(of).collect()
+    }
 }
 
 impl Serving<'_> {
@@ -164,11 +151,12 @@ impl Serving<'_> {
             Message::Hello(hello) => hello,
             _ => return Err(Error::Unexpected),
         };
-        if !theirs.route_policy.honoured() {
+        if !self.route.honours(&theirs) {
             return self.decline(None, DeclineReason::RoutePolicy).await;
         }
         // Without labels, as a `probe` gets none either (§4.1).
-        let ours = Hello::ours(None);
+        let mut ours = Hello::ours(None);
+        ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
         if !reached(self.conn, CONTROL_PATH, |path| routes.control_on(path)).await {
@@ -242,123 +230,162 @@ impl Serving<'_> {
         }
         let peer = negotiated.peer().to_string();
         // One attempt at a delivery runs at a time (§9.4).
-        //
-        // shortcut: without a token nothing else is kept of a delivery, so a
-        // retry saves a second copy; remember the results once v2 has receipts.
-        let key = Key::new(Side::Receiver, &peer, offer.delivery());
         let state = self.host.state().clone();
+        let key = Key::new(Side::Receiver, &peer, offer.delivery());
         let Some(_turn) = state.attempt(&key, TURN).await else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
-        let offered: Vec<_> = offer.items.iter().map(wire::Item::from).collect();
-        let mut paid = match &token {
-            Some(token) => match Paid::new(&state, token, key, &offered, &take)? {
-                Ok(paid) => Some(paid),
-                Err(reason) => return Ok(Handled::Declined(reason)),
-            },
-            None => None,
+        let offered: Vec<wire::Item> = offer.items.iter().map(wire::Item::from).collect();
+        // It may have gone while the attempt waited for its turn.
+        let token_id = token.as_ref().map(Token::id);
+        if let Some(id) = &token_id
+            && state.token(id)?.is_none()
+        {
+            return Ok(Handled::Declined(DeclineReason::TokenInvalid));
+        }
+        let reserved = token.as_ref().map(|t| state.reserve(t, &key, &take));
+        let mut reserved = match reserved.transpose() {
+            Ok(reserved) => reserved,
+            Err(reason) => return Ok(Handled::Declined(reason)),
         };
-        if let Some(paid) = &paid {
-            take.retain(|item| paid.saved(&item.id).is_none());
-            if take.is_empty() {
-                // Nothing is left to take, and nobody is asked (§9.4).
-                let left_out = |item: &wire::Item| ItemResult::new(&item.id, Status::Skipped);
-                let results = offered.iter();
-                let results = results.map(|i| paid.saved(&i.id).unwrap_or_else(|| left_out(i)));
-                receive::tell(self.conn, self.control, offer, results.collect()).await?;
-                return Ok(Handled::Over);
+        let scope = token.as_ref().map(|t| t.grant.digest());
+        let known = state.record(&key)?;
+        let other = |k: &Record| k.scope != scope || !k.matches(&offered);
+        if known.as_ref().is_some_and(other) {
+            return Ok(Handled::Declined(DeclineReason::DeliveryConflict));
+        }
+        let here = match &known {
+            Some(known) => Here::of(known, offer, &offered),
+            None => Some(Here::default()),
+        };
+        let Some(here) = here else {
+            return Ok(Handled::Declined(DeclineReason::DeliveryConflict));
+        };
+        take.retain(|item| !here.has(&item.id));
+        if take.is_empty() && here.prove.is_empty() {
+            let results = here.results(offer, HashMap::new());
+            receive::tell(self.conn, self.control, offer, results).await?;
+            return Ok(Handled::Over);
+        }
+        // Nobody is asked about a proof: it brings nothing (§9.4).
+        let accepted = if take.is_empty() {
+            None
+        } else {
+            match self
+                .take(offer, negotiated, token.as_ref(), &mut take, &here)
+                .await?
+            {
+                Asked::Yes(accepted) => Some(accepted),
+                Asked::No(reason) => return Ok(Handled::Declined(reason)),
+                Asked::Withdrawn => return Ok(Handled::Over),
             }
-        }
-        let nearby = match token {
-            None => find_local_path(&mut self.nearby).await,
-            Some(_) => *self.nearby.borrow(),
         };
-        let incoming = Incoming {
-            peer: peer.clone(),
-            sender: negotiated.labels().into(),
-            delivery_id: offer.delivery().to_owned(),
-            items: take.clone(),
-            already_here: paid.as_ref().map_or(0, Paid::count),
-            token: token.clone(),
-            conn: self.conn.clone(),
-            nearby,
-        };
-        let accepted = match self.ask(offer, incoming, token.as_ref()).await? {
-            Asked::Yes(accepted) => accepted,
-            Asked::No(reason) => return Ok(Handled::Declined(reason)),
-            Asked::Withdrawn => return Ok(Handled::Over),
-        };
-        if let Some(wanted) = &accepted.items {
-            take.retain(|item| wanted.contains(&item.id));
+        // On disk before `accept` leaves, so that after a crash a retry matches
+        // and the use stays spent (§8.4, §9.3).
+        let mut journal = state.journal(&key, &peer, offer.delivery(), &offered, scope)?;
+        if let Some(reserved) = &mut reserved {
+            reserved.spend(&take)?;
         }
-        if take.is_empty() {
-            return Ok(Handled::Declined(DeclineReason::UserDeclined));
-        }
-        if let Err(reason) = accepted.destination.prepare(&take).await {
-            self.host.refused(reason);
-            return Ok(Handled::Declined(reason));
-        }
-        // All on disk before `accept` leaves, so that a crash keeps the use
-        // spent and the retry matching (§8.4, §9.3).
-        let mut journal = match &mut paid {
-            Some(paid) => Some(paid.spend(&state, &peer, offer.delivery(), &offered, &take)?),
-            None => None,
-        };
-        let destination = Counted {
+        let counted = accepted.as_ref().map(|accepted| Counted {
             inner: &*accepted.destination,
-            allowance: paid.as_ref().and_then(|paid| paid.reserved.allowance()),
-        };
+            allowance: reserved.as_ref().and_then(Reservation::allowance),
+        });
         self.known.store(true, Ordering::Relaxed);
+        let (cancel, events) = match &accepted {
+            Some(accepted) => (accepted.cancel.clone(), accepted.events.clone()),
+            None => (Cancel::never(), Events::default()),
+        };
         let canceller = Canceller::default();
-        let mut outcome = {
-            let running = Run {
-                control: self.control,
-                streams: &mut self.streams,
-                offer,
-                take: &take,
-                destination: &destination,
-                cancel: canceller.token(),
-                events: accepted.events,
-            }
-            .go();
+        let running = Run {
+            conn: self.conn,
+            routes,
+            control: self.control,
+            streams: &mut self.streams,
+            offer,
+            take: &take,
+            prove: &here.prove,
+            destination: counted.as_ref().map(|c| c as &dyn Destination),
+            journal: &mut journal,
+            resume: known.is_some(),
+            cancel: canceller.token(),
+            events,
+        }
+        .go();
+        let outcome = {
             tokio::pin!(running);
-            let token = token.as_ref().map(Token::id);
             tokio::select! {
                 outcome = &mut running => outcome,
-                () = stopped(&state, token.as_deref(), &accepted.cancel) => {
+                () = stopped(&state, token_id.as_deref(), &cancel) => {
                     canceller.cancel();
                     running.await
                 }
             }
         };
-        if let (Some(journal), Some(paid)) = (&mut journal, &paid) {
-            for result in &mut outcome.results {
-                if let Some(saved) = paid.saved(&result.id) {
-                    *result = saved;
-                } else if take.iter().any(|item| item.id == result.id) {
-                    journal.note(result)?;
-                }
-            }
-            journal.write()?;
+        // Saved, remembered, then told (§9.3).
+        let written = journal.write();
+        let results = here.results(offer, outcome.results);
+        let lost = outcome.lost.or(written.err().map(Error::from));
+        if accepted.is_some() {
+            let items = offer.items.iter().zip(&results);
+            let items = items.map(|(item, result)| Received {
+                path: Some(item.path.clone()),
+                result: result.clone(),
+            });
+            self.host.received(ReceiveReport {
+                peer,
+                transfer_id: offer.transfer_id.clone(),
+                delivery_id: offer.delivery().to_owned(),
+                items: items.collect(),
+                cancelled: outcome.cancelled,
+                error: lost.clone(),
+            });
         }
-        let items = offer.items.iter().zip(&outcome.results);
-        let items = items.map(|(item, result)| Received {
-            path: Some(item.path.clone()),
-            result: result.clone(),
-        });
-        self.host.received(ReceiveReport {
-            peer,
-            transfer_id: offer.transfer_id.clone(),
-            delivery_id: offer.delivery().to_owned(),
-            items: items.collect(),
-            cancelled: outcome.cancelled,
-            error: outcome.lost.clone(),
-        });
-        if let Some(error) = outcome.lost {
+        if let Some(error) = lost {
             return Err(error);
         }
-        receive::tell(self.conn, self.control, offer, outcome.results).await?;
+        receive::tell(self.conn, self.control, offer, results).await?;
         Ok(Handled::Over)
+    }
+
+    /// Asks the host about the items in `take`, keeps those it wants, and has
+    /// room made for them.
+    async fn take(
+        &mut self,
+        offer: &Offer,
+        negotiated: &Negotiated,
+        token: Option<&Token>,
+        take: &mut Vec<wire::Item>,
+        here: &Here,
+    ) -> Result<Asked, Error> {
+        let nearby = match token {
+            None => find_local_path(&mut self.nearby).await,
+            Some(_) => *self.nearby.borrow(),
+        };
+        let incoming = Incoming {
+            peer: negotiated.peer().to_string(),
+            sender: negotiated.labels().into(),
+            delivery_id: offer.delivery().to_owned(),
+            items: take.clone(),
+            already_here: here.settled.len() + here.prove.len(),
+            token: token.cloned(),
+            conn: self.conn.clone(),
+            nearby,
+        };
+        let accepted = match self.ask(offer, incoming, token).await? {
+            Asked::Yes(accepted) => accepted,
+            no => return Ok(no),
+        };
+        if let Some(wanted) = &accepted.items {
+            take.retain(|item| wanted.contains(&item.id));
+        }
+        if take.is_empty() {
+            return Ok(Asked::No(DeclineReason::UserDeclined));
+        }
+        if let Err(reason) = accepted.destination.prepare(take).await {
+            self.host.refused(reason);
+            return Ok(Asked::No(reason));
+        }
+        Ok(Asked::Yes(accepted))
     }
 
     /// The token that `offer` proves, if it names one (§8.3).

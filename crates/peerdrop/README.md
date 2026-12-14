@@ -2,7 +2,7 @@
 
 A Rust library for [PeerDrop](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md), an open protocol that sends files directly between two programs. It needs no account and no service of ours, and it has no part of the Waft app in it.
 
-It speaks version 1 of the protocol, `/peerdrop/1`, and the baseline of [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), a draft: files and folders to a receiver whose person says yes or who gave a token. Not yet in it: resuming, fetching, and a memory of deliveries that came without a token.
+It speaks version 1 of the protocol, `/peerdrop/1`, and the baseline of [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), a draft: files and folders to a receiver whose person says yes or who gave a token. A cut-off file goes on where it stopped, and a file that was saved is not saved again.
 
 | Module             | What it does                                                                       |
 | ------------------ | ---------------------------------------------------------------------------------- |

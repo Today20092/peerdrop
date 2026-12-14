@@ -271,9 +271,9 @@ The columns are four separate permissions: `public_lookup`, `signaling_relay`, `
 
 **A peer that cannot enforce a policy MUST refuse it**, locally and before it dials, rather than accept it and watch for a breach. That is common: a browser always uses a relay, so it refuses `direct_only` and `local_only`.
 
-**`direct_only` is enforced by the transport.** No file byte may be queued for, or retransmitted over, a relay. A callback that reports a relay path and then pauses is too late. With current iroh, the only way is an endpoint without relay transport. It can then reach a peer on the local network, over IPv6, at a mapped port or at a known address, but it cannot punch through two NATs. Say so in the error.
+**`direct_only` is enforced by the transport.** No file byte may be queued for, or retransmitted over, a relay. A callback that reports a relay path and then pauses is too late. With current iroh, the only way is an endpoint without relay transport. It can then reach a peer on the local network, over IPv6, at a mapped port or at a known address, but it cannot punch through two NATs. Say so in the error. A peer that asks a public lookup service need not publish its own IP addresses there.
 
-**`local_only` also covers what the transport does by itself.** The endpoint MUST bind to local interfaces only, map no ports, and send no probe outside the local network.
+**`local_only` also covers what the transport does by itself.** The endpoint MUST bind to the addresses of its local networks (§9.1) and to loopback only, send to no address outside those networks, and map no ports. It ignores a connection attempt from outside, without an answer, and closes a connection that gets a path outside. On another network it needs other sockets: with current iroh, a new endpoint.
 
 ### 5.2 Two peers
 
@@ -298,9 +298,9 @@ No pair is empty in itself. `local_only` with `private_only` leaves one thing: a
 
 1. At `hello`: if the connection runs on a path that "Control" does not allow and no allowed path appears within 10 s, the acceptor answers `decline` with `"route_policy"`. An initiator that finds this after both `hello`s closes with code `0`.
 2. The file sender opens no data stream before an allowed path for file bytes exists. The wait is bounded (recommended: 30 s). A receiver SHOULD check before it asks a person, and decline with `"route_policy"`.
-3. During a transfer, a peer that loses its last allowed path stops file bytes **at once**, keeps its partial files, and sends `pause` with `"route_policy"` if it may still use the control path and `pause` is negotiated. Otherwise it says nothing and closes.
+3. During a transfer, a peer that loses its last allowed path stops file bytes **at once**, keeps its partial files, and sends `pause` with `"route_policy"` if it may still use the control path and `pause` is negotiated. Otherwise it says nothing and closes. A transport without any other path cannot leak, so such a loss may first show as silence (§3.4).
 
-A peer that sends `direct_only` or `local_only` in its `hello` promises that its own transport enforces it. A connection has two ends, so that also keeps the other side's bytes off a relay. A peer that does not rely on this promise, and cannot enforce the policy itself, answers `decline` with `"route_policy"`.
+A peer that sends `direct_only` or `local_only` in its `hello` promises that its own transport enforces it. A connection has two ends, so that also keeps the other side's bytes off a relay. A peer that does not rely on this promise, and cannot enforce the policy itself, answers `decline` with `"route_policy"`. `private_only` is no such promise: its relays may be public to the other peer. So a peer whose transport can use relays that are not on its own list declines `private_only`, and one without any relay can always accept it.
 
 ## 6. Transfers
 
@@ -367,7 +367,9 @@ Messages cross on the way. So each side also takes, without complaint, what the 
 
 ### 6.3 Paths
 
-A path is relative, with `/` between its parts, in UTF-8 as the sender's system has it. The sender MUST NOT change names to suit the receiver. A source name that is not Unicode is reported to the sender's user and not offered.
+A path is relative, with `/` between its parts, in UTF-8 as the sender's system has it. The sender MUST NOT change names to suit the receiver. A source name that is not Unicode (bytes that are not UTF-8, or half a surrogate pair on Windows) is reported to the sender's user and not offered. It is never repaired or dropped in silence.
+
+**Two chosen files or folders with one name**, such as two `photos`, need different paths. The sender gives all but the first a number before the extension, `photos (2)`, and passes over a name that is chosen too. The first is the one whose full local path sorts first, so a retry gives the same names in whatever order they were chosen. This is the only change a sender makes. `id` stays apart from all this: whatever a sender makes it from, it is the same in every attempt and different for every item.
 
 A receiver MUST NOT write to a path that:
 
@@ -376,9 +378,11 @@ A receiver MUST NOT write to a path that:
 3. starts or ends with `/`, or has an empty, `.` or `..` part
 4. starts with a drive, such as `C:`
 
-It leaves such an item out of `accept`, and the result is `"skipped"`. Names that only this receiver cannot hold (`CON`, `a:b`, a final dot on Windows, a path that becomes too long at its destination) are its own matter: it saves the item under another name, or leaves it out.
+It leaves such an item out of `accept`, and the result is `"skipped"`. Names that only this receiver cannot hold (`CON`, `a:b`, a final dot on Windows, a path that becomes too long at its destination) are its own matter: it saves the item under another name, leaves it out, or reports it as `"not_saved"`.
 
-**Within one offer**, over all its pages, two items with the same `path` bytes, or a `file` whose path is also a folder of another item, are the sender's mistake: `decline` with `"manifest_invalid"`. Paths that are different bytes but the same place for the receiver (`a.txt` and `A.TXT`, `é` in NFC and NFD) are not a mistake. The receiver saves the second under another name, or leaves it out. It never writes one over the other.
+The length that counts is that of the final path, with the destination, as other programs on that system can open it: on Windows 259 UTF-16 units for a file and 247 for a folder, also if the receiver itself can write longer ones. Room for a number on a taken name counts too, so that the answer does not depend on which names exist.
+
+**Within one offer**, over all its pages, two items with the same `path` bytes, or a `file` whose path is also a folder of another item, are the sender's mistake: `decline` with `"manifest_invalid"`. Paths that are different bytes but the same place for the receiver (`a.txt` and `A.TXT`, `é` in NFC and NFD) are not a mistake. The receiver saves the second under another name, or leaves it out. It never writes one over the other. The same goes for a file `a` beside a file `A/b`. To compare names, a receiver folds them: canonical decomposition (NFD), then case. Folding too much costs only a number in a name.
 
 ### 6.4 `accept` and `decline`
 
@@ -670,8 +674,8 @@ The sender opens exactly one stream for each file that was accepted without `ran
 **The rest of a file.** This needs no capability, because the sender may always answer with the whole file. A receiver that kept a partial file asks with `offset` and `prefix_blake3`, the digest of **all** of the first `offset` bytes.
 
 - `offset` is at most `size`. It may equal `size` if only the final check is missing. An `offset` above `0` is malformed for a `dir`, for a file without `size`, and with `"seekable": false`.
-- The receiver computes `prefix_blake3` from the bytes on its disk at that moment. A digest saved earlier does not show later damage.
-- It asks only with a partial file that came from this `peer_id`, `delivery_id` and item `id`. Another peer's file would tell this one about it.
+- The receiver computes `prefix_blake3` from the bytes on its disk at that moment. A digest saved earlier does not show later damage. The one exception is a file it has saved, where it asks for a proof and not for bytes (§9.4).
+- It asks only with a partial file that came from this `peer_id`, `delivery_id` and item `id`, for the same target. Another peer's file would tell this one about it. It checks this with what it remembers of the delivery (§9.3). A partial file of a delivery that it forgot is not used.
 - The sender hashes the first `offset` bytes of its file. If the digests match, it sends from `offset`. If not, or if it does not support this, it sends from `0`. The receiver goes by the `offset` in the header: the one it asked for, or `0`, which means that it throws its partial file away.
 
 ### 7.3 Checking mode 0
@@ -682,6 +686,7 @@ The sender opens exactly one stream for each file that was accepted without `ran
 | `body_len` is not what §7.2 says | `"not_received"`, before any byte is written |
 | The stream ends early, is reset, or goes on after the digest | `"not_received"` |
 | The file's digest is not the 32 bytes at the end, or not the offered `blake3` | `"hash_mismatch"`. The partial file is deleted |
+| A file that it asked to prove (§9.4) has another digest | `"hash_mismatch"`. What was saved stays |
 | All good | The file gets its final name, then `"saved"` or `"received"` |
 
 Until then the file keeps a temporary name. A receiver that cannot hold it back, such as a browser that pipes into a download, makes the download fail.
@@ -880,10 +885,22 @@ A receiver bounds the work that strangers can cause, before they prove anything:
 
 1. **Reserve first.** Before `accept`, the receiver reserves what it will write: the accepted sizes, plus proofs (§7.5), plus any second copy, less the bytes of partial files that it has **verified**. The length of a sparse file is not proof of its contents. Transfers that share a drive share one budget. Too little room: `"storage_full"`, or accept fewer items. Every end of a transfer frees its room. Free space that the system cannot report is no reason to decline.
 2. **Never write past the offered `size`.** For an unknown length, take room in steps, and stop at the cap or when the room is gone. A file exactly at the cap is fine. One byte more is not. The 32-byte digest does not count.
-3. **Stay inside the destination.** Check this when the file is opened, created and renamed, not only beforehand, so that a folder swapped for a link cannot lead outside. The same goes for the place of partial files.
-4. **Never overwrite silently.** The default is another name, or to skip. Replacing needs a person's choice.
-5. **Mark files from others** as downloaded (`Zone.Identifier` on Windows, `com.apple.quarantine` on macOS) **before** they get their final name.
+3. **Stay inside the destination.** Check this when the file is opened, created and renamed, not only beforehand, so that a folder swapped for a link cannot lead outside. The same goes for the place of partial files. Hold the destination open and go below it one name at a time, through no link (`openat` with `O_NOFOLLOW`, `NtCreateFile` with a root handle and `FILE_OPEN_REPARSE_POINT`). A sender reads a chosen folder in the same way.
+4. **Never overwrite silently.** The default is another name, or to skip. Replacing needs a person's choice. Where a folder of the item's path is taken by a file or a link, the folder gets another name too. A failure would tell the sender that something is there.
+5. **Mark files from others** as downloaded (`Zone.Identifier` on Windows, `com.apple.quarantine` on macOS) **before** they get their final name (§9.2.1).
 6. **Partial files** never look finished, and are bounded in number and age (recommended: 32 transfers, 7 days), also after a crash. Delete one that cannot be used again: unknown length, cancelled, or failed.
+
+#### 9.2.1 The mark of a download
+
+| System | Mark | Written |
+| --- | --- | --- |
+| Windows | Stream `Zone.Identifier` with `[ZoneTransfer]`, `ZoneId=3` | Before the final name |
+| macOS | Extended attribute `com.apple.quarantine`, flags `0081` | Before the final name |
+| Linux, Android, iOS, browsers | None that the system reads. A browser marks its own downloads | – |
+
+- The mark goes on the partial file. Writing it changes the modified time on Windows, so the order is: bytes, mark, time, flush, final name.
+- **The disk has no place for it** (FAT and exFAT have no streams; a disk without extended attributes): the file is saved without it, and the receiver tells its own user. The sender is not told.
+- **The disk has a place, and writing the mark fails:** the item is `"not_saved"`. The file never gets its final name without the mark.
 
 ### 9.3 What the receiver remembers
 
@@ -899,14 +916,25 @@ A delivery is the file sender's `peer_id`, its `delivery_id`, and the target: th
 
 - A retry without a manifest offers all the items, or only some of them. A retry with a manifest offers all of them, with the same `snapshot_blake3`; the page size may differ.
 - An item that does not match, or a known `delivery_id` at another target: `"delivery_conflict"`. The receiver never reports a changed file as delivered.
-- **A sender whose file changed uses a new `delivery_id`.** Size and time are not proof: a file can change and keep both. So if an earlier attempt may have delivered the item, the sender hashes its file again and gives `blake3` in the retry.
+- **A sender whose file changed uses a new `delivery_id`.** Size and time are not proof: a file can change and keep both. So a receiver MUST NOT answer for a saved file on the strength of these. A sender that knows the digest of its file as it is now SHOULD give `blake3` in the retry.
+
+**A saved file is offered again:**
+
+| The offer | The receiver |
+| --- | --- |
+| Has the `blake3` of the file that it saved | Answers with the stored result |
+| Has another `blake3` | `"delivery_conflict"` |
+| Has no `blake3` | Asks for proof: `accept` names the item with `offset` = `size`, and `prefix_blake3` = the digest of the file that it saved |
+| Has no `blake3`, and an `offset` is not allowed for it (no `size`, or `"seekable": false`), or the receiver does not know the digest | `"delivery_conflict"`: this cannot be proved |
+
+The sender answers a request for proof like any other (§7.2). If its file is unchanged, the stream holds no file bytes, only the digest, and the result is the stored one. If the sender starts from `0` instead, the receiver hashes the bytes and writes nothing. Another digest is `"hash_mismatch"`, and the stored result stays. A `dir`, and a file with `size` `0`, need no proof.
 
 **How the receiver answers a retry:**
 
 1. It checks it like any offer, with its token.
 2. One attempt per delivery runs at a time. Another waits, or is declined with `"busy"`.
-3. If nothing is left that it can take, it answers `offer` with `complete` at once, and asks nobody. Every sender MUST take `complete` as an answer to `offer`.
-4. Otherwise it goes on with the rest. `accept` leaves out what it has, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final.
+3. If nothing is left that it can take, and nothing to prove, it answers `offer` with `complete` at once, and asks nobody. Every sender MUST take `complete` as an answer to `offer`.
+4. Otherwise it goes on with the rest. `accept` leaves out what it has and needs no proof of, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final. If only proofs are missing, it asks nobody.
 
 **When a sender retries by itself:** after a lost connection, or as §6.4 and §6.8 say, with growing waits. It first asks about unconfirmed items (§9.5). If the answer does not settle them, a person decides, with a warning about a second copy. It does not retry what a person declined, cancelled, skipped or paused.
 

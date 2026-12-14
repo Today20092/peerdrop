@@ -13,13 +13,14 @@ use tokio::sync::Semaphore;
 
 use super::complete::Known;
 use super::frame::NO_CHANGE;
+use super::route::{Permissions, lost};
 use super::session::{Control, Quiet};
 use super::{
-    Accept, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item, ItemKind, Limits,
-    Message, Mode, Offer,
+    Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
+    ItemKind, Limits, Message, Mode, Offer,
 };
 use crate::control::{self, Canceller, Error, Event, Events, LAST_WORD, Meter};
-use crate::send::{CHUNK, SendEnd, SendReport, Sent, Source};
+use crate::send::{CHUNK, NotSent, SendEnd, SendReport, Sent, Source, Start};
 use crate::wire::{DeclineReason, FailReason, ItemResult};
 
 /// How long a withdrawn offer keeps its stream for an `accept` that was
@@ -33,6 +34,8 @@ pub(crate) struct Run<'a> {
     pub(crate) sources: HashMap<String, Source>,
     /// What binds both peers.
     pub(crate) limits: Limits,
+    /// What both policies allow.
+    pub(crate) routes: Permissions,
     /// The receiver may know this delivery, so an item it leaves out may be
     /// there already.
     pub(crate) retry: bool,
@@ -223,24 +226,28 @@ impl Run<'_> {
         let mut ledger = self.ledger(accept);
         let items: HashMap<_, _> = self.offer.items.iter().map(|i| (&i.id, i)).collect();
         // In the order of `accept` (§6.4).
-        let wanted = accept.items.iter().filter_map(|want| items.get(&want.id));
-        let files: Vec<Item> = wanted
-            .filter(|item| item.kind == ItemKind::File)
-            .map(|item| (*item).clone())
+        let wanted = accept.items.iter();
+        let wanted = wanted.filter_map(|want| Some(((*items.get(&want.id)?).clone(), want)));
+        let files: Vec<(Item, &AcceptItem)> = wanted
+            .filter(|(item, _)| item.kind == ItemKind::File)
             .collect();
-        let total = files.iter().map(|item| item.size).sum::<Option<u64>>();
+        let total = files.iter().map(|(item, want)| {
+            let there = want.offset.unwrap_or(0);
+            item.size.map(|size| size.saturating_sub(there))
+        });
+        let total = total.sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
         let stop = Canceller::default();
         let slots = Semaphore::new(self.limits.max_concurrent_streams as usize);
         let transfer_id = self.offer.transfer_id.clone();
         let mut jobs = FuturesUnordered::new();
-        for item in files {
+        for (item, want) in files {
             let source = self.sources.get(&item.id).cloned();
             let (conn, stop, slots, meter) = (self.conn, stop.token(), &slots, &meter);
             let transfer_id = &transfer_id;
             jobs.push(async move {
                 let _slot = slots.acquire().await;
-                let sent = send_file(conn, transfer_id, &item, source, &stop, meter).await;
+                let sent = send_file(conn, transfer_id, &item, want, source, &stop, meter).await;
                 (item.id, sent.is_ok())
             });
         }
@@ -251,10 +258,14 @@ impl Run<'_> {
         let deadline = sleep(LAST_WORD);
         tokio::pin!(deadline);
         let cancel = self.cancel.clone();
+        let (conn, routes) = (self.conn, self.routes);
+        let lost = lost(conn, |path| routes.payload_on(path));
+        tokio::pin!(lost);
         let error = loop {
             let stopping = ledger.cancelled;
             tokio::select! {
                 biased;
+                error = &mut lost => break Some(error),
                 heard = self.word() => match heard {
                     Ok(Some(results)) => {
                         ledger.results = results;
@@ -353,13 +364,11 @@ impl Drop for Unfinished {
     }
 }
 
-/// The file could not be sent whole.
-struct NotSent;
-
 async fn send_file(
     conn: &Connection,
     transfer_id: &str,
     item: &Item,
+    want: &AcceptItem,
     source: Option<Source>,
     stop: &control::Cancel,
     meter: &Meter,
@@ -368,20 +377,30 @@ async fn send_file(
     let sending = async {
         let opened = conn.open_uni().await.map_err(|_| NotSent)?;
         let out = stream.0.insert(opened);
-        // Sent first: the receiver learns from a short stream which file it
-        // will not get (§7.6).
-        //
-        // shortcut: always from the start, also when `accept` asked for a
-        // rest; send the rest once partial files are resumed over v2.
+        let prefix = want.prefix_blake3.as_deref();
+        let start = match &source {
+            Some(source) => Start::find(source, want.offset.unwrap_or(0), prefix).await,
+            None => Err(NotSent),
+        };
+        let offset = start.as_ref().map_or(0, |start| start.offset);
+        let body_len = item.size.map(|size| size - offset);
+        // Sent also for a source that failed: the receiver learns from a short
+        // stream which file it will not get (§7.6).
         let header = DataHeader {
             mode: Mode::Whole,
             transfer_id: transfer_id.to_owned(),
             item_id: item.id.clone(),
-            offset: 0,
-            body_len: item.size,
+            offset,
+            body_len,
         };
         out.write_all(&header.encode()).await.map_err(|_| NotSent)?;
-        let sent = send_body(out, item.size, source, meter).await;
+        let sent = match start {
+            Ok(start) => {
+                meter.resumed(offset);
+                send_body(out, body_len, start, meter).await
+            }
+            Err(not_sent) => Err(not_sent),
+        };
         // Also after a source that failed: ended, not reset.
         out.finish().map_err(|_| NotSent)?;
         sent
@@ -399,12 +418,10 @@ async fn send_file(
 async fn send_body(
     out: &mut SendStream,
     size: Option<u64>,
-    source: Option<Source>,
+    start: Start,
     meter: &Meter,
 ) -> Result<(), NotSent> {
-    let source = source.ok_or(NotSent)?;
-    let mut reader = source.open().await.map_err(|_| NotSent)?;
-    let mut hasher = blake3::Hasher::new();
+    let (mut reader, mut hasher) = (start.reader, start.hasher);
     let mut sent = 0u64;
     loop {
         let mut chunk = bytes::BytesMut::with_capacity(CHUNK);

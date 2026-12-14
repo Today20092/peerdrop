@@ -581,6 +581,33 @@ fn a_home_of_an_earlier_version_becomes_private() {
 }
 
 #[test]
+fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let near = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    let away = format!(
+        "{}?m=push&a=192.0.2.7%3A4000",
+        near.split('?').next().unwrap()
+    );
+    std::fs::write(b.path("away.link"), away).unwrap();
+    let send = ["send", "a.txt", "--route", "local_only", "--to"];
+    let sent = b.run(&[&send[..], &["away.link", "--id", "job", "--protocol", "2"]].concat());
+    for (code, reply) in [sent, b.run(&["retry", "job"])] {
+        assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+    }
+    let (code, reply) = b.run(&[&send[..], &["peer.link"]].concat());
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+    assert_eq!(
+        b.run(&["send", "a.txt", "--route", "fast", "--to", "peer.link"])
+            .0,
+        2
+    );
+}
+
+#[test]
 fn a_revoked_token_and_a_wrong_command_say_what_to_do() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&[]);

@@ -82,28 +82,33 @@ def pushes(**limits):
 # --- The script connects
 
 
-def hello(caps=(), limits=None, policy="auto", **more):
+def hello(caps=(), limits=None, policy="auto", on="a", **more):
     """As a richer peer, which needs a challenge and one more limit, when `caps` says so."""
     more |= {"challenge": "5f" * 32} if "token" in caps else {}
     limits = LIMITS | (limits or {}) | ({"max_concurrent_transfers": 4} if "multi_transfer" in caps else {})
-    return say("hello", **({"protocol": 2} | more), capabilities=list(caps), limits=limits, route_policy=policy)
+    return say("hello", on, **({"protocol": 2} | more), capabilities=list(caps), limits=limits, route_policy=policy)
 
 
-def greeted():
+def greeted(on="a"):
     # An acceptor keeps its labels to itself (§4.1).
-    return hear("hello", protocol=2, capabilities="*", limits="*", route_policy="auto", **NO_LABELS)
+    return hear("hello", on, protocol=2, capabilities="*", limits="*", route_policy="auto", **NO_LABELS)
 
 
-def meet(**kw):
-    return [connect(), hello(**kw), greeted()]
+def meet(on="a", **kw):
+    return [connect(on), hello(on=on, **kw), greeted(on)]
 
 
-def offer(*items, t="t1", **more):
-    return say("offer", transfer_id=t, items=list(items), **more)
+def offer(*items, t="t1", on="a", **more):
+    return say("offer", on, transfer_id=t, items=list(items), **more)
 
 
-def accept(*ids, t="t1"):
-    return hear("accept", transfer_id=t, items=[{"id": i, "offset": None} for i in ids])
+def accept(*ids, t="t1", on="a"):
+    return hear("accept", on, transfer_id=t, items=[{"id": i, "offset": None} for i in ids])
+
+
+def rest(id, content, length, t="t2", on="a2"):
+    """The receiver asks for what follows the first `length` bytes."""
+    return hear("accept", on, transfer_id=t, items=[{"id": id, "offset": length, "prefix_blake3": {"$digest_of": content, "length": length}}])
 
 
 def cancel(t="t1", reason="user_cancelled", **more):
@@ -136,7 +141,7 @@ acceptor("a_proof_is_never_ignored", "§4.3", meet(caps=["token"]), offer(A, aut
 acceptor("a_file_over_the_senders_own_cap", "§4.5", meet(limits={"max_file_bytes": 4}), offer(A), decline("too_large", transfer_id="t1"), {"asked": 0})
 acceptor("more_items_than_the_limit", "§4.5", meet(limits={"max_items_per_page": 1}), offer(A, B), BROKEN, {"asked": 0})
 acceptor("a_transfer_id_used_twice", "§4.2", meet(), offer(A), decline("user_declined"), offer(A), BROKEN, {"asked": 1}, person="no")
-acceptor("a_policy_this_peer_cannot_keep", "§5.2", connect(), hello(policy="private_only"), decline("route_policy", transfer_id=None))
+acceptor("a_sender_that_allows_only_private_relays", "§5.2", meet(policy="private_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_sender_that_stays_on_the_local_network", "§5.2", meet(policy="local_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_sender_that_wants_no_relayed_bytes", "§5.2", meet(policy="direct_only"), offer(A), accept("1"), stream("1"), complete(_1="saved"), IN_A)
 acceptor("a_probe_shows_nothing_to_strangers", "§10.2", connect(), say("probe"), hear("refused", reason="not_discoverable"))
@@ -163,7 +168,7 @@ acceptor(
     stream("1"), complete(_1="saved"), IN_A,
 )  # fmt: skip
 acceptor("a_second_stream_for_one_file", "§7.1", meet(), offer(A, B), accept("1", "2"), stream("1"), {"has_file": {"a.txt": TEXT}}, stream("1", end="open"), stopped(), stream("2"), complete(_1="saved", _2="saved"))
-acceptor("a_sender_that_cannot_go_on", "§7.6", meet(), offer(A, file("2", "big", 300_000)), accept("1", "2"), stream("2", BIG, send=200_000), stream("1"), complete(_1="saved", _2=NOT_RECEIVED), IN_A, {"unfinished": 0})
+acceptor("a_sender_that_cannot_go_on", "§7.6", meet(), offer(A, file("2", "big", 300_000)), accept("1", "2"), stream("2", BIG, send=200_000), stream("1"), complete(_1="saved", _2=NOT_RECEIVED), IN_A)
 acceptor("a_file_that_never_comes", "§3.4", meet(), offer(A, B), accept("1", "2"), stream("1"), {"silence": 60}, complete(_1="saved", _2=NOT_RECEIVED), IN_A)
 
 # Cancel (§6.7).
@@ -171,6 +176,29 @@ acceptor("a_cancel_before_the_answer_is_not_answered", "§6.7", meet(), offer(A)
 acceptor("a_sender_cancels", "§6.7", meet(), offer(A, file("2", "big", 300_000)), accept("1", "2"), stream("1"), {"has_file": {"a.txt": TEXT}}, stream("2", BIG, send=200_000, end="open"), {"unfinished": 1}, cancel(), complete(_1="saved", _2="cancelled"), IN_A, {"unfinished": 0})
 acceptor("a_receiver_cancels", "§6.7", meet(), offer(file("1", "big", 300_000)), accept("1"), stream("1", BIG, send=200_000, end="open"), {"unfinished": 1}, {"person": "cancels"}, hear("cancel", transfer_id="t1", reason="user_cancelled", item_ids=None), complete(_1="cancelled"), NOTHING, {"unfinished": 0})
 acceptor("a_cancel_after_the_results", "§6.7", meet(), offer(A), accept("1"), stream("1"), complete(_1="saved"), cancel(), hang_up(), IN_A)
+
+# Going on after a cut (§7.2), and what is remembered of a delivery (§9.4).
+D = {"delivery_id": "d1"}
+CUT_FILE = file("1", "big", 300_000)
+CUT = [*meet(), offer(CUT_FILE, **D), accept("1"), stream("1", BIG, send=250_000, end="open"), {"unfinished": 1}, hang_up()]
+IN_BIG = files(big=BIG)
+acceptor("a_cut_file_goes_on_where_it_stopped", "§7.2", CUT, {"restart": True}, meet("a2"), offer(CUT_FILE, t="t2", on="a2", **D), rest("1", BIG, "$offset"), stream("1", BIG, t="t2", on="a2", offset="$offset"), complete(t="t2", on="a2", _1="saved"), IN_BIG, {"unfinished": 0})
+acceptor("a_sender_may_start_over_instead_of_going_on", "§7.2", CUT, meet("a2"), offer(CUT_FILE, t="t2", on="a2", **D), rest("1", BIG, "$offset"), stream("1", BIG, t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), IN_BIG, {"unfinished": 0})
+acceptor("another_peer_never_hears_of_a_part", "§7.2", CUT, meet("b"), offer(CUT_FILE, t="t2", on="b", **D), accept("1", t="t2", on="b"))
+acceptor("a_part_of_another_delivery_is_not_used", "§7.2", CUT, meet("a2"), offer(CUT_FILE, t="t2", on="a2", delivery_id="d2"), accept("1", t="t2", on="a2"))
+acceptor("a_part_of_a_forgotten_delivery_is_not_used", "§7.2", CUT, {"restart": True}, {"forget": True}, meet("a2"), offer(CUT_FILE, t="t2", on="a2", **D), accept("1", t="t2", on="a2"), stream("1", BIG, t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), IN_BIG)
+
+SAVED = [*meet(), offer(A, **D), accept("1"), stream("1"), complete(_1="saved"), hang_up(), {"restart": True}]
+WHOLE = {"$digest_of": TEXT, "length": 5}
+PROVE = rest("1", TEXT, 5)
+acceptor("a_saved_file_with_its_digest_is_known", "§9.4", SAVED, meet("a2"), offer(file("1", "a.txt", blake3=WHOLE), t="t2", on="a2", **D), complete(t="t2", on="a2", _1="saved"), IN_A, {"file_count": 1})
+acceptor("a_saved_file_is_proved_without_its_bytes", "§9.4", SAVED, meet("a2"), offer(A, t="t2", on="a2", **D), PROVE, stream("1", t="t2", on="a2", offset=5), complete(t="t2", on="a2", _1="saved"), {"file_count": 1}, IN_A)
+acceptor("a_saved_file_is_proved_by_sending_it_all", "§9.4", SAVED, meet("a2"), offer(A, t="t2", on="a2", **D), PROVE, stream("1", t="t2", on="a2"), complete(t="t2", on="a2", _1="saved"), {"file_count": 1}, IN_A)
+acceptor("an_edited_file_never_gets_the_old_receipt", "§9.4", SAVED, meet("a2"), offer(A, t="t2", on="a2", **D), PROVE, stream("1", {"text": "hellO"}, t="t2", on="a2"), complete(t="t2", on="a2", _1=end("failed", "hash_mismatch")), {"file_count": 1}, IN_A)
+acceptor("a_changed_item_is_another_delivery", "§9.4", SAVED, meet("a2"), offer(file("1", "a.txt", 6), t="t2", on="a2", **D), decline("delivery_conflict", "a2", transfer_id="t2"), offer(file("1", "a.txt", modified_ms=1), t="t3", on="a2", **D), decline("delivery_conflict", "a2"), offer(file("1", "a.txt", blake3="00" * 32), t="t4", on="a2", **D), decline("delivery_conflict", "a2"), offer(A, B, t="t5", on="a2", **D), decline("delivery_conflict", "a2"), IN_A)
+PIPE = {"id": "1", "kind": "file", "path": "a.txt", "seekable": False}
+acceptor("a_saved_pipe_cannot_be_proved", "§9.4", meet(), offer(PIPE, **D), accept("1"), stream("1", body_len="unknown"), complete(_1="saved"), hang_up(), meet("a2"), offer(PIPE, t="t2", on="a2", **D), decline("delivery_conflict", "a2", transfer_id="t2"), IN_A)
+acceptor("only_the_lost_item_is_sent_again", "§9.4", meet(), offer(A, B, **D), accept("1", "2"), stream("1"), stream("2", send=2), complete(_1="saved", _2=NOT_RECEIVED), hang_up(), meet("a2"), offer(file("1", "a.txt", blake3=WHOLE), B, t="t2", on="a2", **D), hear("accept", "a2", transfer_id="t2", items=[{"id": "2"}]), stream("2", t="t2", on="a2"), complete(t="t2", on="a2", _1="saved", _2="saved"), files(**{"a.txt": TEXT, "b.txt": TEXT}), {"file_count": 2})
 
 DATA = json.loads((FOLDER / "data-v2.json").read_text("utf-8"))
 
@@ -185,8 +213,10 @@ for case in DATA["cases"]:
     known = {"size": case["offered_size"], "blake3": case["offered_blake3"]}
     item = {"id": DATA["item_id"], "kind": "file", "path": "f", **{k: v for k, v in known.items() if v is not None}}
     result = "saved" if case["result"] == "saved" else end("failed", case["result"])
+    # What did arrive of a file whose size is known may wait for the next attempt.
+    may_stay = case["result"] == "not_received" and case["offered_size"] is not None
     kept = {"f": {"hex": case["whole_hex"]}} if result == "saved" else {}
-    acceptor(f"stream_{slug(case['name'])}", "§7.3", meet(), offer(item, t=DATA["transfer_id"]), accept(item["id"], t=DATA["transfer_id"]), {"on": "a", "stream": {"hex": case["stream_hex"]}}, complete(t=DATA["transfer_id"], _1=result), {"files": kept}, {"unfinished": 0})  # fmt: skip
+    acceptor(f"stream_{slug(case['name'])}", "§7.3", meet(), offer(item, t=DATA["transfer_id"]), accept(item["id"], t=DATA["transfer_id"]), {"on": "a", "stream": {"hex": case["stream_hex"]}}, complete(t=DATA["transfer_id"], _1=result), {"files": kept}, *([] if may_stay else [{"unfinished": 0}]))  # fmt: skip
 for case in DATA["bad_headers"]:
     acceptor(f"header_{slug(case['name'])}", "§7.1", meet(), offer(A, t=DATA["transfer_id"]), accept("1", t=DATA["transfer_id"]), {"on": "a", "stream": {"hex": case["stream_hex"]}}, BROKEN, NOTHING)  # fmt: skip
 
@@ -231,6 +261,8 @@ initiator("a_meeting_shows_no_labels", "§4.1", {"start": {"send": ["a.txt"], "l
 initiator("a_receiver_that_stays_on_the_local_network", "§5.2", start(hello(policy="local_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
 initiator("a_receiver_that_wants_no_relayed_bytes", "§5.2", start(hello(policy="direct_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
 initiator("a_receiver_may_ask_for_the_rest", "§7.2", start(), offered(), yes({"id": "$i", "offset": 3, "prefix_blake3": {"$digest_of": TEXT, "length": 3}}), get(offset=3, or_whole=True), told("saved"), DONE, report("saved"))
+initiator("a_receiver_may_ask_only_for_the_digest", "§9.4", start(), offered(), yes({"id": "$i", "offset": 5, "prefix_blake3": {"$digest_of": TEXT, "length": 5}}), get(offset=5, or_whole=True), told("saved"), DONE, report("saved"))
+initiator("a_receiver_whose_part_is_damaged", "§7.2", start(), offered(), yes({"id": "$i", "offset": 3, "prefix_blake3": "00" * 32}), get(), told("saved"), DONE, report("saved"))
 initiator("a_receiver_leaves_one_out", "§6.4", start(send=["a.txt", "big"]), hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "a.txt"}, {"id": "$j", "path": "big"}]), yes(), get(), say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}, {"id": "$j", "status": "skipped"}]), DONE, {"report": {"items": {"a.txt": "saved", "big": "skipped"}}})  # fmt: skip
 initiator("progress_is_only_advice", "§6.6", start(), offered(), say("progress", transfer_id="$t", phase="waiting_consent"), yes(), say("progress", transfer_id="$t", items=[{"id": "$i", "phase": "committing", "bytes_done": 5}]), get(), told("saved"), DONE, report("saved"))
 initiator("complete_may_answer_an_offer", "§9.4", start(), offered(), told("saved"), DONE, report("saved"))
@@ -248,7 +280,7 @@ initiator("no_answer_to_the_offer", "§6.8", start(), offered(), hang_up(), NO)
 for reason, means in [("user_declined", "user_declined"), ("manifest_invalid", "manifest_invalid"), ("gremlins", "internal")]:
     initiator(f"a_decline_{reason}", "§6.4", start(), offered(), say("decline", transfer_id="$t", reason=reason), DONE, report("not_delivered", declined=means))
 initiator("a_declined_hello", "§4.1", start(say("decline", reason="busy")), DONE, report("not_delivered", declined="busy"))
-initiator("a_receiver_whose_policy_this_peer_cannot_keep", "§5.2", start(hello(policy="private_only")), DONE, NO)
+initiator("a_receiver_that_allows_only_private_relays", "§5.2", start(hello(policy="private_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
 initiator("a_file_over_the_receivers_cap", "§4.5", start(hello(limits={"max_file_bytes": 4})), DONE, report("not_delivered", declined="too_large"))
 initiator("more_files_than_the_receiver_lists", "§4.5", start(hello(limits={"max_items_per_page": 1}), send=["a.txt", "big"]), DONE, {"report": {"items": {"a.txt": "not_delivered", "big": "not_delivered"}}})
 
@@ -311,7 +343,7 @@ acceptor(
     "a_use_is_one_delivery", "§8.4",
     meet(caps=["token"]), arrives(delivery_id="d"), hang_up(), {"restart": True},
     # Again, as after a lost receipt: no new use, no second copy, and nobody is asked.
-    meets("a2"), offer(A, auth=prove(), delivery_id="d") | {"on": "a2"}, complete(_1="saved") | {"on": "a2"}, {"on": "a2", "hang_up": True},
+    meets("a2"), offer(file("1", "a.txt", blake3=WHOLE), auth=prove(), delivery_id="d") | {"on": "a2"}, complete(_1="saved") | {"on": "a2"}, {"on": "a2", "hang_up": True},
     # Its use pays for no other files, and for no other delivery or peer.
     meets("a3"), offer(B, auth=prove(), delivery_id="d") | {"on": "a3"}, decline("delivery_conflict", transfer_id="t1") | {"on": "a3"},
     offer(A, t="t2", auth=prove("t2"), delivery_id="e") | {"on": "a3"}, decline("token_used_up", transfer_id="t2") | {"on": "a3"},
@@ -319,5 +351,9 @@ acceptor(
     IN_FOLDER, **pushes(max_uses=1),
 )  # fmt: skip
 acceptor("a_declined_offer_gives_the_use_back", "§8.4", meet(caps=["token"]), offer(A, auth=prove()), {"asked": 1}, cancel(), {"on": "a", "closed": True}, {"person": "yes"}, meets("a2"), arrives(on="a2"), IN_FOLDER, person="waits", **pushes(max_uses=1))
+
+CUT_PUSH = [*meet(caps=["token"]), offer(CUT_FILE, auth=prove(), **D), accept("1"), stream("1", BIG, send=250_000, end="open"), {"unfinished": 1}, hang_up()]
+acceptor("a_cut_push_goes_on_for_the_same_use", "§8.4", CUT_PUSH, {"restart": True}, meets("a2"), offer(CUT_FILE, t="t2", on="a2", auth=prove("t2"), **D), rest("1", BIG, "$offset"), stream("1", BIG, t="t2", on="a2", offset="$offset"), complete(t="t2", on="a2", _1="saved"), files(**{"in/big": BIG}), {"unfinished": 0}, **pushes(max_uses=1))
+acceptor("a_revoked_token_does_not_go_on", "§8.4", CUT_PUSH, {"revoke": "token"}, meets("a2"), offer(CUT_FILE, t="t2", on="a2", auth=prove("t2"), **D), INVALID[1] | {"on": "a2"}, {"asked": 1}, NOTHING, **pushes())
 
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

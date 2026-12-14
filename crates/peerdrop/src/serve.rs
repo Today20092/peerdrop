@@ -64,16 +64,14 @@ impl Incoming {
     }
 }
 
-/// Whether `addr` is a private, link-local or loopback one.
-pub(crate) fn is_local(addr: &iroh::TransportAddr) -> bool {
-    use std::net::IpAddr;
-    let iroh::TransportAddr::Ip(addr) = addr else {
-        return false;
-    };
-    match addr.ip().to_canonical() {
-        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-    }
+/// Whether `addr` is a private, link-local or loopback one. A browser has only
+/// relays.
+#[cfg_attr(target_family = "wasm", expect(unused_variables))]
+pub(crate) fn is_private(addr: &iroh::TransportAddr) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    return matches!(addr, iroh::TransportAddr::Ip(addr) if crate::lan::is_private(addr.ip()));
+    #[cfg(target_family = "wasm")]
+    return false;
 }
 
 /// Sets `nearby` once `conn` has a local path, and never ends. It has to run
@@ -82,6 +80,11 @@ pub(crate) fn is_local(addr: &iroh::TransportAddr) -> bool {
 async fn watch_paths(conn: &Connection, nearby: &watch::Sender<bool>) {
     use n0_future::StreamExt;
     let mut events = conn.path_events();
+    let is_local = match conn.alpn() == v2::ALPN {
+        // v2 also wants the address to be on a network of this device (v2 §9.1).
+        true => v2::route::is_local,
+        false => is_private,
+    };
     let open = || conn.paths().iter().any(|path| is_local(path.remote_addr()));
     let mut found = open();
     while !found {
@@ -162,7 +165,7 @@ const PER_PEER: usize = 8;
 /// Serves the connections an endpoint accepts on [`ALPN`](crate::ALPN) or
 /// [`v2::ALPN`], held to the caps of §3.5. Clones share them.
 #[derive(Clone, Default)]
-pub struct Server(Arc<Mutex<Vec<Served>>>);
+pub struct Server(Arc<Mutex<Vec<Served>>>, v2::route::Ours);
 
 impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -178,6 +181,12 @@ struct Served {
 }
 
 impl Server {
+    /// For an endpoint that keeps to `route`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn on(route: v2::route::Ours) -> Self {
+        Self(Arc::default(), route)
+    }
+
     /// Serves one connection to its end. `me` is this endpoint's own id.
     pub async fn serve(&self, conn: Connection, me: &str, host: &dyn Host) -> Result<(), Error> {
         let Some(slot) = self.take(&conn) else {
@@ -187,7 +196,7 @@ impl Server {
         let (found, nearby) = watch::channel(false);
         let serving = async {
             if conn.alpn() == v2::ALPN {
-                return v2::serve::serve(conn.clone(), me, host, &slot.known, nearby).await;
+                return v2::serve::serve(conn.clone(), me, host, &slot.known, nearby, self.1).await;
             }
             serve_known(conn.clone(), me, host, &slot.known, nearby).await
         };

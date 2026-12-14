@@ -72,6 +72,99 @@ fn local_name(part: &str) -> String {
     name
 }
 
+#[cfg(not(target_family = "wasm"))]
+/// `name`, or "name (2).txt" and so on for a higher `n`.
+pub(crate) fn numbered(name: &str, n: usize) -> String {
+    if n == 1 {
+        return name.to_owned();
+    }
+    let dot = name.rfind('.').filter(|dot| *dot > 0);
+    let (stem, extension) = name.split_at(dot.unwrap_or(name.len()));
+    format!("{stem} ({n}){extension}")
+}
+
+/// Two names that some system takes for one have one fold: case and Unicode
+/// form do not count. It finds more pairs than any system does, which costs
+/// no more than a number in a name.
+#[cfg(not(target_family = "wasm"))]
+#[must_use]
+pub fn fold(name: &str) -> String {
+    let nfd = icu_normalizer::DecomposingNormalizerBorrowed::new_nfd();
+    // Upper case first: `\u{3c3}` and `\u{3c2}` meet there, as on NTFS.
+    let same = nfd.normalize(name).to_uppercase().to_lowercase();
+    nfd.normalize(&same).into_owned()
+}
+
+/// The longest path other programs here can open, as [`units`], and the
+/// longest of a folder.
+const MAX_FILE: usize = if cfg!(windows) {
+    259
+} else if cfg!(target_vendor = "apple") {
+    1023
+} else {
+    4095
+};
+const MAX_FOLDER: usize = if cfg!(windows) { 247 } else { MAX_FILE };
+/// For the slash, and " (9999)" on a taken name. Kept free also for a name
+/// that is not taken: otherwise a failure would tell the sender that it is.
+const SPARE: usize = 8;
+
+fn units(text: &str) -> usize {
+    if cfg!(windows) {
+        text.encode_utf16().count()
+    } else {
+        text.len()
+    }
+}
+
+/// Makes `parts` fit below the folder `root`, by a shorter file name if that
+/// helps. `None` when the folders alone are too long.
+#[must_use]
+pub fn fit(root: &str, mut parts: Vec<String>, file: bool) -> Option<Vec<String>> {
+    // The prefix is ours: other programs get the path without it.
+    let root = match root.strip_prefix(r"\\?\UNC\") {
+        Some(share) => units(share) + 2,
+        None => units(root.strip_prefix(r"\\?\").unwrap_or(root)),
+    };
+    let name = if file { parts.pop()? } else { String::new() };
+    let folders = root + parts.iter().map(|p| units(p) + SPARE).sum::<usize>();
+    if folders > MAX_FOLDER {
+        return None;
+    }
+    if file {
+        let room = MAX_FILE.checked_sub(folders + SPARE)?;
+        parts.push(shortened(name, room, units)?);
+    }
+    Some(parts)
+}
+
+/// `name` cut to `most`, with a short extension kept so the file still opens.
+fn shortened(mut name: String, most: usize, units: fn(&str) -> usize) -> Option<String> {
+    if units(&name) <= most {
+        return Some(name);
+    }
+    let dot = name.rfind('.').filter(|dot| *dot > 0);
+    let extension = dot.map(|dot| name.split_off(dot)).unwrap_or_default();
+    let extension = if extension.len() <= 16 {
+        extension
+    } else {
+        String::new()
+    };
+    let most = most.checked_sub(units(&extension))?;
+    while units(&name) > most {
+        name.pop();
+    }
+    if name.is_empty() {
+        return None;
+    }
+    if extension.is_empty() {
+        let kept = name.trim_end_matches(['.', ' ']).len();
+        name.truncate(kept);
+    }
+    name.push_str(&extension);
+    (!name.is_empty()).then_some(name)
+}
+
 /// `text` from another peer, fit to show: no control or invisible characters,
 /// and at most 64 characters.
 #[must_use]
@@ -94,6 +187,30 @@ fn is_hidden(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_fits_where_it_goes() {
+        let all = include_str!("../../../docs/protocol/fixtures/paths-v2.json");
+        let all: serde_json::Value = serde_json::from_str(all).unwrap();
+        let fitted = |case: &serde_json::Value| {
+            let [root, path] = ["root", "path"].map(|key| case[key].as_str().unwrap());
+            let parts = local_parts(path).unwrap();
+            for root in [root.to_owned(), format!(r"\\?\{root}")] {
+                if let Some(parts) = fit(&root, parts.clone(), true) {
+                    let whole = format!(r"{}\{}", case["root"].as_str().unwrap(), parts.join(r"\"));
+                    assert!(units(&whole) <= 259, "{whole}");
+                }
+            }
+            fit(root, parts.clone(), true).is_some_and(|fitted| fitted == parts)
+        };
+        for case in all["windows_fits"].as_array().unwrap() {
+            assert!(fitted(case), "{case}");
+        }
+        for case in all["windows_too_long"].as_array().unwrap() {
+            assert!(!fitted(case), "{case}");
+        }
+    }
 
     #[test]
     fn local_names_open_on_every_system() {

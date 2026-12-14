@@ -20,7 +20,7 @@ description: Send files directly to another machine, or fetch or receive them, w
 1. `peerdrop send ./report.pdf ./photos --to inbox.secret`
 2. Done when `state` is `arrived`: the receiver has checked and saved every item. An item is one file, text or empty folder. Anything else is not delivered.
 
-Add `--local` when the transfer must stay on this network: it goes straight to the addresses in the link, with no relay. `fetch` and `serve` have it too.
+Add `--local` when the transfer must stay on this network: it goes straight to the addresses in the link, with no relay. A link can name a VPN address: `--route local_only` refuses that too. `--route direct_only` allows other networks but never a relay. `fetch` and `serve` have both options.
 
 The command blocks until the end, up to `--timeout` (1h). Run it once and wait. If your shell stops commands sooner, give a shorter time, such as `--timeout 9m`, and go on with `retry`.
 
@@ -37,6 +37,7 @@ Every transfer has an `id`. Go on with that id and do not start a new transfer: 
 | --- | --- |
 | `connection_lost`, `timeout`, `items_failed` | `peerdrop retry ID`. `resumed_bytes` is what was there already |
 | `unconfirmed`, or your own process died before it answered | `peerdrop check ID`: it asks the receiver and sends nothing. `arrived` is the end. If `next` then offers `--accept-copy`, the receiver may already have the files: ask the user before you run it |
+| `no_route` | The `--route` of one side allows no way between the two. Tell the user; do not choose a wider route yourself |
 | `source_changed`, `delivery_gone`, `delivery_conflict` | The content is another one now. Start a new transfer, and say so to the user |
 | `token_invalid`, `token_expired`, `token_used_up` | The permission is over. Ask its owner for a new link, then start a new transfer with it; trying again cannot help |
 | `user_declined` | A person said no. Stop and report it |

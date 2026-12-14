@@ -406,7 +406,7 @@ impl Drop for Unfinished {
 }
 
 /// The file could not be sent whole. The receiver learns it from the reset.
-struct NotSent;
+pub(crate) struct NotSent;
 
 async fn send_file(
     conn: &Connection,
@@ -422,19 +422,13 @@ async fn send_file(
     let mut stream = Unfinished(Some(opened));
     let sending = async {
         let source = source.ok_or(NotSent)?;
-        let mut reader = source.open().await.map_err(|_| NotSent)?;
-        let mut hasher = blake3::Hasher::new();
-        let mut offset = want.offset.unwrap_or(0);
-        if offset > 0 {
-            let same = hash_prefix(&mut reader, &mut hasher, offset).await?
-                && want.prefix_blake3.as_deref() == Some(hasher.finalize().to_hex().as_str());
-            if !same {
-                // The source or the kept part changed: send it all (§3.2).
-                reader = source.open().await.map_err(|_| NotSent)?;
-                hasher.reset();
-                offset = 0;
-            }
-        }
+        let prefix = want.prefix_blake3.as_deref();
+        let start = Start::find(&source, want.offset.unwrap_or(0), prefix).await?;
+        let Start {
+            mut reader,
+            mut hasher,
+            offset,
+        } = start;
         let out = stream.0.as_mut().ok_or(NotSent)?;
         let body = item.size.map(|size| size - offset);
         let header = DataHeader {
@@ -480,6 +474,45 @@ async fn send_file(
     // Finished: dropping it now must not reset it.
     stream.0.take();
     Ok(())
+}
+
+/// A source, open where its stream begins.
+pub(crate) struct Start {
+    pub(crate) reader: SourceReader,
+    /// Fed with the bytes before `offset`.
+    pub(crate) hasher: blake3::Hasher,
+    pub(crate) offset: u64,
+}
+
+impl Start {
+    /// Behind the first `offset` bytes if their digest is `prefix`, else at
+    /// the beginning: the source or the kept part changed (§3.2).
+    pub(crate) async fn find(
+        source: &Source,
+        offset: u64,
+        prefix: Option<&str>,
+    ) -> Result<Self, NotSent> {
+        let mut reader = source.open().await.map_err(|_| NotSent)?;
+        let mut hasher = blake3::Hasher::new();
+        if offset > 0 {
+            let same = hash_prefix(&mut reader, &mut hasher, offset).await?
+                && prefix == Some(hasher.finalize().to_hex().as_str());
+            if !same {
+                reader = source.open().await.map_err(|_| NotSent)?;
+                hasher.reset();
+                return Ok(Self {
+                    reader,
+                    hasher,
+                    offset: 0,
+                });
+            }
+        }
+        Ok(Self {
+            reader,
+            hasher,
+            offset,
+        })
+    }
 }
 
 /// Feeds the first `len` bytes to `hasher`; false when the source is shorter.
