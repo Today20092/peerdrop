@@ -70,8 +70,11 @@ class Adapter:
     async def revoke(self, token):
         self.peer.revoke(rules.token_id(rules.token_secret(token)))
 
-    async def cancel(self, delivery_id):
-        self.peer.cancel()
+    async def cancel(self, delivery_id, item_ids):
+        self.peer.cancel_items(item_ids) if item_ids else self.peer.cancel()
+
+    async def pause(self, delivery_id, item_ids):
+        self.peer.pause(item_ids)
 
     async def unfinished(self):
         return unfinished(self.inbox)

@@ -120,7 +120,12 @@ class Adapter:
     async def revoke(self, token):
         await self.command("token", "revoke", rules.token_id(rules.token_secret(token)))
 
-    async def cancel(self, delivery_id):
+    async def pause(self, delivery_id, item_ids):
+        raise Unsupported("the `peerdrop` command cannot pause")
+
+    async def cancel(self, delivery_id, item_ids):
+        if item_ids:
+            raise Unsupported("`peerdrop cancel` stops a transfer as a whole")
         self.tasks.append(asyncio.create_task(self.command("cancel", delivery_id or self.sent)))
 
     async def unfinished(self):

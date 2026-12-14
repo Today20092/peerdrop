@@ -20,7 +20,7 @@ use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow};
 use crate::counted::Counted;
 use crate::delivery::{Key, Record, Reservation, Side};
 use crate::receive::{Destination, ReceiveReport, Received};
-use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path, stopped};
+use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path, revoked};
 use crate::token::{Operation, Token};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
 
@@ -108,6 +108,10 @@ impl Here {
         for (item, plain) in offer.items.iter().zip(offered) {
             let result = known.result(&item.id).filter(|r| r.arrived());
             let Some(result) = result else {
+                if known.dropped(&item.id) {
+                    let result = ItemResult::new(&item.id, Status::Cancelled);
+                    here.settled.insert(item.id.clone(), result);
+                }
                 continue;
             };
             let digest = known.digest(&item.id);
@@ -317,6 +321,7 @@ impl Serving<'_> {
             Some(accepted) => (accepted.cancel.clone(), accepted.events.clone()),
             None => (Cancel::never(), Events::default()),
         };
+        // What the host stops, and the end of the token.
         let canceller = Canceller::default();
         let told = events.clone();
         let running = Run {
@@ -336,12 +341,18 @@ impl Serving<'_> {
         }
         .go();
         let until_stopped = async {
-            tokio::pin!(running);
-            tokio::select! {
-                outcome = &mut running => outcome,
-                () = stopped(&state, token_id.as_deref(), &cancel) => {
-                    canceller.cancel();
-                    running.await
+            let revoked = revoked(&state, token_id.as_deref());
+            tokio::pin!(running, revoked);
+            let (mut seen, mut over) = (0, false);
+            loop {
+                tokio::select! {
+                    biased;
+                    stop = cancel.next(&mut seen) => canceller.stop((*stop).clone()),
+                    () = &mut revoked, if !over => {
+                        over = true;
+                        canceller.cancel();
+                    }
+                    outcome = &mut running => break outcome,
                 }
             }
         };
@@ -392,7 +403,7 @@ impl Serving<'_> {
             sender: negotiated.labels().into(),
             delivery_id: offer.delivery().to_owned(),
             items: take.clone(),
-            already_here: here.settled.len() + here.prove.len(),
+            already_here: here.settled.values().filter(|r| r.arrived()).count() + here.prove.len(),
             token: token.cloned(),
             met_by_code: self.number.clone(),
             conn: self.conn.clone(),
@@ -454,8 +465,7 @@ impl Serving<'_> {
     ) -> Result<Asked, Error> {
         let state = self.host.state().clone();
         let token = token.map(Token::id);
-        let never = Cancel::never();
-        let revoked = stopped(&state, token.as_deref(), &never);
+        let revoked = revoked(&state, token.as_deref());
         tokio::pin!(revoked);
         let mut asking = self.host.incoming(incoming);
         let patience = n0_future::time::sleep(PROMPT);
@@ -466,7 +476,9 @@ impl Serving<'_> {
                 heard = self.control.hear_short() => match heard {
                     // The offer is dropped, and nothing is answered (§6.7,
                     // rule 4).
-                    Ok(Message::Cancel(c)) if c.transfer_id == offer.transfer_id => {
+                    Ok(Message::Cancel(c))
+                        if c.transfer_id == offer.transfer_id && c.item_ids.is_none() =>
+                    {
                         return Ok(Asked::Withdrawn);
                     }
                     Ok(Message::Progress(p)) if p.transfer_id == offer.transfer_id => {}

@@ -7,16 +7,17 @@ from contextlib import suppress
 
 from iroh import iroh_ffi as iroh
 
-from ..rules import Lost
+from ..rules import Lost, Malformed
 from . import frames
 from .data import read_header
-from .messages import decode
+from .messages import decode, needs
 
 
 class Control:
     def __init__(self, bi):
         self._send, self._recv, self._next = bi.send(), bi.recv(), None
         self.limits = frames.GREETING
+        self.negotiated = None  # until both hellos are over
         self.lists = True  # whether a message with a list may come next (§3.1)
 
     async def say(self, message: dict):
@@ -26,6 +27,27 @@ class Control:
         except iroh.IrohError as e:
             raise Lost from e
 
+    def has(self, capability) -> bool:
+        """Whether both peers have it (§4.3)."""
+        return bool(self.negotiated) and self.negotiated.has(capability)
+
+    async def say_stop(self, transfer, stop):
+        """Says a stop, in as many messages as it takes."""
+        for message in stop.messages(transfer, self.limits):
+            await self.say(message)
+
+    async def advise(self, board) -> bool:
+        """Says what is new on `board`, if it is time. False for a peer that no longer reads:
+        advice must not hold up the deadlines."""
+        with suppress(Lost):  # a connection that is gone says so itself
+            if progress := board.next():
+                try:
+                    async with asyncio.timeout(frames.FIRST_MESSAGE):
+                        await self.say(progress)
+                except TimeoutError:
+                    return False
+        return True
+
     async def _read(self) -> dict:
         def largest():
             return max(self.limits) if self.lists else self.limits.control
@@ -34,7 +56,10 @@ class Control:
             payload = await frames.read_frame(self._recv.read, largest)
         except (iroh.IrohError, EOFError) as e:
             raise Lost from e
-        return decode(payload, self.limits)
+        message = decode(payload, self.limits)
+        if not all(self.has(name) for name in needs(message)):
+            raise Malformed("nobody agreed on this message")
+        return message
 
     async def hear(self, within=None) -> dict:
         """The next message. Safe to cancel and call again: what was read stays."""
@@ -127,10 +152,10 @@ async def race(**works):
         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
-async def stands_still(count, seconds):
-    """Returns once `count()` has been the same for this long."""
+async def stands_still(count, patience):
+    """Returns once `count()` has been the same for `patience()` seconds."""
     last, since = count(), time.monotonic()
-    while time.monotonic() - since < seconds:
+    while time.monotonic() - since < patience():
         await asyncio.sleep(1)
         if (now := count()) != last:
             last, since = now, time.monotonic()

@@ -715,18 +715,20 @@ enum Asked<T> {
 /// Resolves when this side cancels, or when the token is revoked, which also
 /// stops what it started (§3.4).
 pub(crate) async fn stopped(state: &State, token: Option<&str>, cancel: &Cancel) {
-    let revoked = async {
-        let Some(token) = token else {
-            return std::future::pending().await;
-        };
-        // shortcut: asks the store once a second, as another process may have
-        // revoked it; watch the store if that ever costs too much.
-        while !matches!(state.token(token), Ok(None)) {
-            n0_future::time::sleep(Duration::from_secs(1)).await;
-        }
-    };
     tokio::select! {
-        () = revoked => {}
+        () = revoked(state, token) => {}
         () = cancel.cancelled() => {}
+    }
+}
+
+/// Resolves once the token is revoked; never without one.
+pub(crate) async fn revoked(state: &State, token: Option<&str>) {
+    let Some(token) = token else {
+        return std::future::pending().await;
+    };
+    // shortcut: asks the store once a second, as another process may have
+    // revoked it; watch the store if that ever costs too much.
+    while !matches!(state.token(token), Ok(None)) {
+        n0_future::time::sleep(Duration::from_secs(1)).await;
     }
 }

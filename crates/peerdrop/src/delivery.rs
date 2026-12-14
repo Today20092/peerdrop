@@ -11,7 +11,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::state::{Result, State, lock};
 use crate::token::Token;
-use crate::wire::{DeclineReason, DeliveryState, Item, ItemKind, ItemResult};
+use crate::wire::{DeclineReason, DeliveryState, Item, ItemKind, ItemResult, Status};
 
 /// How many ended deliveries are kept, and for how long. One that spent a
 /// limited token's use is kept as long as the token (§3.4).
@@ -61,6 +61,9 @@ struct Kept {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<ItemResult>,
+    /// Cancelled by name (v2 §6.7): no later attempt takes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dropped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -105,6 +108,11 @@ impl Record {
     pub(crate) fn digest(&self, id: &str) -> Option<&str> {
         let kept = self.items.iter().find(|k| k.id == id)?;
         kept.blake3.as_deref()
+    }
+
+    /// Whether the item was cancelled for good.
+    pub(crate) fn dropped(&self, id: &str) -> bool {
+        self.items.iter().any(|k| k.id == id && k.dropped)
     }
 
     fn results(&self) -> Vec<ItemResult> {
@@ -167,6 +175,14 @@ impl Journal {
             kept.blake3 = Some(digest.to_hex().to_string());
         }
         self.note(result)
+    }
+
+    /// Remembers that an item was cancelled for good.
+    pub(crate) fn drop_item(&mut self, id: &str) -> Result<()> {
+        if let Some(kept) = self.record.items.iter_mut().find(|k| k.id == id) {
+            kept.dropped = true;
+        }
+        self.note(&ItemResult::new(id, Status::Cancelled))
     }
 
     /// Takes back an item's arrival: its destination never handed it over.
@@ -379,6 +395,7 @@ impl State {
                             blake3: item.blake3.clone(),
                             id: item.id.clone(),
                             result: None,
+                            dropped: false,
                         })
                         .collect(),
                 }

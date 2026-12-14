@@ -116,7 +116,8 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | --- | --- |
 | Connection open to `hello`, and any stream open to its first message | 30 s |
 | `offer` to `accept` or `decline`: a person decides | 5 min |
-| Hashing of existing bytes on either side, without a `progress` that shows more `bytes_verified` | 5 min |
+| Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
+| The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
 | Data that should arrive but does not | 60 s |
 | No change in any item, whatever `progress` says | 10 min |
 | `cancel` or `pause` to `complete` | 15 s |
@@ -206,7 +207,7 @@ This is the whole v2.0 registry. A capability is **negotiated** if both lists ho
 | Capability | Adds | If it is not negotiated |
 | --- | --- | --- |
 | `multi_transfer` | Several operations over one connection, from both sides (§4.2) | One transfer, then the connection closes |
-| `pause` | `pause`, and `item_ids` in `cancel` (§6.6, §6.7) | Stop sending and keep partial files on your own. `cancel` is for the whole transfer |
+| `pause` | `pause`, and `item_ids` in `cancel` (§6.6, §6.7) | Stop sending and keep partial files on your own. `cancel` is for the whole transfer. To stop some items only, the file sender ends their streams early (§7.6); the receiver stops reading theirs, and `complete` says `"paused"` or `"cancelled"`. To pause everything, close the connection |
 | `bao_ranges` | `ranges`, `range_request` and data streams with mode 1 (§7.4) | Whole files, or the rest of a file after a prefix check (§7.2) |
 | `paged_manifest` | Offers and results over several frames (§6.5) | Everything fits one frame and `max_items_per_page`, or is split over several deliveries |
 | `token` | Access by capability token (§8.2) | A holder stops before `offer` or `fetch` (§4.4) |
@@ -368,7 +369,7 @@ After `offer`, and for a paged offer after its last page, on the same control st
 | --- | --- | --- |
 | **Offered**: no answer yet | `accept`, `decline`, `complete` (§9.4), `progress` | `cancel` for the whole transfer, `progress` |
 | **Accepted** | `progress`, `range_request`, `pause`, `cancel`, `complete` | `progress`, `pause`, `cancel`; opens data streams |
-| **Stopping**: a `pause` or `cancel` of the whole transfer was sent or read | `complete` | – |
+| **Stopping**: a `pause` or `cancel` of the whole transfer was sent or read | `cancel` after a `pause`; `complete` | `cancel` after a `pause` |
 | **Ended**: `decline` or the last page of `complete` was sent or read | – | – |
 
 Messages cross on the way. So each side also takes, without complaint, what the other could send in the state **before**: a `cancel` after its own `complete`, a `progress` after its own `cancel`. It ignores them. Anything else out of order is malformed. A message whose `transfer_id` is not that of its control stream's operation is malformed.
@@ -566,6 +567,7 @@ opt(n) = 0x00 if the field is left out or null, else 0x01 || u64(n)
 5. After `accept`, a file sender MUST NOT tell its user "cancelled" before `complete` arrives. It waits up to 15 s. With no answer, items that it sent in full are unconfirmed, and the rest are cancelled.
 6. A `cancel` that arrives after `complete` was sent changes no result.
 7. A file **receiver** that no longer wants an offer it has not answered sends `decline`, not `cancel`.
+8. **A `cancel` with `item_ids` is final for the delivery** (§9.4): otherwise the next retry would bring the item back. The receiver never takes it again under this `delivery_id`. After a `cancel` of the whole transfer, a retry may bring every item that is not saved.
 
 ### 6.8 `complete` and results
 
@@ -589,7 +591,7 @@ It names every offered item exactly once. A missing, repeated or foreign item is
 | --- | --- |
 | `"saved"` | The item passed every check, has its final name, and its bytes are in durable storage |
 | `"received"` | Every byte arrived and passed the checks, but the receiver cannot see the save, such as a browser download |
-| `"paused"` | Stopped by `pause`. The receiver kept what it can use |
+| `"paused"` | Stopped by `pause`. The receiver kept what it can use. Every peer knows this status, also one without `pause`: the receiver may have stopped the item on its own |
 | `"skipped"` | The receiver left the item out on purpose |
 | `"cancelled"` | Stopped by `cancel` before it was saved |
 | `"failed"` | Not saved. `reason` is required. The fallback for an unknown status |
@@ -942,7 +944,7 @@ The sender answers a request for proof like any other (§7.2). If its file is un
 1. It checks it like any offer, with its token.
 2. One attempt per delivery runs at a time. Another waits, or is declined with `"busy"`.
 3. If nothing is left that it can take, and nothing to prove, it answers `offer` with `complete` at once, and asks nobody. Every sender MUST take `complete` as an answer to `offer`.
-4. Otherwise it goes on with the rest. `accept` leaves out what it has and needs no proof of, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final. If only proofs are missing, it asks nobody.
+4. Otherwise it goes on with the rest. `accept` leaves out what it has and needs no proof of, and `complete` reports those items with their stored result. `"saved"` and `"received"` are final, and so is `"cancelled"` for an item that was cancelled by its `item_ids` (§6.7). If only proofs are missing, it asks nobody.
 
 **When a sender retries by itself:** after a lost connection, or as §6.4 and §6.8 say, with growing waits. It first asks about unconfirmed items (§9.5). If the answer does not settle them, a person decides, with a warning about a second copy. It does not retry what a person declined, cancelled, skipped or paused.
 

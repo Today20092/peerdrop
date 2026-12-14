@@ -109,6 +109,16 @@
       ]
     },
     {
+      "id": "control.told_hashing",
+      "section": "§3.4",
+      "rule": "A receiver waits for a sender that hashes as long as its progress shows more, and no longer",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_sender_that_tells_how_far_it_is_gets_time",
+        "scenario.a_sender_that_tells_nothing_new_gets_none"
+      ]
+    },
+    {
       "id": "control.close_codes",
       "section": "§3.5",
       "rule": "A normal end has code 0, and a protocol error code 1",
@@ -224,7 +234,9 @@
         "scenario.a_fetch_from_a_peer_that_shares_nothing",
         "scenario.a_page_nobody_agreed_on",
         "scenario.a_cancel_of_one_item_nobody_agreed_on",
-        "scenario.an_accept_of_ranges_nobody_agreed_on"
+        "scenario.an_accept_of_ranges_nobody_agreed_on",
+        "scenario.a_pause_nobody_agreed_on",
+        "scenario.a_pause_the_receiver_may_not_send"
       ]
     },
     {
@@ -486,8 +498,32 @@
       "rule": "pause stops items and keeps what arrived. cancel can name items",
       "capability": "pause",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
-      "checks": [],
-      "later": "#23"
+      "checks": [
+        "scenario.one_is_paused_one_cancelled_and_one_saved",
+        "scenario.a_pause_of_it_all_keeps_what_arrived",
+        "scenario.a_cancel_wins_over_an_earlier_pause",
+        "scenario.a_pause_never_brings_back_what_was_cancelled",
+        "scenario.a_cancel_of_it_all_wins_over_a_paused_item",
+        "scenario.a_saved_item_stays_when_it_is_cancelled",
+        "scenario.an_item_is_cancelled_before_its_stream",
+        "scenario.a_receiver_pauses_one",
+        "scenario.a_pause_and_a_cancel_cross",
+        "scenario.a_pause_of_no_items",
+        "scenario.a_cancel_of_no_items",
+        "scenario.a_pause_of_an_item_never_offered",
+        "scenario.a_receiver_pauses_one_of_a_minimal_peer",
+        "scenario.a_receiver_cancels_one_of_a_minimal_peer",
+        "scenario.a_receiver_pauses_all_of_a_minimal_peer",
+        "scenario.the_receiver_pauses_one",
+        "scenario.the_receiver_cancels_one",
+        "scenario.a_sender_pauses_one",
+        "scenario.a_sender_cancels_one",
+        "scenario.a_sender_pauses_it_all",
+        "scenario.a_sender_cancels_what_it_paused",
+        "scenario.a_sender_pauses_one_at_a_minimal_peer",
+        "scenario.a_sender_cancels_one_at_a_minimal_peer",
+        "scenario.a_sender_pauses_all_at_a_minimal_peer"
+      ]
     },
     {
       "id": "cancel.sent",

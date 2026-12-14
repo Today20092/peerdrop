@@ -88,6 +88,9 @@ In every message, check also that no local path of yours is in it (§3.2).
 | `stopped`     | Your receiver stopped the stream that was left `open` last, with this code                                                                                                          |
 | `stop`        | Takes the next data stream and stops it with this code                                                                                                                              |
 | `receive`     | Also `body_len: "unknown"`. `or_whole`: the whole file from `0` is right too. `short`: the header, then a normal end before the file is complete                                    |
+| `person`      | Also `pauses`: your person pauses the whole transfer. `{"pauses": [ids]}` and `{"cancels": [ids]}` stop only these items |
+| `hear`        | Passes over every `progress`, unless it wants one: your peer may send it at any time. `closed` does the same |
+| `silence`     | 40 s is less than the 60 s after which a receiver gives up (§3.4), and twice 40 s is more |
 | `change`      | Writes other content into a file that was offered                                                                                                                                    |
 
 `content` may also be `{"hex": "..."}`. `asked` counts the offers that reached your person.
@@ -161,7 +164,8 @@ A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one o
 | `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox`, and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
 | `answer` | `question`, `accept`, `paths` | The person answers an `asked` event. With `paths`, they take only those |
 | `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token. `labels: false`: a meeting by code. Fields that do not apply are null |
-| `cancel` | `delivery_id` | The person stops the transfer |
+| `cancel` | `delivery_id`, `item_ids` | The person stops the transfer, or only these items if `item_ids` is not null |
+| `pause` | `delivery_id`, `item_ids` | The same, but what arrived is kept |
 | `unfinished` | – | `files` and `bytes` of unfinished files on the disk now |
 | `grant` | `grant`, `target`, `expired`, `max_uses`, `max_total_bytes`, `peer`, `first_peer` | Issues a token, and returns its secret as `token` (`pdt_...`). `grant` is `push` into the folder `target`, or `pull` of the file `target`. The person is still asked about each push. `expired`: its time is over when you answer. The limits are null or false if there are none: uses, bytes, the one peer id, or only the first peer that uses it. Say `unsupported` for a limit that your peer does not have |
 | `revoke` | `token` | Ends that token at once |
