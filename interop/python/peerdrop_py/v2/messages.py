@@ -2,7 +2,7 @@
 malformed as an unknown one (§4.3), so it is not here."""
 
 from ..rules import Malformed, _str
-from . import answers, frames
+from . import answers, frames, meet
 from .hello import hello
 from .offer import manifest_ack, offer
 
@@ -19,6 +19,9 @@ CHECKS = {
     "complete": answers.complete,
     "delivery_check": answers.delivery_check,
     "delivery_status": answers.delivery_status,
+    # Only with an experiment of §11.2. Elsewhere they are out of place.
+    "x-pake-share": meet.share,
+    "x-pake-confirm": meet.confirm,
 }
 
 

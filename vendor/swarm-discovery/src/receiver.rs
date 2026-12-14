@@ -39,6 +39,12 @@ pub async fn receiver(
     }
 }
 
+// Added by PeerDrop: the top bit of the class is mDNS's cache-flush bit
+// (RFC 6762 §10.2), which other responders set.
+fn is_internet(class: DNSClass) -> bool {
+    u16::from(class) & 0x7fff == u16::from(DNSClass::IN)
+}
+
 fn handle_msg(buf: &[u8], service_name: &Name, addr: IpAddr) -> Option<MdnsMsg> {
     let packet = match Message::from_vec(buf) {
         Ok(p) => p,
@@ -77,8 +83,12 @@ fn handle_msg(buf: &[u8], service_name: &Name, addr: IpAddr) -> Option<MdnsMsg> 
 
     let mut peer_ports: BTreeMap<Name, Vec<(u16, String)>> = BTreeMap::new();
     let mut peer_txt: BTreeMap<String, TxtData> = BTreeMap::new();
-    for response in &packet.answers {
-        if response.dns_class != DNSClass::IN {
+    // Changed by PeerDrop: upstream reads services only among the answers and
+    // addresses only among the additionals, as its own sender puts them. Other
+    // DNS-SD responders send them in either section (RFC 6763 §12).
+    let records = || packet.answers.iter().chain(&packet.additionals);
+    for response in records() {
+        if !is_internet(response.dns_class) {
             tracing::trace!(
                 "received mDNS response with wrong class {:?}",
                 response.dns_class
@@ -133,8 +143,8 @@ fn handle_msg(buf: &[u8], service_name: &Name, addr: IpAddr) -> Option<MdnsMsg> 
     }
 
     let mut peer_addrs: BTreeMap<String, Vec<(IpAddr, u16)>> = BTreeMap::new();
-    for additional in &packet.additionals {
-        if additional.dns_class != DNSClass::IN {
+    for additional in records() {
+        if !is_internet(additional.dns_class) {
             tracing::trace!(
                 "received mDNS additional with wrong class {:?}",
                 additional.dns_class
@@ -179,4 +189,48 @@ fn handle_msg(buf: &[u8], service_name: &Name, addr: IpAddr) -> Option<MdnsMsg> 
         ret.insert(peer_id, peer);
     }
     Some(MdnsMsg::Response(ret))
+}
+
+// Added by PeerDrop (see WAFT.md).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hickory_proto::rr::{
+        rdata::{A, PTR, SRV, TXT},
+        Record,
+    };
+
+    #[test]
+    fn reads_what_other_responders_send() {
+        let service = Name::from_str("_peerdrop._udp.local.").unwrap();
+        let name = Name::from_str("abc._peerdrop._udp.local.").unwrap();
+        let host = Name::from_str("abc.local.").unwrap();
+        let ptr = Record::from_rdata(service.clone(), 60, RData::PTR(PTR(name.clone())));
+        let details = [
+            Record::from_rdata(name.clone(), 60, RData::SRV(SRV::new(0, 0, 4433, host.clone()))),
+            Record::from_rdata(name, 60, RData::TXT(TXT::new(vec!["user-data=v=2".into()]))),
+            Record::from_rdata(host, 60, RData::A(A::new(192, 168, 8, 2))),
+        ];
+        // The answer to a question has the details as additionals; an
+        // announcement has everything as answers.
+        for announced in [false, true] {
+            let mut msg = Message::response(0, hickory_proto::op::OpCode::Query);
+            msg.add_answer(ptr.clone());
+            for mut record in details.clone() {
+                record.dns_class = DNSClass::from(0x8001);
+                if announced {
+                    msg.add_answer(record);
+                } else {
+                    msg.add_additional(record);
+                }
+            }
+            let from = IpAddr::from([192, 168, 8, 2]);
+            let read = handle_msg(&msg.to_vec().unwrap(), &service, from);
+            let Some(MdnsMsg::Response(peers)) = read else {
+                panic!("no response");
+            };
+            assert_eq!(peers["abc"].addrs, [(from, 4433)]);
+            assert_eq!(peers["abc"].txt["user-data"].as_deref(), Some("v=2"));
+        }
+    }
 }

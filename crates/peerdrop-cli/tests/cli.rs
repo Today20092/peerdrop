@@ -466,6 +466,45 @@ fn version_2_sends_without_a_token_and_never_drops_one() {
 }
 
 #[test]
+fn a_spoken_code_sends_once_and_only_when_it_is_turned_on() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--inbox", "inbox", "--experimental-code"]);
+    let shown = serve.until("code");
+    let code = shown["code"].as_str().unwrap();
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    std::fs::write(b.path("code"), code.to_uppercase().replace('-', " ")).unwrap();
+    // Without its secret it is the address alone.
+    link(&a, &b, &["--into", "other"]);
+    let link = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    let link = link.split('#').next().unwrap();
+    let to = ["send", "a.txt", "--local", "--to", link];
+    let (exit, reply) = b.run(&[&to[..], &["--experimental-code", code]].concat());
+    let exposed = (2, &"secret_on_command_line".into());
+    assert_eq!((exit, &reply["reason"]), exposed, "{reply}");
+    // Who does not know the code is not even asked about.
+    for protocol in ["1", "2"] {
+        let (_, reply) = b.run(&[&to[..], &["--protocol", protocol]].concat());
+        assert_eq!(reply["reason"], "unauthorized", "{reply}");
+    }
+    let by_code = [&to[..], &["--experimental-code", "code", "--id", "job"]].concat();
+    let sending = b.command(&by_code).stdout(Stdio::piped()).spawn().unwrap();
+    let offer = serve.until("asked");
+    assert_eq!(offer["claims"], "", "nobody is named");
+    assert_eq!(a.run(&["approve", offer["id"].as_str().unwrap()]).0, 0);
+    let (exit, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!(exit, 0, "{reply}");
+    assert_eq!(reply["number"], offer["number"]);
+    assert_eq!(b.run(&["retry", "job"]).1["reason"], "not_repeatable");
+    let (exit, reply) = b.run(&[&to[..], &["--experimental-code", "code"]].concat());
+    assert_ne!(exit, 0, "it works once");
+    assert!(
+        reply["message"].as_str().unwrap().contains("code"),
+        "{reply}"
+    );
+    assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+}
+
+#[test]
 fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&[]);

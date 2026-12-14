@@ -194,6 +194,8 @@ pub struct State {
     pub(crate) reserved: Mutex<HashMap<String, Vec<String>>>,
     /// Held by each paged offer, which can be large (v2 §6.5).
     pub(crate) manifests: Arc<tokio::sync::Semaphore>,
+    /// Held while a guess at a spoken code is counted (v2 §11.2).
+    pub(crate) codes: Mutex<()>,
 }
 
 /// How many paged offers may run at once.
@@ -215,6 +217,7 @@ impl State {
             running: Mutex::default(),
             reserved: Mutex::default(),
             manifests: Arc::new(tokio::sync::Semaphore::new(MANIFESTS)),
+            codes: Mutex::default(),
         };
         // They hold names, so they go also if no large offer ever comes again.
         let _ = crate::v2::prune_manifests(&state);

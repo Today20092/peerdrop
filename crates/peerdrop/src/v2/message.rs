@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use super::frame::code;
 use super::{
-    Accept, Cancel, Complete, Decline, DeliveryCheck, DeliveryStatus, Hello, Offer, Progress,
-    capability,
+    Accept, Cancel, Complete, Decline, DeliveryCheck, DeliveryStatus, Hello, Offer, PakeConfirm,
+    PakeShare, Progress, capability,
 };
 use crate::wire::{MAX_INTEGER, valid_id};
 
@@ -26,6 +26,11 @@ pub enum Message {
     Complete(Complete),
     DeliveryCheck(DeliveryCheck),
     DeliveryStatus(DeliveryStatus),
+    /// Only with an experiment of §11.2. Elsewhere it is out of place.
+    #[serde(rename = "x-pake-share")]
+    PakeShare(PakeShare),
+    #[serde(rename = "x-pake-confirm")]
+    PakeConfirm(PakeConfirm),
 }
 
 /// The receiver holds the first `next_item` items of a paged offer (§6.5).
@@ -115,6 +120,8 @@ impl Message {
             Self::ManifestAck(ack) => ack.valid(),
             Self::DeliveryCheck(check) => check.valid(),
             Self::DeliveryStatus(status) => status.valid(),
+            Self::PakeShare(share) => share.valid(),
+            Self::PakeConfirm(confirm) => confirm.valid(),
         }
     }
 }
