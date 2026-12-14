@@ -1,6 +1,7 @@
 //! The control stream, and what every transfer shares: errors, cancelling and
 //! progress.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use n0_future::StreamExt;
 use tokio::sync::watch;
 
 use crate::state::StateError;
+use crate::v2::PauseReason;
 use crate::wire::{DeclineReason, Frames, Message, WireError};
 
 /// How long a peer may take over a message that needs no person.
@@ -48,6 +50,10 @@ pub enum Error {
     DeliveryGone,
     #[error("cancelled")]
     Cancelled,
+    /// This side paused the whole transfer, and the other peer can only notice
+    /// that the connection ended (v2 §4.3).
+    #[error("paused")]
+    Paused,
     #[error(transparent)]
     State(#[from] StateError),
     #[error("{0}")]
@@ -70,23 +76,104 @@ impl Error {
     }
 }
 
-/// Stops transfers: give each one a [`Cancel`] from here.
+/// How an item is stopped. `Cancel` wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Halt {
+    Pause(PauseReason),
+    Cancel,
+}
+
+/// One wish to stop the whole transfer (`None`), or these items of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stop {
+    pub(crate) halt: Halt,
+    pub(crate) items: Option<BTreeSet<String>>,
+}
+
+/// Every wish so far, in order.
+type Stops = Vec<Arc<Stop>>;
+
+fn cancels_all(stops: &Stops) -> bool {
+    let all = |s: &Arc<Stop>| s.halt == Halt::Cancel && s.items.is_none();
+    stops.iter().any(all)
+}
+
+fn halt_among<'a>(stops: impl Iterator<Item = &'a Arc<Stop>>) -> Option<Halt> {
+    stops
+        .map(|stop| stop.halt)
+        .reduce(|one, other| if one == Halt::Cancel { one } else { other })
+}
+
+fn halt_of(stops: &Stops, id: &str) -> Option<Halt> {
+    let named = |s: &&Arc<Stop>| s.items.as_ref().is_none_or(|ids| ids.contains(id));
+    halt_among(stops.iter().filter(named))
+}
+
+/// Stops transfers, or some of their items: give each transfer a [`Cancel`]
+/// from here.
+///
+/// Only a v2 transfer can be paused, or stopped in part; v1 passes over those
+/// wishes. One that comes before the other peer accepted waits until then. To go
+/// on with what was paused, send those items again with the same `delivery_id`.
 #[derive(Debug, Clone)]
-pub struct Canceller(Arc<watch::Sender<bool>>);
+pub struct Canceller(Arc<watch::Sender<Stops>>);
 
 /// A transfer's side of a [`Canceller`].
 #[derive(Debug, Clone)]
-pub struct Cancel(watch::Receiver<bool>);
+pub struct Cancel(watch::Receiver<Stops>);
 
 impl Default for Canceller {
     fn default() -> Self {
-        Self(Arc::new(watch::channel(false).0))
+        Self(Arc::new(watch::channel(Stops::new()).0))
     }
 }
 
 impl Canceller {
     pub fn cancel(&self) {
-        self.0.send_replace(true);
+        self.add(Halt::Cancel, None);
+    }
+
+    /// Stops these items for good, and deletes what arrived of them. One that
+    /// is saved already stays.
+    pub fn cancel_items(&self, ids: impl IntoIterator<Item = String>) {
+        self.add(Halt::Cancel, Some(ids.into_iter().collect()));
+    }
+
+    /// Stops the transfer, and keeps what arrived.
+    pub fn pause(&self, reason: PauseReason) {
+        self.add(Halt::Pause(reason), None);
+    }
+
+    /// Stops these items, and keeps what arrived of them.
+    pub fn pause_items(&self, ids: impl IntoIterator<Item = String>, reason: PauseReason) {
+        self.add(Halt::Pause(reason), Some(ids.into_iter().collect()));
+    }
+
+    fn add(&self, halt: Halt, items: Option<BTreeSet<String>>) {
+        // No items are not the whole transfer.
+        if items.as_ref().is_none_or(|ids| !ids.is_empty()) {
+            self.stop(Stop { halt, items });
+        }
+    }
+
+    pub(crate) fn stop(&self, stop: Stop) {
+        self.0.send_modify(|stops| stops.push(Arc::new(stop)));
+    }
+
+    /// How this item was stopped, alone or with the whole transfer.
+    pub(crate) fn halt_of(&self, id: &str) -> Option<Halt> {
+        halt_of(&self.0.borrow(), id)
+    }
+
+    /// How this item was stopped by its name.
+    pub(crate) fn halt_by_name(&self, id: &str) -> Option<Halt> {
+        let named = |s: &&Arc<Stop>| s.items.as_ref().is_some_and(|ids| ids.contains(id));
+        halt_among(self.0.borrow().iter().filter(named))
+    }
+
+    /// How the whole transfer was stopped.
+    pub(crate) fn halt(&self) -> Option<Halt> {
+        halt_among(self.0.borrow().iter().filter(|s| s.items.is_none()))
     }
 
     #[must_use]
@@ -99,36 +186,65 @@ impl Cancel {
     /// For a transfer nobody cancels.
     #[must_use]
     pub fn never() -> Self {
-        Self(watch::channel(false).1)
+        Self(watch::channel(Stops::new()).1)
     }
 
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        *self.0.borrow()
+        cancels_all(&self.0.borrow())
     }
 
-    /// Resolves once cancelled; never, if its [`Canceller`] is gone.
+    /// Resolves once all of it is cancelled; never, if its [`Canceller`] is
+    /// gone.
     pub async fn cancelled(&self) {
-        let mut seen = self.0.clone();
-        if seen.wait_for(|c| *c).await.is_err() {
-            std::future::pending::<()>().await;
+        self.until(cancels_all).await;
+    }
+
+    /// Resolves once this item is stopped, alone or with the whole transfer.
+    pub(crate) async fn halted(&self, id: &str) {
+        self.until(|stops| halt_of(stops, id).is_some()).await;
+    }
+
+    /// The wish after the first `seen`, which it counts. Safe to drop and call
+    /// again.
+    pub(crate) async fn next(&self, seen: &mut usize) -> Arc<Stop> {
+        let stops = self.until(|stops| stops.len() > *seen).await;
+        let next = stops[*seen].clone();
+        *seen += 1;
+        next
+    }
+
+    async fn until(&self, ready: impl Fn(&Stops) -> bool) -> Stops {
+        let mut stops = self.0.clone();
+        if let Ok(now) = stops.wait_for(|stops| ready(stops)).await {
+            return now.clone();
         }
+        std::future::pending().await
     }
 }
 
-/// Runs `transfer`, which holds a [`Cancel`] of `canceller`, and cancels it
-/// once `stopped` resolves. It comes boxed, as it is so large that a few nested
-/// ones overflow the main thread's stack, which is 1 MiB on Windows.
+/// Runs `transfer`, which holds a [`Cancel`] of `canceller`. It hears every wish
+/// of `cancel`, and is cancelled once `unpaired` resolves. It comes boxed, as it
+/// is so large that a few nested ones overflow the main thread's stack, which is
+/// 1 MiB on Windows.
 pub(crate) async fn unless<T>(
-    stopped: impl Future<Output = ()>,
+    cancel: &Cancel,
+    unpaired: impl Future<Output = ()>,
     canceller: &Canceller,
     mut transfer: std::pin::Pin<Box<impl Future<Output = T>>>,
 ) -> T {
-    tokio::select! {
-        done = &mut transfer => done,
-        () = stopped => {
-            canceller.cancel();
-            transfer.await
+    tokio::pin!(unpaired);
+    let (mut seen, mut trusted) = (0, true);
+    loop {
+        tokio::select! {
+            // A wish from before the start is there before the transfer looks.
+            biased;
+            stop = cancel.next(&mut seen) => canceller.stop((*stop).clone()),
+            () = &mut unpaired, if trusted => {
+                trusted = false;
+                canceller.cancel();
+            }
+            done = &mut transfer => return done,
         }
     }
 }
@@ -220,6 +336,9 @@ impl Default for Events {
         Self::new(|_| {})
     }
 }
+
+/// Hears a number of bytes while work goes on.
+pub(crate) type Count<'a> = &'a (dyn Fn(u64) + Sync);
 
 /// The bytes that moved, told at most five times a second.
 pub(crate) struct Meter {

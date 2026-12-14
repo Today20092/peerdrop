@@ -2,6 +2,7 @@
 //! that writes its own frames, so it can break the rules.
 #![allow(dead_code, clippy::unwrap_used)]
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -369,6 +370,15 @@ pub async fn fetch(
     session
         .fetch(state, link.token.as_ref(), options, choose)
         .await
+}
+
+/// Keeps the addresses where a `local_only` script can be: not those of a VPN.
+pub fn on_the_lan(mut link: Link) -> Link {
+    link.addrs.retain(|addr| match addr.ip() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    });
+    link
 }
 
 /// Bytes that differ everywhere, so a shifted part is noticed.

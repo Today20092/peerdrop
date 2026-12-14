@@ -60,8 +60,11 @@ class Adapter:
 
         self.tasks.append(asyncio.create_task(work()))
 
-    async def cancel(self, delivery_id):
-        self.peer.cancel()
+    async def cancel(self, delivery_id, item_ids):
+        self.peer.cancel_items(item_ids) if item_ids else self.peer.cancel()
+
+    async def pause(self, delivery_id, item_ids):
+        self.peer.pause(item_ids)
 
     async def unfinished(self):
         return unfinished(self.inbox)

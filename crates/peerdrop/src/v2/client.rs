@@ -154,16 +154,13 @@ impl Session {
         }
         .go();
         let running = Box::pin(follow(&self.conn, &events, running));
-        let stopped = async {
-            let Some((state, peer)) = &self.paired else {
-                return options.cancel.cancelled().await;
-            };
-            tokio::select! {
-                () = options.cancel.cancelled() => {}
-                () = state.unpaired(Some(peer)) => {}
+        let unpaired = async {
+            match &self.paired {
+                Some((state, peer)) => state.unpaired(Some(peer)).await,
+                None => std::future::pending().await,
             }
         };
-        let running = unless(stopped, &canceller, running);
+        let running = unless(&options.cancel, unpaired, &canceller, running);
         let (mut report, path) = alone(&self.conn, running).await;
         report.path = path;
         match &report.error {

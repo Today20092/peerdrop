@@ -8,6 +8,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use super::frame::{Never, code, code_text, objects};
 use super::{Item, Offer};
+use crate::control::Halt;
 use crate::send::SendEnd;
 use crate::wire::{FailReason, ItemResult, Status, WireError, valid_id};
 
@@ -72,10 +73,10 @@ fn results<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<ItemResult>, D::Err
             "received" => Status::Received,
             "skipped" => Status::Skipped,
             "cancelled" => Status::Cancelled,
+            "paused" => Status::Paused,
             // A sender's own conclusion, and a word of `delivery_status`.
             "unconfirmed" | "unknown" => return Err(D::Error::custom("not a result")),
             "failed" if raw.reason.is_none() => return Err(D::Error::missing_field("reason")),
-            // Also `paused`, which this peer never negotiates.
             _ => Status::Failed,
         };
         let failed = status == Status::Failed;
@@ -94,8 +95,8 @@ pub(crate) struct Known<'a> {
     /// `None` when it was not accepted, else whether it was sent whole.
     pub(crate) whole: Option<bool>,
     pub(crate) result: Option<&'a ItemResult>,
-    /// Either side cancelled the transfer.
-    pub(crate) cancelled: bool,
+    /// How either side stopped it.
+    pub(crate) halt: Option<Halt>,
     /// An earlier attempt may have delivered it.
     pub(crate) retry: bool,
 }
@@ -109,6 +110,7 @@ impl Known<'_> {
                 Status::Received => SendEnd::Received,
                 Status::Skipped => SendEnd::Skipped,
                 Status::Cancelled => SendEnd::Cancelled,
+                Status::Paused => SendEnd::Paused,
                 // A stream of unknown length that this side cut short has a
                 // wrong digest, and nothing else is wrong (§7.3).
                 Status::Failed
@@ -130,11 +132,12 @@ impl Known<'_> {
             end,
             SendEnd::NotDelivered | SendEnd::Failed(FailReason::NotReceived)
         );
-        // The reset of a stream can overtake the cancel.
-        if self.cancelled && undelivered {
-            SendEnd::Cancelled
-        } else {
-            end
+        // The reset of a stream can overtake the word that stopped it, and a
+        // peer without `pause` gets no such word.
+        match self.halt.filter(|_| undelivered) {
+            Some(Halt::Cancel) => SendEnd::Cancelled,
+            Some(Halt::Pause(_)) => SendEnd::Paused,
+            None => end,
         }
     }
 }
