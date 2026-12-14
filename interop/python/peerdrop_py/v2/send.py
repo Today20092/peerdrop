@@ -17,11 +17,9 @@ from ..rules import Declined, Lost, Malformed
 from . import answers, capability, frames, hello, meet, pake, route
 from . import link as links
 from .data import Header
-from .negotiated import Negotiated, Unsupported
+from .negotiated import NO_ROUTE, Unsupported, greet
 from .offer import over_a_cap
 from .session import Control, race, refuse_others, stands_still
-
-NO_ROUTE = "no route that both devices allow"
 
 
 async def push(
@@ -46,6 +44,7 @@ async def push(
         "delivery_id": delivery or secrets.token_hex(16), "items": items,
     }  # fmt: skip
     sending = Sending(peer, offer, sources, retry=delivery is not None)
+    sending.paired = peer.trust.paired(link.peer)
     conn = others = None
     closing = frames.DONE
     try:
@@ -121,6 +120,7 @@ class Sending:
         self.transfer = offer["transfer_id"]
         self.conn = self.control = self.declined = self.error = None
         self.code = self.w = self.number = None
+        self.paired = None  # what is kept of the other peer; unpairing it stops this
         self.whole = {}  # each accepted item, and whether it was sent to its end
         self.results = {}
         self.cancelled = False
@@ -131,16 +131,8 @@ class Sending:
         ours = hello.ours(about, self.peer.route_policy)
         if self.code:
             ours = meet.greeting(ours)
-        await self.control.say(ours)
-        theirs = await self.control.hear(frames.FIRST_MESSAGE)
-        if theirs["type"] == "decline" and "transfer_id" not in theirs:
-            raise Declined(theirs["reason"])
-        if theirs["type"] != "hello":
-            raise Malformed("no hello")
-        self.negotiated = Negotiated(self.conn.remote_id().to_bytes().hex(), ours, theirs)
+        self.negotiated = await greet(self.conn, self.control, ours)
         routes = self.negotiated.routes
-        if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
-            raise Unsupported(NO_ROUTE)
         if self.code:
             self.negotiated.require(capability.X_SHORT_CODE)
             them, codes = self.negotiated.peer_id, self.peer.codes
@@ -168,7 +160,7 @@ class Sending:
         await self.control.say(self.offer)
         who, answer = await race(
             answer=self._answer(),
-            user_cancelled=self.peer.cancelled.wait(),
+            user_cancelled=self.peer.stopped(self.paired),
             timeout=asyncio.sleep(frames.ANSWER),
         )
         if who != "answer":
@@ -253,7 +245,7 @@ class Sending:
                 else:
                     waits = {
                         "no_route": route.lost(self.conn, self.negotiated.routes.payload_on),
-                        "stopped": self.peer.cancelled.wait(),
+                        "stopped": self.peer.stopped(self.paired),
                         "late": stands_still(lambda: self.moved, frames.NO_CHANGE),
                     }
                 who, over = await race(word=self._word(), **waits)

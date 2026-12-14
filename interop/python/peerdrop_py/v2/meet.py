@@ -44,9 +44,9 @@ async def join(control, codes, me: str, acceptor: str, code, w: bytes) -> str:
     return number
 
 
-async def answer(control, codes, me: str, negotiated, theirs: dict) -> str | None:
-    """The acceptor's side, from the initiator's share on. None if the code is wrong, or may not be
-    tried: the other peer does not hear which."""
+async def answer(control, codes, me: str, negotiated, theirs: dict) -> tuple | None:
+    """The acceptor's side, from the initiator's share on: what the code is for, and the number. None
+    if the code is wrong, or may not be tried: the other peer does not hear which."""
     if "slot" not in theirs:
         raise Malformed("no slot")
     admitted = codes.admit(theirs["slot"])
@@ -65,9 +65,9 @@ async def answer(control, codes, me: str, negotiated, theirs: dict) -> str | Non
     if not number or not codes.redeem(admitted):
         return None
     await control.say({"type": "x-pake-confirm", "mac": finished.proof.hex()})
-    return number
+    return admitted.extension, number
 
 
-def greeting(ours: dict) -> dict:
+def greeting(ours: dict, extension=capability.X_SHORT_CODE) -> dict:
     """A hello of a peer whose person turned the experiment on."""
-    return ours | {"capabilities": [*ours["capabilities"], capability.X_SHORT_CODE]}
+    return ours | {"capabilities": [*ours["capabilities"], extension]}

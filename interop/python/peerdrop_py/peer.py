@@ -22,6 +22,8 @@ from . import rules
 from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
 from .v2.code import Codes
+from .v2.session import race
+from .v2.trust import Trust
 from .v2 import receive as receive_v2
 from .v2.route import enforced
 
@@ -282,6 +284,14 @@ class Peer:
         # experiment without an outside review of its cryptography: only a person turns it on.
         self.short_code = False
         self.codes = Codes(store.home)
+        self.trust = Trust(store.home)  # who is paired (v2 §11.3)
+        self.contacts_only = False  # whether only they may offer without a token
+        # Whether peers may pair with this one now: None, "code" with a code of `codes`, or "qr"
+        # with the link that it shows. As much of an experiment.
+        self.pairing = None
+        # async (request) -> None for a no, or what `Trust.pin` takes: `label` and `replace`
+        self.confirm = None
+        self.about = ABOUT  # what paired peers see
         self.max_bytes = None  # the most that one transfer may bring
         self.attempts = 6
         self.free = free_space
@@ -332,6 +342,14 @@ class Peer:
         """Cancels every transfer that runs. Finished files stay."""
         for stop in (self.cancelled, *self._stops.values()):
             stop.set()
+
+    async def stopped(self, paired=None):
+        """Returns once everything is cancelled, or the peer of this record is unpaired."""
+        await race(all=self.cancelled.wait(), unpaired=self.trust.unpaired(paired))
+
+    def open_to(self, peer: str) -> bool:
+        """Whether a peer without a token, a code or a pairing may ask the person."""
+        return not (self.short_code or self.contacts_only or self.trust.revoked(peer))
 
     def _stop(self, token) -> asyncio.Event:
         return self._stops.setdefault(token, asyncio.Event()) if token else self.cancelled
@@ -388,7 +406,7 @@ class Peer:
 
     async def _answer(self, conn, peer, control):
         caps, challenge = None, None
-        shown = self.inbox and not self.short_code
+        shown = self.inbox and self.open_to(peer)
         about = ABOUT if shown else {}
         while True:
             try:
@@ -438,7 +456,7 @@ class Peer:
         """The token's id and record, or two Nones for a stranger who may ask the person."""
         operation = message["type"]
         if "auth" not in message:
-            if operation == "offer" and self.inbox and self.ask and not self.short_code:
+            if operation == "offer" and self.inbox and self.ask and self.open_to(peer):
                 return None, None
             raise Declined("unauthorized")
         auth = message["auth"]

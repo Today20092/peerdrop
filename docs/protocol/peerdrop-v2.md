@@ -1166,11 +1166,7 @@ Two people let their devices know each other from now on. Each device pins the f
 
 **What it gives.** A paired peer may `probe` and `offer` from any network (§9.1, §10.2), and its offers still ask the person. **It gives access to no folder and no share.** Those have grants of their own, which no pairing makes and no unpairing takes back. A peer MUST keep the two apart.
 
-A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, one of the two ways below, and no `offer`. There is one new message, `x-pair`. It means "my person said yes", and may hold the four labels of §4.1 and nothing else:
-
-```json
-{ "type": "x-pair", "app": "Waft", "app_version": "2.0.0", "device_name": "Alex's laptop", "device_kind": "desktop" }
-```
+A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, one of the two ways below, and no `offer`. There is one new message, `x-pair`. It means "my person said yes". Its only fields are the four labels of §4.1 (`app`, `app_version`, `device_name`, `device_kind`), each optional and with the same lengths.
 
 **By code.** The acceptor shows a code for `x-pake-pair`, and both run the exchange of §11.2. Then both devices show the number, and people compare it:
 
