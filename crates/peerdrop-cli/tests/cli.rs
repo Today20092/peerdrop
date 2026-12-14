@@ -373,7 +373,7 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     for name in ["one", "two"] {
         std::fs::write(b.path(name), name).unwrap();
     }
-    // Version 2 has no way to ask yet (#24).
+    // Version 2 finds the file when it starts again, and notes it then.
     link(&a, &b, &["--into", "inbox", "--protocol", "1"]);
     let send = [
         "send",
@@ -1044,7 +1044,8 @@ fn empty(path: &Path) -> bool {
 #[test]
 fn only_this_user_can_read_what_holds_a_secret() {
     let (a, b) = (Machine::new(), Machine::new());
-    let serve = a.serve(&[]);
+    pair(&a, &b);
+    let mut serve = a.serve(&["--trace-out", "serve.trace"]);
     std::fs::write(b.path("a.txt"), "x").unwrap();
     std::fs::write(a.path("album"), "x").unwrap();
     for protocol in ["1", "2"] {
@@ -1060,7 +1061,31 @@ fn only_this_user_can_read_what_holds_a_secret() {
             .0,
         0
     );
+    link(
+        &a,
+        &b,
+        &["--share", "album", "--text", "the door opens with 4711"],
+    );
+    // An offer that waits for a person.
+    let ask = link(&a, &b, &["--into", "inbox", "--ask"]);
+    let send = [
+        "send",
+        "a.txt",
+        "--to",
+        "peer.link",
+        "--local",
+        "--trace-out",
+        "b.trace",
+    ];
+    let mut waits = b.command(&send).stdout(Stdio::null()).spawn().unwrap();
+    assert_eq!(serve.until("asked")["token"], ask["id"]);
+    serve.child.kill().unwrap();
+    waits.kill().unwrap();
+    waits.wait().unwrap();
     drop(serve);
+    for trace in [a.path("serve.trace"), b.path("b.trace")] {
+        assert!(owner_only::is_private(&trace).unwrap());
+    }
     let mut checked = Vec::new();
     for home in [a.path("home"), b.path("home")] {
         assert!(owner_only::is_private(&home).unwrap());
@@ -1075,7 +1100,9 @@ fn only_this_user_can_read_what_holds_a_secret() {
         }
     }
     // So that this fails if they move to where it does not look.
-    for kind in ["key", "token-", "use-", "holder-", "got-", "t-"] {
+    for kind in [
+        "key", "token-", "use-", "holder-", "got-", "t-", "paired-", "text-", "pending-",
+    ] {
         assert!(
             checked.iter().any(|n| n.starts_with(kind)),
             "{kind}: {checked:?}"
@@ -1386,6 +1413,12 @@ async fn paired_devices_know_each_other_until_one_is_unpaired() {
     a.run(&["approve", asked["id"].as_str().unwrap()]);
     let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!(code, 0, "{reply}");
+    // As if it had died before it heard so. It asks as itself.
+    let record = b.path("home/transfers/t-p.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
+    let (code, reply) = b.run(&["check", "p"]);
+    assert_eq!((code, &reply["state"]), (0, &"arrived".into()), "{reply}");
 
     // A token is a permission of its own.
     let bound = link(&a, &b, &["--into", "inbox", "--peer", &b_id]);

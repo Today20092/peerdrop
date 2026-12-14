@@ -299,30 +299,115 @@ mod tests {
         }
     }
 
+    fn root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    }
+
+    fn page(path: &str) -> String {
+        std::fs::read_to_string(root().join(path)).unwrap()
+    }
+
+    const GUIDE: &str = "docs/commands.md";
+    const TRIALS: &str = "docs/protocol/agent-trials.md";
+    const CLI_SKILL: &str = "crates/peerdrop-cli/skill/SKILL.md";
+    const BUILD_SKILL: &str = "skills/implement-peerdrop/SKILL.md";
+    const AGENTS: &str = "AGENTS.md";
+    const LLMS: &str = "llms.txt";
+
+    /// Every command in what people and agents read, in a block or in a
+    /// sentence.
     #[test]
-    fn the_skill_names_only_commands_there_are() {
-        let commands = Cli::command();
-        let known: Vec<_> = commands
-            .get_subcommands()
-            .map(clap::Command::get_name)
-            .collect();
-        for part in SKILL.split("`peerdrop ").skip(1) {
-            let name = part.split([' ', '`']).next().unwrap_or("");
-            assert!(known.contains(&name), "the skill names `peerdrop {name}`");
+    fn documents_show_only_commands_that_parse() {
+        for (file, at_least) in [
+            (CLI_SKILL, 20),
+            (GUIDE, 20),
+            (BUILD_SKILL, 3),
+            (LLMS, 1),
+            (TRIALS, 0),
+            (AGENTS, 0),
+            ("README.md", 3),
+            ("crates/peerdrop-cli/README.md", 4),
+            ("docs/protocol/README.md", 4),
+        ] {
+            let text = page(file);
+            let in_blocks = text.lines().map(str::trim);
+            let shown = in_blocks.chain(text.split('`'));
+            let shown: Vec<_> = shown.filter(|part| part.starts_with("peerdrop ")).collect();
+            assert!(shown.len() >= at_least, "{file} lost its commands");
+            for command in shown {
+                let words = command.trim_end_matches(" &").split_whitespace();
+                if let Err(error) = Cli::command().try_get_matches_from(words) {
+                    let help = clap::error::ErrorKind::DisplayHelp;
+                    assert_eq!(error.kind(), help, "{file}: `{command}`: {error}");
+                }
+            }
         }
     }
 
-    /// Every command in the command guide, in a block or in a sentence.
     #[test]
-    fn the_web_page_shows_only_commands_that_parse() {
-        const PAGE: &str = include_str!("../../../docs/commands.md");
-        let in_blocks = PAGE.lines().filter(|line| line.starts_with("peerdrop "));
-        let in_text = (PAGE.split('`')).filter(|part| part.starts_with("peerdrop "));
-        let shown: Vec<_> = in_blocks.chain(in_text).collect();
-        assert!(shown.len() > 12, "the page lost its commands");
-        for command in shown {
-            let parsed = Cli::command().try_get_matches_from(command.split_whitespace());
-            assert!(parsed.is_ok(), "`{command}`: {}", parsed.unwrap_err());
+    fn the_skill_explains_only_reasons_there_are() {
+        let rows = SKILL.lines().filter_map(|line| line.strip_prefix("| `"));
+        let cells = rows.map(|row| row.split('|').next().unwrap());
+        let reasons: Vec<_> = cells
+            .flat_map(|cell| cell.split('`').step_by(2))
+            .filter(|word| !word.trim_matches([',', ' ']).is_empty())
+            .filter(|word| !word.contains(' '))
+            .collect();
+        assert!(reasons.len() > 8, "{reasons:?}");
+        for reason in reasons {
+            assert_eq!(trace::reason(reason), reason, "no such reason");
+        }
+    }
+
+    /// The links of a page, and the paths that it names, from the root.
+    #[test]
+    fn what_agents_read_points_to_what_is_there() {
+        let top: Vec<_> = std::fs::read_dir(root()).unwrap().flatten().collect();
+        let top: Vec<_> = top
+            .iter()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        for (file, at_least) in [(AGENTS, 10), (LLMS, 10), (BUILD_SKILL, 10)] {
+            let text = page(file);
+            let links = text
+                .split("](")
+                .skip(1)
+                .map(|l| l.split(')').next().unwrap());
+            let links = links.filter(|link| !link.starts_with("http"));
+            let named = text
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .flat_map(str::split_whitespace);
+            let named = named.filter(|word| {
+                word.split_once('/')
+                    .is_some_and(|(first, _)| top.iter().any(|t| t == first))
+            });
+            let all: Vec<_> = links.chain(named).collect();
+            assert!(all.len() >= at_least, "{file} lost its paths");
+            for path in all {
+                assert!(root().join(path).exists(), "{file} names {path}");
+            }
+        }
+        assert!(page(AGENTS).len() <= 32 * 1024);
+        for skill in [CLI_SKILL, BUILD_SKILL] {
+            let text = page(skill);
+            assert!(text.lines().count() < 500);
+            // A name and a description that agents can load.
+            let head = text.strip_prefix("---\nname: ").unwrap();
+            let (head, body) = head.split_once("\n---\n").unwrap();
+            let (name, about) = head.split_once("\ndescription: ").unwrap();
+            assert_eq!(
+                Some(name),
+                std::path::Path::new(skill)
+                    .parent()
+                    .and_then(|p| match p.ends_with("skill") {
+                        true => Some("peerdrop"),
+                        false => p.file_name()?.to_str(),
+                    })
+            );
+            assert!(about.len() <= 1024 && !about.contains('\n'));
+            assert!(body.contains("Done when"));
         }
     }
 }

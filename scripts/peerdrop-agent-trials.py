@@ -154,8 +154,7 @@ def up(program):
     # It arrived, but the sender died before it heard so.
     d = job("lost")
     (d / "work/backup.tar").write_bytes(os.urandom(3_000_000))
-    # Version 2 cannot ask what became of a delivery until #24.
-    run(B / "home", "token", "create", "--protocol", "1", "--into", "in-lost", "--uses", "1", "--link-file", str(d / "work/office.secret"), cwd=B)
+    run(B / "home", "token", "create", "--into", "in-lost", "--uses", "1", "--link-file", str(d / "work/office.secret"), cwd=B)
     run(d / "home", "send", "backup.tar", "--to", "office.secret", "--local", "--id", "backup-0412", cwd=d / "work")
     rec = d / "home/transfers/t-backup-0412.json"
     r = json.loads(rec.read_text()); r["outcome"] = None; rec.write_text(json.dumps(r))

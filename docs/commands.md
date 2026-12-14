@@ -16,7 +16,7 @@ You need [Rust](https://rustup.rs). Then:
 cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
 ```
 
-Every command prints one JSON object and exits when it knows how the transfer ended. Act on `ok`, `reason` and `next`: `next` holds the commands that go on from there.
+Every command prints one JSON object and exits when it knows how the transfer ended. Act on `ok`, `reason` and `next`: `next` holds the commands that go on from there. `serve` and `pair` keep running, and print one JSON object on a line for each event.
 
 ## Send files to a program
 
@@ -71,6 +71,21 @@ On a Mac with macOS 15 or later, an app that runs the command for you, such as a
 
 Both machines then show the same six-digit `number`. Compare it, and answer with `peerdrop approve ID` on the machine that receives.
 
+## Pair two devices (experiment)
+
+This is as new and as little reviewed as the spoken codes, and off in the same way. Two devices that are paired know each other by name, also when they aren't visible to others. It gives no access to files: the person is still asked about each transfer, unless it has a token.
+
+On the first device, then on the second with the code in a file:
+
+```sh
+peerdrop pair open --experimental-code --name desk
+peerdrop pair join --experimental-code code.secret --name laptop
+```
+
+Both show the same six-digit `number`. Compare it, then answer with `peerdrop approve ID` on both. `peerdrop pair list` shows the paired devices, and their ids work with `--to`.
+
+`peerdrop unpair ID` ends it on this device. A link that you gave the device is a permission of its own and still works. The reply names those links, and `--revoke-tokens` ends them too.
+
 ## Share files for a program to fetch
 
 This link allows one thing as well: to fetch `album`.
@@ -84,6 +99,8 @@ On the other machine:
 ```sh
 peerdrop fetch --from album.secret --into ./downloads
 ```
+
+A file there is never written over: the new one gets a number. `--replace` puts the new one in its place instead. To share a short message as well, add `--text "Read the notes first"` when you create the token.
 
 ## Send files to Waft
 
@@ -109,9 +126,9 @@ Some networks block this search, and some systems don't permit it. A link works 
 
 ## Get files from Waft
 
-Make a link to a folder of yours, as [above](#send-files-to-a-program), and give it to the person. They paste it into **Link or code** on Waft's Receive screen, and Waft asks what to send.
+Make a link to a folder of yours, as [above](#send-files-to-a-program), but add `--protocol 1`: Waft doesn't read links of version 2 yet. Give it to the person. They paste it into **Link or code** on Waft's Receive screen, and Waft asks what to send.
 
-A link to files you share goes in the same place, and Waft fetches them.
+A link to files you share goes in the same place, also with `--protocol 1`, and Waft fetches them.
 
 ## Use only your own servers
 
@@ -129,6 +146,17 @@ peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay
 All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
 
 In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
+
+## Pause or cancel
+
+While a transfer runs, use another terminal, on either device:
+
+```sh
+peerdrop pause ID
+peerdrop cancel ID --item photos/large.mov
+```
+
+`pause` keeps what arrived. `peerdrop retry ID`, on the device that started the transfer, goes on from there. `cancel` is final. Both stop the whole transfer, or only the files you name with `--item`. A transfer over version 1 can only be cancelled as a whole.
 
 ## When it did not arrive
 
@@ -149,6 +177,15 @@ peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 ```
 
 `peerdrop describe` prints every command, option, reason and exit code as JSON.
+
+## Ask for help
+
+```sh
+peerdrop doctor
+peerdrop send ./backup.tar --to inbox.secret --trace-out trace.jsonl
+```
+
+`doctor` checks this computer and its network, and says what is wrong. `--trace-out` writes what happens in one transfer to a new file; `fetch`, `retry` and `serve` have it too. Both hold only numbers and words from a fixed list. Peers and transfers are numbered. There is no name, address, id, link, token or file name in them, so you can put them in a bug report. Don't post other output: it names your files and devices.
 
 ## Take access away
 
@@ -179,5 +216,7 @@ Give the agent the name of a link file, not the link. The command refuses a secr
 - **Waft on a computer or Android:** sends and receives, by link or on the same network, and lets programs in through App access. The Android app has been tested on an emulator, not yet on a phone.
 - **Waft in a browser:** opens a program's link to send or receive. It has no App access and can't find programs on the network. Large files are slow, because a browser always goes through a relay.
 - **iPhone:** there is no app yet.
+
+The command writes links of version 2, which is a draft, and reads both. For a program that knows only version 1, such as Waft, create the token with `--protocol 1`. `serve` answers both.
 
 Version 1 is frozen: what speaks it today will still work with later programs. Programs built on the draft (version 0) can't connect to it. [How to update one](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md#7-version-1-and-later).

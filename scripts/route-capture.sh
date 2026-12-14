@@ -147,7 +147,7 @@ done
 echo "== local_only answers nobody from outside"
 capture stranger
 serve stranger.log local_only
-port="$(sed 's/.*a=192.168.50.3%3A\([0-9]*\).*/\1/' b.link)"
+port="$(sed -E 's/.*a=192\.168\.50\.3(:|%3A)([0-9]+).*/\2/' b.link)"
 # The router puts an outside address on what a sends to b's own address.
 iptables -t nat -I POSTROUTING -s $lan.2 -m conntrack --ctorigdst 192.0.2.3 -j SNAT --to-source 198.51.100.7
 iptables -t nat -I PREROUTING -d 192.0.2.3 -j DNAT --to-destination $lan.3
