@@ -657,7 +657,10 @@ async fn a_pairing_and_a_token_are_two_ways_in() {
             .unwrap()
             .send(vec![item], token, SendOptions::default());
         let report = tokio::time::timeout(SOON, sending).await;
-        report.expect("it ends soon").unwrap()
+        let report = report.expect("it ends soon").unwrap();
+        // Only seen when the test fails.
+        println!("{report:?}");
+        report
     };
     let hi = async |token: Option<&Token>| send(v2::from_text("hi"), token).await;
     let says = |answer: &str| *host.person.to_offers.lock().unwrap() = answer.into();

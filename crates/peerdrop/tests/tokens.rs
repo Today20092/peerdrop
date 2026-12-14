@@ -408,6 +408,8 @@ async fn give(
         let session = dial(node, link).await;
         session.send(items, token, options).await.unwrap()
     };
+    // Only seen when the test fails.
+    println!("{report:?}");
     match report.declined {
         Some(reason) => Err(reason),
         None => Ok(report.items[0].end),

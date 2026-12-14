@@ -11,8 +11,8 @@ use super::route::{CONTROL_PATH, Ours, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
 use super::{
-    Auth, Close, Code, Direction, Hello, Item, Message, Negotiated, Offer, PairedPeer, PathKind,
-    Proof, capability, meet, status,
+    Auth, Close, Code, Direction, Hello, Item, Message, Negotiated, Offer, PathKind, Proof,
+    capability, meet, status,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::client::Probed;
@@ -99,7 +99,7 @@ impl Session {
 
     /// Ends with the trust in `peer`, as `state` has it.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn with_trust(mut self, state: &Arc<State>, peer: PairedPeer) -> Self {
+    pub(crate) fn with_trust(mut self, state: &Arc<State>, peer: super::PairedPeer) -> Self {
         self.hub.paired = Some((state.clone(), peer));
         self
     }
