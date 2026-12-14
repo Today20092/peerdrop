@@ -301,7 +301,7 @@ initiator("the_receiver_cancels", "§6.7", start(), offered(), yes(), get(), say
 # Pause, and cancel of some items (§6.6, §6.7).
 P = ["pause"]
 TWO = [file("1", "big", 300_000), B]
-OPEN = [stream("1", BIG, send=250_000, end="open"), {"unfinished": 250_000}]
+OPEN = [stream("1", BIG, send=250_000, end="open"), {"unfinished": 1}]
 THREE = [file("1", "big", 300_000), file("2", "big2", 300_000)]
 
 
@@ -328,7 +328,7 @@ KNOWN_B = file("2", "b.txt", blake3=WHOLE)
 acceptor(
     "one_is_paused_one_cancelled_and_one_saved", "§6.7",
     meet(caps=P), offer(*THREE, file("3", "c.txt"), **D), accept("1", "2", "3"),
-    stream("1", BIG, send=250_000, end="open"), stream("2", BIG, send=250_000, end="open"), {"unfinished": 500_000},
+    stream("1", BIG, send=250_000, end="open"), stream("2", BIG, send=250_000, end="open"), {"unfinished": 250_001},
     pause("1"), cancel(item_ids=["2"]), stopped(), stopped(), stream("3"), complete(_1="paused", _2="cancelled", _3="saved"),
     *again(*THREE, file("3", "c.txt", blake3=WHOLE)),
     GO_ON, both(_1="saved", _2="cancelled", _3="saved"),
