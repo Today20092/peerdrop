@@ -141,7 +141,7 @@ impl Permissions {
 }
 
 impl PathKind {
-    fn of(addr: &TransportAddr, is_local: impl Fn(&TransportAddr) -> bool) -> Self {
+    fn of(addr: &TransportAddr) -> Self {
         match addr {
             addr if is_local(addr) => Self::LanDirect,
             TransportAddr::Ip(_) => Self::OtherDirect,
@@ -152,24 +152,20 @@ impl PathKind {
     }
 }
 
-/// Whether one of the paths of `conn` is one that `allowed` takes.
-pub(crate) fn runs_on(conn: &Connection, allowed: impl Fn(PathKind) -> bool) -> bool {
+/// Whether `addr` is on a network of this device (§9.1). A browser has only
+/// relays.
+#[cfg_attr(target_family = "wasm", expect(unused_variables))]
+pub(crate) fn is_local(addr: &TransportAddr) -> bool {
     #[cfg(not(target_family = "wasm"))]
-    let lan = crate::lan::Lan::now();
-    let is_local = |addr: &TransportAddr| {
-        #[cfg(not(target_family = "wasm"))]
-        return lan.reaches(addr);
-        // A browser has only relays.
-        #[cfg(target_family = "wasm")]
-        return {
-            let _ = addr;
-            false
-        };
-    };
+    return matches!(addr, TransportAddr::Ip(addr) if crate::lan::Lan::now().holds(addr));
+    #[cfg(target_family = "wasm")]
+    return false;
+}
+
+/// Whether `conn` has a path now that `allowed` takes.
+pub(crate) fn runs_on(conn: &Connection, allowed: impl Fn(PathKind) -> bool) -> bool {
     let paths = conn.paths();
-    let mut kinds = paths
-        .iter()
-        .map(|p| PathKind::of(p.remote_addr(), is_local));
+    let mut kinds = paths.iter().map(|p| PathKind::of(p.remote_addr()));
     kinds.any(allowed)
 }
 
@@ -246,8 +242,7 @@ mod tests {
 
     #[test]
     fn a_relay_is_public_and_an_address_is_as_near_as_it_is() {
-        let lan = crate::lan::Lan::now();
-        let of = |addr: TransportAddr| PathKind::of(&addr, |addr| lan.reaches(addr));
+        let of = |addr: TransportAddr| PathKind::of(&addr);
         let ip = |text: &str| of(TransportAddr::Ip(text.parse().unwrap()));
         assert_eq!(ip("127.0.0.1:1"), PathKind::LanDirect);
         assert_eq!(ip("192.0.2.7:1"), PathKind::OtherDirect);

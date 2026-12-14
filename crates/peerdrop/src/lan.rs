@@ -2,7 +2,6 @@
 
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
-use iroh::TransportAddr;
 use netdev::Interface;
 use netdev::interface::types::InterfaceType;
 use netdev::ipnet::IpNet;
@@ -30,11 +29,6 @@ impl Lan {
     pub(crate) fn holds(&self, addr: &SocketAddr) -> bool {
         let ip = addr.ip().to_canonical();
         is_private(ip) && (ip.is_loopback() || self.0.iter().any(|net| net.contains(&ip)))
-    }
-
-    /// Whether a path to `addr` stays on them. A relay never does.
-    pub(crate) fn reaches(&self, addr: &TransportAddr) -> bool {
-        matches!(addr, TransportAddr::Ip(addr) if self.holds(addr))
     }
 }
 

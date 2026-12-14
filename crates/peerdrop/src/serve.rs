@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, PathEvent};
 use n0_future::boxed::BoxFuture;
+use tokio::sync::watch;
 
 use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT};
 use crate::delivery::{Key, Record, Side};
@@ -49,30 +50,22 @@ pub struct Incoming {
     pub token: Option<Token>,
     /// The connection, for where the peer is.
     pub conn: Connection,
+    pub(crate) nearby: bool,
 }
 
 impl Incoming {
-    /// Whether the sender is on this network: one of its paths is a direct one
-    /// to a private, link-local or loopback address. A relay never counts.
+    /// Whether the sender is on this network: one of its paths is or was a
+    /// direct one to a private, link-local or loopback address. A relay never
+    /// counts.
     #[must_use]
     pub fn is_nearby(&self) -> bool {
-        is_nearby(&self.conn)
+        self.nearby
     }
-}
-
-/// [`Incoming::is_nearby`] for a bare connection, as [`Host::profile`] gets.
-#[must_use]
-pub fn is_nearby(conn: &Connection) -> bool {
-    // v2 also wants the address to be on a network of this device (v2 §9.1).
-    if conn.alpn() == v2::ALPN {
-        return v2::route::runs_on(conn, |path| path == v2::PathKind::LanDirect);
-    }
-    let paths = conn.paths();
-    paths.iter().any(|path| is_private(path.remote_addr()))
 }
 
 /// Whether `addr` is a private, link-local or loopback one. A browser has only
 /// relays.
+#[cfg_attr(target_family = "wasm", expect(unused_variables))]
 pub(crate) fn is_private(addr: &iroh::TransportAddr) -> bool {
     #[cfg(not(target_family = "wasm"))]
     return matches!(addr, iroh::TransportAddr::Ip(addr) if crate::lan::is_private(addr.ip()));
@@ -80,15 +73,40 @@ pub(crate) fn is_private(addr: &iroh::TransportAddr) -> bool {
     return false;
 }
 
-/// Waits a moment for [`is_nearby`] to become true: a connection opens on the
-/// first path that answers, such as a VPN's, and finds the others after.
-pub(crate) async fn find_local_path(conn: &Connection) {
+/// Sets `nearby` once `conn` has a local path, and never ends. It has to run
+/// from the start: iroh may keep another path, such as a VPN's, and close the
+/// local one within a millisecond.
+async fn watch_paths(conn: &Connection, nearby: &watch::Sender<bool>) {
     use n0_future::StreamExt;
-    let found = async {
-        let mut events = conn.path_events();
-        while !is_nearby(conn) && events.next().await.is_some() {}
+    let mut events = conn.path_events();
+    let is_local = match conn.alpn() == v2::ALPN {
+        // v2 also wants the address to be on a network of this device (v2 §9.1).
+        true => v2::route::is_local,
+        false => is_private,
     };
-    let _ = n0_future::time::timeout(LOCAL_PATH, found).await;
+    let open = || conn.paths().iter().any(|path| is_local(path.remote_addr()));
+    let mut found = open();
+    while !found {
+        found = match events.next().await {
+            Some(
+                PathEvent::Opened { remote_addr, .. }
+                | PathEvent::Closed { remote_addr, .. }
+                | PathEvent::Selected { remote_addr, .. },
+            ) => is_local(&remote_addr),
+            Some(_) => open(), // some events were missed
+            None => break,
+        };
+    }
+    nearby.send_replace(found);
+    std::future::pending().await
+}
+
+/// Whether the peer is on this network. Waits a moment for a local path: a
+/// connection opens on the first path that answers, such as a VPN's, and finds
+/// the others after.
+pub(crate) async fn find_local_path(nearby: &mut watch::Receiver<bool>) -> bool {
+    let found = n0_future::time::timeout(LOCAL_PATH, nearby.wait_for(|found| *found));
+    matches!(found.await, Ok(Ok(_)))
 }
 
 /// A host's yes to an offer.
@@ -106,8 +124,9 @@ pub trait Host: Send + Sync + 'static {
     /// The tokens issued and the deliveries remembered.
     fn state(&self) -> &Arc<State>;
 
-    /// How this peer shows itself to `peer`; `None` hides it (§3.2).
-    fn profile(&self, peer: &str, conn: &Connection) -> Option<Profile>;
+    /// How this peer shows itself to `peer`; `None` hides it (§3.2). `nearby`
+    /// is as in [`Incoming::is_nearby`].
+    fn profile(&self, peer: &str, nearby: bool) -> Option<Profile>;
 
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
     /// whose policy is `Ask` still needs a person's yes.
@@ -173,10 +192,18 @@ impl Server {
             turn_away(&conn);
             return Ok(());
         };
-        if conn.alpn() == v2::ALPN {
-            return v2::serve::serve(conn, host, &slot.known, self.1).await;
+        let (found, nearby) = watch::channel(false);
+        let serving = async {
+            if conn.alpn() == v2::ALPN {
+                return v2::serve::serve(conn.clone(), host, &slot.known, nearby, self.1).await;
+            }
+            serve_known(conn.clone(), me, host, &slot.known, nearby).await
+        };
+        tokio::select! {
+            biased;
+            () = watch_paths(&conn, &found) => unreachable!("it never ends"),
+            served = serving => served,
         }
-        serve_known(conn, me, host, &slot.known).await
     }
 
     /// A place for `conn`, or `None`. When every place is taken, the stranger
@@ -233,6 +260,7 @@ async fn serve_known(
     me: &str,
     host: &dyn Host,
     known: &AtomicBool,
+    nearby: watch::Receiver<bool>,
 ) -> Result<(), Error> {
     let peer = conn.remote_id().to_string();
     let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
@@ -245,6 +273,7 @@ async fn serve_known(
         theirs: None,
         challenge: None,
         known,
+        nearby,
     };
     let served = serving.run().await;
     if let Err(Error::Unexpected | Error::Protocol(_)) = &served {
@@ -269,6 +298,8 @@ struct Serving<'a> {
     /// Good for one proof (§3.4).
     challenge: Option<[u8; 32]>,
     known: &'a AtomicBool,
+    /// Whether a local path was found yet.
+    nearby: watch::Receiver<bool>,
 }
 
 /// What became of an offer or a fetch: run to its end, or declined.
@@ -342,8 +373,8 @@ impl Serving<'_> {
     }
 
     async fn probe(&mut self) -> Result<(), Error> {
-        find_local_path(self.conn).await;
-        let answer = match self.host.profile(&self.peer, self.conn) {
+        let nearby = find_local_path(&mut self.nearby).await;
+        let answer = match self.host.profile(&self.peer, nearby) {
             Some(profile) => Message::Profile {
                 protocol: PROTOCOL,
                 profile,
@@ -356,11 +387,15 @@ impl Serving<'_> {
         self.control.say(&answer).await
     }
 
+    fn profile(&self) -> Option<Profile> {
+        self.host.profile(&self.peer, *self.nearby.borrow())
+    }
+
     async fn greet(&mut self, hello: Hello) -> Result<(), Error> {
         self.theirs = Some(hello.capabilities);
         let challenge = random::<32>();
         self.challenge = Some(challenge);
-        let profile = self.host.profile(&self.peer, self.conn);
+        let profile = self.profile();
         let challenge = Some(HEXLOWER.encode(&challenge));
         let hello = Hello::new(profile, &capability::ALL, challenge);
         self.control.say(&Message::Hello(hello)).await
@@ -442,9 +477,10 @@ impl Serving<'_> {
             receive::tell(self.conn, &mut self.control, offer, results, None).await?;
             return Ok(Ok(()));
         }
-        if token.is_none() {
-            find_local_path(self.conn).await;
-        }
+        let nearby = match token {
+            None => find_local_path(&mut self.nearby).await,
+            Some(_) => *self.nearby.borrow(),
+        };
         let incoming = Incoming {
             peer: self.peer.clone(),
             sender: offer.sender.clone().unwrap_or_default().cleaned(),
@@ -453,6 +489,7 @@ impl Serving<'_> {
             already_here: arrived.len(),
             token: token.clone(),
             conn: self.conn.clone(),
+            nearby,
         };
         let accepted = match self.ask(self.host.incoming(incoming), token.as_ref()).await {
             Asked::Yes(accepted) => accepted,
@@ -598,7 +635,7 @@ impl Serving<'_> {
             protocol: PROTOCOL,
             transfer_id: new_id(),
             delivery_id: Some(delivery.clone()),
-            sender: self.host.profile(&self.peer, self.conn),
+            sender: self.profile(),
             auth: None,
             items: items.clone(),
         };

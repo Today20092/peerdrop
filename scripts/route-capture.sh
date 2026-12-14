@@ -58,11 +58,14 @@ a() { ip netns exec a env PEERDROP_HOME="$room/home-a" "$peerdrop" "$@"; }
 b() { ip netns exec b env PEERDROP_HOME="$room/home-b" "$peerdrop" "$@"; }
 
 # What left a or b: not for the local network, or through the tunnel.
-outside="(ip proto 4) or (ip and not (dst net $lan.0/24 or dst net 224.0.0.0/4 or dst host 255.255.255.255))"
-# Of that, all that is not a question for a name.
-bytes_out() { # file: the bytes, without those to port 53
-    tcpdump -nr "$1" "($outside) and not port 53" -w - 2>/dev/null | wc -c
+away="(ip and not (dst net $lan.0/24 or dst net 224.0.0.0/4 or dst host 255.255.255.255))"
+outside="(ip proto 4) or $away"
+# The bytes that left for the internet, as sent: only headers are in the file.
+# The tunnel is a direct way, and goes to the other device's local address.
+bytes_away() {
+    tcpdump -nqr "$1" "$away" 2>/dev/null | awk '{ n += $NF } END { print n + 0 }'
 }
+asked_for_a_relay() { tcpdump -nr "$1" "$away and port 53" 2>/dev/null | grep -q '? .*relay'; }
 packets_out() { tcpdump -nr "$1" "$outside" 2>/dev/null | wc -l; }
 
 capture() { # name
@@ -80,6 +83,7 @@ stop_capture() {
     done
     sleep 0.5
 }
+not() { ! "$@"; }
 check() { # what condition...
     if "${@:2}"; then echo "ok    $1"; else echo "FAIL  $1"; failed=1; fi
 }
@@ -161,30 +165,39 @@ interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the mid
     serve "$1.log" "$3"
     a send big --to b.link --protocol 2 --route "$2" --attempts 1 --timeout 60s > "$1.out" 2>/dev/null &
     local sending=$!
-    until [ "$(du -sb b-inbox 2>/dev/null | cut -f1 || echo 0)" -gt 20000000 ]; do sleep 0.02; done
-    before="$(bytes_out "$1-a.pcap")"
+    until [ "$(du -sb b-inbox 2>/dev/null | cut -f1 || echo 0)" -gt 20000000 ]; do
+        kill -0 $sending 2>/dev/null || { cat "$1.out"; echo "FAIL  $1: it never began"; exit 1; }
+        sleep 0.02
+    done
     block down
     wait $sending || true
     sleep 2
     block up
     part="$(find b-inbox -type f -size +1M | head -1)"
     stop_serve; stop_capture
-    after="$(bytes_out "$1-a.pcap")"
-    # Headers only were kept, so this is far below what was sent.
-    echo "      $1: $((after - before)) bytes of headers left a after the direct way was gone"
+    sent="$(bytes_away "$1-a.pcap")"
+    echo "      a sent $sent bytes to the internet, b $(bytes_away "$1-b.pcap")"
 }
 
 echo "== control: auto goes on over a relay"
 interrupted relay auto auto
-check "auto: the capture sees the file on the relay" [ $((after - before)) -gt 200000 ]
+check "auto: the capture sees the file on the relay" [ "$sent" -gt 2000000 ]
+check "auto: the capture sees that a looks for relays" asked_for_a_relay relay-a.pcap
 
-for pair in "direct_only direct_only" "auto direct_only" "direct_only auto"; do
+for pair in "direct_only direct_only" "auto direct_only" "direct_only auto" "local_only local_only"; do
     set -- $pair
     echo "== $1 to $2, and the direct way goes"
-    interrupted "direct-$1-$2" "$1" "$2"
-    check "$1 to $2: nothing of the file took a relay" [ $((after - before)) -lt 50000 ]
-    check "$1 to $2: the transfer says it did not arrive" test ! -e b-inbox/big
-    check "$1 to $2: the unfinished file stayed" test -n "$part"
+    interrupted "$1-$2" "$1" "$2"
+    # Looking for the other device takes some; the file has 200000000.
+    check "$1 to $2: nothing of the file took a relay" [ "$sent" -lt 100000 ]
+    for side in "a $1" "b $2"; do
+        case "$side" in
+            *direct_only) check "$1 to $2: ${side% *} looked for no relay" not asked_for_a_relay "$1-$2-${side% *}.pcap" ;;
+            *local_only) check "$1 to $2: ${side% *} sent nothing outside" [ "$(packets_out "$1-$2-${side% *}.pcap")" = 0 ] ;;
+        esac
+    done
+    check "$1 to $2: the file did not arrive" [ ! -e b-inbox/big ]
+    check "$1 to $2: the unfinished file stayed" [ -n "$part" ]
 done
 
 [ $failed = 0 ] && echo "all route checks passed"

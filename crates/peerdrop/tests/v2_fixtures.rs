@@ -4,7 +4,7 @@
 
 use peerdrop::v2::{
     BAO_CHUNK_LOG, DataHeader, Direct, FrameLimits, Frames, GREETING, Hello, Item, Limits, Message,
-    Mode, Negotiated, PathKind, RoutePolicy, Services, capability, fingerprint,
+    Mode, Negotiated, PathKind, Services, capability, fingerprint,
 };
 use peerdrop::wire::{DeclineReason, WireError};
 use serde_json::{Value, json};

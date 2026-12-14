@@ -115,7 +115,9 @@ async fn a_peer_without_relays_calls_none_that_a_link_names() {
         // Nor later, when iroh looks for better paths.
         tokio::time::sleep(Duration::from_millis(500)).await;
         drop(session);
+        // Another node, as this one remembers where the receiver was.
         link.addrs.clear();
+        let sender = node(*policy).await;
         let failed = sender.connect_v2(&link, Duration::from_secs(1), None).await;
         assert!(failed.is_err());
     }
