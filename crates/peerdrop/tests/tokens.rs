@@ -382,6 +382,9 @@ async fn give(
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(delivery);
     std::fs::write(&path, content).unwrap();
+    // A retry is of the same file, so it has the same time.
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + SOON).unwrap();
     let pipe = Box::pin(std::io::Cursor::new(content.to_vec()));
     let options = SendOptions {
         delivery_id: Some(delivery.to_owned()),
@@ -439,6 +442,45 @@ async fn pushes_are_held_to_their_bytes_in_both_versions() {
         let more = give(v2, &me, &link, "more", b"x", false).await;
         assert_eq!(more.err(), Some(DeclineReason::TokenUsedUp));
         assert_eq!(receiver.names(), ["one", "two"]);
+    }
+}
+
+/// Nor what it left unfinished (v2 §8.4): a retry is checked like any offer.
+#[tokio::test]
+async fn a_token_that_is_over_does_not_carry_on_a_cut_push() {
+    for v2 in [false, true] {
+        let receiver = Receiver::start(false).await;
+        let mut token = receiver.token(Grant::Push(".".into()), Some(1));
+        let me = node(None).await;
+        let content = Arc::new(noise(40_000_000));
+        let link = receiver.link(Mode::Push, Some(&token)).await;
+        let sending = tokio::spawn({
+            let (me, content) = (me.clone(), content.clone());
+            async move { give(v2, &me, &link, "d", &content, true).await }
+        });
+        let inbox = receiver.host.inbox.clone();
+        until("it started", || !partials(&inbox).is_empty()).await;
+        let receiver = receiver.restart().await;
+        let cut = sending.await.unwrap();
+        assert!(!matches!(cut, Ok(SendEnd::Saved)), "v2 {v2}: {cut:?}");
+        let link = receiver.link(Mode::Push, Some(&token)).await;
+        let state = &receiver.host.state;
+
+        token.expires_ms = Some(1);
+        state.issue(&token).unwrap();
+        let expired = give(v2, &me, &link, "d", &content, true).await;
+        assert_eq!(expired, Err(DeclineReason::TokenExpired), "v2 {v2}");
+        state.revoke(&token.id()).unwrap();
+        let revoked = give(v2, &me, &link, "d", &content, true).await;
+        assert_eq!(revoked, Err(DeclineReason::TokenInvalid), "v2 {v2}");
+        assert!(receiver.names().is_empty() && receiver.host.offers.lock().unwrap().is_empty());
+
+        // It was the token that stopped it, and nothing else.
+        token.expires_ms = None;
+        state.issue(&token).unwrap();
+        let last = give(v2, &me, &link, "d", &content, true).await;
+        assert_eq!(last, Ok(SendEnd::Saved), "v2 {v2}");
+        assert_eq!(state.uses(&token.id()).unwrap(), 1);
     }
 }
 
