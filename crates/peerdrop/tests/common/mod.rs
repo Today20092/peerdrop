@@ -193,6 +193,12 @@ impl Receiver {
     pub async fn restart(self) -> Self {
         self.task.abort();
         self.node.close().await;
+        // Each connection runs in a task of its own, which that does not stop.
+        // A dead process writes nothing more, so these have to end first.
+        until("the old connections end", || {
+            Arc::strong_count(&self.host) == 1
+        })
+        .await;
         let (open, options) = (self.host.open, self.host.options.clone());
         let share = self.host.share.lock().unwrap().clone();
         Self::on(self.home, self.key, self.route, open, options, share).await
