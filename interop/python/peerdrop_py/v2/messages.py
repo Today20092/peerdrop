@@ -5,7 +5,7 @@ by `session`."""
 from ..rules import Malformed, _str
 from . import answers, frames, meet
 from .hello import hello, pair, profile
-from .offer import manifest_ack, offer
+from .offer import fetch, manifest_ack, offer
 
 CHECKS = {
     "probe": frames.fields({"type": _str}),
@@ -13,6 +13,7 @@ CHECKS = {
     "profile": profile,
     "hello": hello,
     "offer": offer,
+    "fetch": fetch,
     "manifest_ack": manifest_ack,
     "accept": answers.accept,
     "decline": answers.decline,
@@ -35,7 +36,8 @@ def needs(message: dict) -> list[str]:
     paged = kind == "manifest_ack" or "page_index" in message
     delivery = kind in ("delivery_check", "delivery_status")
     pause = kind == "pause" or kind == "cancel" and "item_ids" in message
-    return ["paged_manifest"] * paged + ["delivery"] * delivery + ["pause"] * pause
+    needed = {"fetch": kind == "fetch", "paged_manifest": paged, "delivery": delivery, "pause": pause}
+    return [name for name, needs_it in needed.items() if needs_it]
 
 
 def decode(payload: bytes, limits: frames.FrameLimits) -> dict:

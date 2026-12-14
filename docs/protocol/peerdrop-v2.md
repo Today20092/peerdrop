@@ -115,7 +115,7 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | Wait | Recommended |
 | --- | --- |
 | Connection open to `hello`, and any stream open to its first message | 30 s |
-| `offer` to `accept` or `decline`: a person decides | 5 min |
+| `offer` to `accept` or `decline`, or `fetch` to `offer` or `decline`: a person decides | 5 min |
 | Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
 | The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
 | Data that should arrive but does not, also the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
@@ -632,10 +632,13 @@ Needs `fetch`. The file receiver starts the operation, for example from a link w
 }
 ```
 
-The other peer checks `auth`, or finds what it shares openly, and answers with an `offer` that has the **same** `transfer_id`, or with `decline`. From the `offer` on, everything is as above.
+The other peer checks `auth`, or finds what it shares openly, and answers with an `offer` that has the **same** `transfer_id`, or with `decline`: `"unauthorized"` if it shares nothing without a token. No file name, size or count goes out before that check. `progress` with `"waiting_consent"` may come before the answer. From the `offer` on, everything is as above.
 
-- `delivery_id` is optional and continues an earlier delivery (§9.4). The `offer` then names that delivery, or a new one if the sender does not know it or its items changed. A token pays for a new one again (§8.4). A receiver that asked for one delivery and is offered another MUST ask its person, because it may already have these files.
-- The proof in `fetch` covers the `offer` that answers it. That `offer` has no `auth`.
+- `delivery_id` is optional and continues an earlier delivery (§9.4). The `offer` then names that delivery, or a new one if the sender does not know it, or if any item was changed, added or removed. A token pays for a new one again (§8.4). The sender remembers a delivery from its `offer` on, not only from `accept`, so that a lost `offer` can be made again. A receiver that asked for one delivery and is offered another MUST ask its person, because it may already have these files. Until the person agrees, it answers with `decline` and `"user_declined"`, and takes nothing.
+- The proof in `fetch` covers the `offer` that answers it. That `offer` has no `auth`; one that has it is malformed.
+- A receiver that gives up before the `offer` closes the connection with code 0. There is no transfer yet that a `cancel` could name.
+- After a `decline` from either side, the receiver may send another `fetch`, with a new `transfer_id` and a new proof.
+- **If you know v1:** text has no field of its own in an `offer`, so a shared text is offered as a small file. A use is spent on `accept`, not on the `offer`, and `max_total_bytes` counts only the items that the receiver accepts. A delivery belongs to the share, so two tokens of one share go on with each other's deliveries for the same holder.
 
 ## 7. Data streams
 
@@ -876,7 +879,7 @@ The issuer checks in this order:
 - **Reserve, then spend.** A use and its bytes are reserved, in one atomic step over all transfers, before a person is asked (`push`) or the `offer` goes out (`pull`). They are spent, and stored durably, just before `accept` is sent (`push`) or when it arrives (`pull`). No file byte moves before that. A decline, a cancel or a lost connection before that point gives them back.
 - A spent use is never given back. Another attempt at the same delivery needs a new proof, but no new use, and bytes that were counted are not counted again.
 - All spent, or the offer needs more bytes than are not spent: `"token_used_up"`. It would fit, but not beside what is reserved: `"busy"`.
-- **An unknown length** is counted in steps, each stored before its bytes are kept, so that a crash never counts too little. It needs at least one byte that is not spent to start. When no more are left, that item ends with `"too_large"`, and what arrived stays counted.
+- **An unknown length** is counted in steps, each stored before its bytes are kept, so that a crash never counts too little. It needs at least one byte that is not spent to start. When no more are left, that item ends with `"too_large"`, and what arrived stays counted. In a `pull` the file sender counts, before it sends. It then ends the stream early (§7.3), and reads that item as `"not_received"`.
 - **What a `pull` gives.** A share is live: each new delivery offers the files as they are then. A delivery is fixed by its first `offer` (§9.4). If the files changed when the holder comes back with that `delivery_id`, the answer is a new delivery, which needs a use and bytes of its own, or else `"token_used_up"`. The spent use stays with the first delivery, which can still go on if the files are as they were. Sharing a copy that nobody edits avoids this.
 
 Without `max_total_bytes`, the limits of §9.2 still hold.

@@ -84,6 +84,9 @@ class Adapter:
         names = [pipe["name"]] if pipe else [Path(p).name for p in paths]
         self.tasks.append(asyncio.create_task(self.ended(sending, names)))
 
+    async def fetch(self, peer_id, addresses, token, delivery_id):
+        raise Unsupported("`peerdrop fetch` speaks only version 1 yet (#48)")
+
     async def ended(self, sending, names):
         out, _ = await sending.communicate()
         said = json.loads(out)

@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{Receiver, SOON, fetch, node, on_the_lan, partials, profile, until};
+use common::{Receiver, SOON, fetch, fetch_v2, node, on_the_lan, partials, profile, until};
 use data_encoding::HEXLOWER;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
@@ -20,7 +20,8 @@ use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
 use peerdrop::v2::{Direction, PauseReason, Proof};
 use peerdrop::wire::{DeclineReason, Profile, Status};
 use peerdrop::{
-    Canceller, Error, FetchOptions, FolderOptions, Node, SendEnd, SendOptions, SendReport,
+    Canceller, Error, FetchOptions, FolderOptions, Node, ReceiveReport, SendEnd,
+    SendOptions, SendReport,
     from_paths,
 };
 use serde_json::{Map, Value, json};
@@ -321,9 +322,12 @@ impl Script {
                 stream.stop(code.into()).unwrap();
             }
             "change" => {
-                let dir = &self.initiator.as_ref().unwrap().dir;
+                let dir = match &self.initiator {
+                    Some(initiator) => initiator.dir.path(),
+                    None => self.receiver().home(),
+                };
                 for (name, what) in with.as_object().unwrap() {
-                    std::fs::write(dir.path().join(name), content(what)).unwrap();
+                    std::fs::write(dir.join(name), content(what)).unwrap();
                 }
             }
             "closed" => {
@@ -370,11 +374,14 @@ impl Script {
                 until(&self.at, || offers.lock().unwrap().len() == count).await;
             }
             "unfinished" => {
-                let inbox = &self.receiver().host.inbox;
+                let inbox = match &self.initiator {
+                    Some(initiator) => initiator.dir.path().join("got"),
+                    None => self.receiver().host.inbox.clone(),
+                };
                 let least = with.as_u64().unwrap();
                 until(&self.at, || {
                     // A token's folder is in the inbox, with its own partials.
-                    let inside = std::fs::read_dir(inbox).into_iter().flatten().flatten();
+                    let inside = std::fs::read_dir(&inbox).into_iter().flatten().flatten();
                     let folders = inside.map(|e| e.path()).chain([inbox.clone()]);
                     let sizes = folders.flat_map(|f| partials(&f)).map(std::fs::metadata);
                     let sizes: Vec<_> = sizes.flatten().map(|m| m.len()).collect();
@@ -771,6 +778,16 @@ impl Script {
         };
         let labels = (with["labels"] != false).then(profile);
         initiator.run = Some(tokio::spawn(async move {
+            if v2 && fetching {
+                let options = FetchOptions {
+                    delivery_id,
+                    cancel,
+                    ..FetchOptions::default()
+                };
+                let to = dir.join("got");
+                let token = guarded.as_ref();
+                return got(fetch_v2(&me, &link, token, &state, &to, options).await);
+            }
             if v2 {
                 let paths = names.iter().map(|name| dir.join(name.as_str().unwrap()));
                 let found = peerdrop::v2::from_paths(&paths.collect::<Vec<_>>());
@@ -912,9 +929,15 @@ async fn fetched(
     dir: &std::path::Path,
     options: FetchOptions,
 ) -> Value {
-    let got: Result<_, Error> = fetch(me, link, state, &dir.join("got"), options).await;
-    let Ok(report) = got else {
-        return json!({ "items": {} });
+    got(fetch(me, link, state, &dir.join("got"), options).await)
+}
+
+fn got(report: Result<ReceiveReport, Error>) -> Value {
+    let report = match report {
+        Ok(report) => report,
+        Err(Error::Declined(reason)) => return json!({ "items": {}, "declined": reason }),
+        Err(Error::DeliveryGone) => return json!({ "items": {}, "other_delivery": true }),
+        Err(error) => return json!({ "items": {}, "error": error.to_string() }),
     };
     let ends = report.items.iter().map(|item| {
         let saved = item.result.status == Status::Saved;

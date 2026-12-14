@@ -37,9 +37,9 @@ _item = fields({
     "id": valid_id, "kind": _kind, "path": _str, "size?": _int,
     "seekable?": _bool, "modified_ms?": _int, "mime?": short(256), "blake3?": _hex64,
 })  # fmt: skip
+_auth = fields({"token_id": _str, "mac": _str})
 _offer = fields({
-    "type": _str, "transfer_id": valid_id, "delivery_id?": valid_id,
-    "auth?": fields({"token_id": _str, "mac": _str}), "items": listed(_item),
+    "type": _str, "transfer_id": valid_id, "delivery_id?": valid_id, "auth?": _auth, "items": listed(_item),
     "manifest?": _manifest, "page_index?": _int, "first_item?": _int,
 })  # fmt: skip
 
@@ -60,6 +60,10 @@ def offer(v):
         raise Malformed("not one form of an offer")
     return out
 
+
+fetch = fields({
+    "type": _str, "transfer_id": valid_id, "delivery_id?": valid_id, "auth?": _auth,
+})  # fmt: skip
 
 manifest_ack = fields({
     "type": _str, "transfer_id": valid_id, "page_index": _int, "next_item": _from(1),

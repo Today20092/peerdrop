@@ -45,6 +45,7 @@ fn needs(message: &Value) -> Vec<&'static str> {
     let delivery = ["delivery_check", "delivery_status"].contains(&kind);
     let pause = kind == "pause" || !message["item_ids"].is_null();
     let needs = [
+        ("fetch", kind == "fetch"),
         ("paged_manifest", paged),
         ("delivery", delivery),
         ("pause", pause),
@@ -55,12 +56,11 @@ fn needs(message: &Value) -> Vec<&'static str> {
 
 /// What needs a capability that is not here.
 fn is_not_here(message: &Value) -> bool {
-    const TYPES: [&str; 2] = ["fetch", "range_request"];
     let ranges = |items: &Value| {
         let mut items = items.as_array().into_iter().flatten();
         items.any(|i| !i["ranges"].is_null())
     };
-    TYPES.contains(&text(message, "type")) || ranges(&message["items"])
+    text(message, "type") == "range_request" || ranges(&message["items"])
 }
 
 /// `message` as it is written again: without `null`s and unknown fields, and
@@ -137,9 +137,12 @@ fn control_messages() {
                 assert_eq!(case["result"], "token_invalid");
                 assert!(offer.auth.is_some());
             }
+            Ok(Message::Fetch(fetch)) if case["capability"] == "token" => {
+                assert_eq!(case["result"], "token_invalid");
+                assert!(fetch.auth.is_some());
+            }
             // This peer knows it, and `session` refuses it from one that does not.
             Ok(known) => assert!(known.needs().contains(&text(case, "capability"))),
-            // A `fetch` has no answer either, as nothing can be fetched.
             read => assert_eq!(read, Err(WireError::Malformed), "{message}"),
         }
     }

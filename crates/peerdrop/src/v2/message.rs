@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::frame::code;
 use super::{
-    Accept, Cancel, Complete, Decline, DeliveryCheck, DeliveryStatus, Hello, Offer, Pair,
+    Accept, Cancel, Complete, Decline, DeliveryCheck, DeliveryStatus, Fetch, Hello, Offer, Pair,
     PakeConfirm, PakeShare, Pause, Profile, Progress, capability,
 };
 use crate::wire::{MAX_INTEGER, valid_id};
@@ -19,6 +19,7 @@ pub enum Message {
     Refused(Refused),
     Hello(Hello),
     Offer(Offer),
+    Fetch(Fetch),
     ManifestAck(ManifestAck),
     Accept(Accept),
     Decline(Decline),
@@ -91,7 +92,7 @@ impl Message {
     }
 
     /// The capabilities without which it is malformed (§4.3). A proof in an
-    /// `offer` is not one of them: it has an answer.
+    /// `offer` or a `fetch` is not one of them: it has an answer.
     #[must_use]
     pub fn needs(&self) -> Vec<&'static str> {
         let paged = match self {
@@ -109,6 +110,7 @@ impl Message {
             _ => false,
         };
         let needs = [
+            (capability::FETCH, matches!(self, Self::Fetch(_))),
             (capability::PAGED_MANIFEST, paged),
             (capability::DELIVERY, delivery),
             (capability::PAUSE, pause),
@@ -124,6 +126,7 @@ impl Message {
             Self::Profile(profile) => profile.valid(),
             Self::Hello(hello) => hello.valid(),
             Self::Offer(offer) => offer.valid(),
+            Self::Fetch(fetch) => fetch.valid(),
             Self::Accept(accept) => accept.valid(),
             Self::Decline(decline) => decline.valid(),
             Self::Progress(progress) => progress.valid(),
