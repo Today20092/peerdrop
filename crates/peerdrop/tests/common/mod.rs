@@ -3,6 +3,7 @@
 #![allow(dead_code, clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,6 +43,8 @@ pub struct TestHost {
     pub options: FolderOptions,
     /// Takes offers that come without a token.
     pub open: bool,
+    /// Whether it meets peers by spoken code.
+    pub short_code: AtomicBool,
     /// Offers wait here until it holds an answer.
     pub answer: watch::Sender<Option<Result<(), DeclineReason>>>,
     /// The paths it wants of an offer; `None` takes all of it.
@@ -70,7 +73,7 @@ impl Host for TestHost {
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
         self.offers.lock().unwrap().push(offer.clone());
-        if !self.open && offer.token.is_none() {
+        if !self.open && offer.token.is_none() && offer.met_by_code.is_none() {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let root = match offer.token.as_ref().map(|t| &t.grant) {
@@ -96,6 +99,10 @@ impl Host for TestHost {
                 events: Events::default(),
             })
         })
+    }
+
+    fn short_code(&self) -> bool {
+        self.short_code.load(Ordering::Relaxed)
     }
 
     fn refused(&self, reason: DeclineReason) {
@@ -155,6 +162,7 @@ impl Receiver {
             inbox: home.path().join("inbox"),
             options,
             open,
+            short_code: AtomicBool::default(),
             answer: watch::channel(Some(Ok(()))).0,
             takes: Mutex::default(),
             offers: Mutex::default(),

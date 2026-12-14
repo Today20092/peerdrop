@@ -48,6 +48,10 @@ pub struct Incoming {
     /// The token it came with. `None`: an unknown peer, whom a host refuses
     /// over the internet (§3.5).
     pub token: Option<Token>,
+    /// The number that both people can compare, if the sender proved that it
+    /// knows a code this peer opened (v2 §11.2). It may then come from any
+    /// network. Always `None` unless [`Host::short_code`] turned that on.
+    pub met_by_code: Option<String>,
     /// The connection, for where the peer is.
     pub conn: Connection,
     pub(crate) nearby: bool,
@@ -132,6 +136,13 @@ pub trait Host: Send + Sync + 'static {
     /// whose policy is `Ask` still needs a person's yes.
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
 
+    /// Whether peers may prove with a spoken code that they were invited:
+    /// [`State::open_code`] for `x-short-code` makes one. An experiment whose
+    /// cryptography has had no outside review, so only a person turns it on.
+    fn short_code(&self) -> bool {
+        false
+    }
+
     /// An offer the host took could not start: its destination had no room.
     fn refused(&self, reason: DeclineReason) {
         let _ = reason;
@@ -195,7 +206,7 @@ impl Server {
         let (found, nearby) = watch::channel(false);
         let serving = async {
             if conn.alpn() == v2::ALPN {
-                return v2::serve::serve(conn.clone(), host, &slot.known, nearby, self.1).await;
+                return v2::serve::serve(conn.clone(), me, host, &slot.known, nearby, self.1).await;
             }
             serve_known(conn.clone(), me, host, &slot.known, nearby).await
         };
@@ -488,6 +499,7 @@ impl Serving<'_> {
             items: take.clone(),
             already_here: arrived.len(),
             token: token.clone(),
+            met_by_code: None,
             conn: self.conn.clone(),
             nearby,
         };
