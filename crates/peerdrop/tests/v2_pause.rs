@@ -89,8 +89,13 @@ async fn only_the_paused_item_comes_again() {
     let [a_id, b_id] = [0, 1].map(|n| items[n].item.id.clone());
     let canceller = Canceller::default();
     let sizes = || {
-        let sizes = partials(&inbox).into_iter().map(std::fs::metadata);
-        sizes.flatten().map(|m| m.len()).collect::<Vec<_>>()
+        // Beside each is the outboard, with which it can be mended (§7.4).
+        let files = partials(&inbox).into_iter();
+        let files = files.filter(|path| path.extension().is_none_or(|e| e != "tree"));
+        files
+            .flat_map(std::fs::metadata)
+            .map(|m| m.len())
+            .collect::<Vec<_>>()
     };
     let (first, ()) = tokio::join!(send(&sender, &link, items, "d", &canceller), async {
         until("a and b are on the way", || {
@@ -105,6 +110,7 @@ async fn only_the_paused_item_comes_again() {
     assert_eq!(receiver.files(), [("c".to_owned(), c.clone())]);
     let left = sizes();
     assert_eq!(left.len(), 1, "only the part of a stays");
+    assert_eq!(partials(&inbox).len(), 2, "and its outboard");
 
     let again = send(&sender, &link, offer(), "d", &Canceller::default()).await;
     assert_eq!(again.0, [Saved, Cancelled, Saved]);

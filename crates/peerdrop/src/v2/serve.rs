@@ -529,7 +529,7 @@ impl Serving<'_> {
         let told = events.clone();
         let running = Run {
             conn: self.conn,
-            routes,
+            negotiated,
             ours: self.route,
             control: self.control,
             streams: &mut self.streams,
