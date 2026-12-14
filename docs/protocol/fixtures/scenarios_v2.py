@@ -379,8 +379,7 @@ for name, pages in [
 acceptor("a_cancel_between_two_pages", "§6.7", meet(caps=PAGED), p[0], ack(0, 1), cancel(), {"on": "a", "closed": True}, {"asked": 0}, NOTHING)
 
 FOUR = [A, B, C, E]
-CUT_LIST = [meet(caps=PAGED), [[s, ack(n, n + 1)] for n, s in enumerate(paged(*FOUR)[:3])], hang_up()]
-CUT_LIST = [CUT_LIST[0], *CUT_LIST[1], CUT_LIST[2]]
+CUT_LIST = [*meet(caps=PAGED), *(step for n, page in enumerate(paged(*FOUR)[:3]) for step in (page, ack(n, n + 1))), hang_up()]
 again, bigger = paged(*FOUR, t="t2", on="a2"), paged(*FOUR, size=2, t="t2", on="a2")
 ALL_FOUR = [
     *in_pages("accept", FOUR, [want("1", "2", "3", "4")], t="t2", on="a2"), *(stream(i, t="t2", on="a2") for i in "124"),
