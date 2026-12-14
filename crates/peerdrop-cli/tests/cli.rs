@@ -247,6 +247,9 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
         "what is there stays: {reply}"
     );
     assert_eq!(names(&b.path("got/album")), ["small"]);
+    // Which an earlier attempt brought.
+    let saved = reply["saved"].as_array().unwrap();
+    assert!(saved.len() == 1 && saved[0].as_str().unwrap().ends_with("small"));
     assert_eq!(a.run(&["token", "list"]).1["tokens"][0]["used"], 1);
 }
 

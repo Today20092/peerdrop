@@ -177,6 +177,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
         text: args.text,
         into: None,
         replace: false,
+        saved: Vec::new(),
         delivery: None,
         outcome: None,
     };
@@ -259,6 +260,7 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
         text: None,
         into: Some(std::path::absolute(&args.into)?),
         replace: args.replace,
+        saved: Vec::new(),
         delivery: None,
         outcome: None,
     };
@@ -929,8 +931,9 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                     .await
             };
             let got = got.await;
-            if let Some((id, _)) = &*lock(&offered) {
+            if let Some((id, delivery)) = &*lock(&offered) {
                 record.delivery = Some(id.clone());
+                record.add_saved(saved(delivery));
             }
             let broken = match &got {
                 Ok(report) if report.arrived() => None,
@@ -956,7 +959,8 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     };
     reply = resumed(reply, &peer.kept);
     if let Some((_, delivery)) = &*lock(&offered) {
-        reply = reply.with("saved", saved(delivery));
+        record.add_saved(saved(delivery));
+        reply = reply.with("saved", record.saved.clone());
         if delivery.unmarked() {
             reply = reply.with("unmarked", true);
         }
@@ -1130,12 +1134,15 @@ pub fn received_reply(report: &ReceiveReport) -> Reply {
     )
 }
 
+/// How many paths of saved files are told.
+pub const SAVED: usize = 50;
+
 /// Where the files are now: a taken name gets a number, so it can differ.
 pub fn saved(delivery: &FolderDelivery) -> Vec<String> {
     let saved = delivery.saved();
     let mut paths: Vec<_> = saved.values().map(|p| plain(p)).collect();
     paths.sort();
-    paths.truncate(50);
+    paths.truncate(SAVED);
     paths
 }
 

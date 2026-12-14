@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::reply::{Exit, Reply, Result};
-use crate::transfer::lock;
+use crate::transfer::{SAVED, lock};
 
 /// How often a process looks for word from another one.
 pub const POLL: Duration = Duration::from_millis(300);
@@ -62,12 +62,24 @@ pub struct Record {
     /// Whether a fetched file takes the place of one with its name.
     #[serde(default)]
     pub replace: bool,
+    /// Where a fetch put files, in all its attempts. The first of very many.
+    #[serde(default)]
+    pub saved: Vec<String>,
     /// The delivery a fetch got. A send uses its own id.
     #[serde(default)]
     pub delivery: Option<String>,
     /// The last known result.
     #[serde(default)]
     pub outcome: Option<String>,
+}
+
+impl Record {
+    pub fn add_saved(&mut self, paths: Vec<String>) {
+        self.saved.extend(paths);
+        self.saved.sort();
+        self.saved.dedup();
+        self.saved.truncate(SAVED);
+    }
 }
 
 fn version_1() -> u8 {
