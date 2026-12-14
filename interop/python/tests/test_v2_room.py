@@ -43,9 +43,9 @@ class Drive(Meeting):
     def parts(self):
         return list((self.inbox / rules.PARTIALS).glob("*"))
 
-    async def ends(self, *paths, pipe=None, delivery=None):
+    async def ends(self, *paths, **options):
         """Why it was declined, or how the items ended."""
-        out = await push(self.b, self.link, paths, pipe=pipe, delivery=delivery)
+        out = await push(self.b, self.link, paths, **options)
         ends = [i.get("reason", i["status"]) for i in out["items"]]
         return out.get("declined") or ends
 
@@ -97,6 +97,18 @@ def test_what_fits_to_the_byte(tmp_path, monkeypatch, bound, reason):
                 ]
                 assert await p.ends(*many) == (["saved"] * 5 if fits else reason)
                 assert not p.parts() and not p.a._room_held
+
+    run(go())
+
+
+def test_the_hash_pairs_of_a_file_need_room_too(tmp_path):
+    async def go():
+        async with Drive(tmp_path) as p:
+            # 4 groups of 16 KiB have 3 pairs of 64 bytes.
+            file, size = p.file("a", 65_536), 65_728
+            for free, ends in ((size - 1, "storage_full"), (size, ["saved"])):
+                p.free = free
+                assert await p.ends(file, digests=True) == ends
 
     run(go())
 

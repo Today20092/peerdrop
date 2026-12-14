@@ -852,7 +852,7 @@
       "rule": "Room is reserved before accept, and shared by transfers on one drive",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Fill a small drive with two transfers at once (#31)"
+      "by_hand": "Offer two transfers at once that fit only alone to a receiver on a small drive: the second is declined. The kit cannot set how much a drive has left"
     },
     {
       "id": "receive.exact_size",

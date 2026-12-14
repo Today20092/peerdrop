@@ -898,12 +898,12 @@ A receiver bounds the work that strangers can cause, before they prove anything:
 
 ### 9.2 Writing files
 
-1. **Reserve first.** Before `accept`, the receiver reserves what it will write: the accepted sizes, plus proofs (§7.5), plus any second copy, less the bytes of partial files that it has **verified**. The length of a sparse file is not proof of its contents. Transfers that share a drive share one budget. Too little room: `"storage_full"`, or accept fewer items. Every end of a transfer frees its room. Free space that the system cannot report is no reason to decline.
+1. **Reserve first.** Before `accept`, the receiver reserves what it will write: the accepted sizes, plus proofs (§7.5), plus any second copy, less the bytes of partial files that it has **verified**. The length of a sparse file is not proof of its contents. A file that starts again from `0` needs all its room again. Transfers that share a drive share one budget. Too little room: `"storage_full"`, or accept fewer items. Every end of a transfer frees its room. Free space that the system cannot report is no reason to decline.
 2. **Never write past the offered `size`.** For an unknown length, take room in steps, and stop at the cap or when the room is gone. A file exactly at the cap is fine. One byte more is not. The 32-byte digest does not count.
 3. **Stay inside the destination.** Check this when the file is opened, created and renamed, not only beforehand, so that a folder swapped for a link cannot lead outside. The same goes for the place of partial files. Hold the destination open and go below it one name at a time, through no link (`openat` with `O_NOFOLLOW`, `NtCreateFile` with a root handle and `FILE_OPEN_REPARSE_POINT`). A sender reads a chosen folder in the same way.
 4. **Never overwrite silently.** The default is another name, or to skip. Replacing needs a person's choice. Where a folder of the item's path is taken by a file or a link, the folder gets another name too. A failure would tell the sender that something is there.
 5. **Mark files from others** as downloaded (`Zone.Identifier` on Windows, `com.apple.quarantine` on macOS) **before** they get their final name (§9.2.1).
-6. **Partial files** never look finished, and are bounded in number and age (recommended: 32 transfers, 7 days), also after a crash. Delete one that cannot be used again: unknown length, cancelled, or failed.
+6. **Partial files** never look finished, and are bounded in number and age (recommended: 32 transfers, 7 days), also after a crash. Delete one that cannot be used again: unknown length, cancelled, or failed. A crash can leave one of unknown length: delete it once nobody can still be writing it.
 
 #### 9.2.1 The mark of a download
 
