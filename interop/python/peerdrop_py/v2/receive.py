@@ -16,6 +16,7 @@ from .negotiated import Negotiated
 from .offer import acceptable, contradicts_itself, over_a_cap
 from .session import Control, Streams, race, refuse_others, stands_still, stop
 
+TURN = 40  # seconds that an attempt waits for an earlier one, whose end takes 30 to notice
 OFFERS = 64  # the most of one connection; each one can cost a question
 
 
@@ -38,6 +39,27 @@ async def serve(peer, conn):
         others.cancel()
         streams.drop()
         control.drop()
+
+
+def what_is_here(items, known, before) -> tuple[dict, dict] | None:
+    """What earlier attempts saved of `items`: the results that stand, and for each file whose
+    sender must first show that it is still the same, the digest it was saved with.
+
+    None when it has no way to show it. Size and time do not (§9.4).
+    """
+    settled, prove = {}, {}
+    for item in items:
+        id, result = item["id"], before.get(item["id"], {})
+        if result.get("status") not in shared.FINAL:
+            continue
+        digest = known["items"][id][1]
+        if item["kind"] != "file" or item.get("size") == 0 or digest and "blake3" in item:
+            settled[id] = result
+        elif digest and "size" in item and item.get("seekable", True):
+            prove[id] = digest
+        else:
+            return None
+    return settled, prove
 
 
 class Serving:
@@ -111,13 +133,29 @@ class Serving:
         if not take:
             return "unsupported"
         # One attempt at a delivery runs at a time (§9.4).
-        #
-        # shortcut: nothing else is kept of a delivery, so a retry saves a second copy; remember
-        # the results once v2 has receipts.
-        lock = self.peer._lock(self.from_id, offer.get("delivery_id", offer["transfer_id"]))
-        if lock.locked():
+        delivery = offer.get("delivery_id", offer["transfer_id"])
+        lock = self.peer._lock(self.from_id, delivery)
+        try:
+            async with asyncio.timeout(TURN):
+                await lock.acquire()
+        except TimeoutError:
             return "busy"
-        async with lock:
+        try:
+            place = shared.short_hash(str(root), False)
+            marks = {i["id"]: [rules.item_digest(i), i.get("blake3")] for i in offer["items"]}
+            known, before = self.peer._remembered(self.from_id, delivery)
+            if known and not self.peer._same_delivery(known, place, marks):
+                return "delivery_conflict"
+            here = what_is_here(offer["items"], known, before)
+            if not here:
+                return "delivery_conflict"
+            settled, prove = here
+            take = [i for i in take if i["id"] not in settled | prove]
+            if not take:  # nobody is asked about a proof: it brings nothing
+                if not prove:
+                    await self._tell(offer, settled)
+                    return None
+                return await self._receive(offer, [], root, delivery, None, settled, prove)
             who, answer = await race(
                 cancelled=self._cancelled(offer),
                 answer=self.peer.ask(offer),
@@ -132,7 +170,10 @@ class Serving:
                 take = [i for i in take if i["id"] in answer]
                 if not take:
                     return "user_declined"
-            return await self._receive(offer, take, root)
+            first = None if known else (place, marks)
+            return await self._receive(offer, take, root, delivery, first, settled, prove)
+        finally:
+            lock.release()
 
     async def _cancelled(self, offer):
         """Returns once the sender cancels."""
@@ -150,83 +191,119 @@ class Serving:
             _, stream = await self.streams.next()
             await stop(stream)
 
-    async def _receive(self, offer, take, root) -> str | None:
+    async def _receive(self, offer, take, root, delivery, first, settled, prove) -> str | None:
+        """Takes the items of `take`. `prove`: the digests of files that an earlier attempt saved
+        and that the sender must show to be the same. `settled`: results that stand. `first`: what to
+        remember of a delivery that is new."""
         peer, transfer = self.peer, offer["transfer_id"]
-        peer._prune_partials(root)
         files = {i["id"]: i for i in take if i["kind"] == "file"}
         total = sum(i.get("size", 0) for i in files.values())
         limit = 2**64 - 1 if peer.max_bytes is None else peer.max_bytes
         if total > limit:
             return "too_large"
-        if files and total > peer._room(root):
+        peer._prune_partials(root)
+        partials = {id: peer._partial(root, self.from_id, delivery, id) for id in files}
+        starts = {}
+        for id, item in files.items():
+            have = partials[id].stat().st_size if partials[id].exists() else 0
+            # Only a delivery that is remembered has the same target for sure.
+            if not first and 0 < have <= item.get("size", 0):
+                starts[id] = have, await asyncio.to_thread(shared.hash_start, partials[id], have)
+        need = total - sum(have for have, _ in starts.values())
+        if files and need > peer._room(root):
             return "storage_full"
         results, all_there = {}, asyncio.Event()
 
-        def settle(id, status, reason=None):
+        def settle(id, status, reason=None, digest=None):
             results[id] = {"id": id, "status": status} | ({"reason": reason} if reason else {})
+            if id not in prove:
+                line = results[id] | ({"blake3": digest} if digest else {})
+                peer.store.append("deliveries", [self.from_id, delivery], line)
             self.moved += 1
-            if files.keys() <= results.keys():
+            if files.keys() | prove.keys() <= results.keys():
                 all_there.set()
 
-        partials = {id: peer._partial(root, self.from_id, transfer, id) for id in files}
         names = rules.without_clashes([i["path"] for i in take])
         names = {i["id"]: name for i, name in zip(take, names)}
         inc = shared.Incoming(
-            transfer, root, files, partials, {}, names, [root.drive, total], limit - total, settle
+            transfer, root, files, partials, starts, names, [root.drive, need], limit - total, settle
         )
-        jobs, key, who, cut_off = set(), object(), "done", False
+        jobs, key, who = set(), object(), "done"
         peer._room_held[key] = inc.held
+        if first:  # on disk before `accept` leaves, so that a retry matches after a crash
+            peer._remember(self.from_id, delivery, *first)
         try:
             wants = [{"id": i["id"]} for i in take]
+            for want in wants:
+                if want["id"] in starts:
+                    have, hasher = starts[want["id"]]
+                    want |= {"offset": have, "prefix_blake3": hasher.hexdigest()}
+            proofs = {i["id"]: i for i in offer["items"] if i["id"] in prove}
+            wants += [
+                {"id": id, "offset": i["size"], "prefix_blake3": prove[id]}
+                for id, i in proofs.items()
+            ]
             await self.control.say({"type": "accept", "transfer_id": transfer, "items": wants})
             for item in take:
                 if item["kind"] == "dir":
                     settle(item["id"], *peer._save_inline(root, item, names[item["id"]]))
-            if files:
+            if files or prove:
                 who, _ = await race(
                     done=all_there.wait(),
                     cancelled=self._cancelled(offer),
                     stopped=peer.cancelled.wait(),
                     no_route=route.lost(self.conn, self.negotiated.routes.payload_on),
-                    never=self._take_streams(inc, jobs),
-                    silent=stands_still(lambda: self.moved, frames.DATA),
+                    never=self._take_streams(inc, proofs, prove, jobs),
+                    # shortcut: the longer one for all files when the sender has to hash some of
+                    # them first; read its `progress` once there is a clock for each (#23).
+                    silent=stands_still(
+                        lambda: self.moved, frames.HASHING if starts or prove else frames.DATA
+                    ),
                 )
             if who == "stopped":
                 cancel = {"type": "cancel", "transfer_id": transfer, "reason": "user_cancelled"}
                 await self.control.say(cancel)
             if who == "no_route":
-                raise Lost
-        except Lost:
-            cut_off = True  # what arrived stays (§5.2, step 3)
-            raise
+                raise Lost  # what arrived stays (§5.2, step 3)
         finally:
             for job in jobs:
                 job.cancel()
             await asyncio.gather(*jobs, return_exceptions=True)
             del peer._room_held[key]
-            for partial in partials.values() if not cut_off else ():
-                partial.unlink(missing_ok=True)
+            for id, partial in partials.items():
+                # What is left of a pipe can't be used again.
+                if "size" not in files[id] or who in ("cancelled", "stopped"):
+                    partial.unlink(missing_ok=True)
             with suppress(OSError):  # others are in there, or it is gone
                 (root / rules.PARTIALS).rmdir()
-        for id in files.keys() - results.keys():
+        for id in (files.keys() | prove.keys()) - results.keys():
             cut = who in ("cancelled", "stopped")
             settle(id, *(["cancelled"] if cut else ["failed", "not_received"]))
+        event = None
+        if take:
+            event = {
+                "event": "received", "from": self.from_id, "into": str(root),
+                "delivery_id": delivery, "resumed": {id: have for id, (have, _) in starts.items()},
+            }  # fmt: skip
+        await self._tell(offer, settled | results, event)
+        return None
+
+    async def _tell(self, offer, results, event=None):
+        """Sends the results, and stays until the sender ends the connection."""
         skipped = {i["id"]: {"id": i["id"], "status": "skipped"} for i in offer["items"]}
         items = list((skipped | results).values())
+        transfer = offer["transfer_id"]
         await self.control.say({"type": "complete", "transfer_id": transfer, "items": items})
-        peer.report({
-            "event": "received", "from": self.from_id, "into": str(root), "items": items,
-            "delivery_id": offer.get("delivery_id", transfer),
-        })  # fmt: skip
+        if event:
+            self.peer.report(event | {"items": items})
         with suppress(TimeoutError, Lost):  # until the sender ends the connection
             async with asyncio.timeout(frames.LAST_WORD):
                 while True:
                     await self._cancelled(offer)  # too late to change a result
-        return None
 
-    async def _take_streams(self, inc, jobs):
+    async def _take_streams(self, inc, proofs, prove, jobs):
         """Hands each stream to the file it fits, and stops the others (§7.1)."""
-        waiting = dict(inc.files)
+        waiting = inc.files | proofs
         while True:
             header, stream = await self.streams.next()
             ours = header.transfer == inc.transfer and header.mode == 0
@@ -236,18 +313,54 @@ class Serving:
                 await stop(stream)
                 continue
             self.moved += 1
-            jobs.add(asyncio.create_task(self._take(inc, item, header, stream)))
+            if digest := prove.get(item["id"]):
+                work = self._prove(inc, item, digest, header, stream)
+            else:
+                work = self._take(inc, item, header, stream)
+            jobs.add(asyncio.create_task(work))
+
+    async def _prove(self, inc, item, digest, header, stream):
+        """Whether the sender's file still has `digest`, from a stream with only that or with the
+        whole file. Nothing is written."""
+        status = ["failed", "not_received"]
+        hasher, length = blake3(), header.body_len
+
+        def write(data):
+            self.moved += 1
+
+        try:
+            if header.offset and (header.offset, length) == (item["size"], 0):
+                told = await rules.read_exact(stream.read, 32)
+                if await stream.read(1):
+                    raise ItemFailed("not_received")
+                told = told.hex()
+            elif header.offset or length is None:
+                raise ItemFailed("not_received")
+            else:
+                await rules.read_file_body(stream.read, length, item, 0, hasher, write)
+                told = hasher.hexdigest()
+            status = ["saved"] if told == digest else ["failed", "hash_mismatch"]
+        except ItemFailed as e:
+            status = ["failed", e.reason]
+        except (EOFError, iroh.IrohError):
+            pass
+        finally:
+            await stop(stream)
+        inc.settle(item["id"], *status)
 
     async def _take(self, inc, item, header, stream):
-        """Takes one whole file."""
+        """Takes one whole file, or the rest of it."""
         id, reason = item["id"], None
         partial = inc.partials[id]
         try:
-            # Only a whole file was asked for (§7.3).
-            if header.offset or header.body_len != item.get("size"):
+            offset = header.offset
+            start, hasher = inc.starts.get(id, (0, None)) if offset else (0, blake3())
+            # The rest that was asked for, or the whole file (§7.3).
+            if offset != start or (header.body_len is None) != ("size" not in item):
                 raise ItemFailed("not_received")
             shared.partials_in(inc.root)
-            with open(partial, "wb", buffering=0) as f:
+            with open(partial, "r+b" if offset else "wb", buffering=0) as f:
+                f.seek(offset)
                 save = self.peer._writer(f, inc, item)
 
                 def write(data):
@@ -255,11 +368,11 @@ class Serving:
                     self.moved += 1
 
                 length = UNKNOWN_LENGTH if header.body_len is None else header.body_len
-                await rules.read_file_body(stream.read, length, item, 0, blake3(), write)
+                await rules.read_file_body(stream.read, length, item, offset, hasher, write)
                 await asyncio.to_thread(os.fsync, f.fileno())
             # Nothing from here to the return waits, so a cancel cannot come in between.
             self.peer._move(partial, inc.root, inc.names[id])
-            return inc.settle(id, "saved")
+            return inc.settle(id, "saved", digest=hasher.hexdigest())
         except ItemFailed as e:
             reason = e.reason
         except iroh.IrohError:
@@ -272,6 +385,8 @@ class Serving:
             if reason is None:  # cancelled
                 await stop(stream)
         await stop(stream)
-        with suppress(OSError):  # in use still; the end of the transfer tries again
-            partial.unlink(missing_ok=True)
+        # Where it stopped, the next attempt goes on.
+        if reason != "not_received" or "size" not in item:
+            with suppress(OSError):  # in use still; the end of the transfer tries again
+                partial.unlink(missing_ok=True)
         return inc.settle(id, "failed", reason)

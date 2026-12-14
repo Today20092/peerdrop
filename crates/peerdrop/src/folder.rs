@@ -72,8 +72,12 @@ impl Folder {
         let name = blake3::hash(format!("{peer}\0{delivery_id}").as_bytes());
         let shared = LazyLock::force(&SHARED).clone();
         let budget = self.options.budget.clone().unwrap_or(shared);
+        let key = name.to_hex()[..32].to_owned();
+        *lock(&LIVE)
+            .entry((self.root.clone(), key.clone()))
+            .or_default() += 1;
         FolderDelivery(Arc::new(Delivery {
-            key: name.to_hex()[..32].to_owned(),
+            key,
             room: Room {
                 drive: drive_of(&self.root),
                 at: self.root.clone(),
@@ -90,6 +94,10 @@ impl Folder {
         }))
     }
 }
+
+/// The running deliveries, by root and key, and how many attempts each has:
+/// `prune` leaves them alone.
+static LIVE: LazyLock<Mutex<HashMap<(PathBuf, String), usize>>> = LazyLock::new(Mutex::default);
 
 static SHARED: LazyLock<Arc<Budget>> = LazyLock::new(Arc::default);
 
@@ -208,6 +216,19 @@ impl FolderDelivery {
 /// An unfinished file's name.
 fn partial_name(item: &Item) -> String {
     blake3::hash(item.identity().as_bytes()).to_hex()[..32].to_owned()
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        let mut live = lock(&LIVE);
+        let this = (self.root.clone(), self.key.clone());
+        if let Some(users) = live.get_mut(&this) {
+            *users -= 1;
+            if *users == 0 {
+                live.remove(&this);
+            }
+        }
+    }
 }
 
 impl Delivery {
@@ -371,6 +392,8 @@ impl Destination for FolderDelivery {
     fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
         let (delivery, items) = (self.0.clone(), items.to_vec());
         Box::pin(blocking(move || {
+            // Here too: a peer that runs for months opens its folder once.
+            prune(&delivery.dir, &delivery.root);
             let files = items.iter().filter(|i| i.kind == ItemKind::File);
             let _folders = lock(&FOLDERS);
             let partials = delivery.partials(false).ok();
@@ -528,6 +551,7 @@ impl ItemWriter for Writer {
 /// Deletes unfinished files nobody came back for.
 fn prune(dir: &Dir, root: &Path) {
     let _folders = lock(&FOLDERS);
+    let live = lock(&LIVE);
     // Listed by path, and only for names: `clear` goes by handle.
     let Ok(entries) = fs::read_dir(root.join(PARTIALS)) else {
         return;
@@ -540,8 +564,9 @@ fn prune(dir: &Dir, root: &Path) {
     let now = SystemTime::now();
     for (n, (at, key)) in deliveries.into_iter().enumerate() {
         let old = now.duration_since(at).is_ok_and(|age| age > KEEP_FOR);
-        if n >= KEEP || old {
-            clear(dir, root, &key);
+        let this = (root.to_owned(), key);
+        if (n >= KEEP || old) && !live.contains_key(&this) {
+            clear(dir, root, &this.1);
         }
     }
 }
@@ -1059,5 +1084,29 @@ mod tests {
         Folder::open(dir.path(), FolderOptions::default()).unwrap();
         let left = fs::read_dir(dir.path().join(PARTIALS)).unwrap().count();
         assert_eq!(left, KEEP);
+    }
+
+    #[tokio::test]
+    async fn an_open_folder_drops_old_parts_but_not_one_in_use() {
+        let (dir, folder) = folder(1 << 20, None);
+        let item = file("1", "a", Some(3));
+        let mut old = Vec::new();
+        for name in ["abandoned", "running"] {
+            let to = folder.delivery("p", name);
+            let mut writer = to.open(&item, 0).await.unwrap();
+            writer.write(Bytes::from_static(b"on")).await.unwrap();
+            writer.keep().await;
+            let part = dir.path().join(PARTIALS).join(&to.0.key);
+            old.push((part.join(partial_name(&item)), to));
+        }
+        for n in 0..KEEP {
+            fs::create_dir(dir.path().join(PARTIALS).join(n.to_string())).unwrap();
+        }
+        let (abandoned, ended) = old.remove(0);
+        drop(ended);
+        let next = folder.delivery("p", "next");
+        next.prepare(std::slice::from_ref(&item)).await.unwrap();
+        assert!(old[0].0.exists(), "in use");
+        assert!(!abandoned.exists());
     }
 }

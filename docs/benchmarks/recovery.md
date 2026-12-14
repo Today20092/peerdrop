@@ -2,21 +2,22 @@
 
 This benchmark measures what an interrupted transfer costs. A sender and a receiver run as two processes on one computer. At an exact byte, the harness kills one of them or both, and starts what it killed again. The transfer then continues until the sender hears that the file arrived.
 
-[`recovery-control.json`](recovery-control.json) holds the results from before recovery existed in v2. Issues #21, #22 and #27 compare with it. It has two baselines, made with the same input:
+[`recovery-control.json`](recovery-control.json) holds the results from before recovery existed in v2. Issues #21, #22 and #27 compare with it. [`recovery-prefix-resume.json`](recovery-prefix-resume.json) holds the results since #21, where v2 goes on after a cut. All were made with the same input:
 
-| Baseline | What it is |
-| --- | --- |
-| `v1-prefix-resume` | v1 keeps the first part of a file, checks it, and sends the rest |
-| `v2-restart-from-zero` | The v2 baseline of #8 sends the whole file again |
+| Baseline | File | What it is |
+| --- | --- | --- |
+| `v1-prefix-resume` | Both | v1 keeps the first part of a file, checks it, and sends the rest |
+| `v2-restart-from-zero` | `recovery-control.json` | The v2 baseline of #8 sends the whole file again |
+| `v2-prefix-resume` | `recovery-prefix-resume.json` | v2 since #21. It does what v1 does. It also remembers what it saved, and checks that the sender's file is still the same |
 
 ## Run it
 
 ```sh
 cargo bench -p peerdrop --bench recovery                                                          # show the table
-cargo bench -p peerdrop --bench recovery -- --out ../../docs/benchmarks/recovery-control.json     # also write the file
+cargo bench -p peerdrop --bench recovery -- --out ../../docs/benchmarks/NAME.json                 # also write a file
 ```
 
-It takes about 12 minutes, because a peer that stays alive needs up to 30 seconds to notice that the other one died. `--out` starts from `crates/peerdrop`. To compare a change, write to another file: the control file stays as it is.
+It takes about 12 minutes, because a peer that stays alive needs up to 30 seconds to notice that the other one died. `--out` starts from `crates/peerdrop`. To compare a change, write to a new file: the files that are there stay as they are.
 
 `cargo test` runs a short version, with a smaller file and only "both killed". It checks every byte count, hash and file count.
 
@@ -24,13 +25,17 @@ It takes about 12 minutes, because a peer that stays alive needs up to 30 second
 
 100 MiB file, both peers killed, Windows, optimised build:
 
-| Cut | v1 sent again | v1 read again (sender + receiver) | v2 sent again | v2 read again (sender only) |
-| --- | --- | --- | --- | --- |
-| `1%` | 32 B | 1 + 1 MiB | 1 MiB | 1 MiB |
-| `50%` | 32 B | 50 + 50 MiB | 50 MiB | 50 MiB |
-| `99%` | 32 B | 99 + 99 MiB | 99 MiB | 99 MiB |
-| `eof-before-save` | 0 | 100 + 100 MiB | 100 MiB | 100 MiB |
-| `saved-before-complete` | 0 | 0 | 100 MiB | 100 MiB |
+| Cut | v2 sent again, before #21 | v2 sent again | v2 read again (sender + receiver) | v2 files, before #21 | v2 files |
+| --- | --- | --- | --- | --- | --- |
+| `1%` | 1 MiB | 32 B | 1 + 1 MiB | 1 | 1 |
+| `50%` | 50 MiB | 32 B | 50 + 50 MiB | 1 | 1 |
+| `99%` | 99 MiB | 32 B | 99 + 99 MiB | 1 | 1 |
+| `eof-before-save` | 100 MiB | 0 | 100 + 100 MiB | 1 | 1 |
+| `saved-before-complete` | 100 MiB | 0 | 100 + 0 MiB | 2 | 1 |
+
+v1 has the same numbers, but for the last row: there it reads nothing. It answers for a file by its name, size and time. In v2 the sender reads its file again, because a file can change and keep all three ([§9.4](../protocol/peerdrop-v2.md#94-deliveries-and-retries)).
+
+The bytes that the receiver reads again are its check of the part on its disk. They never cross the network.
 
 Each process held about 25 MiB of memory at most.
 
@@ -55,11 +60,11 @@ A receiver that stays alive after `eof-before-save` finishes the save.
 | `peak_ram_bytes` | The most memory that one process of that side held |
 | `files`, `duplicate_files` | Files in the receive folder at the end. One was sent |
 
-The harness fails when a hash is wrong, or when an exact number differs from `expected()` in [`recovery.rs`](../../crates/peerdrop/benches/recovery.rs). **If you give v2 recovery, change the v2 half of `expected()` in the same commit.**
+The harness fails when a hash is wrong, or when an exact number differs from `expected()` in [`recovery.rs`](../../crates/peerdrop/benches/recovery.rs). **If you change what a recovery costs, change `expected()` in the same commit.**
 
-## Known gap: v2 saves a second copy
+## Known gap: the moment between the name and the note
 
-The v2 baseline does not remember deliveries. If the file was saved and the sender did not hear it, a retry saves it again as `input (2).bin`. This occurs in 4 of the 15 interrupted v2 cases: every `saved-before-complete` case, and `eof-before-save` when only the sender dies. The harness expects exactly one duplicate there, and none in all other cases. Issue #24 closes this gap.
+A receiver gives a file its name, and then notes that it saved it. If it dies between these two, a retry saves a second copy. The harness does not cut there, because the time between them is a few milliseconds. With more than 200 items, results are noted at most once a second, so the gap is up to a second. Issue #24 closes it.
 
 ## What it does not cover
 
