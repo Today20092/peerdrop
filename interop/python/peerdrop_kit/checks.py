@@ -159,7 +159,8 @@ def limits():
 
 
 def paths():
-    for number, path in enumerate(load("paths")["refused"], 1):
+    fixture = load("paths")
+    for number, path in enumerate(fixture["refused"], 1):
         bad = file(path, id="2")
         results = [{"id": "1", "status": "saved"}, {"id": "2", "status": "skipped"}]
         yield acceptor(
@@ -167,6 +168,12 @@ def paths():
             hear("accept", items=[{"id": "1"}]), stream(), hear("complete", items=results),
             {"files": {"a.txt": TEXT}},
         )  # fmt: skip
+    for number, pair in enumerate(fixture["contradictions"], 1):
+        items = [file(path, id=str(n)) if kind == "file" else {"id": str(n), "kind": kind, "path": path} for n, (kind, path) in enumerate(pair, 1)]
+        yield acceptor(f"paths.contradiction_{number}", "§6.3", *meet(), offer(*items), hear("decline", reason="manifest_invalid"))
+    for number, pair in enumerate(fixture["same_place"] + fixture["file_and_folder"], 1):
+        items = [file(path, id=str(n)) for n, path in enumerate(pair, 1)]
+        yield acceptor(f"paths.same_place_{number}", "§6.3", *meet(), offer(*items), {"on": "a", "kept_apart": {"transfer_id": TRANSFER, "contents": {"1": TEXT, "2": {"text": "other"}}}})
 
 
 def own_conversations():

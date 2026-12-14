@@ -64,8 +64,14 @@ impl Storage for Memory {
 #[derive(Debug)]
 pub struct Files(std::path::PathBuf);
 
+/// How old a half-written value is when no process can still be writing it.
+#[cfg(not(target_family = "wasm"))]
+const ABANDONED: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
 #[cfg(not(target_family = "wasm"))]
 impl Files {
+    /// Makes the folder if it isn't there, and clears what a crash left
+    /// half-written.
     pub fn open(dir: impl Into<std::path::PathBuf>) -> Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir).map_err(StateError::new)?;
@@ -74,6 +80,14 @@ impl Files {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
                 .map_err(StateError::new)?;
+        }
+        for entry in std::fs::read_dir(&dir).map_err(StateError::new)?.flatten() {
+            let half = entry.path().extension().is_some_and(|e| e == "tmp");
+            let written = entry.metadata().and_then(|m| m.modified());
+            let age = written.ok().and_then(|at| at.elapsed().ok());
+            if half && age.is_some_and(|age| age > ABANDONED) {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
         Ok(Self(dir))
     }
@@ -187,4 +201,26 @@ impl State {
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_crash_left_half_written_goes_once_it_is_old() {
+        let dir = tempfile::tempdir().unwrap();
+        Files::open(dir.path()).unwrap().save("kept", "1").unwrap();
+        let [old, new] = ["got-1.a.tmp", "got-1.b.tmp"].map(|name| dir.path().join(name));
+        for half in [&old, &new] {
+            std::fs::write(half, "{").unwrap();
+        }
+        let file = std::fs::File::options().write(true).open(&old).unwrap();
+        let long_ago = std::time::SystemTime::now() - ABANDONED - ABANDONED;
+        file.set_modified(long_ago).unwrap();
+        drop(file);
+        let files = Files::open(dir.path()).unwrap();
+        assert!(!old.exists() && new.exists());
+        assert_eq!(files.load("kept").unwrap().as_deref(), Some("1"));
+    }
 }

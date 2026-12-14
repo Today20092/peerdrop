@@ -344,13 +344,13 @@
  ],
  "routes": [
   {
-   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=192.168.1.5:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=127.0.0.1:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
    "policy": "auto",
    "relays": [
     "https://relay.example/"
    ],
    "addrs": [
-    "192.168.1.5:4000",
+    "127.0.0.1:4000",
     "198.51.100.7:4000",
     "100.64.0.1:4000"
    ],
@@ -359,13 +359,13 @@
    ]
   },
   {
-   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=192.168.1.5:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=127.0.0.1:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
    "policy": "direct_only",
    "relays": [
     "https://relay.example/"
    ],
    "addrs": [
-    "192.168.1.5:4000",
+    "127.0.0.1:4000",
     "198.51.100.7:4000",
     "100.64.0.1:4000"
    ],
@@ -374,20 +374,20 @@
    ]
   },
   {
-   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=192.168.1.5:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=127.0.0.1:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
    "policy": "local_only",
    "relays": [],
    "addrs": [
-    "192.168.1.5:4000"
+    "127.0.0.1:4000"
    ],
    "hosts": []
   },
   {
-   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=192.168.1.5:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=127.0.0.1:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
    "policy": "private_only",
    "relays": [],
    "addrs": [
-    "192.168.1.5:4000",
+    "127.0.0.1:4000",
     "198.51.100.7:4000",
     "100.64.0.1:4000"
    ],

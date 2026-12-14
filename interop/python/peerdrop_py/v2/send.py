@@ -33,7 +33,8 @@ async def push(
     It never raises for what the other peer did. The result holds how each item ended, as far as
     this side knows (§6.8): `items`, `cancelled`, and where they apply `declined` and `error`.
 
-    shortcut: one attempt; go on after a cut once v2 resumes deliveries.
+    One attempt. After a cut, the same `delivery` goes on where the receiver stopped. `resumed`
+    holds the bytes of each item that the receiver had already.
     """
     items, sources = await asyncio.to_thread(gather, paths, text, pipe)
     offer = {
@@ -44,8 +45,7 @@ async def push(
     conn = others = None
     code = frames.DONE
     try:
-        policy = hello.ours(about)["route_policy"]
-        reachable = await links.reachable(link, route.POLICIES[policy])
+        reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
         conn = await peer._connect(reachable, frames.ALPN)
         sending.conn, sending.control = conn, Control(await conn.open_bi())
         others = asyncio.create_task(refuse_others(conn))
@@ -78,10 +78,14 @@ def gather(paths, text, pipe) -> tuple[list[dict], dict]:
     def opener(file, item):
         def open_it():
             f = open(file, "rb")
-            stat = os.fstat(f.fileno())
-            if (stat.st_size, shared.modified_ms(stat)) != (item["size"], item["modified_ms"]):
+            try:
+                shared.still_there(file)
+                stat = os.fstat(f.fileno())
+                if (stat.st_size, shared.modified_ms(stat)) != (item["size"], item["modified_ms"]):
+                    raise OSError("the file changed")
+            except OSError:
                 f.close()
-                raise OSError("the file changed")
+                raise
             return f
 
         return open_it
@@ -111,17 +115,16 @@ class Sending:
         self.results = {}
         self.cancelled = False
         self.moved = 0  # changes whenever something leaves
+        self.resumed = {}
 
     async def greet(self, link, about):
-        ours = hello.ours(about)
+        ours = hello.ours(about, self.peer.route_policy)
         await self.control.say(ours)
         theirs = await self.control.hear(frames.FIRST_MESSAGE)
         if theirs["type"] == "decline" and "transfer_id" not in theirs:
             raise Declined(theirs["reason"])
         if theirs["type"] != "hello":
             raise Malformed("no hello")
-        if not route.honoured(theirs["route_policy"]):
-            raise Unsupported(NO_ROUTE)
         self.negotiated = Negotiated(self.conn.remote_id().to_bytes().hex(), ours, theirs)
         routes = self.negotiated.routes
         if not await route.reached(self.conn, route.CONTROL_PATH, routes.control_on):
@@ -216,8 +219,8 @@ class Sending:
         """Sends the accepted files until the receiver says how they ended."""
         items = {i["id"]: i for i in self.offer["items"]}
         gate = asyncio.Semaphore(self.limits["max_concurrent_streams"])
-        wanted = [items[i["id"]] for i in accept["items"] if not self.whole[i["id"]]]
-        jobs = [asyncio.create_task(self._send_file(gate, item)) for item in wanted]
+        wanted = [(items[i["id"]], i) for i in accept["items"] if not self.whole[i["id"]]]
+        jobs = [asyncio.create_task(self._send_file(gate, *want)) for want in wanted]
 
         async def end_jobs():
             for job in jobs:
@@ -231,10 +234,14 @@ class Sending:
                     waits = {"late": asyncio.sleep(max(0, deadline - time.monotonic()))}
                 else:
                     waits = {
+                        "no_route": route.lost(self.conn, self.negotiated.routes.payload_on),
                         "stopped": self.peer.cancelled.wait(),
                         "late": stands_still(lambda: self.moved, frames.NO_CHANGE),
                     }
                 who, over = await race(word=self._word(), **waits)
+                if who == "no_route":
+                    self.error = NO_ROUTE
+                    return
                 if who == "late":
                     self.error = "timeout"
                 if who == "late" or over is True and who == "word":
@@ -247,20 +254,31 @@ class Sending:
         finally:
             await end_jobs()
 
-    async def _send_file(self, gate, item):
+    async def _send_file(self, gate, item, want):
         async with gate:
-            stream = None
+            stream = source = None
             try:
                 stream = await self.conn.open_uni()
-                # Sent first: the receiver learns from a short stream which file it will not get
-                # (§7.6).
-                #
-                # shortcut: always from the start, also when `accept` asked for the rest; send
-                # the rest once partial files are resumed over v2.
-                header = Header(self.transfer, item["id"], 0, item.get("size"))
+                offset, hasher, failed = want.get("offset", 0), blake3(), None
+                try:
+                    source = await in_thread(self.sources[item["id"]])
+                    if offset and not await in_thread(
+                        starts_with, source, offset, want["prefix_blake3"], hasher
+                    ):
+                        offset, hasher = 0, blake3()
+                        source.seek(0)
+                except OSError as e:
+                    offset, failed = 0, e
+                self.resumed[item["id"]] = offset
+                # Sent also when that failed: the receiver learns from a short stream which file
+                # it will not get (§7.6).
+                left = item["size"] - offset if "size" in item else None
+                header = Header(self.transfer, item["id"], offset, left)
                 await stream.write_all(header.encode())
                 try:
-                    digest = await self._send_body(stream, item)
+                    if failed:
+                        raise failed
+                    digest = await self._send_body(stream, source, hasher, left)
                     # Noted before the last bytes leave: from then on the file may have arrived.
                     self.whole[item["id"]] = True
                     await stream.write_all(digest)
@@ -275,21 +293,20 @@ class Sending:
                 raise
             except iroh.IrohError:
                 pass  # the receiver stopped reading this file, or the connection is gone
+            finally:
+                # Closing a pipe would wait for a read that hangs.
+                if source and item.get("seekable", True):
+                    source.close()
 
-    async def _send_body(self, stream, item) -> bytes:
-        hasher, sent, size = blake3(), 0, item.get("size")
-        source = await in_thread(self.sources[item["id"]])
-        try:
-            while data := await in_thread(source.read, rules.CHUNK):
-                sent += len(data)
-                if size is not None and sent > size:
-                    raise OSError("the file grew")
-                hasher.update(data)
-                await stream.write_all(data)
-                self.moved += 1
-        finally:
-            if item.get("seekable", True):  # closing a pipe would wait for a read that hangs
-                source.close()
+    async def _send_body(self, stream, source, hasher, size) -> bytes:
+        sent = 0
+        while data := await in_thread(source.read, rules.CHUNK):
+            sent += len(data)
+            if size is not None and sent > size:
+                raise OSError("the file grew")
+            hasher.update(data)
+            await stream.write_all(data)
+            self.moved += 1
         if size is not None and sent != size:
             raise OSError("the file got shorter")
         return hasher.digest()
@@ -303,8 +320,17 @@ class Sending:
 
         items = [{"id": i["id"], "path": i["path"], **end(i)} for i in self.offer["items"]]
         out = {"delivery_id": self.offer["delivery_id"], "items": items, "cancelled": self.cancelled}
-        more = {"declined": self.declined, "error": self.error}
+        more = {"resumed": {k: v for k, v in self.resumed.items() if v}}
+        more |= {"declined": self.declined, "error": self.error}
         return out | {k: v for k, v in more.items() if v}
+
+
+def starts_with(source, length, digest, hasher) -> bool:
+    """Whether the first `length` bytes have this digest. `hasher` has read them then."""
+    while length and (data := source.read(min(length, rules.CHUNK))):
+        hasher.update(data)
+        length -= len(data)
+    return not length and hasher.hexdigest() == digest
 
 
 def in_thread(work, *args) -> asyncio.Future:

@@ -620,6 +620,79 @@ async fn a_stream_reset_before_its_header_still_gets_a_result() {
     assert_eq!(items[0].reason, Some(FailReason::NotReceived));
 }
 
+/// Folders that turn into links while the bytes are on their way.
+#[tokio::test]
+async fn a_receiver_writes_nowhere_else_when_a_folder_is_swapped() {
+    use tokio::io::AsyncWriteExt;
+    let receiver = Receiver::start(true).await;
+    let inbox = receiver.host.inbox.clone();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(inbox.join("docs")).unwrap();
+    let sender = node(None).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let (mut pipe, reader) = tokio::io::duplex(1 << 16);
+    let mut item = from_reader("x", Box::pin(reader)).unwrap();
+    item.item.path = Some("docs/x".into());
+    let session = dial(&sender, &link).await;
+    let sending = tokio::spawn(session.send(vec![item], None, SendOptions::default()));
+    let bytes = noise(1_000_000);
+    pipe.write_all(&bytes[..500_000]).await.unwrap();
+    until("the file grows", || {
+        let files = partials(&inbox);
+        files
+            .iter()
+            .any(|f| f.metadata().is_ok_and(|m| m.len() > 0))
+    })
+    .await;
+    std::fs::rename(inbox.join("docs"), inbox.join("moved")).unwrap();
+    lead(&inbox.join("docs"), outside.path());
+    let place = inbox.join(".peerdrop-partial");
+    let swapped = std::fs::rename(&place, inbox.join("moved partials")).is_ok();
+    // Windows does not let go of a folder with an open file in it.
+    assert_eq!(swapped, cfg!(unix));
+    if swapped {
+        lead(&place, outside.path());
+    }
+    pipe.write_all(&bytes[500_000..]).await.unwrap();
+    drop(pipe);
+    let report = sending.await.unwrap().unwrap();
+    assert!(report.arrived(), "{report:?}");
+    assert!(std::fs::read(inbox.join("docs (2)/x")).unwrap() == bytes);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_sender_reads_nothing_else_when_a_folder_is_swapped() {
+    let receiver = Receiver::start(true).await;
+    receiver.host.answer.send_replace(None);
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("a"), "secret").unwrap();
+    let trip = dir.path().join("trip");
+    std::fs::create_dir_all(trip.join("day")).unwrap();
+    std::fs::write(trip.join("day/a"), "public").unwrap();
+    std::fs::write(trip.join("b"), "public").unwrap();
+    let sender = node(None).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let items = from_paths(std::slice::from_ref(&trip)).unwrap().items;
+    let session = dial(&sender, &link).await;
+    let sending = tokio::spawn(session.send(items, None, SendOptions::default()));
+    until("the offer", || {
+        !receiver.host.offers.lock().unwrap().is_empty()
+    })
+    .await;
+    std::fs::rename(trip.join("day"), trip.join("old")).unwrap();
+    lead(&trip.join("day"), outside.path());
+    receiver.host.answer.send_replace(Some(Ok(())));
+    let report = sending.await.unwrap().unwrap();
+    let arrived = report.items.iter().map(|i| i.end == SendEnd::Saved);
+    assert_eq!(arrived.collect::<Vec<_>>(), [true, false], "{report:?}");
+    assert_eq!(
+        receiver.files(),
+        [("trip/b".to_owned(), b"public".to_vec())]
+    );
+}
+
 #[tokio::test]
 async fn bad_names_are_left_out_and_the_rest_arrives() {
     let receiver = Receiver::start(true).await;

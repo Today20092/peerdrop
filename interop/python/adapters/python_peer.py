@@ -1,6 +1,7 @@
 """The kit's adapter for `peerdrop_py`."""
 
 import asyncio
+import shutil
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -22,7 +23,7 @@ class Adapter:
         return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable"}
 
     async def open(self, side, home, inbox, strangers, max_bytes):
-        self.inbox = Path(inbox)
+        self.inbox, self.home = Path(inbox), Path(home)
         self.peer = peer = await Peer.open(Path(home), side == "acceptor")
         peer.attempts, peer.max_bytes, peer.ask = 1, max_bytes, self.ask
         if strangers == "ask":
@@ -64,6 +65,9 @@ class Adapter:
 
     async def unfinished(self):
         return unfinished(self.inbox)
+
+    async def forget(self):
+        shutil.rmtree(self.home / "deliveries", ignore_errors=True)
 
     async def vector(self, kind, input):
         match kind:

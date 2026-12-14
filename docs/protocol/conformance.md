@@ -79,7 +79,7 @@ In every message, check also that no local path of yours is in it (§3.2).
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `takes`       | Setup: the paths your person wants. The rest is left out of `accept`                                                                                                                 |
 | `start`       | Also `pipe`: files by name whose length your initiator does not know. `token: true`: the link has a token, which no baseline peer can check. `labels: false`: your initiator meets a peer by code, so it names neither itself nor its device                                          |
-| `connect`     | Use only local network addresses (§9.1), here and in the link of `start`: a script that says `local_only` is on no other, such as that of a VPN |
+| `connect`     | Your peer uses no relay in these scripts, so it can keep every policy. Use only local network addresses (§9.1), here and in the link of `start`: a script that says `local_only` is on no other, such as that of a VPN |
 | `closed`      | With a number: the connection closes with this code (§3.5), and no message comes before that                                                                                        |
 | `raw`         | Sends these bytes, in hex, on the control stream                                                                                                                                     |
 | `second`      | Opens another control stream and sends a byte. Your peer must stop it with this code                                                                                                |
@@ -162,6 +162,7 @@ A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one o
 | `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token. `labels: false`: a meeting by code. Fields that do not apply are null |
 | `cancel` | `delivery_id` | The person stops the transfer |
 | `unfinished` | – | `files` and `bytes` of unfinished files on the disk now |
+| `forget` | – | Your peer forgets every delivery, as it may do with old ones (§9.3), and keeps its unfinished files |
 | `vector` | `kind`, `input` | Computes one thing: `link`, `link_hints`, `fingerprint`, `labels`, `route`, `snapshot`, `token` or `proof`. [`checks.py`](../../interop/python/peerdrop_kit/checks.py) has the fields. `{"invalid": true}` refuses the input |
 | `crash` | – | Ends your peer and the adapter at once, as a crash would. No answer. The end of stdin means the same |
 

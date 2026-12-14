@@ -55,6 +55,8 @@ def plain(value):
     """A value as JSON can hold it."""
     if isinstance(value, dict):
         return {k: plain(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [plain(v) for v in value]
     return shown(value) if isinstance(value, bytes) else value
 
 

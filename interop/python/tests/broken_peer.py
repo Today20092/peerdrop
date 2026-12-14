@@ -1,6 +1,8 @@
 """An adapter for a peer that is broken on purpose: python broken_peer.py HOW"""
 
 import asyncio
+import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -32,6 +34,22 @@ def false_saved():
     peer.Peer._move = lambda self, partial, root, name: partial.unlink()
 
 
+def writes_over():
+    """It puts the second of two names for one place over the first."""
+    peer.Peer._move = lambda self, partial, root, name: os.replace(partial, root / "one")
+
+
+def forgetful():
+    """Not broken, but minimal: it knows nothing of earlier deliveries once it is opened again."""
+    opened = Adapter.open
+
+    async def open(self, side, home, **more):
+        shutil.rmtree(Path(home) / "deliveries", ignore_errors=True)
+        return await opened(self, side, home, **more)
+
+    Adapter.open = open
+
+
 def claims_a_download():
     """It hands its files to a browser, and still says `saved` (§6.8)."""
 
@@ -46,5 +64,5 @@ def no_adapter():
 
 
 if __name__ == "__main__":
-    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, claims_a_download, no_adapter)}[sys.argv[1]]()
+    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, writes_over, forgetful, claims_a_download, no_adapter)}[sys.argv[1]]()
     asyncio.run(serve(Adapter()))

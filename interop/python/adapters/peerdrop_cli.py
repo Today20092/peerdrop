@@ -108,6 +108,9 @@ class Adapter:
     async def unfinished(self):
         return unfinished(self.inbox)
 
+    async def forget(self):
+        raise Unsupported("the `peerdrop` command forgets a delivery only with time")
+
     async def vector(self, kind, input):
         raise Unsupported(f"the `peerdrop` command does not show how it computes a `{kind}`")
 

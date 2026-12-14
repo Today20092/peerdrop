@@ -56,7 +56,7 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 19] = [
+pub const REASONS: [(&str, &str); 20] = [
     ("already_serving", "another `serve` runs in this home"),
     ("busy", "this transfer is running already"),
     ("cancelled", "the transfer was cancelled"),
@@ -70,6 +70,10 @@ pub const REASONS: [(&str, &str); 19] = [
     ("items_failed", "some items did not arrive"),
     ("link_damaged", "the text is not a usable PeerDrop link"),
     ("link_file_exists", "the file for the link is there already"),
+    (
+        "no_route",
+        "the route policies leave no way to go, or none any more",
+    ),
     ("not_found", "nothing here has that id"),
     (
         "not_repeatable",
@@ -185,6 +189,7 @@ impl From<Error> for Reply {
         match error {
             Error::Connection(_) => Self::fail(Exit::Unreachable, "connection_lost", message),
             Error::Timeout => Self::fail(Exit::Unreachable, "timeout", message),
+            Error::NoRoute(_) => Self::fail(Exit::Unreachable, "no_route", message),
             Error::Declined(reason) => declined(reason),
             Error::Cancelled => Self::fail(Exit::Cancelled, "cancelled", message),
             Error::DeliveryGone => Self::fail(Exit::Conflict, "delivery_gone", message),

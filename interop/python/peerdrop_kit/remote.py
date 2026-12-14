@@ -13,12 +13,13 @@ from peerdrop_py import rules
 from peerdrop_py.v2 import route
 
 from .adapter import Unsupported
-from .script import FOLDER, PATIENCE, Connection, Mismatch, Run, content, on_the_lan, same
+from .script import FOLDER, PATIENCE, Connection, Mismatch, Run, content, on_the_lan, same, wait_for
 
 SCHEMA = json.loads((FOLDER / "../schema/peerdrop-v2.schema.json").read_text("utf-8"))
 MESSAGE = Draft202012Validator(SCHEMA)
 # What an adapter can be told. A scenario that needs more is reported as unsupported.
 SETUP = {"files", "unknown_peers", "person", "takes", "max_bytes"}
+FORGETFUL = "it takes the retry as a new delivery, so it shows no memory of the first attempt"
 START = {"send", "pipe", "token", "labels", "delivery"}
 
 
@@ -117,6 +118,7 @@ class AdapterRun(Run):
         self.command, self.peer = command, NotHere()
         self.adapter = self.ended = self.hello = self.last = self.delivery = None
         self.questions, self.answering = [], set()
+        self.deliveries, self.retry = set(), False  # what was offered, and whether it is offered again
         self.trouble = asyncio.get_running_loop().create_future()
         self.log = folder.parent / f"{folder.name}.log"
 
@@ -238,8 +240,10 @@ class AdapterRun(Run):
                 await self.adapter.ask("cancel", delivery_id=self.delivery)
             case "unfinished":
                 await self.unfinished_now(arg)
-            case "revoke" | "forget":
-                getattr(self.peer, kind)
+            case "forget":
+                await self.adapter.ask("forget")
+            case "revoke":
+                self.peer.revoke
             case "no_experiments":
                 found = [c for c in self.hello["capabilities"] if c.startswith("x-")]
                 same("experiments that nobody turned on", [], found)
@@ -248,10 +252,21 @@ class AdapterRun(Run):
                     await self.hear(on)
             case "goes_on":
                 await self.goes_on(on, arg)
+            case "kept_apart":
+                await self.kept_apart(on, arg)
             case _:
                 if kind == "say" and arg.get("type") == "offer":
                     self.delivery = arg.get("delivery_id", arg.get("transfer_id"))
-                await super().step(step)
+                    self.retry = arg.get("delivery_id") in self.deliveries
+                    if "delivery_id" in arg:
+                        self.deliveries.add(arg["delivery_id"])
+                try:
+                    await super().step(step)
+                except Mismatch:
+                    got = self.last or {}
+                    if kind == "hear" and self.retry and got.get("type") == "accept" and not any(i.get("offset") for i in got["items"]):
+                        raise Unsupported(FORGETFUL) from None
+                    raise
 
     async def unfinished_now(self, want):
         what, end = "bytes" if want else "files", time.monotonic() + PATIENCE
@@ -271,10 +286,25 @@ class AdapterRun(Run):
         if entry.get("ranges"):
             raise Unsupported("it asks for ranges, which the kit cannot send yet (#22)")
         if not entry.get("offset"):
-            raise Unsupported("it asks for the whole file again, so it showed no recovery")
+            raise Unsupported(FORGETFUL)
         want = await self.value({"$digest_of": s["content"], "length": entry["offset"]}, on)
         same("prefix_blake3 of the part it kept", want, entry.get("prefix_blake3"))
         await self.stream(on, {**s, "item": entry["id"], "offset": entry["offset"]})
+
+    async def kept_apart(self, on, s):
+        """Two names for one place: each file that is called saved is there with its own bytes (§6.3)."""
+        transfer = s["transfer_id"]
+        accept = await self.hear(on)
+        await self.check({"type": "accept", "transfer_id": transfer}, accept, on)
+        for item in accept["items"]:
+            await self.stream(on, {"transfer_id": transfer, "item": item["id"], "content": s["contents"][item["id"]]})
+        complete = await self.hear(on)
+        await self.check({"type": "complete", "transfer_id": transfer}, complete, on)
+        good = [i["id"] for i in complete["items"] if i["status"] in ("saved", "received")]
+        if not good:
+            raise Mismatch("what was saved of two good files", "one or both", complete)
+        want = sorted(content(s["contents"][id]) for id in good)
+        await wait_for("the bytes of the saved files", want, lambda: sorted(self.found().values()))
 
     async def run(self):
         work = asyncio.create_task(super().run())

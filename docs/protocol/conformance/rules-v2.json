@@ -290,21 +290,21 @@
       "section": "§5.2",
       "rule": "A policy that cannot be kept is refused, and nothing is offered",
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
-      "checks": [
-        "scenario.a_policy_this_peer_cannot_keep",
-        "scenario.a_receiver_whose_policy_this_peer_cannot_keep"
-      ]
+      "checks": [],
+      "by_hand": "Give the peer a relay that is not on its own list, and greet it with private_only. No peer of the kit has a relay"
     },
     {
       "id": "route.local",
       "section": "§5.2",
-      "rule": "A peer that permits only direct or local paths is served on such a path",
+      "rule": "A peer that permits only some paths is served on one of them",
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "inapplicable", "agent-cli": "mandatory"},
       "checks": [
         "scenario.a_sender_that_stays_on_the_local_network",
         "scenario.a_sender_that_wants_no_relayed_bytes",
         "scenario.a_receiver_that_stays_on_the_local_network",
-        "scenario.a_receiver_that_wants_no_relayed_bytes"
+        "scenario.a_receiver_that_wants_no_relayed_bytes",
+        "scenario.a_sender_that_allows_only_private_relays",
+        "scenario.a_receiver_that_allows_only_private_relays"
       ]
     },
     {
@@ -313,7 +313,7 @@
       "rule": "The peer's own policy holds before it publishes, looks up, resolves or dials",
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Capture the traffic of a peer with each policy, from before it starts (#13)"
+      "by_hand": "Capture the traffic of a peer with each policy, from before it starts. `scripts/route-capture.sh` does it for `peerdrop`"
     },
     {
       "id": "route.no_relayed_bytes",
@@ -321,7 +321,7 @@
       "rule": "With direct_only, the transport itself keeps file bytes off every relay, or the peer refuses the policy",
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Capture the traffic while the direct path is blocked (#13). A browser shows that it refuses the policy"
+      "by_hand": "Capture the traffic while the direct path is blocked, as `scripts/route-capture.sh` does. A browser shows that it refuses the policy"
     },
     {
       "id": "offer.sent",
@@ -369,7 +369,7 @@
       "rule": "An item whose path breaks the rules is left out, and nothing is written for it",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
-        "paths.*",
+        "paths.refused_*",
         "scenario.a_bad_path_loses_only_that_item"
       ]
     },
@@ -379,6 +379,7 @@
       "rule": "Two items at one path, or a file in the place of a folder, are manifest_invalid",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
+        "paths.contradiction_*",
         "scenario.two_items_at_one_path",
         "scenario.a_file_that_is_also_a_folder"
       ]
@@ -388,8 +389,9 @@
       "section": "§6.3",
       "rule": "Two names that are one place on this device never end as one file",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
-      "checks": [],
-      "later": "#29"
+      "checks": [
+        "paths.same_place_*"
+      ]
     },
     {
       "id": "answer.checked",
@@ -617,7 +619,9 @@
       "rule": "Asked for the rest of a file, the sender sends that or the whole file",
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
-        "scenario.a_receiver_may_ask_for_the_rest"
+        "scenario.a_receiver_may_ask_for_the_rest",
+        "scenario.a_receiver_may_ask_only_for_the_digest",
+        "scenario.a_receiver_whose_part_is_damaged"
       ]
     },
     {
@@ -763,7 +767,7 @@
       "rule": "No link or swapped folder leads a write outside the destination",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "inapplicable", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Swap a folder for a link during a transfer (#29)"
+      "by_hand": "Swap a folder for a link during a transfer"
     },
     {
       "id": "receive.no_overwrite",
@@ -776,11 +780,11 @@
     },
     {
       "id": "receive.quarantine",
-      "section": "§9.2",
+      "section": "§9.2.1",
       "rule": "Files from others are marked as downloaded before they get their final name",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "inapplicable", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Read Zone.Identifier on Windows and com.apple.quarantine on macOS (#29)"
+      "by_hand": "Read Zone.Identifier on Windows and com.apple.quarantine on macOS"
     },
     {
       "id": "receive.partials",
@@ -807,14 +811,34 @@
       "rule": "After a crash, a retry goes on from the bytes that are kept",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
       "checks": [
-        "recovery.a_partial_file_is_used_after_a_crash"
+        "recovery.a_partial_file_is_used_after_a_crash",
+        "scenario.a_cut_file_goes_on_where_it_stopped",
+        "scenario.a_sender_may_start_over_instead_of_going_on"
+      ]
+    },
+    {
+      "id": "recovery.only_its_own",
+      "section": "§7.2",
+      "rule": "A kept part is used only for the same peer, delivery and item",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.another_peer_never_hears_of_a_part",
+        "scenario.a_part_of_another_delivery_is_not_used"
+      ]
+    },
+    {
+      "id": "recovery.forgotten",
+      "section": "§7.2",
+      "rule": "A kept part is not used once its delivery is forgotten",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "scenario.a_part_of_a_forgotten_delivery_is_not_used"
       ]
     },
     {
       "id": "recovery.remembers",
       "section": "§9.3",
       "rule": "Each result is stored before it is reported, and unknown if a crash hides it",
-      "capability": "delivery",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [],
       "later": "#24"
@@ -831,8 +855,22 @@
     {
       "id": "delivery.no_second_copy",
       "section": "§9.4",
-      "rule": "A retry of a delivery saves no second copy, and a changed item is a conflict",
-      "capability": "delivery",
+      "rule": "A retry of a delivery saves no second copy, a saved file is proved again, and a changed item is a conflict",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
+      "checks": [
+        "scenario.a_saved_file_with_its_digest_is_known",
+        "scenario.a_saved_file_is_proved_without_its_bytes",
+        "scenario.a_saved_file_is_proved_by_sending_it_all",
+        "scenario.an_edited_file_never_gets_the_old_receipt",
+        "scenario.a_changed_item_is_another_delivery",
+        "scenario.a_saved_pipe_cannot_be_proved",
+        "scenario.only_the_lost_item_is_sent_again"
+      ]
+    },
+    {
+      "id": "delivery.one_at_a_time",
+      "section": "§9.4",
+      "rule": "One attempt per delivery runs at a time",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "mandatory"},
       "checks": [],
       "later": "#24"
@@ -863,7 +901,7 @@
       "checks": [
         "vector.link_hints.*"
       ],
-      "by_hand": "Capture the traffic for a link with r, a and h hints (#13)"
+      "by_hand": "Capture the traffic for a link with r, a and h hints"
     },
     {
       "id": "nearby.private",

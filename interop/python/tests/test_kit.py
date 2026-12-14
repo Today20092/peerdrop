@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 from peerdrop_kit import checks, matrix
+from peerdrop_kit.remote import FORGETFUL
 from peerdrop_kit.script import FOLDER
 
 HERE = Path(__file__).resolve().parent
@@ -34,6 +35,7 @@ def broken(how, role, *only):
         ("wrong_trailer", "minimal-sender", "scenario.a_file_is_sent", "§1.1", "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f", "0" * 64),
         ("downgrade", "minimal-sender", "scenario.a_token_is_not_dropped_for_a_minimal_peer", "§4.4", "code 0", "offer"),
         ("false_saved", "minimal-receiver", "scenario.a_file_arrives", "§1.1", "a.txt", "{}"),
+        ("writes_over", "minimal-receiver", "paths.same_place_1", "§6.3", "other", "hello"),
         ("claims_a_download", "browser-peer", "scenario.a_file_arrives", "§1.1", "received", "saved"),
     ],
 )  # fmt: skip
@@ -70,6 +72,13 @@ def test_a_good_peer_passes_what_it_has_and_the_rest_is_unsupported():
     assert by_id["recovery.a_saved_file_is_there_after_a_crash"]["status"] == "pass"
     assert not report["recovery"]["eligible"]  # only one of the two was run
     assert report["verdict"] == "partial"
+
+
+def test_a_peer_that_remembers_nothing_is_no_broken_one():
+    lost = ("recovery.a_partial*", "scenario.a_cut_file_goes_on*", "scenario.a_saved_file_is_proved_w*", "scenario.a_changed_item*")
+    code, report = broken("forgetful", "minimal-receiver", *lost, "recovery.a_saved*")
+    assert (code, report["summary"]) == (3, {"pass": 1, "fail": 0, "unsupported": 4})
+    assert {c["reason"] for c in report["checks"] if c["status"] == "unsupported"} == {FORGETFUL}
 
 
 def test_an_adapter_that_does_not_work_is_no_result():
@@ -121,7 +130,7 @@ def test_the_table_of_the_rules_is_fresh():
 
 
 def test_the_guide_names_every_role_and_every_message_of_an_adapter():
-    ops = {"describe", "open", "answer", "send", "cancel", "unfinished", "vector", "crash", "asked", "ended"}
+    ops = {"describe", "open", "answer", "send", "cancel", "unfinished", "forget", "vector", "crash", "asked", "ended"}
     assert not {n for n in ops | set(matrix.ROLES) if f"`{n}`" not in GUIDE}
 
 
