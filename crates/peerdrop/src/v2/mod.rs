@@ -26,6 +26,7 @@
 //! | `receive` | §6.2, §7.3 the file receiver |
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
+//! | `token` | §8.2, §8.3 proofs; the records and limits of §8.4 are `crate::token` |
 //! | `source` | files on this device as items |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
@@ -34,8 +35,8 @@
 //! [`Negotiated::require`] before an operation that can't do without it.
 //! `Negotiated` is at hand on both sides and keeps both `hello`s.
 //!
-//! Only the baseline is here: this peer lists no capability, and a request
-//! that needs one fails before anything is offered (§4.4).
+//! Beyond the baseline this peer has `token`. A request that needs anything else
+//! fails before it is offered (§4.4).
 
 mod accept;
 mod cancel;
@@ -59,6 +60,7 @@ mod session;
 #[cfg(not(target_family = "wasm"))]
 mod source;
 mod streams;
+mod token;
 
 pub use accept::{Accept, AcceptItem, Decline};
 pub use cancel::{Cancel, CancelReason};
@@ -76,6 +78,7 @@ pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader, from_text};
+pub use token::{Direction, Proof, token_id};
 
 /// The iroh binding's protocol name (§2.2).
 pub const ALPN: &[u8] = b"/peerdrop/2";

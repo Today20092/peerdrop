@@ -69,6 +69,16 @@ def initiator(name, rule, *steps, **setup):
     scenario(name, "initiator", rule, steps, files={"a.txt": TEXT, "big": BIG, "empty": EMPTY}, **setup)
 
 
+def prove(t="t1", **wrong):
+    """The `auth` of an offer with this id, or as wrong as `wrong` says."""
+    return {"$prove": {"token": "token", "operation": "offer", "transfer_id": t} | wrong}
+
+
+def pushes(**limits):
+    """Setup: strangers are refused, and `token` opens the folder `in`."""
+    return {"unknown_peers": "refuse", "tokens": {"token": {"grant": "push", "target": "in"} | limits}}
+
+
 # --- The script connects
 
 
@@ -189,8 +199,8 @@ def start(answer=None, **what):
     return [{"start": what}, hear("hello", protocol=2, capabilities="*", limits="*", route_policy="auto"), answer or hello()]
 
 
-def offered(path="a.txt", size=5):
-    return hear("offer", transfer_id="$t", auth=None, manifest=None, items=[{"id": "$i", "kind": "file", "path": path, "size": size}])
+def offered(path="a.txt", size=5, auth=None):
+    return hear("offer", transfer_id="$t", auth=auth, manifest=None, items=[{"id": "$i", "kind": "file", "path": path, "size": size}])
 
 
 def yes(*items):
@@ -216,7 +226,7 @@ initiator("a_minimal_peer_sends_to_a_richer_one", "§4.3", start(hello(RICH, app
 initiator("an_empty_file_is_sent", "§7.2", start(send=["empty"]), offered("empty", 0), yes(), get(EMPTY), told("saved"), DONE, report("saved", "empty"))
 initiator("a_pipe_is_sent", "§7.2", start(send=[], pipe={"pipe": BIG}), offered("pipe", None), yes(), get(BIG, body_len="unknown"), told("saved"), DONE, report("saved", "pipe"))
 initiator("a_token_is_not_dropped_for_a_minimal_peer", "§4.4", start(token=True), DONE, NO)
-initiator("a_token_is_not_dropped_for_a_richer_peer", "§4.4", start(hello(RICH), token=True), DONE, NO)
+initiator("a_token_is_not_dropped_for_a_richer_peer", "§4.4", start(hello(RICH), token="token"), offered(auth={"$proof": {"token": "token", "operation": "offer", "transfer_id": "$t", "challenge": "5f" * 32}}), yes(), get(), told("saved"), DONE, report("saved"), tokens={"token": {"grant": "push", "target": "in"}})
 initiator("a_meeting_shows_no_labels", "§4.1", {"start": {"send": ["a.txt"], "labels": False}}, hear("hello", protocol=2, capabilities="*", limits="*", route_policy="auto", **NO_LABELS), say("decline", reason="unauthorized"), DONE, report("not_delivered", declined="unauthorized"))
 initiator("a_receiver_that_stays_on_the_local_network", "§5.2", start(hello(policy="local_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
 initiator("a_receiver_that_wants_no_relayed_bytes", "§5.2", start(hello(policy="direct_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))
@@ -265,5 +275,49 @@ initiator("a_cancel_that_crosses_the_accept", "§6.7", start(), offered(), STOP,
 initiator("a_cancel_that_came_too_late", "§6.7", start(), offered(), yes(), get(), STOP, told("saved"), DONE, report("saved", cancelled=True))
 initiator("a_cancel_nobody_answers", "§6.7", start(), offered(), yes(), get(), STOP, {"silence": 15}, DONE, report("unconfirmed", cancelled=True))
 initiator("the_receiver_cancels", "§6.7", start(), offered(), yes(), get(), say("cancel", transfer_id="$t", reason="later"), told("cancelled"), DONE, report("cancelled", cancelled=True))
+
+# Tokens (§8). A bad path loses the item, so a good proof gets as far as "unsupported".
+NONE_FITS = file("1", "../a")
+INVALID = [decline("token_invalid", transfer_id=t) for t in ("t1", "t2", "t3", "t4", "t5", "t6")]
+IN_FOLDER = files(**{"in/a.txt": TEXT})
+
+
+def arrives(t="t1", on="a", **more):
+    steps = [offer(A, t=t, auth=prove(t), **more), accept("1", t=t), stream("1", t=t), complete(t=t, _1="saved")]
+    return [step | {"on": on} for step in steps]
+
+
+def meets(on):
+    return [step | {"on": on} for step in meet(caps=["token"])]
+
+
+acceptor("a_token_opens_its_folder", "§8.2", meet(caps=["token"]), arrives(), IN_FOLDER, **pushes())
+acceptor(
+    "a_proof_is_for_one_operation", "§8.3", meet(caps=["token"]),
+    offer(A, auth=prove("t2")), INVALID[0], offer(A, t="t2", auth=prove("t2", stream=4)), INVALID[1],
+    offer(A, t="t3", auth=prove("t3", operation="fetch")), INVALID[2], offer(A, t="t4", auth=prove("t4", swapped=True)), INVALID[3],
+    offer(A, t="t5", auth=prove("t5", challenge="5f" * 32)), INVALID[4],
+    offer(A, t="t6", auth=prove("t6", direction="acceptor_to_initiator")), INVALID[5],
+    {"asked": 0}, arrives("t7"), IN_FOLDER, **pushes(),
+)  # fmt: skip
+acceptor("a_proof_is_not_good_twice", "§8.3", meet(caps=["token"]), offer(NONE_FITS, auth=prove()), decline("unsupported", transfer_id="t1"), offer(A, t="t2", auth=prove("t1")), INVALID[1], offer(A, auth=prove()), BROKEN, {"asked": 0}, NOTHING, **pushes())
+acceptor("a_proof_without_the_capability", "§4.3", meet(), offer(A, auth=prove()), INVALID[0], {"asked": 0}, **pushes())
+acceptor("a_pull_token_does_not_push", "§8.3", meet(caps=["token"]), offer(A, auth=prove()), INVALID[0], {"asked": 0}, unknown_peers="refuse", tokens={"token": {"grant": "pull", "target": "album"}}, share={"album": {"files": {"a.txt": TEXT}}})
+acceptor("an_expired_token", "§8.3", meet(caps=["token"]), offer(A, auth=prove()), decline("token_expired", transfer_id="t1"), {"asked": 0}, **pushes(expired=True))
+acceptor("a_revoked_token", "§8.4", meet(caps=["token"]), {"revoke": "token"}, offer(A, auth=prove()), INVALID[0], {"asked": 0}, **pushes())
+acceptor("revoking_ends_an_offer_that_waits", "§8.4", meet(caps=["token"]), offer(A, auth=prove()), {"asked": 1}, {"revoke": "token"}, INVALID[0], NOTHING, person="waits", **pushes())
+acceptor("revoking_stops_what_runs", "§8.4", meet(caps=["token"]), offer(file("1", "big", 300_000), auth=prove()), accept("1"), stream("1", BIG, send=200_000, end="open"), {"unfinished": 1}, {"revoke": "token"}, hear("cancel", transfer_id="t1", item_ids=None), complete(_1="cancelled"), NOTHING, **pushes())
+acceptor(
+    "a_use_is_one_delivery", "§8.4",
+    meet(caps=["token"]), arrives(delivery_id="d"), hang_up(), {"restart": True},
+    # Again, as after a lost receipt: no new use, no second copy, and nobody is asked.
+    meets("a2"), offer(A, auth=prove(), delivery_id="d") | {"on": "a2"}, complete(_1="saved") | {"on": "a2"}, {"on": "a2", "hang_up": True},
+    # Its use pays for no other files, and for no other delivery or peer.
+    meets("a3"), offer(B, auth=prove(), delivery_id="d") | {"on": "a3"}, decline("delivery_conflict", transfer_id="t1") | {"on": "a3"},
+    offer(A, t="t2", auth=prove("t2"), delivery_id="e") | {"on": "a3"}, decline("token_used_up", transfer_id="t2") | {"on": "a3"},
+    meets("b"), offer(A, auth=prove(), delivery_id="d") | {"on": "b"}, decline("token_used_up", transfer_id="t1") | {"on": "b"},
+    IN_FOLDER, **pushes(max_uses=1),
+)  # fmt: skip
+acceptor("a_declined_offer_gives_the_use_back", "§8.4", meet(caps=["token"]), offer(A, auth=prove()), {"asked": 1}, cancel(), {"on": "a", "closed": True}, {"person": "yes"}, meets("a2"), arrives(on="a2"), IN_FOLDER, person="waits", **pushes(max_uses=1))
 
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

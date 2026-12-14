@@ -19,6 +19,7 @@ from peerdrop_py.peer import AskPerson, Declined, Lost, Peer
 from peerdrop_py.v2 import frames as v2
 from peerdrop_py.v2 import route
 from peerdrop_py.v2 import send as v2_send
+from peerdrop_py.v2 import token as v2_token
 from peerdrop_py.v2.data import Header
 from test_fixtures import FOLDER
 
@@ -181,6 +182,12 @@ class Run:
         challenge = want.get("challenge", connection.challenge)
         challenge = self.names.get(str(challenge)[1:], challenge)
         secret = rules.token_secret(self.tokens[want["token"]])
+        if self.v2:
+            direction = want.get("direction", "initiator_to_acceptor")
+            transfer = await self.value(want["transfer_id"], "a")
+            fields = (direction, want["operation"], want.get("stream", 0), transfer)
+            mac = v2_token.mac(secret, challenge, issuer, holder, *fields)
+            return {"token_id": v2_token.token_id(secret), "mac": mac}
         mac = rules.token_mac(secret, challenge, issuer, holder, want["operation"])
         return {"token_id": rules.token_id(secret), "mac": mac}
 

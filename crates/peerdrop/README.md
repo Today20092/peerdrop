@@ -2,7 +2,7 @@
 
 A Rust library for [PeerDrop](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md), an open protocol that sends files directly between two programs. It needs no account and no service of ours, and it has no part of the Waft app in it.
 
-It speaks version 1 of the protocol, `/peerdrop/1`, and the baseline of [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), a draft: files and folders to a receiver whose person says yes, without tokens, resuming or a memory of deliveries.
+It speaks version 1 of the protocol, `/peerdrop/1`, and the baseline of [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md), a draft: files and folders to a receiver whose person says yes or who gave a token. Not yet in it: resuming, fetching, and a memory of deliveries that came without a token.
 
 | Module             | What it does                                                                       |
 | ------------------ | ---------------------------------------------------------------------------------- |
@@ -10,7 +10,8 @@ It speaks version 1 of the protocol, `/peerdrop/1`, and the baseline of [version
 | `Session`          | The asking side: send, fetch, ask what became of a delivery                        |
 | `Host` and `serve` | The answering side: who may send, and where files land                             |
 | `Folder`           | Saves into one folder: no overwriting, no way out of it, resumes cut-off files     |
-| `token`            | Permission for one program to do one thing, until it expires or you revoke it      |
+| `token`            | Permission for one program to do one thing, until it expires or you revoke it. It can be for one peer, and for so many uses or bytes |
+| `private`          | Makes files and folders that only this user can read                               |
 | `wire`             | The messages alone, with no networking                                             |
 | `v2`               | Version 2: `Node::connect_v2` sends, and `serve` answers it beside version 1       |
 

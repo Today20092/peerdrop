@@ -104,7 +104,7 @@ impl Node {
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
         let conn = self.dial(link, within, v2::ALPN).await?;
-        v2::Session::open(conn, profile).await
+        v2::Session::open(conn, self.id(), profile).await
     }
 
     async fn dial(&self, link: &Link, within: Duration, alpn: &[u8]) -> Result<Connection, Error> {

@@ -14,7 +14,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import answers, frames, hello, route
+from . import answers, frames, hello, route, token
 from .data import Header
 from .negotiated import Negotiated, Unsupported
 from .offer import over_a_cap
@@ -126,6 +126,9 @@ class Sending:
         if link.token:
             # An offer without its proof would be another request (§4.4).
             self.negotiated.require("token")
+            self.offer["auth"] = token.auth(
+                link.token, theirs["challenge"], self.negotiated.peer_id, self.peer.id, self.transfer
+            )
         if not await route.reached(self.conn, route.PAYLOAD_PATH, routes.payload_on):
             raise Unsupported(NO_ROUTE)
         self.limits = self.negotiated.limits

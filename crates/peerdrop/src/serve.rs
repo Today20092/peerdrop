@@ -10,7 +10,8 @@ use iroh::endpoint::Connection;
 use n0_future::boxed::BoxFuture;
 
 use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT};
-use crate::delivery::{Key, Record, Side};
+use crate::counted::Counted;
+use crate::delivery::{Key, Record, Reservation, Side};
 use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
 use crate::state::{State, lock};
@@ -166,7 +167,7 @@ impl Server {
             return Ok(());
         };
         if conn.alpn() == v2::ALPN {
-            return v2::serve::serve(conn, host, &slot.known).await;
+            return v2::serve::serve(conn, me, host, &slot.known).await;
         }
         serve_known(conn, me, host, &slot.known).await
     }
@@ -398,7 +399,9 @@ impl Serving<'_> {
         if self.revoked(token.as_ref())? {
             return Ok(Err(DeclineReason::TokenInvalid));
         }
-        let reserved = token.as_ref().map(|token| state.reserve(token, &key));
+        let mut take = offer.items.clone();
+        take.retain(receive::acceptable);
+        let reserved = token.as_ref().map(|t| state.reserve(t, &key, &take));
         let mut reserved = match reserved.transpose() {
             Ok(reserved) => reserved,
             Err(reason) => return Ok(Err(reason)),
@@ -416,12 +419,7 @@ impl Serving<'_> {
             result.filter(|r| r.arrived()).cloned()
         };
         let arrived: Vec<_> = offer.items.iter().filter_map(here).collect();
-        let mut take: Vec<Item> = offer
-            .items
-            .iter()
-            .filter(|i| receive::acceptable(i) && here(i).is_none())
-            .cloned()
-            .collect();
+        take.retain(|item| here(item).is_none());
         if take.is_empty() {
             if arrived.is_empty() {
                 return Ok(Err(DeclineReason::Unsupported));
@@ -466,8 +464,12 @@ impl Serving<'_> {
         let token_id = token.as_ref().map(Token::id);
         let mut journal = state.journal(&key, &self.peer, delivery, &offer.items, scope)?;
         if let Some(reserved) = &mut reserved {
-            reserved.spend()?;
+            reserved.spend(&take)?;
         }
+        let counted = Counted {
+            inner: &*accepted.destination,
+            allowance: reserved.as_ref().and_then(Reservation::allowance),
+        };
         self.known.store(true, Ordering::Relaxed);
         let canceller = Canceller::default();
         let resume = self.can(capability::RESUME);
@@ -477,7 +479,7 @@ impl Serving<'_> {
                 control: &mut self.control,
                 offer,
                 take: &take,
-                destination: &*accepted.destination,
+                destination: &counted,
                 journal: &mut journal,
                 resume,
                 cancel: canceller.token(),
@@ -570,7 +572,7 @@ impl Serving<'_> {
         if self.revoked(token.as_ref())? {
             return Ok(Err(DeclineReason::TokenInvalid));
         }
-        let reserved = token.as_ref().map(|token| state.reserve(token, &key));
+        let reserved = token.as_ref().map(|t| state.reserve(t, &key, &items));
         let mut reserved = match reserved.transpose() {
             Ok(reserved) => reserved,
             Err(reason) => return Ok(Err(reason)),
@@ -581,7 +583,9 @@ impl Serving<'_> {
                 let token = token_id.clone();
                 journal = Some(state.journal(&key, &self.peer, &delivery, &items, token)?);
                 if let Some(reserved) = &mut reserved {
-                    reserved.spend()?;
+                    // shortcut: all of the share, also if the receiver leaves
+                    // items out; count its `accept` once that choice matters.
+                    reserved.spend(&items)?;
                 }
             }
             Ok(())
@@ -646,7 +650,7 @@ enum Asked<T> {
 
 /// Resolves when this side cancels, or when the token is revoked, which also
 /// stops what it started (§3.4).
-async fn stopped(state: &State, token: Option<&str>, cancel: &Cancel) {
+pub(crate) async fn stopped(state: &State, token: Option<&str>, cancel: &Cancel) {
     let revoked = async {
         let Some(token) = token else {
             return std::future::pending().await;

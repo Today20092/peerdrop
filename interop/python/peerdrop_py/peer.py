@@ -115,7 +115,8 @@ class Store:
 
     def __init__(self, home: Path):
         self.home = home
-        home.mkdir(parents=True, exist_ok=True)
+        # Also on Windows this keeps other users out, with all that is made in it.
+        home.mkdir(0o700, parents=True, exist_ok=True)
 
     def file(self, kind, key) -> Path:
         return self.home / kind / f"{short_hash(key)}.jsonl"
@@ -369,11 +370,16 @@ class Peer:
         mac = rules.token_mac(secret, challenge, self.id, peer, operation)
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
+        self._admit(record, operation)
+        return auth["token_id"], record
+
+    @staticmethod
+    def _admit(record, operation):
+        """What a right proof still has to pass, in both versions."""
         if record["grant"] != {"offer": "push", "fetch": "pull"}[operation]:
             raise Declined("token_invalid")
         if record["expires_at"] is not None and time.time() >= record["expires_at"]:
             raise Declined("token_expired")
-        return auth["token_id"], record
 
     @contextmanager
     def _use(self, token, record, peer, delivery):
@@ -428,6 +434,21 @@ class Peer:
                 results[line["id"]] = line
         return (lines[0] if lines else {}), results
 
+    def _carry_on(self, peer, delivery, place, items) -> tuple[bool, dict, dict]:
+        """Whether this delivery is known, what identifies its items, and how those that are done
+        ended. A delivery keeps its place and its items (§3.7)."""
+        marks = {id: [rules.item_digest(i), i.get("blake3")] for id, i in items.items()}
+        known, before = self._remembered(peer, delivery)
+        if known:
+            if known["place"] != place:
+                raise Declined("delivery_conflict")
+            for id, (digest, b3) in marks.items():
+                first = known["items"].get(id)
+                if not first or first[0] != digest or (b3 and first[1] and b3 != first[1]):
+                    raise Declined("delivery_conflict")
+        done = {id: before[id] for id in items if before.get(id, {}).get("status") in FINAL}
+        return bool(known), marks, done
+
     def _remember(self, peer, delivery, place, marks):
         self.store.append("deliveries", [peer, delivery], {"place": place, "items": marks})
         # A spent use needs its delivery for as long as the token exists.
@@ -468,16 +489,7 @@ class Peer:
         self, conn, peer, control, offer, delivery, into, caps, place, spend, stop, ask
     ):
         transfer, items = offer["transfer_id"], {i["id"]: i for i in offer["items"]}
-        marks = {id: [rules.item_digest(i), i.get("blake3")] for id, i in items.items()}
-        known, before = self._remembered(peer, delivery)
-        if known:
-            if known["place"] != place:
-                raise Declined("delivery_conflict")
-            for id, (digest, b3) in marks.items():
-                first = known["items"].get(id)
-                if not first or first[0] != digest or (b3 and first[1] and b3 != first[1]):
-                    raise Declined("delivery_conflict")
-        results = {id: before[id] for id in items if before.get(id, {}).get("status") in FINAL}
+        known, marks, results = self._carry_on(peer, delivery, place, items)
 
         def settle(id, status, reason=None):
             results[id] = {"id": id, "status": status} | ({"reason": reason} if reason else {})

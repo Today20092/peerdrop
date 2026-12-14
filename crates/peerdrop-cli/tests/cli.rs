@@ -8,6 +8,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+use peerdrop::private;
 use serde_json::Value;
 
 const SOON: Duration = Duration::from_secs(60);
@@ -417,18 +418,21 @@ fn a_transfer_is_cancelled_from_another_process_on_either_side() {
 }
 
 #[test]
-fn version_2_sends_without_a_token_and_never_drops_one() {
+fn version_2_sends_with_a_token_and_without_one() {
     let (a, b) = (Machine::new(), Machine::new());
-    let serve = a.serve(&[]);
+    let mut serve = a.serve(&[]);
     std::fs::write(b.path("a.txt"), "x").unwrap();
-    link(&a, &b, &["--into", "inbox"]);
+    link(&a, &b, &["--into", "allowed", "--uses", "1"]);
     let send = ["send", "a.txt", "--local", "--protocol", "2", "--to"];
-    // The link allows this, but v2 can't prove it yet: nothing is offered.
+    // The link allows this, so nobody is asked. This server has no inbox: an
+    // offer that lost its token would be refused.
+    let once = [&send[..], &["peer.link", "--id", "once"]].concat();
+    let (code, reply) = b.run(&once);
+    assert_eq!((code, &reply["state"]), (0, &"arrived".into()), "{reply}");
+    assert_eq!(serve.until("received")["id"], "once");
+    assert_eq!(names(&a.path("allowed")), ["a.txt"]);
     let (code, reply) = b.run(&[&send[..], &["peer.link"]].concat());
-    assert_eq!((code, &reply["reason"]), (1, &"protocol".into()), "{reply}");
-    assert!(reply["message"].to_string().contains("token"), "{reply}");
-    assert!(serve.lines.try_recv().is_err(), "nothing was offered");
-    assert!(names(&a.path("inbox")).is_empty());
+    assert_eq!((code, &reply["reason"]), (3, &"token_used_up".into()));
 
     // The same link without its secret is an ordinary offer, which a person
     // has to answer.
@@ -450,6 +454,117 @@ fn version_2_sends_without_a_token_and_never_drops_one() {
     assert_eq!(b.run(&asked).1["state"], "arrived");
     assert_eq!(b.run(&["retry", "job"]).0, 0);
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+}
+
+#[test]
+fn a_token_can_be_for_one_peer_and_so_many_bytes() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(b.path("six"), "123456").unwrap();
+    let send = ["send", "six", "--to", "peer.link", "--local"];
+    let listed = || a.run(&["token", "list"]).1["tokens"][0].clone();
+    let ended = |token: &Value| {
+        let id = token["id"].as_str().unwrap();
+        assert_eq!(a.run(&["token", "revoke", id]).0, 0);
+    };
+    let token = link(&a, &b, &["--into", "inbox", "--max-total-bytes", "10"]);
+    assert_eq!(token["max_total_bytes"], 10);
+    assert_eq!(b.run(&send).0, 0);
+    let (code, reply) = b.run(&send);
+    assert_eq!((code, &reply["reason"]), (3, &"token_used_up".into()));
+    assert_eq!(listed()["used_bytes"], 6);
+    ended(&token);
+
+    let token = link(&a, &b, &["--into", "inbox", "--first-peer"]);
+    assert_eq!(listed()["peer"], Value::Null);
+    assert_eq!(b.run(&[&send[..], &["--id", "first"]].concat()).0, 0);
+    assert_eq!(listed()["peer"].as_str().unwrap().len(), 64);
+    // The next transfer comes from another id.
+    let (code, reply) = b.run(&send);
+    assert_eq!((code, &reply["reason"]), (3, &"token_invalid".into()));
+    ended(&token);
+
+    let other = "A".repeat(64);
+    let token = link(&a, &b, &["--into", "inbox", "--peer", &other]);
+    assert_eq!(token["peer"], other.to_ascii_lowercase());
+    let (code, reply) = b.run(&send);
+    assert_eq!((code, &reply["reason"]), (3, &"token_invalid".into()));
+}
+
+/// Every file and folder below `folder`.
+fn all_in(folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).unwrap().flatten();
+    let paths = entries.map(|entry| entry.path());
+    let inside = |path: PathBuf| match path.is_dir() {
+        true => [vec![path.clone()], all_in(&path)].concat(),
+        false => vec![path],
+    };
+    paths.flat_map(inside).collect()
+}
+
+/// Locks and marks, which hold nothing.
+fn empty(path: &Path) -> bool {
+    path.is_file() && std::fs::read(path).is_ok_and(|bytes| bytes.is_empty())
+}
+
+#[test]
+fn only_this_user_can_read_what_holds_a_secret() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    std::fs::write(a.path("album"), "x").unwrap();
+    for protocol in ["1", "2"] {
+        link(&a, &b, &["--into", "inbox", "--uses", "1", "--first-peer"]);
+        let send = ["send", "a.txt", "--to", "peer.link", "--local"];
+        let (code, reply) = b.run(&[&send[..], &["--protocol", protocol]].concat());
+        assert_eq!(code, 0, "{reply}");
+    }
+    link(&a, &b, &["--share", "album", "--max-total-bytes", "9"]);
+    assert!(private::is_private(&b.path("peer.link")).unwrap());
+    assert_eq!(
+        b.run(&["fetch", "--from", "peer.link", "--into", "got", "--local"])
+            .0,
+        0
+    );
+    drop(serve);
+    let mut checked = Vec::new();
+    for home in [a.path("home"), b.path("home")] {
+        assert!(private::is_private(&home).unwrap());
+        for path in all_in(&home) {
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(!name.contains("tmp"), "left over: {name}");
+            // The port is in every link, and no secret.
+            if !empty(&path) && name != "port" {
+                assert!(private::is_private(&path).unwrap(), "{path:?}");
+                checked.push(name);
+            }
+        }
+    }
+    // So that this fails if they move to where it does not look.
+    for kind in ["key", "token-", "use-", "holder-", "got-", "t-"] {
+        assert!(
+            checked.iter().any(|n| n.starts_with(kind)),
+            "{kind}: {checked:?}"
+        );
+    }
+    // What was received is like every other file here.
+    assert!(!private::is_private(&a.path("inbox/a.txt")).unwrap());
+}
+
+#[test]
+fn a_home_of_an_earlier_version_becomes_private() {
+    let a = Machine::new();
+    std::fs::create_dir_all(a.path("home/transfers")).unwrap();
+    std::fs::write(a.path("home/key"), "11".repeat(32)).unwrap();
+    std::fs::write(a.path("home/mine"), "x").unwrap();
+    assert!(!private::is_private(&a.path("home/key")).unwrap());
+    assert_eq!(a.run(&["token", "list"]).0, 0);
+    for ours in ["key", "transfers", "state"] {
+        let path = a.path("home").join(ours);
+        assert!(private::is_private(&path).unwrap(), "{ours}");
+    }
+    // The folder was there before, with things of the user's own in it.
+    assert!(!private::is_private(&a.path("home/mine")).unwrap());
 }
 
 #[test]

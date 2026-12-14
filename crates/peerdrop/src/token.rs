@@ -4,7 +4,7 @@
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use serde::{Deserialize, Serialize};
 
-use crate::state::{Result, State};
+use crate::state::{Result, State, lock};
 use crate::wire::{Auth, DeclineReason, valid_digest};
 
 const PREFIX: &str = "pdt_";
@@ -12,7 +12,7 @@ const PREFIX: &str = "pdt_";
 /// A token's secret: whoever has it has the token. Its text never shows up in
 /// `Debug` output.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Secret([u8; 32]);
+pub struct Secret(pub(crate) [u8; 32]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("that is not a PeerDrop token")]
@@ -130,7 +130,7 @@ pub enum Operation {
 }
 
 impl Operation {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Offer => "offer",
             Self::Fetch => "fetch",
@@ -189,6 +189,16 @@ pub struct Token {
     pub expires_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_uses: Option<u32>,
+    /// The most bytes that all deliveries together may bring or take. Each
+    /// item counts once per delivery (v2 §8.4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_total_bytes: Option<u64>,
+    /// The only peer that may use it, by its id in lowercase hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_peer: Option<String>,
+    /// Without an `allowed_peer`: it belongs to the first peer that proves it.
+    #[serde(default)]
+    pub lock_to_first_peer: bool,
 }
 
 impl Token {
@@ -202,6 +212,9 @@ impl Token {
             created_ms: crate::now_ms(),
             expires_ms: None,
             max_uses: None,
+            max_total_bytes: None,
+            allowed_peer: None,
+            lock_to_first_peer: false,
         }
     }
 
@@ -213,6 +226,12 @@ impl Token {
 
 fn key(id: &str) -> String {
     format!("token-{id}")
+}
+
+/// Who a token locked to its first peer belongs to. Apart from the record:
+/// writing that one again could bring back a token that was just revoked.
+fn holder_key(id: &str) -> String {
+    format!("holder-{id}")
 }
 
 /// The issuer's side of tokens.
@@ -241,8 +260,46 @@ impl State {
         if self.token(id)?.is_none() {
             return Ok(false);
         }
+        // In this order, or a crash between them would let another peer in.
         self.storage().remove(&key(id))?;
+        self.storage().remove(&holder_key(id))?;
         Ok(true)
+    }
+
+    /// The one peer that may use `token`, if it has one by now.
+    pub fn holder(&self, token: &Token) -> Result<Option<String>> {
+        match &token.allowed_peer {
+            Some(peer) => Ok(Some(peer.clone())),
+            None if token.lock_to_first_peer => self.get(&holder_key(&token.id())),
+            None => Ok(None),
+        }
+    }
+
+    /// What a right proof still has to pass, in both versions: the operation,
+    /// the peer and the time. A token that waits for its first peer then
+    /// belongs to this one.
+    pub(crate) fn admit(
+        &self,
+        token: Token,
+        holder: &str,
+        operation: Operation,
+    ) -> std::result::Result<Token, DeclineReason> {
+        let internal = |_| DeclineReason::Internal;
+        // Until it is stored, so that of two first peers one wins.
+        let _binding = lock(&self.reserved);
+        let only = self.holder(&token).map_err(internal)?;
+        let theirs = only.as_deref().is_none_or(|only| only == holder);
+        if !theirs || !token.grant.allows(operation) {
+            return Err(DeclineReason::TokenInvalid);
+        }
+        if token.expires_ms.is_some_and(|at| at <= crate::now_ms()) {
+            return Err(DeclineReason::TokenExpired);
+        }
+        if only.is_none() && token.lock_to_first_peer {
+            let key = holder_key(&token.id());
+            self.put(&key, &holder).map_err(internal)?;
+        }
+        Ok(token)
     }
 
     /// Steps 2 to 5 of "Checking a proof" (§3.4). `challenge` is the session's
@@ -269,13 +326,7 @@ impl State {
         if token.secret.mac(&challenge, issuer, holder, operation) != given {
             return Err(invalid);
         }
-        if !token.grant.allows(operation) {
-            return Err(invalid);
-        }
-        if token.expires_ms.is_some_and(|at| at <= crate::now_ms()) {
-            return Err(DeclineReason::TokenExpired);
-        }
-        Ok(token)
+        self.admit(token, holder, operation)
     }
 }
 
@@ -343,6 +394,61 @@ mod tests {
             invalid,
             "revoked"
         );
+    }
+
+    fn admitted(state: &State, token: &Token, peer: &str) -> bool {
+        let auth = token.secret.prove(&[1; 32], "i", peer, Operation::Offer);
+        match state.check_proof(&auth, Some([1; 32]), "i", peer, Operation::Offer) {
+            Ok(_) => true,
+            Err(DeclineReason::TokenInvalid) => false,
+            Err(other) => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_token_of_one_peer_is_invalid_for_every_other() {
+        let state = State::new(Memory::default());
+        let mut token = Token::new(Grant::Push("inbox".into()), Policy::AutoAccept);
+        token.allowed_peer = Some("a".into());
+        state.issue(&token).unwrap();
+        assert!(admitted(&state, &token, "a"));
+        assert!(!admitted(&state, &token, "b"));
+        // That it is over is for its own peer to know.
+        token.expires_ms = Some(1);
+        state.issue(&token).unwrap();
+        assert!(!admitted(&state, &token, "b"));
+    }
+
+    #[test]
+    fn of_many_first_peers_at_once_one_gets_the_token_for_good() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = || crate::state::Files::open(dir.path().join("state")).unwrap();
+        let state = State::new(files());
+        let mut token = Token::new(Grant::Push("inbox".into()), Policy::AutoAccept);
+        token.lock_to_first_peer = true;
+        state.issue(&token).unwrap();
+        let start = std::sync::Barrier::new(16);
+        let peers: Vec<String> = (0..16).map(|n| format!("peer{n}")).collect();
+        let won: Vec<&String> = std::thread::scope(|scope| {
+            let race = peers.iter().map(|peer| {
+                let (state, token, start) = (&state, &token, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    admitted(state, token, peer).then_some(peer)
+                })
+            });
+            let race: Vec<_> = race.collect();
+            race.into_iter().filter_map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(won.len(), 1, "{won:?}");
+        // As a process that starts after this one died.
+        let state = State::new(files());
+        assert_eq!(state.holder(&token).unwrap().as_ref(), Some(won[0]));
+        for peer in &peers {
+            assert_eq!(admitted(&state, &token, peer), peer == won[0]);
+        }
+        state.revoke(&token.id()).unwrap();
+        assert!(!admitted(&state, &token, won[0]));
     }
 
     #[test]

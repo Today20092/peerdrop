@@ -11,6 +11,7 @@
 
 mod client;
 mod control;
+mod counted;
 mod delivery;
 #[cfg(not(target_family = "wasm"))]
 mod folder;
@@ -20,6 +21,8 @@ pub mod nearby;
 #[cfg(not(target_family = "wasm"))]
 mod node;
 pub mod path;
+#[cfg(not(target_family = "wasm"))]
+pub mod private;
 mod receive;
 mod send;
 mod serve;

@@ -1,5 +1,6 @@
 //! The greeting (§4.1).
 
+use data_encoding::HEXLOWER;
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as ValueError;
 use serde::{Deserialize, Serialize};
@@ -7,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::frame::object;
 use super::identity::shown;
 use super::{Labels, Limits, PROTOCOL, RoutePolicy, capability};
+use crate::token::random;
 use crate::wire::{DeviceKind, Profile, valid_digest};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,7 +47,8 @@ impl Hello {
             capabilities: capability::ours(),
             limits: Limits::OURS,
             route_policy: RoutePolicy::Auto,
-            challenge: None,
+            // For `token`, and new for every session (§8.3).
+            challenge: Some(HEXLOWER.encode(&random::<32>())),
         }
     }
 

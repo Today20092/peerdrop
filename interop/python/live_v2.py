@@ -3,7 +3,7 @@
     uv run python live_v2.py --peer PATH_TO_PEERDROP
 
 Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
-a token that the other side can't check, and streams that break the rules. The own side runs in
+a token that opens its folder, and streams that break the rules. The own side runs in
 this process, the other one as separate processes. `live.py` has the checks of version 1.
 """
 
@@ -124,10 +124,12 @@ async def own_dials_the_peer():
 
     secret = await asyncio.to_thread(exe_token, "v2-exe-r", "--into", into)
     asked = len(person.questions())
-    out = await push(me, rules.parse_link(secret.read_text()), text="secret")
-    good = "token" in out.get("error", "") and ends(out) == {"message.txt": "not_delivered"}
-    nothing = len(person.questions()) == asked and digests(into) == before
-    check("v2: own -> peer, a token stops it before the offer", good and nothing, out.get("error"))
+    (live.WORK / "by-token.txt").write_text("from own")
+    out = await push(me, rules.parse_link(secret.read_text()), paths=[live.WORK / "by-token.txt"])
+    good = ends(out) == {"by-token.txt": "saved"} and len(person.questions()) == asked
+    good = good and (into / "by-token.txt").read_text() == "from own"
+    check("v2: own -> peer, a token opens its folder", good, out)
+    before = digests(into)
 
     await break_the_rules(me, link, person)
     check("v2: none of the broken ones was saved", digests(into) == before)
@@ -253,11 +255,16 @@ async def the_peer_dials_own():
         good = run.code == 7 and digests(into) == before and not partial_bytes(into)
         check(f"v2: peer -> own, {who} cancels", good, f"exit {run.code}")
 
+    (live.WORK / "by-token-2.txt").write_text("from the peer")
+    run = await sent(True, live.WORK / "by-token-2.txt", link=secret_link)
+    good = run.code == 0 and (into / "by-token-2.txt").read_text() == "from the peer"
+    check("v2: peer -> own, a token opens its folder", good, run.text()[:200])
+    own.revoke(rules.token_id(rules.token_secret(rules.parse_link(secret_link.read_text()).token)))
     count = len(asked)
-    run = send("--text", "secret", link=secret_link)
+    run = send("--text", "late", link=secret_link)
     await asyncio.to_thread(run.wait)
-    good = run.code == 1 and len(asked) == count and digests(into) == before
-    check("v2: peer -> own, a token stops it before the offer", good, run.text()[:200])
+    good = run.lines()[-1].get("reason") == "token_invalid" and len(asked) == count
+    check("v2: peer -> own, a revoked token opens nothing", good, run.text()[:200])
     serving.cancel()
     await asyncio.gather(serving, *own.serving, return_exceptions=True)
     await own.endpoint.close()

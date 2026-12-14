@@ -19,11 +19,12 @@ Each file holds one part of it:
 | session | §4.2 control stream 0, §7.1 the one reader of data streams |
 | receive | the side that is connected to, and receives |
 | send | the side that connects, and sends |
+| token | §8.2, §8.3 proofs; the records and uses of §8.4 are the peer's |
 
 To add a capability: say True in its line of `capability.REGISTRY`, put what it needs in the hello
 in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read, or
 `Negotiated.require` before an operation that cannot do without it.
 
-Only the baseline is here: this peer lists no capability, and a request that needs one fails
-before anything is offered (§4.4).
+Beyond the baseline this peer has `token`. A request that needs anything else fails before it is
+offered (§4.4).
 """

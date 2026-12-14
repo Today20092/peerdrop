@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use common::*;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
-use peerdrop::token::{Grant, Operation, Token};
-use peerdrop::wire::{Auth, DeclineReason, Hello, Message, PROTOCOL, capability};
+use peerdrop::token::{Grant, Operation, Policy, Token};
+use peerdrop::wire::{Auth, DeclineReason, FailReason, Hello, Message, PROTOCOL, capability};
 use peerdrop::{Error, Event, Events, FetchOptions, Node, SendEnd, SendOptions, from_reader};
 
 /// A proof made by hand for the greeting `hello`.
@@ -279,6 +279,193 @@ async fn a_cut_fetch_carries_on_where_it_stopped() {
         matches!(third, Err(Error::Declined(DeclineReason::TokenUsedUp))),
         "{third:?}"
     );
+}
+
+/// A share is live, but a delivery is what its first offer said (v2 §8.4).
+#[tokio::test]
+async fn a_share_that_changes_during_a_fetch_needs_another_use() {
+    let receiver = Receiver::start(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a");
+    let content = noise(40_000_000);
+    std::fs::write(&path, &content).unwrap();
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    *receiver.host.share.lock().unwrap() = vec![path.clone()];
+    let token = receiver.token(Grant::Pull("album".into()), Some(1));
+    let link = receiver.link(Mode::Pull, Some(&token)).await;
+    let to = tempfile::tempdir().unwrap();
+    let state = Arc::new(State::new(Memory::default()));
+    let me = node(None).await;
+    let (tx, mut moved) = tokio::sync::mpsc::unbounded_channel();
+    let cut = FetchOptions {
+        events: Events::new(move |event| {
+            let _ = tx.send(event);
+        }),
+        ..FetchOptions::default()
+    };
+    let fetching = tokio::spawn({
+        let (me, state, to) = (me.clone(), state.clone(), to.path().to_owned());
+        async move { fetch(&me, &link, &state, &to, cut).await }
+    });
+    let moving = |e| matches!(e, Some(Event::Progress { done, .. }) if done > 0);
+    while !moving(moved.recv().await) {}
+    let receiver = receiver.restart().await;
+    let first = fetching.await.unwrap().unwrap();
+    assert!(!first.arrived(), "{first:?}");
+    let link = receiver.link(Mode::Pull, Some(&token)).await;
+    let again = || FetchOptions {
+        delivery_id: Some(first.delivery_id.clone()),
+        ..FetchOptions::default()
+    };
+    let uses = || receiver.host.state.uses(&token.id()).unwrap();
+
+    std::fs::write(&path, "edited").unwrap();
+    for options in [again(), FetchOptions::default()] {
+        let edited = fetch(&me, &link, &state, to.path(), options).await;
+        assert!(
+            matches!(edited, Err(Error::Declined(DeclineReason::TokenUsedUp))),
+            "{edited:?}"
+        );
+    }
+    assert_eq!(uses(), 1);
+    assert_eq!(files_in(to.path()), []);
+
+    // Nothing is lost: with the file as it was, the same use still pays.
+    std::fs::write(&path, &content).unwrap();
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(time).unwrap();
+    drop(file);
+    let last = fetch(&me, &link, &state, to.path(), again()).await.unwrap();
+    assert!(last.arrived(), "{last:?}");
+    assert_eq!(uses(), 1);
+    assert_eq!(files_in(to.path()), [("a".to_owned(), content)]);
+}
+
+#[tokio::test]
+async fn a_pull_is_held_to_its_bytes() {
+    let receiver = Receiver::start(false).await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a"), "123456").unwrap();
+    *receiver.host.share.lock().unwrap() = vec![dir.path().join("a")];
+    let token = limited(&receiver, Grant::Pull("album".into()), |t| {
+        t.max_total_bytes = Some(11);
+    });
+    let link = receiver.link(Mode::Pull, Some(&token)).await;
+    let state = Arc::new(State::new(Memory::default()));
+    let (me, to) = (node(None).await, tempfile::tempdir().unwrap());
+    let mut get = async || fetch(&me, &link, &state, to.path(), FetchOptions::default()).await;
+    assert!(get().await.unwrap().arrived());
+    let more = get().await;
+    assert!(
+        matches!(more, Err(Error::Declined(DeclineReason::TokenUsedUp))),
+        "{more:?}"
+    );
+    assert_eq!(receiver.host.state.bytes_used(&token.id()).unwrap(), 6);
+}
+
+fn limited(receiver: &Receiver, grant: Grant, limit: impl FnOnce(&mut Token)) -> Token {
+    let mut token = Token::new(grant, Policy::AutoAccept);
+    limit(&mut token);
+    receiver.host.state.issue(&token).unwrap();
+    token
+}
+
+/// Sends one item over the version, and says how it ended.
+async fn give(
+    v2: bool,
+    node: &Node,
+    link: &Link,
+    delivery: &str,
+    content: &[u8],
+    known: bool,
+) -> Result<SendEnd, DeclineReason> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(delivery);
+    std::fs::write(&path, content).unwrap();
+    let pipe = Box::pin(std::io::Cursor::new(content.to_vec()));
+    let options = SendOptions {
+        delivery_id: Some(delivery.to_owned()),
+        ..SendOptions::default()
+    };
+    let token = link.token.as_ref();
+    let report = if v2 {
+        let items = match known {
+            true => peerdrop::v2::from_paths(&[path]).unwrap().items,
+            false => vec![peerdrop::v2::from_reader(delivery, pipe)],
+        };
+        let session = node.connect_v2(link, SOON, Some(&profile())).await.unwrap();
+        session.send(items, token, options).await.unwrap()
+    } else {
+        let items = match known {
+            true => peerdrop::from_paths(&[path]).unwrap().items,
+            false => vec![from_reader(delivery, pipe).unwrap()],
+        };
+        let session = dial(node, link).await;
+        session.send(items, token, options).await.unwrap()
+    };
+    match report.declined {
+        Some(reason) => Err(reason),
+        None => Ok(report.items[0].end.clone()),
+    }
+}
+
+#[tokio::test]
+async fn pushes_are_held_to_their_bytes_in_both_versions() {
+    for v2 in [false, true] {
+        let receiver = Receiver::start(false).await;
+        let million = || {
+            limited(&receiver, Grant::Push(".".into()), |t| {
+                t.max_total_bytes = Some(1_000_000);
+            })
+        };
+        let link = receiver.link(Mode::Push, Some(&million())).await;
+        let me = node(None).await;
+        let saved = |end| assert_eq!(end, Ok(SendEnd::Saved), "v2 {v2}");
+        // Nobody knew that this one is too long until it was.
+        let long = give(v2, &me, &link, "long", &noise(1_000_001), false).await;
+        assert_eq!(long, Ok(SendEnd::Failed(FailReason::TooLarge)), "v2 {v2}");
+        assert!(receiver.names().is_empty());
+
+        let (token, half) = (million(), noise(500_000));
+        let link = receiver.link(Mode::Push, Some(&token)).await;
+        let used = || receiver.host.state.bytes_used(&token.id()).unwrap();
+        saved(give(v2, &me, &link, "one", &half, true).await);
+        assert_eq!(used(), 500_000);
+        let over = give(v2, &me, &link, "over", &noise(500_001), true).await;
+        assert_eq!(over.err(), Some(DeclineReason::TokenUsedUp));
+        // Exactly the rest, as it comes.
+        saved(give(v2, &me, &link, "two", &half, false).await);
+        assert_eq!(used(), 1_000_000);
+        let more = give(v2, &me, &link, "more", b"x", false).await;
+        assert_eq!(more.err(), Some(DeclineReason::TokenUsedUp));
+        assert_eq!(receiver.names(), ["one", "two"]);
+    }
+}
+
+#[tokio::test]
+async fn a_token_of_one_peer_looks_unknown_to_every_other() {
+    for v2 in [false, true] {
+        let receiver = Receiver::start(false).await;
+        let (me, other) = (node(None).await, node(None).await);
+        let mine = limited(&receiver, Grant::Push(".".into()), |t| {
+            t.allowed_peer = Some(me.id());
+        });
+        let first = limited(&receiver, Grant::Push(".".into()), |t| {
+            t.lock_to_first_peer = true;
+        });
+        for token in [&mine, &first] {
+            let link = receiver.link(Mode::Push, Some(token)).await;
+            let id = token.id();
+            let used = give(v2, &me, &link, &id, b"x", true).await;
+            assert_eq!(used, Ok(SendEnd::Saved), "v2 {v2}");
+            let theirs = give(v2, &other, &link, "theirs", b"x", true).await;
+            assert_eq!(theirs.err(), Some(DeclineReason::TokenInvalid), "v2 {v2}");
+            receiver.host.state.revoke(&id).unwrap();
+            let revoked = give(v2, &me, &link, "late", b"x", true).await;
+            assert_eq!(revoked.err(), Some(DeclineReason::TokenInvalid), "v2 {v2}");
+        }
+        assert_eq!(receiver.names().len(), 2);
+    }
 }
 
 #[tokio::test]

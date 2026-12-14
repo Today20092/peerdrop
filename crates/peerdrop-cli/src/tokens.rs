@@ -48,6 +48,19 @@ pub struct CreateArgs {
     /// left out
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub uses: Option<u32>,
+    /// The most bytes that all its transfers together may move. A retry does
+    /// not count again. No limit if left out
+    #[arg(long, value_name = "BYTES")]
+    pub max_total_bytes: Option<u64>,
+    /// Only for the peer with this id. Not for the `peerdrop` command, which
+    /// has a new id for each transfer
+    #[arg(long, value_parser = peer, value_name = "PEER_ID", conflicts_with = "first_peer")]
+    pub peer: Option<String>,
+    /// Only for the first peer that uses it, so that a copy of the link is of
+    /// no use then. From the `peerdrop` command that is one transfer and its
+    /// retries
+    #[arg(long)]
+    pub first_peer: bool,
     /// A note for yourself
     #[arg(long)]
     pub label: Option<String>,
@@ -63,6 +76,13 @@ fn expiry(text: &str) -> std::result::Result<Expiry, String> {
     crate::duration(text).map(|time| Expiry(Some(time)))
 }
 
+fn peer(text: &str) -> std::result::Result<String, String> {
+    if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(text.to_ascii_lowercase());
+    }
+    Err("a peer id has 64 characters, from 0 to 9 and a to f".into())
+}
+
 pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
     match command {
         TokenCommand::Create(args) => create(home, args),
@@ -73,6 +93,12 @@ pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
                 let used = state.uses(&token.id())?;
                 let mut line = describe(&token);
                 line["used"] = used.into();
+                if token.max_total_bytes.is_some() {
+                    line["used_bytes"] = state.bytes_used(&token.id())?.into();
+                }
+                if let Some(peer) = state.holder(&token)? {
+                    line["peer"] = peer.into();
+                }
                 all.push(line);
             }
             Ok(Reply::ok(json!({ "tokens": all })))
@@ -108,6 +134,9 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     let mut token = Token::new(grant, policy);
     token.label = args.label;
     token.max_uses = args.uses;
+    token.max_total_bytes = args.max_total_bytes;
+    token.allowed_peer = args.peer;
+    token.lock_to_first_peer = args.first_peer;
     token.expires_ms = args
         .expires
         .0
@@ -167,6 +196,15 @@ fn describe(token: &Token) -> Value {
     }
     if let Some(uses) = token.max_uses {
         line["max_uses"] = uses.into();
+    }
+    if let Some(bytes) = token.max_total_bytes {
+        line["max_total_bytes"] = bytes.into();
+    }
+    if let Some(peer) = &token.allowed_peer {
+        line["peer"] = peer.clone().into();
+    }
+    if token.lock_to_first_peer {
+        line["first_peer"] = true.into();
     }
     line
 }

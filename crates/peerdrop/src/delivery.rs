@@ -1,6 +1,7 @@
 //! What a peer remembers of deliveries (spec §3.7) and of the token uses they
 //! spent (§3.4): one attempt at a time, saved once, and no names kept.
 
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use crate::state::{Result, State, lock};
 use crate::token::Token;
-use crate::wire::{DeclineReason, DeliveryState, Item, ItemResult};
+use crate::wire::{DeclineReason, DeliveryState, Item, ItemKind, ItemResult};
 
 /// How many ended deliveries are kept, and for how long. One that spent a
 /// limited token's use is kept as long as the token (§3.4).
@@ -18,6 +19,8 @@ const KEEP: usize = 500;
 const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// With more items than this, results are written at most once a second.
 const WRITE_EACH: usize = 200;
+/// How much a file of unknown length books ahead of what arrived.
+const STEP: u64 = 16 << 20;
 
 /// Which end of the delivery this peer is: it may be both with one other peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +101,12 @@ impl Record {
             .and_then(|k| k.result.as_ref())
     }
 
+    /// How many items were saved.
+    pub(crate) fn arrived(&self) -> usize {
+        let results = self.items.iter().filter_map(|k| k.result.as_ref());
+        results.filter(|r| r.arrived()).count()
+    }
+
     fn results(&self) -> Vec<ItemResult> {
         self.items.iter().filter_map(|k| k.result.clone()).collect()
     }
@@ -166,40 +175,143 @@ impl Journal {
     }
 }
 
-/// A token use held for one delivery until it is accepted (§3.4). Dropped
-/// before that, it is given back.
-pub(crate) struct Reservation {
-    state: Arc<State>,
-    /// `None`: the token has no limit, or this delivery spent its use before.
-    held: Option<(String, Key)>,
+/// What a delivery is promised of a token until it is accepted (§3.4).
+#[derive(Debug)]
+pub(crate) struct Held {
+    delivery: Key,
+    /// Whether it needs a use that it did not spend before.
+    new_use: bool,
+    bytes: u64,
 }
 
-impl Reservation {
-    /// The use is gone for good. On disk before the peer hears of it.
-    pub(crate) fn spend(&mut self) -> Result<()> {
-        if let Some((token, key)) = &self.held {
-            self.state.storage().save(&key.use_of(token), "true")?;
-        }
-        self.release();
-        Ok(())
+/// The bytes that a delivery spent, by item.
+type Spent = BTreeMap<String, u64>;
+
+/// The limits of one token, for one delivery.
+#[derive(Debug, Clone)]
+struct Limit {
+    token: String,
+    delivery: Key,
+    max_bytes: Option<u64>,
+}
+
+impl Limit {
+    fn use_key(&self) -> String {
+        self.delivery.use_of(&self.token)
     }
 
-    fn release(&mut self) {
-        if let Some((token, key)) = self.held.take() {
-            let mut reserved = lock(&self.state.reserved);
-            if let Some(held) = reserved.get_mut(&token) {
-                held.retain(|k| *k != key.0);
-                if held.is_empty() {
-                    reserved.remove(&token);
-                }
+    fn release(&self, held: &mut HashMap<String, Vec<Held>>) {
+        if let Some(all) = held.get_mut(&self.token) {
+            all.retain(|h| h.delivery != self.delivery);
+            if all.is_empty() {
+                held.remove(&self.token);
             }
         }
     }
 }
 
+/// A token use and its bytes, held for one delivery until it is accepted
+/// (§3.4). Dropped before that, they are given back.
+pub(crate) struct Reservation {
+    state: Arc<State>,
+    /// `None`: the token has no limit.
+    limit: Option<Limit>,
+}
+
+impl Reservation {
+    /// The use and the bytes of `items` are gone for good. On disk before the
+    /// peer hears of it, in one write: a crash leaves all of it or nothing.
+    pub(crate) fn spend(&mut self, items: &[Item]) -> Result<()> {
+        let Some(limit) = &self.limit else {
+            return Ok(());
+        };
+        // Until it counts as spent, so that nobody counts it twice.
+        let mut held = lock(&self.state.reserved);
+        let key = limit.use_key();
+        if limit.max_bytes.is_some() {
+            let mut spent = self.state.spent(&key)?;
+            for item in items {
+                let bytes = spent.entry(item.id.clone()).or_default();
+                *bytes = size(item).unwrap_or(0).max(*bytes);
+            }
+            self.state.put(&key, &spent)?;
+        } else {
+            self.state.storage().save(&key, "true")?;
+        }
+        limit.release(&mut held);
+        Ok(())
+    }
+
+    /// Counts the files whose length nobody knew when they were accepted.
+    pub(crate) fn allowance(&self) -> Option<Allowance> {
+        let limit = self.limit.clone()?;
+        Some(Allowance {
+            state: self.state.clone(),
+            max: limit.max_bytes?,
+            limit,
+        })
+    }
+}
+
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.release();
+        if let Some(limit) = &self.limit {
+            limit.release(&mut lock(&self.state.reserved));
+        }
+    }
+}
+
+/// What an accepted delivery may still spend, as it arrives (v2 §8.4).
+#[derive(Clone)]
+pub(crate) struct Allowance {
+    state: Arc<State>,
+    limit: Limit,
+    max: u64,
+}
+
+impl Allowance {
+    /// Books the first `bytes` of an item, and some ahead, on disk before they
+    /// are kept. Returns how many it may bring by now: fewer than `bytes` if
+    /// the token has no more.
+    pub(crate) fn book(&self, item: &str, bytes: u64) -> Result<u64> {
+        let held = lock(&self.state.reserved);
+        let key = self.limit.use_key();
+        let mut spent = self.state.spent(&key)?;
+        let booked = spent.get(item).copied().unwrap_or(0);
+        let more = bytes.saturating_sub(booked);
+        if more == 0 {
+            return Ok(booked);
+        }
+        let others = held.get(&self.limit.token).into_iter().flatten();
+        let others = others.map(|h| h.bytes).fold(0, u64::saturating_add);
+        let all = self.state.bytes_used(&self.limit.token)?;
+        let left = self.max.saturating_sub(all.saturating_add(others));
+        if more > left {
+            return Ok(booked);
+        }
+        let booked = booked + more.max(STEP.min(left));
+        spent.insert(item.to_owned(), booked);
+        self.state.put(&key, &spent)?;
+        Ok(booked)
+    }
+
+    /// Gives back what was booked and did not come. `before` is what an
+    /// earlier attempt spent on the item.
+    pub(crate) fn settle(&self, item: &str, before: u64, came: u64) -> Result<()> {
+        let _held = lock(&self.state.reserved);
+        let key = self.limit.use_key();
+        let mut spent = self.state.spent(&key)?;
+        spent.insert(item.to_owned(), came.max(before));
+        self.state.put(&key, &spent)
+    }
+}
+
+/// What an item counts for; `None` if nobody knows yet.
+fn size(item: &Item) -> Option<u64> {
+    match item.kind {
+        ItemKind::File => item.size,
+        ItemKind::Text => Some(item.text.as_ref().map_or(0, |text| text.len() as u64)),
+        ItemKind::Dir | ItemKind::Unknown => Some(0),
     }
 }
 
@@ -272,45 +384,96 @@ impl State {
         Ok(journal)
     }
 
-    /// Holds a use of `token` for this delivery (§3.4).
+    /// Holds a use of `token`, and the bytes of `items`, for this delivery
+    /// (§3.4).
     pub(crate) fn reserve(
         self: &Arc<Self>,
         token: &Token,
         key: &Key,
+        items: &[Item],
     ) -> std::result::Result<Reservation, DeclineReason> {
         let internal = |_| DeclineReason::Internal;
-        let id = token.id();
-        let mut reservation = Reservation {
-            state: self.clone(),
-            held: None,
-        };
-        let Some(max) = token.max_uses else {
-            return Ok(reservation);
+        let state = self.clone();
+        if token.max_uses.is_none() && token.max_total_bytes.is_none() {
+            return Ok(Reservation { state, limit: None });
+        }
+        let limit = Limit {
+            token: token.id(),
+            delivery: key.clone(),
+            max_bytes: token.max_total_bytes,
         };
         // Held while counting, so two deliveries can't both see the last use.
         let mut reserved = lock(&self.reserved);
-        let spent = self
-            .storage()
-            .list(&format!("use-{id}-"))
-            .map_err(internal)?;
-        if spent.contains(&key.use_of(&id)) {
-            return Ok(reservation);
+        let held = reserved.get(&limit.token).map_or(&[][..], Vec::as_slice);
+        let uses = self.use_keys(&limit.token).map_err(internal)?;
+        let new_use = !uses.contains(&limit.use_key());
+        if let Some(max) = token.max_uses.filter(|_| new_use) {
+            if uses.len() >= max as usize {
+                return Err(DeclineReason::TokenUsedUp);
+            }
+            let waiting = held.iter().filter(|h| h.new_use).count();
+            if uses.len() + waiting >= max as usize {
+                return Err(DeclineReason::Busy);
+            }
         }
-        let held = reserved.entry(id.clone()).or_default();
-        if spent.len() >= max as usize {
-            return Err(DeclineReason::TokenUsedUp);
+        let mut bytes = 0u64;
+        if let Some(max) = token.max_total_bytes {
+            let spent = self.spent(&limit.use_key()).map_err(internal)?;
+            // A length nobody knows needs something left to start with.
+            let mut open = false;
+            for item in items {
+                let before = spent.get(&item.id).copied().unwrap_or(0);
+                match size(item) {
+                    Some(size) => bytes = bytes.saturating_add(size.saturating_sub(before)),
+                    None => open |= before == 0,
+                }
+            }
+            let short = |left: u64| bytes > left || (open && left == 0);
+            let left = max.saturating_sub(self.bytes_used(&limit.token).map_err(internal)?);
+            if short(left) {
+                return Err(DeclineReason::TokenUsedUp);
+            }
+            let waiting = held.iter().map(|h| h.bytes);
+            if short(left.saturating_sub(waiting.fold(0, u64::saturating_add))) {
+                return Err(DeclineReason::Busy);
+            }
         }
-        if spent.len() + held.len() >= max as usize {
-            return Err(DeclineReason::Busy);
-        }
-        held.push(key.0.clone());
-        reservation.held = Some((id, key.clone()));
-        Ok(reservation)
+        reserved.entry(limit.token.clone()).or_default().push(Held {
+            delivery: key.clone(),
+            new_use,
+            bytes,
+        });
+        Ok(Reservation {
+            state,
+            limit: Some(limit),
+        })
     }
 
-    /// How many uses of a token are gone.
+    fn use_keys(&self, token_id: &str) -> Result<Vec<String>> {
+        self.storage().list(&format!("use-{token_id}-"))
+    }
+
+    fn spent(&self, use_key: &str) -> Result<Spent> {
+        Ok(self.get(use_key)?.unwrap_or_default())
+    }
+
+    /// How many uses of a limited token are gone.
     pub fn uses(&self, token_id: &str) -> Result<usize> {
-        Ok(self.storage().list(&format!("use-{token_id}-"))?.len())
+        Ok(self.use_keys(token_id)?.len())
+    }
+
+    /// How many bytes of a token with a `max_total_bytes` are gone.
+    ///
+    /// shortcut: reads every delivery of the token, so that one write spends
+    /// and no total can be wrong after a crash; keep a total beside them once
+    /// tokens have thousands of deliveries.
+    pub fn bytes_used(&self, token_id: &str) -> Result<u64> {
+        let mut all = 0u64;
+        for key in self.use_keys(token_id)? {
+            let spent = self.spent(&key)?;
+            all = spent.values().copied().fold(all, u64::saturating_add);
+        }
+        Ok(all)
     }
 
     /// The delivery offered to `peer` on this token that it never answered: it
@@ -420,14 +583,20 @@ mod tests {
             Key::new(Side::Receiver, "p", "a"),
             Key::new(Side::Receiver, "p", "b"),
         );
-        let mut first = state.reserve(&token, &a).ok().unwrap();
-        assert_eq!(state.reserve(&token, &b).err(), Some(DeclineReason::Busy));
-        first.spend().unwrap();
+        let mut first = state.reserve(&token, &a, &[]).ok().unwrap();
         assert_eq!(
-            state.reserve(&token, &b).err(),
+            state.reserve(&token, &b, &[]).err(),
+            Some(DeclineReason::Busy)
+        );
+        first.spend(&[]).unwrap();
+        assert_eq!(
+            state.reserve(&token, &b, &[]).err(),
             Some(DeclineReason::TokenUsedUp)
         );
-        assert!(state.reserve(&token, &a).is_ok(), "the same delivery again");
+        assert!(
+            state.reserve(&token, &a, &[]).is_ok(),
+            "the same delivery again"
+        );
         assert_eq!(state.uses(&token.id()).unwrap(), 1);
     }
 
@@ -439,8 +608,129 @@ mod tests {
             Key::new(Side::Receiver, "p", "a"),
             Key::new(Side::Receiver, "p", "b"),
         );
-        drop(state.reserve(&token, &a));
-        assert!(state.reserve(&token, &b).is_ok());
+        drop(state.reserve(&token, &a, &[]));
+        assert!(state.reserve(&token, &b, &[]).is_ok());
+    }
+
+    const MB: u64 = 1_000_000;
+
+    fn sized(id: &str, size: impl Into<Option<u64>>) -> Item {
+        Item {
+            size: size.into(),
+            ..file(id, id)
+        }
+    }
+
+    fn one_gigabyte(state: &State) -> Token {
+        let mut token = Token::new(Grant::Push("inbox".into()), Policy::AutoAccept);
+        token.max_total_bytes = Some(1000 * MB);
+        state.issue(&token).unwrap();
+        token
+    }
+
+    fn got(delivery: &str) -> Key {
+        Key::new(Side::Receiver, "p", delivery)
+    }
+
+    #[test]
+    fn two_large_deliveries_cannot_both_have_the_last_bytes() {
+        let state = Arc::new(State::new(Memory::default()));
+        let token = one_gigabyte(&state);
+        let large = [sized("1", 700 * MB)];
+        let start = std::sync::Barrier::new(2);
+        let race = |delivery| {
+            start.wait();
+            let reserved = state.reserve(&token, &got(delivery), &large);
+            // Both have their answer before one spends.
+            start.wait();
+            reserved.map(|mut r| r.spend(&large).unwrap())
+        };
+        let ends = std::thread::scope(|scope| {
+            let race = &race;
+            let both = ["a", "b"].map(|delivery| scope.spawn(move || race(delivery)));
+            both.map(|t| t.join().unwrap())
+        });
+        assert!(ends.contains(&Ok(())), "{ends:?}");
+        assert!(ends.contains(&Err(DeclineReason::Busy)), "{ends:?}");
+        assert_eq!(state.bytes_used(&token.id()).unwrap(), 700 * MB);
+        // Exactly the rest fits, and one byte more never will.
+        let more = |size| state.reserve(&token, &got("c"), &[sized("1", size)]).err();
+        assert_eq!(more(300 * MB + 1), Some(DeclineReason::TokenUsedUp));
+        assert_eq!(more(300 * MB), None);
+        assert_eq!(more(300 * MB), None, "dropped, so given back");
+    }
+
+    #[test]
+    fn a_delivery_pays_for_each_item_once() {
+        let state = Arc::new(State::new(Memory::default()));
+        let token = one_gigabyte(&state);
+        let all = [sized("1", 600 * MB), sized("2", 400 * MB)];
+        let used = || state.bytes_used(&token.id()).unwrap();
+        let mut first = state.reserve(&token, &got("a"), &all).ok().unwrap();
+        // Only what was accepted counts.
+        first.spend(&all[..1]).unwrap();
+        drop(first);
+        assert_eq!(used(), 600 * MB);
+        let mut retry = state.reserve(&token, &got("a"), &all).ok().unwrap();
+        retry.spend(&all).unwrap();
+        assert_eq!(used(), 1000 * MB);
+        assert!(state.reserve(&token, &got("a"), &all).is_ok());
+        let more = |item| state.reserve(&token, &got("b"), &[item]).err();
+        assert_eq!(more(sized("1", 1)), Some(DeclineReason::TokenUsedUp));
+        assert_eq!(more(sized("1", None)), Some(DeclineReason::TokenUsedUp));
+        assert_eq!(more(sized("1", 0)), None, "an empty file");
+    }
+
+    #[test]
+    fn an_unknown_length_counts_as_it_arrives() {
+        let state = Arc::new(State::new(Memory::default()));
+        let token = one_gigabyte(&state);
+        let pipe = [sized("1", None)];
+        let used = || state.bytes_used(&token.id()).unwrap();
+        let mut one = state.reserve(&token, &got("a"), &pipe).ok().unwrap();
+        one.spend(&pipe).unwrap();
+        let one = one.allowance().unwrap();
+        assert_eq!(one.book("1", 1).unwrap(), STEP);
+        assert_eq!(used(), STEP, "ahead, so that a crash can't undercount");
+        let large = [sized("1", 900 * MB)];
+        let other = state.reserve(&token, &got("b"), &large);
+        assert_eq!(one.book("1", 200 * MB).unwrap(), STEP, "the other has it");
+        drop(other);
+        assert_eq!(one.book("1", 1000 * MB).unwrap(), 1000 * MB);
+        assert_eq!(one.book("1", 1000 * MB + 1).unwrap(), 1000 * MB);
+        one.settle("1", 0, 250 * MB).unwrap();
+        assert_eq!(used(), 250 * MB);
+        // A shorter second attempt does not give back what the first one took.
+        assert_eq!(one.book("1", 5).unwrap(), 250 * MB);
+        one.settle("1", 250 * MB, 5).unwrap();
+        assert_eq!(used(), 250 * MB);
+    }
+
+    #[test]
+    fn a_crash_around_the_spending_keeps_the_count_right() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || {
+            let files = crate::state::Files::open(dir.path().join("state")).unwrap();
+            Arc::new(State::new(files))
+        };
+        let state = start();
+        let mut token = one_gigabyte(&state);
+        token.max_uses = Some(2);
+        state.issue(&token).unwrap();
+        let items = [sized("1", 700 * MB)];
+        // A process that dies drops nothing.
+        std::mem::forget(state.reserve(&token, &got("a"), &items).ok().unwrap());
+        let state = start();
+        assert_eq!(state.uses(&token.id()).unwrap(), 0, "only reserved");
+        let mut spent = state.reserve(&token, &got("a"), &items).ok().unwrap();
+        spent.spend(&items).unwrap();
+        std::mem::forget(spent);
+        let state = start();
+        assert_eq!(state.uses(&token.id()).unwrap(), 1);
+        assert_eq!(state.bytes_used(&token.id()).unwrap(), 700 * MB);
+        let other = state.reserve(&token, &got("b"), &items).err();
+        assert_eq!(other, Some(DeclineReason::TokenUsedUp));
+        assert!(state.reserve(&token, &got("a"), &items).is_ok(), "goes on");
     }
 
     #[test]
@@ -508,10 +798,10 @@ mod tests {
         let token = one_use(&state);
         let pinned = Key::new(Side::Receiver, "p", "pinned");
         state
-            .reserve(&token, &pinned)
+            .reserve(&token, &pinned, &[])
             .ok()
             .unwrap()
-            .spend()
+            .spend(&[])
             .unwrap();
         let items = [file("1", "a")];
         state.journal(&pinned, "p", "pinned", &items, None).unwrap();

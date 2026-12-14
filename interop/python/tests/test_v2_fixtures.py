@@ -5,8 +5,9 @@ import json
 import struct
 
 import pytest
+from peerdrop_py import rules
 from peerdrop_py.rules import Malformed
-from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, route
+from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, route, token
 from peerdrop_py.v2.data import Header, read_header
 from peerdrop_py.v2.negotiated import Negotiated, Unsupported
 from test_fixtures import FOLDER, cases, reader
@@ -226,3 +227,15 @@ def test_paths():
 def test_contradictions(one, other, wrong):
     items = [{"kind": kind, "path": path} for kind, path in (one, other)]
     assert offer.contradicts_itself(items) == wrong
+
+
+def test_token_proofs():
+    tokens = json.loads((FOLDER / "tokens-v2.json").read_text("utf-8"))
+    secret = rules.token_secret(tokens["token"])
+    assert token.token_id(secret) == tokens["token_id"]
+    fields = "challenge issuer holder direction operation stream_id transfer_id".split()
+    assert all(token.mac(secret, *(c[k] for k in fields)) == c["mac"] for c in tokens["proofs"])
+    assert all(token.mac(secret, *(c[k] for k in fields)) != c["mac"] for c in tokens["wrong"])
+    first = tokens["proofs"][0]
+    plain = (first[k] for k in ("challenge", "issuer", "holder", "transfer_id"))
+    assert token.auth(tokens["token"], *plain)["mac"] == first["mac"]

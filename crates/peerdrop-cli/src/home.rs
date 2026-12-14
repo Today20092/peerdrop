@@ -1,7 +1,7 @@
 //! The folder that holds this program's identity, its tokens and what it
 //! started. Processes talk to each other through files in it.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use data_encoding::HEXLOWER;
 use peerdrop::link::Link;
 use peerdrop::state::{Files, State};
-use peerdrop::{Canceller, Node, NodeOptions, check_id};
+use peerdrop::{Canceller, Node, NodeOptions, check_id, private};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -108,12 +108,17 @@ impl Home {
             let none = "this user has no home folder; set PEERDROP_HOME";
             Reply::fail(Exit::Failed, "io", none)
         })?;
-        for dir in [&dir, &dir.join("transfers"), &dir.join("say")] {
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder.create(dir)?;
+        // A folder the user made may hold more than this; only what is ours in
+        // it becomes private.
+        if !dir.exists() {
+            private::create_dir(&dir)?;
+        }
+        for ours in ["transfers", "say"] {
+            private::create_dir(&dir.join(ours))?;
+        }
+        let key = dir.join("key");
+        if key.exists() {
+            private::protect(&key)?;
         }
         Ok(Self(dir))
     }
@@ -358,11 +363,7 @@ pub fn read_link(from: &str) -> Result<Link> {
 
 /// Writes a new file only this user can read. Never replaces one.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
+    let mut file = private::create_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }

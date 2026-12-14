@@ -1,5 +1,7 @@
 """The greeting (§4.1), and the limits in it (§4.5)."""
 
+import secrets
+
 from ..rules import MAX_INT, Malformed, _hex64, _int, _str
 from . import capability
 from .frames import PROTOCOL, FrameLimits, fields, listed, short
@@ -78,8 +80,9 @@ def hello(v):
 
 def ours(about=None) -> dict:
     """This peer's own. Without `about` it names neither this peer nor its device, as an
-    acceptor needs, and both sides of a meeting by code until the code is confirmed."""
+    acceptor needs, and both sides of a meeting by code until the code is confirmed. The
+    `challenge` is for `token`, and new for every session (§8.3)."""
     return {
         "type": "hello", "protocol": PROTOCOL, "capabilities": capability.ours(), "limits": OURS,
-        "route_policy": "auto", **(about or {}),
+        "route_policy": "auto", "challenge": secrets.token_hex(32), **(about or {}),
     }  # fmt: skip

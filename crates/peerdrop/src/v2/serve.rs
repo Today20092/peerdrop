@@ -1,6 +1,7 @@
 //! The side that was connected to: greets, and receives what is offered.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -11,12 +12,18 @@ use super::receive::{self, Run};
 use super::route::{CONTROL_PATH, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
-use super::{Close, Decline, Hello, Message, Negotiated, Offer, Refused, RefusedReason};
-use crate::control::{Error, REPLY_TIMEOUT};
-use crate::delivery::{Key, Side};
+use super::{
+    Close, Decline, Direction, Hello, Message, Negotiated, Offer, Proof, Refused, RefusedReason,
+    capability,
+};
+use crate::control::{Cancel, Canceller, Error, REPLY_TIMEOUT};
+use crate::counted::Counted;
+use crate::delivery::{Journal, Key, Record, Reservation, Side};
 use crate::receive::{ReceiveReport, Received};
-use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path};
-use crate::wire::{self, DeclineReason};
+use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path, stopped};
+use crate::state::State;
+use crate::token::{Operation, Token};
+use crate::wire::{self, DeclineReason, ItemResult, Status};
 
 /// The most offers of one connection. Nobody needs more, and each one can cost
 /// a question.
@@ -25,6 +32,7 @@ const OFFERS: usize = 64;
 /// Serves `conn`, and sets `known` once the host took an offer from this peer.
 pub(crate) async fn serve(
     conn: Connection,
+    me: &str,
     host: &dyn Host,
     known: &AtomicBool,
 ) -> Result<(), Error> {
@@ -34,6 +42,7 @@ pub(crate) async fn serve(
         conn: &conn,
         control: &mut control,
         streams: Streams::new(&conn),
+        me,
         host,
         known,
     };
@@ -53,6 +62,8 @@ struct Serving<'a> {
     conn: &'a Connection,
     control: &'a mut Control,
     streams: Streams,
+    /// This endpoint's own id, which token proofs bind.
+    me: &'a str,
     host: &'a dyn Host,
     known: &'a AtomicBool,
 }
@@ -62,6 +73,69 @@ enum Handled {
     Declined(DeclineReason),
     /// Run to its end, or withdrawn: the session is over.
     Over,
+}
+
+/// An offer that a token pays for. What is known of its delivery is what keeps
+/// a use from paying for other files (§8.4, §9.4).
+struct Paid {
+    reserved: Reservation,
+    key: Key,
+    scope: String,
+    known: Option<Record>,
+}
+
+impl Paid {
+    fn new(
+        state: &Arc<State>,
+        token: &Token,
+        key: Key,
+        offered: &[wire::Item],
+        take: &[wire::Item],
+    ) -> Result<Result<Self, DeclineReason>, Error> {
+        // It may have gone while the attempt waited for its turn.
+        if state.token(&token.id())?.is_none() {
+            return Ok(Err(DeclineReason::TokenInvalid));
+        }
+        let reserved = match state.reserve(token, &key, take) {
+            Ok(reserved) => reserved,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let (scope, known) = (token.grant.digest(), state.record(&key)?);
+        let other = |k: &Record| k.scope.as_ref() != Some(&scope) || !k.matches(offered);
+        if known.as_ref().is_some_and(other) {
+            return Ok(Err(DeclineReason::DeliveryConflict));
+        }
+        Ok(Ok(Self {
+            reserved,
+            key,
+            scope,
+            known,
+        }))
+    }
+
+    /// How the item ended, if an earlier attempt saved it.
+    fn saved(&self, id: &str) -> Option<ItemResult> {
+        let result = self.known.as_ref()?.result(id)?;
+        result.arrived().then(|| result.clone())
+    }
+
+    fn count(&self) -> usize {
+        self.known.as_ref().map_or(0, Record::arrived)
+    }
+
+    fn spend(
+        &mut self,
+        state: &Arc<State>,
+        peer: &str,
+        delivery: &str,
+        offered: &[wire::Item],
+        take: &[wire::Item],
+    ) -> Result<Journal, Error> {
+        let scope = Some(self.scope.clone());
+        let journal = state.journal(&self.key, peer, delivery, offered, scope)?;
+        self.reserved.spend(take)?;
+        Ok(journal)
+    }
 }
 
 enum Asked {
@@ -137,10 +211,10 @@ impl Serving<'_> {
     /// Receives what `offer` holds.
     async fn offer(&mut self, offer: &Offer, negotiated: &Negotiated) -> Result<Handled, Error> {
         let limits = negotiated.limits();
-        if offer.auth.is_some() {
-            // Not negotiated, and never read as an offer without it (§4.3).
-            return Ok(Handled::Declined(DeclineReason::TokenInvalid));
-        }
+        let token = match self.prove(offer, negotiated) {
+            Ok(token) => token,
+            Err(reason) => return Ok(Handled::Declined(reason)),
+        };
         if offer.contradicts_itself() {
             return Ok(Handled::Declined(DeclineReason::ManifestInvalid));
         }
@@ -164,23 +238,44 @@ impl Serving<'_> {
         let peer = negotiated.peer().to_string();
         // One attempt at a delivery runs at a time (§9.4).
         //
-        // shortcut: nothing else is kept of a delivery, so a retry saves a
-        // second copy; remember the results once v2 has receipts.
+        // shortcut: without a token nothing else is kept of a delivery, so a
+        // retry saves a second copy; remember the results once v2 has receipts.
         let key = Key::new(Side::Receiver, &peer, offer.delivery());
-        let Some(_turn) = self.host.state().attempt(&key, TURN).await else {
+        let state = self.host.state().clone();
+        let Some(_turn) = state.attempt(&key, TURN).await else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
-        find_local_path(self.conn).await;
+        let offered: Vec<_> = offer.items.iter().map(wire::Item::from).collect();
+        let mut paid = match &token {
+            Some(token) => match Paid::new(&state, token, key, &offered, &take)? {
+                Ok(paid) => Some(paid),
+                Err(reason) => return Ok(Handled::Declined(reason)),
+            },
+            None => None,
+        };
+        if let Some(paid) = &paid {
+            take.retain(|item| paid.saved(&item.id).is_none());
+            if take.is_empty() {
+                // Nothing is left to take, and nobody is asked (§9.4).
+                let left_out = |item: &wire::Item| ItemResult::new(&item.id, Status::Skipped);
+                let results = offered.iter();
+                let results = results.map(|i| paid.saved(&i.id).unwrap_or_else(|| left_out(i)));
+                receive::tell(self.conn, self.control, offer, results.collect()).await?;
+                return Ok(Handled::Over);
+            }
+        } else {
+            find_local_path(self.conn).await;
+        }
         let incoming = Incoming {
             peer: peer.clone(),
             sender: negotiated.labels().into(),
             delivery_id: offer.delivery().to_owned(),
             items: take.clone(),
-            already_here: 0,
-            token: None,
+            already_here: paid.as_ref().map_or(0, Paid::count),
+            token: token.clone(),
             conn: self.conn.clone(),
         };
-        let accepted = match self.ask(offer, incoming).await? {
+        let accepted = match self.ask(offer, incoming, token.as_ref()).await? {
             Asked::Yes(accepted) => accepted,
             Asked::No(reason) => return Ok(Handled::Declined(reason)),
             Asked::Withdrawn => return Ok(Handled::Over),
@@ -195,18 +290,49 @@ impl Serving<'_> {
             self.host.refused(reason);
             return Ok(Handled::Declined(reason));
         }
+        // All on disk before `accept` leaves, so that a crash keeps the use
+        // spent and the retry matching (§8.4, §9.3).
+        let mut journal = match &mut paid {
+            Some(paid) => Some(paid.spend(&state, &peer, offer.delivery(), &offered, &take)?),
+            None => None,
+        };
+        let destination = Counted {
+            inner: &*accepted.destination,
+            allowance: paid.as_ref().and_then(|paid| paid.reserved.allowance()),
+        };
         self.known.store(true, Ordering::Relaxed);
-        let outcome = Run {
-            control: self.control,
-            streams: &mut self.streams,
-            offer,
-            take: &take,
-            destination: &*accepted.destination,
-            cancel: accepted.cancel,
-            events: accepted.events,
+        let canceller = Canceller::default();
+        let mut outcome = {
+            let running = Run {
+                control: self.control,
+                streams: &mut self.streams,
+                offer,
+                take: &take,
+                destination: &destination,
+                cancel: canceller.token(),
+                events: accepted.events,
+            }
+            .go();
+            tokio::pin!(running);
+            let token = token.as_ref().map(Token::id);
+            tokio::select! {
+                outcome = &mut running => outcome,
+                () = stopped(&state, token.as_deref(), &accepted.cancel) => {
+                    canceller.cancel();
+                    running.await
+                }
+            }
+        };
+        if let (Some(journal), Some(paid)) = (&mut journal, &paid) {
+            for result in &mut outcome.results {
+                if let Some(saved) = paid.saved(&result.id) {
+                    *result = saved;
+                } else if take.iter().any(|item| item.id == result.id) {
+                    journal.note(result)?;
+                }
+            }
+            journal.write()?;
         }
-        .go()
-        .await;
         let items = offer.items.iter().zip(&outcome.results);
         let items = items.map(|(item, result)| Received {
             path: Some(item.path.clone()),
@@ -227,8 +353,48 @@ impl Serving<'_> {
         Ok(Handled::Over)
     }
 
-    /// Waits for the host's answer, unless the peer gives up first.
-    async fn ask(&mut self, offer: &Offer, incoming: Incoming) -> Result<Asked, Error> {
+    /// The token that `offer` proves, if it names one (§8.3).
+    fn prove(
+        &self,
+        offer: &Offer,
+        negotiated: &Negotiated,
+    ) -> Result<Option<Token>, DeclineReason> {
+        let Some(auth) = &offer.auth else {
+            return Ok(None);
+        };
+        if !negotiated.has(capability::TOKEN) {
+            // Never read as an offer without it (§4.3).
+            return Err(DeclineReason::TokenInvalid);
+        }
+        let proof = Proof {
+            challenge: negotiated.ours().challenge.as_deref().unwrap_or(""),
+            issuer: self.me,
+            holder: &negotiated.peer().to_string(),
+            direction: Direction::InitiatorToAcceptor,
+            operation: Operation::Offer,
+            // Every other control stream is refused.
+            stream: 0,
+            transfer_id: &offer.transfer_id,
+        };
+        let token = proof.check(auth, self.host.state())?;
+        // Strangers can't push out one who waits for a person's answer.
+        self.known.store(true, Ordering::Relaxed);
+        Ok(Some(token))
+    }
+
+    /// Waits for the host's answer, unless the peer gives up first or the
+    /// token is revoked.
+    async fn ask(
+        &mut self,
+        offer: &Offer,
+        incoming: Incoming,
+        token: Option<&Token>,
+    ) -> Result<Asked, Error> {
+        let state = self.host.state().clone();
+        let token = token.map(Token::id);
+        let never = Cancel::never();
+        let revoked = stopped(&state, token.as_deref(), &never);
+        tokio::pin!(revoked);
         let mut asking = self.host.incoming(incoming);
         let patience = n0_future::time::sleep(PROMPT);
         tokio::pin!(patience);
@@ -252,6 +418,7 @@ impl Serving<'_> {
                     Err(error) if broken(&error) => return Err(error),
                     Err(_) => return Ok(Asked::Withdrawn),
                 },
+                () = &mut revoked => return Ok(Asked::No(DeclineReason::TokenInvalid)),
                 answer = &mut asking => return Ok(match answer {
                     Ok(accepted) => Asked::Yes(accepted),
                     Err(reason) => Asked::No(reason),
