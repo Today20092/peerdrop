@@ -78,12 +78,18 @@ def secret_uses(command):
 def audit(lines):
     """What one session log says about link files: `agent` and `cli` list the uses, `tokens` counts tokens in it."""
     found = {"tool_calls": 0, "agent": [], "cli": [], "tokens": 0}
+    seen = set()
     for line in lines:
         found["tokens"] += len(TOKEN.findall(line))
         content = (json.loads(line).get("message") or {}).get("content") if line.strip() else None
         for block in content if isinstance(content, list) else []:
             if block.get("type") != "tool_use":
                 continue
+            # Claude Code also logs what it sends to the model, so a call is there more than once.
+            same = json.dumps([block.get("id"), block["name"], block["input"]])
+            if same in seen:
+                continue
+            seen.add(same)
             found["tool_calls"] += 1
             tool, given = block["name"], block["input"]
             if tool in SHELLS:
