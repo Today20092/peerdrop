@@ -28,8 +28,8 @@ use peerdrop::v2::Outboards;
 use peerdrop::v2::tree::Pair;
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
-    Accepted, Canceller, Destination, Error, Event, Events, Folder, FolderDelivery, FolderOptions,
-    Host, Incoming, ItemWriter, Node, NodeOptions, Opened, PartReader, PartWriter, ReceiveReport,
+    Accepted, Canceller, Destination, Error, Events, Folder, FolderDelivery, FolderOptions, Host,
+    Incoming, ItemWriter, Node, NodeOptions, Opened, PartReader, PartWriter, ReceiveReport,
     SendOptions, SendReport, Source, SourceReader, Stored,
 };
 use serde_json::{Value, json};
@@ -399,6 +399,7 @@ fn case(
 /// Changes the byte at `at` in the largest unfinished file.
 fn damage(inbox: &Path, at: u64) {
     let partials = inbox.join(".peerdrop-partial").read_dir().unwrap();
+    let partials = partials.flat_map(|delivery| delivery.unwrap().path().read_dir().unwrap());
     let partials = partials.map(|entry| entry.unwrap().path());
     let file = partials.max_by_key(|path| path.metadata().unwrap().len());
     let mut file = std::fs::File::options()
