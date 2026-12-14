@@ -224,24 +224,24 @@ impl Cancel {
 }
 
 /// Runs `transfer`, which holds a [`Cancel`] of `canceller`. It hears every wish
-/// of `cancel`, and is cancelled once `unpaired` resolves. It comes boxed, as it
+/// of `cancel`, and is cancelled once `over` resolves. It comes boxed, as it
 /// is so large that a few nested ones overflow the main thread's stack, which is
 /// 1 MiB on Windows.
 pub(crate) async fn unless<T>(
     cancel: &Cancel,
-    unpaired: impl Future<Output = ()>,
+    over: impl Future<Output = ()>,
     canceller: &Canceller,
     mut transfer: std::pin::Pin<Box<impl Future<Output = T>>>,
 ) -> T {
-    tokio::pin!(unpaired);
-    let (mut seen, mut trusted) = (0, true);
+    tokio::pin!(over);
+    let (mut seen, mut open) = (0, true);
     loop {
         tokio::select! {
             // A wish from before the start is there before the transfer looks.
             biased;
             stop = cancel.next(&mut seen) => canceller.stop((*stop).clone()),
-            () = &mut unpaired, if trusted => {
-                trusted = false;
+            () = &mut over, if open => {
+                open = false;
                 canceller.cancel();
             }
             done = &mut transfer => return done,

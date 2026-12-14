@@ -3,10 +3,11 @@
 #![allow(clippy::unwrap_used)]
 
 use peerdrop::link::{Link, Mode as LinkMode};
-use peerdrop::token::Secret;
+use peerdrop::token::{Operation, Secret};
 use peerdrop::v2::{
-    BAO_CHUNK_LOG, DataHeader, Direct, FrameLimits, Frames, GREETING, Hello, Item, Limits, Message,
-    Mode, Negotiated, PathKind, RoutePolicy, Services, capability, fingerprint, link,
+    BAO_CHUNK_LOG, DataHeader, Direct, Direction, FrameLimits, Frames, GREETING, Hello, Item,
+    Limits, Message, Mode, Negotiated, PathKind, Proof, RoutePolicy, Services, capability,
+    fingerprint, link, token_id,
 };
 use peerdrop::wire::{DeclineReason, WireError};
 use serde_json::{Value, json};
@@ -450,6 +451,40 @@ fn paths_and_contradictions() {
                 assert_eq!(got, wrong, "{case}");
             }
         }
+    }
+}
+
+#[test]
+fn token_proofs() {
+    let all = load("tokens-v2");
+    let secret = Secret::parse(text(&all, "token")).unwrap();
+    assert_eq!(token_id(&secret), text(&all, "token_id"));
+    let mac = |case: &Value| {
+        let proof = Proof {
+            challenge: text(case, "challenge"),
+            issuer: text(case, "issuer"),
+            holder: text(case, "holder"),
+            direction: match text(case, "direction") {
+                "initiator_to_acceptor" => Direction::InitiatorToAcceptor,
+                _ => Direction::AcceptorToInitiator,
+            },
+            operation: match text(case, "operation") {
+                "offer" => Operation::Offer,
+                _ => Operation::Fetch,
+            },
+            stream: case["stream_id"].as_u64().unwrap(),
+            transfer_id: text(case, "transfer_id"),
+        };
+        proof.auth(&secret).unwrap().mac
+    };
+    for case in list(&all, "proofs") {
+        assert_eq!(mac(case), text(case, "mac"));
+    }
+    for case in list(&all, "wrong") {
+        assert_ne!(mac(case), text(case, "mac"), "{}", text(case, "name"));
+    }
+    for not_one in list(&all, "not_tokens") {
+        assert!(Secret::parse(not_one.as_str().unwrap()).is_err());
     }
 }
 

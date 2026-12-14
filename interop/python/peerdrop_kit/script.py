@@ -21,6 +21,7 @@ from peerdrop_py.peer import AskPerson, Declined, Lost, Peer
 from peerdrop_py.v2 import frames as v2
 from peerdrop_py.v2 import route
 from peerdrop_py.v2 import send as v2_send
+from peerdrop_py.v2 import token as v2_token
 from peerdrop_py.v2.data import Header
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -148,7 +149,7 @@ class Run:
             return {i["id"] for i in offer["items"] if i["path"] in self.setup["takes"]}
         return self.person != "no"
 
-    def make_tokens(self):
+    async def make_tokens(self):
         for number, (name, token) in enumerate(self.setup.get("tokens", {}).items()):
             if self.role == "initiator":
                 self.tokens[name] = rules.new_token()
@@ -159,10 +160,20 @@ class Run:
                 ((file, value),) = share["files"].items()
                 target, text = self.folder / file, share.get("text")
                 target.write_bytes(content(value))
-            # Each has a time of its own, because `issue` returns the same token for the same wish.
-            expires = time.time() - 1 if token.get("expired") else time.time() + 3600 + number
-            link = self.peer.issue(token["grant"], target, text, token.get("max_uses"), expires)
-            self.tokens[name] = link.token
+            self.tokens[name] = await self.issue(token, target, text, number)
+
+    async def issue(self, token, target, text, number) -> str:
+        # Each has a time of its own, because `issue` returns the same token for the same wish.
+        expires = time.time() - 1 if token.get("expired") else time.time() + 3600 + number
+        link = self.peer.issue(token["grant"], target, text, token.get("max_uses"), expires)
+        return link.token
+
+    async def revoke(self, token):
+        self.peer.revoke(rules.token_id(rules.token_secret(token)))
+
+    def tested(self, connection) -> str:
+        """The id of the peer under test."""
+        return self.peer.id
 
     def found(self) -> dict:
         files = (p for p in self.inbox.rglob("*") if p.is_file())
@@ -202,9 +213,9 @@ class Run:
 
     async def proof(self, connection, want, me) -> dict:
         """The right `auth`, or as wrong as `want` says."""
-        issuer, holder = self.peer.id, me
+        issuer, holder = self.tested(connection), me
         if self.role == "initiator":
-            issuer, holder = me, self.peer.id
+            issuer, holder = holder, issuer
         if "holder" in want:
             holder = await self.id_of(want["holder"])
         if want.get("swapped"):
@@ -212,6 +223,12 @@ class Run:
         challenge = want.get("challenge", connection.challenge)
         challenge = self.names.get(str(challenge)[1:], challenge)
         secret = rules.token_secret(self.tokens[want["token"]])
+        if self.v2:
+            direction = want.get("direction", "initiator_to_acceptor")
+            transfer = await self.value(want["transfer_id"], "a")
+            fields = (direction, want["operation"], want.get("stream", 0), transfer)
+            mac = v2_token.mac(secret, challenge, issuer, holder, *fields)
+            return {"token_id": v2_token.token_id(secret), "mac": mac}
         mac = rules.token_mac(secret, challenge, issuer, holder, want["operation"])
         return {"token_id": rules.token_id(secret), "mac": mac}
 
@@ -500,7 +517,7 @@ class Run:
                 else:
                     self.peer.cancel()
             case "revoke":
-                self.peer.revoke(rules.token_id(rules.token_secret(self.tokens[arg])))
+                await self.revoke(self.tokens[arg])
             case "forget":
                 shutil.rmtree(self.home / "deliveries", ignore_errors=True)
             case "restart":
@@ -518,7 +535,7 @@ class Run:
         for name, value in self.setup.get("files", {}).items():
             (self.folder / name).write_bytes(content(value))
         await self.start_peer()
-        self.make_tokens()
+        await self.make_tokens()
         try:
             for number, step in enumerate(self.steps, 1):
                 try:

@@ -187,7 +187,8 @@ class Store:
 
     def __init__(self, home: Path):
         self.home = home
-        home.mkdir(parents=True, exist_ok=True)
+        # Also on Windows this keeps other users out, with all that is made in it.
+        home.mkdir(0o700, parents=True, exist_ok=True)
 
     def file(self, kind, key) -> Path:
         return self.home / kind / f"{short_hash(key)}.jsonl"
@@ -504,11 +505,16 @@ class Peer:
         mac = rules.token_mac(secret, challenge, self.id, peer, operation)
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
+        self._admit(record, operation)
+        return auth["token_id"], record
+
+    @staticmethod
+    def _admit(record, operation):
+        """What a right proof still has to pass, in both versions."""
         if record["grant"] != {"offer": "push", "fetch": "pull"}[operation]:
             raise Declined("token_invalid")
         if record["expires_at"] is not None and time.time() >= record["expires_at"]:
             raise Declined("token_expired")
-        return auth["token_id"], record
 
     @contextmanager
     def _use(self, token, record, peer, delivery):
