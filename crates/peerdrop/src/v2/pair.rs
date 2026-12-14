@@ -98,7 +98,6 @@ pub struct Pairing {
 impl Pairing {
     /// `link` leads to the other peer. Without a `code` it has to come from the
     /// screen of that peer. `me` is this endpoint's own id.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) async fn open(
         conn: Connection,
         me: &str,
@@ -110,7 +109,7 @@ impl Pairing {
         let mut ours = Hello::ours(None);
         ours.capabilities.push(capability::X_PAKE_PAIR.into());
         let meeting = async {
-            let (mut control, negotiated) = greet(&conn, ours, route).await?;
+            let (mut control, negotiated) = greet(&conn, ours, &route).await?;
             negotiated.require(capability::X_PAKE_PAIR)?;
             let Some(code) = code else {
                 return Ok((control, None));

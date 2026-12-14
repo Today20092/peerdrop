@@ -10,7 +10,7 @@ use iroh::endpoint::{Connection, PathEvent};
 use n0_future::boxed::BoxFuture;
 use tokio::sync::watch;
 
-use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT};
+use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT, follow};
 use crate::delivery::{Key, Record, Side};
 use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
@@ -242,7 +242,8 @@ impl Server {
         let (found, nearby) = watch::channel(false);
         let serving = async {
             if conn.alpn() == v2::ALPN {
-                return v2::serve::serve(conn.clone(), me, host, &slot.known, nearby, self.1).await;
+                return v2::serve::serve(conn.clone(), me, host, &slot.known, nearby, &self.1)
+                    .await;
             }
             serve_known(conn.clone(), me, host, &slot.known, nearby).await
         };
@@ -582,7 +583,8 @@ impl Serving<'_> {
         self.known.store(true, Ordering::Relaxed);
         let canceller = Canceller::default();
         let resume = self.can(capability::RESUME);
-        let outcome = {
+        let events = accepted.events.clone();
+        let (outcome, path) = {
             let running = receive::Run {
                 conn: self.conn,
                 control: &mut self.control,
@@ -595,6 +597,7 @@ impl Serving<'_> {
                 events: accepted.events,
             }
             .go();
+            let running = follow(self.conn, &events, running);
             tokio::pin!(running);
             tokio::select! {
                 outcome = &mut running => outcome,
@@ -608,6 +611,7 @@ impl Serving<'_> {
         journal.write()?;
         let results = receive::results(offer, &journal, &take);
         let mut report = ReceiveReport::new(&self.peer, offer, &results);
+        report.path = path;
         match outcome {
             Ok(outcome) => (report.cancelled, report.error) = (outcome.cancelled, outcome.lost),
             Err(error) => report.error = Some(error),
@@ -718,7 +722,8 @@ impl Serving<'_> {
         let canceller = Canceller::default();
         let never = Cancel::never();
         let resume = self.can(capability::RESUME);
-        let report = {
+        let events = Events::default();
+        let (report, path) = {
             let running = send::Run {
                 conn: self.conn,
                 control: &mut self.control,
@@ -728,18 +733,20 @@ impl Serving<'_> {
                 retry,
                 answer_within: PROMPT,
                 cancel: canceller.token(),
-                events: Events::default(),
+                events: events.clone(),
             }
             .go(begin);
+            let running = follow(self.conn, &events, running);
             tokio::pin!(running);
             tokio::select! {
-                report = &mut running => report?,
+                report = &mut running => report,
                 () = stopped(&state, token_id.as_deref(), &never) => {
                     canceller.cancel();
-                    running.await?
+                    running.await
                 }
             }
         };
+        let report = SendReport { path, ..report? };
         if let Some(journal) = &mut journal {
             journal.record.answered |= report.error.is_none();
             journal.write()?;

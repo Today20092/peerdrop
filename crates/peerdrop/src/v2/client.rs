@@ -14,7 +14,7 @@ use super::{
 #[cfg(not(target_family = "wasm"))]
 use crate::client::Probed;
 use crate::client::SendOptions;
-use crate::control::{Canceller, Error};
+use crate::control::{Canceller, Error, follow};
 use crate::send::{Outgoing, SendReport, sources};
 use crate::state::State;
 use crate::token::{Secret, new_id};
@@ -26,6 +26,7 @@ pub struct Session {
     conn: Connection,
     control: Control,
     negotiated: Negotiated,
+    ours: Ours,
     number: Option<String>,
     /// Unpairing this peer stops the transfer.
     paired: Option<(Arc<State>, PairedPeer)>,
@@ -47,11 +48,12 @@ impl Session {
         profile: Option<&Profile>,
         route: Ours,
     ) -> Result<Self, Error> {
-        match alone(&conn, greet(&conn, Hello::ours(profile), route)).await {
+        match alone(&conn, greet(&conn, Hello::ours(profile), &route)).await {
             Ok((control, negotiated)) => Ok(Self {
                 conn,
                 control,
                 negotiated,
+                ours: route,
                 number: None,
                 paired: None,
             }),
@@ -76,7 +78,7 @@ impl Session {
         let mut ours = Hello::ours(None);
         ours.capabilities.push(capability::X_SHORT_CODE.into());
         let meeting = async {
-            let (mut control, negotiated) = greet(&conn, ours, route).await?;
+            let (mut control, negotiated) = greet(&conn, ours, &route).await?;
             negotiated.require(capability::X_SHORT_CODE)?;
             let slot = code.slot();
             let number = meet::join(&conn, me, &mut control, state, slot, password).await?;
@@ -87,6 +89,7 @@ impl Session {
                 conn,
                 control,
                 negotiated,
+                ours: route,
                 number: Some(number),
                 paired: None,
             }),
@@ -135,6 +138,7 @@ impl Session {
             Err(error) => return Err(close(&self.conn, error)),
         };
         let canceller = Canceller::default();
+        let events = options.events.clone();
         let running = Run {
             conn: &self.conn,
             control: &mut self.control,
@@ -142,12 +146,14 @@ impl Session {
             sources: sources(items),
             limits: *self.negotiated.limits(),
             routes: self.negotiated.routes(),
+            ours: &self.ours,
             retry: options.delivery_id.is_some(),
             answer_within: options.answer_within,
             cancel: canceller.token(),
             events: options.events,
         }
         .go();
+        let running = follow(&self.conn, &events, running);
         let stopped = async {
             let Some((state, peer)) = &self.paired else {
                 return options.cancel.cancelled().await;
@@ -160,14 +166,15 @@ impl Session {
         let running = async {
             tokio::pin!(running);
             tokio::select! {
-                report = &mut running => report,
+                done = &mut running => done,
                 () = stopped => {
                     canceller.cancel();
                     running.await
                 }
             }
         };
-        let report = alone(&self.conn, running).await;
+        let (mut report, path) = alone(&self.conn, running).await;
+        report.path = path;
         match &report.error {
             Some(error) if broken(error) => protocol_error(&self.conn),
             _ => {
@@ -184,7 +191,10 @@ impl Session {
             self.negotiated.require(capability::TOKEN)?;
         }
         let routes = self.negotiated.routes();
-        route(&self.conn, PAYLOAD_PATH, |path| routes.payload_on(path)).await
+        route(&self.conn, &self.ours, PAYLOAD_PATH, |path| {
+            routes.payload_on(path)
+        })
+        .await
     }
 
     fn offer(&self, items: &[Outgoing], delivery_id: Option<String>) -> Result<Offer, Error> {
@@ -223,12 +233,12 @@ pub(crate) async fn probe(conn: &Connection) -> Result<Option<Probed>, Error> {
 
 pub(super) async fn greet(
     conn: &Connection,
-    mut ours: Hello,
-    route_policy: Ours,
+    mut hello: Hello,
+    ours: &Ours,
 ) -> Result<(Control, Negotiated), Error> {
     let mut control = Control::open(conn).await?;
-    ours.route_policy = route_policy.policy;
-    control.say(&Message::Hello(ours.clone())).await?;
+    hello.route_policy = ours.policy;
+    control.say(&Message::Hello(hello.clone())).await?;
     let theirs = match control.reply().await? {
         Message::Hello(theirs) => theirs,
         Message::Decline(decline) if decline.transfer_id.is_none() => {
@@ -236,12 +246,12 @@ pub(super) async fn greet(
         }
         _ => return Err(Error::Unexpected),
     };
-    if !route_policy.honours(&theirs) {
+    if !ours.honours(&theirs) {
         return Err(NO_ROUTE);
     }
-    let negotiated = Negotiated::new(conn.remote_id(), ours, theirs);
+    let negotiated = Negotiated::new(conn.remote_id(), hello, theirs);
     let routes = negotiated.routes();
-    route(conn, CONTROL_PATH, |path| routes.control_on(path)).await?;
+    route(conn, ours, CONTROL_PATH, |path| routes.control_on(path)).await?;
     control.greeted(&negotiated);
     Ok((control, negotiated))
 }
@@ -250,10 +260,11 @@ const NO_ROUTE: Error = Error::NoRoute("their route policies have none in common
 
 async fn route(
     conn: &Connection,
+    ours: &Ours,
     within: Duration,
     allowed: impl Fn(PathKind) -> bool,
 ) -> Result<(), Error> {
-    if reached(conn, within, allowed).await {
+    if reached(conn, ours, within, allowed).await {
         return Ok(());
     }
     // It may be that there is no connection at all any more.
