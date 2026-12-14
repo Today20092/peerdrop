@@ -154,7 +154,10 @@ impl Serving<'_> {
 
 /// v2 has no text item, so a text goes as a small file.
 fn texts_as_files(outgoing: &mut [Outgoing]) {
-    let mut paths: HashSet<_> = outgoing.iter().filter_map(|o| o.item.path.clone()).collect();
+    let mut paths: HashSet<_> = outgoing
+        .iter()
+        .filter_map(|o| o.item.path.clone())
+        .collect();
     for one in outgoing {
         let Some(text) = &one.item.text else {
             continue;

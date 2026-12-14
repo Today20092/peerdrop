@@ -72,7 +72,15 @@ impl Pair {
     ) -> Result<ReceiveReport, Error> {
         let link = self.link(token).await;
         let secret = link.token.as_ref();
-        fetch_v2(&self.me, &link, secret, &self.state, self.to.path(), options).await
+        fetch_v2(
+            &self.me,
+            &link,
+            secret,
+            &self.state,
+            self.to.path(),
+            options,
+        )
+        .await
     }
 
     fn got(&self) -> Vec<(String, Vec<u8>)> {
@@ -103,8 +111,14 @@ async fn an_open_share_is_fetched_without_a_token() {
     *host.text.lock().unwrap() = Some("a note".into());
     let report = pair.fetch(None, FetchOptions::default()).await.unwrap();
     assert!(report.arrived() && report.error.is_none(), "{report:?}");
-    assert_eq!(pair.got(), [file("a", b"album"), file("message.txt", b"a note")]);
-    until("the sharer knows", || !host.shared.lock().unwrap().is_empty()).await;
+    assert_eq!(
+        pair.got(),
+        [file("a", b"album"), file("message.txt", b"a note")]
+    );
+    until("the sharer knows", || {
+        !host.shared.lock().unwrap().is_empty()
+    })
+    .await;
     assert!(host.shared.lock().unwrap()[0].arrived());
 }
 
@@ -150,7 +164,7 @@ async fn a_length_nobody_knows_stops_at_the_limit() {
     assert_eq!(pair.got(), [file("a", b"album")]);
     let shared = &pair.sharer.host.shared;
     until("the sharer knows", || !shared.lock().unwrap().is_empty()).await;
-    let pipe = shared.lock().unwrap()[0].items[1].end.clone();
+    let pipe = shared.lock().unwrap()[0].items[1].end;
     assert_eq!(pipe, SendEnd::Failed(FailReason::NotReceived));
     // What left is counted, and the part that did not fit never left.
     let used = pair.bytes_used(&token);

@@ -151,7 +151,7 @@ class AdapterRun(Run):
         answer = await self.adapter.ask(
             "grant", grant=token["grant"], target=str(target), expired=token.get("expired", False),
             max_uses=token.get("max_uses"), max_total_bytes=token.get("max_total_bytes"),
-            peer=peer and await self.id_of(peer), first_peer=token.get("first_peer", False),
+            peer=peer and await self.id_of(peer), first_peer=token.get("first_peer", False), text=text,
         )  # fmt: skip
         return answer["token"]
 

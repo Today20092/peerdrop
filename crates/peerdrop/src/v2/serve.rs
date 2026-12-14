@@ -16,8 +16,8 @@ use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
 use super::{
-    Auth, Close, Decline, Direction, Hello, ItemKind, ManifestAck, Message, Negotiated, Offer, PairBy,
-    PairedPeer, Proof, Refused, RefusedReason, Trust, capability, meet, pair,
+    Auth, Close, Decline, Direction, Hello, ItemKind, ManifestAck, Message, Negotiated, Offer,
+    PairBy, PairedPeer, Proof, Refused, RefusedReason, Trust, capability, meet, pair,
 };
 use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::counted::Counted;
@@ -325,7 +325,11 @@ impl Serving<'_> {
         self.control.say(&answer).await
     }
 
-    pub(super) async fn decline(&mut self, id: Option<String>, reason: DeclineReason) -> Result<(), Error> {
+    pub(super) async fn decline(
+        &mut self,
+        id: Option<String>,
+        reason: DeclineReason,
+    ) -> Result<(), Error> {
         let decline = Decline {
             transfer_id: id,
             reason,

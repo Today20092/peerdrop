@@ -70,11 +70,11 @@ class Adapter:
 
         self.tasks.append(asyncio.create_task(work()))
 
-    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer):
+    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer, text):
         if max_total_bytes is not None or peer or first_peer:
             raise Unsupported("peerdrop_py limits a token only by its uses and its time")
         expires = time.time() + (-1 if expired else 3600)
-        return {"token": self.peer.issue(grant, target, None, max_uses, expires).token}
+        return {"token": self.peer.issue(grant, target, text, max_uses, expires).token}
 
     async def revoke(self, token):
         self.peer.revoke(rules.token_id(rules.token_secret(token)))

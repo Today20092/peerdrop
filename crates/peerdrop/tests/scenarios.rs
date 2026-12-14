@@ -20,9 +20,8 @@ use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
 use peerdrop::v2::{Direction, PauseReason, Proof};
 use peerdrop::wire::{DeclineReason, Profile, Status};
 use peerdrop::{
-    Canceller, Error, FetchOptions, FolderOptions, Node, ReceiveReport, SendEnd,
-    SendOptions, SendReport,
-    from_paths,
+    Canceller, Error, FetchOptions, FolderOptions, Node, ReceiveReport, SendEnd, SendOptions,
+    SendReport, from_paths,
 };
 use serde_json::{Map, Value, json};
 
