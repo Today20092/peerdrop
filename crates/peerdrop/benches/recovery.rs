@@ -1,6 +1,6 @@
 //! What an interrupted transfer costs: a sender and a receiver, each its own
 //! process, one of them or both killed at an exact byte, then started again.
-//! The same input goes over v1, which resumes a prefix, and over v2.
+//! The same input goes over v1 and over v2.
 //!
 //! ```text
 //! cargo bench -p peerdrop --bench recovery -- --out FILE
@@ -77,7 +77,7 @@ impl Protocol {
     fn label(self) -> &'static str {
         match self {
             Self::V1 => "v1-prefix-resume",
-            Self::V2 => "v2-restart-from-zero",
+            Self::V2 => "v2-prefix-resume",
         }
     }
 }
@@ -115,8 +115,7 @@ struct Cost {
     files: usize,
 }
 
-/// What the two protocols must cost, from their rules. A ticket that gives v2
-/// recovery changes the v2 half.
+/// What the two protocols must cost, from their rules.
 fn expected(protocol: Protocol, cut: Cut, kill: Kill, size: u64) -> Cost {
     // The receiver lives on after a lost sender, and saves what it has.
     let saved = cut == Cut::Saved || (cut == Cut::Eof && kill == Kill::Sender);
@@ -131,9 +130,12 @@ fn expected(protocol: Protocol, cut: Cut, kill: Kill, size: u64) -> Cost {
         // Both sides hash the part that is there. The held-back bytes go again,
         // and the sender had read them too.
         Protocol::V1 => (TAIL, sent, sent - TAIL, 1),
-        // v2 remembers no delivery yet, so one that was saved is saved again.
-        // Issue #24 ends that.
-        Protocol::V2 => (sent, sent, 0, 1 + usize::from(saved)),
+        Protocol::V2 if cut == Cut::Never => (0, 0, 0, 1),
+        // The sender hashes its file, as its size and time don't show that it
+        // is still the one that was saved.
+        Protocol::V2 if saved => (0, size, 0, 1),
+        Protocol::V2 if cut == Cut::Eof => (0, size, size, 1),
+        Protocol::V2 => (TAIL, sent, sent - TAIL, 1),
     };
     Cost {
         retransmitted,

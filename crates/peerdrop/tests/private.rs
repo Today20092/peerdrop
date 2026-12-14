@@ -83,7 +83,7 @@ async fn a_file_goes_by_the_private_relay_and_the_private_lookup() {
     let servers = servers().await;
     let mut receiver = receiver(list(&servers)).await;
     let link = receiver.link(Mode::Push, None).await;
-    assert_eq!(link.relays, [servers.relay.clone()]);
+    assert_eq!(link.relays, std::slice::from_ref(&servers.relay));
     until("the receiver is known", || servers.published() > 0).await;
     // Only its id is known, so it takes the lookup.
     let (report, paths) = send(&node(list(&servers)).await, &bare(&link.peer))
@@ -123,7 +123,7 @@ async fn a_relay_that_is_not_listed_is_not_called() {
     let (mine, theirs) = (servers().await, servers().await);
     let receiver = receiver(list(&theirs)).await;
     let mut link = receiver.link(Mode::Push, None).await;
-    assert_eq!(link.relays, [theirs.relay.clone()]);
+    assert_eq!(link.relays, std::slice::from_ref(&theirs.relay));
     link.addrs.clear();
     let mut private = list(&mine);
     // Trusted, so that a call would go through.
