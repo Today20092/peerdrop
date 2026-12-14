@@ -10,7 +10,9 @@ use n0_future::boxed::BoxFuture;
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncReadExt;
 
-use crate::control::{Cancel, Canceller, Control, Error, Event, Events, LAST_WORD, Meter};
+use crate::control::{
+    ActivePath, Cancel, Canceller, Control, Error, Event, Events, LAST_WORD, Meter,
+};
 use crate::delivery::Journal;
 use crate::path;
 use crate::send::SourceReader;
@@ -79,6 +81,8 @@ pub struct ReceiveReport {
     pub cancelled: bool,
     /// The connection broke before the sender could hear the results.
     pub error: Option<Error>,
+    /// The way the connection took, at last.
+    pub path: Option<ActivePath>,
 }
 
 impl ReceiveReport {
@@ -96,6 +100,7 @@ impl ReceiveReport {
                 .collect(),
             cancelled: false,
             error: None,
+            path: None,
         }
     }
 

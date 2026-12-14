@@ -1,14 +1,17 @@
 //! Finding peers on the local network (spec §4.2). What is advertised names
 //! nobody: a name comes only from a `probe` the peer chooses to answer.
 
+use std::sync::Arc;
+
 use iroh::address_lookup::{AddressLookup, EndpointData, UserData};
-use iroh::{Endpoint, EndpointAddr};
+use iroh::{Endpoint, EndpointAddr, RelayUrl};
 use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt;
 use n0_future::boxed::BoxStream;
 
 use crate::control::Error;
 use crate::link::{Link, Mode};
+use crate::private::Listed;
 use crate::serve::is_private;
 use crate::token::random;
 use crate::wire::PROTOCOL;
@@ -31,16 +34,25 @@ pub enum Sighting {
 }
 
 impl Nearby {
-    pub(crate) fn start(endpoint: &Endpoint, advertise: bool) -> Result<Self, Error> {
+    pub(crate) fn start(
+        endpoint: &Endpoint,
+        advertise: bool,
+        relays: Option<Arc<[RelayUrl]>>,
+    ) -> Result<Self, Error> {
         let mdns = MdnsAddressLookup::builder()
             .service_name(SERVICE)
             .advertise(advertise)
             .build(endpoint.id())
             .map_err(Error::connection)?;
-        endpoint
-            .address_lookup()
-            .map_err(Error::connection)?
-            .add(mdns.clone());
+        let services = endpoint.address_lookup().map_err(Error::connection)?;
+        match relays {
+            // Anyone on the network can name a relay.
+            Some(relays) => services.add(Listed {
+                lookup: mdns.clone(),
+                relays,
+            }),
+            None => services.add(mdns.clone()),
+        }
         if advertise {
             let mut data = EndpointData::new(endpoint.addr().addrs.into_iter().collect());
             data.set_user_data(UserData::try_from(details()).ok());

@@ -11,7 +11,7 @@ use data_encoding::HEXLOWER;
 use peerdrop::link::{BadLink, Link};
 use peerdrop::state::{Files, State};
 use peerdrop::v2::RoutePolicy;
-use peerdrop::{Canceller, Node, NodeOptions, check_id};
+use peerdrop::{Canceller, Lookup, Node, NodeOptions, Private, check_id};
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Serialize};
@@ -313,17 +313,75 @@ pub fn parse_key(text: &str) -> Result<[u8; 32]> {
 }
 
 /// Where a transfer may go.
-#[derive(Debug, Clone, Copy, Default, clap::Args, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, clap::Args, Serialize, Deserialize)]
 pub struct Network {
     /// Use no relay and no lookup: only the addresses in the link
     #[arg(long)]
     pub local: bool,
     /// Which routes to allow. `direct_only`: never over a relay. `local_only`:
     /// only on this local network, not over a VPN. `private_only`: no public
-    /// relay or lookup
+    /// relay or lookup, but those given with --relay and --lookup
     #[arg(long, value_name = "POLICY", default_value = "auto", value_parser = route)]
     #[serde(default)]
     pub route: RoutePolicy,
+    /// A relay for `--route private_only`, such as https://relay.example. Can
+    /// be given more than once
+    #[arg(long = "relay", value_name = "URL")]
+    #[serde(default)]
+    pub relays: Vec<String>,
+    /// A lookup service for `--route private_only`: the address of a pkarr
+    /// server, dns://IP:PORT/DOMAIN, dns://IP for names only, or dht, which is
+    /// public. Can be given more than once
+    #[arg(long, value_name = "SERVICE", value_parser = lookup)]
+    #[serde(default)]
+    pub lookup: Vec<String>,
+    /// Certificates in PEM to trust for these servers, beside the well-known
+    /// authorities
+    #[arg(long, value_name = "FILE", value_parser = file)]
+    #[serde(default)]
+    pub ca: Option<PathBuf>,
+}
+
+impl Network {
+    fn options(&self, key: [u8; 32], port: Option<u16>) -> Result<NodeOptions> {
+        let invalid = |e: peerdrop::Error| Reply::fail(Exit::Usage, "usage", e.to_string());
+        let lookup = self.lookup.iter().map(|text| text.parse());
+        let authorities = match &self.ca {
+            Some(path) => std::fs::read(path)
+                .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))?,
+            None => Vec::new(),
+        };
+        let options = NodeOptions {
+            key: Some(key),
+            internet: !self.local,
+            port,
+            route_policy: self.route,
+            private: Private {
+                relays: self.relays.clone(),
+                lookup: lookup
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(invalid)?,
+                authorities,
+            },
+        };
+        options.check().map_err(invalid)?;
+        Ok(options)
+    }
+
+    /// Whether a peer can start with these and keep to them.
+    pub fn check(&self) -> Result<()> {
+        self.options([0; 32], None).map(drop)
+    }
+}
+
+fn lookup(text: &str) -> std::result::Result<String, String> {
+    let read = text.parse::<Lookup>().map_err(|e| e.to_string())?;
+    Ok(read.to_string())
+}
+
+/// Whole, as a retry may run in another folder.
+fn file(text: &str) -> io::Result<PathBuf> {
+    std::path::absolute(text)
 }
 
 fn route(text: &str) -> std::result::Result<RoutePolicy, String> {
@@ -332,14 +390,8 @@ fn route(text: &str) -> std::result::Result<RoutePolicy, String> {
 }
 
 /// Starts a peer.
-pub async fn start(key: [u8; 32], network: Network, port: Option<u16>) -> Result<Node> {
-    let options = NodeOptions {
-        key: Some(key),
-        internet: !network.local,
-        port,
-        route_policy: network.route,
-    };
-    Ok(Node::start(options).await?)
+pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Result<Node> {
+    Ok(Node::start(network.options(key, port)?).await?)
 }
 
 /// A link of v1, or also one of v2 where that is what the transfer speaks.

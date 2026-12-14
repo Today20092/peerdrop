@@ -13,7 +13,7 @@ use super::route::{CONTROL_PATH, Ours, reached};
 use super::session::{Control, alone, broken};
 use super::streams::Streams;
 use super::{Close, Decline, Hello, Message, Negotiated, Offer, Refused, RefusedReason};
-use crate::control::{Error, REPLY_TIMEOUT};
+use crate::control::{Error, REPLY_TIMEOUT, follow};
 use crate::delivery::{Key, Side};
 use crate::receive::{ReceiveReport, Received};
 use crate::serve::{Accepted, Host, Incoming, PROMPT, TURN, find_local_path};
@@ -29,7 +29,7 @@ pub(crate) async fn serve(
     host: &dyn Host,
     known: &AtomicBool,
     nearby: watch::Receiver<bool>,
-    route: Ours,
+    route: &Ours,
 ) -> Result<(), Error> {
     let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
     let mut control = opened.await.map_err(|_| Error::Timeout)??;
@@ -62,7 +62,7 @@ struct Serving<'a> {
     known: &'a AtomicBool,
     /// Whether a local path was found yet.
     nearby: watch::Receiver<bool>,
-    route: Ours,
+    route: &'a Ours,
 }
 
 /// What became of an offer.
@@ -101,7 +101,8 @@ impl Serving<'_> {
         ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
-        if !reached(self.conn, CONTROL_PATH, |path| routes.control_on(path)).await {
+        let control_on = |path| routes.control_on(path);
+        if !reached(self.conn, self.route, CONTROL_PATH, control_on).await {
             return self.decline(None, DeclineReason::RoutePolicy).await;
         }
         self.control.say(&Message::Hello(ours)).await?;
@@ -167,7 +168,8 @@ impl Serving<'_> {
         }
         // Nobody is asked about files that have no way to come (§5.2).
         let routes = negotiated.routes();
-        if !reached(self.conn, CONTROL_PATH, |path| routes.payload_on(path)).await {
+        let payload_on = |path| routes.payload_on(path);
+        if !reached(self.conn, self.route, CONTROL_PATH, payload_on).await {
             return Ok(Handled::Declined(DeclineReason::RoutePolicy));
         }
         let peer = negotiated.peer().to_string();
@@ -206,9 +208,11 @@ impl Serving<'_> {
             return Ok(Handled::Declined(reason));
         }
         self.known.store(true, Ordering::Relaxed);
-        let outcome = Run {
+        let events = accepted.events.clone();
+        let running = Run {
             conn: self.conn,
             routes,
+            ours: self.route,
             control: self.control,
             streams: &mut self.streams,
             offer,
@@ -217,8 +221,8 @@ impl Serving<'_> {
             cancel: accepted.cancel,
             events: accepted.events,
         }
-        .go()
-        .await;
+        .go();
+        let (outcome, path) = follow(self.conn, &events, running).await;
         let items = offer.items.iter().zip(&outcome.results);
         let items = items.map(|(item, result)| Received {
             path: Some(item.path.clone()),
@@ -231,6 +235,7 @@ impl Serving<'_> {
             items: items.collect(),
             cancelled: outcome.cancelled,
             error: outcome.lost.clone(),
+            path,
         });
         if let Some(error) = outcome.lost {
             return Err(error);

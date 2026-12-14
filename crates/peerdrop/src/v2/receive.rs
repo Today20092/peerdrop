@@ -7,7 +7,7 @@ use iroh::endpoint::Connection;
 use n0_future::{FuturesUnordered, StreamExt};
 
 use super::frame::data_deadline;
-use super::route::{Permissions, lost};
+use super::route::{Ours, Permissions, lost};
 use super::session::{Control, Quiet, broken};
 use super::streams::{Arrived, Streams};
 use super::{Accept, CancelReason, Complete, Message, Mode, Offer};
@@ -19,6 +19,7 @@ pub(crate) struct Run<'a> {
     pub(crate) conn: &'a Connection,
     /// What both policies allow.
     pub(crate) routes: Permissions,
+    pub(crate) ours: &'a Ours,
     pub(crate) control: &'a mut Control,
     pub(crate) streams: &'a mut Streams,
     pub(crate) offer: &'a Offer,
@@ -120,7 +121,7 @@ impl Run<'_> {
         let stop = Canceller::default();
         let cut_off = AtomicBool::new(false);
         let (conn, routes) = (self.conn, self.routes);
-        let lost = lost(conn, |path| routes.payload_on(path));
+        let lost = lost(conn, self.ours, |path| routes.payload_on(path));
         tokio::pin!(lost);
         let mut stopped = None;
         let mut jobs = FuturesUnordered::new();

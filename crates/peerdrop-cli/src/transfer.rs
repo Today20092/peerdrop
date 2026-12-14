@@ -12,9 +12,9 @@ use peerdrop::nearby::{Nearby, Sighting};
 use peerdrop::token::new_id;
 use peerdrop::wire::{DeviceKind, ItemResult, Offer, Profile, Status};
 use peerdrop::{
-    Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery, FolderOptions,
-    LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport, Session, from_paths,
-    from_reader, from_text, v2,
+    ActivePath, Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery,
+    FolderOptions, LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions, SendReport,
+    Session, from_paths, from_reader, from_text, v2,
 };
 use serde_json::json;
 
@@ -91,6 +91,7 @@ pub struct FetchArgs {
 }
 
 pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
+    args.network.check()?;
     if args.to == "-" && args.stdin.is_some() {
         let both = "stdin holds either the link or the content; put the link in a file";
         return Err(Reply::fail(Exit::Usage, "usage", both));
@@ -162,6 +163,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
 }
 
 pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
+    args.network.check()?;
     let link = read_link(&args.from, 1)?;
     if link.token.is_none() || link.mode != Mode::Pull {
         let wrong =
@@ -360,7 +362,7 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
         local: true,
         ..Network::default()
     };
-    let node = home::start(home.key()?, on_this_network, None).await?;
+    let node = home::start(home.key()?, &on_this_network, None).await?;
     let nearby = node.nearby(false)?;
     let mut found = std::collections::BTreeMap::new();
     let watch = async {
@@ -406,7 +408,7 @@ struct Peer {
 
 impl Peer {
     async fn start(record: &Record) -> Result<Self> {
-        let node = home::start(home::parse_key(&record.key)?, record.network, None).await?;
+        let node = home::start(home::parse_key(&record.key)?, &record.network, None).await?;
         let link = parse_link(&record.link, record.protocol)
             .map_err(|e| Reply::fail(Exit::Failed, "link_damaged", e.to_string()))?;
         // A bare id, as `discover` gives it, is looked up on this network.
@@ -813,7 +815,15 @@ pub fn sent_reply(report: SendReport) -> Reply {
     } else {
         Reply::fail(Exit::Partial, "items_failed", "some items did not arrive")
     };
-    reply.with("items", items)
+    with_path(reply.with("items", items), report.path.as_ref())
+}
+
+/// Says which way it went at last: straight to an address, or over a relay.
+fn with_path(reply: Reply, path: Option<&ActivePath>) -> Reply {
+    match path {
+        Some(path) => reply.with("path", json!(path)),
+        None => reply,
+    }
 }
 
 pub fn received_reply(report: &ReceiveReport) -> Reply {
@@ -835,7 +845,10 @@ pub fn received_reply(report: &ReceiveReport) -> Reply {
     } else {
         Reply::fail(Exit::Partial, "items_failed", "some items did not arrive")
     };
-    reply.with("items", reply::items(&all))
+    with_path(
+        reply.with("items", reply::items(&all)),
+        report.path.as_ref(),
+    )
 }
 
 /// Where the files are now: a taken name gets a number, so it can differ.
@@ -947,6 +960,8 @@ fn progress(wanted: bool, kept: Arc<AtomicU64>) -> impl Fn(Event) + Send + Sync 
 
 fn show(event: &Event, last: &Mutex<Option<Instant>>) {
     match event {
+        Event::Path(ActivePath::Direct(addr)) => eprintln!("connected directly to {addr}"),
+        Event::Path(ActivePath::Relay(url)) => eprintln!("connected over the relay {url}"),
         Event::Offered => eprintln!("offered; waiting for the answer"),
         Event::Accepted => eprintln!("accepted"),
         Event::AllSent => eprintln!("all bytes sent; waiting for the confirmation"),

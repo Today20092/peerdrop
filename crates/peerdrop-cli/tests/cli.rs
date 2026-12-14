@@ -2,6 +2,9 @@
 //! exit codes.
 #![allow(clippy::unwrap_used)]
 
+#[path = "../../peerdrop/tests/common/private.rs"]
+mod servers;
+
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -9,6 +12,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use serde_json::Value;
+use servers::PrivateServers;
 
 const SOON: Duration = Duration::from_secs(60);
 
@@ -39,7 +43,11 @@ impl Machine {
     }
 
     fn serve(&self, args: &[&str]) -> Serve {
-        let all = [&["serve", "--local"], args].concat();
+        self.serve_on(&[&["--local"], args].concat())
+    }
+
+    fn serve_on(&self, args: &[&str]) -> Serve {
+        let all = [&["serve"], args].concat();
         let mut child = self.command(&all).stdout(Stdio::piped()).spawn().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = mpsc::channel();
@@ -490,6 +498,81 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
             .0,
         2
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_private_network_is_enough_and_no_other_is_used() {
+    let here = std::net::IpAddr::from([127, 0, 0, 1]);
+    let servers = PrivateServers::start(here, None).await;
+    let (a, b) = (Machine::new(), Machine::new());
+    for machine in [&a, &b] {
+        std::fs::write(machine.path("ca.pem"), &servers.certificate).unwrap();
+    }
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    let private = [
+        "--route",
+        "private_only",
+        "--ca",
+        "ca.pem",
+        "--lookup",
+        &servers.pkarr,
+        "--relay",
+        &servers.relay,
+    ];
+    let mut serve = a.serve_on(&[&private[..], &["--inbox", "inbox"]].concat());
+    while servers.published() == 0 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    link(&a, &b, &["--into", "inbox"]);
+    let full = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    assert!(full.contains("&r=https"), "the private relay is in it");
+    let (code, reply) = b.run(&[&["send", "a.txt", "--to", "peer.link"], &private[..]].concat());
+    assert_eq!(code, 0, "{reply}");
+    assert!(reply["path"].is_object(), "{reply}");
+    assert!(serve.until("received")["path"].is_object());
+
+    // The relay alone, and then one that nobody runs. No public one steps in.
+    let peer = full.split('?').next().unwrap();
+    let relayed = |relay: &str| format!("{peer}?m=push&r={}", relay.replace(':', "%3A"));
+    let nobody = "https://127.0.0.1:9/";
+    let send = ["send", "a.txt", "--protocol", "2", "--attempts", "1"];
+    let asked = |to: &str, relay: &str, id: &str| {
+        std::fs::write(b.path("over.link"), relayed(to)).unwrap();
+        let on = ["--to", "over.link", "--id", id, "--relay", relay];
+        b.command(&[&send[..], &on, &private[..4]].concat())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let before = servers.relayed();
+    let sending = asked(&servers.relay, &servers.relay, "over");
+    let offer = serve.until("asked");
+    a.run(&["approve", offer["id"].as_str().unwrap()]);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!(code, 0, "{reply}");
+    assert!(servers.relayed() > before);
+    // Not serving, or the local network would lead there too.
+    drop(serve);
+    for (to, id) in [(nobody, "down"), (&*servers.relay, "not-listed")] {
+        let (code, reply) = ended(&asked(to, nobody, id).wait_with_output().unwrap());
+        assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+    }
+    // The list is kept with the transfer.
+    let (code, reply) = b.run(&["retry", "not-listed", "--attempts", "1"]);
+    assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
+
+    // Never with a policy that would add public ones.
+    for wrong in [
+        &["--relay", "https://relay.example"][..],
+        &["--route", "direct_only", "--lookup", "dht"],
+        &["--route", "private_only", "--lookup", "dns.example"],
+        &["--route", "private_only", "--relay", "http://relay.example"],
+        &["--route", "private_only", "--ca", "a.txt"],
+        &["--route", "private_only", "--local", "--lookup", "dht"],
+    ] {
+        let (code, reply) = b.run(&[&["send", "a.txt", "--to", "peer.link"], wrong].concat());
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+    }
 }
 
 #[test]

@@ -31,8 +31,7 @@ pub struct Receiver {
     pub host: Arc<TestHost>,
     pub reports: mpsc::UnboundedReceiver<ReceiveReport>,
     home: tempfile::TempDir,
-    key: [u8; 32],
-    route: RoutePolicy,
+    peer: NodeOptions,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -135,16 +134,23 @@ impl Receiver {
         Self::routed(RoutePolicy::Auto, open, options).await
     }
 
-    pub async fn routed(route: RoutePolicy, open: bool, options: FolderOptions) -> Self {
+    pub async fn routed(route_policy: RoutePolicy, open: bool, options: FolderOptions) -> Self {
+        let peer = NodeOptions {
+            route_policy,
+            ..NodeOptions::default()
+        };
+        Self::as_peer(peer, open, options).await
+    }
+
+    pub async fn as_peer(mut peer: NodeOptions, open: bool, options: FolderOptions) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let key = *blake3::hash(Secret::generate().expose().as_bytes()).as_bytes();
-        Self::on(home, key, route, open, options, Vec::new()).await
+        peer.key = Some(*blake3::hash(Secret::generate().expose().as_bytes()).as_bytes());
+        Self::on(home, peer, open, options, Vec::new()).await
     }
 
     async fn on(
         home: tempfile::TempDir,
-        key: [u8; 32],
-        route: RoutePolicy,
+        peer: NodeOptions,
         open: bool,
         options: FolderOptions,
         share: Vec<PathBuf>,
@@ -165,7 +171,7 @@ impl Receiver {
             refused: Mutex::default(),
             reports: tx,
         });
-        let node = routed(Some(key), route).await;
+        let node = Node::start(peer.clone()).await.unwrap();
         let task = tokio::spawn({
             let (node, host) = (node.clone(), host.clone());
             async move { node.serve(host).await }
@@ -175,8 +181,7 @@ impl Receiver {
             host,
             reports,
             home,
-            key,
-            route,
+            peer,
             task,
         }
     }
@@ -187,7 +192,7 @@ impl Receiver {
         self.node.close().await;
         let (open, options) = (self.host.open, self.host.options.clone());
         let share = self.host.share.lock().unwrap().clone();
-        Self::on(self.home, self.key, self.route, open, options, share).await
+        Self::on(self.home, self.peer, open, options, share).await
     }
 
     pub async fn link(&self, mode: Mode, token: Option<&Token>) -> Link {

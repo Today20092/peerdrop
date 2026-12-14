@@ -263,7 +263,7 @@ A route policy says which paths a peer allows. Every user of a peer gets `auto` 
 The columns are four separate permissions: `public_lookup`, `signaling_relay`, `direct_paths` and `payload_relay`.
 
 - **Lookup** is asking a service on the network where a peer is: DNS, pkarr or the DHT. mDNS on the local network, and addresses inside a link, are not lookup and are always allowed. Resolving an `h=` name (§10.1) with DNS is lookup.
-- **Private** means a relay or lookup service that this peer's owner put on its list. Everything else is public. Each peer judges by its own list.
+- **Private** means a relay or lookup service that this peer's owner put on its list. Everything else is public. Each peer judges by its own list. A list may hold relays, pkarr servers, DNS servers, and the DHT if the owner accepts that strangers run it.
 - **Local network** is defined in §9.1.
 - A policy **permits**. It does not require that a permitted path is used. A `direct_only` peer without any relay obeys its policy.
 
@@ -274,6 +274,14 @@ The columns are four separate permissions: `public_lookup`, `signaling_relay`, `
 **`direct_only` is enforced by the transport.** No file byte may be queued for, or retransmitted over, a relay. A callback that reports a relay path and then pauses is too late. With current iroh, the only way is an endpoint without relay transport. It can then reach a peer on the local network, over IPv6, at a mapped port or at a known address, but it cannot punch through two NATs. Say so in the error. A peer that asks a public lookup service need not publish its own IP addresses there.
 
 **`local_only` also covers what the transport does by itself.** The endpoint MUST bind to the addresses of its local networks (§9.1) and to loopback only, send to no address outside those networks, and map no ports. It ignores a connection attempt from outside, without an answer, and closes a connection that gets a path outside. On another network it needs other sockets: with current iroh, a new endpoint.
+
+**`private_only` leaves nothing public to fall back on.** The endpoint MUST be set up without any public relay or lookup service, not with these as a second choice. These rules hold too:
+
+- A relay that a link, a lookup service or mDNS names is dialled only if it is on the list. A transport may dial any relay that it is given: filter before it gets one.
+- DNS servers on the list replace those of the system, for the names of relays and lookup servers too. Without one, an `h=` name is not resolved, and only the owner's own servers are looked up in the system's DNS. No other DNS server is asked when these do not answer.
+- When nothing on the list answers and no direct path works, the attempt fails. It MUST NOT widen the policy.
+
+Two `private_only` peers that share no relay can still meet on a direct path.
 
 ### 5.2 Two peers
 
@@ -977,7 +985,7 @@ peerdrop://v2/<endpoint_id>?m=<push|pull>&r=<relay>&a=<ip:port>&h=<host:port>#<t
 - Ports are 1 to 65535, in digits, without a sign or a leading zero.
 - A host name has at most 253 characters: labels of 1 to 63 ASCII letters, digits and inner hyphens, with dots between them. Other scripts are written in their `xn--` form. The last label starts with a letter, so that nothing that a system could read as an IP address passes for a name.
 - Unknown parameters are ignored. Every `r`, `a` and `h` is a hint, and the reader uses only those that its route policy allows. A link without hints is valid.
-- **Policy comes first.** A reader drops the hints that its own policy forbids **before** it resolves a name or dials, and then checks the addresses that the names gave in the same way. The DNS of the system is public lookup, so only `auto` and `direct_only` resolve an `h=` name with it. A name that is not found is no error while other hints are left. A reader SHOULD bound how many names it resolves and how long it waits.
+- **Policy comes first.** A reader drops the hints that its own policy forbids **before** it resolves a name or dials, and then checks the addresses that the names gave in the same way. The DNS of the system is public lookup, so only `auto` and `direct_only` resolve an `h=` name with it. A `private_only` peer uses a DNS server from its list (§5.1), or drops the name. A name that is not found is no error while other hints are left. A reader SHOULD bound how many names it resolves and how long it waits.
 
 #### Links in a QR code
 

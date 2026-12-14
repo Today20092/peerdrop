@@ -6,9 +6,11 @@
 # router leads to the internet, and have a VPN-like tunnel 10.9.0.0/24 between
 # them. Needs Linux, root, and ip, iptables, tcpdump and internet access: the
 # controls with `auto` use n0's public relays.
-# Usage: scripts/route-capture.sh path/to/peerdrop
+# Usage: scripts/route-capture.sh path/to/peerdrop path/to/private-servers
+# The second one is an example of the crate `peerdrop`.
 set -euo pipefail
 peerdrop="$(realpath "$1")"
+private_servers="$(realpath "$2")"
 room="$(mktemp -d)"
 cd "$room"
 lan=192.168.50
@@ -96,9 +98,9 @@ block() { # up|down: the direct way between a and b, also by the router
     done
 }
 
-serve() { # log policy: b takes every offer into b-inbox
+serve() { # log policy options...: b takes every offer into b-inbox
     rm -rf b-inbox home-b home-a
-    b serve --route "$2" --inbox b-inbox > "$1" 2>/dev/null &
+    b serve --route "${@:2}" --inbox b-inbox > "$1" 2>/dev/null &
     until grep -q '"ready"' "$1"; do sleep 0.1; done
     (
         until grep -q '"asked"' "$1"; do sleep 0.1; done
@@ -199,6 +201,64 @@ for pair in "direct_only direct_only" "auto direct_only" "direct_only auto" "loc
     check "$1 to $2: the file did not arrive" [ ! -e b-inbox/big ]
     check "$1 to $2: the unfinished file stayed" [ -n "$part" ]
 done
+
+# A relay, a pkarr and a DNS server on the router, which counts as the local
+# network: whatever else a or b calls, DNS and n0's servers too, is "outside".
+servers() {
+    "$private_servers" $lan.1 4443 ca.pem > servers.log &
+    servers=$!
+    until grep -q dns servers.log; do sleep 0.1; done
+}
+stop_servers() { kill $servers; wait $servers 2>/dev/null || true; }
+packets_away() { tcpdump -nr "$1" "$away" 2>/dev/null | wc -l; }
+silent() { # name
+    for ns in a b; do
+        local out="$(packets_away "$1-$ns.pcap")"
+        check "$1: $ns sent $out packets to anyone else, DNS included" [ "$out" = 0 ]
+    done
+}
+by_name="--relay https://relay.example:4443/ --lookup dns://$lan.1:4446"
+private="--ca ca.pem --lookup http://$lan.1:4445/pkarr $by_name"
+sends() { # out file options...
+    a send "$2" --protocol 2 --attempts 1 --route private_only "${@:3}" > "$1" 2>/dev/null
+}
+
+echo "== private_only goes over its own relay"
+block down
+capture private
+servers
+serve private.log private_only $private
+# The other device's id is all that a knows. The direct way is blocked.
+peer="$(sed 's/?.*//; s/.*v1.//' b.link)"
+sleep 3
+sends private.out small --to "$peer" $private || cat private.out
+check "private_only: the file arrived" cmp -s small b-inbox/small
+check "private_only: it says which relay" grep -q '"path":{"relay":"https://relay.example:4443/"}' private.out
+stop_serve; stop_capture
+silent private
+
+echo "== private_only, and the relay goes in the middle"
+capture cut
+serve cut.log private_only $private
+sleep 3
+sends cut.out big --to b.link --timeout 90s $private &
+sending=$!
+until [ "$(du -sb b-inbox 2>/dev/null | cut -f1 || echo 0)" -gt 5000000 ]; do
+    kill -0 $sending 2>/dev/null || { cat cut.out; echo "FAIL  cut: it never began"; exit 1; }
+    sleep 0.02
+done
+stop_servers
+wait $sending || true
+check "private_only: the file did not arrive" [ ! -e b-inbox/big ]
+check "private_only: it failed" grep -q '"ok":false' cut.out
+
+echo "== private_only, and no server of its own answers"
+sends down.out small --to b.link $private || true
+check "private_only: no way was found" grep -q '"no_route"' down.out
+sleep 3
+stop_serve; stop_capture
+silent cut
+block up
 
 [ $failed = 0 ] && echo "all route checks passed"
 exit $failed
