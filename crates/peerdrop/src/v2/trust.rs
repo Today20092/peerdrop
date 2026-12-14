@@ -12,7 +12,7 @@ use crate::control::Error;
 use crate::link::Link;
 use crate::now_ms;
 use crate::path::clean_text;
-use crate::state::{Result, State, StateError, lock};
+use crate::state::{Result, State, lock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,7 +44,7 @@ impl PairedPeer {
     /// Where to look for it first.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn link(&self) -> Result<Link> {
-        link::parse(&self.link).map_err(StateError::new)
+        link::parse(&self.link).map_err(crate::state::StateError::new)
     }
 }
 

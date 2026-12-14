@@ -69,6 +69,7 @@ impl Session {
     ///
     /// Experimental: the cryptography has had no outside review. Use it only
     /// where a person turned it on.
+    #[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
     pub(crate) async fn open_by_code(
         conn: Connection,
         me: &str,
