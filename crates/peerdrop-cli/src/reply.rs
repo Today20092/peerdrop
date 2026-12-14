@@ -101,6 +101,23 @@ pub const REASONS: [(&str, &str); 24] = [
     ("unconfirmed", "the other peer did not say that it arrived"),
 ];
 
+/// What a peer can say when it declines, by its name in the protocol.
+pub const DECLINES: [(&str, DeclineReason); 13] = [
+    ("user_declined", DeclineReason::UserDeclined),
+    ("unauthorized", DeclineReason::Unauthorized),
+    ("token_invalid", DeclineReason::TokenInvalid),
+    ("token_expired", DeclineReason::TokenExpired),
+    ("token_used_up", DeclineReason::TokenUsedUp),
+    ("delivery_conflict", DeclineReason::DeliveryConflict),
+    ("busy", DeclineReason::Busy),
+    ("too_large", DeclineReason::TooLarge),
+    ("storage_full", DeclineReason::StorageFull),
+    ("unsupported", DeclineReason::Unsupported),
+    ("manifest_invalid", DeclineReason::ManifestInvalid),
+    ("route_policy", DeclineReason::RoutePolicy),
+    ("internal", DeclineReason::Internal),
+];
+
 /// The `--home` given on the command line, for the commands in `next`.
 pub static HOME_FLAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
@@ -113,16 +130,26 @@ pub fn command(command: String) -> String {
 }
 
 /// Takes token secrets out of a text. None should be in one, but a wrong
-/// command line can bring one into an error.
+/// command line can bring one into an error, also percent-encoded. What is
+/// meant for others to see comes from `trace`, which needs no such thing.
 pub fn redact(text: &str) -> String {
-    let secret = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    let mut parts = text.split("pdt_");
-    let mut out = parts.next().unwrap_or_default().to_owned();
-    for part in parts {
+    // The same length as `text`, so that a place in one is one in the other.
+    let lower = text.to_ascii_lowercase();
+    let secret = |c: char| c.is_ascii_alphanumeric() || "-_%".contains(c);
+    let (mut out, mut at) = (String::new(), 0);
+    let next = |from: usize| {
+        let found = ["pdt_", "pdt%5f"].iter();
+        found
+            .filter_map(|p| Some(from + lower[from..].find(p)?))
+            .min()
+    };
+    while let Some(start) = next(at) {
+        out += &text[at..start];
         out += "pdt_***";
-        out += part.trim_start_matches(secret);
+        let rest = &text[start..];
+        at = text.len() - rest.trim_start_matches(secret).len();
     }
-    out
+    out + &text[at..]
 }
 
 /// A command's result.
@@ -360,6 +387,10 @@ mod tests {
     fn no_secret_gets_out() {
         let reply = Reply::fail(Exit::Failed, "io", "a#pdt_AbC-_9: pdt_x");
         assert!(reply.line().contains("a#pdt_***: pdt_***"));
+        assert_eq!(
+            redact("é%23pdt%5FAb%2D9&x PDT%5fC."),
+            "é%23pdt_***&x pdt_***."
+        );
     }
 
     #[test]

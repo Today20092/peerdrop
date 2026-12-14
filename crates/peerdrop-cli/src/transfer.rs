@@ -24,6 +24,7 @@ use crate::home::{
     read_link, write_link,
 };
 use crate::reply::{self, Exit, Reply, Result, send_end, wire_name};
+use crate::trace::Trace;
 
 /// The time one connection gets to come about.
 pub const CONNECT: Duration = Duration::from_secs(30);
@@ -47,6 +48,10 @@ pub struct Trying {
     /// Print progress on stderr
     #[arg(long)]
     pub progress: bool,
+    /// Write what happens to this new file, in facts that are safe to pass on:
+    /// see `doctor`
+    #[arg(long, value_name = "FILE")]
+    pub trace_out: Option<PathBuf>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -97,6 +102,10 @@ pub struct FetchArgs {
     /// The folder to save into. It is made if it is not there
     #[arg(long, value_name = "FOLDER")]
     pub into: PathBuf,
+    /// Let a fetched file take the place of one with the same name, which is
+    /// gone then. Without it, the new one gets a number
+    #[arg(long)]
+    pub replace: bool,
     /// Your own id for this transfer. The same id again goes on with it and
     /// never makes a second copy
     #[arg(long)]
@@ -165,6 +174,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
         paths: absolute(&args.paths)?,
         text: args.text,
         into: None,
+        replace: false,
         delivery: None,
         outcome: None,
     };
@@ -247,6 +257,7 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
         paths: Vec::new(),
         text: None,
         into: Some(std::path::absolute(&args.into)?),
+        replace: args.replace,
         delivery: None,
         outcome: None,
     };
@@ -260,7 +271,7 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
         }
         let newer = record.link;
         record = earlier;
-        record.link = newer;
+        (record.link, record.replace) = (newer, args.replace);
     }
     home.save(&record)?;
     run_fetch(home, record, &args.trying).await
@@ -528,6 +539,7 @@ struct Peer {
     number: std::sync::OnceLock<String>,
     /// What an earlier attempt had brought over already.
     kept: Arc<AtomicU64>,
+    trace: Trace,
 }
 
 impl Peer {
@@ -544,6 +556,7 @@ impl Peer {
             code: None,
             number: std::sync::OnceLock::new(),
             kept: Arc::default(),
+            trace: Trace::default(),
         })
     }
 
@@ -633,7 +646,9 @@ async fn run_send(
     }
     // Whether the receiver may hold a finished file of this transfer already.
     let mut landed = home.has_word("sent", &id);
+    let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
     let mut peer = Peer::start(&record).await?;
+    peer.trace = trace;
     if let Some(code) = code {
         peer.code = Some((code, home.state()?));
     }
@@ -663,7 +678,7 @@ async fn run_send(
             if stop || attempt == attempts || !broken.is_some_and(|e| passes(e, begun)) {
                 return Ok::<_, Reply>(tried);
             }
-            pause(&mut attempt).await;
+            pause(&mut attempt, broken, &peer.trace).await;
             peer.follow().await;
         }
     };
@@ -681,6 +696,7 @@ async fn run_send(
         Some(Ok(Tried::Forgotten)) => {
             let reply = Reply::fail(Exit::Unconfirmed, "unconfirmed", FORGOTTEN);
             let reply = reply.next(format!("peerdrop retry {id} --accept-copy"));
+            peer.trace.reply("ended", &reply);
             record.outcome = Some("unconfirmed".into());
             home.save(&record)?;
             return Ok(reply.with("id", id));
@@ -701,7 +717,7 @@ async fn run_send(
         if !v2 || !landed || last.reason() == Some("paused") {
             home.take_word("sent", &id)?;
         }
-        return finish(home, &mut record, last);
+        return finish(home, &mut record, last, &peer.trace);
     }
     // Whatever went wrong last, these may have arrived before it.
     let names = record.files.iter().filter(|f| doubt.contains(&f.id));
@@ -717,7 +733,7 @@ async fn run_send(
     if let Some(items) = last.get("items") {
         reply = reply.with("items", items.clone());
     }
-    finish(home, &mut record, reply)
+    finish(home, &mut record, reply, &peer.trace)
 }
 
 enum Tried {
@@ -814,7 +830,7 @@ fn send_options(
     trying: &Trying,
 ) -> SendOptions {
     let (marked, told) = (home.clone(), id.to_owned());
-    let show = progress(trying.progress, peer.kept.clone());
+    let show = progress(trying.progress, peer);
     SendOptions {
         delivery_id: Some(id.to_owned()),
         answer_within: trying.answer_timeout,
@@ -839,12 +855,19 @@ fn unsure(report: &SendReport) -> impl Iterator<Item = String> {
 async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<Reply> {
     let id = record.id.clone();
     let into = record.into.clone().unwrap_or_default();
-    let folder = Folder::open(&into, FolderOptions::default())?;
+    let options = FolderOptions {
+        replace: record.replace,
+        ..FolderOptions::default()
+    };
+    let folder = Folder::open(&into, options)?;
     let state = home.state()?;
     let canceller = Canceller::default();
     // What the offer said, for the record, and where its files went.
     let offered: Arc<Mutex<Option<(String, FolderDelivery)>>> = Arc::default();
-    let peer = Peer::start(&record).await?;
+    let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
+    let mut peer = Peer::start(&record).await?;
+    peer.trace = trace;
+    let peer = peer;
     let work = async |late: &AtomicBool| {
         let mut attempt = 1;
         loop {
@@ -854,7 +877,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                 // The record above remembers it.
                 carry_on: false,
                 cancel: canceller.token(),
-                events: Events::new(progress(trying.progress, peer.kept.clone())),
+                events: Events::new(progress(trying.progress, &peer)),
             };
             let (folder, offered_to, from) = (&folder, offered.clone(), &peer.link.peer);
             let record_now = &mut record;
@@ -885,7 +908,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
             if stop || attempt == trying.attempts || !broken.is_some_and(|e| passes(e, begun)) {
                 return Ok::<_, Reply>(got);
             }
-            pause(&mut attempt).await;
+            pause(&mut attempt, broken, &peer.trace).await;
             peer.follow().await;
         }
     };
@@ -908,6 +931,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
         home,
         &mut record,
         reply.with("into", into.display().to_string()),
+        &peer.trace,
     )
 }
 
@@ -920,9 +944,19 @@ fn resumed(reply: Reply, kept: &AtomicU64) -> Reply {
 }
 
 /// Waits before the next attempt, longer each time.
-async fn pause(attempt: &mut u32) {
+async fn pause(attempt: &mut u32, broken: Option<&Error>, trace: &Trace) {
     let wait = Duration::from_secs(1 << (*attempt).min(5));
     *attempt += 1;
+    let why = match broken {
+        Some(Error::NoRoute(_)) => "no_route",
+        Some(Error::Timeout) => "timeout",
+        _ => "connection_lost",
+    };
+    let facts = [
+        ("attempt", u64::from(*attempt).into()),
+        ("reason", why.into()),
+    ];
+    trace.note("broken", facts);
     eprintln!("the connection broke; attempt {attempt} follows");
     tokio::time::sleep(wait).await;
 }
@@ -961,7 +995,7 @@ async fn bounded<T>(
 }
 
 /// Keeps the outcome, and says how to go on.
-fn finish(home: &Home, record: &mut Record, reply: Reply) -> Result<Reply> {
+fn finish(home: &Home, record: &mut Record, reply: Reply, trace: &Trace) -> Result<Reply> {
     let id = &record.id;
     let outcome = match reply.exit {
         Exit::Ok => "arrived",
@@ -979,6 +1013,7 @@ fn finish(home: &Home, record: &mut Record, reply: Reply) -> Result<Reply> {
     };
     let reply = reply.with("id", id.as_str());
     let reply = reply.with("protocol", record.protocol);
+    trace.reply("ended", &reply);
     home.save(record)?;
     Ok(reply)
 }
@@ -1155,9 +1190,11 @@ fn absolute(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 
 /// Progress on stderr, at most once in two seconds. Adds to `kept` what an
 /// earlier attempt had brought over.
-fn progress(wanted: bool, kept: Arc<AtomicU64>) -> impl Fn(Event) + Send + Sync + 'static {
+fn progress(wanted: bool, peer: &Peer) -> impl Fn(Event) + Send + Sync + use<> {
+    let (kept, trace) = (peer.kept.clone(), peer.trace.clone());
     let last = Mutex::new(None::<Instant>);
     move |event| {
+        trace.event(&event);
         match event {
             Event::Accepted => kept.store(0, Ordering::Relaxed),
             Event::Resumed(bytes) => drop(kept.fetch_add(bytes, Ordering::Relaxed)),

@@ -270,7 +270,7 @@ async def the_peer_dials_own():
         for own.route_policy in route.ENFORCED:
             name = f"{policy}-{own.route_policy}"
             (live.WORK / name).write_text(name)
-            run = await sent(True, live.WORK / name, "--route", policy)
+            run = await sent(True, live.WORK / name, "--route-policy", policy)
             good = run.code == 0 and (into / name).read_text() == name
             check(f"v2: peer {policy} -> own {own.route_policy}", good, run.text())
     own.route_policy = "auto"

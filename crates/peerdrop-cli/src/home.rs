@@ -58,6 +58,9 @@ pub struct Record {
     pub text: Option<String>,
     #[serde(default)]
     pub into: Option<PathBuf>,
+    /// Whether a fetched file takes the place of one with its name.
+    #[serde(default)]
+    pub replace: bool,
     /// The delivery a fetch got. A send uses its own id.
     #[serde(default)]
     pub delivery: Option<String>,
@@ -160,6 +163,13 @@ impl Home {
             owner_only::protect(&key)?;
         }
         Ok(Self(dir))
+    }
+
+    /// The files and folders that hold secrets.
+    pub fn secrets(&self) -> Vec<PathBuf> {
+        let all = ["key", "state", "transfers", "say", "serving.json"];
+        let all = all.iter().map(|name| self.0.join(name));
+        all.filter(|path| path.exists()).collect()
     }
 
     pub fn state(&self) -> Result<Arc<State>> {
@@ -458,15 +468,20 @@ pub struct Network {
     /// Which routes to allow. `direct_only`: never over a relay. `local_only`:
     /// only on this local network, not over a VPN. `private_only`: no public
     /// relay or lookup, but those given with --relay and --lookup
-    #[arg(long, value_name = "POLICY", default_value = "auto", value_parser = route)]
+    #[arg(
+        long = "route-policy",
+        value_name = "POLICY",
+        default_value = "auto",
+        value_parser = route
+    )]
     #[serde(default)]
     pub route: RoutePolicy,
-    /// A relay for `--route private_only`, such as https://relay.example. Can
+    /// A relay for `--route-policy private_only`, such as https://relay.example. Can
     /// be given more than once
     #[arg(long = "relay", value_name = "URL")]
     #[serde(default)]
     pub relays: Vec<String>,
-    /// A lookup service for `--route private_only`: the address of a pkarr
+    /// A lookup service for `--route-policy private_only`: the address of a pkarr
     /// server, dns://IP:PORT/DOMAIN, dns://IP for names only, or dht, which is
     /// public. Can be given more than once
     #[arg(long, value_name = "SERVICE", value_parser = lookup)]

@@ -4,11 +4,13 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 mod describe;
+mod doctor;
 mod home;
 mod pair;
 mod reply;
 mod serve;
 mod tokens;
+mod trace;
 mod transfer;
 
 use std::path::PathBuf;
@@ -25,8 +27,8 @@ use crate::transfer::{FetchArgs, SendArgs, Trying};
 
 /// Sends and receives files directly between two machines.
 ///
-/// Every command prints one JSON object on stdout (`serve` prints one per
-/// event) and says the rest on stderr. `ok` tells success, `reason` is a stable
+/// Every command prints one JSON object on stdout (`serve` and `pair` print one
+/// per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
 /// code to act on, and `next` holds the commands that go on from there.
 /// `peerdrop describe` lists every command, reason and exit code.
 #[derive(Debug, Parser)]
@@ -136,6 +138,14 @@ enum Command {
         #[arg(long, default_value = "3s", value_parser = duration, value_name = "TIME")]
         time: Duration,
     },
+    /// Check this machine and its network, and print facts that are safe to pass
+    /// on: counts and fixed words, but no name, id, address, link or token
+    ///
+    /// For one transfer, give `--trace-out` to the command that runs it.
+    Doctor {
+        #[command(flatten)]
+        network: home::Network,
+    },
     /// Show this machine's id, and whether it serves
     Id,
     /// Print the skill that teaches an agent to use this version, or install it
@@ -223,6 +233,7 @@ async fn run(cli: Cli) -> Result<Reply> {
             peer,
             revoke_tokens,
         } => pair::unpair(&home, &peer, revoke_tokens),
+        Command::Doctor { network } => doctor::doctor(&home, &network).await,
         Command::Discover { time } => transfer::discover(&home, time).await,
         Command::Id => {
             let peer = peer_id(&home.key()?);

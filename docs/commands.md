@@ -113,11 +113,11 @@ A link to files you share goes in the same place, and Waft fetches them.
 
 ## Use only your own servers
 
-By default PeerDrop finds devices and gets past routers with the public servers of [n0](https://n0.computer). With `--route private_only` it never contacts those. Name your own instead, on both machines:
+By default PeerDrop finds devices and gets past routers with the public servers of [n0](https://n0.computer). With `--route-policy private_only` it never contacts those. Name your own instead, on both machines:
 
 ```sh
-peerdrop serve --route private_only --relay https://relay.example --lookup https://dns.example/pkarr
-peerdrop send ./report.pdf --to inbox.secret --route private_only --relay https://relay.example --lookup https://dns.example/pkarr
+peerdrop serve --route-policy private_only --relay https://relay.example --lookup https://dns.example/pkarr
+peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay https://relay.example --lookup https://dns.example/pkarr
 ```
 
 - `--relay`: an [iroh relay](https://github.com/n0-computer/iroh/tree/main/iroh-relay). Encrypted bytes pass through it when there is no direct way.
@@ -133,7 +133,7 @@ In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:40
 The reply has a `reason` that never changes its name, and the `id` of the transfer. Go on with that id. What arrived is not sent again.
 
 - `connection_lost`, `timeout` or `items_failed`: run `peerdrop retry ID`.
-- `no_route`: the `--route` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.
+- `no_route`: the `--route-policy` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
 - `user_declined`: a person said no. Stop.

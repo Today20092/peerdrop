@@ -611,7 +611,10 @@ impl Moving {
         for machine in [&a, &b] {
             attach(machine, HERE);
         }
-        let serve = Self::command(&a, &["serve", "--route", "local_only", "--inbox", "inbox"]);
+        let serve = Self::command(
+            &a,
+            &["serve", "--route-policy", "local_only", "--inbox", "inbox"],
+        );
         let serve = Serve::of(serve);
         std::fs::write(b.path("big"), noise(60_000_000)).unwrap();
         let mut all = Self { a, b, serve };
@@ -637,7 +640,7 @@ impl Moving {
     /// Starts to send, up to the middle of the file.
     fn send(&mut self, attempts: &str) -> (Child, BufReader<std::process::ChildStderr>) {
         let send = ["send", "big", "--to", "peer.link", "--protocol", "2"];
-        let more = ["--route", "local_only", "--id", "big"];
+        let more = ["--route-policy", "local_only", "--id", "big"];
         let all = [&send[..], &more, &["--attempts", attempts]].concat();
         let mut sending = Self::command(&self.b, &all);
         let mut sending = sending.stderr(Stdio::piped()).spawn().unwrap();
@@ -713,7 +716,10 @@ fn a_receiver_that_moves_is_found_again_and_keeps_what_it_had() {
     let ready = all.serve.until("ready");
     std::fs::write(all.b.path("peer.link"), ready["link"].as_str().unwrap()).unwrap();
     let send = ["send", "small", "--to", "peer.link", "--protocol", "2"];
-    let sending = Moving::command(&all.b, &[&send[..], &["--route", "local_only"]].concat());
+    let sending = Moving::command(
+        &all.b,
+        &[&send[..], &["--route-policy", "local_only"]].concat(),
+    );
     let sending = { sending }.spawn().unwrap();
     let offer = all.serve.until("asked");
     attach(&all.a, HERE);
@@ -871,6 +877,171 @@ fn only_this_user_can_read_what_holds_a_secret() {
     }
     // What was received is like every other file here.
     assert!(!owner_only::is_private(&a.path("inbox/a.txt")).unwrap());
+}
+
+/// Every string in `value`, names of fields included.
+fn words(value: &Value, all: &mut Vec<String>) {
+    match value {
+        Value::String(text) => all.push(text.clone()),
+        Value::Array(values) => values.iter().for_each(|v| words(v, all)),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                all.push(name.clone());
+                words(value, all);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn what_is_passed_on_for_help_holds_nothing_of_the_user() {
+    let (a, b) = (Machine::new(), Machine::new());
+    pair(&a, &b);
+    let mut serve = a.serve(&["--trace-out", "serve.trace"]);
+    std::fs::create_dir(b.path("Tax 2026")).unwrap();
+    std::fs::write(b.path("Tax 2026/salary.pdf"), "x").unwrap();
+    let into = ["--into", "Private inbox", "--label", "for Alice Smith"];
+    let token = link(&a, &b, &[&into[..], &["--first-peer"]].concat());
+    let secret = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    let send = ["send", "Tax 2026", "--to", "peer.link", "--local"];
+    let id = ["--id", "payroll-december", "--trace-out", "send.trace"];
+    let (code, sent) = b.run(&[&send[..], &id].concat());
+    assert_eq!(code, 0, "{sent}");
+    let received = serve.until("received");
+    // A second one is refused, as the token has its peer.
+    let (code, _) = b.run(&[&send[..], &["--trace-out", "refused.trace"]].concat());
+    assert_eq!(code, 3);
+    link(&a, &b, &["--share", "Private inbox"]);
+    let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
+    let (code, got) = b.run(&[&fetch[..], &["--trace-out", "fetch.trace"]].concat());
+    assert_eq!(code, 0, "{got}");
+    serve.until("shared");
+    // As an error, or a file that somebody changed, could bring it.
+    let record = b.path("home/transfers/t-payroll-december.json");
+    let text = std::fs::read_to_string(&record).unwrap();
+    let wrong = format!(
+        "\"lost {}\"",
+        secret.replace('#', "%23").replace('_', "%5F")
+    );
+    std::fs::write(&record, text.replace("\"arrived\"", &wrong)).unwrap();
+
+    let mut shown = Vec::new();
+    for machine in [&a, &b] {
+        let home = machine.path("home").to_str().unwrap().to_owned();
+        let (code, facts) = machine.run(&["--home", &home, "doctor", "--local"]);
+        assert_eq!(code, 0, "{facts}");
+        assert_eq!(facts["home"]["private"], true, "{facts}");
+        assert_eq!(facts["home"]["paired_devices"], 1);
+        assert_eq!(facts["network"]["started"], true);
+        shown.push(facts);
+    }
+    assert_eq!(shown[0]["home"]["tokens"], 2);
+    let transfers = shown[1]["transfers"].as_array().unwrap();
+    assert_eq!(transfers.len(), 3);
+    assert!(transfers.iter().any(|t| t["outcome"] == "other"));
+    assert!(transfers.iter().any(|t| t["outcome"] == "token_invalid"));
+    assert!(transfers.iter().all(|t| t["peer"] == 1));
+    for file in ["send.trace", "refused.trace", "fetch.trace"] {
+        let lines = std::fs::read_to_string(b.path(file)).unwrap();
+        let lines: Vec<Value> = lines
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.first().unwrap()["event"], "start", "{file}");
+        assert_eq!(lines.last().unwrap()["event"], "ended", "{file}");
+        shown.extend(lines);
+    }
+    let lines = std::fs::read_to_string(a.path("serve.trace")).unwrap();
+    shown.extend(lines.lines().map(|l| serde_json::from_str(l).unwrap()));
+    assert!(shown.iter().any(|l| l["event"] == "shared"));
+
+    // Nothing but words of this program: no text can be anything else.
+    let mut all = Vec::new();
+    shown.iter().for_each(|value| words(value, &mut all));
+    let (messages, names): (Vec<_>, Vec<_>) = all.iter().partition(|w| w.contains(' '));
+    for message in &messages {
+        let own = [
+            "there are tokens",
+            "others on this",
+            "this program",
+            "peerdrop ",
+        ];
+        let own = own.iter().any(|start| message.starts_with(start));
+        assert!(own || message.starts_with("this computer"), "{message}");
+    }
+    let plain = |c: char| c.is_ascii_lowercase() || c == '_';
+    let version = env!("CARGO_PKG_VERSION");
+    for name in names {
+        let word = name.len() <= 22 && name.chars().all(plain);
+        let system = [version, std::env::consts::ARCH].contains(&name.as_str());
+        assert!(word || system, "{name}");
+    }
+    let shown = Value::from(shown).to_string();
+    let file = |machine: &Machine, name| std::fs::read_to_string(machine.path(name)).unwrap();
+    let text = |value: &Value| value.as_str().unwrap().to_owned();
+    let path = |reply: &Value| text(&reply["path"]["direct"]);
+    for planted in [
+        text(&token["id"]),
+        text(&serve.ready["peer"]),
+        text(&received["peer"]),
+        path(&sent),
+        path(&received),
+        file(&a, "home/key"),
+        file(&b, "code"),
+        secret.split('#').nth(1).unwrap()[4..].to_owned(),
+        "pdt".into(),
+        "laptop".into(),
+        "salary".into(),
+        "Tax".into(),
+        "inbox".into(),
+        "Alice".into(),
+        "payroll".into(),
+        "127.0.0.1".into(),
+        a.path("home").file_name().unwrap().to_str().unwrap().into(),
+    ] {
+        // The folder is called `home`, as a field of `doctor` is.
+        assert!(planted == "home" || !shown.contains(&planted), "{planted}");
+    }
+    for (machine, trace) in [(&a, "serve.trace"), (&b, "send.trace")] {
+        assert!(owner_only::is_private(&machine.path(trace)).unwrap());
+    }
+}
+
+#[test]
+fn doctor_says_what_is_wrong_and_what_helps() {
+    let a = Machine::new();
+    link(&a, &a, &["--into", "inbox"]);
+    let (code, reply) = a.run(&["doctor", "--local"]);
+    assert_eq!(code, 0, "{reply}");
+    let find = |reply: &Value, reason: &str| {
+        let problems = reply["problems"].as_array().unwrap().clone();
+        problems.into_iter().find(|p| p["reason"] == reason)
+    };
+    let problem = find(&reply, "not_serving").unwrap();
+    assert_eq!(problem["next"], "peerdrop serve");
+    let _serve = a.serve(&[]);
+    let wrong = ["doctor", "--relay", "https://relay.example"];
+    let (_, reply) = a.run(&wrong);
+    assert!(find(&reply, "not_serving").is_none());
+    assert!(find(&reply, "not_started").is_some());
+    assert!(!reply.to_string().contains("relay.example"), "{reply}");
+}
+
+#[test]
+fn a_fetched_file_replaces_one_only_if_told() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(a.path("note"), "new").unwrap();
+    std::fs::create_dir(b.path("got")).unwrap();
+    std::fs::write(b.path("got/note"), "old").unwrap();
+    link(&a, &b, &["--share", "note"]);
+    let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
+    assert_eq!(b.run(&fetch).0, 0);
+    assert_eq!(std::fs::read_to_string(b.path("got/note")).unwrap(), "old");
+    assert_eq!(b.run(&[&fetch[..], &["--replace"]].concat()).0, 0);
+    assert_eq!(std::fs::read_to_string(b.path("got/note")).unwrap(), "new");
+    assert_eq!(names(&b.path("got")), ["note", "note (2)"]);
 }
 
 #[test]
@@ -1062,7 +1233,7 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
         near.split('?').next().unwrap()
     );
     std::fs::write(b.path("away.link"), away).unwrap();
-    let send = ["send", "a.txt", "--route", "local_only", "--to"];
+    let send = ["send", "a.txt", "--route-policy", "local_only", "--to"];
     let sent = b.run(&[&send[..], &["away.link", "--id", "job", "--protocol", "2"]].concat());
     for (code, reply) in [sent, b.run(&["retry", "job"])] {
         assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
@@ -1071,8 +1242,15 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     assert_eq!(code, 0, "{reply}");
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
     assert_eq!(
-        b.run(&["send", "a.txt", "--route", "fast", "--to", "peer.link"])
-            .0,
+        b.run(&[
+            "send",
+            "a.txt",
+            "--route-policy",
+            "fast",
+            "--to",
+            "peer.link"
+        ])
+        .0,
         2
     );
 }
@@ -1087,7 +1265,7 @@ async fn a_private_network_is_enough_and_no_other_is_used() {
     }
     std::fs::write(b.path("a.txt"), "x").unwrap();
     let private = [
-        "--route",
+        "--route-policy",
         "private_only",
         "--ca",
         "ca.pem",
@@ -1141,11 +1319,22 @@ async fn a_private_network_is_enough_and_no_other_is_used() {
     // Never with a policy that would add public ones.
     for wrong in [
         &["--relay", "https://relay.example"][..],
-        &["--route", "direct_only", "--lookup", "dht"],
-        &["--route", "private_only", "--lookup", "dns.example"],
-        &["--route", "private_only", "--relay", "http://relay.example"],
-        &["--route", "private_only", "--ca", "a.txt"],
-        &["--route", "private_only", "--local", "--lookup", "dht"],
+        &["--route-policy", "direct_only", "--lookup", "dht"],
+        &["--route-policy", "private_only", "--lookup", "dns.example"],
+        &[
+            "--route-policy",
+            "private_only",
+            "--relay",
+            "http://relay.example",
+        ],
+        &["--route-policy", "private_only", "--ca", "a.txt"],
+        &[
+            "--route-policy",
+            "private_only",
+            "--local",
+            "--lookup",
+            "dht",
+        ],
     ] {
         let (code, reply) = b.run(&[&["send", "a.txt", "--to", "peer.link"], wrong].concat());
         assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
@@ -1210,6 +1399,12 @@ fn the_interface_describes_itself() {
             .contains("--to LINK_FILE")
     );
     assert!(find("peerdrop token create")["does"].is_string());
+    // Every command that streams says so, and which events there are.
+    let streams: Vec<_> = (commands.iter().filter(|c| c["events"].is_array()))
+        .map(|c| c["command"].as_str().unwrap())
+        .collect();
+    let wanted = ["peerdrop serve", "peerdrop pair open", "peerdrop pair join"];
+    assert_eq!(streams, wanted);
     let (_, installed) = a.run(&["skill", "--into", "skills"]);
     let file = installed["installed"].as_str().unwrap();
     assert!(

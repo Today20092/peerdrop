@@ -2,10 +2,31 @@
 //! cannot say something else than what the program does.
 
 use clap::{Arg, Command};
-use peerdrop::wire::DeclineReason;
 use serde_json::{Value, json};
 
-use crate::reply::{EXITS, Exit, REASONS, Reply, Result, declined};
+use crate::reply::{DECLINES, EXITS, Exit, REASONS, Reply, Result, declined};
+
+/// The commands that print a line for each event, and the `event`s of theirs.
+/// Every other command prints one line.
+const STREAMS: [(&str, &[&str]); 3] = [
+    (
+        "peerdrop serve",
+        &[
+            "ready",
+            "code",
+            "asked",
+            "receiving",
+            "received",
+            "shared",
+            "stopped",
+        ],
+    ),
+    (
+        "peerdrop pair open",
+        &["ready", "code", "number", "asked", "ended"],
+    ),
+    ("peerdrop pair join", &["asked", "ended"]),
+];
 
 /// All of it, or the one command whose name is `only`.
 pub fn describe(root: &Command, only: &str) -> Result<Reply> {
@@ -31,23 +52,7 @@ pub fn describe(root: &Command, only: &str) -> Result<Reply> {
         .map(|(reason, when)| json!({ "reason": reason, "when": when }))
         .collect();
     reasons.push(json!({ "reason": "usage", "when": "the command line is wrong" }));
-    use DeclineReason as R;
-    let all = [
-        R::UserDeclined,
-        R::Unauthorized,
-        R::TokenInvalid,
-        R::TokenExpired,
-        R::TokenUsedUp,
-        R::DeliveryConflict,
-        R::Busy,
-        R::TooLarge,
-        R::StorageFull,
-        R::Unsupported,
-        R::ManifestInvalid,
-        R::RoutePolicy,
-        R::Internal,
-    ];
-    for reason in all {
+    for (_, reason) in DECLINES {
         let reply = declined(reason);
         let line: Value = serde_json::from_str(&reply.line()).unwrap_or_default();
         reasons.push(json!({
@@ -56,7 +61,11 @@ pub fn describe(root: &Command, only: &str) -> Result<Reply> {
     }
     Ok(Reply::ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "protocol": String::from_utf8_lossy(peerdrop::ALPN),
+        "protocols": [
+            String::from_utf8_lossy(peerdrop::v2::ALPN),
+            String::from_utf8_lossy(peerdrop::ALPN),
+        ],
+        "streams": STREAMS,
         "commands": commands,
         "exit_codes": exits,
         "reasons": reasons,
@@ -71,9 +80,13 @@ fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {
         }
         return;
     }
-    let mut line = json!({ "command": name });
+    let mut line = json!({ "command": &name });
     if let Some(about) = command.get_about() {
         line["does"] = about.to_string().into();
+    }
+    let stream = STREAMS.iter().find(|(command, _)| *command == name);
+    if let Some((_, events)) = stream {
+        line["events"] = json!(events);
     }
     let args: Vec<_> = command
         .get_arguments()

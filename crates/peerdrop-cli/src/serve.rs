@@ -23,6 +23,7 @@ use tokio::sync::mpsc;
 
 use crate::home::{Home, Items, Network, POLL, Pending, Serving, write_link};
 use crate::reply::{Exit, Reply, Result};
+use crate::trace::Trace;
 use crate::transfer::{lock, profile, received_reply, saved, sent_reply};
 
 /// The time a person has to answer an offer.
@@ -61,6 +62,10 @@ pub struct ServeArgs {
     /// The UDP port. By default the one used last time, so links keep working
     #[arg(long)]
     pub port: Option<u16>,
+    /// Write what happens to this new file, in facts that are safe to pass on:
+    /// see `doctor`
+    #[arg(long, value_name = "FILE")]
+    pub trace_out: Option<PathBuf>,
 }
 
 pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
@@ -68,6 +73,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         return Err(already_serving());
     };
     home.forget_pending()?;
+    let trace = Trace::open(args.trace_out.as_deref(), &args.network)?;
     let (mut node, mut nearby, link) = open(home, &args).await?;
     let (tell, mut heard) = mpsc::unbounded_channel();
     let host = Arc::new(CliHost {
@@ -85,6 +91,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         running: Arc::default(),
     });
     ready(&link, &host)?;
+    trace.note("ready", []);
     let mut slot = None;
     if let Some(nearby) = nearby.as_ref().filter(|_| args.experimental_code) {
         let taken = nearby.slots(Duration::from_secs(2)).await;
@@ -126,9 +133,11 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
                 }
                 serving = answering(&node, &host);
                 ready(&link, &host)?;
+                trace.note("network_changed", []);
             }
             _ = tokio::signal::ctrl_c() => break Reply::ok(json!({})),
             Some((event, reply)) = heard.recv() => {
+                trace.reply(event, &reply);
                 say(event, &reply);
                 if args.once && matches!(event, "received" | "shared") {
                     // The last message must reach the sender first.
@@ -156,6 +165,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         }
     };
     let _ = tokio::time::timeout(Duration::from_secs(20), saving).await;
+    trace.reply("stopped", &last);
     Ok(last.with("event", "stopped"))
 }
 
