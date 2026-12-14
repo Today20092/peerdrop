@@ -34,6 +34,12 @@ pub enum Error {
     /// The route policies (v2 §5) leave no way to go, or none any more.
     #[error("no route that both devices allow: {0}")]
     NoRoute(&'static str),
+    /// Another key than the one that was paired has this name. Nothing was
+    /// paired: a person has to check which one is right (v2 §11.3).
+    #[error(
+        "`{0}` is paired with another key: that device was set up anew, or another one pretends to be it"
+    )]
+    KeyChanged(String),
     /// The share behind this link changed or forgot the delivery asked for, so
     /// taking what it offers now may make second copies (§3.7).
     #[error("the sender no longer has that delivery")]

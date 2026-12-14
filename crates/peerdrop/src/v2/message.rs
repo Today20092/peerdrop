@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::frame::code;
 use super::{
-    Accept, Cancel, Complete, Decline, Hello, Offer, PakeConfirm, PakeShare, Profile, Progress,
+    Accept, Cancel, Complete, Decline, Hello, Offer, Pair, PakeConfirm, PakeShare, Profile,
+    Progress,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +27,9 @@ pub enum Message {
     PakeShare(PakeShare),
     #[serde(rename = "x-pake-confirm")]
     PakeConfirm(PakeConfirm),
+    /// Only in a pairing (§11.3).
+    #[serde(rename = "x-pair")]
+    Pair(Pair),
 }
 
 /// The answer to a `probe`, of a peer that does not show itself (§10.2).
@@ -64,6 +68,7 @@ impl Message {
             Self::Complete(complete) => complete.valid(),
             Self::PakeShare(share) => share.valid(),
             Self::PakeConfirm(confirm) => confirm.valid(),
+            Self::Pair(pair) => pair.valid(),
         }
     }
 }

@@ -165,6 +165,8 @@ pub struct State {
     pub(crate) reserved: Mutex<HashMap<String, Vec<String>>>,
     /// Held while a guess at a spoken code is counted (v2 §11.2).
     pub(crate) codes: Mutex<()>,
+    /// Held while it changes who is paired (v2 §11.3).
+    pub(crate) peers: Mutex<()>,
 }
 
 impl std::fmt::Debug for State {
@@ -180,6 +182,7 @@ impl State {
             running: Mutex::default(),
             reserved: Mutex::default(),
             codes: Mutex::default(),
+            peers: Mutex::default(),
         }
     }
 

@@ -52,6 +52,13 @@ pub struct Incoming {
     /// knows a code this peer opened (v2 §11.2). It may then come from any
     /// network. Always `None` unless [`Host::short_code`] turned that on.
     pub met_by_code: Option<String>,
+    /// What this peer keeps of the sender, if the two are paired (v2 §11.3). It
+    /// may then come from any network, and gives no access: ask the person.
+    /// Always `None` over v1.
+    pub paired: Option<v2::PairedPeer>,
+    /// A paired peer that has the sender's name with another key. Warn the
+    /// person. Always `None` over v1.
+    pub key_changed: Option<v2::PairedPeer>,
     /// The connection, for where the peer is.
     pub conn: Connection,
     pub(crate) nearby: bool,
@@ -129,7 +136,8 @@ pub trait Host: Send + Sync + 'static {
     fn state(&self) -> &Arc<State>;
 
     /// How this peer shows itself to `peer`; `None` hides it (§3.2). `nearby`
-    /// is as in [`Incoming::is_nearby`].
+    /// is as in [`Incoming::is_nearby`]. A host that hides from strangers still
+    /// shows itself to a peer of [`State::paired`] (v2 §10.2).
     fn profile(&self, peer: &str, nearby: bool) -> Option<Profile>;
 
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
@@ -141,6 +149,34 @@ pub trait Host: Send + Sync + 'static {
     /// cryptography has had no outside review, so only a person turns it on.
     fn short_code(&self) -> bool {
         false
+    }
+
+    /// Whether peers may pair with this one now, and how (v2 §11.3). Only a
+    /// person turns it on, for a few minutes: the cryptography of the codes has
+    /// had no outside review.
+    fn pairing(&self) -> Option<v2::PairBy> {
+        None
+    }
+
+    /// `peer` knows the code, and its person sees this `number`. Show it here
+    /// too. [`pair`](Self::pair) asks once that person said yes.
+    fn pairing_number(&self, peer: &str, number: &str) {
+        let _ = (peer, number);
+    }
+
+    /// Asks the person whether to pair. The answer holds how this peer shows
+    /// itself to the other one. Dropped when the other peer gives up meanwhile.
+    fn pair(
+        &self,
+        request: v2::PairRequest,
+    ) -> BoxFuture<Result<(Profile, v2::PairAs), DeclineReason>> {
+        let _ = request;
+        Box::pin(async { Err(DeclineReason::Unauthorized) })
+    }
+
+    /// The peer is paired now.
+    fn paired(&self, peer: v2::PairedPeer) {
+        let _ = peer;
     }
 
     /// An offer the host took could not start: its destination had no room.
@@ -385,7 +421,11 @@ impl Serving<'_> {
 
     async fn probe(&mut self) -> Result<(), Error> {
         let nearby = find_local_path(&mut self.nearby).await;
-        let answer = match self.host.profile(&self.peer, nearby) {
+        let shown = match self.unpaired()? {
+            true => None,
+            false => self.host.profile(&self.peer, nearby),
+        };
+        let answer = match shown {
             Some(profile) => Message::Profile {
                 protocol: PROTOCOL,
                 profile,
@@ -398,7 +438,16 @@ impl Serving<'_> {
         self.control.say(&answer).await
     }
 
+    /// Whether the person ended the trust in this peer over v2 (v2 §11.3).
+    fn unpaired(&self) -> Result<bool, Error> {
+        let known = self.host.state().peer(&self.peer)?;
+        Ok(known.is_some_and(|p| p.trust == v2::Trust::Revoked))
+    }
+
     fn profile(&self) -> Option<Profile> {
+        if self.unpaired().unwrap_or(true) {
+            return None;
+        }
         self.host.profile(&self.peer, *self.nearby.borrow())
     }
 
@@ -443,6 +492,9 @@ impl Serving<'_> {
             Ok(token) => token,
             Err(reason) => return Ok(Err(reason)),
         };
+        if token.is_none() && self.unpaired()? {
+            return Ok(Err(DeclineReason::Unauthorized));
+        }
         let state = self.host.state().clone();
         let delivery = offer.delivery();
         let key = Key::new(Side::Receiver, &self.peer, delivery);
@@ -500,6 +552,8 @@ impl Serving<'_> {
             already_here: arrived.len(),
             token: token.clone(),
             met_by_code: None,
+            paired: None,
+            key_changed: None,
             conn: self.conn.clone(),
             nearby,
         };
@@ -599,6 +653,9 @@ impl Serving<'_> {
             Ok(token) => token,
             Err(reason) => return Ok(Err(reason)),
         };
+        if token.is_none() && self.unpaired()? {
+            return Ok(Err(DeclineReason::Unauthorized));
+        }
         let state = self.host.state().clone();
         let sharing = self.host.share(self.peer.clone(), token.clone());
         let outgoing = match self.ask(sharing, token.as_ref()).await {

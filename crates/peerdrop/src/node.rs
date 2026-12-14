@@ -14,7 +14,7 @@ use n0_future::{StreamExt, join_all};
 use noq_proto::congestion::Bbr3Config;
 
 use crate::ALPN;
-use crate::client::Session;
+use crate::client::{Probed, Session};
 use crate::control::Error;
 use crate::lan::Lan;
 use crate::link::{Link, Mode};
@@ -174,6 +174,54 @@ impl Node {
         v2::Session::open_by_code(conn, &self.id(), state, code, self.route).await
     }
 
+    /// Asks who is behind `link`, over PeerDrop v2, without starting anything
+    /// (v2 §10.2). `None`: it hides. What it says of itself proves nothing.
+    pub async fn probe_v2(&self, link: &Link, within: Duration) -> Result<Option<Probed>, Error> {
+        v2::probe(&self.dial(link, within, v2::ALPN).await?).await
+    }
+
+    /// Starts to pair with the peer behind `link` (v2 §11.3): with the `code`
+    /// that it shows, or without one if this person scanned `link` from its
+    /// screen. A link that came in another way proves nobody.
+    ///
+    /// Experimental: the cryptography of the code has had no outside review.
+    /// Use it only where a person turned it on.
+    pub async fn pair(
+        &self,
+        link: &Link,
+        within: Duration,
+        state: &State,
+        code: Option<&v2::Code>,
+    ) -> Result<v2::Pairing, Error> {
+        let conn = self.dial_v2(link, within).await?;
+        v2::Pairing::open(conn, &self.id(), link, state, code, self.route).await
+    }
+
+    /// Asks a paired peer who it is now. It answers also when it hides from
+    /// everyone else.
+    pub async fn probe_paired(
+        &self,
+        state: &State,
+        peer: &str,
+        within: Duration,
+    ) -> Result<Option<Probed>, Error> {
+        self.probe_v2(&trusted(state, peer)?.1, within).await
+    }
+
+    /// Connects to a paired peer, by its id and where it was last. What is sent
+    /// stops when the peer is unpaired.
+    pub async fn connect_paired(
+        &self,
+        state: &Arc<State>,
+        peer: &str,
+        within: Duration,
+        profile: &Profile,
+    ) -> Result<v2::Session, Error> {
+        let (paired, link) = trusted(state, peer)?;
+        let session = self.connect_v2(&link, within, Some(profile)).await?;
+        Ok(session.with_trust(state, paired))
+    }
+
     /// What this peer may use to reach another (§5.1 of v2).
     fn routes(&self) -> v2::Permissions {
         let mut routes = self.route.policy.permissions();
@@ -283,6 +331,14 @@ impl Node {
     pub async fn close(&self) {
         self.endpoint.close().await;
     }
+}
+
+/// The paired `peer`, and where to dial it. The call reaches this key or nobody.
+fn trusted(state: &State, peer: &str) -> Result<(v2::PairedPeer, Link), Error> {
+    let paired = state.paired(peer)?;
+    let paired = paired.ok_or_else(|| Error::Invalid("that peer is not paired".into()))?;
+    let link = paired.link()?;
+    Ok((paired, link))
 }
 
 /// How long the names of a link may take, as its other hints wait for them.
