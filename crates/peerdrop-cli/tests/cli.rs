@@ -48,8 +48,14 @@ impl Machine {
     }
 
     fn serve_on(&self, args: &[&str]) -> Serve {
-        let all = [&["serve"], args].concat();
-        let mut child = self.command(&all).stdout(Stdio::piped()).spawn().unwrap();
+        let mut serve = self.stream(&[&["serve"], args].concat());
+        serve.ready = serve.until("ready");
+        serve
+    }
+
+    /// A command that prints one line for each event.
+    fn stream(&self, args: &[&str]) -> Serve {
+        let mut child = self.command(args).stdout(Stdio::piped()).spawn().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
@@ -57,13 +63,11 @@ impl Machine {
                 let _ = tx.send(serde_json::from_str(&line).unwrap());
             }
         });
-        let mut serve = Serve {
+        Serve {
             child,
             lines,
             ready: Value::Null,
-        };
-        serve.ready = serve.until("ready");
-        serve
+        }
     }
 }
 
@@ -780,6 +784,128 @@ fn a_spoken_code_sends_once_and_only_when_it_is_turned_on() {
         "{reply}"
     );
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+}
+
+/// Pairs `b` with `a`, and gives their ids.
+fn pair(a: &Machine, b: &Machine) -> (String, String) {
+    let mut open = a.stream(&["pair", "open", "--experimental-code", "--local"]);
+    let there = open.until("ready")["link"].clone();
+    std::fs::write(b.path("there.link"), there.as_str().unwrap()).unwrap();
+    let code = open.until("code")["code"].clone();
+    std::fs::write(b.path("code"), code.as_str().unwrap()).unwrap();
+    let join = ["pair", "join", "--experimental-code", "code", "--local"];
+    let mut join = b.stream(&[&join[..], &["--to", "there.link", "--name", "laptop"]].concat());
+    let asked = join.until("asked");
+    assert_eq!(asked["number"], open.until("number")["number"]);
+    assert_eq!(asked["pairing"], true);
+    assert_eq!(b.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
+    let asked = open.until("asked");
+    assert_eq!(asked["claims"], "laptop");
+    assert_eq!(a.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
+    let (theirs, ours) = (open.until("ended"), join.until("ended"));
+    assert_eq!(theirs["label"], "laptop", "{theirs}");
+    assert_eq!(ours["ok"], true, "{ours}");
+    for mut side in [open, join] {
+        assert_eq!(side.child.wait().unwrap().code(), Some(0));
+    }
+    let id = |of: &Value| of["peer"].as_str().unwrap().to_owned();
+    (id(&ours), id(&theirs))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn paired_devices_know_each_other_until_one_is_unpaired() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let (a_id, b_id) = pair(&a, &b);
+    let (_, listed) = a.run(&["pair", "list"]);
+    assert_eq!(listed["peers"][0]["peer"], b_id.as_str());
+    assert_eq!(listed["peers"][0]["paired"], true);
+
+    // A hidden one shows itself to the other one alone (v2 §10.2).
+    let serve = a.serve(&[]);
+    let there = peerdrop::v2::link::parse(serve.ready["link"].as_str().unwrap()).unwrap();
+    let key = std::fs::read_to_string(b.path("home/key")).unwrap();
+    let key = data_encoding::HEXLOWER.decode(key.trim().as_bytes());
+    let key: [u8; 32] = key.unwrap().try_into().unwrap();
+    for (key, shown) in [(Some(key), true), (None, false)] {
+        let options = peerdrop::NodeOptions {
+            key,
+            ..Default::default()
+        };
+        let node = peerdrop::Node::start(options).await.unwrap();
+        let found = node.probe_v2(&there, SOON).await.unwrap();
+        assert_eq!(found.is_some(), shown);
+        node.close().await;
+    }
+    drop(serve);
+
+    // It is known by its id, and a person is still asked.
+    let mut serve = a.serve(&["--inbox", "inbox"]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    let send = ["send", "a.txt", "--to", &a_id, "--local", "--id", "p"];
+    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
+    let asked = serve.until("asked");
+    assert_eq!(asked["peer"], b_id.as_str());
+    assert_eq!(asked["paired"], "laptop");
+    a.run(&["approve", asked["id"].as_str().unwrap()]);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!(code, 0, "{reply}");
+
+    // A token is a permission of its own.
+    let bound = link(&a, &b, &["--into", "inbox", "--peer", &b_id]);
+    let open = link(&a, &b, &["--into", "inbox"]);
+    let (code, reply) = a.run(&["unpair", "laptop"]);
+    assert_eq!((code, &reply["unpaired"]), (0, &true.into()), "{reply}");
+    assert_eq!(reply["its_tokens"][0], bound["id"]);
+    assert_eq!(reply["open_tokens"][0], open["id"]);
+    assert!(reply["message"].as_str().unwrap().contains("still works"));
+    let again = format!("peerdrop unpair {b_id} --revoke-tokens");
+    assert_eq!(reply["next"][0], again);
+    let (_, reply) = a.run(&["unpair", &b_id, "--revoke-tokens"]);
+    assert_eq!(reply["unpaired"], false);
+    assert_eq!(reply["revoked"][0], bound["id"]);
+    let (_, tokens) = a.run(&["token", "list"]);
+    assert_eq!(tokens["tokens"].as_array().unwrap().len(), 1);
+    let (code, reply) = b.run(&["send", "a.txt", "--to", &a_id, "--local", "--attempts", "1"]);
+    assert_eq!((code, &reply["reason"]), (3, &"unauthorized".into()));
+    assert_eq!(a.run(&["unpair", "nobody"]).1["reason"], "not_found");
+}
+
+#[test]
+fn pairing_needs_its_flag_the_right_code_and_a_persons_yes() {
+    let (a, b) = (Machine::new(), Machine::new());
+    for machine in [&a, &b] {
+        // It is off, and its message says what turns it on.
+        let (exit, reply) = machine.run(&["pair", "open"]);
+        assert_eq!((exit, &reply["reason"]), (2, &"usage".into()));
+        let message = reply["message"].as_str().unwrap();
+        assert!(message.contains("--experimental-code"), "{message}");
+    }
+    let mut open = a.stream(&["pair", "open", "--experimental-code", "--local"]);
+    let there = open.until("ready")["link"].clone();
+    std::fs::write(b.path("there.link"), there.as_str().unwrap()).unwrap();
+    let code = open.until("code")["code"].as_str().unwrap().to_owned();
+    let to = ["--to", "there.link", "--local", "--experimental-code"];
+    let join = [&["pair", "join"], &to[..]].concat();
+    // What others can read on a command line.
+    let (_, reply) = b.run(&[&join[..], &[&code]].concat());
+    assert_eq!(reply["reason"], "secret_on_command_line");
+    let output = b.command(&["pair", "join", &code]).output().unwrap();
+    let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+    assert!(!said.contains(&code), "{said}");
+
+    let (start, last) = code.rsplit_once('-').unwrap();
+    let wrong = if last == "zoo" { "zone" } else { "zoo" };
+    std::fs::write(b.path("wrong"), format!("{start}-{wrong}")).unwrap();
+    let (exit, reply) = b.run(&[&join[..], &["wrong"]].concat());
+    assert_eq!((exit, &reply["reason"]), (3, &"unauthorized".into()));
+    std::fs::write(b.path("code"), &code).unwrap();
+    let mut joining = b.stream(&[&join[..], &["code"]].concat());
+    let asked = joining.until("asked");
+    assert_eq!(b.run(&["decline", asked["id"].as_str().unwrap()]).0, 0);
+    assert_eq!(joining.until("ended")["reason"], "user_declined");
+    for machine in [&a, &b] {
+        assert!(machine.run(&["pair", "list"]).1["peers"][0].is_null());
+    }
 }
 
 #[test]

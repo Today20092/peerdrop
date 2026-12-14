@@ -16,6 +16,7 @@ use peerdrop::{Canceller, Lookup, Node, NodeOptions, Private, check_id, owner_on
 use serde::de::value::Error as ValueError;
 use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::reply::{Exit, Reply, Result};
 
@@ -40,6 +41,9 @@ pub struct Record {
     pub protocol: u8,
     /// The identity it was sent with: the receiver ties the delivery to it.
     pub key: String,
+    /// Whether it goes to a paired device, which knows this machine's own key.
+    #[serde(default)]
+    pub paired: bool,
     pub created_ms: u64,
     /// Whether it came from stdin, which cannot be read twice, or went by a
     /// code, which works once.
@@ -106,6 +110,12 @@ pub struct Pending {
     /// Shown on both devices, if the sender knew the code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<String>,
+    /// What the user calls the sender, if the two are paired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired: Option<String>,
+    /// The paired device whose name the sender has, with another key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_changed: Option<String>,
 }
 
 /// A wish for the process that runs a transfer: to pause it, or to pause or
@@ -167,6 +177,27 @@ impl Home {
             }
         }
         parse_key(&std::fs::read_to_string(&path)?)
+    }
+
+    /// Starts the peer that others know this machine as, on its own port if that
+    /// is free: links and pairings made before hold it. Only a `port` that was
+    /// asked for has to be free.
+    pub async fn start_as_me(&self, network: &Network, port: Option<u16>) -> Result<Node> {
+        let key = self.key()?;
+        let node = match port.or(self.last_port()) {
+            Some(wanted) => match start(key, network, Some(wanted)).await {
+                Err(error) if port.is_some() => return Err(error),
+                Err(_) => start(key, network, None).await?,
+                Ok(node) => node,
+            },
+            None => start(key, network, None).await?,
+        };
+        // Not an address from a link: a router may show another port there.
+        let sockets = node.endpoint().bound_sockets();
+        if let Some(port) = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port()) {
+            self.keep_port(port)?;
+        }
+        Ok(node)
     }
 
     pub fn save(&self, record: &Record) -> Result<()> {
@@ -342,8 +373,8 @@ impl Home {
         false
     }
 
-    pub fn ask(&self, pending: &Pending) -> Result<()> {
-        replace(&self.pending_file(&pending.id), pending)
+    pub fn ask(&self, id: &str, question: &Value) -> Result<()> {
+        replace(&self.pending_file(id), question)
     }
 
     pub fn asked(&self, id: &str) -> Result<bool> {
@@ -355,7 +386,7 @@ impl Home {
         let _ = std::fs::remove_file(self.pending_file(id));
     }
 
-    pub fn pending(&self) -> Result<Vec<Pending>> {
+    pub fn pending(&self) -> Result<Vec<Value>> {
         let mut all = Vec::new();
         for entry in std::fs::read_dir(self.0.join("say"))? {
             let path = entry?.path();
@@ -371,7 +402,7 @@ impl Home {
     /// Forgets offers a `serve` that died left waiting.
     pub fn forget_pending(&self) -> Result<()> {
         for pending in self.pending()? {
-            self.answered(&pending.id);
+            self.answered(pending["id"].as_str().unwrap_or_default());
         }
         Ok(())
     }
@@ -385,7 +416,11 @@ impl Home {
 pub fn new_key() -> String {
     let mut key = [0; 32];
     getrandom::fill(&mut key).expect("the system has randomness");
-    HEXLOWER.encode(&key)
+    write_key(&key)
+}
+
+pub fn write_key(key: &[u8; 32]) -> String {
+    HEXLOWER.encode(key)
 }
 
 pub fn parse_key(text: &str) -> Result<[u8; 32]> {

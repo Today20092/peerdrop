@@ -5,6 +5,7 @@
 
 mod describe;
 mod home;
+mod pair;
 mod reply;
 mod serve;
 mod tokens;
@@ -15,6 +16,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
+use peerdrop::v2::Code;
 use serde_json::json;
 
 use crate::home::Home;
@@ -105,15 +107,28 @@ enum Command {
     Token(tokens::TokenCommand),
     /// Show the offers that wait for an answer
     Pending,
-    /// Accept a waiting offer
+    /// Accept a waiting offer, or a pairing
     Approve {
-        /// The id from `pending`
+        /// The id from `pending`, or of an `asked` event
         id: String,
     },
-    /// Refuse a waiting offer
+    /// Refuse a waiting offer, or a pairing
     Decline {
-        /// The id from `pending`
+        /// The id from `pending`, or of an `asked` event
         id: String,
+    },
+    /// Let two devices know each other from now on, so that `send --to PEER_ID`
+    /// finds the other one, and it sees who asks. Its person still has to accept
+    #[command(subcommand)]
+    Pair(pair::PairCommand),
+    /// End a pairing on this side, with what runs on it. A token that the device
+    /// got from you still works after that
+    Unpair {
+        /// The device's id or name from `pair list`
+        peer: String,
+        /// Also revoke the tokens that are for this device alone
+        #[arg(long)]
+        revoke_tokens: bool,
     },
     /// Find peers that show themselves on this network
     Discover {
@@ -148,9 +163,15 @@ async fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            let message = reply::redact(&error.to_string());
+            let mut message = reply::redact(&error.to_string());
+            for arg in std::env::args().filter(|arg| Code::parse(arg).is_ok()) {
+                message = message.replace(&arg, "***");
+            }
             eprint!("{message}");
-            let message = message.lines().next().unwrap_or("").replace("error: ", "");
+            // Up to the empty line before the usage, so with the missing options.
+            let lines = message.lines().take_while(|line| !line.is_empty());
+            let message = lines.map(str::trim).collect::<Vec<_>>().join(" ");
+            let message = message.replace("error: ", "");
             return end(&Reply::fail(Exit::Usage, "usage", message).next("peerdrop describe"));
         }
     };
@@ -197,6 +218,11 @@ async fn run(cli: Cli) -> Result<Reply> {
         Command::Pending => serve::pending(&home),
         Command::Approve { id } => serve::answer(&home, &id, "approve").await,
         Command::Decline { id } => serve::answer(&home, &id, "decline").await,
+        Command::Pair(command) => pair::run(&home, command).await,
+        Command::Unpair {
+            peer,
+            revoke_tokens,
+        } => pair::unpair(&home, &peer, revoke_tokens),
         Command::Discover { time } => transfer::discover(&home, time).await,
         Command::Id => {
             let peer = peer_id(&home.key()?);

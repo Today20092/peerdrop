@@ -26,7 +26,10 @@ use crate::home::{
 use crate::reply::{self, Exit, Reply, Result, send_end, wire_name};
 
 /// The time one connection gets to come about.
-const CONNECT: Duration = Duration::from_secs(30);
+pub const CONNECT: Duration = Duration::from_secs(30);
+
+pub const WRONG_CODE: &str =
+    "that code is wrong, or it was used, tried too often or is over; ask for a new one";
 
 /// How long and how often to try. The same for every transfer.
 #[derive(Debug, Clone, clap::Args)]
@@ -121,8 +124,14 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
         (None, Some(code)) => (find_code(code, &args.network).await?, Some(2)),
         (None, None) => unreachable!("clap asks for one of them"),
     };
+    // A paired device is named by its id, and knows this machine by its own.
+    let paired = code.is_none()
+        && version.is_none()
+        && args.protocol != Some(1)
+        && home.state()?.paired(&link.peer)?.is_some();
     let protocol = match code {
         Some(_) => 2,
+        None if paired => 2,
         None => args.protocol.or(version).unwrap_or(1),
     };
     if version > Some(protocol) {
@@ -145,7 +154,11 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
         link: write_link(&link, protocol),
         network: args.network,
         protocol,
-        key: home::new_key(),
+        key: match paired {
+            true => home::write_key(&home.key()?),
+            false => home::new_key(),
+        },
+        paired,
         created_ms: now_ms(),
         once: false,
         files: Vec::new(),
@@ -196,7 +209,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
 }
 
 /// The peer on this network that shows the slot of `code`.
-async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
+pub async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
     // This network alone, so without the relays and lookup of a private one.
     let here = Network {
         local: true,
@@ -227,6 +240,7 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
         // v1, as `serve` does (#51).
         protocol: 1,
         key: home::new_key(),
+        paired: false,
         created_ms: now_ms(),
         once: false,
         files: Vec::new(),
@@ -503,6 +517,8 @@ struct Peer {
     node: Node,
     link: Link,
     _nearby: Option<Nearby>,
+    /// Who is paired here, if the other peer is.
+    paired: Option<Arc<State>>,
     /// The spoken code to prove, what counts its uses, and the number that
     /// came of it.
     code: Option<(v2::Code, Arc<State>)>,
@@ -526,6 +542,7 @@ impl Peer {
             node,
             link,
             _nearby: nearby,
+            paired: None,
             code: None,
             number: std::sync::OnceLock::new(),
             kept: Arc::default(),
@@ -593,6 +610,9 @@ async fn run_send(
     if let Some(code) = code {
         peer.code = Some((code, home.state()?));
     }
+    if record.paired {
+        peer.paired = Some(home.state()?);
+    }
     let peer = peer;
     let work = async |late: &AtomicBool| {
         let mut attempt = 1;
@@ -640,9 +660,7 @@ async fn run_send(
     if let Some(number) = peer.number.get() {
         last = last.with("number", number.as_str());
     } else if peer.code.is_some() && last.reason() == Some("unauthorized") {
-        let message =
-            "that code is wrong, or it was used, tried too often or is over; ask for a new one";
-        last = last.with("message", message);
+        last = last.with("message", WRONG_CODE);
     }
     if doubt.is_empty() {
         home.take_word("sent", &id)?;
@@ -732,10 +750,16 @@ async fn send_once_v2(
             eprintln!("the number on both devices: {number}");
             session
         }
-        None => {
-            let connecting = peer.node.connect_v2(&peer.link, CONNECT, Some(&us));
-            connecting.await?
-        }
+        None => match &peer.paired {
+            Some(state) => {
+                let (node, id) = (&peer.node, &peer.link.peer);
+                node.connect_paired(state, id, CONNECT, &us).await?
+            }
+            None => {
+                let connecting = peer.node.connect_v2(&peer.link, CONNECT, Some(&us));
+                connecting.await?
+            }
+        },
     };
     let options = send_options(home, id, peer, canceller, trying);
     let report = session

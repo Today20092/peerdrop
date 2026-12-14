@@ -19,14 +19,14 @@ use peerdrop::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::home::{self, Home, Items, Network, POLL, Pending, Serving, write_link};
+use crate::home::{Home, Items, Network, POLL, Pending, Serving, write_link};
 use crate::reply::{Exit, Reply, Result};
 use crate::transfer::{lock, profile, received_reply, saved, sent_reply};
 
 /// The time a person has to answer an offer.
 const ANSWER: Duration = Duration::from_secs(270);
 /// How long a spoken code works.
-const CODE: Duration = Duration::from_secs(10 * 60);
+pub const CODE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, clap::Args)]
 pub struct ServeArgs {
@@ -63,29 +63,16 @@ pub struct ServeArgs {
 
 pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
     let Some(_claim) = home.claim_serving().await? else {
-        let message = "another `peerdrop serve` runs here already, and answers for every token";
-        return Err(Reply::fail(Exit::Failed, "already_serving", message));
+        return Err(already_serving());
     };
     home.forget_pending()?;
-    let node = match args.port.or(home.last_port()) {
-        // The old port may be taken by now; only an explicit one must work.
-        Some(port) => match home::start(home.key()?, &args.network, Some(port)).await {
-            Err(error) if args.port.is_some() => return Err(error),
-            Err(_) => home::start(home.key()?, &args.network, None).await?,
-            Ok(node) => node,
-        },
-        None => home::start(home.key()?, &args.network, None).await?,
-    };
+    let node = home.start_as_me(&args.network, args.port).await?;
     let nearby = match args.inbox {
         Some(_) => Some(node.nearby(true)?),
         None => None,
     };
     let link = node.link(peerdrop::link::Mode::Push, None).await;
-    // Not an address from the link: a router may show another port there.
-    let sockets = node.endpoint().bound_sockets();
-    if let Some(port) = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port()) {
-        home.keep_port(port)?;
-    }
+
     home.set_serving(&Serving {
         peer: link.peer.clone(),
         relays: link.relays.clone(),
@@ -175,9 +162,15 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
     Ok(last.with("event", "stopped"))
 }
 
+pub fn already_serving() -> Reply {
+    let message = "a `peerdrop serve` or `pair open` runs here already, under this machine's id; \
+                   it answers for every token";
+    Reply::fail(Exit::Failed, "already_serving", message)
+}
+
 /// One line for one event.
 #[allow(clippy::print_stdout)]
-fn say(event: &str, reply: &Reply) {
+pub fn say(event: &str, reply: &Reply) {
     let line = reply.line();
     // Right after the version, where a reader looks first.
     let line = line.replacen(',', &format!(",\"event\":\"{event}\","), 1);
@@ -227,7 +220,9 @@ impl CliHost {
             // Over the internet a stranger is refused unasked (§3.5).
             None => match &self.inbox {
                 Some(inbox) if offer.met_by_code.is_some() => Ok(inbox.clone()),
-                Some(inbox) if !self.by_code && offer.is_nearby() => Ok(inbox.clone()),
+                Some(inbox) if !self.by_code && (offer.is_nearby() || offer.paired.is_some()) => {
+                    Ok(inbox.clone())
+                }
                 _ => Err(DeclineReason::Unauthorized),
             },
         }
@@ -239,9 +234,11 @@ impl Host for CliHost {
         &self.state
     }
 
-    fn profile(&self, _: &str, nearby: bool) -> Option<Profile> {
+    fn profile(&self, peer: &str, nearby: bool) -> Option<Profile> {
         let shown = self.inbox.is_some() && !self.by_code && nearby;
-        shown.then(|| profile(&self.name))
+        // A paired device may know it also when it hides (v2 §10.2).
+        let paired = || matches!(self.state.paired(peer), Ok(Some(_)));
+        (shown || paired()).then(|| profile(&self.name))
     }
 
     fn short_code(&self) -> bool {
@@ -358,20 +355,13 @@ fn name(item: &Item) -> String {
     item.path.clone().unwrap_or_else(|| item.id.clone())
 }
 
-/// Waits for `approve` or `decline` from another process.
+/// Asks about an offer.
 async fn ask(
     home: &Home,
     offer: &Incoming,
     into: &Path,
     tell: &mpsc::UnboundedSender<(&'static str, Reply)>,
 ) -> std::result::Result<(), DeclineReason> {
-    /// Takes the question away however the wait ends.
-    struct Asked<'a>(&'a Home, String);
-    impl Drop for Asked<'_> {
-        fn drop(&mut self) {
-            self.0.answered(&self.1);
-        }
-    }
     let total = offer.items.iter().map(|i| i.size);
     let pending = Pending {
         id: new_id(),
@@ -388,14 +378,36 @@ async fn ask(
         into: into.display().to_string(),
         token: offer.token.as_ref().map(Token::id),
         number: offer.met_by_code.clone(),
+        paired: offer.paired.as_ref().map(|p| p.label.clone()),
+        key_changed: offer.key_changed.as_ref().map(|p| p.label.clone()),
     };
-    home.ask(&pending).map_err(|_| DeclineReason::Internal)?;
-    let asked = Asked(home, pending.id.clone());
-    let question = serde_json::to_value(&pending).unwrap_or(Value::Null);
-    let reply = Reply::ok(question)
-        .next(format!("peerdrop approve {}", pending.id))
-        .next(format!("peerdrop decline {}", pending.id));
-    let _ = tell.send(("asked", reply));
+    let asked = serde_json::to_value(&pending).map_err(|_| DeclineReason::Internal)?;
+    let tell = |asked| drop(tell.send(("asked", asked)));
+    question(home, &pending.id, asked, tell).await
+}
+
+/// Puts what `asked`, an object, holds to a person, and waits for `approve` or
+/// `decline` from another process.
+pub async fn question(
+    home: &Home,
+    id: &str,
+    mut asked: Value,
+    tell: impl FnOnce(Reply),
+) -> std::result::Result<(), DeclineReason> {
+    /// Takes the question away however the wait ends.
+    struct Asked<'a>(&'a Home, String);
+    impl Drop for Asked<'_> {
+        fn drop(&mut self) {
+            self.0.answered(&self.1);
+        }
+    }
+    asked["id"] = id.into();
+    home.ask(id, &asked).map_err(|_| DeclineReason::Internal)?;
+    let question = Reply::ok(asked)
+        .next(format!("peerdrop approve {id}"))
+        .next(format!("peerdrop decline {id}"));
+    let asked = Asked(home, id.to_owned());
+    tell(question);
     let answer = async {
         loop {
             tokio::time::sleep(POLL).await;
@@ -471,6 +483,5 @@ pub fn pending(home: &Home) -> Result<Reply> {
         let message = "offers are only asked about while `peerdrop serve` runs";
         return Err(Reply::fail(Exit::Failed, "not_serving", message).next("peerdrop serve"));
     }
-    let all = serde_json::to_value(home.pending()?).unwrap_or_default();
-    Ok(Reply::ok(json!({ "pending": all })))
+    Ok(Reply::ok(json!({ "pending": home.pending()? })))
 }
