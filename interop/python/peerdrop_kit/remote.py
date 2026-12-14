@@ -120,6 +120,7 @@ class AdapterRun(Run):
         self.adapter = self.ended = self.hello = self.last = self.delivery = None
         self.questions, self.answering = [], set()
         self.deliveries, self.retry = set(), False  # what was offered, and whether it is offered again
+        self.folders, self.restarted, self.flat = set(), False, False
         self.trouble = asyncio.get_running_loop().create_future()
         self.log = folder.parent / f"{folder.name}.log"
 
@@ -260,6 +261,8 @@ class AdapterRun(Run):
                 ((does, ids),) = what.items()
                 op, ids = does.removesuffix("s"), await self.value(ids, on)
                 await self.adapter.ask(op, delivery_id=self.delivery, item_ids=ids)
+            case "unfinished" if self.storage == "handed_off" and arg:
+                pass  # it keeps no parts, and the rest of the check still counts
             case "unfinished":
                 await self.unfinished_now(arg)
             case "forget":
@@ -283,18 +286,46 @@ class AdapterRun(Run):
                 if kind == "say" and arg.get("type") == "offer":
                     self.delivery = arg.get("delivery_id", arg.get("transfer_id"))
                     self.retry = arg.get("delivery_id") in self.deliveries
+                    self.folders |= {i["id"] for i in arg.get("items", ()) if i.get("kind") == "dir"}
                     if "delivery_id" in arg:
                         self.deliveries.add(arg["delivery_id"])
+                self.restarted |= kind == "restart"
+                self.flat = kind in ("files", "has_file") and self.storage == "handed_off"
+                if self.flat:
+                    step = {kind: {path.rpartition("/")[2]: data for path, data in arg.items()}}
                 try:
                     await super().step(step)
                 except Mismatch:
                     got = self.last or {}
                     if kind == "hear" and self.retry and got.get("type") == "accept" and not any(i.get("offset") for i in got["items"]):
                         raise Unsupported(FORGETFUL) from None
+                    if kind == "hear" and self.restarted and self.storage == "handed_off" and self.forgot(arg, got):
+                        raise Unsupported(FORGETFUL) from None
                     wants = [i.get("ranges") for i in arg.get("items", ())] if kind == "hear" else []
                     if "*" in wants and not any(i.get("ranges") for i in got.get("items", ())):
                         raise Unsupported("it asks for the whole file, as it may (§7.4)") from None
                     raise
+
+    def found(self):
+        found = super().found()
+        # Downloads go into one folder, so only the last part of a path is left.
+        return {name.rpartition("/")[2]: data for name, data in found.items()} if self.flat else found
+
+    @staticmethod
+    def forgot(want, got):
+        """Whether `got` is what a peer says that knows nothing of an earlier attempt."""
+        if want.get("type") != got.get("type"):
+            return False
+        if got["type"] == "delivery_status":
+            return got["state"] == "unknown"
+        return got["type"] == "manifest_ack" and got["next_item"] < want["next_item"]
+
+    async def check(self, want, got, on, at="message"):
+        if self.storage == "handed_off" and isinstance(want, dict) and isinstance(got, dict):
+            # There is no download of an empty folder, so a peer may leave it out.
+            if got.get("id") in self.folders and (want.get("status"), got.get("status")) == ("received", "skipped"):
+                want = {**want, "status": "skipped"}
+        await super().check(want, got, on, at)
 
     async def unfinished_now(self, want):
         what, end = "bytes" if want else "files", time.monotonic() + PATIENCE

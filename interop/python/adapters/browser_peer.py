@@ -87,6 +87,11 @@ class Adapter:
     def put(self, path, data):
         part, whole = self.home / "part", self.inbox / path
         part.write_bytes(data)
+        # The page keeps names apart that are one place on this disk, such as `A` and `a/b`, and a
+        # browser gives a second download of one name a number.
+        n, taken = 1, lambda: any(p.is_file() for p in (whole, *whole.parents))
+        while taken():
+            n, whole = n + 1, self.inbox / str(n) / path
         whole.parent.mkdir(parents=True, exist_ok=True)
         os.replace(part, whole)
 

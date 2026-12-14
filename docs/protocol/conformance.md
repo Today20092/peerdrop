@@ -166,7 +166,7 @@ A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one o
 
 | `op` | Fields | What it does, and its result |
 | --- | --- | --- |
-| `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads |
+| `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads. Of such a peer the kit asks for no unfinished parts, lets it leave out empty folders and drop the folders of a path, and says `unsupported` where a check needs what it knew before a restart |
 | `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox`, and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
 | `answer` | `question`, `accept`, `paths` | The person answers an `asked` event. With `paths`, they take only those |
 | `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels`, `digests` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token. `labels: false`: a meeting by code. `digests`: offer each file with its `blake3`. Fields that do not apply are null |
