@@ -144,6 +144,10 @@ pub(crate) fn paged(offer: &mut Offer, limits: &Limits) -> Result<Vec<Range<usiz
     let Some(pages) = cut(&offer.items, limits).filter(|_| short) else {
         return cannot("a file name that is too long for the other peer".into());
     };
+    // Every page of an answer names it.
+    offer
+        .delivery_id
+        .get_or_insert_with(|| offer.transfer_id.clone());
     offer.manifest = Some(Manifest::of(&offer.items, pages.len() as u64));
     Ok(pages)
 }

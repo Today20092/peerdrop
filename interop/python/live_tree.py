@@ -19,7 +19,8 @@ from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import frames
 from peerdrop_py.v2.send import push
 
-EMPTY, FILES, DEEP = 24_000, 1_200, 40
+# Deeper folders would not fit a path on Windows, below a temporary folder (§6.3).
+EMPTY, FILES, DEEP = 24_000, 1_200, 12
 
 
 def plant(root):
@@ -64,7 +65,8 @@ async def both():
     about = f"{len(got):,} items, {time.monotonic() - start:.0f} s, longest frame {longest:,}"
     check("v2: own -> peer, a large tree", good, about)
     if not good:
-        print("   ", out.get("error"), out.get("declined"), set(got.values()), flush=True)
+        left = [i for i in out["items"] if i["status"] != "saved"]
+        print("   ", out.get("error"), out.get("declined"), len(left), left[:5], flush=True)
     await me.endpoint.close()
     serve.stop()
 

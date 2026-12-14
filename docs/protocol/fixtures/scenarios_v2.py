@@ -431,7 +431,7 @@ for name, message in [
 ]:
     initiator(f"an_accept_{name}", "§6.5", SENT, message, BROKEN, NEITHER)
 initiator("an_accept_out_of_order", "§6.5", SENT, part("accept", 0, 2, {"id": "$j"}), part("accept", 1, 2, {"id": "$i"}), BROKEN, NEITHER)
-initiator("a_page_of_results_that_never_comes", "§6.5", SENT, part("complete", 0, 2, FIRST), hang_up(), both("saved", "unconfirmed"))
+initiator("a_page_of_results_that_never_comes", "§6.5", SENT, part("complete", 0, 2, FIRST), {"on": "a", "finish": True}, both("saved", "unconfirmed"))
 initiator("a_result_that_is_not_in_any_page", "§6.5", SENT, part("accept", 0, 1, {"id": "$i"}), get(), part("complete", 0, 1, FIRST), BROKEN, both("unconfirmed", "skipped"))
 initiator("a_cancel_while_pages_are_sent", "§6.7", TWO, page_of_two(0), STOP, both("cancelled", "cancelled", cancelled=True))
 

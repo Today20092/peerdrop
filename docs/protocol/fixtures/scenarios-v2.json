@@ -1668,7 +1668,7 @@
    {"on": "a", "hear": {"type": "offer", "transfer_id": "$t", "auth": null, "manifest": null, "page_index": 1, "first_item": 1, "items": [{"id": "$j", "kind": "file", "path": "big", "size": 300000}]}},
    {"on": "a", "say": {"type": "manifest_ack", "transfer_id": "$t", "page_index": 1, "next_item": 2}},
    {"on": "a", "say": {"type": "complete", "transfer_id": "$t", "delivery_id": "$d", "snapshot_blake3": "$s", "page_index": 0, "total_pages": 2, "items": [{"id": "$i", "status": "saved"}]}},
-   {"on": "a", "hang_up": true},
+   {"on": "a", "finish": true},
    {"report": {"items": {"a.txt": "saved", "big": "unconfirmed"}}}]},
   {"name": "a_result_that_is_not_in_any_page", "role": "initiator", "rule": "§6.5", "setup": {"files": {"a.txt": {"text": "hello"}, "big": {"pattern": 300000}, "empty": {"text": ""}}}, "steps": [
    {"start": {"send": ["a.txt", "big"]}},

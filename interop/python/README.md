@@ -9,6 +9,7 @@ It needs [uv](https://docs.astral.sh/uv/) and nothing of Waft's. Run these here,
 | `uv run pytest`                                 | The fixtures and scenarios of the spec, and its own tests. About 4 minutes         |
 | `uv run python live.py --peer PATH_TO_PEERDROP` | Real transfers with another program, both ways, with stops and restarts. Uses 1 GB |
 | `uv run python live_v2.py --peer PATH_TO_PEERDROP` | The same for [version 2](../../docs/protocol/peerdrop-v2.md): transfers, refusals, cancels, broken streams and killed processes |
+| `uv run python live_tree.py --peer PATH_TO_PEERDROP` | A tree of more than 25,000 items over version 2, both ways. Not part of `scripts/check.py`: it takes minutes |
 | `uv run python -m peerdrop_py --help`           | Send, fetch and serve by hand                                                      |
 
 `peerdrop_py/rules.py` has the messages and rules, with no network or disk. `peerdrop_py/peer.py` has the transfers. `peerdrop_py/v2/` has the baseline of version 2, one file for each part of its spec: a listening peer answers both versions, and `peerdrop_py.v2.send.push` sends. `../web/receive.html` is the web page that opens a link, and `tests/test_web_page.py` checks it in an installed Chromium browser, or is skipped if there is none. How to write a runner like `tests/test_scenarios.py` for your own language: [Test your PeerDrop implementation](../../docs/protocol/conformance.md).
