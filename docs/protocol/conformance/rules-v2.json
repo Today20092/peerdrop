@@ -325,7 +325,7 @@
       "rule": "The peer's own policy holds before it publishes, looks up, resolves or dials",
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "mandatory", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [],
-      "by_hand": "Capture the traffic of a peer with each policy, from before it starts. `scripts/route-capture.sh` does it for `peerdrop`"
+      "by_hand": "Capture the traffic of a peer with each policy, from before it starts. `scripts/route-capture.sh` does it for `peerdrop`, and `scripts/network-change.sh` does it while a device leaves its network"
     },
     {
       "id": "route.no_relayed_bytes",
