@@ -1342,8 +1342,8 @@ mod tests {
         assert_eq!(fs::metadata(&part).unwrap().len(), SIZE);
         for (left, fits) in [
             (1 << 20, Err(DeclineReason::StorageFull)),
-            // No disk gives out more than 1 MiB for 16 KiB.
-            (SIZE - (1 << 20), Err(DeclineReason::StorageFull)),
+            // APFS can give out some MiB more than the 16 KiB.
+            (SIZE - (64 << 20), Err(DeclineReason::StorageFull)),
             (SIZE - 16_384, Ok(())),
         ] {
             free.store(left, Ordering::Relaxed);
