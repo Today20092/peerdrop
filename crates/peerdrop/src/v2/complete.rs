@@ -6,7 +6,8 @@ use std::collections::HashSet;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::frame::{Never, code, code_text, objects};
+use super::frame::{code, code_text, objects};
+use super::paging::Paging;
 use super::{Item, Offer};
 use crate::send::SendEnd;
 use crate::wire::{FailReason, ItemResult, Status, WireError, valid_id};
@@ -16,13 +17,15 @@ pub struct Complete {
     pub transfer_id: String,
     #[serde(deserialize_with = "results")]
     pub items: Vec<ItemResult>,
-    /// These three need `paged_manifest`.
-    #[serde(default, skip_serializing)]
-    snapshot_blake3: Option<Never>,
-    #[serde(default, skip_serializing)]
-    page_index: Option<Never>,
-    #[serde(default, skip_serializing)]
-    total_pages: Option<Never>,
+    /// Of an answer in pages, which needs `paged_manifest` (§6.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delivery_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    snapshot_blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page_index: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    total_pages: Option<u64>,
 }
 
 impl Complete {
@@ -31,22 +34,46 @@ impl Complete {
         Self {
             transfer_id: transfer_id.to_owned(),
             items,
+            delivery_id: None,
             snapshot_blake3: None,
             page_index: None,
             total_pages: None,
         }
     }
 
+    pub(crate) fn paging(&self) -> Result<Option<Paging>, WireError> {
+        Paging::read(
+            self.delivery_id.as_ref(),
+            self.snapshot_blake3.as_ref(),
+            self.page_index,
+            self.total_pages,
+        )
+    }
+
+    /// This as a page of its answer.
+    pub(crate) fn paged(mut self, paging: Option<Paging>) -> Self {
+        if let Some(paging) = paging {
+            self.delivery_id = Some(paging.delivery_id);
+            self.snapshot_blake3 = Some(paging.snapshot_blake3);
+            self.page_index = Some(paging.page_index);
+            self.total_pages = Some(paging.total_pages);
+        }
+        self
+    }
+
     pub(crate) fn valid(&self) -> bool {
         valid_id(&self.transfer_id)
+            && self.paging().is_ok()
             && !self.items.is_empty()
             && self.items.iter().all(|i| valid_id(&i.id))
     }
 
-    /// Whether it names every item of `offer`, once each.
+    /// Whether it names every item of `offer`, once each. For one that is not
+    /// in pages.
     pub fn check(&self, offer: &Offer) -> Result<(), WireError> {
         let mut missing: HashSet<_> = offer.items.iter().map(|i| &i.id).collect();
         let good = self.transfer_id == offer.transfer_id
+            && self.paging() == Ok(None)
             && self.items.iter().all(|i| missing.remove(&i.id))
             && missing.is_empty();
         good.then_some(()).ok_or(WireError::Malformed)
@@ -54,8 +81,8 @@ impl Complete {
 }
 
 #[derive(Deserialize)]
-struct RawResult {
-    id: String,
+pub(super) struct RawResult {
+    pub(super) id: String,
     #[serde(deserialize_with = "code_text")]
     status: String,
     #[serde(default)]
@@ -65,27 +92,36 @@ struct RawResult {
 #[derive(Deserialize)]
 struct Reason(#[serde(deserialize_with = "code")] FailReason);
 
-fn results<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<ItemResult>, D::Error> {
-    let read = |raw: RawResult| {
-        let status = match raw.status.as_str() {
+impl RawResult {
+    /// Only in `delivery_status`.
+    pub(super) fn is_unknown(&self) -> bool {
+        self.status == "unknown"
+    }
+
+    pub(super) fn read(self) -> Result<ItemResult, &'static str> {
+        let status = match self.status.as_str() {
             "saved" => Status::Saved,
             "received" => Status::Received,
             "skipped" => Status::Skipped,
             "cancelled" => Status::Cancelled,
             // A sender's own conclusion, and a word of `delivery_status`.
-            "unconfirmed" | "unknown" => return Err(D::Error::custom("not a result")),
-            "failed" if raw.reason.is_none() => return Err(D::Error::missing_field("reason")),
+            "unconfirmed" | "unknown" => return Err("not a result"),
+            "failed" if self.reason.is_none() => return Err("a failure without a reason"),
             // Also `paused`, which this peer never negotiates.
             _ => Status::Failed,
         };
         let failed = status == Status::Failed;
         Ok(ItemResult {
-            id: raw.id,
+            id: self.id,
             status,
-            reason: raw.reason.map(|reason| reason.0).filter(|_| failed),
+            reason: self.reason.map(|reason| reason.0).filter(|_| failed),
         })
-    };
-    objects(from)?.into_iter().map(read).collect()
+    }
+}
+
+fn results<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<ItemResult>, D::Error> {
+    let all = objects(from)?.into_iter().map(RawResult::read);
+    all.collect::<Result<_, _>>().map_err(D::Error::custom)
 }
 
 /// What the file sender knows about one item.

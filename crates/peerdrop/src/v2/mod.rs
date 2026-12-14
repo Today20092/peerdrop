@@ -17,9 +17,12 @@
 //! | `route` | §5 |
 //! | `offer` | §6.1 items, §6.3 paths |
 //! | `accept` | §6.4 `accept` and `decline` |
+//! | `manifest` | §6.5 offers in pages: cutting, checking and keeping them |
+//! | `paging` | §6.5 answers in pages |
 //! | `progress` | §6.6 |
 //! | `cancel` | §6.7 |
 //! | `complete` | §6.8 results, and what a sender may claim |
+//! | `status` | §9.5 what became of a delivery |
 //! | `data` | §7.1 the header of a data stream |
 //! | `streams` | §7.1 the one reader of a connection's data streams |
 //! | `send` | §6.2, §7.2, §7.6 the file sender |
@@ -35,8 +38,8 @@
 //! [`Negotiated::require`] before an operation that can't do without it.
 //! `Negotiated` is at hand on both sides and keeps both `hello`s.
 //!
-//! Only the baseline is here: this peer lists no capability, and a request
-//! that needs one fails before anything is offered (§4.4).
+//! Beyond the baseline, this peer lists `paged_manifest`. A request that needs
+//! another capability fails before anything is offered (§4.4).
 
 mod accept;
 mod cancel;
@@ -49,9 +52,11 @@ mod hello;
 mod identity;
 mod limits;
 pub mod link;
+mod manifest;
 mod message;
 mod negotiated;
 mod offer;
+mod paging;
 mod progress;
 mod receive;
 mod route;
@@ -60,6 +65,7 @@ pub(crate) mod serve;
 mod session;
 #[cfg(not(target_family = "wasm"))]
 mod source;
+mod status;
 mod streams;
 
 pub use accept::{Accept, AcceptItem, Decline};
@@ -71,13 +77,17 @@ pub use frame::{Close, FrameLimits, Frames, GREETING};
 pub use hello::Hello;
 pub use identity::{Labels, fingerprint};
 pub use limits::{BAO_CHUNK_LOG, Limits};
-pub use message::{Message, Refused, RefusedReason};
+pub use manifest::Manifest;
+pub(crate) use manifest::prune_manifests;
+pub use message::{ManifestAck, Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
+pub use paging::{Gathered, Paging};
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 #[cfg(not(target_family = "wasm"))]
 pub use source::{from_paths, from_reader, from_text};
+pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
 
 /// The iroh binding's protocol name (§2.2).
 pub const ALPN: &[u8] = b"/peerdrop/2";

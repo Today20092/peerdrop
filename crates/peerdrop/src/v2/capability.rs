@@ -18,7 +18,7 @@ pub const REGISTRY: [(&str, bool); 7] = [
     // §7.4, §7.5
     (BAO_RANGES, false),
     // §6.5
-    (PAGED_MANIFEST, false),
+    (PAGED_MANIFEST, true),
     // §8.2, §8.3
     (TOKEN, false),
     // §6.9

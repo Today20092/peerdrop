@@ -243,12 +243,13 @@ impl Run<'_> {
         // What is sent whole: items that travel in the offer are, by now.
         let mut whole: HashMap<String, bool> = HashMap::new();
         let mut files = Vec::new();
+        let offered: HashMap<_, _> = self.offer.items.iter().map(|i| (&i.id, i)).collect();
         for want in wanted {
-            let item = self.offer.items.iter().find(|i| i.id == want.id);
+            let item = offered.get(&want.id);
             let is_file = item.is_some_and(|i| i.kind == ItemKind::File);
             whole.insert(want.id.clone(), !is_file);
             if let Some(item) = item.filter(|_| is_file) {
-                files.push((item.clone(), want));
+                files.push(((*item).clone(), want));
             }
         }
         let total = files.iter().map(|(item, want)| {
