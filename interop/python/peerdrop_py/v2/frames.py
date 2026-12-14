@@ -77,11 +77,6 @@ def fields(spec: dict):
     return check_object
 
 
-def never(_):
-    """A field whose capability is not negotiated. Ignoring it would change the rest (§4.3)."""
-    raise Malformed("nobody agreed on this field")
-
-
 def listed(check, least=1, most=None):
     def check_list(v):
         if not isinstance(v, list) or len(v) < least or most is not None and len(v) > most:

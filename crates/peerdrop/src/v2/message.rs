@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::frame::code;
 use super::{
     Accept, Cancel, Complete, Decline, DeliveryCheck, DeliveryStatus, Fetch, Hello, Offer, Pair,
-    PakeConfirm, PakeShare, Pause, Profile, Progress, capability,
+    PakeConfirm, PakeShare, Pause, Profile, Progress, RangeRequest, capability,
 };
 use crate::wire::{MAX_INTEGER, valid_id};
 
@@ -24,6 +24,7 @@ pub enum Message {
     Accept(Accept),
     Decline(Decline),
     Progress(Progress),
+    RangeRequest(RangeRequest),
     Pause(Pause),
     Cancel(Cancel),
     Complete(Complete),
@@ -104,6 +105,11 @@ impl Message {
             _ => false,
         };
         let delivery = matches!(self, Self::DeliveryCheck(_) | Self::DeliveryStatus(_));
+        let ranges = match self {
+            Self::Accept(accept) => accept.items.iter().any(|i| i.ranges.is_some()),
+            Self::RangeRequest(_) => true,
+            _ => false,
+        };
         let pause = match self {
             Self::Pause(_) => true,
             Self::Cancel(cancel) => cancel.item_ids.is_some(),
@@ -113,6 +119,7 @@ impl Message {
             (capability::FETCH, matches!(self, Self::Fetch(_))),
             (capability::PAGED_MANIFEST, paged),
             (capability::DELIVERY, delivery),
+            (capability::BAO_RANGES, ranges),
             (capability::PAUSE, pause),
         ];
         let needs = needs.iter().filter(|(_, needed)| *needed);
@@ -130,6 +137,7 @@ impl Message {
             Self::Accept(accept) => accept.valid(),
             Self::Decline(decline) => decline.valid(),
             Self::Progress(progress) => progress.valid(),
+            Self::RangeRequest(request) => request.valid(),
             Self::Pause(pause) => pause.valid(),
             Self::Cancel(cancel) => cancel.valid(),
             Self::Complete(complete) => complete.valid(),

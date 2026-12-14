@@ -1,156 +1,130 @@
-"""The side that asks for files (§6.9)."""
+"""One file that comes in ranges (§7.4): what is asked for, and what is checked and written."""
 
 import asyncio
-import secrets
-from contextlib import suppress
-from pathlib import Path
+import os
 
 from iroh import iroh_ffi as iroh
 
-from .. import peer as shared
-from ..rules import Declined, Lost, Malformed
-from . import frames, hello, route, token
-from . import link as links
-from .negotiated import NO_ROUTE, Unsupported, greet
-from .receive import Serving
-from .session import Control, Streams, race, refuse_others
+from ..rules import ItemFailed, read_exact
+from . import bao
 
-OTHER = "another_delivery"
+PIECE = 64  # the most groups of one range: 1 MiB
 
 
-async def fetch(
-    peer, link, into, delivery=None, accept_new=False, choose=None, about=shared.ABOUT
-) -> dict:
-    """Takes into the folder `into` what is shared behind `link`, or what `choose` picks of it: an
-    async function of the offer that returns True, or the ids of the items to take.
-
-    It never raises for what the other peer did. The result holds `items`, `cancelled`, and where
-    they apply `delivery_id`, `declined` and `error`.
-
-    One attempt. The next one into this folder goes on with the delivery of one that did not bring
-    everything, or with `delivery`. If the other peer offers another delivery then, the person may
-    have these files already: the error is `another_delivery` and nothing was taken, until the
-    person says yes with `accept_new`.
-    """
-    into = Path(into).resolve()
-    key = [link.peer, link.token, str(into), "v2"]
-    before = peer.store.read("fetches", key)
-    wanted = delivery or (before[-1]["delivery"] if before else None)
-    out = {"items": [], "cancelled": False}
-    conn = control = streams = others = None
-    closing = frames.DONE
-    try:
-        reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
-        conn = await peer._connect(reachable, frames.ALPN)
-        control, streams = Control(await conn.open_bi()), Streams(conn)
-        others = asyncio.create_task(refuse_others(conn))
-        asking = Serving(peer, conn, control, streams)
-        asking.into, asking.ask = into, choose
-        asking.paired = peer.trust.paired(link.peer)
-        asking.negotiated = await greet(conn, control, hello.ours(about, peer.route_policy))
-        asking.limits = asking.negotiated.limits
-        control.greeted(asking.negotiated)
-        who, offer = await race(
-            offer=_ask(peer, conn, control, asking.negotiated, link, wanted),
-            cancelled=peer.stopped(asking.paired),
-            timeout=asyncio.sleep(frames.ANSWER),
-        )
-        if who == "cancelled":
-            out["cancelled"] = True
-        elif who == "timeout":
-            out["error"] = who
-        else:
-            await _take(asking, offer, out, key, wanted if not accept_new else None)
-    except Malformed as e:
-        closing, out["error"] = frames.PROTOCOL_ERROR, f"broken protocol: {e}"
-    except Declined as e:
-        out["declined"] = e.reason
-    except (Unsupported, ValueError) as e:
-        out["error"] = str(e)
-    except (Lost, iroh.IrohError):
-        out["error"] = "connection_lost"
-    finally:
-        if others:
-            others.cancel()
-        if streams:
-            streams.drop()
-        if control:
-            control.drop()
-        if conn:
-            conn.close(closing, b"")
-    return out
+def outboard_of(partial):
+    """Where the outboard is. Its name starts as that of the file, so both are pruned together."""
+    return partial.with_name(f"{partial.stem}-tree.part")
 
 
-async def _ask(peer, conn, control, negotiated, link, wanted) -> dict:
-    """Asks for the share, and returns the `offer`, or its first page."""
-    # Before anything is said: without its proof it would be another request (§4.4).
-    if not negotiated.has("fetch"):
-        raise Unsupported("the other peer does not support fetching, so this can't be opened")
-    request = {"type": "fetch", "transfer_id": secrets.token_hex(16)}
-    request |= {"delivery_id": wanted} if wanted else {}
-    if link.token:
-        negotiated.require("token")
-        challenge = negotiated.theirs["challenge"]
-        request["auth"] = token.auth(link.token, challenge, link.peer, peer.id, request)
-    if not await route.reached(conn, route.PAYLOAD_PATH, negotiated.routes.payload_on):
-        raise Unsupported(NO_ROUTE)
-    await control.say(request)
-    while True:
-        message = await control.hear()
-        if message.get("transfer_id") != request["transfer_id"]:
-            raise Malformed("another transfer")
-        if message["type"] == "decline":
-            raise Declined(message["reason"])
-        if message["type"] == "offer" and "auth" not in message and not message.get("page_index"):
-            return message
-        if message["type"] != "progress":  # its person is being asked
-            raise Malformed("not an answer to a fetch")
+class Fetch:
+    def __init__(self, item, partial):
+        self.item, self.partial = item, partial
+        self.outboard_file = outboard_of(partial)
+        self.size, self.root = item["size"], bytes.fromhex(item["blake3"])
+        self.outboard_len = bao.outboard_len(self.size)
+        self.outboard = bytearray(self.outboard_len)
+        self.here = 0  # bytes that were there before, and are right
+        self.over = self.halted = False
+        self._want, self._open, self._running = [], [], 0
+        self._failed = {}  # how often a range failed, by the group where it did
 
+    @staticmethod
+    def can_take(item) -> bool:
+        seekable = item["kind"] == "file" and item.get("seekable", True)
+        return seekable and "blake3" in item and bao.GROUP < item.get("size", 0) <= bao.MOST
 
-async def _take(asking, page, out, key, wanted):
-    """Receives what `page` starts to offer, and notes in `out` how that ended. `wanted`: the only
-    delivery that may come."""
-    peer, transfer = asking.peer, page["transfer_id"]
-    delivery, store = page.get("delivery_id", transfer), peer.store
-    offer, reason = page, None
-    if wanted and delivery != wanted:
-        store.remove("fetches", key)
-        reason, out["error"] = "user_declined", OTHER
-    else:
-        out["delivery_id"] = delivery
-        store.append("fetches", key, {"delivery": delivery})
-        if "manifest" in page:
-            offer, reason = await asking._pages(page)
-        if offer:
-            asking.control.lists = False
-            try:
-                reason = await asking._offer(offer)
-            finally:
-                out["items"] = _ends(asking, offer, delivery)
-                out["cancelled"] = asking.stops.halt() == "cancel"
-                if out["items"] and all(i["status"] in shared.FINAL for i in out["items"]):
-                    store.remove("fetches", key)
-        if not reason:
-            # Neither a result nor a no: the other peer took its offer back.
-            out["cancelled"] = out["cancelled"] or asking.results is None
-            return
-        out["declined"], out["items"] = reason, []
-        if reason == "delivery_conflict":
-            store.remove("fetches", key)
-    await asking.control.say({"type": "decline", "transfer_id": transfer, "reason": reason})
-    await asking.control.finish()
-    with suppress(TimeoutError, Lost, Malformed):  # it must arrive before the connection goes
-        async with asyncio.timeout(5):
-            while True:
-                await asking.control.hear()
+    def look(self, resume):
+        """Finds out what an earlier attempt left, and plans the rest. Only what fits the digest
+        counts: nothing is remembered of which groups are there."""
+        missing = [(0, bao.groups(self.size))]
+        if resume and self.partial.exists() and self.outboard_file.exists():
+            outboard = self.outboard_file.read_bytes()
+            if len(outboard) == self.outboard_len:
+                self.outboard[:] = outboard
+            with open(self.partial, "rb") as f:
 
+                def read(kind, at, length):
+                    if kind == "pair":
+                        return bytes(self.outboard[at : at + length])
+                    f.seek(at)
+                    return f.read(length)
 
-def _ends(asking, offer, delivery) -> list[dict]:
-    """How each item ended, also when the sender could not hear it any more."""
-    ends = {i["id"]: i for i in asking.results or ()}
-    if asking.results is None:
-        known, ends = asking.peer._remembered(asking.from_id, delivery)
-        if not known:
-            return []  # nothing was taken yet
-    missing = {"status": "failed", "reason": "not_received"}
-    return [{"id": i["id"], "path": i["path"], **ends.get(i["id"], missing)} for i in offer["items"]]
+                missing = bao.missing(read, self.root, self.size)
+        self.here = self.size - sum(bao.span(r, self.size)[1] for r in missing)
+        # All may be here, and an `accept` has to ask for something.
+        missing = missing or [(bao.groups(self.size) - 1, bao.groups(self.size))]
+        self._want = [
+            (at, min(at + PIECE, end)) for start, end in missing for at in range(start, end, PIECE)
+        ]
+
+    def first(self) -> list:
+        """For `accept`. The last one, as that shows whether the size is right (§7.5)."""
+        self._open = [self._want.pop()]
+        return list(self._open)
+
+    def more(self) -> list:
+        """What to ask for now."""
+        ranges, self._want = sorted(self._want), []
+        self._open += ranges
+        return ranges
+
+    def arrived(self, header):
+        """The open range that a stream brings, if it is one."""
+        range_ = bao.range_of(header.offset, header.body_len, self.size)
+        if self.over or range_ not in self._open:
+            return None
+        self._open.remove(range_)
+        self._running += 1
+        return range_
+
+    def halt(self):
+        """Takes no more streams: someone paused or cancelled the file."""
+        self._want, self._open, self.halted = [], [], True
+
+    def whole(self) -> bool:
+        return not (self.over or self.halted or self._want or self._open or self._running)
+
+    async def take(self, range_, read, wrote):
+        """Writes what is checked of a range. Returns what `again` needs if it did not all come."""
+        walk, upto, reason = bao.Walk(self.root, self.size, range_), range_[0], None
+        self.partial.touch()
+        try:
+            with open(self.partial, "r+b", buffering=0) as f:
+                while not self.over and (part := walk.next()):
+                    kind, at, length = part
+                    data = await read_exact(read, length)
+                    if not await asyncio.to_thread(walk.take, data):
+                        reason = "hash_mismatch"
+                        break
+                    if kind == "pair":
+                        self.outboard[at : at + length] = data
+                        continue
+                    f.seek(at)
+                    view = memoryview(data)
+                    while view:
+                        view = view[f.write(view) :]
+                    upto += 1
+                    wrote(length)
+            if not reason and not self.over and await read(1):  # it has to end here (§7.5)
+                reason = "not_received"
+        except (EOFError, iroh.IrohError):
+            reason = "not_received"
+        finally:
+            self._running -= 1
+            if not self.over:
+                self.outboard_file.write_bytes(self.outboard)
+        return reason and (range_, upto, reason)
+
+    def again(self, range_, upto, reason):
+        """Wants the rest of a range again, unless it failed there twice."""
+        # With bytes behind its end, a range did not arrive, though all of it came.
+        start = range_[0] if upto == range_[1] else upto
+        self._failed[start] = self._failed.get(start, 0) + 1
+        if self._failed[start] == 2:
+            raise ItemFailed(reason)
+        self._want.append((start, range_[1]))
+
+    def sync(self):
+        with open(self.partial, "r+b") as f:
+            f.truncate(self.size)
+            os.fsync(f.fileno())

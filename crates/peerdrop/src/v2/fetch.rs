@@ -1,291 +1,415 @@
-//! `fetch` (§6.9): the message, and the peer that asks for files.
+//! The files that a receiver takes in ranges (§7.4): what it asks for, and
+//! when a file is whole. `receive` runs the streams.
+//!
+//! Nothing is remembered of which groups are there. An attempt looks at the
+//! disk and believes what fits the digest.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
-use n0_future::boxed::BoxFuture;
-use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use super::pieces::{Claim, Torn, missing, take};
+use super::progress::Board;
+use super::ranges::{self, GROUP, GroupRange, MAX_RANGES, groups, range_of};
+use super::streams::Arrived;
+use super::{AcceptItem, FrameLimits, Limits, RangeRequest};
+use crate::control::{Cancel, Canceller, Meter};
+use crate::parts::PartWriter;
+use crate::receive::Destination;
+use crate::wire::{FailReason, Item, ItemResult};
 
-use super::client::{close, protocol_error};
-use super::frame::optional_object;
-use super::route::is_local;
-use super::serve::{Handled, Serving};
-use super::session::{alone, broken};
-use super::streams::Streams;
-use super::{Auth, Close, Message, Offer, Session, capability};
-use crate::client::FetchOptions;
-use crate::control::{Cancel, Error, Events};
-use crate::receive::{Destination, ReceiveReport};
-use crate::serve::{Accepted, Host, Incoming, PROMPT};
-use crate::state::{State, lock};
-use crate::token::{Operation, Secret, new_id};
-use crate::wire::{DeclineReason, Item, Profile, valid_id};
+/// The least and the most groups of one range: 1 MiB and 64 MiB.
+const PIECE: (u64, u64) = (64, 4096);
 
-/// Asks for the share behind a token, or for what is shared openly.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Fetch {
-    /// Also that of the `offer` that answers it.
-    pub transfer_id: String,
-    /// An earlier delivery to go on with (§9.4).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery_id: Option<String>,
-    /// Covers the answer too, which has none. Never read as a request without
-    /// a proof (§4.3).
-    #[serde(
-        default,
-        deserialize_with = "optional_object",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub auth: Option<Auth>,
+/// One file that comes in ranges.
+struct Fetch<'a> {
+    item: &'a Item,
+    claim: Claim,
+    file: Handle<'a>,
+    /// Not asked for yet, in order.
+    want: Vec<GroupRange>,
+    /// Asked for, and no stream came yet.
+    open: Vec<GroupRange>,
+    running: usize,
+    /// The first groups, which an earlier attempt wrote in order. Their hashes
+    /// hang on those of the rest, so they are checked after it.
+    unchecked: u64,
+    /// This side checks or saves the file, so the sender has nothing to send.
+    busy: bool,
+    /// Someone paused or cancelled the file: nothing new starts.
+    halted: bool,
+    /// How often a range failed, by the group where it did.
+    failed: HashMap<u64, u8>,
+    /// How many ranges fit one message.
+    room: usize,
+    /// For the streams of this file.
+    stop: Canceller,
 }
 
-impl Fetch {
-    pub(crate) fn valid(&self) -> bool {
-        valid_id(&self.transfer_id) && self.delivery_id.as_deref().is_none_or(valid_id)
+/// Opens a file only while something works on it, so that thousands of
+/// accepted files are not all open.
+#[derive(Clone)]
+struct Handle<'a> {
+    to: &'a dyn Destination,
+    open: Arc<tokio::sync::Mutex<Option<Weak<dyn PartWriter>>>>,
+}
+
+impl Handle<'_> {
+    async fn get(&self, item: &Item) -> Option<Arc<dyn PartWriter>> {
+        let mut open = self.open.lock().await;
+        if let Some(file) = open.as_ref().and_then(Weak::upgrade) {
+            return Some(file);
+        }
+        let file = self.to.parts(item, true).await?.file;
+        *open = Some(Arc::downgrade(&file));
+        Some(file)
     }
 }
 
-/// What the app takes of a share, and where to.
-pub type Chosen = Result<(Vec<Item>, Box<dyn Destination>), DeclineReason>;
+/// Work on one file, for [`work`].
+pub(super) struct Job<'a> {
+    item: &'a Item,
+    claim: Claim,
+    file: Handle<'a>,
+    what: Work,
+}
 
-type Choose = Box<dyn FnOnce(Incoming) -> BoxFuture<Chosen> + Send>;
+enum Work {
+    Take(Box<Arrived>, GroupRange, [Cancel; 2]),
+    Check(GroupRange),
+    Commit,
+}
 
-impl Session {
-    /// Asks the other peer for the share behind `token`, or for what it shares
-    /// openly, and takes what `choose` picks.
-    ///
-    /// `state` remembers what came, so that a second attempt brings only the
-    /// rest. If the answer is another delivery than the one asked for, it stops
-    /// with [`Error::DeliveryGone`]: the person may have these files already, and
-    /// says whether to go on with [`FetchOptions::accept_new_delivery`].
-    ///
-    /// If the other peer can't share, or can't check the token, it fails before
-    /// anything is asked for (§4.4).
-    pub async fn fetch(
-        mut self,
-        state: &Arc<State>,
-        token: Option<&Secret>,
-        options: FetchOptions,
-        choose: impl FnOnce(Incoming) -> BoxFuture<Chosen> + Send + 'static,
-    ) -> Result<ReceiveReport, Error> {
-        let conn = self.conn.clone();
-        let fetching = Box::pin(self.fetch_open(state, token, options, Box::new(choose)));
-        match alone(&conn, fetching).await {
-            Ok(report) => {
-                // Unless the file sender ended it first, as it should.
-                match &report.error {
-                    Some(error) if broken(error) => protocol_error(&conn),
-                    _ => conn.close(Close::Done.into(), b""),
-                }
-                Ok(report)
-            }
-            Err(error) => Err(close(&conn, error)),
+pub(super) struct Done {
+    id: String,
+    how: How,
+}
+
+enum How {
+    Took(GroupRange, u64, Result<(), Torn>),
+    Missing(Vec<GroupRange>),
+    Saved(ItemResult),
+}
+
+pub(super) async fn work(job: Job<'_>, meter: &Meter, board: &Board) -> Done {
+    let (item, claim) = (job.item, job.claim);
+    let file = job.file.get(item).await;
+    let how = match (job.what, file) {
+        (Work::Take(arrived, range, stop), Some(file)) => {
+            let (upto, end) = take(*arrived, &*file, claim, range, &stop, meter).await;
+            How::Took(range, upto, end)
         }
+        (Work::Take(_, range, _), None) => {
+            How::Took(range, range.0, Err(Torn::Storage(FailReason::NotSaved)))
+        }
+        (Work::Check(range), Some(file)) => {
+            let hashed = |n| board.hashed(&item.id, claim.1, n);
+            How::Missing(missing(&*file, claim, range, &hashed).await)
+        }
+        (Work::Check(range), None) => How::Missing(vec![range]),
+        (Work::Commit, Some(file)) => How::Saved(file.commit().await),
+        (Work::Commit, None) => How::Saved(ItemResult::failed(&item.id, FailReason::NotSaved)),
+    };
+    Done {
+        id: item.id.clone(),
+        how,
     }
+}
 
-    async fn fetch_open(
-        &mut self,
-        state: &Arc<State>,
-        token: Option<&Secret>,
-        options: FetchOptions,
-        choose: Choose,
-    ) -> Result<ReceiveReport, Error> {
-        let cannot = |_| Error::Unsupported("sharing files this way, so this can't be fetched");
-        let needed = self.negotiated.require(capability::FETCH);
-        needed.map_err(cannot)?;
-        self.ready(token).await?;
-        let peer = self.negotiated.peer().to_string();
-        // Not that of v1, whose deliveries are others.
-        let unfinished = options.carry_on.then(|| {
-            let token = token.map(Secret::id).unwrap_or_default();
-            format!("fetching-v2-{token}-{peer}")
-        });
-        let mut wanted = options.delivery_id.clone();
-        if let (Some(key), None) = (&unfinished, &wanted) {
-            wanted = state.get(key)?;
-        }
-        let transfer_id = new_id();
-        let auth = token.map(|token| self.proof(token, Operation::Fetch, &transfer_id));
-        let fetch = Fetch {
-            auth: auth.transpose()?,
-            delivery_id: wanted.clone(),
+/// What to do after [`Fetches::done`].
+pub(super) enum Next<'a> {
+    Nothing,
+    Work(Job<'a>),
+    /// Nothing of this file runs any more, as [`Fetches::halt`] wanted.
+    Stopped(String),
+    /// The file is over, with its digest if it was saved.
+    Over(ItemResult, Option<blake3::Hash>),
+}
+
+pub(super) struct Fetches<'a> {
+    transfer_id: &'a str,
+    limits: FrameLimits,
+    /// How many streams run at once.
+    streams: u64,
+    files: HashMap<String, Fetch<'a>>,
+    /// Those that may have something to ask for.
+    ready: Vec<String>,
+}
+
+impl<'a> Fetches<'a> {
+    pub(super) fn new(transfer_id: &'a str, limits: &Limits) -> Self {
+        Self {
             transfer_id,
-        };
-        if !fetch.valid() {
-            return Err(Error::Invalid("this is no delivery id".into()));
+            limits: FrameLimits::of(limits),
+            streams: limits.max_concurrent_streams,
+            files: HashMap::new(),
+            ready: Vec::new(),
         }
-        // A person may have to allow it.
-        let offer = tokio::select! {
-            biased;
-            offer = self.answer(&fetch) => offer?,
-            () = options.cancel.cancelled() => return Err(Error::Cancelled),
-            () = n0_future::time::sleep(PROMPT) => return Err(Error::Timeout),
+    }
+
+    /// Plans to take `item` in ranges and puts the first one in `want`, if
+    /// that is the way to get what is missing. `resume` says whether what an
+    /// earlier attempt left may be used; `hashed` hears how much of it was
+    /// checked.
+    pub(super) async fn plan(
+        &mut self,
+        to: &'a dyn Destination,
+        item: &'a Item,
+        resume: bool,
+        want: &mut AcceptItem,
+        hashed: &(dyn Fn(u64) + Sync),
+    ) -> bool {
+        let (Some(size), Some(root)) = (item.size, ranges::root(item.blake3.as_deref())) else {
+            return false;
         };
-        let other = wanted.is_some_and(|id| id != offer.delivery());
-        let host = Choosing {
-            state: state.clone(),
-            choose: Mutex::new(Some(choose)),
-            unfinished,
-            cancel: options.cancel.clone(),
-            events: options.events,
-            asked: AtomicBool::new(false),
-            report: Mutex::default(),
-        };
-        let paths = self.conn.paths();
-        let nearby = paths.iter().any(|path| is_local(path.remote_addr()));
-        let known = AtomicBool::new(true);
-        let mut serving = Serving {
-            conn: &self.conn,
-            control: &mut self.control,
-            streams: Streams::new(&self.conn),
-            me: &self.me,
-            host: &host,
-            known: &known,
-            number: self.number.clone(),
-            nearby: watch::channel(nearby).1,
-            route: &self.ours,
-            fetching: true,
-        };
-        let (reason, error) = if other && !options.accept_new_delivery {
-            host.forget()?;
-            (DeclineReason::UserDeclined, Error::DeliveryGone)
+        if size <= GROUP {
+            return false;
+        }
+        let (claim, all) = ((root, size), groups(size));
+        let old = if resume {
+            to.parts(item, true).await
         } else {
-            let handled = {
-                let running = serving.offered(offer, &self.negotiated, None);
-                tokio::pin!(running);
-                tokio::select! {
-                    biased;
-                    handled = &mut running => handled,
-                    () = options.cancel.cancelled() => {
-                        // From then on the transfer itself hears of it.
-                        if !host.asked.load(Ordering::Relaxed) {
-                            return Err(Error::Cancelled);
-                        }
-                        running.await
-                    }
+            None
+        };
+        let (mut missing, unchecked) = match old {
+            Some(old) if old.outboard && old.len > 0 => {
+                if old.len >= size {
+                    (missing(&*old.file, claim, (0, all), hashed).await, 0)
+                } else {
+                    let there = old.len / GROUP;
+                    (vec![(there, all)], there)
                 }
-            };
-            if let Some(mut report) = lock(&host.report).take() {
-                report.error = report.error.or(handled.err());
-                if report.arrived() {
-                    host.forget()?;
-                }
-                return Ok(report);
             }
-            match handled? {
-                Handled::Declined(_) if host.cancel.is_cancelled() => {
-                    (DeclineReason::UserDeclined, Error::Cancelled)
+            // Only its whole start can be checked (§7.2).
+            Some(old) if old.len > 0 => return false,
+            _ if to.parts(item, false).await.is_none() => return false,
+            _ => (vec![(0, all)], 0),
+        };
+        if missing.is_empty() {
+            // All is here, and a request has to ask for something.
+            missing.push((all - 1, all));
+        }
+        let mut pieces = self.cut(&missing, all);
+        // The size is only a claim until the last group is checked (§7.5).
+        let first = match pieces.last() {
+            Some(last) if last.1 == all => pieces.len() - 1,
+            _ => 0,
+        };
+        let open = vec![pieces.remove(first)];
+        want.ranges = Some(open.clone());
+        let fetch = Fetch {
+            item,
+            claim,
+            file: Handle {
+                to,
+                open: Arc::default(),
+            },
+            want: pieces,
+            open,
+            running: 0,
+            unchecked,
+            busy: false,
+            halted: false,
+            failed: HashMap::new(),
+            room: RangeRequest::room(self.transfer_id, &item.id, all, self.limits),
+            stop: Canceller::default(),
+        };
+        self.files.insert(item.id.clone(), fetch);
+        self.ready.push(item.id.clone());
+        true
+    }
+
+    /// Cuts ranges so that as many streams as may run share the work, and
+    /// group `all - 1` comes by itself.
+    fn cut(&self, missing: &[GroupRange], all: u64) -> Vec<GroupRange> {
+        let total: u64 = missing.iter().map(|(start, end)| end - start).sum();
+        let piece = total.div_ceil(self.streams.max(1));
+        let piece = piece.clamp(PIECE.0, PIECE.1);
+        let mut pieces = Vec::new();
+        for &(mut start, end) in missing {
+            let last = if end == all { end - 1 } else { end };
+            while start < last {
+                let to = last.min(start + piece);
+                pieces.push((start, to));
+                start = to;
+            }
+            if start < end {
+                pieces.push((start, end));
+            }
+        }
+        pieces
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.is_empty()
+    }
+
+    /// Starts nothing more of a file that was paused or cancelled. Returns
+    /// whether it is over with that: otherwise [`Fetches::done`] says when, or
+    /// the file is being given its name and is saved.
+    pub(super) fn halt(&mut self, id: &str) -> bool {
+        let Some(fetch) = self.files.get_mut(id) else {
+            return false;
+        };
+        fetch.halted = true;
+        fetch.want.clear();
+        fetch.open.clear();
+        let idle = fetch.running == 0 && !fetch.busy;
+        if idle {
+            self.files.remove(id);
+        }
+        idle
+    }
+
+    /// Whether this side works on a file that the sender waits for.
+    pub(super) fn busy(&self) -> bool {
+        self.files.values().any(|fetch| fetch.busy)
+    }
+
+    /// The bytes that are still to come.
+    pub(super) fn missing(&self) -> u64 {
+        let bytes = self.files.values().flat_map(|fetch| {
+            let ranges = fetch.want.iter().chain(&fetch.open);
+            ranges.map(|range| ranges::span(*range, fetch.claim.1).1)
+        });
+        bytes.sum()
+    }
+
+    /// What to ask for now. No item has more than [`MAX_RANGES`] open, and the
+    /// next ones are asked for in good time.
+    pub(super) fn ask(&mut self) -> Vec<RangeRequest> {
+        let mut requests = Vec::new();
+        for id in std::mem::take(&mut self.ready) {
+            let Some(fetch) = self.files.get_mut(&id) else {
+                continue;
+            };
+            loop {
+                let open = fetch.open.len() + fetch.running;
+                if fetch.want.is_empty() || open > MAX_RANGES / 2 {
+                    break;
                 }
-                Handled::Declined(reason) => {
-                    if reason == DeclineReason::DeliveryConflict {
-                        host.forget()?;
-                    }
-                    (reason, Error::Declined(reason))
-                }
-                // The file sender took its offer back.
-                Handled::Over => return Err(Error::Cancelled),
-                Handled::Lost | Handled::Refused => {
-                    let why = self.conn.close_reason();
-                    let gone = || Error::Connection("the other peer hung up".into());
-                    return Err(why.map_or_else(gone, Error::connection));
+                let most = fetch.room.min(MAX_RANGES - open);
+                let ranges: Vec<_> = fetch.want.drain(..fetch.want.len().min(most)).collect();
+                fetch.open.extend(&ranges);
+                requests.push(RangeRequest {
+                    transfer_id: self.transfer_id.to_owned(),
+                    item_id: id.clone(),
+                    ranges,
+                });
+            }
+        }
+        requests
+    }
+
+    /// The work for a stream, or the stream itself if it fits no open range.
+    /// `all` stops every stream of the transfer.
+    pub(super) fn arrived(
+        &mut self,
+        arrived: Arrived,
+        all: Cancel,
+    ) -> Result<Job<'a>, Box<Arrived>> {
+        let header = &arrived.header;
+        let fetch = self.files.get_mut(&header.item_id);
+        let found = fetch.and_then(|fetch| {
+            let range = range_of(header.offset, header.body_len, fetch.claim.1)?;
+            let at = fetch.open.iter().position(|open| *open == range)?;
+            fetch.open.swap_remove(at);
+            fetch.running += 1;
+            Some((fetch, range))
+        });
+        let arrived = Box::new(arrived);
+        let Some((fetch, range)) = found else {
+            return Err(arrived);
+        };
+        let stop = [fetch.stop.token(), all];
+        Ok(fetch.job(Work::Take(arrived, range, stop)))
+    }
+
+    pub(super) fn done(&mut self, done: Done) -> Next<'a> {
+        self.ready.push(done.id.clone());
+        // It may have been given up meanwhile.
+        let Some(fetch) = self.files.get_mut(&done.id) else {
+            return Next::Nothing;
+        };
+        if fetch.halted && !matches!(done.how, How::Saved(_)) {
+            fetch.running = fetch.running.saturating_sub(1);
+            if fetch.running > 0 {
+                return Next::Nothing;
+            }
+            self.files.remove(&done.id);
+            return Next::Stopped(done.id);
+        }
+        let give_up = match done.how {
+            How::Saved(mut result) => {
+                let digest = result.arrived().then_some(fetch.claim.0);
+                self.files.remove(&done.id);
+                result.id = done.id;
+                return Next::Over(result, digest);
+            }
+            How::Missing(missing) => {
+                let pieces = self.cut(&missing, u64::MAX);
+                let Some(fetch) = self.files.get_mut(&done.id) else {
+                    return Next::Nothing;
+                };
+                fetch.want = pieces;
+                fetch.busy = false;
+                return fetch.next();
+            }
+            How::Took(range, upto, end) => {
+                fetch.running -= 1;
+                match end {
+                    Ok(()) => None,
+                    Err(Torn::Stopped) => return Next::Nothing,
+                    Err(Torn::Storage(reason)) => Some(reason),
+                    Err(torn) => fetch.again(range, upto, torn),
                 }
             }
         };
-        serving.decline(Some(fetch.transfer_id), reason).await?;
-        // It must arrive before the connection goes.
-        self.control.finish();
-        let heard = async { while self.control.hear_short().await.is_ok() {} };
-        let _ = n0_future::time::timeout(Duration::from_secs(5), heard).await;
-        Err(error)
+        let Some(reason) = give_up else {
+            return fetch.next();
+        };
+        // What was checked stays for another attempt.
+        fetch.stop.cancel();
+        self.files.remove(&done.id);
+        Next::Over(ItemResult::failed(&done.id, reason), None)
     }
+}
 
-    /// The `offer`, or its first page, that answers `fetch`.
-    async fn answer(&mut self, fetch: &Fetch) -> Result<Offer, Error> {
-        self.control.say(&Message::Fetch(fetch.clone())).await?;
-        let id = &fetch.transfer_id;
-        loop {
-            match self.control.hear().await? {
-                Message::Offer(offer)
-                    if offer.transfer_id == *id
-                        && offer.auth.is_none()
-                        && offer.page_index.unwrap_or(0) == 0 =>
-                {
-                    return Ok(offer);
-                }
-                Message::Decline(d) if d.transfer_id.as_ref() == Some(id) => {
-                    return Err(Error::Declined(d.reason));
-                }
-                // Its person is being asked.
-                Message::Progress(p) if p.transfer_id == *id => {}
-                _ => return Err(Error::Unexpected),
-            }
+impl<'a> Fetch<'a> {
+    fn job(&self, what: Work) -> Job<'a> {
+        Job {
+            item: self.item,
+            claim: self.claim,
+            file: self.file.clone(),
+            what,
         }
     }
-}
 
-/// The app of a peer that fetches, as the receiver of any offer sees it.
-struct Choosing {
-    state: Arc<State>,
-    choose: Mutex<Option<Choose>>,
-    /// Where the delivery is remembered until it is whole.
-    unfinished: Option<String>,
-    cancel: Cancel,
-    events: Events,
-    /// Whether the app was asked, or heard the end. Before that nothing has to
-    /// be put in order.
-    asked: AtomicBool,
-    report: Mutex<Option<ReceiveReport>>,
-}
-
-impl Choosing {
-    fn forget(&self) -> Result<(), Error> {
-        if let Some(key) = &self.unfinished {
-            self.state.storage().remove(key)?;
+    /// Wants what is missing of a range again, unless it failed there twice.
+    fn again(&mut self, range: GroupRange, upto: u64, torn: Torn) -> Option<FailReason> {
+        // With bytes behind it, a range did not arrive, though all of it came.
+        let from = if upto == range.1 { range.0 } else { upto };
+        let failures = self.failed.entry(from).or_default();
+        *failures += 1;
+        if *failures >= 2 {
+            return Some(match torn {
+                Torn::Differs => FailReason::HashMismatch,
+                _ => FailReason::NotReceived,
+            });
         }
-        Ok(())
-    }
-}
-
-impl Host for Choosing {
-    fn state(&self) -> &Arc<State> {
-        &self.state
-    }
-
-    fn profile(&self, _: &str, _: bool) -> Option<Profile> {
+        let at = self.want.partition_point(|want| want.0 < from);
+        self.want.insert(at, (from, range.1));
         None
     }
 
-    fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
-        self.asked.store(true, Ordering::Relaxed);
-        let choose = lock(&self.choose).take();
-        let (state, unfinished) = (self.state.clone(), self.unfinished.clone());
-        let (cancel, events) = (self.cancel.clone(), self.events.clone());
-        Box::pin(async move {
-            let choose = choose.ok_or(DeclineReason::Internal)?;
-            let delivery = offer.delivery_id.clone();
-            let (items, destination) = tokio::select! {
-                biased;
-                () = cancel.cancelled() => return Err(DeclineReason::UserDeclined),
-                chosen = choose(offer) => chosen?,
-            };
-            // Kept before the first byte, so a crash loses nothing.
-            if let Some(key) = &unfinished {
-                let put = state.put(key, &delivery);
-                put.map_err(|_| DeclineReason::Internal)?;
-            }
-            Ok(Accepted {
-                items: Some(items.into_iter().map(|item| item.id).collect()),
-                destination,
-                cancel,
-                events,
-            })
-        })
-    }
-
-    fn received(&self, report: ReceiveReport) {
-        self.asked.store(true, Ordering::Relaxed);
-        *lock(&self.report) = Some(report);
+    /// Once every range arrived: checks what was here before, then saves.
+    fn next(&mut self) -> Next<'a> {
+        if !self.want.is_empty() || !self.open.is_empty() || self.running > 0 {
+            return Next::Nothing;
+        }
+        self.busy = true;
+        match std::mem::take(&mut self.unchecked) {
+            0 => Next::Work(self.job(Work::Commit)),
+            there => Next::Work(self.job(Work::Check((0, there)))),
+        }
     }
 }

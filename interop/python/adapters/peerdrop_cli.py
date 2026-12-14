@@ -67,9 +67,11 @@ class Adapter:
             raise Unsupported("`peerdrop approve` takes an offer as a whole")
         await self.command("approve" if accept else "decline", question)
 
-    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels):
+    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels, digests):
         if not labels:
             raise Unsupported("`peerdrop send` has no meeting by code, so it always names itself")
+        if digests:
+            raise Unsupported("`peerdrop send` gives a digest only to a file that it sent before")
         if pipe and paths:
             raise Unsupported("`peerdrop send` takes a pipe or files, not both")
         link = Path(self.home).with_name("kit.link")

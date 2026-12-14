@@ -43,24 +43,18 @@ fn needs(message: &Value) -> Vec<&'static str> {
     let kind = text(message, "type");
     let paged = kind == "manifest_ack" || !message["page_index"].is_null();
     let delivery = ["delivery_check", "delivery_status"].contains(&kind);
+    let mut items = message["items"].as_array().into_iter().flatten();
+    let ranges = kind == "range_request" || items.any(|item| !item["ranges"].is_null());
     let pause = kind == "pause" || !message["item_ids"].is_null();
     let needs = [
         ("fetch", kind == "fetch"),
         ("paged_manifest", paged),
         ("delivery", delivery),
+        ("bao_ranges", ranges),
         ("pause", pause),
     ];
     let needs = needs.into_iter().filter(|(_, needed)| *needed);
     needs.map(|(name, _)| name).collect()
-}
-
-/// What needs a capability that is not here.
-fn is_not_here(message: &Value) -> bool {
-    let ranges = |items: &Value| {
-        let mut items = items.as_array().into_iter().flatten();
-        items.any(|i| !i["ranges"].is_null())
-    };
-    text(message, "type") == "range_request" || ranges(&message["items"])
 }
 
 /// `message` as it is written again: without `null`s and unknown fields, and
@@ -89,10 +83,6 @@ fn control_messages() {
     for case in list(&all, "valid") {
         let (name, message) = (text(case, "name"), &case["message"]);
         let read = read(&hex(case, "frame_hex"));
-        if is_not_here(message) {
-            assert_eq!(read, Err(WireError::Malformed), "{name}");
-            continue;
-        }
         let read = read.unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(read.needs(), needs(message), "{name}");
         let again = read.frame(FrameLimits::of(&Limits::OURS)).unwrap();

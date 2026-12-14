@@ -28,7 +28,6 @@ CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS, MANIFESTS = (
     for n in ("control", "data", "limits", "paths", "hello", "fingerprints", "routes", "links", "manifests")
 )
 OURS = hello.frame_limits(hello.OURS)
-TYPES = {"range_request"}  # of capabilities that are not here (§4.3)
 
 
 def needs(message) -> list[str]:
@@ -37,8 +36,9 @@ def needs(message) -> list[str]:
     paged = kind == "manifest_ack" or message.get("page_index") is not None
     pause = kind == "pause" or message.get("item_ids") is not None
     delivery = kind.startswith("delivery_")
-    fetch = ["fetch"] * (kind == "fetch")
-    return fetch + ["paged_manifest"] * paged + ["delivery"] * delivery + ["pause"] * pause
+    ranges = kind == "range_request" or any(i.get("ranges") for i in message.get("items") or ())
+    needs = {"fetch": kind == "fetch", "paged_manifest": paged, "delivery": delivery, "bao_ranges": ranges, "pause": pause}
+    return [name for name, needed in needs.items() if needed]
 
 
 def read(frame: bytes, limits=OURS) -> dict:
@@ -60,17 +60,12 @@ def without_nulls(value):
 @cases(CONTROL["valid"])
 def test_valid(case):
     message, frame = case["message"], bytes.fromhex(case["frame_hex"])
-    ranges = any(i.get("ranges") for i in message.get("items") or ())
-    if message["type"] in TYPES or ranges:
-        with pytest.raises(Malformed):
-            read(frame)
-        return
     got = read(frame)
     assert messages.needs(got) == needs(message)
     assert read(frames.encode(got, OURS)) == got
     # Codes and kinds of a later version read as their fallback.
     later = "later" in json.dumps(message) or "unknown" in case["name"]
-    assert later or got == without_nulls(message)
+    assert later or json.loads(json.dumps(got)) == without_nulls(message)
 
 
 @cases(CONTROL["malformed"] + CONTROL["raw"])
@@ -92,7 +87,7 @@ def test_not_negotiated(case):
     if case["result"] == "token_invalid":
         # Known, so that it can be answered: never as an offer without it.
         assert "auth" in parse(case["message"])
-    elif case["capability"] in ("fetch", "paged_manifest", "delivery", "pause"):
+    elif case["capability"] in ("fetch", "paged_manifest", "delivery", "bao_ranges", "pause"):
         # This peer knows it, and `session` refuses it from a peer that does not.
         assert case["capability"] in messages.needs(parse(case["message"]))
     else:

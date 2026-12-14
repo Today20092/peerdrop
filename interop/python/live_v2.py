@@ -4,8 +4,8 @@
 
 Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
 a token that opens its folder, streams that break the rules, a killed process, results in pages,
-spoken codes, and pairing and shares with the `pair` and `share` examples. The own side runs in this process, the other one
-as separate processes. `live.py` has the checks of version 1.
+spoken codes, and pairing and shares with the `pair` and `share` examples. The own side
+runs in this process, the other one as separate processes. `live.py` has the checks of version 1.
 """
 
 import asyncio
@@ -27,7 +27,7 @@ from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import capability, code, frames, hello, route
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
-from peerdrop_py.v2.fetch import fetch
+from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.pair import pair, probe
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
@@ -110,6 +110,11 @@ async def own_dials_the_peer():
         out = await send("approve", pipe=("pipe.bin", pipe))
     good = (into / "pipe.bin").read_bytes() == (live.ALBUM / "a" / "ten.bin").read_bytes()
     check("v2: own -> peer, a length nobody knows", good and ends(out) == {"pipe.bin": "saved"})
+    ranged = live.WORK / "ranged.bin"
+    ranged.write_bytes(os.urandom(100_000))
+    out = await send("approve", paths=[ranged], digests=True)
+    good = (into / "ranged.bin").read_bytes() == ranged.read_bytes() and not out.get("resumed")
+    check("v2: own -> peer, a file in ranges", good and ends(out) == {"ranged.bin": "saved"}, out)
     with open(os.devnull, "rb", buffering=0) as pipe:
         out = await send("approve", pipe=("nothing", pipe))
     good = (into / "nothing").read_bytes() == b"" and ends(out) == {"nothing": "saved"}

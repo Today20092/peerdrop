@@ -1,7 +1,7 @@
 //! The file sender's side of a transfer (§6.2, §7.2, §7.6), whoever
 //! connected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -16,7 +16,9 @@ use super::complete::Known;
 use super::frame::{HASHING, NO_CHANGE, data_deadline};
 use super::manifest;
 use super::paging::Gathered;
+use super::pieces;
 use super::progress::{Board, Told};
+use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
 use super::route::{Ours, Permissions, lost};
 use super::session::{Control, Quiet};
 use super::{
@@ -109,6 +111,7 @@ enum Word {
     Ended(Vec<ItemResult>),
     /// It stopped items, or all, and their results follow.
     Stop(Stop),
+    Ranges(RangeRequest),
 }
 
 /// What became of the items so far.
@@ -390,6 +393,9 @@ impl Run<'_> {
                 Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {
                     told.hear(&progress);
                 }
+                Message::RangeRequest(more) if more.transfer_id == self.offer.transfer_id => {
+                    return Ok(Word::Ranges(more));
+                }
                 stop => return Ok(Word::Stop(Stop::heard(stop, &self.offer)?)),
             }
         }
@@ -408,7 +414,9 @@ impl Run<'_> {
         let files: Vec<(usize, &AcceptItem)> = wanted.collect();
         let total = files.iter().map(|(at, want)| {
             let there = want.offset.unwrap_or(0);
-            items[*at].size.map(|size| size.saturating_sub(there))
+            // The receiver says bit by bit which ranges it lacks.
+            let size = items[*at].size.filter(|_| want.ranges.is_none());
+            size.map(|size| size.saturating_sub(there))
         });
         let total = total.sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
@@ -425,10 +433,22 @@ impl Run<'_> {
         );
         let slots = self.limits.max_concurrent_streams as usize;
         let transfer_id = self.offer.transfer_id.clone();
-        // Each file starts only when its turn comes: there can be very many.
-        let mut files = files.into_iter();
+        // Files that go in ranges: how many are to be sent yet, and whether
+        // all of those before were.
+        let mut ranged: HashMap<String, (usize, usize, bool)> = HashMap::new();
+        // Each file, or range of one, starts only when its turn comes: there
+        // can be very many.
+        let mut turns = VecDeque::new();
+        for (at, want) in files {
+            let Some(ranges) = &want.ranges else {
+                turns.push_back((at, Some(want), None));
+                continue;
+            };
+            turns.extend(ranges.iter().map(|range| (at, None, Some(*range))));
+            ranged.insert(want.id.clone(), (at, ranges.len(), true));
+        }
         let mut jobs = FuturesUnordered::new();
-        let mut sending = true;
+        let (mut sending, mut all_sent) = (true, false);
         let mut ended = 0;
         let mut seen = 0;
         let mut quiet = Quiet::new();
@@ -436,13 +456,13 @@ impl Run<'_> {
         let deadline = sleep(LAST_WORD);
         tokio::pin!(deadline);
         let cancel = self.cancel.clone();
-        let (conn, routes) = (self.conn, self.routes);
-        let lost = lost(conn, self.ours, |path| routes.payload_on(path));
+        let routes = self.routes;
+        let lost = lost(self.conn, self.ours, |path| routes.payload_on(path));
         tokio::pin!(lost);
         let error = loop {
             let stopping = stops.halt();
             while stopping.is_none() && jobs.len() < slots {
-                let Some((at, want)) = files.next() else {
+                let Some((at, want, range)) = turns.pop_front() else {
                     break;
                 };
                 let item = self.offer.items[at].clone();
@@ -455,9 +475,17 @@ impl Run<'_> {
                     board: &board,
                 };
                 jobs.push(async move {
-                    let sent = send_file(conn, transfer_id, &item, want, source, &way).await;
+                    let sent = match (range, want) {
+                        (Some(range), _) => {
+                            send_range(conn, transfer_id, &item, range, source, &way).await
+                        }
+                        (None, Some(want)) => {
+                            send_file(conn, transfer_id, &item, want, source, &way).await
+                        }
+                        (None, None) => Err(NotSent),
+                    };
                     way.board.ended(&item.id);
-                    (item.id, sent.is_ok())
+                    (item.id, range.is_some(), sent.is_ok())
                 });
             }
             tokio::select! {
@@ -468,6 +496,26 @@ impl Run<'_> {
                         ledger.results = results;
                         break None;
                     }
+                    Ok(Word::Ranges(more)) => {
+                        let Some((at, left, _)) = ranged.get_mut(&more.item_id) else {
+                            break Some(Error::Unexpected);
+                        };
+                        // Twice what may be open: an end may still be on its way.
+                        if !ranges::fit(&more.ranges, &self.offer.items[*at])
+                            || *left + more.ranges.len() > 2 * MAX_RANGES
+                        {
+                            break Some(Error::Unexpected);
+                        }
+                        // It crossed the word that stops this file.
+                        if stops.halt_of(&more.item_id).is_some() {
+                            continue;
+                        }
+                        *left += more.ranges.len();
+                        ledger.whole.insert(more.item_id, false);
+                        let more = more.ranges.into_iter();
+                        turns.extend(more.map(|range| (*at, None, Some(range))));
+                        sending = true;
+                    }
                     Ok(Word::Stop(stop)) => {
                         if stop.items.is_none() && stopping.is_none() {
                             deadline.as_mut().reset(Instant::now() + LAST_WORD);
@@ -477,13 +525,21 @@ impl Run<'_> {
                     Err(error) => break Some(error),
                 },
                 done = jobs.next(), if sending => match done {
-                    Some((id, sent)) => {
+                    Some((id, part, mut sent)) => {
                         ended += 1;
+                        if let Some((_, left, good)) = ranged.get_mut(&id).filter(|_| part) {
+                            *left -= 1;
+                            // The receiver asks again for a range that failed.
+                            *good = sent || *left > 0;
+                            sent = *left == 0 && *good;
+                        }
                         ledger.whole.insert(id, sent);
                     }
                     None => {
                         sending = false;
-                        self.events.emit(Event::AllSent);
+                        if !std::mem::replace(&mut all_sent, true) {
+                            self.events.emit(Event::AllSent);
+                        }
                     }
                 },
                 stop = cancel.next(&mut seen), if stopping != Some(Halt::Cancel) => {
@@ -671,6 +727,55 @@ async fn send_file(
         sent = sending => sent,
     };
     // Finished: dropping it now must not reset it.
+    stream.0.take();
+    sent
+}
+
+/// Sends one range of a file that was accepted with ranges (§7.5).
+async fn send_range(
+    conn: &Connection,
+    transfer_id: &str,
+    item: &Item,
+    range: GroupRange,
+    source: Option<Source>,
+    way: &Way<'_>,
+) -> Result<(), NotSent> {
+    let size = item.size.ok_or(NotSent)?;
+    let root = ranges::root(item.blake3.as_deref()).ok_or(NotSent)?;
+    let mut stream = Unfinished(None);
+    let sending = async {
+        let (offset, body_len) = span(range, size);
+        let header = DataHeader {
+            mode: Mode::Range,
+            transfer_id: transfer_id.to_owned(),
+            item_id: item.id.clone(),
+            offset,
+            body_len: Some(body_len),
+        };
+        let opened = conn.open_uni().await.map_err(|_| NotSent)?;
+        let out = stream.0.insert(opened);
+        out.write_all(&header.encode()).await.map_err(|_| NotSent)?;
+        let file = match &source {
+            Some(source) => source.parts().await.map_err(|_| NotSent),
+            None => Err(NotSent),
+        };
+        let sent = match file {
+            Ok(file) => tokio::select! {
+                biased;
+                () = way.skip.halted(&item.id) => Err(NotSent),
+                sent = pieces::send(out, &*file, (root, size), range, way.meter) => sent,
+            },
+            Err(not_sent) => Err(not_sent),
+        };
+        // Also after a source that failed: ended, not reset (§7.6).
+        out.finish().map_err(|_| NotSent)?;
+        sent
+    };
+    let sent = tokio::select! {
+        biased;
+        () = way.stop.halted(&item.id) => return Err(NotSent),
+        sent = sending => sent,
+    };
     stream.0.take();
     sent
 }

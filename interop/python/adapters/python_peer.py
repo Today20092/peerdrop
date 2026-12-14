@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import fetch, identity, link, route, token
+from peerdrop_py.v2 import identity, link, pull, route, token
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
@@ -47,16 +47,16 @@ class Adapter:
         if not answer.done():  # the offer may be gone
             answer.set_result(accept)
 
-    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels):
+    async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels, digests):
         to = rules.Link(peer_id, "push", [], addresses, token)
         pipe = pipe and (pipe["name"], open(pipe["file"], "rb", buffering=0))
-        about = {} if labels else {"about": {}}
+        about = {"digests": digests} | ({} if labels else {"about": {}})
 
         self.run(push(self.peer, to, paths, pipe=pipe, delivery=delivery_id, **about))
 
     async def fetch(self, peer_id, addresses, token, delivery_id):
         link = rules.Link(peer_id, "pull", [], addresses, token)
-        self.run(fetch.fetch(self.peer, link, self.inbox, delivery_id))
+        self.run(pull.fetch(self.peer, link, self.inbox, delivery_id))
 
     def run(self, attempt):
         async def work():
@@ -66,7 +66,7 @@ class Adapter:
                 for i in out["items"]
             }
             event("ended", items=ends, declined=out.get("declined"), cancelled=out["cancelled"],
-                  other_delivery=out.get("error") == fetch.OTHER)  # fmt: skip
+                  other_delivery=out.get("error") == pull.OTHER)  # fmt: skip
 
         self.tasks.append(asyncio.create_task(work()))
 

@@ -22,7 +22,7 @@ Each file holds one part of it:
 | receive | the side that is connected to, and receives |
 | send | the side that connects, and sends |
 | share | §6.9, §8.4 the side that a `fetch` asks for files |
-| fetch | §6.9 the side that asks for them |
+| pull | §6.9 the side that asks for them |
 | token | §8.2, §8.3 proofs; the records and uses of §8.4 are the peer's |
 | code | §11.2 spoken codes, and the limit on guesses |
 | pake | §11.2 SPAKE2 and the number people compare |

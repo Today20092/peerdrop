@@ -8,6 +8,7 @@ use n0_future::boxed::BoxFuture;
 use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::delivery::Allowance;
+use crate::parts::Opened;
 use crate::receive::{Destination, ItemWriter};
 use crate::send::{Source, SourceReader};
 use crate::wire::{DeclineReason, FailReason, Item, ItemResult};
@@ -42,6 +43,11 @@ impl Destination for Counted<'_> {
             };
             Ok(Box::new(counting) as Box<dyn ItemWriter>)
         })
+    }
+
+    // Only a file of known length comes in parts, and that is counted already.
+    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
+        self.inner.parts(item, keep)
     }
 
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
