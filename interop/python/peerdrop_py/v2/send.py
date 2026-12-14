@@ -21,6 +21,7 @@ from .manifest import Gathered, Paged
 from .negotiated import NO_ROUTE, Unsupported, greet
 from .offer import over_a_cap
 from .pause import CROSSING, EVERY, Board, Stop, Stops, Told, heard
+from .persistent import Session, one_of
 from .session import Control, race, refuse_others, stands_still
 
 
@@ -43,6 +44,46 @@ async def push(
     holds the bytes of each item that the receiver had already. With `digests`, the receiver can
     also repair what it has of a file, up to `bao.MOST` bytes, group by group (§7.4).
     """
+    sending = await offering(peer, paths, text, pipe, delivery, digests)
+    conn = control = others = None
+    closing = frames.DONE
+
+    async def work():
+        nonlocal conn, control, others
+        labels = about
+        if code:
+            sending.code, labels = code, {}
+            sending.w = await asyncio.to_thread(
+                pake.password, capability.X_SHORT_CODE, code.text
+            )
+        reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
+        conn = await peer._connect(reachable, frames.ALPN)
+        control = sending.control = Control(await conn.open_bi())
+        negotiated = await sending.greet(conn, labels)
+        if negotiated.has("multi_transfer"):
+            number = sending.number
+            async with one_of(Session(peer, conn, control, negotiated, True, number, False)) as s:
+                await s.run_sending(sending, link.token)
+            return
+        others = asyncio.create_task(refuse_others(conn))
+        await sending.prepare(link.token)
+        await sending.run()
+        await control.finish()
+
+    try:
+        closing = await sending.attempt(work())
+    finally:
+        if others:
+            others.cancel()
+        if control:
+            control.drop()
+        if conn:
+            conn.close(closing, b"")
+    return sending.report()
+
+
+async def offering(peer, paths, text, pipe, delivery, digests) -> "Sending":
+    """A new attempt to send these."""
     items, sources = await asyncio.to_thread(gather, paths, text, pipe)
     if digests:
         await asyncio.to_thread(add_digests, items, sources)
@@ -50,39 +91,7 @@ async def push(
         "type": "offer", "transfer_id": secrets.token_hex(16),
         "delivery_id": delivery or secrets.token_hex(16), "items": items,
     }  # fmt: skip
-    sending = Sending(peer, offer, sources, retry=delivery is not None)
-    conn = others = None
-    closing = frames.DONE
-    try:
-        if code:
-            sending.code, about = code, {}
-            sending.w = await asyncio.to_thread(
-                pake.password, capability.X_SHORT_CODE, code.text
-            )
-        reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
-        conn = await peer._connect(reachable, frames.ALPN)
-        sending.paired = peer.trust.paired(link.peer)
-        sending.conn, sending.control = conn, Control(await conn.open_bi())
-        others = asyncio.create_task(refuse_others(conn))
-        await sending.greet(link, about)
-        await sending.run()
-        await sending.control.finish()
-    except Malformed as e:
-        closing, sending.error = frames.PROTOCOL_ERROR, f"broken protocol: {e}"
-    except Declined as e:
-        sending.declined = e.reason
-    except (Unsupported, ValueError) as e:
-        sending.error = str(e)
-    except (Lost, iroh.IrohError):
-        sending.error = "connection_lost"
-    finally:
-        if others:
-            others.cancel()
-        if sending.control:
-            sending.control.drop()
-        if conn:
-            conn.close(closing, b"")
-    return sending.report()
+    return Sending(peer, offer, sources, retry=delivery is not None)
 
 
 def gather(paths, text, pipe) -> tuple[list[dict], dict]:
@@ -158,28 +167,54 @@ class Sending:
         self.accepts = self.completes = None  # the pages of its answers
         self.writing = False  # whether a frame of the offer is on its way out
 
-    async def greet(self, link, about):
+    async def attempt(self, work) -> int:
+        """Does `work`, and notes why it failed. Returns the code that ends its connection."""
+        try:
+            await work
+        except Malformed as e:
+            self.error = f"broken protocol: {e}"
+            return frames.PROTOCOL_ERROR
+        except Declined as e:
+            self.declined = e.reason
+        except (Unsupported, ValueError) as e:
+            self.error = str(e)
+        except (Lost, iroh.IrohError):
+            self.error = "connection_lost"
+        return frames.DONE
+
+    async def greet(self, conn, about):
         ours = hello.ours(about, self.peer.route_policy)
         if self.code:
             ours = meet.greeting(ours)
-        self.negotiated = await greet(self.conn, self.control, ours)
-        routes = self.negotiated.routes
+        negotiated = await greet(conn, self.control, ours)
         if self.code:
-            self.negotiated.require(capability.X_SHORT_CODE)
-            them, codes = self.negotiated.peer_id, self.peer.codes
+            negotiated.require(capability.X_SHORT_CODE)
+            them, codes = negotiated.peer_id, self.peer.codes
             self.number = await meet.join(
                 self.control, codes, self.peer.id, them, self.code, self.w
             )
-        if link.token:
+        self.control.greeted(negotiated)
+        self.use(conn, negotiated, True)
+        return negotiated
+
+    def use(self, conn, negotiated, initiator):
+        """`initiator`: whether this side connected, which a proof covers (§8.3)."""
+        self.conn, self.negotiated, self.initiator = conn, negotiated, initiator
+        self.paired = self.peer.trust.paired(negotiated.peer_id)
+
+    async def prepare(self, link_token):
+        """Makes the offer fit for `control`. Nothing was sent yet."""
+        if link_token:
             # An offer without its proof would be another request (§4.4).
             self.negotiated.require("token")
             self.offer["auth"] = token.auth(
-                link.token, self.negotiated.theirs["challenge"], self.negotiated.peer_id,
-                self.peer.id, self.offer,
+                link_token, self.negotiated.theirs["challenge"], self.negotiated.peer_id,
+                self.peer.id, self.initiator, await self.control.number(), self.offer,
             )
-        if not await route.reached(self.conn, route.PAYLOAD_PATH, routes.payload_on):
+        if not await route.reached(
+            self.conn, route.PAYLOAD_PATH, self.negotiated.routes.payload_on
+        ):
             raise Unsupported(NO_ROUTE)
-        self.control.greeted(self.negotiated)
         await self.lay_out()
 
     async def lay_out(self):
@@ -232,7 +267,8 @@ class Sending:
     async def _over(self):
         """Returns once what let this go on is gone, or the person cancelled it all."""
         revoked = self.peer._stop(self.token).wait()
-        await race(stopped=self.peer.stopped(self.paired), revoked=revoked)
+        wished = self.wishes.until(lambda: self.wishes.halt() == "cancel")
+        await race(stopped=self.peer.stopped(self.paired), revoked=revoked, wished=wished)
 
     async def _cancel_when_over(self):
         await self._over()

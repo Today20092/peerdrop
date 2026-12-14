@@ -7,7 +7,7 @@ use super::route::{CONTROL_PATH, reached};
 use super::send::{self, Run};
 use super::serve::{Asked, Handled, Serving, Ways};
 use super::session::broken;
-use super::{AcceptItem, Close, Fetch, Item, Negotiated, Offer, from_text};
+use super::{AcceptItem, Close, Fetch, Item, Negotiated, Offer, capability, from_text};
 use crate::control::{Cancel, Canceller, Error, Events, follow, unless};
 use crate::counted::counted_source;
 use crate::delivery::{Key, Reservation, Side};
@@ -146,8 +146,10 @@ impl Serving<'_> {
         if refused {
             return Ok(Handled::Refused);
         }
-        // The file sender ends the session (§4.2).
-        self.conn.close(Close::Done.into(), b"");
+        // The file sender ends a session with one transfer (§4.2).
+        if !negotiated.has(capability::MULTI_TRANSFER) {
+            self.conn.close(Close::Done.into(), b"");
+        }
         Ok(Handled::Over)
     }
 }

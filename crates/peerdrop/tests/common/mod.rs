@@ -13,7 +13,7 @@ use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Files, State};
 use peerdrop::token::{Grant, Policy, Secret, Token};
-use peerdrop::v2::{Chosen, RoutePolicy};
+use peerdrop::v2::{Chosen, Persistent, RoutePolicy};
 use peerdrop::wire::{
     DeclineReason, Frames, Hello, Item, ItemKind, MAX_LIST_MESSAGE, Message, Offer, PROTOCOL,
     Profile,
@@ -59,6 +59,8 @@ pub struct TestHost {
     pub shares_openly: AtomicBool,
     pub shared: Mutex<Vec<SendReport>>,
     pub refused: Mutex<Vec<DeclineReason>>,
+    /// Those that can carry several transfers.
+    pub sessions: Mutex<Vec<Persistent>>,
     reports: mpsc::UnboundedSender<ReceiveReport>,
 }
 
@@ -103,6 +105,10 @@ impl Host for TestHost {
                 events: Events::default(),
             })
         })
+    }
+
+    fn connected(&self, session: Persistent) {
+        self.sessions.lock().unwrap().push(session);
     }
 
     fn short_code(&self) -> bool {
@@ -188,6 +194,7 @@ impl Receiver {
             shares_openly: AtomicBool::default(),
             shared: Mutex::default(),
             refused: Mutex::default(),
+            sessions: Mutex::default(),
             reports: tx,
         });
         let node = Node::start(peer.clone()).await.unwrap();

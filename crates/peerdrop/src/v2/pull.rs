@@ -10,10 +10,10 @@ use tokio::sync::watch;
 
 use super::client::{close, protocol_error};
 use super::frame::optional_object;
+use super::persistent::Hub;
 use super::route::is_local;
 use super::serve::{Handled, Serving};
-use super::session::{alone, broken};
-use super::streams::Streams;
+use super::session::{Control, alone, broken};
 use super::{Auth, Close, Message, Offer, Session, capability};
 use crate::client::FetchOptions;
 use crate::control::{Cancel, Error, Events};
@@ -50,7 +50,7 @@ impl Fetch {
 /// What the app takes of a share, and where to.
 pub type Chosen = Result<(Vec<Item>, Box<dyn Destination>), DeclineReason>;
 
-type Choose = Box<dyn FnOnce(Incoming) -> BoxFuture<Chosen> + Send>;
+pub(super) type Choose = Box<dyn FnOnce(Incoming) -> BoxFuture<Chosen> + Send>;
 
 impl Session {
     /// Asks the other peer for the share behind `token`, or for what it shares
@@ -70,32 +70,48 @@ impl Session {
         options: FetchOptions,
         choose: impl FnOnce(Incoming) -> BoxFuture<Chosen> + Send + 'static,
     ) -> Result<ReceiveReport, Error> {
-        let conn = self.conn.clone();
-        let fetching = Box::pin(self.fetch_open(state, token, options, Box::new(choose)));
-        match alone(&conn, fetching).await {
-            Ok(report) => {
-                // Unless the file sender ended it first, as it should.
-                match &report.error {
-                    Some(error) if broken(error) => protocol_error(&conn),
-                    _ => conn.close(Close::Done.into(), b""),
-                }
-                Ok(report)
-            }
-            Err(error) => Err(close(&conn, error)),
+        if self.hub.persistent() {
+            let session = self.keep_for_one();
+            let report = session.fetch(state, token, options, choose).await;
+            session.end().await;
+            return report;
         }
+        let (hub, control) = (&self.hub, &mut self.control);
+        let fetching = async {
+            hub.can_fetch(token).await?;
+            hub.fetch(control, state, token, options, Box::new(choose))
+                .await
+        };
+        let fetched = alone(&hub.conn, Box::pin(fetching)).await;
+        let report = fetched.map_err(|error| close(&hub.conn, error))?;
+        // Unless the file sender ended it first, as it should.
+        match &report.error {
+            Some(error) if broken(error) => protocol_error(&hub.conn),
+            _ => hub.conn.close(Close::Done.into(), b""),
+        }
+        Ok(report)
+    }
+}
+
+impl Hub {
+    /// Whether the session can do all that a `fetch` needs (§4.4).
+    pub(super) async fn can_fetch(&self, token: Option<&Secret>) -> Result<(), Error> {
+        let cannot = |_| Error::Unsupported("sharing files this way, so this can't be fetched");
+        let needed = self.negotiated.require(capability::FETCH);
+        needed.map_err(cannot)?;
+        self.ready(token).await
     }
 
-    async fn fetch_open(
-        &mut self,
+    /// Asks for a share on `control`, and takes what `choose` picks. The caller
+    /// ends the operation.
+    pub(super) async fn fetch(
+        &self,
+        control: &mut Control,
         state: &Arc<State>,
         token: Option<&Secret>,
         options: FetchOptions,
         choose: Choose,
     ) -> Result<ReceiveReport, Error> {
-        let cannot = |_| Error::Unsupported("sharing files this way, so this can't be fetched");
-        let needed = self.negotiated.require(capability::FETCH);
-        needed.map_err(cannot)?;
-        self.ready(token).await?;
         let peer = self.negotiated.peer().to_string();
         // Not that of v1, whose deliveries are others.
         let unfinished = options.carry_on.then(|| {
@@ -107,7 +123,10 @@ impl Session {
             wanted = state.get(key)?;
         }
         let transfer_id = new_id();
-        let auth = token.map(|token| self.proof(token, Operation::Fetch, &transfer_id));
+        self.claim(&transfer_id);
+        let stream = control.number();
+        let proof = |token| self.proof(token, Operation::Fetch, stream, &transfer_id);
+        let auth = token.map(proof);
         let fetch = Fetch {
             auth: auth.transpose()?,
             delivery_id: wanted.clone(),
@@ -119,7 +138,7 @@ impl Session {
         // A person may have to allow it.
         let offer = tokio::select! {
             biased;
-            offer = self.answer(&fetch) => offer?,
+            offer = answer(control, &fetch) => offer?,
             () = options.cancel.cancelled() => return Err(Error::Cancelled),
             () = n0_future::time::sleep(PROMPT) => return Err(Error::Timeout),
         };
@@ -138,8 +157,8 @@ impl Session {
         let known = AtomicBool::new(true);
         let mut serving = Serving {
             conn: &self.conn,
-            control: &mut self.control,
-            streams: Streams::new(&self.conn),
+            control,
+            streams: self.streams(&fetch.transfer_id),
             me: &self.me,
             host: &host,
             known: &known,
@@ -147,6 +166,7 @@ impl Session {
             nearby: watch::channel(nearby).1,
             route: &self.ours,
             fetching: true,
+            initiator: self.initiator,
         };
         let (reason, error) = if other && !options.accept_new_delivery {
             host.forget()?;
@@ -194,33 +214,34 @@ impl Session {
             }
         };
         serving.decline(Some(fetch.transfer_id), reason).await?;
-        // It must arrive before the connection goes.
-        self.control.finish();
-        let heard = async { while self.control.hear_short().await.is_ok() {} };
-        let _ = n0_future::time::timeout(Duration::from_secs(5), heard).await;
+        if !self.persistent() {
+            // It must arrive before the connection goes.
+            control.finish();
+            let _ = n0_future::time::timeout(Duration::from_secs(5), control.drained()).await;
+        }
         Err(error)
     }
+}
 
-    /// The `offer`, or its first page, that answers `fetch`.
-    async fn answer(&mut self, fetch: &Fetch) -> Result<Offer, Error> {
-        self.control.say(&Message::Fetch(fetch.clone())).await?;
-        let id = &fetch.transfer_id;
-        loop {
-            match self.control.hear().await? {
-                Message::Offer(offer)
-                    if offer.transfer_id == *id
-                        && offer.auth.is_none()
-                        && offer.page_index.unwrap_or(0) == 0 =>
-                {
-                    return Ok(offer);
-                }
-                Message::Decline(d) if d.transfer_id.as_ref() == Some(id) => {
-                    return Err(Error::Declined(d.reason));
-                }
-                // Its person is being asked.
-                Message::Progress(p) if p.transfer_id == *id => {}
-                _ => return Err(Error::Unexpected),
+/// The `offer`, or its first page, that answers `fetch`.
+async fn answer(control: &mut Control, fetch: &Fetch) -> Result<Offer, Error> {
+    control.say(&Message::Fetch(fetch.clone())).await?;
+    let id = &fetch.transfer_id;
+    loop {
+        match control.hear().await? {
+            Message::Offer(offer)
+                if offer.transfer_id == *id
+                    && offer.auth.is_none()
+                    && offer.page_index.unwrap_or(0) == 0 =>
+            {
+                return Ok(offer);
             }
+            Message::Decline(d) if d.transfer_id.as_ref() == Some(id) => {
+                return Err(Error::Declined(d.reason));
+            }
+            // Its person is being asked.
+            Message::Progress(p) if p.transfer_id == *id => {}
+            _ => return Err(Error::Unexpected),
         }
     }
 }

@@ -27,6 +27,7 @@ from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import capability, code, frames, hello, route
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
+from peerdrop_py.v2.persistent import connect
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.pair import pair, probe
 from peerdrop_py.v2.send import push
@@ -148,6 +149,7 @@ async def own_dials_the_peer():
     good = ends(out) == {"by-token.txt": "saved"} and len(person.questions()) == asked
     good = good and (into / "by-token.txt").read_text() == "from own"
     check("v2: own -> peer, a token opens its folder", good, out)
+    await side_by_side(me, link, person, into)
     before = digests(into)
 
     await break_the_rules(me, link, person)
@@ -156,11 +158,36 @@ async def own_dials_the_peer():
     serve.stop()
 
 
+async def side_by_side(me, link, person, into):
+    """More transfers over one connection, while the first one still runs."""
+    reader, writer = os.pipe()
+    session = await connect(me, link)
+    with open(reader, "rb", buffering=0) as pipe:
+        first = asyncio.create_task(session.push(pipe=("slow", pipe)))
+        await person.says("approve", first)
+        outs = []
+        for number in range(2):
+            more = asyncio.create_task(session.push(text=f"more {number}"))
+            await person.says("approve", more)
+            outs.append(await more)
+        good = not first.done() and [ends(out) for out in outs] == [{"message.txt": "saved"}] * 2
+        check("v2: own -> peer, more while a transfer runs", good, outs)
+        os.write(writer, b"at last")
+        os.close(writer)
+        out = await first
+    good = ends(out) == {"slow": "saved"} and (into / "slow").read_bytes() == b"at last"
+    check("v2: own -> peer, and the first one ends too", good, out)
+    await session.end()
+
+
 async def break_the_rules(me, link, person):
     async def attempt(what, want, stream=None, raw=b"", **greeting):
         conn = await me._connect(link, frames.ALPN)
         control = Control(await conn.open_bi())
-        await control.say(hello.ours() | greeting)
+        mine = hello.ours()
+        # One transfer, on this stream, as with a peer that knows no more than that.
+        mine["capabilities"] = [c for c in mine["capabilities"] if c != "multi_transfer"]
+        await control.say(mine | greeting)
         got = None
         with suppress(rules.Lost):
             await control.hear(10)

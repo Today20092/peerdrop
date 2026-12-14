@@ -12,7 +12,7 @@ pub const DELIVERY: &str = "delivery";
 /// either role. Say `true` only once all of its section is kept.
 pub const REGISTRY: [(&str, bool); 7] = [
     // §4.2
-    (MULTI_TRANSFER, false),
+    (MULTI_TRANSFER, true),
     // §6.6, §6.7
     (PAUSE, true),
     // §7.4, §7.5

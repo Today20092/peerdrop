@@ -68,7 +68,7 @@ A reliable, ordered, encrypted stream transport that proves both peers' identiti
 - **`peer_id`:** the `EndpointId`, a 32-byte Ed25519 public key, as 64 lowercase hex characters.
 - **ALPN:** `/peerdrop/2`. A peer that also speaks another version offers both names. There is no downgrade inside a connection.
 - **Streams:** control streams are QUIC bidirectional streams, data streams are QUIC unidirectional streams on the same connection.
-- **Flow control:** a receiver SHOULD give one stream at most 2 MiB of window. Current QUIC stacks end the connection when one stream has more than 1,024 gaps.
+- **Flow control:** a receiver SHOULD give one stream at most 2 MiB of window. With `multi_transfer`, the window of the connection SHOULD hold those of all the data streams that the limits allow at once, or a file that waits for a slow disk stops the transfers beside it. Current QUIC stacks end the connection when one stream has more than 1,024 gaps.
 - **Opening a stream sends nothing.** The other side sees a stream once its first byte arrives, so the opener always speaks first.
 
 ## 3. Control messages
@@ -190,11 +190,15 @@ A session runs in one of two ways. Both peers know which after the two `hello`s.
 
 **Persistent** (`multi_transfer` is in both lists):
 
-1. Control stream 0 carries the two `hello`s and then nothing. It stays open as long as the session. A further message on it is malformed.
-2. Either peer starts an operation by opening a new control stream. Its first message is `offer`, `fetch` or `delivery_check`. One stream carries **one** operation, also when it is declined. Then both sides finish the stream.
-3. Each peer has at most effective `max_concurrent_transfers` unfinished operations that **it** opened. More than that is a protocol error on the new stream.
-4. A peer that wants to end the session finishes its side of stream 0. It starts nothing new after that. The other does the same. When both sides are finished and no operation runs, the initiator closes with code `0`.
+1. Control stream 0 carries the two `hello`s, then the messages of an experiment of §11 if one runs, and then nothing. It stays open as long as the session. A further message on it is malformed.
+2. Either peer starts an operation by opening a new control stream. Its first message is `offer`, `fetch` or `delivery_check`. One stream carries **one** operation, also when it is declined. Then both sides finish the stream, and nobody closes the connection.
+3. Each peer has at most effective `max_concurrent_transfers` unfinished operations that **it** opened. More than that is a protocol error on the new stream. An operation is unfinished until its opener has read the end of the other side's stream. So the other side counts it as over **before** it finishes, and the opener waits for that end before it opens one in its place.
+4. A peer that wants to end the session starts nothing new, waits until the operations that it opened are over, and finishes its side of stream 0. The other does the same when it reads that end. A peer that is ending the session, or that takes nothing over it, answers an operation that still comes with `decline` and `"busy"`. When both sides are finished and no operation runs, the initiator closes with code `0`. It need not wait longer than 5 s for the other side's end once nothing runs.
 5. Losing one control stream ends only its transfer. Losing stream 0, or the connection, ends them all.
+
+**More files while a transfer runs** go in another `offer`, on a control stream of their own. That is a transfer like any other: it needs its own answer and its own proof (§8.3), and has its own `delivery_id` and results. Nothing on the wire ties it to the first one. An app that shows them as one group does that by itself.
+
+**One transfer must not hold up another.** A receiver hands each data stream to its transfer (§7.1) without waiting for that transfer to read it, and gives the connection a window that holds the window of every data stream that may be open (§2.2).
 
 In both ways, an operation's opener keeps its sending side open until the operation ends. A control stream that ends earlier is a lost connection for that transfer.
 
@@ -636,7 +640,7 @@ The other peer checks `auth`, or finds what it shares openly, and answers with a
 
 - `delivery_id` is optional and continues an earlier delivery (§9.4). The `offer` then names that delivery, or a new one if the sender does not know it, or if any item was changed, added or removed. A token pays for a new one again (§8.4). The sender remembers a delivery from its `offer` on, not only from `accept`, so that a lost `offer` can be made again. A receiver that asked for one delivery and is offered another MUST ask its person, because it may already have these files. Until the person agrees, it answers with `decline` and `"user_declined"`, and takes nothing.
 - The proof in `fetch` covers the `offer` that answers it. That `offer` has no `auth`; one that has it is malformed.
-- A receiver that gives up before the `offer` closes the connection with code 0. There is no transfer yet that a `cancel` could name.
+- A receiver that gives up before the `offer` has no transfer yet that a `cancel` could name. In a single session it closes the connection with code `0`. In a persistent one it finishes its side of this control stream, and the rest of the session goes on. The other side then drops the request, and what it asked its person, and finishes its side too. An `offer` that crossed is one that nobody answered.
 - After a `decline` from either side, the receiver may send another `fetch`, with a new `transfer_id` and a new proof.
 - **If you know v1:** text has no field of its own in an `offer`, so a shared text is offered as a small file. A use is spent on `accept`, not on the `offer`, and `max_total_bytes` counts only the items that the receiver accepts. A delivery belongs to the share, so two tokens of one share go on with each other's deliveries for the same holder.
 

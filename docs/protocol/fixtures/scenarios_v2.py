@@ -42,7 +42,8 @@ LIMITS = {
 }
 # `null`: the field is absent.
 NO_LABELS = dict.fromkeys(("app", "app_version", "device_name", "device_kind"))
-RICH = ["multi_transfer", "pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery", "x-preview", "later"]
+# Without `multi_transfer`: these are sessions with one transfer, on control stream 0.
+RICH = ["pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery", "x-preview", "later"]
 PROOF = {"token_id": "0011223344556677", "mac": "ab" * 32}
 EMPTY = {"text": ""}
 A = file("1", "a.txt")
@@ -55,11 +56,12 @@ DONE = closed(code=0)
 scenarios = []
 
 
+def flat(steps):
+    return [s for step in steps for s in (flat(step) if isinstance(step, list) else [step])]
+
+
 def scenario(name, role, rule, steps, **setup):
-    flat = []
-    for step in steps:
-        flat.extend(step if isinstance(step, list) else [step])
-    scenarios.append({"name": name, "role": role, "rule": rule, "setup": setup, "steps": flat})
+    scenarios.append({"name": name, "role": role, "rule": rule, "setup": setup, "steps": flat(steps)})
 
 
 def acceptor(name, rule, *steps, **setup):
@@ -86,7 +88,7 @@ def pushes(**limits):
 def hello(caps=(), limits=None, policy="auto", on="a", **more):
     """As a richer peer, which needs a challenge and one more limit, when `caps` says so."""
     more |= {"challenge": "5f" * 32} if "token" in caps else {}
-    limits = LIMITS | (limits or {}) | ({"max_concurrent_transfers": 4} if "multi_transfer" in caps else {})
+    limits = LIMITS | ({"max_concurrent_transfers": 4} if "multi_transfer" in caps else {}) | (limits or {})
     return say("hello", on, **({"protocol": 2} | more), capabilities=list(caps), limits=limits, route_policy=policy)
 
 
@@ -790,7 +792,7 @@ def puller(name, rule, *steps):
 GOT = [accept("1", t="$t"), stream("1", t="$t"), complete(t="$t", _1="saved"), hang_up()]
 puller("a_fetch_by_token", "§6.9", fetches(*ASKS), fetched(), offer(A, t="$t", **D), GOT, IN_A, report("saved"))
 puller("a_fetch_of_an_open_share", "§6.9", fetches(*ASKS, token=None), fetched(auth=False), offer(A, t="$t"), GOT, IN_A, report("saved"))
-puller("a_fetch_that_waits_for_a_person", "§6.9", fetches(*RICH[1:]), fetched(), say("progress", transfer_id="$t", phase="waiting_consent"), offer(A, t="$t", **D), GOT, IN_A, report("saved"))
+puller("a_fetch_that_waits_for_a_person", "§6.9", fetches(*RICH), fetched(), say("progress", transfer_id="$t", phase="waiting_consent"), offer(A, t="$t", **D), GOT, IN_A, report("saved"))
 puller("a_fetch_that_is_declined", "§6.9", fetches(*ASKS), fetched(), say("decline", transfer_id="$t", reason="token_used_up"), DONE, {"report": {"items": {}, "declined": "token_used_up"}})
 NOTHING_ASKED = [DONE, {"report": {"items": {}}}]
 puller("a_peer_without_fetch_is_not_asked", "§4.4", fetches("token"), NOTHING_ASKED)
@@ -821,5 +823,104 @@ for name, answer in [
     puller(f"an_answer_to_a_fetch_{name}", "§6.9", fetches(*ASKS, *PAGED), fetched(), answer, BROKEN, {"report": {"items": {}}}, NOTHING)
 q = paged(A, B, t="$t")
 puller("a_fetch_is_answered_in_pages", "§6.9", fetches(*ASKS, *PAGED), fetched(), q[0], ack(0, 1, "$t"), q[1], ack(1, 2, "$t"), in_pages("accept", [A, B], [want("1", "2")], t="$t"), stream("1", t="$t"), stream("2", t="$t"), in_pages("complete", [A, B], [saved("1", "2")], t="$t"), hang_up(), files(**{"a.txt": TEXT, "b.txt": TEXT}), {"report": {"items": {"a.txt": "saved", "b.txt": "saved"}}})
+
+# --- Several transfers over one connection (§4.2)
+
+MANY = ["multi_transfer"]
+TOO_MANY = {"broken": 1}
+
+
+def opens(n):
+    """The script starts an operation: on `a/1`, and so on."""
+    return {"on": f"a/{n}", "operation": "opens"}
+
+
+def send(n, *items, **more):
+    return [opens(n), offer(*items, t=f"t{n}", on=f"a/{n}", **more)]
+
+
+def takes(n, *ids):
+    return accept(*ids, t=f"t{n}", on=f"a/{n}")
+
+
+def data(n, item, content=TEXT, **more):
+    return stream(item, content, t=f"t{n}", on=f"a/{n}", **more)
+
+
+def ends(n, **results):
+    """The transfer is over, and so is its control stream, but not the connection."""
+    return [complete(t=f"t{n}", on=f"a/{n}", **results), over(n)]
+
+
+def over(n):
+    return [closed(f"a/{n}"), {"on": f"a/{n}", "finish": True}]
+
+
+GOODBYE = [{"on": "a", "finish": True}, closed(), hang_up()]
+BIG_FILE = file("1", "big", 300_000)
+HALF = {"send": 200_000, "end": "open"}
+C = file("1", "c.txt")
+IN_AB = files(**{"a.txt": TEXT, "b.txt": TEXT})
+IN_B = files(**{"b.txt": TEXT})
+
+
+def many(*steps, caps=(), **more):
+    return [*meet(caps=[*MANY, *caps], **more), *steps]
+
+
+acceptor("transfers_run_side_by_side", "§4.2", many(), send(1, A), send(2, B), {"asked": 2}, takes(1, "1"), takes(2, "2"), data(2, "2"), ends(2, _2="saved"), data(1, "1"), ends(1, _1="saved"), GOODBYE, IN_AB)
+acceptor(
+    "data_streams_of_two_transfers_mixed_up", "§7.1", many(), send(1, BIG_FILE, A | {"id": "2"}), takes(1, "1", "2"), send(2, B, C), takes(2, "1", "2"),
+    # The same item ids in both, the last ones first, and one that is no part of its transfer.
+    data(1, "1", BIG, **HALF), data(2, "2"), data(1, "2"), data(2, "9", end="open"), {"on": "a/2", "stopped": 0}, data(2, "1"), ends(2, _1="saved", _2="saved"),
+    {"on": "a/1", "reset": True}, ends(1, _1=NOT_RECEIVED, _2="saved"), GOODBYE, files(**{"a.txt": TEXT, "b.txt": TEXT, "c.txt": TEXT}),
+)  # fmt: skip
+acceptor("more_files_while_a_transfer_runs", "§4.2", many(), send(1, BIG_FILE), takes(1, "1"), data(1, "1", BIG, **HALF), {"unfinished": 1}, send(2, A), {"asked": 2}, takes(2, "1"), data(2, "1"), ends(2, _1="saved"), cancel(t="t1", on="a/1"), ends(1, _1="cancelled"), GOODBYE, IN_A, {"unfinished": 0})
+acceptor("transfers_one_after_another", "§4.2", many(), *([send(n, f), takes(n, f["id"]), data(n, f["id"]), ends(n, **{f"_{f['id']}": "saved"})] for n, f in ((1, A), (2, B))), GOODBYE, IN_AB)
+acceptor("a_no_ends_only_its_stream", "§4.2", many(), send(1, A), decline("user_declined", "a/1", transfer_id="t1"), over(1), send(2, B), decline("user_declined", "a/2", transfer_id="t2"), over(2), GOODBYE, {"asked": 2}, NOTHING, person="no")
+acceptor("an_id_of_a_running_transfer_is_used_again", "§4.2", many(), send(1, A), takes(1, "1"), opens(2), offer(B, t="t1", on="a/2"), {"on": "a/2", **TOO_MANY}, data(1, "1"), ends(1, _1="saved"), GOODBYE, {"asked": 1}, IN_A)
+acceptor("an_id_of_an_earlier_transfer_is_used_again", "§4.2", many(), send(1, A), takes(1, "1"), data(1, "1"), ends(1, _1="saved"), opens(2), offer(B, t="t1", on="a/2"), {"on": "a/2", **TOO_MANY}, send(3, B), takes(3, "2"), data(3, "2"), ends(3, _2="saved"), GOODBYE, {"asked": 2}, IN_AB)
+acceptor("more_transfers_at_once_than_agreed", "§4.2", many(limits={"max_concurrent_transfers": 1}), send(1, A), takes(1, "1"), send(2, B), {"on": "a/2", **TOO_MANY}, data(1, "1"), ends(1, _1="saved"), send(3, B), takes(3, "2"), data(3, "2"), ends(3, _2="saved"), GOODBYE, {"asked": 2}, IN_AB)
+acceptor("what_breaks_one_transfer_leaves_the_others", "§3.3", many(), send(1, A), takes(1, "1"), send(2, B), takes(2, "2"), say("accept", "a/1", transfer_id="t1", items=[{"id": "1"}]), {"on": "a/1", **TOO_MANY}, opens(3), say("complete", "a/3", transfer_id="t3", items=[{"id": "1", "status": "saved"}]), {"on": "a/3", **TOO_MANY}, data(2, "2"), ends(2, _2="saved"), GOODBYE, IN_B)
+acceptor("a_sender_that_is_lost_leaves_the_others", "§4.2", many(), send(1, BIG_FILE), takes(1, "1"), data(1, "1", BIG, **HALF), {"unfinished": 1}, send(2, B), takes(2, "2"), {"on": "a/1", "finish": True}, closed("a/1"), {"on": "a/1", "stopped": 0}, data(2, "2"), ends(2, _2="saved"), GOODBYE, IN_B, {"unfinished": 1})
+acceptor("a_cancel_before_the_answer_ends_only_its_stream", "§6.7", many(), send(1, A), {"asked": 1}, send(2, B), {"asked": 2}, cancel(t="t1", on="a/1"), over(1), {"person": "yes"}, takes(2, "2"), data(2, "2"), ends(2, _2="saved"), GOODBYE, IN_B, person="waits")
+acceptor("one_of_two_transfers_is_paused", "§6.6", many(caps=P), send(1, BIG_FILE), takes(1, "1"), data(1, "1", BIG, **HALF), {"unfinished": 1}, send(2, B), takes(2, "2"), {**pause(), "on": "a/1"}, ends(1, _1="paused"), data(2, "2"), ends(2, _2="saved"), GOODBYE, IN_B, {"unfinished": 1})
+acceptor("a_message_after_the_hellos_on_stream_0", "§4.2", many(), offer(A), BROKEN, {"asked": 0})
+acceptor("a_bad_header_could_be_for_any_transfer", "§7.1", many(), send(1, A), takes(1, "1"), {"on": "a", "stream": {"hex": "50444432ff"}}, BROKEN, NOTHING)
+acceptor(
+    "each_transfer_proves_its_own_token", "§8.3", many(caps=["token"]),
+    send(1, A, auth=prove("t1")), takes(1, "1"), send(2, B, auth=prove("t2")), takes(2, "2"),
+    # Made for stream 0, for another transfer, and one that was good already.
+    send(3, C, auth=prove("t3", stream=0)), decline("token_invalid", "a/3", transfer_id="t3"), over(3),
+    send(4, C, auth=prove("t3")), decline("token_invalid", "a/4", transfer_id="t4"), over(4),
+    send(5, C, auth=prove("t2", stream=8)), decline("token_invalid", "a/5", transfer_id="t5"), over(5),
+    data(2, "2"), ends(2, _2="saved"), data(1, "1"), ends(1, _1="saved"), GOODBYE, files(**{"in/a.txt": TEXT, "in/b.txt": TEXT}), **pushes(),
+)  # fmt: skip
+acceptor(
+    "shares_are_fetched_side_by_side", "§6.9", many(caps=ASKS),
+    opens(1), by_token("t1", "a/1"), given("t1", "a/1", "$d1"), opens(2), by_token("t2", "a/2"), hear("offer", "a/2", transfer_id="t2", items=[{"id": "$j", "path": "a.txt"}]),
+    # The first one is given up, which no message says.
+    {"on": "a/1", "finish": True}, closed("a/1"),
+    say("accept", "a/2", transfer_id="t2", items=[{"id": "$j"}]), {"on": "a/2", "receive": {"transfer_id": "t2", "item": "$j", "content": TEXT}}, say("complete", "a/2", transfer_id="t2", items=[{"id": "$j", "status": "saved"}]), over(2), GOODBYE, **shares(),
+)  # fmt: skip
+
+# The implementation connects, for one transfer.
+COMES = {"on": "a/1", "operation": "comes"}
+
+
+def on_its_stream(*steps):
+    """Each step on `a/1`, where the implementation started its operation."""
+    return [COMES, *({**s, "on": "a/1"} for s in flat(steps))]
+
+
+# It ends its stream, and then the session, which the script lets it close.
+LEAVES = [over(1), closed(), {"on": "a", "finish": True}, DONE]
+initiator("a_file_is_sent_on_a_stream_of_its_own", "§4.2", start(hello(MANY)), on_its_stream(offered(), yes(), get(), told("saved")), LEAVES, report("saved"))
+initiator("a_proof_names_its_stream", "§8.3", start(hello([*MANY, "token"]), token="token"), on_its_stream(offered(auth={"$proof": {"token": "token", "operation": "offer", "transfer_id": "$t", "challenge": "5f" * 32}}), yes(), get(), told("saved")), LEAVES, report("saved"), tokens={"token": {"grant": "push", "target": "in"}})
+initiator("a_no_on_a_stream_of_its_own", "§4.2", start(hello(MANY)), on_its_stream(offered(), say("decline", transfer_id="$t", reason="user_declined")), LEAVES, report("not_delivered", declined="user_declined"))
+initiator("a_lost_control_stream_is_a_lost_transfer", "§4.2", start(hello(MANY)), on_its_stream(offered(), yes(), get(), {"finish": True}), closed("a/1"), closed(), {"on": "a", "finish": True}, DONE, report("unconfirmed"))
+initiator("an_answer_that_breaks_the_rules_ends_its_stream", "§3.3", start(hello(MANY)), on_its_stream(offered(), say("accept", transfer_id="$t", items=[{"id": "nope"}]), TOO_MANY), closed(), {"on": "a", "finish": True}, DONE, NO)
+initiator("a_sender_that_takes_nothing", "§4.2", start(hello(MANY)), on_its_stream(offered()), {"on": "a/b", "operation": "opens"}, offer(A, t="t9", on="a/b"), decline("busy", "a/b", transfer_id="t9"), closed("a/b"), {"on": "a/b", "finish": True}, {**yes(), "on": "a/1"}, {**get(), "on": "a/1"}, {**told("saved"), "on": "a/1"}, LEAVES, report("saved"))
+puller("a_share_is_fetched_on_a_stream_of_its_own", "§6.9", start(hello([*MANY, *ASKS]), fetch=True, token="token"), on_its_stream(fetched(), offer(A, t="$t", **D), accept("1", t="$t"), stream("1", t="$t"), complete(t="$t", _1="saved")), LEAVES, IN_A, report("saved"))
 
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

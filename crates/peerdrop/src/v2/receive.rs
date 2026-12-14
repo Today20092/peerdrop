@@ -662,8 +662,8 @@ async fn prove(arrived: Arrived, digest: &str, meter: &Meter) -> Result<(), Fail
     same.then_some(()).ok_or(FailReason::HashMismatch)
 }
 
-/// Tells the sender the results, and stays until it ends the connection
-/// (§4.2, rule 3).
+/// Tells the sender the results. If the session has only this transfer, stays
+/// until the sender ends the connection (§4.2, rule 3).
 pub(crate) async fn tell(
     conn: &Connection,
     control: &mut Control,
@@ -674,6 +674,9 @@ pub(crate) async fn tell(
     for (page, items) in paging::pages(offer.delivery(), offer.snapshot(), results, limits) {
         let complete = Complete::new(&offer.transfer_id, items).paged(page);
         control.say(&Message::Complete(complete)).await?;
+    }
+    if control.has(capability::MULTI_TRANSFER) {
+        return Ok(());
     }
     let stay = async {
         loop {

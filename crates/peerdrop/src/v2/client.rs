@@ -6,34 +6,31 @@ use std::time::Duration;
 
 use iroh::endpoint::Connection;
 
+use super::persistent::{Hub, Persistent};
 use super::route::{CONTROL_PATH, Ours, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
 use super::{
-    Auth, Close, Code, Direction, Hello, Item, Message, Negotiated, Offer, PairedPeer, PathKind,
-    Proof, capability, meet,
+    Auth, Close, Code, Direction, Hello, Item, Message, Negotiated, Offer, PairedPeer,
+    PathKind, Proof, capability, meet,
 };
 #[cfg(not(target_family = "wasm"))]
 use crate::client::Probed;
 use crate::client::SendOptions;
 use crate::control::{Canceller, Error, follow, unless};
 use crate::send::{Outgoing, SendReport, sources};
+use crate::serve::Host;
 use crate::state::State;
 use crate::token::{Operation, Secret, new_id};
 use crate::wire::Profile;
 
 /// One connection this side opened with [`v2::ALPN`](super::ALPN), after both
-/// `hello`s. It carries one transfer.
+/// `hello`s. It carries one transfer, or as many as both sides like with
+/// [`keep`](Self::keep).
 pub struct Session {
-    pub(super) conn: Connection,
-    /// This endpoint's own id, which token proofs bind.
-    pub(super) me: String,
+    pub(super) hub: Hub,
+    /// Control stream 0.
     pub(super) control: Control,
-    pub(super) negotiated: Negotiated,
-    pub(super) ours: Ours,
-    pub(super) number: Option<String>,
-    /// Unpairing this peer stops the transfer.
-    paired: Option<(Arc<State>, PairedPeer)>,
 }
 
 impl Session {
@@ -58,16 +55,11 @@ impl Session {
         profile: Option<&Profile>,
         route: Ours,
     ) -> Result<Self, Error> {
-        match alone(&conn, greet(&conn, Hello::ours(profile), &route)).await {
-            Ok((control, negotiated)) => Ok(Self {
-                conn,
-                me: me.into(),
-                control,
-                negotiated,
-                ours: route,
-                number: None,
-                paired: None,
-            }),
+        match greet(&conn, Hello::ours(profile), &route).await {
+            Ok((control, negotiated)) => {
+                let hub = Hub::new(conn, me.into(), negotiated, route, true);
+                Ok(Self { hub, control })
+            }
             Err(error) => Err(close(&conn, error)),
         }
     }
@@ -95,16 +87,12 @@ impl Session {
             let number = meet::join(&conn, me, &mut control, state, slot, password).await?;
             Ok((control, negotiated, number))
         };
-        match alone(&conn, meeting).await {
-            Ok((control, negotiated, number)) => Ok(Self {
-                conn,
-                me: me.into(),
-                control,
-                negotiated,
-                ours: route,
-                number: Some(number),
-                paired: None,
-            }),
+        match meeting.await {
+            Ok((control, negotiated, number)) => {
+                let mut hub = Hub::new(conn, me.into(), negotiated, route, true);
+                hub.number = Some(number);
+                Ok(Self { hub, control })
+            }
             Err(error) => Err(close(&conn, error)),
         }
     }
@@ -112,7 +100,7 @@ impl Session {
     /// Ends with the trust in `peer`, as `state` has it.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn with_trust(mut self, state: &Arc<State>, peer: PairedPeer) -> Self {
-        self.paired = Some((state.clone(), peer));
+        self.hub.paired = Some((state.clone(), peer));
         self
     }
 
@@ -120,13 +108,31 @@ impl Session {
     /// code. It is the same on both, and new for every session.
     #[must_use]
     pub fn number(&self) -> Option<&str> {
-        self.number.as_deref()
+        self.hub.number.as_deref()
     }
 
     /// Who the other peer is, and what both can do, take and allow.
     #[must_use]
     pub fn negotiated(&self) -> &Negotiated {
-        &self.negotiated
+        &self.hub.negotiated
+    }
+
+    /// Keeps the connection for any number of transfers, from both sides.
+    /// `host` answers what the other peer starts. The session ends with the last
+    /// clone, or with [`Persistent::end`].
+    ///
+    /// It needs [`MULTI_TRANSFER`](capability::MULTI_TRANSFER), so ask
+    /// [`negotiated`](Self::negotiated) first: without it, this ends the
+    /// connection, which could still carry one transfer.
+    pub fn keep(self, host: Arc<dyn Host>) -> Result<Persistent, Error> {
+        let able = self.hub.negotiated.require(capability::MULTI_TRANSFER);
+        able.map_err(|error| close(&self.hub.conn, error))?;
+        Ok(Persistent::start(self.hub, self.control, Some(host)))
+    }
+
+    /// The same for an app that only wants one transfer of it.
+    pub(super) fn keep_for_one(self) -> Persistent {
+        Persistent::start(self.hub, self.control, None)
     }
 
     /// Offers `items` and sends what the receiver takes.
@@ -143,17 +149,49 @@ impl Session {
         token: Option<&Secret>,
         options: SendOptions,
     ) -> Result<SendReport, Error> {
-        let ready = self.ready(token).await;
-        let offer = ready.and_then(|()| self.offer(&items, token, options.delivery_id.clone()));
-        let (offer, pages) = match offer {
-            Ok(ready) => ready,
-            Err(error) => return Err(close(&self.conn, error)),
+        if self.hub.persistent() {
+            let session = self.keep_for_one();
+            let report = session.send(items, token, options).await;
+            session.end().await;
+            return report;
+        }
+        let (hub, control) = (&self.hub, &mut self.control);
+        let sending = async {
+            hub.ready(token).await?;
+            hub.send(control, items, token, options).await
         };
+        let sent = alone(&hub.conn, sending).await;
+        let report = sent.map_err(|error| close(&hub.conn, error))?;
+        match &report.error {
+            Some(error) if broken(error) => protocol_error(&hub.conn),
+            _ => {
+                self.control.finish();
+                self.hub.conn.close(Close::Done.into(), b"");
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// What this side starts, on the control stream it is given.
+impl Hub {
+    /// Offers `items` and sends what the receiver takes. The caller ends the
+    /// operation.
+    pub(super) async fn send(
+        &self,
+        control: &mut Control,
+        items: Vec<Outgoing>,
+        token: Option<&Secret>,
+        options: SendOptions,
+    ) -> Result<SendReport, Error> {
+        let stream = control.number();
+        let (offer, pages) = self.offer(&items, token, options.delivery_id.clone(), stream)?;
+        self.claim(&offer.transfer_id);
         let canceller = Canceller::default();
         let events = options.events.clone();
         let running = Run {
             conn: &self.conn,
-            control: &mut self.control,
+            control,
             offer,
             pages,
             sources: sources(items),
@@ -176,15 +214,8 @@ impl Session {
             }
         };
         let running = unless(&options.cancel, unpaired, &canceller, running);
-        let (mut report, path) = alone(&self.conn, running).await;
+        let (mut report, path) = running.await;
         report.path = path;
-        match &report.error {
-            Some(error) if broken(error) => protocol_error(&self.conn),
-            _ => {
-                self.control.finish();
-                self.conn.close(Close::Done.into(), b"");
-            }
-        }
         Ok(report)
     }
 
@@ -206,13 +237,14 @@ impl Session {
         items: &[Outgoing],
         token: Option<&Secret>,
         delivery_id: Option<String>,
+        stream: u64,
     ) -> Result<(Offer, Vec<Range<usize>>), Error> {
         let invalid = || Error::Invalid("these items can't be offered as they are".into());
         let items = items.iter().map(|outgoing| Item::try_from(&outgoing.item));
         let items = items.collect::<Result<Vec<_>, ()>>();
         let mut offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
         if let Some(token) = token {
-            offer.auth = Some(self.proof(token, Operation::Offer, &offer.transfer_id)?);
+            offer.auth = Some(self.proof(token, Operation::Offer, stream, &offer.transfer_id)?);
         }
         if !offer.valid() || offer.contradicts_itself() {
             return Err(invalid());
@@ -225,16 +257,19 @@ impl Session {
         &self,
         token: &Secret,
         operation: Operation,
+        stream: u64,
         transfer_id: &str,
     ) -> Result<Auth, Error> {
         let proof = Proof {
             challenge: self.negotiated.theirs().challenge.as_deref().unwrap_or(""),
             issuer: &self.negotiated.peer().to_string(),
             holder: &self.me,
-            direction: Direction::InitiatorToAcceptor,
+            direction: match self.initiator {
+                true => Direction::InitiatorToAcceptor,
+                false => Direction::AcceptorToInitiator,
+            },
             operation,
-            // The first control stream, and the only one of a session so far.
-            stream: 0,
+            stream,
             transfer_id,
         };
         // Never a request without it.

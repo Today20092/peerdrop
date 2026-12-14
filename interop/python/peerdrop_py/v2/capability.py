@@ -4,7 +4,7 @@
 # only once all of its section is kept.
 REGISTRY = {
     # §4.2
-    "multi_transfer": False,
+    "multi_transfer": True,
     # §6.6, §6.7
     "pause": True,
     # §7.4, §7.5

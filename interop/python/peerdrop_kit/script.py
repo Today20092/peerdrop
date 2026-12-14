@@ -23,6 +23,7 @@ from peerdrop_py.v2 import frames as v2
 from peerdrop_py.v2 import send as v2_send
 from peerdrop_py.v2 import token as v2_token
 from peerdrop_py.v2.data import Header
+from peerdrop_py.v2.session import Control
 
 PROJECT = Path(__file__).resolve().parents[1]
 FOLDER = Path(os.environ.get("PEERDROP_FIXTURES") or PROJECT / "../../docs/protocol/fixtures")
@@ -86,6 +87,7 @@ class Connection:
 
     def __init__(self, peer_id, conn, bi):
         self.peer_id, self.conn = peer_id, conn
+        self.number = Control(bi).number  # of this control stream
         self.send, self.recv = bi.send(), bi.recv()
         self.challenge = None
         self.accepted = None  # the latest `accept` it was given
@@ -232,7 +234,8 @@ class Run:
         if self.v2:
             direction = want.get("direction", "initiator_to_acceptor")
             transfer = await self.value(want["transfer_id"], "a")
-            fields = (direction, want["operation"], want.get("stream", 0), transfer)
+            number = want["stream"] if "stream" in want else await connection.number()
+            fields = (direction, want["operation"], number, transfer)
             mac = v2_token.mac(secret, challenge, issuer, holder, *fields)
             return {"token_id": v2_token.token_id(secret), "mac": mac}
         mac = rules.token_mac(secret, challenge, issuer, holder, want["operation"])
@@ -483,6 +486,12 @@ class Run:
                 addr = iroh.EndpointAddr(self.peer.endpoint.id(), None, addr)
                 conn = await (await self.endpoint(on[0])).connect(addr, self.alpn())
                 self.connections[on] = Connection(on[0], conn, await conn.open_bi())
+            case "operation":  # another control stream of `a`, for `a/1`
+                first = self.connections[on.split("/")[0]]
+                async with asyncio.timeout(PATIENCE):
+                    bi = await (first.conn.open_bi() if arg == "opens" else first.conn.accept_bi())
+                self.connections[on] = Connection(on[0], first.conn, bi)
+                self.connections[on].challenge = first.challenge
             case "start":
                 await self.start(on, arg)
             case "say":
@@ -524,6 +533,11 @@ class Run:
             case "closed":
                 if message := await self.hear(on):
                     raise Mismatch("the control stream", "its end, and no message before it", message)
+            case "broken":
+                if message := await self.hear(on):
+                    raise Mismatch("the control stream", f"a reset with code {arg}", message)
+                async with asyncio.timeout(PATIENCE):
+                    same("the code of the reset", arg, await connection.recv.received_reset())
             case "raw":
                 await connection.send.write_all(bytes.fromhex(arg))
             case "second":

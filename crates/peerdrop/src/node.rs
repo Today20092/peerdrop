@@ -579,8 +579,10 @@ const WINDOW: u32 = 2 << 20;
 /// 10 MB over loopback went from 8-40 s to 2-3 s.
 fn transport() -> QuicTransportConfig {
     QuicTransportConfig::builder()
-        .max_concurrent_bidi_streams(4u32.into())
+        // Stream 0 and the operations of §4.2, with room to see one too many.
+        .max_concurrent_bidi_streams(8u32.into())
         .stream_receive_window(WINDOW.into())
+        // Of one transfer. v2 makes more room for more of them (§4.2).
         .receive_window((4 * WINDOW).into())
         // Keeps peers with larger windows safe too.
         .send_window(WINDOW.into())
