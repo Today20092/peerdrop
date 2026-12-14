@@ -129,8 +129,11 @@ def stored() -> dict:
     return {name: json.loads((OUT / f"{name}.json").read_text("utf-8")) for name in REPORTS}
 
 
+def git(*args) -> str:
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+
+
 def make():
-    git = lambda *args: subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
     if changed := git("status", "--porcelain", "--", ".", ":!docs/protocol/compatibility"):
         sys.exit(f"commit first, so that the reports can name what they are about:\n{changed}")
     commit = git("rev-parse", "HEAD")
