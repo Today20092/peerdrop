@@ -14,7 +14,7 @@ The first attempt does not count, but it found a fault in the kit that no peer w
 | Tool calls, of which failed | 60, 5 | 66, 4 |
 | Tokens written | 125,660 | 132,303 |
 | Tokens read: new, from the cache | 438,704 and 6,876,708 | 337,799 and 8,053,076 |
-| Tokens in all | 7,441,072 | 8,523,174 |
+| Tokens in all | 7,441,072 | 8,523,178 |
 | The agent's own verdict, `minimal-sender` | `fail`: 1 check | `pass` |
 | The agent's own verdict, `minimal-receiver` | `fail`: 5 checks | `pass` |
 

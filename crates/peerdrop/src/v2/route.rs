@@ -178,9 +178,20 @@ pub(crate) fn is_local(addr: &TransportAddr) -> bool {
 
 /// Whether `conn` has a path now that `allowed` takes.
 pub(crate) fn runs_on(conn: &Connection, ours: &Ours, allowed: impl Fn(PathKind) -> bool) -> bool {
+    kinds(conn, ours).into_iter().any(allowed)
+}
+
+fn kinds(conn: &Connection, ours: &Ours) -> Vec<PathKind> {
     let paths = conn.paths();
-    let mut kinds = paths.iter().map(|p| ours.kind(p.remote_addr()));
-    kinds.any(allowed)
+    paths.iter().map(|p| ours.kind(p.remote_addr())).collect()
+}
+
+/// Whether a connection with the paths `now` lost the last one it may use. With
+/// no path at all it has not: iroh lists none for some milliseconds while it
+/// changes from one to another. Nothing can be sent then, and QUIC ends the
+/// connection if no path follows.
+fn strayed(now: Vec<PathKind>, allowed: impl Fn(PathKind) -> bool) -> bool {
+    !now.is_empty() && !now.into_iter().any(allowed)
 }
 
 /// Resolves once `conn` has lost its last path that `allowed` takes, with the
@@ -197,7 +208,7 @@ pub(crate) async fn lost(
     let near_only = !allowed(PathKind::OtherDirect);
     // A connection that ends says so itself.
     while conn.close_reason().is_none() {
-        if !runs_on(conn, ours, &allowed) && conn.close_reason().is_none() {
+        if strayed(kinds(conn, ours), &allowed) && conn.close_reason().is_none() {
             conn.close(Close::Done.into(), b"");
             return Error::NoRoute("the last one was lost");
         }
@@ -280,6 +291,17 @@ mod tests {
         let relay = |url: &str| of(TransportAddr::Relay(url.parse().unwrap()));
         assert_eq!(relay("https://relay.example/"), PathKind::PublicRelay);
         assert_eq!(relay("https://mine.example/"), PathKind::PrivateRelay);
+    }
+
+    #[test]
+    fn a_connection_that_changes_its_paths_lost_none() {
+        let local = |path| path == PathKind::LanDirect;
+        assert!(!strayed(vec![], local), "between two paths");
+        assert!(!strayed(
+            vec![PathKind::OtherDirect, PathKind::LanDirect],
+            local
+        ));
+        assert!(strayed(vec![PathKind::OtherDirect], local));
     }
 
     #[test]

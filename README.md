@@ -25,7 +25,7 @@ PeerDrop lets two programs send files to each other without an account. It runs 
 
 ## Send a file
 
-Install the command. You need [Rust](https://rustup.rs).
+Install the command. You need [Rust](https://rustup.rs) and a C compiler.
 
 ```sh
 cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
