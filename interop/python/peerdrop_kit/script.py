@@ -18,7 +18,7 @@ from blake3 import blake3
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
 from peerdrop_py.peer import AskPerson, Declined, Lost, Peer
-from peerdrop_py.v2 import bao, route
+from peerdrop_py.v2 import bao, pull, route
 from peerdrop_py.v2 import frames as v2
 from peerdrop_py.v2 import send as v2_send
 from peerdrop_py.v2 import token as v2_token
@@ -426,10 +426,13 @@ class Run:
         link = rules.Link(await self.id_of(on[0]), mode, [], addrs, token)
         if self.v2:
             about = {} if s.get("labels", True) else {"about": {}}
-            paths = [self.folder / name for name in s["send"]]
+            paths = [self.folder / name for name in s.get("send", ())]
             pipe = next(((k, io.BytesIO(content(v))) for k, v in s.get("pipe", {}).items()), None)
-            about |= {"digests": s.get("digests", False), "delivery": s.get("delivery")}
-            work = v2_send.push(self.peer, link, paths, pipe=pipe, **about)
+            if s.get("fetch"):
+                work = pull.fetch(self.peer, link, self.inbox, s.get("delivery"))
+            else:
+                about |= {"digests": s.get("digests", False), "delivery": s.get("delivery")}
+                work = v2_send.push(self.peer, link, paths, pipe=pipe, **about)
         elif s.get("fetch"):
             work = self.peer.fetch(link, self.inbox, s.get("delivery"))
         else:
@@ -456,6 +459,7 @@ class Run:
         }
         same("how each item ended", want.get("items", {}), ends)
         same("declined", want.get("declined"), out.get("declined"))
+        same("another delivery", want.get("other_delivery", False), out.get("error") == pull.OTHER)
         same("cancelled", want.get("cancelled", False), out.get("cancelled", False))
 
     async def why_closed(self, on) -> str:

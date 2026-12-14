@@ -86,6 +86,9 @@ class Adapter:
         names = [pipe["name"]] if pipe else [Path(p).name for p in paths]
         self.tasks.append(asyncio.create_task(self.ended(sending, names)))
 
+    async def fetch(self, peer_id, addresses, token, delivery_id):
+        raise Unsupported("`peerdrop fetch` speaks only version 1 yet (#48)")
+
     async def ended(self, sending, names):
         out, _ = await sending.communicate()
         said = json.loads(out)
@@ -105,7 +108,9 @@ class Adapter:
             more["declined"] = said["reason"]
         event("ended", items=ends, **more)
 
-    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer):
+    async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer, text):
+        if text:
+            raise Unsupported("`peerdrop token create` shares files, and no text")
         file = Path(self.home).with_name(f"{secrets.token_hex(4)}.link")
         # The person of the script is asked about each offer, also about those with a token.
         what = ["--into", target, "--ask"] if grant == "push" else ["--share", target]

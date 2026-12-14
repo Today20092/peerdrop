@@ -4,8 +4,8 @@
 
 Both directions: files, text, pipes, a no, a cancel from either side, a peer that can do more,
 a token that opens its folder, streams that break the rules, a killed process, results in pages,
-spoken codes, and pairing with the `pair` example. The own side runs in this process, the other one
-as separate processes. `live.py` has the checks of version 1.
+spoken codes, and pairing and shares with the `pair` and `share` examples. The own side
+runs in this process, the other one as separate processes. `live.py` has the checks of version 1.
 """
 
 import asyncio
@@ -14,7 +14,9 @@ import secrets
 import socket
 import subprocess
 import sys
+import time
 from contextlib import suppress
+from dataclasses import replace
 
 import live
 from blake3 import blake3
@@ -25,6 +27,7 @@ from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import capability, code, frames, hello, route
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
+from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.pair import pair, probe
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
@@ -460,10 +463,58 @@ async def the_peer_reports_results_in_pages():
     check("v2: the peer reports results in pages", run.returncode == 0, run.stdout)
 
 
-def example(home, *args):
-    """The `pair` example of the Rust crate, which says yes to everything."""
+def example(home, *args, name="pair"):
+    """An example of the Rust crate, which says yes to everything."""
     folder = live.EXE.parent / "examples"
-    return live.Run(live.WORK / home, folder / f"pair{live.EXE.suffix}", live.WORK / home, *args)
+    return live.Run(live.WORK / home, folder / f"{name}{live.EXE.suffix}", live.WORK / home, *args)
+
+
+async def own_fetches_from_the_peer(how):
+    home, into = f"v2-share-exe-{how}", live.WORK / f"v2-fetched-own-{how}"
+    serve = example(home, how, live.ALBUM, name="share")
+    text = (await asyncio.to_thread(until, serve.lines, "a link"))[0]["link"]
+    link, me = links.parse(text), await Peer.open(live.WORK / f"v2-fetch-own-{how}")
+    out = await fetch(me, link, into)
+    good = text.startswith("peerdrop://v2/") and "m=pull" in text and (link.token is None) == (how == "open")
+    good = good and set(ends(out).values()) == {"saved"} and digests(into) == digests(live.ALBUM.parent)
+    check(f"v2: own fetches from the peer, {how}", good, out)
+    if how == "token":
+        again = await fetch(me, link, into, out["delivery_id"])
+        check("v2: own fetches that delivery again", set(ends(again).values()) == {"saved"}, again)
+        out = await fetch(me, link, into)
+        check("v2: own has used the token up", out.get("declined") == "token_used_up", out)
+        out = await fetch(me, replace(link, token=None), into)
+        check("v2: own fetches without the token", out.get("declined") == "unauthorized", out)
+    await me.endpoint.close()
+    serve.stop()
+
+
+async def the_peer_fetches_from_own(how):
+    home, into = f"v2-fetch-exe-{how}", live.WORK / f"v2-fetched-exe-{how}"
+    own = await Peer.open(live.WORK / f"v2-share-own-{how}", True)
+    link = replace(without_a_token(own), mode="pull")
+    if how == "open":
+        own.shared = live.ALBUM
+    else:
+        expires = time.time() + 600
+        link = replace(link, token=own.issue("pull", live.ALBUM, None, 1, expires).token)
+    serving = asyncio.create_task(own.serve())
+
+    async def get(link):
+        run = await asyncio.to_thread(example(home, "fetch", links.write(link), into, name="share").wait)
+        return run.lines()[-1] if run.code == 0 else (run.log / "err").read_text("utf-8")
+
+    out = await get(link)
+    good = out == {"arrived": True} and digests(into) == digests(live.ALBUM.parent)
+    check(f"v2: the peer fetches from own, {how}", good, out)
+    if how == "token":
+        out = await get(link)
+        check("v2: the peer has used the token up", out == {"declined": "token_used_up"}, out)
+        out = await get(replace(link, token=None))
+        check("v2: the peer fetches without the token", out == {"declined": "unauthorized"}, out)
+    serving.cancel()
+    await asyncio.gather(serving, *own.serving, return_exceptions=True)
+    await own.endpoint.close()
 
 
 async def says(home, *args):
@@ -548,6 +599,9 @@ def both_ways():
         await own_says_the_peers_code()
         await the_peer_says_owns_code()
         await the_peer_reports_results_in_pages()
+        for how in ("open", "token"):
+            await own_fetches_from_the_peer(how)
+            await the_peer_fetches_from_own(how)
         for by in ("code", "qr"):
             await own_pairs_with_the_peer(by)
             await the_peer_pairs_with_own(by)

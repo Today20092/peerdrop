@@ -5,7 +5,7 @@ by `session`."""
 from ..rules import Malformed, _str
 from . import answers, frames, meet
 from .hello import hello, pair, profile
-from .offer import manifest_ack, offer
+from .offer import fetch, manifest_ack, offer
 
 CHECKS = {
     "probe": frames.fields({"type": _str}),
@@ -13,6 +13,7 @@ CHECKS = {
     "profile": profile,
     "hello": hello,
     "offer": offer,
+    "fetch": fetch,
     "manifest_ack": manifest_ack,
     "accept": answers.accept,
     "range_request": answers.range_request,
@@ -38,7 +39,10 @@ def needs(message: dict) -> list[str]:
     items = message["items"] if kind == "accept" else ()
     ranges = kind == "range_request" or any("ranges" in i for i in items)
     pause = kind == "pause" or kind == "cancel" and "item_ids" in message
-    needs = {"paged_manifest": paged, "delivery": delivery, "bao_ranges": ranges, "pause": pause}
+    needs = {
+        "fetch": kind == "fetch", "paged_manifest": paged, "delivery": delivery,
+        "bao_ranges": ranges, "pause": pause,
+    }  # fmt: skip
     return [name for name, needed in needs.items() if needed]
 
 

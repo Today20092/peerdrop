@@ -45,7 +45,7 @@ def rust(args):
     ok = cargo("rust tests", "nextest", "run", "--locked", "--workspace", "--no-fail-fast", env=quick)
     # nextest cannot run the benchmarks, which have no test harness.
     ok &= cargo("benchmarks", "test", "--locked", "-p", "peerdrop", "--bench", "recovery", "--bench", "paging")
-    if not args.no_live and cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build pair", "build", "--locked", "-p", "peerdrop", "--example", "pair"):
+    if not args.no_live and cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share"):
         target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
         peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
         python = ["python"]

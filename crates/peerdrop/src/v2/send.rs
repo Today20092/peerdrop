@@ -14,6 +14,7 @@ use tokio::io::AsyncReadExt;
 
 use super::complete::Known;
 use super::frame::{HASHING, NO_CHANGE, data_deadline};
+use super::manifest;
 use super::paging::Gathered;
 use super::pieces;
 use super::progress::{Board, Told};
@@ -22,7 +23,7 @@ use super::route::{Ours, Permissions, lost};
 use super::session::{Control, Quiet};
 use super::{
     Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
-    ItemKind, Limits, Message, Mode, Offer, capability,
+    ItemKind, Limits, Message, Mode, Negotiated, Offer, capability,
 };
 use crate::control::{self, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter, Stop};
 use crate::send::{CHUNK, NotSent, SendEnd, SendReport, Sent, Source, Start};
@@ -52,10 +53,29 @@ pub(crate) struct Run<'a> {
     pub(crate) cancel: control::Cancel,
     pub(crate) events: Events,
     pub(crate) heard: Heard,
+    /// Told what the receiver takes, before any byte of it leaves. If it
+    /// fails, nothing is sent.
+    pub(crate) accepted: Option<OnAccept<'a>>,
+}
+
+pub(crate) type OnAccept<'a> = Box<dyn FnOnce(&[AcceptItem]) -> Result<(), Error> + Send + 'a>;
+
+/// Where the pages of `offer` are, if it takes more than one frame (§6.5).
+pub(crate) fn pages(
+    offer: &mut Offer,
+    negotiated: &Negotiated,
+) -> Result<Vec<Range<usize>>, Error> {
+    let limits = negotiated.limits();
+    match fits(offer, limits) {
+        Err(Error::Invalid(_)) if negotiated.has(capability::PAGED_MANIFEST) => {
+            manifest::paged(offer, limits)
+        }
+        fits => fits.map(|()| Vec::new()),
+    }
 }
 
 /// Whether `offer` keeps to what the receiver told it can take (§4.5).
-pub(crate) fn fits(offer: &Offer, limits: &Limits) -> Result<(), Error> {
+fn fits(offer: &Offer, limits: &Limits) -> Result<(), Error> {
     if offer.over_a_cap(limits) {
         return Err(Error::Declined(DeclineReason::TooLarge));
     }
@@ -224,9 +244,13 @@ impl Run<'_> {
         Ok(None)
     }
 
-    async fn answered(self, answer: Answer) -> SendReport {
+    async fn answered(mut self, answer: Answer) -> SendReport {
         match answer {
             Answer::Accept(accept) => {
+                let accepted = self.accepted.take();
+                if let Some(Err(error)) = accepted.map(|accepted| accepted(&accept)) {
+                    return self.nothing_sent(SendEnd::NotDelivered, Some(error));
+                }
                 self.events.emit(Event::Accepted);
                 self.stream(&accept).await
             }
