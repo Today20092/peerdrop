@@ -415,7 +415,15 @@ impl Script {
             // The report that follows waits longer than that.
             "silence" if !self.v2 => {}
             "silence" => {
-                tokio::time::sleep(Duration::from_secs(with.as_u64().unwrap())).await;
+                // `scripts/check.py` shortens the receiver's 60 s deadline (§3.4).
+                let secs = match (
+                    with.as_u64().unwrap(),
+                    std::env::var("PEERDROP_TEST_SILENCE"),
+                ) {
+                    (60, Ok(quick)) => quick.parse().unwrap(),
+                    (secs, _) => secs,
+                };
+                tokio::time::sleep(Duration::from_secs(secs)).await;
             }
             "report" => self.report(with).await,
             other => panic!("unknown step {other}"),

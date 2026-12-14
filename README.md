@@ -67,19 +67,16 @@ Version 2 is a draft: only its baseline works so far, with `peerdrop send --prot
 
 ## Contribute
 
-From this folder, run the Rust tests and build the command:
+Run one command from this folder. It checks formatting and lints, runs every Rust and Python test, and sends files between the two over v2. It needs [uv](https://docs.astral.sh/uv/) and [cargo-nextest](https://nexte.st/). GitHub runs the same command on Linux, Windows and macOS.
 
 ```sh
-cargo test --locked --workspace
-cargo build --locked -p peerdrop-cli
+python scripts/check.py
 ```
 
-From `interop/python`, run the Python tests, then the cross-language tests with the absolute path to the command you built. Allow about 1 GB of temporary space.
+If you change v1, also run its cross-language test from `interop/python`, with the absolute path to the built command. Allow about 1 GB of temporary space.
 
 ```sh
-uv run --frozen pytest
 uv run --frozen python live.py --peer PATH
-uv run --frozen python live_v2.py --peer PATH
 ```
 
 A change to the wire format needs the rule, language-neutral fixtures and observable results in both implementations. Keep v1 compatible, or use a separate experimental binding.

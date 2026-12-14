@@ -15,6 +15,7 @@ from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
 from . import answers, capability, frames, hello, meet, pake, route
+from . import link as links
 from .data import Header
 from .negotiated import Negotiated, Unsupported
 from .offer import over_a_cap
@@ -52,7 +53,9 @@ async def push(
             sending.w = await asyncio.to_thread(
                 pake.password, capability.X_SHORT_CODE, code.text
             )
-        conn = await peer._connect(link, frames.ALPN)
+        policy = hello.ours(about)["route_policy"]
+        reachable = await links.reachable(link, route.POLICIES[policy])
+        conn = await peer._connect(reachable, frames.ALPN)
         sending.conn, sending.control = conn, Control(await conn.open_bi())
         others = asyncio.create_task(refuse_others(conn))
         await sending.greet(link, about)

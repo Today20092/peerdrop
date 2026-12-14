@@ -184,6 +184,7 @@ fn link(addr: EndpointAddr) -> Link {
         mode: Mode::Push,
         relays: addr.relay_urls().map(ToString::to_string).collect(),
         addrs: addr.ip_addrs().copied().collect(),
+        hosts: Vec::new(),
         token: None,
     }
 }

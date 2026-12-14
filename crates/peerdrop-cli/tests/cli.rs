@@ -450,6 +450,19 @@ fn version_2_sends_without_a_token_and_never_drops_one() {
     assert_eq!(b.run(&asked).1["state"], "arrived");
     assert_eq!(b.run(&["retry", "job"]).0, 0);
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+
+    // A link of version 2 opens too, but not for a version 1 transfer.
+    let newer = open.replace("peerdrop://v1/", "peerdrop://v2/");
+    std::fs::write(b.path("newer.link"), newer + "&h=not-there.invalid:1").unwrap();
+    let (code, reply) = b.run(&["send", "a.txt", "--local", "--to", "newer.link"]);
+    assert_eq!((code, &reply["reason"]), (2, &"link_damaged".into()));
+    let asked = [&send[..], &["newer.link", "--id", "newer"]].concat();
+    let sending = b.command(&asked).stdout(Stdio::piped()).spawn().unwrap();
+    let offer = serve.until("asked");
+    a.run(&["approve", offer["id"].as_str().unwrap()]);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(b.run(&["check", "newer"]).1["state"], "arrived");
 }
 
 #[test]

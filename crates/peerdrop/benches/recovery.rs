@@ -498,6 +498,7 @@ async fn send(args: &[String]) {
             Ipv4Addr::LOCALHOST,
             port.parse().unwrap(),
         ))],
+        hosts: Vec::new(),
         token: None,
     };
     let mut gate = gate.parse().ok();

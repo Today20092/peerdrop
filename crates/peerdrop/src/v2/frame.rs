@@ -13,7 +13,14 @@ use super::{Limits, Message};
 use crate::wire::WireError;
 
 /// For data that should arrive but does not (§3.4).
-pub(crate) const DATA: Duration = Duration::from_secs(60);
+pub(crate) fn data_deadline() -> Duration {
+    // Only debug builds listen: a released peer always waits the full time.
+    #[cfg(debug_assertions)]
+    if let Ok(quick) = std::env::var("PEERDROP_TEST_SILENCE") {
+        return Duration::from_secs(quick.parse().expect("PEERDROP_TEST_SILENCE is in seconds"));
+    }
+    Duration::from_secs(60)
+}
 /// Without a change in any item.
 pub(crate) const NO_CHANGE: Duration = Duration::from_secs(10 * 60);
 

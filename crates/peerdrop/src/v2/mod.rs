@@ -26,6 +26,7 @@
 //! | `receive` | §6.2, §7.3 the file receiver |
 //! | `client` | the initiator |
 //! | `serve` | the acceptor |
+//! | `link` | §10.1 links, and which of their hints may be used |
 //! | `source` | files on this device as items |
 //! | `code` | §11.2 spoken codes, and the limit on guesses |
 //! | `pake` | §11.2 SPAKE2 and the number people compare |
@@ -55,6 +56,7 @@ mod frame;
 mod hello;
 mod identity;
 mod limits;
+pub mod link;
 mod meet;
 mod message;
 mod negotiated;

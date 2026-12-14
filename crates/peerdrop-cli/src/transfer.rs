@@ -19,7 +19,7 @@ use peerdrop::{
 };
 use serde_json::json;
 
-use crate::home::{self, Home, Kind, Record, Stamp, now_ms, read_code, read_link};
+use crate::home::{self, Home, Kind, Record, Stamp, now_ms, parse_link, read_code, read_link};
 use crate::reply::{self, Exit, Reply, Result, send_end, wire_name};
 
 /// The time one connection gets to come about.
@@ -76,8 +76,9 @@ pub struct SendArgs {
     /// Use only the addresses in the link: no relay, no lookup
     #[arg(long)]
     pub local: bool,
-    /// The PeerDrop version to speak. 2 is a draft: it can't use a link that
-    /// allows access, and can't go on with a transfer that broke
+    /// The PeerDrop version to speak. 2 is a draft, and needed for a
+    /// `peerdrop://v2/` link. It can't use a link that allows access, and can't
+    /// go on with a transfer that broke
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=2))]
     pub protocol: u8,
     #[command(flatten)]
@@ -116,7 +117,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     let code = typed.map(read_code).transpose()?;
     let protocol = if code.is_some() { 2 } else { args.protocol };
     let link = match (to, &code) {
-        (Some(to), _) => read_link(to)?,
+        (Some(to), _) => read_link(to, protocol)?,
         (None, Some(code)) => find_code(code).await?,
         (None, None) => unreachable!("clap asks for one of them"),
     };
@@ -133,7 +134,10 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
     let mut record = Record {
         id: args.id.clone().unwrap_or_else(new_id),
         kind: Kind::Send,
-        link: link.expose(),
+        link: match protocol {
+            2 => v2::link::expose(&link),
+            _ => link.expose(),
+        },
         local: args.local,
         protocol,
         key: home::new_key(),
@@ -153,7 +157,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
             && earlier.protocol == record.protocol
             && earlier.paths == record.paths
             && earlier.text == record.text
-            && Link::parse(&earlier.link).is_ok_and(|l| l.peer == link.peer);
+            && parse_link(&earlier.link, earlier.protocol).is_ok_and(|l| l.peer == link.peer);
         if !same || once.is_some() || code.is_some() {
             return Err(in_use(&record.id));
         }
@@ -196,7 +200,7 @@ async fn find_code(code: &v2::Code) -> Result<Link> {
 }
 
 pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
-    let link = read_link(&args.from)?;
+    let link = read_link(&args.from, 1)?;
     if link.token.is_none() || link.mode != Mode::Pull {
         let wrong =
             "that link is not one to fetch from; ask for one made with `token create --share`";
@@ -349,7 +353,7 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
                 "kind": record.kind,
                 "created_ms": record.created_ms,
                 "outcome": record.outcome.as_deref().unwrap_or("unknown"),
-                "peer": Link::parse(&record.link).map(|l| l.peer).unwrap_or_default(),
+                "peer": parse_link(&record.link, record.protocol).map(|l| l.peer).unwrap_or_default(),
                 "local": record.local,
             });
             match &record.into {
@@ -440,7 +444,7 @@ struct Peer {
 impl Peer {
     async fn start(record: &Record) -> Result<Self> {
         let node = home::start(home::parse_key(&record.key)?, record.local, None).await?;
-        let link = Link::parse(&record.link)
+        let link = parse_link(&record.link, record.protocol)
             .map_err(|e| Reply::fail(Exit::Failed, "link_damaged", e.to_string()))?;
         // A bare id, as `discover` gives it, is looked up on this network.
         let nearby = if link.addrs.is_empty() {
