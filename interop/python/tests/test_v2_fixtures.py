@@ -10,20 +10,26 @@ import pytest
 from peerdrop_py import peer as shared
 from peerdrop_py import rules
 from peerdrop_py.rules import Malformed
-from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, route
+from peerdrop_py.v2 import answers, capability, frames, hello, identity, messages, offer, receive, route
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header, read_header
+from peerdrop_py.v2.manifest import Gathered, Intake, Invalid, Paged, answer
 from peerdrop_py.v2.negotiated import Negotiated, Unsupported
 from test_fixtures import FOLDER, cases, reader
 
-CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS = (
+CONTROL, DATA, LIMITS, PATHS, HELLO, PRINTS, ROUTES, LINKS, MANIFESTS = (
     json.loads((FOLDER / f"{n}-v2.json").read_text("utf-8"))
-    for n in ("control", "data", "limits", "paths", "hello", "fingerprints", "routes", "links")
+    for n in ("control", "data", "limits", "paths", "hello", "fingerprints", "routes", "links", "manifests")
 )
 OURS = hello.frame_limits(hello.OURS)
-# What the baseline does not have (§4.3).
-TYPES = {"profile", "manifest_ack", "fetch", "range_request", "pause", "delivery_check", "delivery_status"}  # fmt: skip
-FIELDS = {"manifest", "page_index", "first_item", "snapshot_blake3", "total_pages", "item_ids"}
+TYPES = {"profile", "fetch", "range_request", "pause"}  # of capabilities that are not here (§4.3)
+
+
+def needs(message) -> list[str]:
+    """Of the capabilities that are here, at least on the wire."""
+    kind = message["type"]
+    paged = kind == "manifest_ack" or message.get("page_index") is not None
+    return ["paged_manifest"] * paged + ["delivery"] * kind.startswith("delivery_")
 
 
 def read(frame: bytes, limits=OURS) -> dict:
@@ -46,11 +52,12 @@ def without_nulls(value):
 def test_valid(case):
     message, frame = case["message"], bytes.fromhex(case["frame_hex"])
     ranges = any(i.get("ranges") for i in message.get("items") or ())
-    if message["type"] in TYPES or ranges or any(message.get(f) is not None for f in FIELDS):
+    if message["type"] in TYPES or ranges or message.get("item_ids"):
         with pytest.raises(Malformed):
             read(frame)
         return
     got = read(frame)
+    assert messages.needs(got) == needs(message)
     assert read(frames.encode(got, OURS)) == got
     # Codes and kinds of a later version read as their fallback.
     later = "later" in json.dumps(message) or "unknown" in case["name"] or "paused" in case["name"]
@@ -76,6 +83,8 @@ def test_not_negotiated(case):
     if case["message"]["type"] == "offer" and case["result"] == "token_invalid":
         # Known, so that it can be answered: never as an offer without it.
         assert "auth" in parse(case["message"])
+    elif case["capability"] in ("paged_manifest", "delivery"):
+        assert case["capability"] in messages.needs(parse(case["message"]))
     else:  # a `fetch` has no answer either, as nothing can be fetched
         with pytest.raises(Malformed):
             parse(case["message"])
@@ -294,6 +303,88 @@ def test_a_file_is_marked(tmp_path):
     (tmp_path / "part").write_text("x")
     shared.Peer._move(tmp_path / "part", tmp_path, "setup.exe")
     assert "ZoneId=3" in open(f"{tmp_path / 'setup.exe'}:Zone.Identifier").read()
+
+
+# --- offers in pages (§6.5) ---
+
+
+def take(offers) -> list[dict]:
+    """What a receiver does with the pages of an offer."""
+    offers = [parse(o) for o in offers]
+    items = offers[0]["items"]
+    if "manifest" in offers[0]:
+        intake = Intake(offers[0]["manifest"])
+        items = [item for page in offers for item in intake.page(page)]
+        intake.finish()
+    if offer.contradicts_itself(items):
+        raise Invalid
+    return items
+
+
+@cases(MANIFESTS["valid"])
+def test_manifests(case):
+    for size, offers in case["offers"].items():
+        assert take(offers) == without_nulls(case["items"])
+        mine = {"type": "offer", "transfer_id": offers[0]["transfer_id"], "items": case["items"][::-1]}
+        limits = hello.OURS | {"max_items_per_page": int(size)}
+        assert Paged(mine, limits).messages == offers
+
+
+@cases(MANIFESTS["invalid"])
+def test_bad_manifests(case):
+    with pytest.raises(Invalid):
+        take(case["offers"])
+
+
+def many(count) -> dict:
+    items = [{"id": f"{n:03}", "kind": "dir", "path": str(n)} for n in range(count)]
+    out = {"type": "offer", "transfer_id": "t", "delivery_id": "d", "items": items}
+    Paged(out, hello.OURS)
+    return out
+
+
+def test_a_result_counts_only_from_a_good_page():
+    sent = many(10)
+    digest, limits = sent["manifest"]["snapshot_blake3"], hello.OURS | {"max_items_per_page": 4}
+    saved = [{"id": i["id"], "status": "saved"} for i in sent["items"]]
+    head = {"type": "complete", "transfer_id": "t"}
+
+    def count(change) -> int:
+        pages = json.loads(json.dumps(answer(head, saved, "d", digest, limits)))
+        change(pages)
+        gathered, last = Gathered(sent, every=True), False
+        try:
+            for page in pages:
+                last = gathered.add(parse(page))
+        except Malformed:
+            assert not last
+        assert last == (len(gathered.entries) == 10)
+        return len(gathered.entries)
+
+    assert count(lambda p: None) == 10
+    assert count(lambda p: p.pop(1)) == 4
+    assert count(lambda p: p[1]["items"].pop(0)) == 4
+    assert count(lambda p: p[2]["items"].pop()) == 8
+    assert count(lambda p: p[1].update(snapshot_blake3="00" * 32)) == 4
+    assert count(lambda p: p[1].update(total_pages=2)) == 4
+
+
+def test_a_status_in_pages_names_every_item(tmp_path):
+    class Receiver:
+        store, _locks = shared.Store(tmp_path), {}
+        _remembered, _remember = shared.Peer._remembered, shared.Peer._remember
+
+    peer, sent = Receiver(), many(10)
+    marks = {i["id"]: ["", None] for i in sent["items"]}
+    peer._remember("p", "d", "here", marks, sent["manifest"]["snapshot_blake3"])
+    for item in sent["items"][:9]:
+        peer.store.append("deliveries", ["p", "d"], {"id": item["id"], "status": "saved"})
+    limits = hello.OURS | {"max_items_per_page": 4}
+    pages = receive.delivery_status(peer, "p", "d", limits)
+    gathered = Gathered(sent, every=True)
+    assert [gathered.add(parse(page)) for page in pages] == [False, False, True]
+    assert [i["status"] for i in gathered.entries] == ["saved"] * 9 + ["unknown"]
+    assert receive.delivery_status(peer, "p", "e", limits)[0]["state"] == "unknown"
 
 
 # --- links (§10.1) ---

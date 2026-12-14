@@ -3,12 +3,29 @@
 from ..rules import DECLINES, ITEM_REASONS, STATUSES, Malformed, _hex64, _int, _str, valid_id
 from .frames import code, fields, listed, never
 
-_pages = {"snapshot_blake3?": never, "page_index?": never, "total_pages?": never}
+_pages = {
+    "delivery_id?": valid_id, "snapshot_blake3?": _hex64, "page_index?": _int, "total_pages?": _int,
+}  # fmt: skip
+
+
+def _paged(out):
+    """All fields of a page, or none but the delivery."""
+    there = [k in out for k in ("snapshot_blake3", "page_index", "total_pages")]
+    if any(there) and not (
+        all(there) and "delivery_id" in out and out["page_index"] < out["total_pages"]
+    ):
+        raise Malformed("half a page")
+    return out
 
 
 def _same(message, offer):
     if message["transfer_id"] != offer["transfer_id"]:
         raise Malformed("another transfer")
+
+
+def _not_paged(message):
+    if "page_index" in message:
+        raise Malformed("a page for an offer that had none")
 
 
 # --- accept and decline (§6.4) ---
@@ -21,19 +38,25 @@ def accept(v):
     out = _accept(v)
     if any(i.get("offset") and "prefix_blake3" not in i for i in out["items"]):
         raise Malformed("an offset without the digest of what is there")
-    return out
+    return _paged(out)
+
+
+def fits(want: dict, item: dict) -> bool:
+    """Whether the item has what is asked of it."""
+    seekable = item["kind"] == "file" and item.get("seekable", True)
+    return want.get("offset", 0) <= (item.get("size", 0) if seekable else 0)
 
 
 def check_accept(message: dict, offer: dict):
     """Whether it asks only for what `offer` has, once each."""
     _same(message, offer)
+    _not_paged(message)
     left = {i["id"]: i for i in offer["items"]}
     for want in message["items"]:
         item = left.pop(want["id"], None)
         if not item:
             raise Malformed("an item that was not offered, or twice")
-        seekable = item["kind"] == "file" and item.get("seekable", True)
-        if want.get("offset", 0) > (item.get("size", 0) if seekable else 0):
+        if not fits(want, item):
             raise Malformed("an offset outside of the file")
 
 
@@ -88,12 +111,39 @@ def _result(v):
     return out
 
 
-complete = fields({"type": _str, "transfer_id": valid_id, "items": listed(_result), **_pages})
+_complete = fields({"type": _str, "transfer_id": valid_id, "items": listed(_result), **_pages})
+
+
+def complete(v):
+    return _paged(_complete(v))
+
+
+# --- delivery_check (§9.5) ---
+
+
+def _status(v):
+    out = _raw_result(v)
+    return {"id": out["id"], "status": "unknown"} if out["status"] == "unknown" else _result(v)
+
+
+delivery_check = fields({"type": _str, "delivery_id": valid_id})
+_delivery_status = fields({
+    "type": _str, **_pages, "delivery_id": valid_id, "items?": listed(_status),
+    "state": code({"ended", "active"}, "unknown"),
+})  # fmt: skip
+
+
+def delivery_status(v):
+    out = _paged(_delivery_status(v))
+    if (out["state"] == "ended") != ("items" in out) or "items" not in out and "page_index" in out:
+        raise Malformed("not the items of a delivery that ended")
+    return out
 
 
 def check_complete(message: dict, offer: dict):
     """Whether it names every offered item, once each."""
     _same(message, offer)
+    _not_paged(message)
     if sorted(i["id"] for i in message["items"]) != sorted(i["id"] for i in offer["items"]):
         raise Malformed("complete does not name every item once")
 

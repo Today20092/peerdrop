@@ -10,7 +10,7 @@ REGISTRY = {
     # §7.4, §7.5
     "bao_ranges": False,
     # §6.5
-    "paged_manifest": False,
+    "paged_manifest": True,
     # §8.2, §8.3
     "token": False,
     # §6.9

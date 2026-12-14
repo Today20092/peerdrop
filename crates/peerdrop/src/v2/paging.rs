@@ -227,31 +227,19 @@ mod tests {
         assert_eq!(gather(&offer, answer(&offer, 4)), (10, Ok(true)));
         let mut lost = answer(&offer, 4);
         lost.remove(1);
-        assert_eq!(gather(&offer, lost), (4, bad.clone()), "a page is missing");
+        assert_eq!(gather(&offer, lost), (4, bad), "a page is missing");
         let mut short = answer(&offer, 4);
         short[1].1.pop();
-        assert_eq!(
-            gather(&offer, short),
-            (7, bad.clone()),
-            "an item is missing"
-        );
+        assert_eq!(gather(&offer, short), (7, bad), "an item is missing");
         let mut ends_early = answer(&offer, 4);
         ends_early[2].1.pop();
-        assert_eq!(
-            gather(&offer, ends_early),
-            (8, bad.clone()),
-            "the last is missing"
-        );
+        assert_eq!(gather(&offer, ends_early), (8, bad), "the last is missing");
         let mut twice = answer(&offer, 4);
         twice[1].1[0].id = "003".into();
-        assert_eq!(
-            gather(&offer, twice),
-            (4, bad.clone()),
-            "an item is there twice"
-        );
+        assert_eq!(gather(&offer, twice), (4, bad), "an item is there twice");
         let mut other = answer(&offer, 4);
         other[1].0.snapshot_blake3 = "00".repeat(32);
-        assert_eq!(gather(&offer, other), (4, bad.clone()), "of other items");
+        assert_eq!(gather(&offer, other), (4, bad), "of other items");
         let mut more = answer(&offer, 4);
         more[1].0.total_pages = 2;
         assert_eq!(gather(&offer, more), (4, bad), "another number of pages");

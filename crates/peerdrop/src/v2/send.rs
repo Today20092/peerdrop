@@ -135,6 +135,16 @@ impl Run<'_> {
                 }
                 Ok(Answer::Complete(results)) => self.completed(results),
                 Ok(Answer::Declined(reason)) => self.declined(reason),
+                // Results without an `accept` are of an earlier attempt, and
+                // so are those that got lost.
+                Err(error) if !self.heard.complete.is_empty() => {
+                    self.retry = true;
+                    let ledger = Ledger {
+                        results: std::mem::take(&mut self.heard.complete.entries),
+                        ..Ledger::default()
+                    };
+                    self.report(&ledger, Some(error))
+                }
                 Err(error) => self.nothing_sent(SendEnd::NotDelivered, Some(error)),
             },
             () = cancel.cancelled() => Error::Cancelled,

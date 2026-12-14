@@ -7,17 +7,24 @@ from contextlib import suppress
 
 from iroh import iroh_ffi as iroh
 
-from ..rules import Lost
+from ..rules import Lost, Malformed
 from . import frames
 from .data import read_header
-from .messages import decode
+from .hello import frame_limits
+from .messages import decode, needs
 
 
 class Control:
     def __init__(self, bi):
         self._send, self._recv, self._next = bi.send(), bi.recv(), None
         self.limits = frames.GREETING
+        self.negotiated = None
         self.lists = True  # whether a message with a list may come next (§3.1)
+
+    def greeted(self, negotiated):
+        """Both hellos are over: what they agreed on counts from here on."""
+        self.negotiated = negotiated
+        self.limits = frame_limits(negotiated.limits)
 
     async def say(self, message: dict):
         frame = frames.encode(message, self.limits)
@@ -34,7 +41,13 @@ class Control:
             payload = await frames.read_frame(self._recv.read, largest)
         except (iroh.IrohError, EOFError) as e:
             raise Lost from e
-        return decode(payload, self.limits)
+        message, both = decode(payload, self.limits), self.negotiated
+        if not all(both and both.has(name) for name in needs(message)):
+            raise Malformed("nobody agreed on this")  # never read as if it were not there (§4.3)
+        if both and message["type"] in frames.LIST_TYPES:
+            if len(message.get("items", ())) > both.limits["max_items_per_page"]:
+                raise Malformed("more items than this peer takes")
+        return message
 
     async def hear(self, within=None) -> dict:
         """The next message. Safe to cancel and call again: what was read stays."""

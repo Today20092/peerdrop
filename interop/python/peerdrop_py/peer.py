@@ -72,7 +72,7 @@ def free_space(folder) -> int:
         return 2**64
 
 
-def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
+def collect(paths, text=None, most=rules.MAX_ITEMS) -> tuple[list[dict], dict[str, Path]]:
     """The items to offer, and the file behind each id. Ids follow the order of the paths."""
     found = []
     roots = list(dict.fromkeys(Path(path).resolve(strict=True) for path in paths))
@@ -103,8 +103,8 @@ def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
         items.append(item)
     if text is not None:
         items.append({"id": "text", "kind": "text", "text": text})
-    if not 1 <= len(items) <= rules.MAX_ITEMS:
-        raise ValueError("a delivery holds 1 to 10,000 items")
+    if not 1 <= len(items) <= most:
+        raise ValueError(f"a delivery holds 1 to {most:,} items")
     return items, sources
 
 
@@ -195,6 +195,9 @@ class Store:
     def read(self, kind, key) -> list:
         return self._lines(self.file(kind, key))
 
+    def remove(self, kind, key):
+        self.file(kind, key).unlink(missing_ok=True)
+
     def all(self, kind) -> list[list]:
         return [self._lines(f) for f in (self.home / kind).glob("*.jsonl")]
 
@@ -283,6 +286,7 @@ class Peer:
         self._stops = {}  # token id -> set when that token is revoked
         self._room_held = {}
         self._uses_held = {}  # token id -> how many attempts rely on each reserved use
+        self._manifests = asyncio.Semaphore(4)  # paged offers that may be read at once
         self._locks = weakref.WeakValueDictionary()
 
     @classmethod
@@ -498,16 +502,21 @@ class Peer:
         return (lines[0] if lines else {}), results
 
     @staticmethod
-    def _same_delivery(known, place, marks) -> bool:
-        """Whether these are items of the delivery in `known`, unchanged, and for one target."""
+    def _same_delivery(known, place, marks, snapshot=None) -> bool:
+        """Whether these are items of the delivery in `known`, unchanged, and for one target. An
+        offer in pages, with the digest `snapshot`, must name every item again (v2 §9.4)."""
+        before = known.get("snapshot")
+        if snapshot and (before != snapshot if before else len(known["items"]) != len(marks)):
+            return False
         firsts = {id: known["items"].get(id) for id in marks}
         return known["place"] == place and all(
             first and first[0] == digest and not (b3 and first[1] and b3 != first[1])
             for first, (digest, b3) in zip(firsts.values(), marks.values())
         )
 
-    def _remember(self, peer, delivery, place, marks):
-        self.store.append("deliveries", [peer, delivery], {"place": place, "items": marks})
+    def _remember(self, peer, delivery, place, marks, snapshot=None):
+        first = {"place": place, "items": marks} | ({"snapshot": snapshot} if snapshot else {})
+        self.store.append("deliveries", [peer, delivery], first)
         # A spent use needs its delivery for as long as the token exists.
         uses = [line["use"] for token in self.store.all("tokens") for line in token[1:]]
         self.store.prune("deliveries", 500, {self.store.file("deliveries", u) for u in uses})

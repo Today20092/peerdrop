@@ -4,19 +4,30 @@ malformed as an unknown one (§4.3), so it is not here."""
 from ..rules import Malformed, _str
 from . import answers, frames
 from .hello import hello
-from .offer import offer
+from .offer import manifest_ack, offer
 
 CHECKS = {
     "probe": frames.fields({"type": _str}),
     "refused": frames.fields({"type": _str, "reason": frames.code({"busy"}, "not_discoverable")}),
     "hello": hello,
     "offer": offer,
+    "manifest_ack": manifest_ack,
     "accept": answers.accept,
     "decline": answers.decline,
     "progress": answers.progress,
     "cancel": answers.cancel,
     "complete": answers.complete,
+    "delivery_check": answers.delivery_check,
+    "delivery_status": answers.delivery_status,
 }
+
+
+def needs(message: dict) -> list[str]:
+    """The capabilities without which it is malformed (§4.3)."""
+    kind = message["type"]
+    paged = kind == "manifest_ack" or "page_index" in message
+    delivery = kind in ("delivery_check", "delivery_status")
+    return ["paged_manifest"] * paged + ["delivery"] * delivery
 
 
 def decode(payload: bytes, limits: frames.FrameLimits) -> dict:
