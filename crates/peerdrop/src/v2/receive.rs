@@ -1,12 +1,14 @@
 //! The file receiver's side of a transfer (§6.2, §7.3), whoever connected.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use iroh::endpoint::Connection;
 use n0_future::{FuturesUnordered, StreamExt};
 
 use super::frame::data_deadline;
-use super::session::{Control, Quiet};
+use super::route::{Permissions, lost};
+use super::session::{Control, Quiet, broken};
 use super::streams::{Arrived, Streams};
 use super::{Accept, CancelReason, Complete, Message, Mode, Offer};
 use crate::control::{Cancel, Canceller, Error, Event, Events, LAST_WORD, Meter};
@@ -14,6 +16,9 @@ use crate::receive::{Body, Cut, Destination};
 use crate::wire::{FailReason, Item, ItemKind, ItemResult, Status};
 
 pub(crate) struct Run<'a> {
+    pub(crate) conn: &'a Connection,
+    /// What both policies allow.
+    pub(crate) routes: Permissions,
     pub(crate) control: &'a mut Control,
     pub(crate) streams: &'a mut Streams,
     pub(crate) offer: &'a Offer,
@@ -45,8 +50,9 @@ impl Run<'_> {
     /// Accepts the items and takes their bytes. Telling the sender is the
     /// caller's.
     ///
-    /// shortcut: every file is asked for whole, and one that is cut off is
-    /// deleted; keep it and ask for the rest once v2 remembers deliveries.
+    /// shortcut: every file is asked for whole, also when a part of it stayed
+    /// from a connection that was lost; ask for the rest once v2 remembers
+    /// deliveries.
     pub(crate) async fn go(mut self) -> Outcome {
         let ids = self.take.iter().map(|item| item.id.as_str());
         let accept = Accept::new(&self.offer.transfer_id, ids);
@@ -112,6 +118,10 @@ impl Run<'_> {
         let total = waiting.values().map(|i| i.size).sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
         let stop = Canceller::default();
+        let cut_off = AtomicBool::new(false);
+        let (conn, routes) = (self.conn, self.routes);
+        let lost = lost(conn, |path| routes.payload_on(path));
+        tokio::pin!(lost);
         let mut stopped = None;
         let mut jobs = FuturesUnordered::new();
         // What each running stream moves, and each one that starts or ends,
@@ -126,6 +136,7 @@ impl Run<'_> {
                 return stopped;
             }
             let now = tokio::select! {
+                error = &mut lost, if open => Stop::Lost(error),
                 arrived = self.streams.next(), if open => match arrived {
                     Ok(arrived) => {
                         turns += 1;
@@ -139,6 +150,7 @@ impl Run<'_> {
                                 item,
                                 self.destination,
                                 stop.token(),
+                                (conn, &cut_off),
                                 &meter,
                             )),
                             None => arrived.refuse(),
@@ -179,18 +191,24 @@ impl Run<'_> {
                 }
             };
             // A file that is being given its name still gets it.
+            cut_off.store(
+                matches!(&now, Stop::Lost(error) if !broken(error)),
+                Ordering::Relaxed,
+            );
             stop.cancel();
             stopped = Some(now);
         }
     }
 }
 
-/// Takes one file's stream. `None` when it was stopped.
+/// Takes one file's stream. `None` when it was stopped. What came of it stays
+/// when the connection is over, or when it was stopped because it is `cut_off`.
 async fn receive_file(
     arrived: Arrived,
     item: &Item,
     destination: &dyn Destination,
     stop: Cancel,
+    (conn, cut_off): (&Connection, &AtomicBool),
     meter: &Meter,
 ) -> (String, Option<ItemResult>) {
     let failed = |reason| Some(ItemResult::failed(&item.id, reason));
@@ -219,6 +237,11 @@ async fn receive_file(
         () = stop.cancelled() => Err(Cut::Stopped),
         read = body.read(&mut stream, first) => read,
     };
+    let keep = match &read {
+        Err(Cut::Stopped) => cut_off.load(Ordering::Relaxed),
+        Err(Cut::Short) => conn.close_reason().is_some(),
+        _ => false,
+    };
     // Dropping it asks the sender to stop, with code 0.
     drop(stream);
     let reason = match read {
@@ -236,7 +259,11 @@ async fn receive_file(
         Err(Cut::Damaged) => Some(FailReason::HashMismatch),
         Err(Cut::Storage(reason)) => Some(reason),
     };
-    writer.discard().await;
+    if keep {
+        writer.keep().await;
+    } else {
+        writer.discard().await;
+    }
     (id, reason.and_then(failed))
 }
 

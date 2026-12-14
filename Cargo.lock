@@ -2159,6 +2159,7 @@ dependencies = [
  "iroh-mdns-address-lookup",
  "libc",
  "n0-future",
+ "netdev",
  "noq-proto",
  "serde",
  "serde_json",

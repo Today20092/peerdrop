@@ -22,6 +22,7 @@ from . import rules
 from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
 from .v2 import receive as receive_v2
+from .v2.route import enforced
 
 FINAL = {"saved", "received"}
 CAPS = ["text", "resume", "fetch", "token", "delivery"]
@@ -205,6 +206,7 @@ class Peer:
     def __init__(self, endpoint, store: Store, report=lambda event: None):
         self.endpoint, self.store, self.report = endpoint, store, report
         self.id = endpoint.id().to_bytes().hex()
+        self.route_policy = "auto"  # over v2; `open` sets it, as it holds before the endpoint
         self.inbox = None  # a folder for offers without a token; setting it makes the peer visible
         # async (offer) -> the person's answer, needed for such offers: a bool, or over v2 also
         # the ids of the items to take
@@ -220,7 +222,14 @@ class Peer:
         self._locks = weakref.WeakValueDictionary()
 
     @classmethod
-    async def open(cls, home, listen=False, report=lambda event: None):
+    async def open(cls, home, listen=False, report=lambda event: None, route_policy="auto"):
+        enforced(route_policy)
+        peer = await cls._open(home, listen, report)
+        peer.route_policy = route_policy
+        return peer
+
+    @classmethod
+    async def _open(cls, home, listen, report):
         iroh.uniffi_set_event_loop(asyncio.get_running_loop())
         store = Store(Path(home))
         port_file = store.home / "port"

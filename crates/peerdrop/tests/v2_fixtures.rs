@@ -425,14 +425,6 @@ fn paths_and_contradictions() {
 }
 
 #[test]
-fn only_a_policy_this_peer_can_keep_is_honoured() {
-    assert!(RoutePolicy::Auto.honoured());
-    assert!(RoutePolicy::DirectOnly.honoured());
-    assert!(RoutePolicy::LocalOnly.honoured());
-    assert!(!RoutePolicy::PrivateOnly.honoured());
-}
-
-#[test]
 fn links() {
     let all = load("links-v2");
     let as_json = |link: &Link| {

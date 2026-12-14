@@ -1,23 +1,28 @@
 //! A PeerDrop peer on its own iroh endpoint (spec §4): for programs that
 //! don't have one already.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use iroh::endpoint::{Connection, QuicTransportConfig, presets};
+use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
+use iroh::endpoint::{
+    BindOpts, Builder, Connection, IncomingAddr, PortmapperConfig, QuicTransportConfig, presets,
+};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
-use n0_future::join_all;
+use n0_future::{StreamExt, join_all};
 use noq_proto::congestion::Bbr3Config;
 
 use crate::ALPN;
 use crate::client::Session;
 use crate::control::Error;
+use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
 use crate::serve::{Host, Server};
 use crate::token::Secret;
-use crate::v2;
+use crate::v2::route::{self, Ours};
+use crate::v2::{self, RoutePolicy};
 use crate::wire::Profile;
 
 #[derive(Debug, Clone, Default)]
@@ -26,8 +31,20 @@ pub struct NodeOptions {
     /// `None` makes a new one.
     pub key: Option<[u8; 32]>,
     /// Uses n0's public relays and lookup, so peers on other networks reach
-    /// each other. Without it only the addresses in a link are tried.
+    /// each other. Without it only the addresses in a link are tried. The
+    /// route policy limits it: `direct_only` leaves the lookup of addresses,
+    /// and `local_only` and `private_only` leave nothing.
     pub internet: bool,
+    /// Which paths this peer allows, over v1 too. It holds before the endpoint
+    /// exists, so another policy takes another node (v2 §5.1).
+    ///
+    /// `direct_only` has no relay, also none to find a way through two routers
+    /// that hide their devices. `local_only` uses the networks that this device
+    /// is on when the node starts: on others, start it again.
+    ///
+    /// shortcut: `private_only` has no relay or lookup, as this peer has no
+    /// list of private ones yet (#14).
+    pub route_policy: RoutePolicy,
     /// The UDP port to listen on; `None` takes any.
     pub port: Option<u16>,
 }
@@ -36,20 +53,34 @@ pub struct NodeOptions {
 pub struct Node {
     endpoint: Endpoint,
     internet: bool,
+    route: Ours,
 }
 
 impl Node {
     pub async fn start(options: NodeOptions) -> Result<Self, Error> {
         let key = options.key.map(|key| SecretKey::from_bytes(&key));
-        let mut builder = if options.internet {
-            Endpoint::builder(presets::N0)
-        } else {
+        let policy = options.route_policy;
+        let relayless = !options.internet || policy != RoutePolicy::Auto;
+        // Built up from nothing, so that what a policy forbids was never there.
+        let mut builder = if relayless {
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
+        } else {
+            Endpoint::builder(presets::N0)
+        };
+        if options.internet && policy == RoutePolicy::DirectOnly {
+            // It asks, and does not publish its own IP addresses there: a link
+            // has them.
+            builder = builder
+                .address_lookup(PkarrResolver::n0_dns())
+                .address_lookup(DnsAddressLookup::n0_dns());
         }
-        .secret_key(key.unwrap_or_else(SecretKey::generate))
-        .transport_config(transport())
-        .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
-        if let Some(port) = options.port {
+        builder = builder
+            .secret_key(key.unwrap_or_else(SecretKey::generate))
+            .transport_config(transport())
+            .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
+        if policy == RoutePolicy::LocalOnly {
+            builder = on_the_lan(builder, options.port.unwrap_or(0))?;
+        } else if let Some(port) = options.port {
             let any = SocketAddr::from(([0, 0, 0, 0], port));
             builder = builder
                 .clear_ip_transports()
@@ -59,6 +90,7 @@ impl Node {
         Ok(Self {
             endpoint: builder.bind().await.map_err(Error::connection)?,
             internet: options.internet,
+            route: Ours { policy, relayless },
         })
     }
 
@@ -74,17 +106,22 @@ impl Node {
 
     /// A link to this peer as it can be reached now (§4.3).
     pub async fn link(&self, mode: Mode, token: Option<Secret>) -> Link {
-        if self.internet {
+        if !self.route.relayless {
             // Offline it works with the addresses alone.
             let online = self.endpoint.online();
             let _ = tokio::time::timeout(Duration::from_secs(10), online).await;
         }
         let addr = self.endpoint.addr();
+        let mut addrs: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
+        // Only good on this device, so it goes if there is another.
+        if addrs.iter().any(|addr| !addr.ip().is_loopback()) {
+            addrs.retain(|addr| !addr.ip().is_loopback());
+        }
         Link {
             peer: self.id(),
             mode,
             relays: addr.relay_urls().map(ToString::to_string).collect(),
-            addrs: addr.ip_addrs().copied().collect(),
+            addrs,
             hosts: Vec::new(),
             token,
         }
@@ -106,29 +143,27 @@ impl Node {
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
         let start = Instant::now();
-        // Before any name is looked up, and again for what the names gave.
-        let routes = self.routes();
-        let mut link = v2::link::allowed(link, routes);
-        let found = resolve(&link.hosts, LOOKUP.min(within / 2)).await;
-        link.addrs.extend(found);
-        let link = v2::link::allowed(&link, routes);
+        // Before any name is looked up. `dial` checks what the names gave.
+        let names = v2::link::allowed(link, self.routes()).hosts;
+        let mut link = link.clone();
+        link.addrs
+            .extend(resolve(&names, LOOKUP.min(within / 2)).await);
         let left = within.saturating_sub(start.elapsed());
         let conn = self.dial(&link, left, v2::ALPN).await?;
-        v2::Session::open(conn, profile).await
+        v2::Session::open_on(conn, profile, self.route).await
     }
 
     /// What this peer may use to reach another (§5.1 of v2).
     fn routes(&self) -> v2::Permissions {
-        let auto = v2::RoutePolicy::Auto.permissions();
-        if self.internet {
-            return auto;
+        let mut routes = self.route.policy.permissions();
+        if !self.internet {
+            routes.public_lookup = v2::Services::None;
         }
-        v2::Permissions {
-            public_lookup: v2::Services::None,
-            signaling_relay: v2::Services::None,
-            payload_relay: v2::Services::None,
-            ..auto
+        if self.route.relayless {
+            routes.signaling_relay = v2::Services::None;
+            routes.payload_relay = v2::Services::None;
         }
+        routes
     }
 
     async fn dial(&self, link: &Link, within: Duration, alpn: &[u8]) -> Result<Connection, Error> {
@@ -139,16 +174,58 @@ impl Node {
             let relay = relay
                 .parse()
                 .map_err(|_| Error::Invalid("that link is damaged".into()))?;
-            addr = addr.with_relay_url(relay);
+            if !self.route.relayless {
+                addr = addr.with_relay_url(relay);
+            }
         }
+        let policy = self.route.policy;
+        let lan = (policy == RoutePolicy::LocalOnly).then(Lan::now);
         for ip in &link.addrs {
-            addr = addr.with_ip_addr(*ip);
+            if lan.as_ref().is_none_or(|lan| lan.holds(ip)) {
+                addr = addr.with_ip_addr(*ip);
+            }
+        }
+        if lan.is_some() && addr.is_empty() && !(link.addrs.is_empty() && link.relays.is_empty()) {
+            return Err(Error::NoRoute(
+                "`local_only` stays on this network, and the other device is not on it",
+            ));
         }
         let connecting = self.endpoint.connect(addr, alpn);
-        tokio::time::timeout(within, connecting)
+        let conn = tokio::time::timeout(within, connecting)
             .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(Error::connection)
+            .map_err(|_| match policy {
+                RoutePolicy::DirectOnly => Error::NoRoute(
+                    "`direct_only` uses no relay, and the other device did not answer directly. \
+                     Two devices behind routers need the same network, IPv6 or a forwarded port",
+                ),
+                _ => Error::Timeout,
+            })?
+            .map_err(Error::connection)?;
+        self.stay_local(&conn);
+        Ok(conn)
+    }
+
+    /// Under `local_only`, ends `conn` when the other peer brings it to a path
+    /// that leaves the local network. This peer never opens one, but it would
+    /// answer on one.
+    fn stay_local(&self, conn: &Connection) {
+        if self.route.policy != RoutePolicy::LocalOnly {
+            return;
+        }
+        let mut events = conn.path_events();
+        // It must not keep the connection open.
+        let conn = conn.weak_handle();
+        tokio::spawn(async move {
+            while let Some(conn) = conn.upgrade() {
+                if route::runs_on(&conn, |path| path != v2::PathKind::LanDirect) {
+                    return conn.close(v2::Close::Done.into(), b"");
+                }
+                drop(conn);
+                if events.next().await.is_none() {
+                    return;
+                }
+            }
+        });
     }
 
     /// Finds peers on this network, and shows this one if `advertise`.
@@ -158,14 +235,23 @@ impl Node {
 
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
-        let server = Server::default();
+        let server = Server::on(self.route);
         while let Some(incoming) = self.endpoint.accept().await {
+            // Not even a refusal leaves the local network.
+            if self.route.policy == RoutePolicy::LocalOnly
+                && !matches!(incoming.remote_addr(), IncomingAddr::Ip(addr) if Lan::now().holds(&addr))
+            {
+                incoming.ignore();
+                continue;
+            }
             let (host, server, me) = (host.clone(), server.clone(), self.id());
+            let node = self.clone();
             tokio::spawn(async move {
                 let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), incoming).await
                 else {
                     return;
                 };
+                node.stay_local(&conn);
                 // A peer that breaks the rules only loses its connection.
                 let _ = server.serve(conn, &me, &*host).await;
             });
@@ -191,6 +277,32 @@ async fn resolve(hosts: &[String], within: Duration) -> Vec<SocketAddr> {
     });
     let found = join_all(lookups).await;
     found.into_iter().flatten().flatten().collect()
+}
+
+/// Sockets on the local networks only. Each takes what is for its own network,
+/// and none is the default, so iroh drops what is for any other address. No
+/// router is asked to open a port.
+///
+/// shortcut: IPv6 addresses that are only link-local are left out, as a link
+/// can't say on which network they are.
+fn on_the_lan(builder: Builder, port: u16) -> Result<Builder, Error> {
+    let mut builder = builder
+        .clear_ip_transports()
+        .portmapper_config(PortmapperConfig::Disabled);
+    for net in Lan::now().networks() {
+        if matches!(net.addr(), IpAddr::V6(ip) if ip.is_unicast_link_local()) {
+            continue;
+        }
+        let opts = BindOpts::default()
+            .set_prefix_len(net.prefix_len())
+            .set_is_default_route(false)
+            // Loopback is always there; another may go at any moment.
+            .set_is_required(net.addr() == IpAddr::V4(Ipv4Addr::LOCALHOST));
+        builder = builder
+            .bind_addr_with_opts((net.addr(), port), opts)
+            .map_err(Error::connection)?;
+    }
+    Ok(builder)
 }
 
 /// The most that may be on its way in one stream. noq ends the connection once
@@ -227,19 +339,40 @@ mod tests {
         let mut link = host.link(Mode::Push, None).await;
         link.addrs.clear();
         link.hosts = vec!["not-there.invalid:1".into(), format!("localhost:{port}")];
-        let accept = async {
-            let conn = host.endpoint.accept().await.unwrap().await.unwrap();
-            conn.alpn().to_vec()
-        };
-        let mut node = Node::start(NodeOptions::default()).await.unwrap();
-        let refused = node.connect_v2(&link, Duration::from_secs(3), None).await;
-        assert!(refused.is_err());
-        node.internet = true;
-        let within = Duration::from_secs(20);
-        tokio::select! {
-            // It goes no further, as nothing answers its `hello`.
-            alpn = accept => assert_eq!(alpn, v2::ALPN),
-            done = node.connect_v2(&link, within, None) => panic!("{:?}", done.err()),
+        for (route_policy, internet, looks) in [
+            (RoutePolicy::Auto, true, true),
+            (RoutePolicy::DirectOnly, true, true),
+            (RoutePolicy::LocalOnly, true, false),
+            (RoutePolicy::PrivateOnly, true, false),
+            (RoutePolicy::Auto, false, false),
+            (RoutePolicy::DirectOnly, false, false),
+        ] {
+            let options = NodeOptions {
+                route_policy,
+                ..NodeOptions::default()
+            };
+            let mut node = Node::start(options).await.unwrap();
+            node.internet = internet;
+            // Only the name leads to the host, and every policy allows its
+            // loopback address: a call means that the name was looked up.
+            let within = Duration::from_secs(if looks { 20 } else { 2 });
+            let accept = async {
+                let conn = host.endpoint.accept().await.unwrap().await.unwrap();
+                conn.alpn().to_vec()
+            };
+            let called = tokio::select! {
+                // It goes no further, as nothing answers its `hello`.
+                alpn = accept => {
+                    assert_eq!(alpn, v2::ALPN);
+                    true
+                }
+                done = node.connect_v2(&link, within, None) => {
+                    assert!(done.is_err());
+                    false
+                }
+            };
+            assert_eq!(called, looks, "{route_policy:?}, internet: {internet}");
+            node.close().await;
         }
     }
 }

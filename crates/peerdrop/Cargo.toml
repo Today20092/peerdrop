@@ -23,6 +23,8 @@ tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
 getrandom = "0.3"
 iroh = "1.6"
 iroh-mdns-address-lookup = "0.6.1"
+# The version netwatch uses, so nothing is built twice.
+netdev = { version = "0.48.1", default-features = false }
 noq-proto = { version = "1.6", default-features = false }
 tokio = { workspace = true, features = ["rt", "time", "fs", "net"] }
 
