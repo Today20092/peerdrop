@@ -91,6 +91,7 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         options: FolderOptions {
             max_bytes: args.max_bytes,
             budget: Some(Arc::new(Budget::default())),
+            ..FolderOptions::default()
         },
         tell,
         running: Arc::default(),
@@ -264,6 +265,9 @@ impl Host for CliHost {
             .and_then(|r| r.folder.take());
         if let Some(delivery) = folder {
             reply = reply.with("saved", saved(&delivery));
+            if delivery.unmarked() {
+                reply = reply.with("unmarked", true);
+            }
         }
         let reply = reply
             .with("id", report.delivery_id)

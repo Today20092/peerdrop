@@ -257,6 +257,22 @@ fn collect(root: &Path, at: &Path, files: &mut Vec<(String, Vec<u8>)>) {
     }
 }
 
+/// A folder that leads elsewhere. A junction needs no rights, unlike a symlink.
+pub fn lead(at: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([at, to])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
 /// The unfinished files that wait in a folder.
 pub fn partials(folder: &Path) -> Vec<PathBuf> {
     let deliveries = std::fs::read_dir(folder.join(".peerdrop-partial"));

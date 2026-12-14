@@ -13,6 +13,8 @@ mod client;
 mod control;
 mod delivery;
 #[cfg(not(target_family = "wasm"))]
+mod dir;
+#[cfg(not(target_family = "wasm"))]
 mod folder;
 pub mod link;
 #[cfg(not(target_family = "wasm"))]
@@ -40,7 +42,7 @@ pub use receive::{Destination, ItemWriter, ReceiveReport, Received};
 pub use send::{Outgoing, SendEnd, SendReport, Sent, Source, SourceReader};
 pub use serve::{Accepted, Host, Incoming, Server};
 #[cfg(not(target_family = "wasm"))]
-pub use source::{Paths, from_paths, from_reader, from_text};
+pub use source::{LeftOut, Paths, Why, from_paths, from_reader, from_text};
 
 /// The iroh binding's protocol name (§4.1).
 pub const ALPN: &[u8] = b"/peerdrop/1";

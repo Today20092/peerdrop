@@ -367,7 +367,9 @@ Messages cross on the way. So each side also takes, without complaint, what the 
 
 ### 6.3 Paths
 
-A path is relative, with `/` between its parts, in UTF-8 as the sender's system has it. The sender MUST NOT change names to suit the receiver. A source name that is not Unicode is reported to the sender's user and not offered.
+A path is relative, with `/` between its parts, in UTF-8 as the sender's system has it. The sender MUST NOT change names to suit the receiver. A source name that is not Unicode (bytes that are not UTF-8, or half a surrogate pair on Windows) is reported to the sender's user and not offered. It is never repaired or dropped in silence.
+
+**Two chosen files or folders with one name**, such as two `photos`, need different paths. The sender gives all but the first a number before the extension, `photos (2)`, and passes over a name that is chosen too. The first is the one whose full local path sorts first, so a retry gives the same names in whatever order they were chosen. This is the only change a sender makes. `id` stays apart from all this: whatever a sender makes it from, it is the same in every attempt and different for every item.
 
 A receiver MUST NOT write to a path that:
 
@@ -376,9 +378,11 @@ A receiver MUST NOT write to a path that:
 3. starts or ends with `/`, or has an empty, `.` or `..` part
 4. starts with a drive, such as `C:`
 
-It leaves such an item out of `accept`, and the result is `"skipped"`. Names that only this receiver cannot hold (`CON`, `a:b`, a final dot on Windows, a path that becomes too long at its destination) are its own matter: it saves the item under another name, or leaves it out.
+It leaves such an item out of `accept`, and the result is `"skipped"`. Names that only this receiver cannot hold (`CON`, `a:b`, a final dot on Windows, a path that becomes too long at its destination) are its own matter: it saves the item under another name, leaves it out, or reports it as `"not_saved"`.
 
-**Within one offer**, over all its pages, two items with the same `path` bytes, or a `file` whose path is also a folder of another item, are the sender's mistake: `decline` with `"manifest_invalid"`. Paths that are different bytes but the same place for the receiver (`a.txt` and `A.TXT`, `é` in NFC and NFD) are not a mistake. The receiver saves the second under another name, or leaves it out. It never writes one over the other.
+The length that counts is that of the final path, with the destination, as other programs on that system can open it: on Windows 259 UTF-16 units for a file and 247 for a folder, also if the receiver itself can write longer ones. Room for a number on a taken name counts too, so that the answer does not depend on which names exist.
+
+**Within one offer**, over all its pages, two items with the same `path` bytes, or a `file` whose path is also a folder of another item, are the sender's mistake: `decline` with `"manifest_invalid"`. Paths that are different bytes but the same place for the receiver (`a.txt` and `A.TXT`, `é` in NFC and NFD) are not a mistake. The receiver saves the second under another name, or leaves it out. It never writes one over the other. The same goes for a file `a` beside a file `A/b`. To compare names, a receiver folds them: canonical decomposition (NFD), then case. Folding too much costs only a number in a name.
 
 ### 6.4 `accept` and `decline`
 
@@ -879,10 +883,22 @@ A receiver bounds the work that strangers can cause, before they prove anything:
 
 1. **Reserve first.** Before `accept`, the receiver reserves what it will write: the accepted sizes, plus proofs (§7.5), plus any second copy, less the bytes of partial files that it has **verified**. The length of a sparse file is not proof of its contents. Transfers that share a drive share one budget. Too little room: `"storage_full"`, or accept fewer items. Every end of a transfer frees its room. Free space that the system cannot report is no reason to decline.
 2. **Never write past the offered `size`.** For an unknown length, take room in steps, and stop at the cap or when the room is gone. A file exactly at the cap is fine. One byte more is not. The 32-byte digest does not count.
-3. **Stay inside the destination.** Check this when the file is opened, created and renamed, not only beforehand, so that a folder swapped for a link cannot lead outside. The same goes for the place of partial files.
-4. **Never overwrite silently.** The default is another name, or to skip. Replacing needs a person's choice.
-5. **Mark files from others** as downloaded (`Zone.Identifier` on Windows, `com.apple.quarantine` on macOS) **before** they get their final name.
+3. **Stay inside the destination.** Check this when the file is opened, created and renamed, not only beforehand, so that a folder swapped for a link cannot lead outside. The same goes for the place of partial files. Hold the destination open and go below it one name at a time, through no link (`openat` with `O_NOFOLLOW`, `NtCreateFile` with a root handle and `FILE_OPEN_REPARSE_POINT`). A sender reads a chosen folder in the same way.
+4. **Never overwrite silently.** The default is another name, or to skip. Replacing needs a person's choice. Where a folder of the item's path is taken by a file or a link, the folder gets another name too. A failure would tell the sender that something is there.
+5. **Mark files from others** as downloaded (`Zone.Identifier` on Windows, `com.apple.quarantine` on macOS) **before** they get their final name (§9.2.1).
 6. **Partial files** never look finished, and are bounded in number and age (recommended: 32 transfers, 7 days), also after a crash. Delete one that cannot be used again: unknown length, cancelled, or failed.
+
+#### 9.2.1 The mark of a download
+
+| System | Mark | Written |
+| --- | --- | --- |
+| Windows | Stream `Zone.Identifier` with `[ZoneTransfer]`, `ZoneId=3` | Before the final name |
+| macOS | Extended attribute `com.apple.quarantine`, flags `0081` | Before the final name |
+| Linux, Android, iOS, browsers | None that the system reads. A browser marks its own downloads | – |
+
+- The mark goes on the partial file. Writing it changes the modified time on Windows, so the order is: bytes, mark, time, flush, final name.
+- **The disk has no place for it** (FAT and exFAT have no streams; a disk without extended attributes): the file is saved without it, and the receiver tells its own user. The sender is not told.
+- **The disk has a place, and writing the mark fails:** the item is `"not_saved"`. The file never gets its final name without the mark.
 
 ### 9.3 What the receiver remembers
 
