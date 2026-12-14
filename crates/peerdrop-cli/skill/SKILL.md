@@ -37,7 +37,7 @@ Every transfer has an `id`. Go on with that id and do not start a new transfer: 
 | --- | --- |
 | `connection_lost`, `timeout`, `items_failed` | `peerdrop retry ID`. `resumed_bytes` is what was there already |
 | `unconfirmed`, or your own process died before it answered | `peerdrop check ID`: it asks the receiver and sends nothing. `arrived` is the end. If `next` then offers `--accept-copy`, the receiver may already have the files: ask the user before you run it |
-| `no_route` | The `--route` of one side allows no way between the two. Tell the user; do not choose a wider route yourself |
+| `no_route` | The `--route` of one side allows no way between the two, or the way was lost on the go. Tell the user; do not choose a wider route yourself. Back on the same network, run the command in `next` |
 | `source_changed`, `delivery_gone`, `delivery_conflict` | The content is another one now. Start a new transfer, and say so to the user |
 | `token_invalid`, `token_expired`, `token_used_up` | The permission is over. Ask its owner for a new link, then start a new transfer with it; trying again cannot help |
 | `user_declined` | A person said no. Stop and report it |
@@ -49,7 +49,7 @@ To be safe against your own restarts, choose the id yourself: `--id nightly-repo
 
 ## Let someone send to you, or fetch from you
 
-1. Start `peerdrop serve` in the background. It prints `"event":"ready"`, then a line for each transfer. `--once` ends it after one transfer, `--timeout 1h` after a time.
+1. Start `peerdrop serve` in the background. It prints `"event":"ready"`, then a line for each transfer. With `--route local_only` it prints another `ready` when this computer changes networks: the newest one has the link that works. `--once` ends it after one transfer, `--timeout 1h` after a time.
 2. Give one permission, as narrow as the task:
    - into one folder: `peerdrop token create --into ./inbox --uses 1 --link-file inbox.secret`
    - one file or folder to fetch: `peerdrop token create --share ./album --uses 1 --link-file album.secret`
