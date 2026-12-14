@@ -97,15 +97,16 @@ pub(super) async fn join(
     Ok(number)
 }
 
-/// The acceptor's side, from the initiator's share on. `None` if the code is
-/// wrong, or may not be tried: the other peer does not hear which.
+/// The acceptor's side, from the initiator's share on: what the code is for, and
+/// the number. `None` if the code is wrong, or may not be tried: the other peer
+/// does not hear which.
 pub(super) async fn answer(
     negotiated: &Negotiated,
     me: &str,
     control: &mut Control,
     state: &State,
     theirs: &PakeShare,
-) -> Result<Option<String>, Error> {
+) -> Result<Option<(String, String)>, Error> {
     let slot = theirs.slot.ok_or(Error::Unexpected)?;
     let Some(admitted) = state.admit(slot)? else {
         return Ok(None);
@@ -136,5 +137,5 @@ pub(super) async fn answer(
         return Ok(None);
     }
     control.say(&confirm(proof)).await?;
-    Ok(Some(number))
+    Ok(Some((admitted.extension, number)))
 }

@@ -224,3 +224,21 @@ Install the program (see [its README](../../crates/peerdrop-cli/README.md)), the
 Test once on one machine with `--local`, once between two machines on one network, and once over the internet. Those are three results: one does not stand for another.
 
 Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder with waft.exe and peerdrop.exe>` (the real desktop app against the command and the Python implementation) by `e2e/peerdrop.spec.ts` (the browser against the command), and by `node scripts/peerdrop-android-check.mjs <path to peerdrop>` (a debug build on a phone or emulator against the command). One recommendation it doesn't follow yet: its endpoint, shared with Waft's own protocol, lets one stream run 16 MiB ahead (8 MiB on phones) where §4.1 recommends 2 MiB, so a burst of loss on a fast, lossy network may end a connection. The transfer then carries on from where it stopped when it is tried again.
+
+## Play the pairing scenarios
+
+[`pairing-v2.json`](fixtures/pairing-v2.json) is about the experiment of [§11.3](peerdrop-v2.md#113-pairing-x-pake-pair), so the kit does not run it. Every device in it runs the implementation under test. `names` are the devices, and what each one calls itself. All of them listen, hide from strangers, and take nothing from them. Each scenario starts with new devices that trust nobody.
+
+| Step | What happens |
+| --- | --- |
+| `pair` | `who` starts a pairing with `with`, `by` `code` or `qr`, while `with` has that way open. `says` is what a person answers: `yes` (if left out), `no`, or `replace` after the warning about a changed key. `label` is the name a person gives the other device. `ends` is how it ended for `who`: `paired`, `declined`, or `key_changed` when `who` itself refused the new key. `warned` lists the device `with` if its question had the warning; otherwise it had none |
+| `probe` | `who` probes `of`, and `hears` `profile` or `refused`. If `who` trusts `of`, it dials the id and the addresses that it kept |
+| `offer` | `who` offers a file `to` a device, whose person `says` `yes` or `no`, or `waits` and says nothing. `asked` is whether that person was asked at all. `during` is a step that happens while the file arrives, or while the person thinks: use a file that does not end. `ends` is how it ended for `who`; `not_paired` means that it does not trust `to` and did not connect |
+| `trusts` | Whom each device has as `paired`, or with `count` only how many |
+| `unpair` | The person at `who` unpairs `of` |
+| `new_key` | `who` is set up anew: another key, the same name, and no records. `old b` is its earlier key |
+| `restart` | The process of `who` starts again, with its records |
+| `files` | How many finished files a device has received |
+| `at_once` | All `steps` run at the same time. `wins` says how many of them end as `paired`, if not all. `one_code`: they use the same code |
+
+In a pairing by code, check too that both people see the same number.

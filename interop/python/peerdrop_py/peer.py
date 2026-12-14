@@ -22,6 +22,8 @@ from . import rules
 from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
 from .v2.code import Codes
+from .v2.session import race
+from .v2.trust import Trust
 from .v2 import receive as receive_v2
 from .v2.pause import Stop, Stops
 from .v2.route import enforced
@@ -76,7 +78,7 @@ def free_space(folder) -> int:
         return 2**64
 
 
-def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
+def collect(paths, text=None, most=rules.MAX_ITEMS) -> tuple[list[dict], dict[str, Path]]:
     """The items to offer, and the file behind each id. Ids follow the order of the paths."""
     found = []
     roots = list(dict.fromkeys(Path(path).resolve(strict=True) for path in paths))
@@ -107,8 +109,8 @@ def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
         items.append(item)
     if text is not None:
         items.append({"id": "text", "kind": "text", "text": text})
-    if not 1 <= len(items) <= rules.MAX_ITEMS:
-        raise ValueError("a delivery holds 1 to 10,000 items")
+    if not 1 <= len(items) <= most:
+        raise ValueError(f"a delivery holds 1 to {most:,} items")
     return items, sources
 
 
@@ -199,6 +201,9 @@ class Store:
     def read(self, kind, key) -> list:
         return self._lines(self.file(kind, key))
 
+    def remove(self, kind, key):
+        self.file(kind, key).unlink(missing_ok=True)
+
     def all(self, kind) -> list[list]:
         return [self._lines(f) for f in (self.home / kind).glob("*.jsonl")]
 
@@ -284,6 +289,14 @@ class Peer:
         # experiment without an outside review of its cryptography: only a person turns it on.
         self.short_code = False
         self.codes = Codes(store.home)
+        self.trust = Trust(store.home)  # who is paired (v2 §11.3)
+        self.contacts_only = False  # whether only they may offer without a token
+        # Whether peers may pair with this one now: None, "code" with a code of `codes`, or "qr"
+        # with the link that it shows. As much of an experiment.
+        self.pairing = None
+        # async (request) -> None for a no, or what `Trust.pin` takes: `label` and `replace`
+        self.confirm = None
+        self.about = ABOUT  # what paired peers see
         self.max_bytes = None  # the most that one transfer may bring
         self.attempts = 6
         self.free = free_space
@@ -293,6 +306,7 @@ class Peer:
         self._stops = {}  # token id -> set when that token is revoked
         self._room_held = {}
         self._uses_held = {}  # token id -> how many attempts rely on each reserved use
+        self._manifests = asyncio.Semaphore(4)  # paged offers that may be read at once
         self._locks = weakref.WeakValueDictionary()
 
     @classmethod
@@ -360,6 +374,19 @@ class Peer:
             stops.add(Stop("cancel"))
         return stops
 
+    async def stopped(self, paired=None):
+        """Returns once everything is cancelled, or the peer of this record is unpaired."""
+        await race(all=self.cancelled.wait(), unpaired=self.trust.unpaired(paired))
+
+    async def _cancel_unpaired(self, paired, wishes: Stops):
+        """Cancels the transfer that hears `wishes`, once the peer of this record is unpaired."""
+        await self.trust.unpaired(paired)
+        wishes.add(Stop("cancel"))
+
+    def open_to(self, peer: str) -> bool:
+        """Whether a peer without a token, a code or a pairing may ask the person."""
+        return not (self.short_code or self.contacts_only or self.trust.revoked(peer))
+
     def _stop(self, token) -> asyncio.Event:
         return self._stops.setdefault(token, asyncio.Event()) if token else self.cancelled
 
@@ -415,7 +442,7 @@ class Peer:
 
     async def _answer(self, conn, peer, control):
         caps, challenge = None, None
-        shown = self.inbox and not self.short_code
+        shown = self.inbox and self.open_to(peer)
         about = ABOUT if shown else {}
         while True:
             try:
@@ -465,7 +492,7 @@ class Peer:
         """The token's id and record, or two Nones for a stranger who may ask the person."""
         operation = message["type"]
         if "auth" not in message:
-            if operation == "offer" and self.inbox and self.ask and not self.short_code:
+            if operation == "offer" and self.inbox and self.ask and self.open_to(peer):
                 return None, None
             raise Declined("unauthorized")
         auth = message["auth"]
@@ -536,22 +563,27 @@ class Peer:
             if digest := line.pop("blake3", None):
                 lines[0]["items"][line["id"]][1] = digest
             if line.pop("dropped", None):  # cancelled by its name, for good (v2 §6.7)
-                lines[0].setdefault("dropped", []).append(line["id"])
+                lines[0].setdefault("dropped", set()).add(line["id"])
             if results.get(line["id"], {}).get("status") not in FINAL:
                 results[line["id"]] = line
         return (lines[0] if lines else {}), results
 
     @staticmethod
-    def _same_delivery(known, place, marks) -> bool:
-        """Whether these are items of the delivery in `known`, unchanged, and for one target."""
+    def _same_delivery(known, place, marks, snapshot=None) -> bool:
+        """Whether these are items of the delivery in `known`, unchanged, and for one target. An
+        offer in pages, with the digest `snapshot`, must name every item again (v2 §9.4)."""
+        before = known.get("snapshot")
+        if snapshot and (before != snapshot if before else len(known["items"]) != len(marks)):
+            return False
         firsts = {id: known["items"].get(id) for id in marks}
         return known["place"] == place and all(
             first and first[0] == digest and not (b3 and first[1] and b3 != first[1])
             for first, (digest, b3) in zip(firsts.values(), marks.values())
         )
 
-    def _remember(self, peer, delivery, place, marks):
-        self.store.append("deliveries", [peer, delivery], {"place": place, "items": marks})
+    def _remember(self, peer, delivery, place, marks, snapshot=None):
+        first = {"place": place, "items": marks} | ({"snapshot": snapshot} if snapshot else {})
+        self.store.append("deliveries", [peer, delivery], first)
         # A spent use needs its delivery for as long as the token exists.
         uses = [line["use"] for token in self.store.all("tokens") for line in token[1:]]
         self.store.prune("deliveries", 500, {self.store.file("deliveries", u) for u in uses})

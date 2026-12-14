@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, Error as _, IntoDeserializer, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer};
 
 use super::{Limits, Message};
 use crate::wire::WireError;
@@ -144,12 +144,6 @@ impl Frames {
         self.buf.is_empty()
     }
 }
-
-/// The value of a field whose capability is not negotiated. There is none, so
-/// only `null`, or no field, is read: passing over a value would change what
-/// the rest of the message means (§4.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Never {}
 
 /// A JSON object. serde also reads a struct from a list of its fields, which
 /// no message may be.

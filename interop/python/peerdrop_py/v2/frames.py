@@ -30,7 +30,7 @@ class FrameLimits(NamedTuple):
 
 
 GREETING = FrameLimits(4096, 4096)  # until both hellos are over
-LIST_TYPES = {"offer", "accept", "complete"}
+LIST_TYPES = {"offer", "accept", "complete", "delivery_status"}
 
 
 class _Object(dict):
@@ -75,11 +75,6 @@ def fields(spec: dict):
         return out
 
     return check_object
-
-
-def never(_):
-    """A field whose capability is not negotiated. Ignoring it would change the rest (§4.3)."""
-    raise Malformed("nobody agreed on this field")
 
 
 def listed(check, least=1, most=None):

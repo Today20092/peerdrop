@@ -1,0 +1,589 @@
+//! Pairing (v2 §11.3), over loopback: the scenarios of `pairing-v2.json`, which
+//! the Python peer plays too, and what a peer that breaks the rules gets.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{SOON, files_in, until};
+use n0_future::boxed::BoxFuture;
+use n0_future::future::FutureExt;
+use n0_future::join_all;
+use peerdrop::link::{Link, Mode};
+use peerdrop::state::{Files, State};
+use peerdrop::token::{Secret, Token};
+use peerdrop::v2::capability::X_PAKE_PAIR;
+use peerdrop::v2::{
+    self, Code, FrameLimits, Frames, Hello, Limits, Message, PairAs, PairBy, PairRequest,
+    PairedPeer, Trust,
+};
+use peerdrop::wire::{DeclineReason, Profile};
+use peerdrop::{
+    Accepted, Error, Events, Folder, FolderOptions, Host, Incoming, Node, NodeOptions, Outgoing,
+    ReceiveReport, SendOptions, SendReport,
+};
+use serde_json::Value;
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+fn fixture() -> Value {
+    let file = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/protocol/fixtures/pairing-v2.json"
+    );
+    serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap()
+}
+
+fn text(value: &Value) -> &str {
+    value.as_str().unwrap_or_else(|| panic!("text: {value}"))
+}
+
+fn list(value: &Value) -> &[Value] {
+    value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// What a person answers, in a step.
+#[derive(Clone, Default)]
+struct Answer {
+    says: String,
+    label: Option<String>,
+}
+
+impl Answer {
+    fn of(step: &Value, device: &str) -> Self {
+        let says = step["says"][device].as_str().unwrap_or("yes");
+        Self {
+            says: says.into(),
+            label: step["label"][device].as_str().map(str::to_owned),
+        }
+    }
+
+    fn how(&self) -> PairAs {
+        PairAs {
+            label: self.label.clone(),
+            replace: self.says == "replace",
+        }
+    }
+}
+
+/// An app that hides from strangers and takes nothing from them.
+struct Person {
+    name: String,
+    state: Arc<State>,
+    home: Arc<tempfile::TempDir>,
+    pairing: Mutex<Option<PairBy>>,
+    /// By the id of the other peer.
+    answers: Mutex<HashMap<String, Answer>>,
+    requests: Mutex<Vec<PairRequest>>,
+    paired: Mutex<Vec<PairedPeer>>,
+    /// What it says to the next offers: `yes`, `no` or `waits`.
+    to_offers: Mutex<String>,
+    asked: Mutex<Vec<Incoming>>,
+}
+
+impl Person {
+    fn profile(&self) -> Profile {
+        Profile {
+            app: "test".into(),
+            device_name: self.name.clone(),
+            ..Profile::default()
+        }
+    }
+}
+
+impl Host for Person {
+    fn state(&self) -> &Arc<State> {
+        &self.state
+    }
+
+    fn profile(&self, peer: &str, _: bool) -> Option<Profile> {
+        let paired = self.state.paired(peer).unwrap();
+        paired.map(|_| Person::profile(self))
+    }
+
+    fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        if offer.paired.is_none() {
+            return Box::pin(async { Err(DeclineReason::Unauthorized) });
+        }
+        let folder = Folder::open(self.home.path().join("inbox"), FolderOptions::default());
+        let delivery = folder.unwrap().delivery(&offer.peer, &offer.delivery_id);
+        self.asked.lock().unwrap().push(offer);
+        let says = self.to_offers.lock().unwrap().clone();
+        Box::pin(async move {
+            match says.as_str() {
+                "yes" => Ok(Accepted {
+                    items: None,
+                    destination: Box::new(delivery),
+                    cancel: peerdrop::Cancel::never(),
+                    events: Events::default(),
+                }),
+                "no" => Err(DeclineReason::UserDeclined),
+                _ => std::future::pending().await,
+            }
+        })
+    }
+
+    fn received(&self, _: ReceiveReport) {}
+
+    fn pairing(&self) -> Option<PairBy> {
+        *self.pairing.lock().unwrap()
+    }
+
+    fn pair(&self, request: PairRequest) -> BoxFuture<Result<(Profile, PairAs), DeclineReason>> {
+        let answer = self.answers.lock().unwrap()[&request.peer].clone();
+        self.requests.lock().unwrap().push(request);
+        let profile = Person::profile(self);
+        Box::pin(async move {
+            match answer.says.as_str() {
+                "no" => Err(DeclineReason::UserDeclined),
+                _ => Ok((profile, answer.how())),
+            }
+        })
+    }
+
+    fn paired(&self, peer: PairedPeer) {
+        self.paired.lock().unwrap().push(peer);
+    }
+}
+
+struct Device {
+    node: Node,
+    person: Arc<Person>,
+    key: [u8; 32],
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Device {
+    async fn new(name: &str) -> Self {
+        let home = Arc::new(tempfile::tempdir().unwrap());
+        Self::start(name, home, fresh_key(), None).await
+    }
+
+    async fn start(
+        name: &str,
+        home: Arc<tempfile::TempDir>,
+        key: [u8; 32],
+        port: Option<u16>,
+    ) -> Self {
+        let options = NodeOptions {
+            key: Some(key),
+            port,
+            ..NodeOptions::default()
+        };
+        let start = async || loop {
+            match Node::start(options.clone()).await {
+                // The last connections of the old process may hold it still.
+                Err(_) if port.is_some() => tokio::time::sleep(Duration::from_millis(50)).await,
+                started => break started.unwrap(),
+            }
+        };
+        let node = tokio::time::timeout(SOON, start()).await.unwrap();
+        let person = Arc::new(Person {
+            name: name.into(),
+            state: Arc::new(State::new(Files::open(home.path().join("state")).unwrap())),
+            home,
+            pairing: Mutex::default(),
+            answers: Mutex::default(),
+            requests: Mutex::default(),
+            paired: Mutex::default(),
+            to_offers: Mutex::default(),
+            asked: Mutex::default(),
+        });
+        let task = tokio::spawn({
+            let (node, person) = (node.clone(), person.clone());
+            async move { node.serve(person).await }
+        });
+        Self {
+            node,
+            person,
+            key,
+            task,
+        }
+    }
+
+    /// Its process starts again, at the same place.
+    async fn restart(self) -> Self {
+        let sockets = self.node.endpoint().bound_sockets();
+        let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+        self.task.abort();
+        let _ = self.task.await;
+        self.node.close().await;
+        drop(self.node);
+        let (name, home) = (&self.person.name, self.person.home.clone());
+        Self::start(name, home, self.key, Some(port)).await
+    }
+
+    async fn link(&self) -> Link {
+        self.node.link(Mode::Push, None).await
+    }
+
+    fn state(&self) -> &Arc<State> {
+        &self.person.state
+    }
+
+    fn open(&self, by: PairBy) {
+        *self.person.pairing.lock().unwrap() = Some(by);
+    }
+
+    fn open_code(&self) -> Code {
+        let code = self.state().open_code(X_PAKE_PAIR, MINUTE, &HashSet::new());
+        code.unwrap()
+    }
+
+    fn trusts(&self) -> BTreeSet<String> {
+        let peers = self.state().peers().unwrap().into_iter();
+        let paired = peers.filter(|peer| peer.trust == Trust::Paired);
+        paired.map(|peer| peer.peer).collect()
+    }
+}
+
+fn fresh_key() -> [u8; 32] {
+    *blake3::hash(Secret::generate().expose().as_bytes()).as_bytes()
+}
+
+struct Play {
+    devices: BTreeMap<String, Device>,
+    /// The ids, also of devices that have a new key since.
+    ids: HashMap<String, String>,
+}
+
+impl Play {
+    async fn new(names: &Value) -> Self {
+        let mut play = Self {
+            devices: BTreeMap::new(),
+            ids: HashMap::new(),
+        };
+        for (who, name) in names.as_object().unwrap() {
+            let device = Device::new(text(name)).await;
+            play.ids.insert(who.clone(), device.node.id());
+            play.devices.insert(who.clone(), device);
+        }
+        play
+    }
+
+    async fn step(&mut self, step: &Value) {
+        let who = step["who"].as_str();
+        match text(&step["do"]) {
+            "pair" => {
+                let ended = self.pair(step, None).await;
+                assert_eq!(ended, text(&step["ends"]));
+                let (starts, accepts) = (who.unwrap(), text(&step["with"]));
+                if ended == "key_changed" {
+                    return;
+                }
+                let warned = self.devices[accepts].person.requests.lock().unwrap();
+                let warned = warned
+                    .last()
+                    .is_some_and(|r| r.peer == self.ids[starts] && r.key_changed.is_some());
+                let expected = list(&step["warned"]).iter().any(|w| w == accepts);
+                assert_eq!(warned, expected, "the warning");
+            }
+            "probe" => {
+                let (from, of) = (
+                    &self.devices[who.unwrap()],
+                    &self.devices[text(&step["of"])],
+                );
+                let id = of.node.id();
+                // Trusted ones are found with what was kept of them.
+                let found = match from.state().paired(&id).unwrap() {
+                    Some(_) => from.node.probe_paired(from.state(), &id, SOON).await,
+                    None => from.node.probe_v2(&of.link().await, SOON).await,
+                };
+                let name = found.unwrap().map(|found| found.profile.device_name);
+                let expected = (step["hears"] == "profile").then(|| of.person.name.clone());
+                assert_eq!(name, expected);
+            }
+            "offer" => self.offer(step).await,
+            "trusts" => {
+                for (who, peers) in step["who"].as_object().into_iter().flatten() {
+                    let peers = list(peers).iter().map(|peer| self.ids[text(peer)].clone());
+                    assert_eq!(self.devices[who].trusts(), peers.collect(), "{who}");
+                }
+                for (who, count) in step["count"].as_object().into_iter().flatten() {
+                    assert_eq!(self.devices[who].trusts().len() as u64, *count, "{who}");
+                }
+            }
+            "unpair" => self.unpair(step),
+            "new_key" => {
+                let who = who.unwrap();
+                let device = Device::new(&self.devices[who].person.name).await;
+                let old = self.ids.insert(who.into(), device.node.id()).unwrap();
+                self.ids.insert(format!("old {who}"), old);
+                self.devices.insert(who.into(), device);
+            }
+            "restart" => {
+                let who = who.unwrap();
+                let device = self.devices.remove(who).unwrap().restart().await;
+                self.devices.insert(who.into(), device);
+            }
+            "files" => {
+                for (who, count) in step["who"].as_object().unwrap() {
+                    let inbox = self.devices[who].person.home.path().join("inbox");
+                    assert_eq!(files_in(&inbox).len() as u64, *count, "{who}");
+                }
+            }
+            "at_once" => {
+                let steps = list(&step["steps"]);
+                let code = (step["one_code"] == true)
+                    .then(|| self.devices[text(&steps[0]["with"])].open_code());
+                let pairs = steps.iter().map(|one| self.pair(one, code.clone()));
+                let ended = join_all(pairs).await;
+                let paired = ended.iter().filter(|ended| **ended == "paired").count();
+                let wins = step["wins"].as_u64().unwrap_or(steps.len() as u64);
+                assert_eq!(paired as u64, wins, "{ended:?}");
+            }
+            other => panic!("a step this runner does not know: {other}"),
+        }
+    }
+
+    fn unpair(&self, step: &Value) {
+        let state = self.devices[text(&step["who"])].state();
+        assert!(state.unpair(&self.ids[text(&step["of"])]).unwrap());
+    }
+
+    /// Plays both sides and both people. Returns how it ended for the one who
+    /// started.
+    async fn pair(&self, step: &Value, code: Option<Code>) -> &'static str {
+        let (who, with) = (text(&step["who"]), text(&step["with"]));
+        let (from, to) = (&self.devices[who], &self.devices[with]);
+        let by_code = step["by"] == "code";
+        to.open(if by_code { PairBy::Code } else { PairBy::Qr });
+        let theirs = Answer::of(step, with);
+        let answers = &to.person.answers;
+        answers.lock().unwrap().insert(from.node.id(), theirs);
+        let code = by_code.then(|| code.unwrap_or_else(|| to.open_code()));
+        let link = to.link().await;
+        let pairing = from.node.pair(&link, SOON, from.state(), code.as_ref());
+        let pairing = match pairing.await {
+            Ok(pairing) => pairing,
+            Err(Error::Declined(_)) => return "declined",
+            Err(error) => panic!("{error}"),
+        };
+        assert_eq!(pairing.number().is_some(), by_code);
+        let number = pairing.number().map(str::to_owned);
+        let ours = Answer::of(step, who);
+        if ours.says == "no" {
+            pairing.decline().await;
+            return "declined";
+        }
+        let profile = from.person.profile();
+        let ended = pairing.confirm(from.state(), &profile, ours.how()).await;
+        {
+            let requests = to.person.requests.lock().unwrap();
+            let id = from.node.id();
+            let request = requests.iter().rfind(|request| request.peer == id).unwrap();
+            assert_eq!(request.number, number, "both see one number");
+            let name = request.claims.device_name.as_ref();
+            assert_eq!(name, Some(&from.person.name));
+            assert_eq!(request.fingerprint, v2::fingerprint(&id.parse().unwrap()));
+        }
+        match ended {
+            Ok(paired) => {
+                assert_eq!(paired.peer, to.node.id());
+                assert_eq!(paired.label, ours.label.unwrap_or(to.person.name.clone()));
+                "paired"
+            }
+            Err(Error::Declined(_)) => "declined",
+            Err(Error::KeyChanged(_)) => "key_changed",
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    async fn offer(&self, step: &Value) {
+        let (from, to) = (
+            &self.devices[text(&step["who"])],
+            &self.devices[text(&step["to"])],
+        );
+        *to.person.to_offers.lock().unwrap() = text(&step["says"]).into();
+        let asked = || to.person.asked.lock().unwrap().len();
+        let before = asked();
+        let (id, profile) = (to.node.id(), from.person.profile());
+        let expected = text(&step["ends"]);
+        let trusted = from.state().paired(&id).unwrap().is_some();
+        let session = if trusted || expected == "not_paired" {
+            let connecting = from.node.connect_paired(from.state(), &id, SOON, &profile);
+            connecting.await
+        } else {
+            let link = to.link().await;
+            from.node.connect_v2(&link, SOON, Some(&profile)).await
+        };
+        let ended = match session {
+            Err(Error::Invalid(_)) => "not_paired",
+            Err(error) => panic!("{error}"),
+            Ok(session) => {
+                let during = step.get("during");
+                // The writer stays: a file that never ends.
+                let (reader, _writer) = tokio::io::duplex(64);
+                let item: Outgoing = match during {
+                    Some(_) => v2::from_reader("endless", Box::pin(reader)),
+                    None => v2::from_text("hello"),
+                };
+                let sending = session.send(vec![item], None, SendOptions::default());
+                let meanwhile = async {
+                    if let Some(during) = during {
+                        until("the person is asked", || asked() > before).await;
+                        if step["says"] == "yes" {
+                            let partial = to.person.home.path().join("inbox");
+                            until("it runs", || !common::partials(&partial).is_empty()).await;
+                        }
+                        self.unpair(during);
+                    }
+                };
+                let both = async { tokio::join!(sending, meanwhile).0 };
+                let report = tokio::time::timeout(SOON, both).await;
+                end(&report.expect("it ends soon").unwrap())
+            }
+        };
+        assert_eq!(ended, expected);
+        assert_eq!(asked() > before, step["asked"] == true, "asked");
+    }
+}
+
+fn end(report: &SendReport) -> &'static str {
+    match report {
+        r if r.cancelled => "cancelled",
+        r if r.declined == Some(DeclineReason::UserDeclined) => "user_declined",
+        r if r.declined == Some(DeclineReason::Unauthorized) => "unauthorized",
+        r if r.arrived() => "saved",
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_scenario_ends_as_the_fixture_says() {
+    let fixture = fixture();
+    // One at a time, to see which one fails: PAIR_SCENARIO=by_qr.
+    let only = std::env::var("PAIR_SCENARIO").ok();
+    let mut failed = Vec::new();
+    for scenario in list(&fixture["scenarios"]) {
+        let name = text(&scenario["name"]);
+        if only.as_ref().is_some_and(|only| only != name) {
+            continue;
+        }
+        let mut play = Play::new(&fixture["names"]).await;
+        for (at, step) in list(&scenario["steps"]).iter().enumerate() {
+            let played = std::panic::AssertUnwindSafe(play.step(step));
+            if played.catch_unwind().await.is_err() {
+                failed.push(format!("{name}, step {at}: {step}"));
+                break;
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+fn read(message: &Value) -> Result<Message, String> {
+    let body = serde_json::to_vec(message).unwrap();
+    let mut frame = u32::try_from(body.len()).unwrap().to_be_bytes().to_vec();
+    frame.extend(body);
+    let mut frames = Frames::default();
+    frames.push(&frame);
+    let read = frames.next(FrameLimits::of(&Limits::OURS));
+    read.map(Option::unwrap).map_err(|error| error.to_string())
+}
+
+#[test]
+fn its_message_is_read_as_the_fixture_says() {
+    let messages = &fixture()["messages"];
+    for case in list(&messages["valid"]) {
+        let message = read(&case["message"]).unwrap();
+        assert_eq!(serde_json::to_value(message).unwrap(), case["message"]);
+    }
+    for case in list(&messages["malformed"]) {
+        assert!(read(&case["message"]).is_err(), "{}", case["name"]);
+    }
+}
+
+/// What the host answers to `said` after both `hello`s; `None` if it hung up.
+async fn answer_to(host: &Device, said: Message) -> Option<Message> {
+    let node = common::node(None).await;
+    let link = host.link().await;
+    let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
+    for ip in &link.addrs {
+        addr = addr.with_ip_addr(*ip);
+    }
+    let conn = node.endpoint().connect(addr, v2::ALPN).await.unwrap();
+    let (mut send, mut recv) = conn.open_bi().await.unwrap();
+    let mut hello = Hello::ours(None);
+    hello.capabilities = vec![X_PAKE_PAIR.into()];
+    let limits = FrameLimits::of(&Limits::OURS);
+    let mut frames = Frames::default();
+    let mut last = None;
+    for message in [Message::Hello(hello), said] {
+        let frame = message.frame(limits).unwrap();
+        send.write_all(&frame).await.unwrap();
+        last = loop {
+            if let Some(message) = frames.next(limits).unwrap() {
+                break Some(message);
+            }
+            let chunk = tokio::time::timeout(SOON, recv.read_chunk(1 << 16)).await;
+            match chunk.unwrap().ok().flatten() {
+                Some(bytes) => frames.push(&bytes),
+                None => break None,
+            }
+        };
+    }
+    last
+}
+
+#[tokio::test]
+async fn nobody_gets_around_the_switch_or_the_code() {
+    let host = Device::new("host").await;
+    let bare = || read(&serde_json::json!({"type": "x-pair", "device_name": "b"})).unwrap();
+    assert_eq!(answer_to(&host, bare()).await, None, "it is off");
+    host.open(PairBy::Code);
+    let no = Message::Decline(v2::Decline {
+        transfer_id: None,
+        reason: DeclineReason::Unauthorized,
+    });
+    assert_eq!(answer_to(&host, bare()).await, Some(no));
+    assert!(host.person.requests.lock().unwrap().is_empty());
+
+    // Its codes end with the switch, too.
+    let code = host.open_code();
+    *host.person.pairing.lock().unwrap() = None;
+    let guest = Device::new("guest").await;
+    let link = host.link().await;
+    let pairing = guest.node.pair(&link, SOON, guest.state(), Some(&code));
+    assert!(matches!(
+        pairing.await,
+        Err(Error::Unsupported(X_PAKE_PAIR))
+    ));
+    assert!(host.trusts().is_empty() && guest.trusts().is_empty());
+}
+
+#[tokio::test]
+async fn an_unpaired_peer_stays_out_over_v1_as_well() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    let id = guest.node.id();
+    host.open(PairBy::Qr);
+    let yes = Answer::default();
+    host.person.answers.lock().unwrap().insert(id.clone(), yes);
+    let link = host.link().await;
+    let pairing = guest.node.pair(&link, SOON, guest.state(), None).await;
+    let profile = guest.person.profile();
+    let how = PairAs::default();
+    let paired = pairing.unwrap().confirm(guest.state(), &profile, how).await;
+    let paired = paired.unwrap();
+    assert_eq!(host.person.paired.lock().unwrap()[0].peer, id);
+    let probe = async || guest.node.connect(&link, SOON).await.unwrap().probe().await;
+    assert!(probe().await.unwrap().is_some());
+
+    // A token is another kind of right, and neither touches the other.
+    let token = Token::new(
+        peerdrop::token::Grant::Push("in".into()),
+        peerdrop::token::Policy::AutoAccept,
+    );
+    host.state().issue(&token).unwrap();
+    assert!(host.state().unpair(&id).unwrap());
+    assert!(!host.state().unpair(&id).unwrap(), "once");
+    assert!(probe().await.unwrap().is_none());
+    assert!(host.state().token(&token.id()).unwrap().is_some());
+    assert!(guest.state().unpair(&paired.peer).unwrap());
+    let known = guest.state().peer(&paired.peer).unwrap().unwrap();
+    assert_eq!(known.trust, Trust::Revoked);
+    assert!(known.revoked_ms.unwrap() >= known.paired_ms);
+}

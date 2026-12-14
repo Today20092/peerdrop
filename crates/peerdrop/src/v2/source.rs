@@ -4,8 +4,9 @@
 use std::io;
 use std::path::PathBuf;
 
+use super::Limits;
 use crate::send::{Outgoing, Source, SourceReader};
-use crate::source::{self, Paths};
+use crate::source::{self, Paths, Rules};
 use crate::wire::{Item, ItemKind};
 
 /// Files and folders, with everything inside a folder under its name. An
@@ -14,7 +15,11 @@ use crate::wire::{Item, ItemKind};
 /// The sender must not change a name to suit the receiver, which leaves out
 /// one that no peer may write, such as `a\b` from Linux.
 pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
-    source::collect(paths, |name| Ok(name.to_owned()))
+    let rules = Rules {
+        naming: |name| Ok(name.to_owned()),
+        most: Limits::OURS.max_total_items as usize,
+    };
+    source::collect(paths, rules)
 }
 
 /// A stream nobody knows the length of, such as standard input. It can be

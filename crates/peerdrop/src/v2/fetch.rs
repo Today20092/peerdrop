@@ -131,6 +131,8 @@ pub(super) struct Fetches<'a> {
     /// How many streams run at once.
     streams: u64,
     files: HashMap<String, Fetch<'a>>,
+    /// Those that may have something to ask for.
+    ready: Vec<String>,
 }
 
 impl<'a> Fetches<'a> {
@@ -140,6 +142,7 @@ impl<'a> Fetches<'a> {
             limits: FrameLimits::of(limits),
             streams: limits.max_concurrent_streams,
             files: HashMap::new(),
+            ready: Vec::new(),
         }
     }
 
@@ -211,6 +214,7 @@ impl<'a> Fetches<'a> {
             stop: Canceller::default(),
         };
         self.files.insert(item.id.clone(), fetch);
+        self.ready.push(item.id.clone());
         true
     }
 
@@ -274,7 +278,10 @@ impl<'a> Fetches<'a> {
     /// next ones are asked for in good time.
     pub(super) fn ask(&mut self) -> Vec<RangeRequest> {
         let mut requests = Vec::new();
-        for (id, fetch) in &mut self.files {
+        for id in std::mem::take(&mut self.ready) {
+            let Some(fetch) = self.files.get_mut(&id) else {
+                continue;
+            };
             loop {
                 let open = fetch.open.len() + fetch.running;
                 if fetch.want.is_empty() || open > MAX_RANGES / 2 {
@@ -318,6 +325,7 @@ impl<'a> Fetches<'a> {
     }
 
     pub(super) fn done(&mut self, done: Done) -> Next<'a> {
+        self.ready.push(done.id.clone());
         // It may have been given up meanwhile.
         let Some(fetch) = self.files.get_mut(&done.id) else {
             return Next::Nothing;

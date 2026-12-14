@@ -37,23 +37,27 @@ fn read(frame: &[u8]) -> Result<Message, WireError> {
     Ok(message.expect("a whole frame"))
 }
 
-/// What this peer does not have (§4.3).
-fn needs_a_capability(message: &Value) -> bool {
-    const TYPES: [&str; 5] = [
-        "profile",
-        "manifest_ack",
-        "fetch",
-        "delivery_check",
-        "delivery_status",
+/// The capabilities that a message needs (§4.3), of those that are here.
+fn needs(message: &Value) -> Vec<&'static str> {
+    let kind = text(message, "type");
+    let paged = kind == "manifest_ack" || !message["page_index"].is_null();
+    let delivery = ["delivery_check", "delivery_status"].contains(&kind);
+    let mut items = message["items"].as_array().into_iter().flatten();
+    let ranges = kind == "range_request" || items.any(|item| !item["ranges"].is_null());
+    let pause = kind == "pause" || !message["item_ids"].is_null();
+    let needs = [
+        ("paged_manifest", paged),
+        ("delivery", delivery),
+        ("bao_ranges", ranges),
+        ("pause", pause),
     ];
-    const FIELDS: [&str; 5] = [
-        "manifest",
-        "page_index",
-        "first_item",
-        "snapshot_blake3",
-        "total_pages",
-    ];
-    TYPES.contains(&text(message, "type")) || FIELDS.iter().any(|field| !message[field].is_null())
+    let needs = needs.into_iter().filter(|(_, needed)| *needed);
+    needs.map(|(name, _)| name).collect()
+}
+
+/// What needs a capability that is not here.
+fn is_not_here(message: &Value) -> bool {
+    text(message, "type") == "fetch"
 }
 
 /// `message` as it is written again: without `null`s and unknown fields, and
@@ -82,11 +86,12 @@ fn control_messages() {
     for case in list(&all, "valid") {
         let (name, message) = (text(case, "name"), &case["message"]);
         let read = read(&hex(case, "frame_hex"));
-        if needs_a_capability(message) {
+        if is_not_here(message) {
             assert_eq!(read, Err(WireError::Malformed), "{name}");
             continue;
         }
         let read = read.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(read.needs(), needs(message), "{name}");
         let again = read.frame(FrameLimits::of(&Limits::OURS)).unwrap();
         let again: Value = serde_json::from_slice(&again[4..]).unwrap();
         // Codes and kinds of a later version read as their fallback.
@@ -125,12 +130,12 @@ fn control_messages() {
         let message = &case["message"];
         match Message::parse(message.to_string().as_bytes()) {
             // Known, so that it can be answered: never as an offer without it.
-            Ok(Message::Offer(offer)) => {
+            Ok(Message::Offer(offer)) if case["capability"] == "token" => {
                 assert_eq!(case["result"], "token_invalid");
                 assert!(offer.auth.is_some());
             }
             // This peer knows it, and `session` refuses it from one that does not.
-            Ok(known) => assert_eq!(known.needs(), [text(case, "capability")], "{message}"),
+            Ok(known) => assert!(known.needs().contains(&text(case, "capability"))),
             // A `fetch` has no answer either, as nothing can be fetched.
             read => assert_eq!(read, Err(WireError::Malformed), "{message}"),
         }

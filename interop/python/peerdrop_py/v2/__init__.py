@@ -24,6 +24,8 @@ Each file holds one part of it:
 | code | §11.2 spoken codes, and the limit on guesses |
 | pake | §11.2 SPAKE2 and the number people compare |
 | meet | §11.2 the exchange over the control stream |
+| pair | §11.3 pairing, once both know who the other is |
+| trust | §11.3 the peers that are paired, and those that were |
 
 To add a capability: say True in its line of `capability.REGISTRY`, put what it needs in the hello
 in `hello.ours`, and ask `Negotiated.has` before anything of it is sent or read, or
@@ -33,5 +35,6 @@ Beyond the baseline this peer has `pause`. A request that needs another one fail
 is offered (§4.4).
 
 The exchange of §11.2 is an experiment, off unless `Peer.short_code` or `push(code=...)` turns it
-on, and its cryptography has had no outside review.
+on, or `Peer.pairing` or `pair.pair` for pairing (§11.3). Its cryptography has had no outside
+review.
 """

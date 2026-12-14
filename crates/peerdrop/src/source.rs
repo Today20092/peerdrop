@@ -52,11 +52,22 @@ impl std::fmt::Display for LeftOut {
 /// order. An item's id comes from its path in the offer, which is thus its
 /// own, so a retry gives the same ids too.
 pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
-    collect(paths, portable)
+    let rules = Rules {
+        naming: portable,
+        most: MAX_ITEMS,
+    };
+    collect(paths, rules)
 }
 
 /// What an item is called, from its name on this device.
 type Naming = fn(&str) -> io::Result<String>;
+
+/// How names travel, and how many items one offer can have.
+#[derive(Clone, Copy)]
+pub(crate) struct Rules {
+    pub(crate) naming: Naming,
+    pub(crate) most: usize,
+}
 
 /// A file or folder that a person chose.
 struct Root<'a> {
@@ -66,7 +77,7 @@ struct Root<'a> {
     name: String,
 }
 
-pub(crate) fn collect(paths: &[PathBuf], naming: Naming) -> io::Result<Paths> {
+pub(crate) fn collect(paths: &[PathBuf], rules: Rules) -> io::Result<Paths> {
     let mut seen = HashSet::new();
     let mut roots = Vec::new();
     for path in paths {
@@ -84,7 +95,7 @@ pub(crate) fn collect(paths: &[PathBuf], naming: Naming) -> io::Result<Paths> {
     order.sort_by_key(|(_, root)| &root.real);
     let raw: Vec<_> = order.iter().map(|(_, root)| root.name.as_str()).collect();
     let mut names = vec![String::new(); roots.len()];
-    for ((at, _), name) in order.iter().zip(distinct(&raw, naming)?) {
+    for ((at, _), name) in order.iter().zip(distinct(&raw, rules.naming)?) {
         names[*at] = name;
     }
 
@@ -113,7 +124,7 @@ pub(crate) fn collect(paths: &[PathBuf], naming: Naming) -> io::Result<Paths> {
             below,
             name: name.clone(),
         };
-        walk(&here, &base, &meta, naming, &mut found)?;
+        walk(&here, &base, &meta, rules, &mut found)?;
     }
     if found.items.is_empty() {
         return Err(io::Error::other("there is nothing to send"));
@@ -168,12 +179,13 @@ fn walk(
     here: &Here,
     base: &Arc<Dir>,
     meta: &std::fs::Metadata,
-    naming: Naming,
+    rules: Rules,
     found: &mut Paths,
 ) -> io::Result<()> {
-    if found.items.len() >= MAX_ITEMS {
+    if found.items.len() >= rules.most {
         return Err(io::Error::other(format!(
-            "more than {MAX_ITEMS} files and folders: send them in parts, or as one archive"
+            "more than {} files and folders: send them in parts, or as one archive",
+            rules.most
         )));
     }
     if meta.is_file() {
@@ -197,7 +209,7 @@ fn walk(
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let raw: Vec<_> = entries.iter().map(|(name, ..)| name.as_str()).collect();
-    let names = distinct(&raw, naming)?;
+    let names = distinct(&raw, rules.naming)?;
     let before = found.items.len();
     for ((raw, path, meta), name) in entries.into_iter().zip(names) {
         let inside = Here {
@@ -205,7 +217,7 @@ fn walk(
             below: here.below.join(raw),
             name: format!("{}/{name}", here.name),
         };
-        walk(&inside, base, &meta, naming, found)?;
+        walk(&inside, base, &meta, rules, found)?;
     }
     if found.items.len() == before {
         let item = Item {

@@ -64,7 +64,10 @@ class Control:
             raise Lost from e
         message = decode(payload, self.limits)
         if not all(self.has(name) for name in needs(message)):
-            raise Malformed("nobody agreed on this message")
+            raise Malformed("nobody agreed on this")  # never read as if it were not there (§4.3)
+        if self.negotiated and message["type"] in frames.LIST_TYPES:
+            if len(message.get("items", ())) > self.negotiated.limits["max_items_per_page"]:
+                raise Malformed("more items than this peer takes")
         return message
 
     async def hear(self, within=None) -> dict:

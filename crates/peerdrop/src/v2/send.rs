@@ -1,7 +1,9 @@
 //! The file sender's side of a transfer (§6.2, §7.2, §7.6), whoever
 //! connected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -9,10 +11,10 @@ use iroh::endpoint::{Connection, SendStream};
 use n0_future::time::{Instant, sleep, timeout};
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncReadExt;
-use tokio::sync::Semaphore;
 
 use super::complete::Known;
-use super::frame::{HASHING, NO_CHANGE};
+use super::frame::{HASHING, NO_CHANGE, data_deadline};
+use super::paging::Gathered;
 use super::pieces;
 use super::progress::{Board, Told};
 use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
@@ -24,7 +26,7 @@ use super::{
 };
 use crate::control::{self, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter, Stop};
 use crate::send::{CHUNK, NotSent, SendEnd, SendReport, Sent, Source, Start};
-use crate::wire::{DeclineReason, FailReason, ItemResult};
+use crate::wire::{DeclineReason, FailReason, ItemResult, WireError};
 
 /// How long a withdrawn offer keeps its stream for an `accept` that was
 /// already on its way (§6.7, rule 4).
@@ -34,6 +36,8 @@ pub(crate) struct Run<'a> {
     pub(crate) conn: &'a Connection,
     pub(crate) control: &'a mut Control,
     pub(crate) offer: Offer,
+    /// Its items in each page, of an offer with a manifest.
+    pub(crate) pages: Vec<Range<usize>>,
     pub(crate) sources: HashMap<String, Source>,
     /// What binds both peers.
     pub(crate) limits: Limits,
@@ -47,6 +51,7 @@ pub(crate) struct Run<'a> {
     pub(crate) answer_within: Duration,
     pub(crate) cancel: control::Cancel,
     pub(crate) events: Events,
+    pub(crate) heard: Heard,
 }
 
 /// Whether `offer` keeps to what the receiver told it can take (§4.5).
@@ -55,14 +60,15 @@ pub(crate) fn fits(offer: &Offer, limits: &Limits) -> Result<(), Error> {
         return Err(Error::Declined(DeclineReason::TooLarge));
     }
     let frames = FrameLimits::of(limits);
-    // The longest answer, which has to fit too.
-    let worst = offer.items.iter();
-    let worst = worst.map(|i| ItemResult::failed(&i.id, FailReason::HashMismatch));
-    let worst = Message::Complete(Complete::new(&offer.transfer_id, worst.collect()));
     let most = limits.max_items_per_page;
-    let fits = offer.items.len() as u64 <= most
-        && Message::Offer(offer.clone()).frame(frames).is_ok()
-        && worst.frame(frames).is_ok();
+    let fits = || {
+        // The longest answer, which has to fit too.
+        let worst = offer.items.iter();
+        let worst = worst.map(|i| ItemResult::failed(&i.id, FailReason::HashMismatch));
+        let worst = Message::Complete(Complete::new(&offer.transfer_id, worst.collect()));
+        Message::Offer(offer.clone()).frame(frames).is_ok() && worst.frame(frames).is_ok()
+    };
+    let fits = offer.items.len() as u64 <= most && fits();
     if fits {
         Ok(())
     } else {
@@ -75,7 +81,7 @@ pub(crate) fn fits(offer: &Offer, limits: &Limits) -> Result<(), Error> {
 
 /// What the receiver said to the offer.
 enum Answer {
-    Accept(Accept),
+    Accept(Vec<AcceptItem>),
     Complete(Vec<ItemResult>),
     Declined(DeclineReason),
 }
@@ -100,18 +106,46 @@ struct Ledger {
     skips: Canceller,
 }
 
+/// The pages of the receiver's answers so far. Kept apart from what reads
+/// them, which may be dropped between two pages.
+#[derive(Default)]
+pub(crate) struct Heard {
+    accept: Gathered<AcceptItem>,
+    complete: Gathered<ItemResult>,
+}
+
+impl Heard {
+    fn is_empty(&self) -> bool {
+        self.accept.is_empty() && self.complete.is_empty()
+    }
+}
+
 impl Run<'_> {
     /// Offers the items, sends what the receiver takes, and returns what is
     /// known of each item. The caller ends the connection.
     pub(crate) async fn go(mut self) -> SendReport {
-        if let Err(error) = self.control.say(&Message::Offer(self.offer.clone())).await {
-            return self.nothing_sent(SendEnd::NotDelivered, Some(error));
+        let cancel = self.cancel.clone();
+        let writing = AtomicBool::new(false);
+        let offered = tokio::select! {
+            biased;
+            offered = self.propose(&writing) => offered,
+            () = cancel.cancelled() => {
+                // No word fits behind half a frame: the end of the connection
+                // tells enough.
+                if writing.into_inner() {
+                    return self.cancelled();
+                }
+                return self.withdraw(Error::Cancelled).await;
+            }
+        };
+        match offered {
+            Ok(None) => self.events.emit(Event::Offered),
+            Ok(Some(reason)) => return self.declined(reason),
+            Err(error) => return self.nothing_sent(SendEnd::NotDelivered, Some(error)),
         }
-        self.events.emit(Event::Offered);
         let sizes = self.offer.items.iter().map(|i| (i.id.clone(), i.size));
         let mut told = Told::of(sizes);
         let mut until = Instant::now() + self.answer_within;
-        let cancel = self.cancel.clone();
         let why = loop {
             // What it has already may take the receiver longer to hash than a
             // person gets: that has a clock of its own (§3.4).
@@ -125,6 +159,16 @@ impl Run<'_> {
                         until = until.max(Instant::now() + HASHING);
                     }
                     Ok(None) => {}
+                    // Results without an `accept` are of an earlier attempt,
+                    // and so are those that got lost.
+                    Err(error) if !self.heard.complete.is_empty() => {
+                        self.retry = true;
+                        let ledger = Ledger {
+                            results: std::mem::take(&mut self.heard.complete.entries),
+                            ..Ledger::default()
+                        };
+                        return self.report(&ledger, Some(error));
+                    }
                     Err(error) => return self.nothing_sent(SendEnd::NotDelivered, Some(error)),
                 },
                 () = cancel.cancelled() => break Error::Cancelled,
@@ -134,6 +178,52 @@ impl Run<'_> {
         self.withdraw(why).await
     }
 
+    /// Sends the offer, and all its pages. `Some`: the receiver refused it
+    /// before it had them all. `writing`: whether a frame is on its way out.
+    async fn propose(&mut self, writing: &AtomicBool) -> Result<Option<DeclineReason>, Error> {
+        if self.pages.is_empty() {
+            let offer = Message::Offer(self.offer.clone());
+            writing.store(true, Ordering::Relaxed);
+            return self.control.say(&offer).await.map(|()| None);
+        }
+        let mut index = 0;
+        while let Some(range) = self.pages.get(index).cloned() {
+            let (first, end) = (range.start as u64, range.end as u64);
+            let page = Offer {
+                transfer_id: self.offer.transfer_id.clone(),
+                delivery_id: self.offer.delivery_id.clone().filter(|_| index == 0),
+                auth: None,
+                items: self.offer.items[range].to_vec(),
+                manifest: self.offer.manifest.clone().filter(|_| index == 0),
+                page_index: Some(index as u64),
+                first_item: Some(first),
+            };
+            let exchange = async {
+                writing.store(true, Ordering::Relaxed);
+                self.control.say(&Message::Offer(page)).await?;
+                writing.store(false, Ordering::Relaxed);
+                self.control.hear_short().await
+            };
+            let heard = timeout(data_deadline(), exchange).await;
+            let next = match heard.map_err(|_| Error::Timeout)?? {
+                Message::ManifestAck(ack)
+                    if ack.transfer_id == self.offer.transfer_id
+                        && ack.page_index == index as u64
+                        && (end..=self.offer.items.len() as u64).contains(&ack.next_item) =>
+                {
+                    ack.next_item
+                }
+                Message::Decline(d) if d.transfer_id.as_ref() == Some(&self.offer.transfer_id) => {
+                    return Ok(Some(d.reason));
+                }
+                _ => return Err(Error::Unexpected),
+            };
+            // Past what the receiver has from an earlier attempt.
+            index = self.pages.partition_point(|page| page.end as u64 <= next);
+        }
+        Ok(None)
+    }
+
     async fn answered(self, answer: Answer) -> SendReport {
         match answer {
             Answer::Accept(accept) => {
@@ -141,36 +231,60 @@ impl Run<'_> {
                 self.stream(&accept).await
             }
             Answer::Complete(results) => self.completed(results),
-            Answer::Declined(reason) => {
-                let mut report = self.nothing_sent(SendEnd::NotDelivered, None);
-                report.declined = Some(reason);
-                report
-            }
+            Answer::Declined(reason) => self.declined(reason),
         }
     }
 
-    /// The receiver's answer, or `None` for a `progress`, which is only advice.
+    /// Every accepted item, once all pages of `accept` are here.
+    fn accepted(&mut self, accept: Accept) -> Result<Option<Vec<AcceptItem>>, Error> {
+        if !self.heard.complete.is_empty() || accept.transfer_id != self.offer.transfer_id {
+            return Err(WireError::Malformed.into());
+        }
+        if self.offer.manifest.is_none() {
+            accept.check(&self.offer)?;
+            return Ok(Some(accept.items));
+        }
+        let heard = &mut self.heard.accept;
+        let page = accept.paging()?.ok_or(WireError::Malformed)?;
+        let last = heard.add(&self.offer, &page, accept.items)?;
+        Ok(last.then(|| std::mem::take(&mut heard.entries)))
+    }
+
+    /// The result of every item, once all pages of `complete` are here.
+    fn ended(&mut self, complete: Complete) -> Result<Option<Vec<ItemResult>>, Error> {
+        if complete.transfer_id != self.offer.transfer_id {
+            return Err(WireError::Malformed.into());
+        }
+        if self.offer.manifest.is_none() {
+            complete.check(&self.offer)?;
+            return Ok(Some(complete.items));
+        }
+        let heard = &mut self.heard.complete;
+        let page = complete.paging()?.ok_or(WireError::Malformed)?;
+        let last = heard.add(&self.offer, &page, complete.items)?;
+        Ok(last.then(|| std::mem::take(&mut heard.entries)))
+    }
+
+    /// The receiver's answer, or `None` for a part of it, and for a `progress`,
+    /// which is only advice.
     async fn answer(&mut self, told: &mut Told) -> Result<Option<Answer>, Error> {
-        Ok(Some(match self.control.hear().await? {
-            Message::Accept(accept) => {
-                accept.check(&self.offer)?;
-                Answer::Accept(accept)
-            }
-            Message::Complete(complete) => {
-                complete.check(&self.offer)?;
-                Answer::Complete(complete.items)
+        match self.control.hear().await? {
+            Message::Accept(accept) => Ok(self.accepted(accept)?.map(Answer::Accept)),
+            Message::Complete(complete) if self.heard.accept.is_empty() => {
+                Ok(self.ended(complete)?.map(Answer::Complete))
             }
             Message::Decline(decline)
-                if decline.transfer_id.as_ref() == Some(&self.offer.transfer_id) =>
+                if self.heard.is_empty()
+                    && decline.transfer_id.as_ref() == Some(&self.offer.transfer_id) =>
             {
-                Answer::Declined(decline.reason)
+                Ok(Some(Answer::Declined(decline.reason)))
             }
             Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {
                 told.hear(&progress);
-                return Ok(None);
+                Ok(None)
             }
-            _ => return Err(Error::Unexpected),
-        }))
+            _ => Err(Error::Unexpected),
+        }
     }
 
     async fn say_cancel(&mut self, reason: CancelReason) {
@@ -212,25 +326,24 @@ impl Run<'_> {
                         ledger.results = results;
                         None
                     }
-                    Err(error) => Some(error),
+                    Err(error) => {
+                        ledger.results = std::mem::take(&mut self.heard.complete.entries);
+                        Some(error)
+                    }
                 };
                 self.report(&ledger, error)
             }
             Ok(Ok(Answer::Complete(results))) => self.completed(results),
             _ => match why {
-                Error::Cancelled => {
-                    let mut report = self.nothing_sent(SendEnd::Cancelled, None);
-                    report.cancelled = true;
-                    report
-                }
+                Error::Cancelled => self.cancelled(),
                 why => self.nothing_sent(SendEnd::NotDelivered, Some(why)),
             },
         }
     }
 
     /// The accepted items. A folder is over as soon as it is accepted.
-    fn ledger(&self, accept: &Accept) -> Ledger {
-        let accepted = accept.items.iter().map(|want| want.id.clone());
+    fn ledger(&self, accept: &[AcceptItem]) -> Ledger {
+        let accepted = accept.iter().map(|want| want.id.clone());
         let mut whole: HashMap<_, _> = accepted.map(|id| (id, false)).collect();
         for item in &self.offer.items {
             if let Some(whole) = whole.get_mut(&item.id) {
@@ -249,8 +362,9 @@ impl Run<'_> {
         loop {
             match self.control.hear().await? {
                 Message::Complete(complete) => {
-                    complete.check(&self.offer)?;
-                    return Ok(Word::Ended(complete.items));
+                    if let Some(results) = self.ended(complete)? {
+                        return Ok(Word::Ended(results));
+                    }
                 }
                 Message::Progress(progress) if progress.transfer_id == self.offer.transfer_id => {
                     told.hear(&progress);
@@ -264,19 +378,20 @@ impl Run<'_> {
     }
 
     /// Sends the accepted files until the receiver says how they ended.
-    async fn stream(mut self, accept: &Accept) -> SendReport {
+    async fn stream(mut self, accept: &[AcceptItem]) -> SendReport {
         let mut ledger = self.ledger(accept);
-        let items: HashMap<_, _> = self.offer.items.iter().map(|i| (&i.id, i)).collect();
+        let items = &self.offer.items;
+        let files = items.iter().enumerate();
+        let files = files.filter(|(_, item)| item.kind == ItemKind::File);
+        let files: HashMap<_, _> = files.map(|(at, item)| (&item.id, at)).collect();
         // In the order of `accept` (§6.4).
-        let wanted = accept.items.iter();
-        let wanted = wanted.filter_map(|want| Some(((*items.get(&want.id)?).clone(), want)));
-        let files: Vec<(Item, &AcceptItem)> = wanted
-            .filter(|(item, _)| item.kind == ItemKind::File)
-            .collect();
-        let total = files.iter().map(|(item, want)| {
+        let wanted = accept.iter();
+        let wanted = wanted.filter_map(|want| Some((*files.get(&want.id)?, want)));
+        let files: Vec<(usize, &AcceptItem)> = wanted.collect();
+        let total = files.iter().map(|(at, want)| {
             let there = want.offset.unwrap_or(0);
             // The receiver says bit by bit which ranges it lacks.
-            let size = item.size.filter(|_| want.ranges.is_none());
+            let size = items[*at].size.filter(|_| want.ranges.is_none());
             size.map(|size| size.saturating_sub(there))
         });
         let total = total.sum::<Option<u64>>();
@@ -287,43 +402,28 @@ impl Run<'_> {
         let skips = ledger.skips.clone();
         let can_pause = self.control.has(capability::PAUSE);
         let board = Board::new(&self.offer.transfer_id);
-        let mut told = Told::of(files.iter().map(|(item, _)| (item.id.clone(), item.size)));
-        let slots = Semaphore::new(self.limits.max_concurrent_streams as usize);
+        let mut told = Told::of(
+            files
+                .iter()
+                .map(|(at, _)| (items[*at].id.clone(), items[*at].size)),
+        );
+        let slots = self.limits.max_concurrent_streams as usize;
         let transfer_id = self.offer.transfer_id.clone();
-        let mut jobs = FuturesUnordered::new();
-        let (conn, sources) = (self.conn, std::mem::take(&mut self.sources));
-        let job = |item: Item, want: AcceptItem, range: Option<GroupRange>| {
-            let source = sources.get(&item.id).cloned();
-            let (slots, transfer_id) = (&slots, &transfer_id);
-            let way = Way {
-                stop: stops.token(),
-                skip: skips.token(),
-                meter: &meter,
-                board: &board,
-            };
-            async move {
-                let _slot = slots.acquire().await;
-                let sent = match range {
-                    Some(range) => send_range(conn, transfer_id, &item, range, source, &way).await,
-                    None => send_file(conn, transfer_id, &item, &want, source, &way).await,
-                };
-                way.board.ended(&item.id);
-                (item.id, range.is_some(), sent.is_ok())
-            }
-        };
         // Files that go in ranges: how many are to be sent yet, and whether
         // all of those before were.
-        let mut ranged: HashMap<String, (Item, usize, bool)> = HashMap::new();
-        for (item, want) in files {
+        let mut ranged: HashMap<String, (usize, usize, bool)> = HashMap::new();
+        // Each file, or range of one, starts only when its turn comes: there
+        // can be very many.
+        let mut turns = VecDeque::new();
+        for (at, want) in files {
             let Some(ranges) = &want.ranges else {
-                jobs.push(job(item, want.clone(), None));
+                turns.push_back((at, Some(want), None));
                 continue;
             };
-            for range in ranges {
-                jobs.push(job(item.clone(), AcceptItem::default(), Some(*range)));
-            }
-            ranged.insert(item.id.clone(), (item, ranges.len(), true));
+            turns.extend(ranges.iter().map(|range| (at, None, Some(*range))));
+            ranged.insert(want.id.clone(), (at, ranges.len(), true));
         }
+        let mut jobs = FuturesUnordered::new();
         let (mut sending, mut all_sent) = (true, false);
         let mut ended = 0;
         let mut seen = 0;
@@ -333,10 +433,37 @@ impl Run<'_> {
         tokio::pin!(deadline);
         let cancel = self.cancel.clone();
         let routes = self.routes;
-        let lost = lost(conn, self.ours, |path| routes.payload_on(path));
+        let lost = lost(self.conn, self.ours, |path| routes.payload_on(path));
         tokio::pin!(lost);
         let error = loop {
             let stopping = stops.halt();
+            while stopping.is_none() && jobs.len() < slots {
+                let Some((at, want, range)) = turns.pop_front() else {
+                    break;
+                };
+                let item = self.offer.items[at].clone();
+                let source = self.sources.get(&item.id).cloned();
+                let (conn, transfer_id) = (self.conn, &transfer_id);
+                let way = Way {
+                    stop: stops.token(),
+                    skip: skips.token(),
+                    meter: &meter,
+                    board: &board,
+                };
+                jobs.push(async move {
+                    let sent = match (range, want) {
+                        (Some(range), _) => {
+                            send_range(conn, transfer_id, &item, range, source, &way).await
+                        }
+                        (None, Some(want)) => {
+                            send_file(conn, transfer_id, &item, want, source, &way).await
+                        }
+                        (None, None) => Err(NotSent),
+                    };
+                    way.board.ended(&item.id);
+                    (item.id, range.is_some(), sent.is_ok())
+                });
+            }
             tokio::select! {
                 biased;
                 error = &mut lost => break Some(error),
@@ -346,11 +473,11 @@ impl Run<'_> {
                         break None;
                     }
                     Ok(Word::Ranges(more)) => {
-                        let Some((item, left, _)) = ranged.get_mut(&more.item_id) else {
+                        let Some((at, left, _)) = ranged.get_mut(&more.item_id) else {
                             break Some(Error::Unexpected);
                         };
                         // Twice what may be open: an end may still be on its way.
-                        if !ranges::fit(&more.ranges, item)
+                        if !ranges::fit(&more.ranges, &self.offer.items[*at])
                             || *left + more.ranges.len() > 2 * MAX_RANGES
                         {
                             break Some(Error::Unexpected);
@@ -361,9 +488,8 @@ impl Run<'_> {
                         }
                         *left += more.ranges.len();
                         ledger.whole.insert(more.item_id, false);
-                        for range in more.ranges {
-                            jobs.push(job(item.clone(), AcceptItem::default(), Some(range)));
-                        }
+                        let more = more.ranges.into_iter();
+                        turns.extend(more.map(|range| (*at, None, Some(range))));
                         sending = true;
                     }
                     Ok(Word::Stop(stop)) => {
@@ -433,6 +559,10 @@ impl Run<'_> {
         };
         // What is still open is reset (`Unfinished`).
         drop(jobs);
+        if error.is_some() {
+            // Of results in pages, those that came are known.
+            ledger.results = std::mem::take(&mut self.heard.complete.entries);
+        }
         self.report(&ledger, error)
     }
 
@@ -460,6 +590,18 @@ impl Run<'_> {
             sent.end = known.claim();
         }
         report.cancelled = ledger.stops.halt() == Some(Halt::Cancel);
+        report
+    }
+
+    fn cancelled(&self) -> SendReport {
+        let mut report = self.nothing_sent(SendEnd::Cancelled, None);
+        report.cancelled = true;
+        report
+    }
+
+    fn declined(&self, reason: DeclineReason) -> SendReport {
+        let mut report = self.nothing_sent(SendEnd::NotDelivered, None);
+        report.declined = Some(reason);
         report
     }
 
