@@ -53,9 +53,10 @@ impl PairedPeer {
 pub struct PairAs {
     /// What to call the peer. `None` takes the name it gives itself.
     pub label: Option<String>,
-    /// The person was warned that the name belongs to another key, and checked
-    /// that this one is right. The old key is unpaired.
-    pub replace: bool,
+    /// The paired peer that the person was shown as the one with this name,
+    /// and agreed that this key takes its place. It is unpaired; no other one
+    /// ever is.
+    pub replace: Option<String>,
 }
 
 fn key(peer: &str) -> String {
@@ -95,6 +96,26 @@ impl State {
         Ok(self.peers()?.into_iter().find(has_it))
     }
 
+    /// The paired peer whose label `peer` would take, which calls itself
+    /// `claims`, with the `label` that the person gives it. A [`PairAs`] has to
+    /// name it in `replace`, or nothing is paired.
+    pub fn clash(
+        &self,
+        peer: &str,
+        claims: &str,
+        label: Option<&str>,
+    ) -> Result<Option<PairedPeer>> {
+        self.key_changed(&self.label_for(peer, claims, label)?, peer)
+    }
+
+    fn label_for(&self, peer: &str, claims: &str, label: Option<&str>) -> Result<String> {
+        let known = self.paired(peer)?.map(|p| p.label);
+        let names = [label.map(clean_text), known, Some(clean_text(claims))];
+        let label = names.into_iter().flatten().find(|name| !name.is_empty());
+        let id = peer.parse().map_err(crate::state::StateError::new)?;
+        Ok(label.unwrap_or_else(|| fingerprint(&id)))
+    }
+
     /// Ends the trust in `peer`: its probes and offers are refused from now on,
     /// and its transfers are cancelled within a second, also those of another
     /// process. Only this side forgets. False if it was not paired.
@@ -126,14 +147,10 @@ impl State {
     ) -> std::result::Result<PairedPeer, Error> {
         let _peers = lock(&self.peers);
         let peer = link.peer.clone();
-        let id = peer.parse().map_err(|_| Error::Unexpected)?;
-        let known = self.paired(&peer)?.map(|p| p.label);
-        let said = how.label.as_deref().map(clean_text);
-        let names = [said, known, Some(clean_text(claims))];
-        let label = names.into_iter().flatten().find(|name| !name.is_empty());
-        let label = label.unwrap_or_else(|| fingerprint(&id));
+        let _: iroh::EndpointId = peer.parse().map_err(|_| Error::Unexpected)?;
+        let label = self.label_for(&peer, claims, how.label.as_deref())?;
         if let Some(other) = self.key_changed(&label, &peer)? {
-            if !how.replace {
+            if how.replace.as_deref() != Some(other.peer.as_str()) {
                 return Err(Error::KeyChanged(other.label));
             }
             // First, so that a crash leaves nobody trusted rather than both.
@@ -155,7 +172,7 @@ impl State {
     }
 
     /// Resolves once `paired` is unpaired, or paired anew; never for `None`.
-    pub(crate) async fn unpaired(&self, paired: Option<&PairedPeer>) {
+    pub async fn unpaired(&self, paired: Option<&PairedPeer>) {
         let Some(paired) = paired else {
             return std::future::pending().await;
         };

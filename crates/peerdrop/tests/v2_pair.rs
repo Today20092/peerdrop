@@ -54,6 +54,8 @@ fn list(value: &Value) -> &[Value] {
 struct Answer {
     says: String,
     label: Option<String>,
+    /// Another device than the one shown, as a person might pick by mistake.
+    replace: Option<String>,
 }
 
 impl Answer {
@@ -62,13 +64,18 @@ impl Answer {
         Self {
             says: says.into(),
             label: step["label"][device].as_str().map(str::to_owned),
+            replace: None,
         }
     }
 
-    fn how(&self) -> PairAs {
+    /// `shown` is the device that the question named, if any.
+    fn how(&self, shown: Option<&PairedPeer>) -> PairAs {
+        let shown = shown.map(|p| p.peer.clone());
         PairAs {
             label: self.label.clone(),
-            replace: self.says == "replace",
+            replace: (self.says == "replace")
+                .then(|| self.replace.clone().or(shown))
+                .flatten(),
         }
     }
 }
@@ -156,13 +163,14 @@ impl Host for Person {
 
     fn pair(&self, request: PairRequest) -> BoxFuture<Result<(Profile, PairAs), DeclineReason>> {
         let answer = self.answers.lock().unwrap()[&request.peer].clone();
+        let how = answer.how(request.key_changed.as_ref());
         self.requests.lock().unwrap().push(request);
         let profile = Person::profile(self);
         Box::pin(async move {
             match answer.says.as_str() {
                 "no" => Err(DeclineReason::UserDeclined),
                 "waits" => std::future::pending().await,
-                _ => Ok((profile, answer.how())),
+                _ => Ok((profile, how)),
             }
         })
     }
@@ -270,17 +278,45 @@ impl Device {
 
 /// Pairs both, whose people say yes.
 async fn befriend(guest: &Device, host: &Device) {
+    pair_as(guest, host, Answer::default()).await.unwrap();
     let id = guest.node.id();
+    until("the host knows", || host.trusts().contains(&id)).await;
+}
+
+/// `guest` pairs with `host`, whose person answers `theirs`.
+async fn pair_as(guest: &Device, host: &Device, theirs: Answer) -> Result<PairedPeer, Error> {
     host.open(PairBy::Qr);
     let answers = &host.person.answers;
-    let yes = Answer::default();
-    answers.lock().unwrap().insert(id.clone(), yes);
+    answers.lock().unwrap().insert(guest.node.id(), theirs);
     let link = host.link().await;
     let pairing = guest.node.pair(&link, SOON, guest.state(), None).await;
     let (profile, how) = (guest.person.profile(), PairAs::default());
-    let paired = pairing.unwrap().confirm(guest.state(), &profile, how).await;
-    paired.unwrap();
-    until("the host knows", || host.trusts().contains(&id)).await;
+    pairing?.confirm(guest.state(), &profile, how).await
+}
+
+#[tokio::test]
+async fn a_new_key_replaces_only_the_device_that_the_person_saw() {
+    let host = Device::new("desk").await;
+    let (old, other) = (Device::new("laptop").await, Device::new("phone").await);
+    befriend(&old, &host).await;
+    befriend(&other, &host).await;
+    let new = Device::new("laptop").await;
+    let replace = |device: Option<&Device>| Answer {
+        says: "replace".into(),
+        replace: device.map(|d| d.node.id()),
+        ..Answer::default()
+    };
+    // The person picked another device than the one the question named.
+    let ended = pair_as(&new, &host, replace(Some(&other))).await;
+    assert!(matches!(
+        ended,
+        Err(Error::Declined(DeclineReason::Unauthorized))
+    ));
+    let both = BTreeSet::from([old.node.id(), other.node.id()]);
+    assert_eq!(host.trusts(), both);
+    pair_as(&new, &host, replace(None)).await.unwrap();
+    let now = BTreeSet::from([new.node.id(), other.node.id()]);
+    until("the new key took the place", || host.trusts() == now).await;
 }
 
 fn fresh_key() -> [u8; 32] {
@@ -413,7 +449,9 @@ impl Play {
             return "declined";
         }
         let profile = from.person.profile();
-        let ended = pairing.confirm(from.state(), &profile, ours.how()).await;
+        let ended = pairing
+            .confirm(from.state(), &profile, ours.how(None))
+            .await;
         {
             let requests = to.person.requests.lock().unwrap();
             let id = from.node.id();
@@ -651,7 +689,7 @@ async fn strangers_open_only_so_many_pairing_questions() {
     let confirm = async |guest: Device| {
         let waits = Answer {
             says: "waits".into(),
-            label: None,
+            ..Answer::default()
         };
         let id = guest.node.id();
         host.person.answers.lock().unwrap().insert(id, waits);

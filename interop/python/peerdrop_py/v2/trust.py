@@ -11,7 +11,11 @@ from .link import Link
 
 class KeyChanged(ValueError):
     """Another key than the one that was paired has this name. Nothing was paired: a person has to
-    check which one is right."""
+    check which one is right. `other` is the record of the paired one."""
+
+    def __init__(self, other: dict):
+        super().__init__(f"{other['label']} is paired with another key")
+        self.other = other
 
 
 class Trust(Records):
@@ -57,14 +61,14 @@ class Trust(Records):
             self._write(id, record | {"trust": "revoked", "revoked": time.time()})
         return bool(record)
 
-    def pin(self, id: str, addrs, claims: str, label=None, replace=False) -> dict:
-        """Trusts a peer. `replace`: the person was warned that the name belongs to another key and
-        checked that this one is right, so the old key is unpaired."""
+    def pin(self, id: str, addrs, claims: str, label=None, replace=None) -> dict:
+        """Trusts a peer. `replace`: the id of the paired peer that the person was shown as the one
+        with this name, and agreed to replace. It is unpaired, and no other ever is."""
         known = self.paired(id) or {"label": ""}
         label = _shown(label or "") or known["label"] or _shown(claims) or fingerprint(id)
         if other := self.key_changed(label, id):
-            if not replace:
-                raise KeyChanged(f"{label} is paired with another key")
+            if replace != other["peer"]:
+                raise KeyChanged(other)
             # First, so that a crash leaves nobody trusted rather than both.
             self.unpair(other["peer"])
         record = {"peer": id, "label": label, "trust": "paired", "paired": time.time(),

@@ -82,7 +82,8 @@ pub struct PairRequest {
     /// to compare it.
     pub number: Option<String>,
     /// A paired peer that has this name with another key. Warn the person:
-    /// [`PairAs`] needs another `label`, or `replace`, or nothing is paired.
+    /// [`PairAs`] needs another `label`, or this one's id in `replace`, or
+    /// nothing is paired.
     pub key_changed: Option<PairedPeer>,
 }
 
