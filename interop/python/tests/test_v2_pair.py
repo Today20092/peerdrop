@@ -13,6 +13,7 @@ from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.rules import Declined, Malformed
 from peerdrop_py.v2 import capability, frames, hello, meet, messages, route
+from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.identity import fingerprint
 from peerdrop_py.v2.negotiated import Unsupported
 from peerdrop_py.v2.pair import pair, probe
@@ -405,5 +406,23 @@ def test_a_pairing_and_a_token_are_two_ways_in(tmp_path, gone, says):
         assert len(host.asked) == before
         await host.stop()
         await guest.stop()
+
+    run(go())
+
+
+def test_a_probe_finds_a_peer_by_its_name_alone(tmp_path):
+    """#67: an invitation with only a host name, which the probe looks up as a transfer does."""
+
+    async def go():
+        host = await Device("host", tmp_path / "host").start()
+        host.peer.contacts_only = False
+        stranger = await Device("stranger", tmp_path / "stranger").start()
+        link = host.link
+        ports = {a.rpartition(":")[2] for a in link.addrs}
+        hosts = [f"localhost:{port}" for port in ports]
+        named = links.Link(link.peer, link.mode, [], [], None, hosts)
+        assert (await probe(stranger.peer, named))["device_name"] == "host"
+        await stranger.stop()
+        await host.stop()
 
     run(go())

@@ -20,7 +20,7 @@ from .negotiated import Negotiated
 from .offer import acceptable, contradicts_itself, over_a_cap
 from .pause import CROSSING, EVERY, Board, Stop, Stops, Told, heard
 from .persistent import Session
-from .session import Control, Streams, race, refuse_others, stands_still, stop
+from .session import Control, Streams, race, refuse_others, stalled, stop
 
 TURN = 40  # seconds that an attempt waits for an earlier one, whose end takes 30 to notice
 KEPT = 4  # paged offers that broke off
@@ -251,7 +251,8 @@ class Serving:
     async def _pages(self, page) -> tuple[dict | None, str | None]:
         """Takes an offer in pages, which starts with `page`. Returns the whole of it, or why it is
         declined, or neither when the sender is gone."""
-        if reason := (await self._refused(page))[2]:
+        token, _, reason = await self._refused(page)
+        if reason:
             return None, reason
         manifest, transfer = page["manifest"], page["transfer_id"]
         most = self.limits.get("max_transfer_bytes", UNKNOWN_LENGTH)
@@ -260,44 +261,58 @@ class Serving:
         offer = {k: v for k, v in page.items() if k not in ("page_index", "first_item")}
         store, total = self.peer.store, manifest["total_items"]
         key = [self.from_id, page.get("delivery_id", transfer), manifest["snapshot_blake3"], total]
+        # A stranger's pages are kept only while it sends them (#60); one whose offer was taken
+        # before is no stranger.
+        known = self.peer.store.read("deliveries", [self.from_id, page.get("delivery_id", transfer)])
+        stranger = not (token or self.number or self.paired or self.into or known)
         lock = self.peer._lock(*key)
-        if lock.locked() or self.peer._manifests.locked():
+        if self.peer._manifests.locked():
             return None, "busy"
-        async with lock, self.peer._manifests:
-            store.prune("manifests", KEPT)
-            try:
-                intake = Intake(manifest)
-                for first, items in store.read("manifests", key):
-                    intake.kept(first, items)
-            except Invalid:
+        try:  # an attempt that broke off may not have noticed yet
+            async with asyncio.timeout(TURN):
+                await lock.acquire()
+        except TimeoutError:
+            return None, "busy"
+        try:
+            async with self.peer._manifests:
+                store.prune("manifests", KEPT)
+                try:
+                    intake = Intake(manifest)
+                    for first, items in store.read("manifests", key):
+                        intake.kept(first, items)
+                except Invalid:
+                    store.remove("manifests", key)
+                    intake = Intake(manifest)
+                reason = None
+                try:
+                    while page:
+                        held = intake.held
+                        if new := intake.page(page):
+                            store.append("manifests", key, [held, new])
+                        if store.file("manifests", key).stat().st_size > MOST_BYTES:
+                            reason = "too_large"
+                            break
+                        if intake.whole():
+                            intake.finish()
+                            offer["items"] = [i for _, p in store.read("manifests", key) for i in p]
+                            if len(offer["items"]) != total or contradicts_itself(offer["items"]):
+                                raise Invalid
+                        ack = {"type": "manifest_ack", "transfer_id": transfer}
+                        ack |= {"page_index": page.get("page_index", 0), "next_item": intake.held}
+                        await self.control.say(ack)
+                        if intake.whole():
+                            break
+                        page = await self._next_page(transfer)
+                except Lost:
+                    if stranger:
+                        store.remove("manifests", key)
+                    return None, None  # a retry goes on from what is in the store
+                except Invalid:
+                    reason = "manifest_invalid"
                 store.remove("manifests", key)
-                intake = Intake(manifest)
-            reason = None
-            try:
-                while page:
-                    held = intake.held
-                    if new := intake.page(page):
-                        store.append("manifests", key, [held, new])
-                    if store.file("manifests", key).stat().st_size > MOST_BYTES:
-                        reason = "too_large"
-                        break
-                    if intake.whole():
-                        intake.finish()
-                        offer["items"] = [i for _, p in store.read("manifests", key) for i in p]
-                        if len(offer["items"]) != total or contradicts_itself(offer["items"]):
-                            raise Invalid
-                    ack = {"type": "manifest_ack", "transfer_id": transfer}
-                    ack |= {"page_index": page.get("page_index", 0), "next_item": intake.held}
-                    await self.control.say(ack)
-                    if intake.whole():
-                        break
-                    page = await self._next_page(transfer)
-            except Lost:
-                return None, None  # a retry goes on from what is in the store
-            except Invalid:
-                reason = "manifest_invalid"
-            store.remove("manifests", key)
-            return (offer if page and not reason else None), reason
+                return (offer if page and not reason else None), reason
+        finally:
+            lock.release()
 
     async def _next_page(self, transfer) -> dict | None:
         """The next page, or None when the sender cancels."""
@@ -612,8 +627,7 @@ class Serving:
                         (self.negotiated.routes, wishes) if can_pause else None,
                     ),
                     "never": self._take_streams(inc, waiting, prove, fetches, jobs, board),
-                    "silent": stands_still(lambda: (self.moved, self.told.total), patience),
-                    "unchanged": stands_still(lambda: (self.moved, board.changes), lambda: frames.NO_CHANGE),
+                    "silent": stalled(lambda: (self.moved, board.changes), lambda: self.told.total, patience),
                 }
                 works = {name: asyncio.create_task(work) for name, work in works.items()}
                 tasks += [
@@ -629,8 +643,6 @@ class Serving:
                     **{name: asyncio.shield(work) for name, work in works.items()},
                     look=asyncio.sleep(EVERY),
                 )
-                if who == "unchanged":
-                    who = "silent"
                 if who == "look":
                     if await self.control.advise(board):
                         continue

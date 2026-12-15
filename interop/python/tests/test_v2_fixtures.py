@@ -573,3 +573,57 @@ def test_only_growing_numbers_within_the_item_count():
         told.hear({"items": [{"id": id, "phase": "verifying_existing", "bytes_verified": verified}]})
         totals.append(told.total)
     assert totals == [4, 4, 4, 10, 10, 10]
+
+
+def test_a_paused_connection_closes_once_control_may_not_stay_either():
+    """§5.2 step 3: the pause goes on the control path. Once that is gone too, nothing waits."""
+    relay = [SimpleNamespace(remote_addr="relay", is_ip=False)]
+    wished, control = [], [True]
+
+    class Conn:
+        closed = None
+
+        def paths(self):
+            return relay
+
+        def close_reason(self):
+            return self.closed
+
+        def close(self, code, reason):
+            self.closed = code
+
+    routes = SimpleNamespace(control_on=lambda path: control[0])
+    wishes = SimpleNamespace(add=wished.append)
+
+    async def go():
+        conn = Conn()
+        watching = asyncio.create_task(route.lost(conn, lambda path: False, (routes, wishes)))
+        while not wished:
+            await asyncio.sleep(0.01)
+        assert [w.halt for w in wished] == ["pause"] and conn.closed is None
+        control[0] = False
+        async with asyncio.timeout(1):
+            await watching
+        assert conn.closed == 0
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("moves", [False, True])
+def test_progress_alone_does_not_keep_an_item_waiting(monkeypatch, moves):
+    """§3.4 on a clock of the test's own: `progress` every 30 s ends after 10 min without a change
+    in any item (#61). An item that changes every 59 s keeps waiting, and a minute of silence still
+    ends it."""
+    from peerdrop_py.v2 import session
+
+    clock = [0.0]
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(session, "asyncio", SimpleNamespace(sleep=sleep))
+    items = (lambda: min(30, int(clock[0] // 59))) if moves else (lambda: 0)
+    life = (lambda: 0) if moves else (lambda: int(clock[0] // 30))
+    asyncio.run(session.stalled(items, life, lambda: 60))
+    assert clock[0] == (30 * 59 + 60 if moves else 600)

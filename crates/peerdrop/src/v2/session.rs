@@ -185,6 +185,31 @@ pub(crate) fn broken(error: &Error) -> bool {
     matches!(error, Error::Unexpected | Error::Protocol(_))
 }
 
+/// The two clocks of a receiver that waits for data, which one does not reset
+/// for the other (§3.4): some sign of life within `patience`, and a change in
+/// some item within 10 min, whatever `progress` says.
+pub(crate) struct Stall {
+    quiet: Quiet,
+    unchanged: Quiet,
+}
+
+impl Stall {
+    pub(crate) fn new() -> Self {
+        Self {
+            quiet: Quiet::new(),
+            unchanged: Quiet::new(),
+        }
+    }
+
+    /// Whether to stop waiting. `items` counts the changes in items, `life`
+    /// every other sign, such as `progress`.
+    pub(crate) fn over(&mut self, items: u64, life: u64, patience: Duration) -> bool {
+        let unchanged = self.unchanged.at(items) >= super::frame::NO_CHANGE;
+        let quiet = self.quiet.at(items.wrapping_add(life)) >= patience;
+        unchanged || quiet
+    }
+}
+
 /// How long a count has stood still.
 pub(crate) struct Quiet {
     count: u64,
@@ -208,5 +233,37 @@ impl Quiet {
             self.since = Instant::now();
         }
         self.since.elapsed()
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use super::*;
+
+    /// `progress` every 30 s keeps no item alive for longer than 10 min (#61).
+    #[tokio::test(start_paused = true)]
+    async fn progress_alone_does_not_keep_an_item_waiting() {
+        let (mut stall, patience) = (Stall::new(), Duration::from_secs(60));
+        let mut life = 0;
+        for half_minutes in 1..=19 {
+            tokio::time::advance(Duration::from_secs(30)).await;
+            life += 1;
+            assert!(!stall.over(0, life, patience), "{half_minutes}");
+        }
+        tokio::time::advance(Duration::from_secs(30)).await;
+        assert!(stall.over(0, life + 1, patience), "10 min without a change");
+    }
+
+    /// An item that moves now and then waits as long as it moves, and the
+    /// other clock still ends a silence.
+    #[tokio::test(start_paused = true)]
+    async fn an_item_that_moves_keeps_waiting() {
+        let (mut stall, patience) = (Stall::new(), Duration::from_secs(60));
+        for minute in 1..=30 {
+            tokio::time::advance(Duration::from_secs(59)).await;
+            assert!(!stall.over(minute, 0, patience), "{minute}");
+        }
+        tokio::time::advance(Duration::from_secs(60)).await;
+        assert!(stall.over(30, 0, patience), "a minute of silence");
     }
 }

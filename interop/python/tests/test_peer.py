@@ -251,3 +251,28 @@ def test_resume_and_damaged_partial(tmp_path):
                 assert (into / file.name).read_bytes() == file.read_bytes()
 
     run(go())
+
+
+@pytest.mark.parametrize("limit", ["max_uses", "max_total_bytes"])
+def test_spent_uses_keep_the_token_file_small(tmp_path, limit):
+    """Many deliveries on one token leave a bounded record, and each still counts (§8)."""
+    from peerdrop_py.peer import Store
+
+    many = 1_000
+    store = Store(tmp_path)
+    record = {"grant": "push", "max_uses": None, "max_total_bytes": None} | {limit: many}
+    store.append("tokens", "t", record)
+    peer = Peer.__new__(Peer)  # its store alone, with no endpoint
+    peer.store, peer._uses_held, peer._bytes_held = store, {}, {}
+    item = [{"id": "a", "kind": "file", "size": 1}]
+
+    def deliver(name):
+        with peer._use("t", record, "p", name, item) as spend:
+            spend()
+
+    for i in range(many):
+        deliver(f"d{i}")
+    assert len(store.read("tokens", "t")) < 200
+    deliver(f"d{many - 1}")  # the latest delivery may still go on for free
+    with pytest.raises(Declined, match="token_used_up"):
+        deliver("one more")

@@ -149,6 +149,16 @@ fn names(folder: &Path) -> Vec<String> {
 }
 
 /// Whether a file of at least `len` bytes is somewhere in `folder`.
+/// The length of the longest file in `folder`, or in a folder in it.
+fn biggest(folder: &Path) -> u64 {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let lens = entries.map(|e| match std::fs::metadata(e.path()) {
+        Ok(m) if m.is_file() => m.len(),
+        _ => biggest(&e.path()),
+    });
+    lens.max().unwrap_or(0)
+}
+
 fn holds(folder: &Path, len: u64) -> bool {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries.map(|e| e.path()).any(|path| {
@@ -225,7 +235,6 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     // One use: going on is not another one.
     link(&a, &b, &["--share", "album", "--uses", "1"]);
     let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
-    let lock = b.path("home/transfers/t-album.lock");
     let start = |args: &[&str], runs: &dyn Fn() -> bool| {
         let running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
         let begun = std::time::Instant::now();
@@ -245,9 +254,12 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     assert_eq!(reply["next"][0], "peerdrop retry album");
     assert_eq!(serve.until("shared")["reason"], "paused");
 
-    // The first attempt left its part, so that does not show that this one runs.
-    std::fs::remove_file(&lock).unwrap();
-    let fetching = start(&["retry", "album"], &|| lock.exists());
+    // It hears a stop of some items once it has the offer: it has that when a
+    // part grows past what the first attempt left.
+    let left = biggest(&b.path("got/.peerdrop-partial"));
+    let fetching = start(&["retry", "album"], &|| {
+        holds(&b.path("got/.peerdrop-partial"), left + 1)
+    });
     let (code, reply) = b.run(&["cancel", "album", "--item", "album/none"]);
     assert_eq!((code, &reply["reason"]), (1, &"not_found".into()));
     let both = ["--item", "album/big", "--item", "album/other"];

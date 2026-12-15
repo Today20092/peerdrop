@@ -178,3 +178,16 @@ def test_only_what_is_missing_or_damaged_comes_again(tmp_path, monkeypatch):
             assert (inbox / "file.bin").read_bytes() == file.read_bytes()
 
     run(go())
+
+
+def test_many_isolated_groups_still_add_up_to_a_whole_file():
+    """Coverage keeps every span it was given, past twice the open ranges (L1)."""
+    from types import SimpleNamespace
+
+    groups = 4 * bao.MAX_RANGES + 2
+    item = {"id": "1", "size": groups * GROUP}
+    sending = SimpleNamespace(coverage={}, whole={})
+    for g in [*range(0, groups, 2), *range(1, groups, 2)]:
+        assert not sending.whole.get("1")
+        send.Sending._sent_groups(sending, item, (g, g + 1))
+    assert sending.whole["1"]
