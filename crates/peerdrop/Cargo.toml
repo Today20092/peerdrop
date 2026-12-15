@@ -76,6 +76,12 @@ harness = false
 test = true
 
 [[bench]]
+name = "soak"
+harness = false
+# `cargo test` runs the smoke run; `cargo bench` with `--minutes` the long one.
+test = true
+
+[[bench]]
 name = "paging"
 harness = false
 test = true

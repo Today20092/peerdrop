@@ -6,12 +6,13 @@
 #![allow(clippy::unwrap_used)]
 
 mod common;
+#[path = "common/process.rs"]
+mod process;
 
-use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
+use process::{allocated, handles};
 use common::*;
 use peerdrop::link::{Link, Mode};
 use peerdrop::v2::Persistent;
@@ -21,43 +22,8 @@ use peerdrop::{
 };
 use tokio::io::{AsyncWriteExt, DuplexStream};
 
-/// Bytes allocated now, by this test's process.
-static NOW: AtomicUsize = AtomicUsize::new(0);
-
-struct Counting;
-
-// SAFETY: it hands every call on to `System` as it came.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        NOW.fetch_add(layout.size(), Relaxed);
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        NOW.fetch_sub(layout.size(), Relaxed);
-        unsafe { System.dealloc(at, layout) }
-    }
-}
-
 #[global_allocator]
-static COUNTING: Counting = Counting;
-
-/// The handles, or file descriptors, this process has open.
-fn handles() -> usize {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
-        let mut count = 0;
-        // SAFETY: the pseudo handle of this process, and a place for the count.
-        assert_ne!(
-            unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) },
-            0
-        );
-        count as usize
-    }
-    #[cfg(unix)]
-    std::fs::read_dir("/dev/fd").unwrap().count()
-}
+static COUNTING: process::Counting = process::Counting;
 
 /// How often a full receiver is asked again while it is full.
 const REFUSALS: usize = 20;
@@ -67,11 +33,11 @@ const REFUSALS: usize = 20;
 /// handle. Threads that the runtime starts under load take a few.
 async fn refusals_hold_nothing(refuse: impl AsyncFn()) {
     refuse().await;
-    let (memory, open) = (NOW.load(Relaxed), handles());
+    let (memory, open) = (allocated(), handles());
     for _ in 0..REFUSALS {
         refuse().await;
     }
-    let grown = NOW.load(Relaxed).saturating_sub(memory);
+    let grown = allocated().saturating_sub(memory);
     assert!(
         grown < 1 << 20,
         "{grown} bytes more after {REFUSALS} refusals"
