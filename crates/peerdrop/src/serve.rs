@@ -213,6 +213,13 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(DeclineReason::Unauthorized) })
     }
 
+    /// Gives the files of a share their `blake3`, for the next attempt at a
+    /// delivery that did not bring everything (v2 §7.4): the receiver then asks
+    /// only for what it lacks. Without it, they go whole.
+    fn digest(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
+        Box::pin(async { items })
+    }
+
     /// A share was fetched, or not.
     fn shared(&self, peer: String, report: SendReport) {
         let _ = (peer, report);

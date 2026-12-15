@@ -39,6 +39,8 @@ pub struct Receiver {
 
 pub struct TestHost {
     pub state: Arc<State>,
+    /// Its process was killed: the state takes no more writes.
+    pub dead: Arc<AtomicBool>,
     pub inbox: PathBuf,
     pub options: FolderOptions,
     /// Takes offers that come without a token.
@@ -182,21 +184,29 @@ pub struct Fault {
 /// State of a process that dies: from then on it writes nothing.
 struct Dying {
     files: Files,
-    fault: Fault,
+    fault: Option<Fault>,
     seen: Mutex<usize>,
+    /// Set when the process is killed from outside.
+    dead: Arc<AtomicBool>,
 }
 
 impl Dying {
     fn write(&self, key: &str, write: impl FnOnce() -> state::Result<()>) -> state::Result<()> {
+        if self.dead.load(Ordering::SeqCst) {
+            return Err(StateError::new("the process is dead"));
+        }
+        let Some(fault) = self.fault else {
+            return write();
+        };
         let seen = {
             let mut seen = self.seen.lock().unwrap();
-            *seen += usize::from(key.starts_with(self.fault.key) || *seen >= self.fault.nth);
+            *seen += usize::from(key.starts_with(fault.key) || *seen >= fault.nth);
             *seen
         };
-        match seen.cmp(&self.fault.nth) {
+        match seen.cmp(&fault.nth) {
             std::cmp::Ordering::Less => write(),
             std::cmp::Ordering::Equal => {
-                if self.fault.after {
+                if fault.after {
                     write()?;
                 }
                 panic!("the process dies here, as the test wants");
@@ -233,15 +243,19 @@ impl Storage for Dying {
 
 /// What a process finds in `dir`, until it dies at `fault`.
 pub fn state_in(dir: &Path, fault: Option<Fault>) -> State {
-    let files = Files::open(dir).unwrap();
-    match fault {
-        None => State::new(files),
-        Some(fault) => State::new(Dying {
-            files,
-            fault,
-            seen: Mutex::default(),
-        }),
-    }
+    mortal_state_in(dir, fault).0
+}
+
+/// [`state_in`], and the switch that kills it.
+fn mortal_state_in(dir: &Path, fault: Option<Fault>) -> (State, Arc<AtomicBool>) {
+    let dead = Arc::new(AtomicBool::new(false));
+    let state = State::new(Dying {
+        files: Files::open(dir).unwrap(),
+        fault,
+        seen: Mutex::default(),
+        dead: dead.clone(),
+    });
+    (state, dead)
 }
 
 impl Receiver {
@@ -276,9 +290,10 @@ impl Receiver {
         fault: Option<Fault>,
     ) -> Self {
         let (tx, reports) = mpsc::unbounded_channel();
-        let state = state_in(&home.path().join("state"), fault);
+        let (state, dead) = mortal_state_in(&home.path().join("state"), fault);
         let host = Arc::new(TestHost {
             state: Arc::new(state),
+            dead,
             inbox: home.path().join("inbox"),
             options,
             open,
@@ -319,6 +334,8 @@ impl Receiver {
 
     /// And that dies again at `fault`.
     pub async fn restart_to_die(self, fault: impl Into<Option<Fault>>) -> Self {
+        // A process that is killed writes nothing as its connections end.
+        self.host.dead.store(true, Ordering::SeqCst);
         self.task.abort();
         self.node.close().await;
         // Each connection runs in a task of its own, which that does not stop.

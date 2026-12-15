@@ -272,6 +272,7 @@ impl<'a> Run<'a> {
         let total = total.map(|total| total + fetches.missing());
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
         let taken: HashMap<_, _> = self.take.iter().map(|i| (i.id.as_str(), i)).collect();
+        let offered = super::pause::offered(self.offer);
         let stops = Canceller::default();
         let can_pause = self.negotiated.has(capability::PAUSE);
         let hashed = waiting.values().filter(|plan| plan.offset > 0);
@@ -374,7 +375,7 @@ impl<'a> Run<'a> {
                         told.hear(&p);
                         continue;
                     }
-                    Ok(stop) => match control::Stop::heard(stop, self.offer) {
+                    Ok(stop) => match control::Stop::heard(stop, &self.offer.transfer_id, &offered) {
                         Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches), &taken, &stops, results).await {
                             Ok(None) => continue,
                             Ok(Some(stop)) => stop,
@@ -386,7 +387,7 @@ impl<'a> Run<'a> {
                 },
                 stop = cancel.next(&mut seen), if hears => {
                     let late = !open && stop.halt != Halt::Cancel;
-                    let Some(stop) = stop.within(self.offer).filter(|_| !late) else {
+                    let Some(stop) = stop.within(&offered).filter(|_| !late) else {
                         continue;
                     };
                     let whole = stop.items.is_none();

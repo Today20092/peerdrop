@@ -60,12 +60,7 @@ impl Serving<'_> {
         // Strangers can't push it out.
         self.slot.keep();
         texts_as_files(&mut outgoing);
-        let items: Vec<wire::Item> = outgoing.iter().map(|o| o.item.clone()).collect();
-        let offered = items.iter().map(Item::try_from).collect::<Result<_, _>>();
-        let mut offer = Offer::new(id.clone(), None, offered.unwrap_or_default());
-        if !offer.valid() || offer.contradicts_itself() {
-            return declined(DeclineReason::Internal);
-        }
+        let mut items: Vec<wire::Item> = outgoing.iter().map(|o| o.item.clone()).collect();
         let state = self.host.state().clone();
         let scope = token.map(|t| t.grant.digest());
         // The delivery asked for goes on if it was this peer's, of this share,
@@ -79,6 +74,16 @@ impl Serving<'_> {
             same && known.scope == scope
         });
         let retry = known.is_some();
+        if retry {
+            // The receiver may then fetch only what it lacks (§7.4).
+            outgoing = self.host.digest(outgoing).await;
+            items = outgoing.iter().map(|o| o.item.clone()).collect();
+        }
+        let offered = items.iter().map(Item::try_from).collect::<Result<_, _>>();
+        let mut offer = Offer::new(id.clone(), None, offered.unwrap_or_default());
+        if !offer.valid() || offer.contradicts_itself() {
+            return declined(DeclineReason::Internal);
+        }
         let delivery = known.map_or_else(new_id, |known| known.delivery);
         offer.delivery_id = Some(delivery.clone());
         let Ok(pages) = send::pages(&mut offer, negotiated) else {
