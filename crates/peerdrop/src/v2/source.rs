@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use super::Limits;
 use crate::send::{Outgoing, Source, SourceReader};
 #[cfg(not(target_family = "wasm"))]
-use crate::source::{self, Paths, Rules};
+use crate::source::{self, Keep, Paths, Rules};
 use crate::wire::{Item, ItemKind};
 
 /// Files and folders, with everything inside a folder under its name. An
@@ -19,9 +19,19 @@ use crate::wire::{Item, ItemKind};
 /// one that no peer may write, such as `a\b` from Linux.
 #[cfg(not(target_family = "wasm"))]
 pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
+    from_paths_keeping(paths, Keep::default())
+}
+
+/// [`from_paths`], with the metadata of §11.4 that this peer's person chose to
+/// send. Such items go only over a [`Session`](super::Session) that listed
+/// those experiments, as [`Node::connect_v2_with`](crate::Node::connect_v2_with)
+/// opens one, to a peer that lists them too.
+#[cfg(not(target_family = "wasm"))]
+pub fn from_paths_keeping(paths: &[PathBuf], keep: Keep) -> io::Result<Paths> {
     let rules = Rules {
         naming: |name| Ok(name.to_owned()),
         most: Limits::OURS.max_total_items as usize,
+        keep,
     };
     source::collect(paths, rules)
 }
