@@ -1323,9 +1323,15 @@ mod tests {
             journal.note_file(&saved, &digest).unwrap();
             journal.finish().unwrap();
         }
-        let read = |name: &str| fs::read(dir.path().join(name)).unwrap();
-        assert_eq!(read("a.txt"), b"one");
-        assert_eq!(read("A (2).TXT"), b"two");
+        // Where case counts, such as on Linux, the second is `A.TXT`; else `A (2).TXT`.
+        let mut kept: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| fs::read(e.path()).unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"one");
+        assert_eq!(kept, [b"one", b"two"]);
     }
 
     #[tokio::test]

@@ -214,7 +214,9 @@ class Run:
                     preset=iroh.preset_minimal(),
                     relay_mode=self.relay_mode(),
                     secret_key=secrets.token_bytes(32),
-                    bind_addr="0.0.0.0:0",
+                    # On this PC only, or iroh offers the peer this PC's VPN address too, and the
+                    # connection may move there: that is no local path (§9.1).
+                    bind_addr="0.0.0.0:0" if self.relay else "127.0.0.1:0",
                     alpns=[self.alpn()],
                 )
             )

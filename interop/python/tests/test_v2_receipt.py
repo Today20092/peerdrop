@@ -96,9 +96,9 @@ def test_a_crash_around_the_final_name(tmp_path, monkeypatch, point, ranges):
                 append(store, kind, key, value)
 
             # A receiver that dies leaves its state as it was: nothing cleans up behind it.
-            with monkeypatch.context() as crash:
-                crash.setattr(Store, "append", dies)
-                crash.setattr(Peer, "_reconcile", lambda *_: asyncio.sleep(0))
+            with monkeypatch.context() as dying:  # `undo` would also undo what conftest.py patches
+                dying.setattr(Store, "append", dies)
+                dying.setattr(Peer, "_reconcile", lambda *_: asyncio.sleep(0))
                 assert set((await both.push("a.txt", digests=ranges)).values()) == {"unconfirmed"}
             assert noted
             await both.restart()
@@ -132,8 +132,8 @@ def test_a_fetch_after_a_crash(tmp_path, monkeypatch):
                 append(store, kind, key, value)
 
             into = tmp_path / "in"
-            with monkeypatch.context() as crash, suppress(Died):
-                crash.setattr(Store, "append", dies)
+            with monkeypatch.context() as dying, suppress(Died):
+                dying.setattr(Store, "append", dies)
                 assert not (await fetch(both.b, link, into))["items"]
             assert tree(into) == {"a.txt": b"hello"}
             await asyncio.gather(*closing)

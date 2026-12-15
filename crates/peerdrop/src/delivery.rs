@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use n0_future::time::Instant;
@@ -220,7 +220,8 @@ impl Record {
     }
 }
 
-/// The one running attempt at a delivery; the next one waits for its end.
+/// The one running attempt at a delivery; the next one waits for its end, and
+/// for each of its files to get its name.
 pub(crate) struct Attempt {
     state: Arc<State>,
     key: Key,
@@ -229,6 +230,9 @@ pub(crate) struct Attempt {
 
 impl Drop for Attempt {
     fn drop(&mut self) {
+        if self.guard.is_some() {
+            lock(&self.state.attempts).remove(&self.key.0);
+        }
         self.guard.take();
         let mut running = lock(&self.state.running);
         // Nobody else waits for it: forget the lock.
@@ -285,6 +289,9 @@ pub(crate) struct Intents {
     /// item of this attempt was about to get.
     before: HashSet<String>,
     now: Mutex<HashMap<String, String>>,
+    /// A file on its way can get its name after its attempt broke off: until
+    /// then, what it did can't be found out.
+    _turn: Option<Arc<Attempt>>,
 }
 
 impl Intents {
@@ -391,6 +398,7 @@ impl Journal {
                 written: Mutex::default(),
                 before: places.collect(),
                 now: Mutex::default(),
+                _turn: lock(&state.attempts).get(&key.0).and_then(Weak::upgrade),
             }),
             record,
             unwritten: Vec::new(),
@@ -637,7 +645,11 @@ fn size(item: &Item) -> Option<u64> {
 impl State {
     /// Takes the delivery's turn, waiting up to `wait` for a running attempt
     /// to end. `None`: still running, or what it did can't be found out.
-    pub(crate) async fn attempt(self: &Arc<Self>, key: &Key, wait: Duration) -> Option<Attempt> {
+    pub(crate) async fn attempt(
+        self: &Arc<Self>,
+        key: &Key,
+        wait: Duration,
+    ) -> Option<Arc<Attempt>> {
         let turn = lock(&self.running)
             .entry(key.0.clone())
             .or_default()
@@ -650,16 +662,14 @@ impl State {
         };
         let guard = n0_future::time::timeout(wait, turn.lock_owned()).await;
         attempt.guard = Some(guard.ok()?);
+        let attempt = Arc::new(attempt);
+        lock(&self.attempts).insert(key.0.clone(), Arc::downgrade(&attempt));
         self.reconcile(key).await.ok()?;
         Some(attempt)
     }
 
     /// Finds out which files an attempt that broke off did save (v2 §9.3).
     /// What the disk does not prove stays without a result, so it is unknown.
-    ///
-    /// shortcut: a file may get its name just after its attempt was dropped,
-    /// and this can look a moment too early; let an [`Intent`] hold the turn
-    /// if that is ever seen.
     async fn reconcile(self: &Arc<Self>, key: &Key) -> Result<()> {
         let Some(text) = self.storage().load(&key.intents())? else {
             return Ok(());
@@ -1261,6 +1271,27 @@ mod tests {
         assert_eq!(record.result("4").unwrap().status, Status::Cancelled);
         assert!(record.dropped("4") && !record.dropped("1"));
         assert!(state.storage().load(&key.intents()).unwrap().is_none());
+    }
+
+    /// A file whose attempt was dropped can still get its name: the next
+    /// attempt waits for that, or it would call the file unknown.
+    #[tokio::test]
+    async fn a_file_on_its_way_holds_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(State::new(Memory::default()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = [file("1", "1")];
+        let turn = state.attempt(&key, Duration::ZERO).await.unwrap();
+        let journal = state.journal(&key, "p", "d", &items, None).unwrap();
+        let intent = journal.intents.of("1", blake3::hash(b"new"));
+        intent.publish_as(&dir.path().join("1")).unwrap();
+        drop((journal, turn));
+        assert!(state.attempt(&key, Duration::ZERO).await.is_none());
+        std::fs::write(dir.path().join("1"), "new").unwrap();
+        drop(intent);
+        drop(state.attempt(&key, Duration::ZERO).await.unwrap());
+        let record = state.record(&key).unwrap().unwrap();
+        assert_eq!(record.result("1").unwrap().status, Status::Saved);
     }
 
     /// A person may take minutes to answer a retry, and many other deliveries
