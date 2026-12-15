@@ -81,7 +81,13 @@ async fn a_token_applies_only_the_experiments_it_names() {
     granted.experiments = vec![X_SYMLINK.into(), X_EXEC_MODE.into()];
     receiver.host.state.issue(&granted).unwrap();
     // In a folder: a link at the top is refused whatever its target.
-    let items = || vec![link_to("d/l", "run"), link_to("d/up", "../x"), runnable("d/run")];
+    let items = || {
+        vec![
+            link_to("d/l", "run"),
+            link_to("d/up", "../x"),
+            runnable("d/run"),
+        ]
+    };
 
     let report = send(&receiver, Some(&plain), &BOTH, items()).await.unwrap();
     assert_eq!(end(&report, "l"), SendEnd::Skipped, "not permitted");

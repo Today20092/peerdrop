@@ -1339,10 +1339,7 @@ mod tests {
         std::fs::create_dir(dir.path().join("a")).unwrap();
         std::fs::write(dir.path().join("a/l"), b"mine").unwrap();
         let to = folder.delivery("p", "d");
-        assert_eq!(
-            to.link(&link("1", "a/l", "b")).await.status,
-            Status::Saved
-        );
+        assert_eq!(to.link(&link("1", "a/l", "b")).await.status, Status::Saved);
         assert_eq!(std::fs::read(dir.path().join("a/l")).unwrap(), b"mine");
         let made = std::fs::read_link(dir.path().join("a/l (2)")).unwrap();
         assert_eq!(made, Path::new("b"));
