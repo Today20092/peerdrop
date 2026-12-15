@@ -566,3 +566,27 @@ fn messages_of_previews() {
         assert!(parse(case).is_err(), "{}", text(case, "name"));
     }
 }
+
+#[test]
+fn items_of_the_metadata_experiments() {
+    let all = load("metadata-v2");
+    let offer = |item: &Value| {
+        let offer = json!({"type": "offer", "transfer_id": "t", "items": [item]});
+        Message::parse(offer.to_string().as_bytes())
+    };
+    for case in list(&all, "malformed_items") {
+        let read = offer(&case["item"]);
+        assert_eq!(read, Err(WireError::Malformed), "{}", text(case, "name"));
+    }
+    for case in list(&all, "well_formed_items") {
+        assert!(offer(&case["item"]).is_ok(), "{}", text(case, "name"));
+    }
+    let link = json!({"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"});
+    let exec = json!({"id": "2", "kind": "file", "path": "a/f", "x-exec": true});
+    for (item, capability) in [
+        (link, capability::X_SYMLINK),
+        (exec, capability::X_EXEC_MODE),
+    ] {
+        assert_eq!(offer(&item).unwrap().needs(), [capability]);
+    }
+}

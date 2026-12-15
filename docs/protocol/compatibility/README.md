@@ -98,14 +98,14 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `f6af39cd4992`. Commit `55cc4690bc48`, Windows 11, 2026-12-15.
+Kit 1.1.0, rules 2.0-draft.1, contract `f40fc8f0ab55`. Commit `4c6fdaf8011e`, Windows 11, 2026-12-15.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 718 | 0 | 22 | 85 | 0 | 7 | 10 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 740 | 0 | 0 | 92 | 0 | 0 | 10 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 720 | 0 | 22 | 86 | 0 | 7 | 10 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 742 | 0 | 0 | 93 | 0 | 0 | 10 |
 | [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 1 | 83 | 40 | 1 | 12 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 130 | 55 | 1 | 17 | 9 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 132 | 55 | 1 | 18 | 9 |
 
 ### What peerdrop-cli did not show
 
@@ -143,6 +143,7 @@ It has no support for these optional capabilities, so their rules were not check
 | Rule | What it says | Level | Result | Checks passed | Why |
 | --- | --- | --- | --- | --- | --- |
 | `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 47 of 48 | `malformed.acceptor.progress_with_both_forms` |
+| `experiment.not_negotiated` | A peer that implements x-exec-mode or x-symlink reads its fields and its item kind as malformed when that capability is not negotiated. Checked only of a peer whose describe lists the experiment: one without it ignores them by the core rules | optional | **unsupported** | 0 of 2 | the peer does not implement x-exec-mode; the peer does not implement x-symlink |
 
 It has no support for these optional capabilities, so their rules were not checked:
 

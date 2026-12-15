@@ -141,7 +141,7 @@ pub use route::see_paths_as;
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 pub use source::from_text;
 #[cfg(not(target_family = "wasm"))]
-pub use source::{from_paths, from_reader};
+pub use source::{from_paths, from_paths_keeping, from_reader};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
 pub use token::{Direction, Proof, token_id};
 pub use trust::{PairAs, PairedPeer, Trust};

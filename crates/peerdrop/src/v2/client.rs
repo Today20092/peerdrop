@@ -68,8 +68,13 @@ impl Session {
         experiments: &[&str],
     ) -> Result<Self, Error> {
         let mut hello = Hello::ours(profile);
-        // The others have conversations of their own.
-        let listed = [capability::X_PREVIEW];
+        // Only those of §11.4 and §11.5: the others have conversations of
+        // their own.
+        let listed = [
+            capability::X_EXEC_MODE,
+            capability::X_SYMLINK,
+            capability::X_PREVIEW,
+        ];
         let turned_on = experiments.iter().filter(|name| listed.contains(name));
         hello
             .capabilities
@@ -312,6 +317,10 @@ impl Hub {
         }
         if !offer.valid() || offer.contradicts_itself() {
             return Err(invalid());
+        }
+        // Never sent to a peer that would read it as malformed (§4.4).
+        for name in offer.items.iter().flat_map(Item::needs) {
+            self.negotiated.require(name)?;
         }
         let pages = send::pages(&mut offer, &self.negotiated)?;
         Ok((offer, pages))

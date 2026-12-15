@@ -34,6 +34,11 @@ pub const X_SHORT_CODE: &str = "x-short-code";
 /// Pairing (§11.3), as much of an experiment.
 pub const X_PAKE_PAIR: &str = "x-pake-pair";
 
+/// Execute bits (§11.4), off unless a person turns it on.
+pub const X_EXEC_MODE: &str = "x-exec-mode";
+
+/// Links (§11.4), off unless a person turns it on.
+pub const X_SYMLINK: &str = "x-symlink";
 /// Previews (§11.5), off unless a person turns it on.
 pub const X_PREVIEW: &str = "x-preview";
 

@@ -73,9 +73,9 @@ def start(answer, send="a.txt"):
 OFFERED = hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "a.txt"}])
 
 
-def acceptor(id, section, *steps, durable=False, **setup):
+def acceptor(id, section, *steps, durable=False, experiment=None, **setup):
     scenario = {"role": "acceptor", "setup": setup, "steps": list(steps)}
-    return Check(id, "acceptor", section, scenario, durable=durable)
+    return Check(id, "acceptor", section, scenario, durable=durable, experiment=experiment)
 
 
 def initiator(id, section, *steps):
@@ -145,9 +145,12 @@ def not_negotiated():
         before = [offer(file()), hear("accept")] if type in ("pause", "cancel") else []
         token = case["result"] == "token_invalid"
         end = hear("decline", reason="token_invalid") if token else BROKEN
-        yield acceptor(
-            f"unagreed.acceptor.{number}_{capability}", "§4.3", *meet(), *before, {"on": "a", "say": message}, end
-        )
+        steps = *meet(), *before, {"on": "a", "say": message}, end
+        if capability.startswith("x-"):
+            # A peer without the experiment ignores its fields by the core rules (§11.4).
+            yield acceptor(f"experiment.unagreed.acceptor.{number}_{capability}", "§4.3", *steps, experiment=capability)
+        else:
+            yield acceptor(f"unagreed.acceptor.{number}_{capability}", "§4.3", *steps)
 
 
 def limits():

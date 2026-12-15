@@ -71,6 +71,8 @@ pub struct TestHost {
     pub refused: Mutex<Vec<DeclineReason>>,
     /// Those that can carry several transfers.
     pub sessions: Mutex<Vec<Persistent>>,
+    /// The experiments of §11.4 that its person turned on.
+    pub metadata: Mutex<Vec<&'static str>>,
     reports: mpsc::UnboundedSender<ReceiveReport>,
 }
 
@@ -123,6 +125,10 @@ impl Host for TestHost {
 
     fn short_code(&self) -> bool {
         self.short_code.load(Ordering::Relaxed)
+    }
+
+    fn metadata(&self) -> Vec<&'static str> {
+        self.metadata.lock().unwrap().clone()
     }
 
     fn keeps_parts(&self) -> bool {
@@ -337,6 +343,7 @@ impl Receiver {
             shared: Mutex::default(),
             refused: Mutex::default(),
             sessions: Mutex::default(),
+            metadata: Mutex::default(),
             reports: tx,
         });
         let node = Node::start(peer.clone()).await.unwrap();

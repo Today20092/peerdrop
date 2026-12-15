@@ -42,9 +42,12 @@ def needs(message: dict) -> list[str]:
     items = message["items"] if kind == "accept" else ()
     ranges = kind == "range_request" or any("ranges" in i for i in items)
     pause = kind == "pause" or kind == "cancel" and "item_ids" in message
+    offered = message["items"] if kind == "offer" else ()
     needs = {
         "fetch": kind == "fetch", "paged_manifest": paged, "delivery": delivery,
         "bao_ranges": ranges, "pause": pause, "x-preview": kind.startswith("x-preview_"),
+        "x-exec-mode": any("x-exec" in i for i in offered),  # §11.4
+        "x-symlink": any(i["kind"] == "x-symlink" for i in offered),
     }  # fmt: skip
     return [name for name, needed in needs.items() if needed]
 

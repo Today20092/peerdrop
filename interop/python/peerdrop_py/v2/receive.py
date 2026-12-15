@@ -156,6 +156,7 @@ class Serving:
             ours = meet.greeting(ours, capability.X_PAKE_PAIR)
         if self.peer.previews:
             ours["capabilities"] = [*ours["capabilities"], capability.X_PREVIEW]
+        ours["capabilities"] += capability.metadata(self.peer.metadata)
         negotiated = Negotiated(self.from_id, ours, first)
         if not await route.reached(self.conn, route.CONTROL_PATH, negotiated.routes.control_on):
             return await self.control.say(no_route)
@@ -370,6 +371,7 @@ class Serving:
             if acceptable(i, self.limits)
             and not (os.name == "nt" and rules.too_long(str(root), i["path"]))
         ]
+        take = self._metadata(take, record)
         if not take:
             return "unsupported"
         # Nobody is asked about files that have no way to come (§5.2).
@@ -395,6 +397,19 @@ class Serving:
                 await peer._reconcile(self.from_id, delivery)
             finally:
                 lock.release()
+
+    def _metadata(self, take, record) -> list[dict]:
+        """What §11.4 lets through: only what is negotiated, so a person turned it on, and what
+        the token names, if one was proved. A link without that is skipped; a file goes without
+        its execute bit."""
+
+        def may(name):
+            granted = record is None or name in record.get("experiments", ())
+            return self.negotiated.has(name) and granted
+
+        links, runs = may(capability.X_SYMLINK), may(capability.X_EXEC_MODE)
+        take = [i for i in take if links or i["kind"] != "x-symlink"]
+        return [i if runs else {k: v for k, v in i.items() if k != "x-exec"} for i in take]
 
     async def _check_proof(self, message) -> tuple:
         """The id and the record of the token that this `offer` or `fetch` proves (§8.3)."""
@@ -630,6 +645,8 @@ class Serving:
             for item in take:
                 if item["kind"] == "dir":
                     settle(item["id"], *peer._save_inline(root, item, names[item["id"]]))
+                elif item["kind"] == "x-symlink":
+                    settle(item["id"], *peer._save_link(root, item, names[item["id"]]))
             if files or prove:
                 # shortcut: one clock for all files; give each its own if one that stalls beside
                 # others keeps anyone waiting.
@@ -873,6 +890,7 @@ class Serving:
                 length = UNKNOWN_LENGTH if header.body_len is None else header.body_len
                 await rules.read_file_body(stream.read, length, item, offset, hasher, write)
                 await asyncio.to_thread(os.fsync, f.fileno())
+                rules.may_run(f.fileno(), item)
             # Nothing from here to the return waits, so a cancel cannot come in between.
             digest = hasher.hexdigest()
             self.peer._move(partial, inc.root, inc.names[id], self.peer._intend(inc, id, digest))

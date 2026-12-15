@@ -180,7 +180,7 @@ def test_semantic_messages(case):
 def test_fields_of_other_capabilities():
     for case in CONTROL["not_negotiated"]:
         MESSAGE.validate(case["message"])
-    covered = {c["capability"] for c in CONTROL["not_negotiated"]}
+    covered = {c["capability"] for c in CONTROL["not_negotiated"] if not c["capability"].startswith("x-")}
     assert covered == codes("core_capability") - {"multi_transfer"}  # that one changes streams, not messages
 
 
@@ -616,3 +616,17 @@ def test_messages_of_the_preview_experiment():
         assert extra.is_valid(case["message"]), case["name"]
     for case in preview["messages"]["malformed"]:
         assert not extra.is_valid(case["message"]), case["name"]
+
+
+def test_items_of_the_metadata_experiments():
+    """§11.4 keeps its fields apart from the schema of v2.0, which an item passes too."""
+    schema = json.loads((FOLDER / "../schema/x-metadata.schema.json").read_text("utf-8"))
+    extra = Draft202012Validator(schema)
+    metadata = json.loads((FOLDER / "metadata-v2.json").read_text("utf-8"))
+    for case in metadata["malformed_items"]:
+        assert not extra.is_valid(case["item"]), case["name"]
+    for case in metadata["well_formed_items"]:
+        assert extra.is_valid(case["item"]), case["name"]
+    for case in CONTROL["not_negotiated"]:
+        if case["capability"].startswith("x-"):
+            assert all(extra.is_valid(item) for item in case["message"]["items"])

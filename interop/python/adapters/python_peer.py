@@ -22,7 +22,8 @@ class Adapter:
         self.peer, self.inbox, self.questions, self.tasks = None, None, {}, []
 
     async def describe(self):
-        return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable", "experiments": [capability.X_PREVIEW]}
+        experiments = [capability.X_EXEC_MODE, capability.X_SYMLINK, capability.X_PREVIEW]
+        return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable", "experiments": experiments}
 
     async def open(self, side, home, inbox, strangers, max_bytes):
         self.inbox, self.home = Path(inbox), Path(home)

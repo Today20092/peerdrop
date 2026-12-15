@@ -65,12 +65,20 @@ pub struct Item {
     pub mime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blake3: Option<String>,
+    /// The file may be run, with `x-exec-mode` (§11.4).
+    #[serde(default, rename = "x-exec", skip_serializing_if = "Option::is_none")]
+    pub exec: Option<bool>,
+    /// The text of a link, with `x-symlink` (§11.4).
+    #[serde(default, rename = "x-target", skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ItemKind {
     File,
     Dir,
+    /// A link, with `x-symlink` (§11.4).
+    Symlink,
     /// A kind this version does not know: the receiver leaves it out. Its name
     /// is part of a manifest's digest.
     Other(String),
@@ -81,6 +89,7 @@ impl ItemKind {
         match self {
             Self::File => "file",
             Self::Dir => "dir",
+            Self::Symlink => "x-symlink",
             Self::Other(name) => name,
         }
     }
@@ -98,6 +107,7 @@ impl<'de> Deserialize<'de> for ItemKind {
         Ok(match name.as_str() {
             "file" => Self::File,
             "dir" => Self::Dir,
+            "x-symlink" => Self::Symlink,
             _ => Self::Other(name),
         })
     }
@@ -161,9 +171,8 @@ impl Offer {
         items.sort_unstable_by(|a, b| bytes(a).cmp(bytes(b)));
         items.windows(2).any(|pair| {
             let rest = pair[1].path.strip_prefix(pair[0].path.as_str());
-            rest.is_some_and(|rest| {
-                rest.is_empty() || (rest.starts_with('/') && pair[0].kind == ItemKind::File)
-            })
+            let leaf = matches!(pair[0].kind, ItemKind::File | ItemKind::Symlink);
+            rest.is_some_and(|rest| rest.is_empty() || (rest.starts_with('/') && leaf))
         })
     }
 
@@ -192,14 +201,32 @@ impl Item {
             && number(self.modified_ms)
             && mime.is_none_or(|mime| mime.chars().count() <= 256)
             && self.blake3.as_deref().is_none_or(valid_digest)
+            && (self.exec.is_none() || self.kind == ItemKind::File)
+            && self.target.is_some() == (self.kind == ItemKind::Symlink)
+            && self
+                .target
+                .as_ref()
+                .is_none_or(|t| (1..=4096).contains(&t.chars().count()))
+    }
+
+    /// The experiments of §11.4 that it needs.
+    pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
+        let exec = self
+            .exec
+            .is_some()
+            .then_some(super::capability::X_EXEC_MODE);
+        let link = (self.kind == ItemKind::Symlink).then_some(super::capability::X_SYMLINK);
+        exec.into_iter().chain(link)
     }
 
     /// Whether this peer can take it: a kind it knows, at a path it may write.
     #[must_use]
     pub fn acceptable(&self, limits: &Limits) -> bool {
+        let target = self.target.as_deref().unwrap_or_default();
         !matches!(self.kind, ItemKind::Other(_))
             && self.path.len() as u64 <= limits.max_path_bytes
             && crate::path::check(&self.path).is_ok()
+            && (self.kind != ItemKind::Symlink || link_target(&self.path, target, limits))
     }
 
     /// The size of a file.
@@ -218,6 +245,17 @@ impl Item {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+fn link_target(path: &str, target: &str, limits: &Limits) -> bool {
+    crate::path::link_target(path, target, limits.max_path_bytes)
+}
+
+/// A page makes no links (§11.4), and never lists `x-symlink`.
+#[cfg(target_family = "wasm")]
+fn link_target(_: &str, _: &str, _: &Limits) -> bool {
+    false
+}
+
 /// The form a [`Destination`](crate::Destination) and a [`Host`](crate::Host)
 /// take, which both versions share.
 impl From<&Item> for wire::Item {
@@ -229,6 +267,7 @@ impl From<&Item> for wire::Item {
             kind: match item.kind {
                 ItemKind::File => wire::ItemKind::File,
                 ItemKind::Dir => wire::ItemKind::Dir,
+                ItemKind::Symlink => wire::ItemKind::Link,
                 ItemKind::Other(_) => wire::ItemKind::Unknown,
             },
             path: Some(item.path.clone()),
@@ -237,6 +276,12 @@ impl From<&Item> for wire::Item {
             modified_ms: item.modified_ms,
             blake3: item.blake3.clone().filter(|_| file),
             text: None,
+            // Set only once a receiver may apply it (§11.4).
+            exec: false,
+            link: item
+                .target
+                .clone()
+                .filter(|_| item.kind == ItemKind::Symlink),
         }
     }
 }
@@ -251,6 +296,7 @@ impl TryFrom<&wire::Item> for Item {
             kind: match item.kind {
                 wire::ItemKind::File => ItemKind::File,
                 wire::ItemKind::Dir => ItemKind::Dir,
+                wire::ItemKind::Link => ItemKind::Symlink,
                 wire::ItemKind::Text | wire::ItemKind::Unknown => return Err(()),
             },
             path: item.path.clone().ok_or(())?,
@@ -259,6 +305,8 @@ impl TryFrom<&wire::Item> for Item {
             modified_ms: item.modified_ms,
             mime: item.mime.clone(),
             blake3: item.blake3.clone(),
+            exec: item.exec.then_some(true),
+            target: item.link.clone(),
         })
     }
 }

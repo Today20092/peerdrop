@@ -8397,6 +8397,42 @@
     "delivery_id": "d-1"
    },
    "result": "malformed"
+  },
+  {
+   "capability": "x-exec-mode",
+   "message": {
+    "type": "offer",
+    "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc",
+    "items": [
+     {
+      "id": "1",
+      "kind": "file",
+      "path": "a/b.txt",
+      "size": 5,
+      "blake3": "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f",
+      "modified_ms": 1700000000000,
+      "mime": "text/plain",
+      "x-exec": true
+     }
+    ]
+   },
+   "result": "malformed"
+  },
+  {
+   "capability": "x-symlink",
+   "message": {
+    "type": "offer",
+    "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc",
+    "items": [
+     {
+      "id": "1",
+      "kind": "x-symlink",
+      "path": "a/l",
+      "x-target": "b.txt"
+     }
+    ]
+   },
+   "result": "malformed"
   }
  ],
  "raw": [

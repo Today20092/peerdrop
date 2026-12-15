@@ -55,8 +55,23 @@ pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
     let rules = Rules {
         naming: portable,
         most: MAX_ITEMS,
+        keep: Keep::default(),
     };
     collect(paths, rules)
+}
+
+/// The metadata of v2 §11.4 that a person chose to send. Both off by default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Keep {
+    /// Files that may be run say so (`x-exec-mode`). Unix only: elsewhere no
+    /// file says that it may be run.
+    pub exec: bool,
+    /// Links inside a chosen folder go as links (`x-symlink`), where their
+    /// target, as text, passes the receiver's rules of §11.4: relative, `..`
+    /// only first and no higher than the receiver's destination, never into
+    /// its partial files. Such a target may still lead outside what is sent,
+    /// or to nothing. Others are left out as before.
+    pub links: bool,
 }
 
 /// What an item is called, from its name on this device.
@@ -67,6 +82,7 @@ type Naming = fn(&str) -> io::Result<String>;
 pub(crate) struct Rules {
     pub(crate) naming: Naming,
     pub(crate) most: usize,
+    pub(crate) keep: Keep,
 }
 
 /// A file or folder that a person chose.
@@ -189,7 +205,9 @@ fn walk(
         )));
     }
     if meta.is_file() {
-        found.items.push(file(here, base, meta));
+        let mut file = file(here, base, meta);
+        file.item.exec = rules.keep.exec && may_run(meta);
+        found.items.push(file);
         return Ok(());
     }
     let mut leave_out = |path, why| found.skipped.push(LeftOut { path, why });
@@ -197,11 +215,19 @@ fn walk(
         leave_out(here.path.clone(), Why::Special);
         return Ok(());
     }
-    let mut entries = Vec::new();
+    let (mut entries, mut links) = (Vec::new(), Vec::new());
     for entry in std::fs::read_dir(&here.path)? {
         let path = entry?.path();
         let meta = std::fs::symlink_metadata(&path)?;
         match path.file_name().and_then(|name| name.to_str()) {
+            Some(name) if meta.is_symlink() && rules.keep.links => {
+                let name = format!("{}/{}", here.name, (rules.naming)(name)?);
+                match link(&path, name) {
+                    Some(item) => links.push(item),
+                    None => leave_out(path, Why::Link),
+                }
+            }
+            // Never followed, so a link that loops cannot hold the walk.
             _ if meta.is_symlink() => leave_out(path, Why::Link),
             None => leave_out(path, Why::NotUnicode),
             Some(name) => entries.push((name.to_owned(), path, meta)),
@@ -211,6 +237,7 @@ fn walk(
     let raw: Vec<_> = entries.iter().map(|(name, ..)| name.as_str()).collect();
     let names = distinct(&raw, rules.naming)?;
     let before = found.items.len();
+    found.items.extend(links);
     for ((raw, path, meta), name) in entries.into_iter().zip(names) {
         let inside = Here {
             path,
@@ -229,6 +256,35 @@ fn walk(
         found.items.push(Outgoing { item, source: None });
     }
     Ok(())
+}
+
+/// Whether a file may be run here: any execute bit on Unix.
+fn may_run(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    return std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+/// The link at `path` as the item `name`, if its target passes every rule a
+/// receiver checks (v2 §11.4), so it lands inside the chosen folder that holds
+/// it. Only the text is checked: a target may name something that is not sent.
+fn link(path: &Path, name: String) -> Option<Outgoing> {
+    let target = std::fs::read_link(path).ok()?;
+    let target = target.to_str()?;
+    crate::path::link_target(&name, target, crate::path::MAX_PATH as u64).then(|| {
+        let item = Item {
+            id: id_of(&name),
+            kind: ItemKind::Link,
+            path: Some(name),
+            link: Some(target.to_owned()),
+            ..Item::default()
+        };
+        Outgoing { item, source: None }
+    })
 }
 
 fn id_of(name: &str) -> String {
@@ -349,6 +405,132 @@ mod tests {
                 assert_eq!(ids.len(), items.len());
             }
         }
+    }
+
+    fn left_out(found: &Paths) -> Vec<(String, Why)> {
+        let name = |l: &LeftOut| l.path.file_name().unwrap().to_string_lossy().into_owned();
+        let mut all: Vec<_> = found.skipped.iter().map(|l| (name(l), l.why)).collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
+    /// A folder whose link leads back into it, as Windows makes one without
+    /// any right: the walk ends, and the link is not offered.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_that_leads_back_into_itself_is_left_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let trip = dir.path().join("trip");
+        std::fs::create_dir(&trip).unwrap();
+        std::fs::write(trip.join("a"), "x").unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([trip.join("loop"), trip.clone()])
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        for links in [false, true] {
+            let keep = Keep { links, exec: true };
+            let found = crate::v2::from_paths_keeping(std::slice::from_ref(&trip), keep).unwrap();
+            assert_eq!(found.items.len(), 1);
+            assert!(!found.items[0].item.exec);
+            assert_eq!(left_out(&found), [("loop".to_owned(), Why::Link)]);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_go_as_links_only_when_chosen_and_inside() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let trip = dir.path().join("trip");
+        std::fs::create_dir(&trip).unwrap();
+        std::fs::write(trip.join("a"), "x").unwrap();
+        for (name, target) in [
+            ("same", "a"),
+            ("back", ".."),
+            ("self", "."),
+            ("up", "../../x"),
+            ("abs", "/etc"),
+            ("chain", "back/../x"),
+        ] {
+            symlink(target, trip.join(name)).unwrap();
+        }
+        let chosen = std::slice::from_ref(&trip);
+        let off = crate::v2::from_paths(chosen).unwrap();
+        assert_eq!(off.items.len(), 1);
+        assert!(left_out(&off).iter().all(|(_, why)| *why == Why::Link));
+        assert_eq!(left_out(&off).len(), 6);
+        let keep = Keep {
+            links: true,
+            exec: false,
+        };
+        let on = crate::v2::from_paths_keeping(chosen, keep).unwrap();
+        let links = on.items.iter().filter(|o| o.item.kind == ItemKind::Link);
+        let link = |o: &Outgoing| (o.item.path.clone().unwrap(), o.item.link.clone().unwrap());
+        let mut links: Vec<_> = links.map(link).collect();
+        links.sort();
+        // `..` would lead out of `trip`, to what the person did not choose.
+        let want = [("trip/same", "a")];
+        assert_eq!(links, want.map(|(p, t)| (p.to_owned(), t.to_owned())));
+        let names: Vec<_> = left_out(&on).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, ["abs", "back", "chain", "self", "up"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pipes_sockets_and_devices_are_reported_and_never_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let trip = dir.path().join("trip");
+        std::fs::create_dir(&trip).unwrap();
+        std::fs::write(trip.join("a"), "x").unwrap();
+        let fifo = std::ffi::CString::new(trip.join("fifo").to_str().unwrap()).unwrap();
+        // SAFETY: a C string.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let _socket = std::os::unix::net::UnixListener::bind(trip.join("socket")).unwrap();
+        // Making a device needs root: a link to one is left out as a link.
+        std::os::unix::fs::symlink("/dev/null", trip.join("device")).unwrap();
+        let keep = Keep {
+            links: true,
+            exec: true,
+        };
+        let found = crate::v2::from_paths_keeping(std::slice::from_ref(&trip), keep).unwrap();
+        assert_eq!(found.items.len(), 1);
+        let want = [
+            ("device", Why::Link),
+            ("fifo", Why::Special),
+            ("socket", Why::Special),
+        ];
+        assert_eq!(left_out(&found), want.map(|(n, w)| (n.to_owned(), w)));
+        // Chosen by name, a device is followed and still not read.
+        let chosen = crate::v2::from_paths(&[PathBuf::from("/dev/null")]);
+        assert!(chosen.is_err(), "there is nothing to send");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_says_it_may_run_only_when_chosen() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run.sh");
+        std::fs::write(&run, "x").unwrap();
+        std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let plain = dir.path().join("plain.sh");
+        std::fs::write(&plain, "x").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let chosen = [run, plain];
+        let exec = |keep| {
+            let found = crate::v2::from_paths_keeping(&chosen, keep).unwrap();
+            found.items.iter().map(|o| o.item.exec).collect::<Vec<_>>()
+        };
+        assert_eq!(exec(Keep::default()), [false, false]);
+        assert_eq!(
+            exec(Keep {
+                exec: true,
+                links: false
+            }),
+            [true, false]
+        );
     }
 
     #[test]

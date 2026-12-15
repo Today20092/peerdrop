@@ -21,7 +21,7 @@ async def connect(peer, link, about=None, takes=True) -> "Session":
     """Connects to the peer behind `link`, for any number of transfers from both sides. `takes`:
     whether that peer may start some too. It raises for a peer that can't, or that is not there."""
     from .. import peer as shared  # these need this module
-    from . import hello, route
+    from . import capability, hello, route
     from . import link as links
     from .negotiated import greet
 
@@ -30,6 +30,7 @@ async def connect(peer, link, about=None, takes=True) -> "Session":
     try:
         control = Control(await conn.open_bi())
         ours = hello.ours(shared.ABOUT if about is None else about, peer.route_policy)
+        ours["capabilities"] += capability.metadata(peer.metadata)
         negotiated = await greet(conn, control, ours)
         negotiated.require("multi_transfer")
     except BaseException as e:
