@@ -55,6 +55,9 @@ pub struct Trying {
     /// see `doctor`
     #[arg(long, value_name = "FILE")]
     pub trace_out: Option<PathBuf>,
+    /// The most bytes per second to send: `--max-rate` of `send` and `retry`
+    #[arg(skip)]
+    pub max_rate: Option<std::num::NonZeroU64>,
 }
 
 #[derive(Debug, clap::Args)]
@@ -93,6 +96,10 @@ pub struct SendArgs {
     /// peer itself if it is nearby
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
     pub protocol: Option<u8>,
+    /// Send no faster than this many bytes per second, over all files at
+    /// once, for example 500K, 2M or 1G (K is 1024)
+    #[arg(long, value_parser = crate::rate, value_name = "RATE")]
+    pub max_rate: Option<std::num::NonZeroU64>,
     #[command(flatten)]
     pub trying: Trying,
 }
@@ -119,7 +126,8 @@ pub struct FetchArgs {
     pub trying: Trying,
 }
 
-pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
+pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
+    args.trying.max_rate = args.max_rate;
     args.network.check()?;
     let (to, typed) = (args.to.as_deref(), args.experimental_code.as_deref());
     let dashes = [to, typed]
@@ -946,6 +954,7 @@ fn send_options(
     SendOptions {
         delivery_id: Some(id.to_owned()),
         answer_within: trying.answer_timeout,
+        max_rate: trying.max_rate,
         cancel: canceller.token(),
         events: Events::new(move |event| {
             if event == Event::Accepted {

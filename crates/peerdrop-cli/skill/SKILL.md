@@ -22,6 +22,8 @@ description: Send files directly to another machine, or fetch or receive them, w
 
 Add `--local` when the transfer must stay on this network: it goes straight to the addresses in the link, with no relay. A link can name a VPN address: `--route-policy local_only` refuses that too. `--route-policy direct_only` allows other networks but never a relay. `--route-policy private_only` allows only the servers named with `--relay` and `--lookup`, never a public one. `fetch` and `serve` have these options too. `path` in the reply says which way it went.
 
+`--max-rate 2M` sends no faster than 2 MiB per second over all files at once (K, M, G count in steps of 1024). Give it to `retry` again if you want it there.
+
 The command blocks until the end, up to `--timeout` (1h). Run it once and wait. If your shell stops commands sooner, give a shorter time, such as `--timeout 9m`, and go on with `retry`.
 
 ## Fetch a share
