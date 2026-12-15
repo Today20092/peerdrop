@@ -157,10 +157,11 @@ def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, 
             # The range that holds group 24 stops in the middle, and nothing follows it.
             half = {"group": 24, "times": 1, "cut": 4 * GROUP, "hold": True}
             await sender.send_ranges("a", {"transfer_id": TRANSFER, "item": "1", "content": BIG, "change": half})
-            # shortcut: the page tells nobody when it has stored a group, so this waits long enough
-            # for a slow runner (0.5 s was too short on GitHub's Windows); add a call for it if it
-            # fails again.
+            # The page stores what arrives in batches, so how much of that range it keeps varies.
+            # Its progress says how much it has: after the last group, whole groups from the start.
             await asyncio.sleep(3)
+            done = max(e["done"] for e in peer.events if e.get("event") == "progress" and "done" in e)
+            kept = (done - 5) // GROUP
             before = sender.asked()
 
             await reload(peer)
@@ -173,8 +174,8 @@ def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, 
             complete = await sender.hear("a2", "complete")
             after = sender.asked("t2")
             assert sorted(before) == list(range(41))
-            # The damaged group, and what had not arrived. The size was proved by the last group.
-            assert after == [5, *range(after[1], 40)] and after[1] > 24
+            # The damaged group, and what it had not said it kept. The size was proved by the last group.
+            assert after == [5, *range(after[1], 40)] and after[1] >= kept > 5, (kept, after)
             assert complete["items"] == [{"id": "1", "status": "saved"}]
 
             await reload(peer)
