@@ -220,7 +220,16 @@ async fn round(work: &Path, round: usize, mib: usize) {
             give(&a, &to, &new, name, Some(&outboards)).await,
         );
     }
+    // Unrelated bytes at the same path: the copy differs everywhere.
+    let unrelated = write("unrelated", &noise(size, 2));
+    line(
+        round,
+        "unrelated",
+        mib,
+        give(&a, &to, &unrelated, "unrelated", Some(&outboards)).await,
+    );
     // Another peer: the copy of `a` here is not its to reuse.
+
     line(
         round,
         "other-peer",

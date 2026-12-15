@@ -1018,15 +1018,21 @@ Needs `delivery`. The file sender asks what became of a delivery. Asking changes
 
 ### 9.6 Reusing what a peer sent before
 
-A receiver MAY start a file with a copy of one that the **same** peer sent before, so that only what changed crosses the network. It needs no capability and no message: the receiver asks as it would for a partial file (§7.2, §7.4), and the sender cannot tell the copy from one. It is off unless the receiver's user turns it on. The name `x-content-reuse` stays reserved in case a measurement shows that a hint on the wire is needed (§11.1).
+A receiver MAY start a file with a copy of one that the **same** peer sent before, so that only what changed crosses the network. It needs no capability and no message: the receiver asks as it would for a partial file (§7.2, §7.4). The sender can still tell that it is a copy: the first attempt of a new `delivery_id` has no partial file, so if it asks with an `offset` or with ranges, it holds a copy. It is off unless the receiver's user turns it on. The name `x-content-reuse` stays reserved in case a measurement shows that a hint on the wire is needed (§11.1).
 
 What may be a copy is narrow, because each request shows the sender which parts the receiver holds:
 
 - A file that this `peer_id` sent into this same folder, at the path of the new item, and that got that path as its name. The receiver notes the digest of each such file when it saves it.
-- Only while the file still has the digest it noted. The receiver hashes the whole file, as it copies it to where the new item's partial file goes, before it asks for anything. A file that its person changed since, or that another peer or program wrote, is not used: the sender would learn what is in it.
+- Only while the file still has the length, the modification time and the digest it noted. If the length or the time differs, the receiver does not read the file. Otherwise it hashes the whole file, as it copies it to where the new item's partial file goes, before it asks for anything. A file that its person changed since, or that another peer or program wrote, is not used: the sender would learn what is in it.
 - Nothing else. The receiver opens no other file to look for one, so another peer's offer causes no work that it could time.
+- One copy of a file at a time. While a partial file that holds a copy of it is kept, a new delivery gets no other copy. Without this rule, a peer that offers the same file again and again, and cancels each delivery after `Accept`, would fill the disk with copies.
 
-The copy is checked like any partial file. With `bao_ranges` and an offered `blake3`, a part of the tree whose pair the receiver does not have counts if its bytes hash to what the pair above it says. A part that differs is asked for in ranges, or first by its last group, whose proof brings the pairs below. Without `blake3`, the copy is a partial file of mode 0: the sender sends from its end if the start is the same, or from `0`. Every byte that counts was checked against the new item's root. A copy that differs only costs what a whole file would.
+The notes are for this user only. Their names hash the `peer_id` and the path with a key of the folder, so that the names do not show which peer sent which path.
+
+What the sender learns from the requests: whether the receiver still keeps an unchanged copy of the file that this sender sent there, and which parts of its new file differ from that copy. The sender knew both files already. It does not learn the size of a file that its person changed: such a file is not read, so the time before the requests does not depend on it.
+
+The copy is checked like any partial file. With `bao_ranges` and an offered `blake3`, a part of the tree whose pair the receiver does not have counts if its bytes hash to what the pair above it says. A part that differs is asked for in ranges, or first by its last group, whose proof brings the pairs below. If a look finds more than one part that differs and none that is the same, the receiver asks for all of them in ranges: the file was rewritten, and each further look reads it again. The receiver probes a file at most a few times, and then asks for what still differs in ranges. Without `blake3`, the copy is a partial file of mode 0: the sender sends from its end if the start is the same, or from `0`. Every byte that counts was checked against the new item's root. A copy that differs everywhere costs the bytes of the whole file, one more round trip, and two more reads of the copy.
+
 
 ## 10. Finding a peer
 

@@ -116,26 +116,34 @@ pub(super) async fn send(
 /// whose bytes here differ, is not asked for whole: first one group of it,
 /// which brings the pairs that say which of its parts differ.
 const PROBE_ABOVE: u64 = 16;
+/// How many times a file is probed. Then what still differs is asked for
+/// whole: each look reads the parts that differ once more.
+pub(super) const PROBES: u8 = 6;
 
 /// What of `range` the file does not hold as its digest says: never written,
 /// or damaged since. `hashed` hears how far it is.
 ///
 /// With `reuse`, the bytes here may be those of an older file. Where a pair is
 /// missing, the bytes below it count if they hash to what the pair above says
-/// (§9.6). Parts that differ and are large are probed: the second list names
-/// them, to be looked at again once the last group of each has come.
+/// (§9.6). With `probe`, parts that differ and are large are probed: the
+/// second list names them, to be looked at again once the last group of each
+/// has come. A look that finds several parts, and none the same, asks for
+/// them whole: the file was rewritten, and each look would read it again.
 pub(super) async fn missing(
     file: &dyn PartReader,
     (root, size): Claim,
     range: GroupRange,
     hashed: &(dyn Fn(u64) + Sync),
-    reuse: bool,
+    (reuse, probe): (bool, bool),
 ) -> (Vec<GroupRange>, Vec<GroupRange>) {
     let (mut missing, mut probes): (Vec<GroupRange>, _) = (Vec::new(), Vec::new());
     let mut add = |(start, end): GroupRange| match missing.last_mut() {
         Some(before) if before.1 == start => before.1 = end,
         _ => missing.push((start, end)),
     };
+    // What differs, and whether it is a large part of the tree; and whether
+    // any part here was the same.
+    let (mut differs, mut same) = (Vec::new(), false);
     let mut walk = Walk::new(root, size, range);
     let mut stock = Stock::new(file, size, range);
     while let Some(part) = walk.next() {
@@ -153,18 +161,23 @@ pub(super) async fn missing(
             break;
         };
         let Some((whole, hash, root)) = node.filter(|(whole, ..)| *whole == (start, end)) else {
-            add((start, end));
+            differs.push(((start, end), false));
             continue;
         };
         hashed(size.min(end * GROUP));
         if holds(file, size, whole, hash, root).await {
+            same = true;
             continue;
         }
-        if end - start > PROBE_ABOVE {
-            probes.push(whole);
-            add((end - 1, end));
+        differs.push((whole, end - start > PROBE_ABOVE));
+    }
+    let probe = probe && (same || differs.len() < 2);
+    for (range, large) in differs {
+        if probe && large {
+            probes.push(range);
+            add((range.1 - 1, range.1));
         } else {
-            add(whole);
+            add(range);
         }
     }
     (missing, probes)
@@ -336,12 +349,18 @@ mod tests {
     struct Here {
         file: Mutex<Vec<u8>>,
         pairs: Mutex<Vec<u8>>,
+        /// How many bytes of the file were read.
+        read: std::sync::atomic::AtomicU64,
     }
 
     impl PartReader for Here {
         fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<std::io::Result<Bytes>> {
             let all = match from {
-                Stored::File => self.file.lock().unwrap().clone(),
+                Stored::File => {
+                    let ordering = std::sync::atomic::Ordering::Relaxed;
+                    self.read.fetch_add(len as u64, ordering);
+                    self.file.lock().unwrap().clone()
+                }
                 Stored::Outboard => self.pairs.lock().unwrap().clone(),
             };
             let at = (at as usize).min(all.len());
@@ -373,14 +392,20 @@ mod tests {
     /// Takes the ranges that `missing` asks for, as the sender would send
     /// them, until nothing is missing. Returns how many groups came.
     async fn reuse(new: &[u8], here: &Here) -> u64 {
+        looks(new, here).await.0
+    }
+
+    /// The same, and how many times it looked.
+    async fn looks(new: &[u8], here: &Here) -> (u64, usize) {
         let size = new.len() as u64;
         let (root, outboard) = tree(new);
         let mut look = vec![(0, groups(size))];
         let mut came = 0;
-        for _ in 0..64 {
+        for round in 1..64 {
             let (mut want, mut again) = (Vec::new(), Vec::new());
             for range in look {
-                let (missing, probes) = missing(here, (root, size), range, &|_| {}, true).await;
+                let found = missing(here, (root, size), range, &|_| {}, (true, true)).await;
+                let (missing, probes) = found;
                 want.extend(missing);
                 again.extend(probes);
             }
@@ -403,7 +428,7 @@ mod tests {
                 }
             }
             if again.is_empty() {
-                return came;
+                return (came, round);
             }
             look = again;
         }
@@ -416,6 +441,7 @@ mod tests {
         Here {
             file: Mutex::new(file),
             pairs: Mutex::new(vec![0; outboard_len(size as u64) as usize]),
+            read: 0.into(),
         }
     }
 
@@ -446,7 +472,8 @@ mod tests {
         let new = noise(300 * GROUP as usize, 3);
         let here = base(new.clone(), new.len());
         let (root, size) = (blake3::hash(&new), new.len() as u64);
-        let found = missing(&here, (root, size), (0, 300), &|_| {}, false).await;
+        let found = missing(&here, (root, size), (0, 300), &|_| {}, (false, false)).await;
+
         assert_eq!(found, (vec![(0, 300)], vec![]));
     }
 
@@ -454,8 +481,16 @@ mod tests {
     async fn an_unrelated_file_costs_little_more_than_the_whole() {
         let new = noise(1000 * GROUP as usize, 4);
         let here = base(noise(1000 * GROUP as usize, 5), new.len());
-        let came = reuse(&new, &here).await;
+        let (came, looked) = looks(&new, &here).await;
         assert!(*here.file.lock().unwrap() == new);
         assert!(came <= 1000 + 40, "{came} groups");
+        // One look finds that it differs, the next that it differs all over:
+        // the copy here is read twice, and then the rest is asked for whole.
+        assert!(looked <= 2, "{looked} looks");
+        let read = here.read.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            read <= 2 * new.len() as u64 + 64 * GROUP,
+            "{read} bytes read"
+        );
     }
 }

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use super::pieces::{Claim, Torn, missing, take};
+use super::pieces::{Claim, PROBES, Torn, missing, take};
 use super::progress::Board;
 use super::ranges::{self, GROUP, GroupRange, MAX_RANGES, groups, range_of};
 use super::streams::Arrived;
@@ -37,6 +37,8 @@ struct Fetch<'a> {
     check: Vec<GroupRange>,
     /// The bytes here may be those of an older file.
     reuse: bool,
+    /// How many times it was probed (§9.6).
+    probed: u8,
     /// This side checks or saves the file, so the sender has nothing to send.
     busy: bool,
     /// Someone paused or cancelled the file: nothing new starts.
@@ -74,7 +76,8 @@ pub(super) struct Job<'a> {
     item: &'a Item,
     claim: Claim,
     file: Handle<'a>,
-    reuse: bool,
+    /// Whether the bytes here may be an older file's, and may be probed.
+    reuse: (bool, bool),
     what: Work,
 }
 
@@ -190,12 +193,14 @@ impl<'a> Fetches<'a> {
         };
         let (mut missing, check) = match old {
             Some(old) if reuse && old.len > 0 => {
-                missing(&*old.file, claim, (0, all), hashed, true).await
+                missing(&*old.file, claim, (0, all), hashed, (true, true)).await
             }
             Some(old) if old.outboard && old.len > 0 => {
                 if old.len >= size {
                     (
-                        missing(&*old.file, claim, (0, all), hashed, false).await.0,
+                        missing(&*old.file, claim, (0, all), hashed, (false, false))
+                            .await
+                            .0,
                         vec![],
                     )
                 } else {
@@ -232,6 +237,7 @@ impl<'a> Fetches<'a> {
             running: 0,
             check,
             reuse,
+            probed: 0,
             busy: false,
             halted: false,
             failed: HashMap::new(),
@@ -376,6 +382,7 @@ impl<'a> Fetches<'a> {
                     return Next::Nothing;
                 };
                 fetch.want = pieces;
+                fetch.probed += u8::from(!again.is_empty());
                 fetch.check = again;
                 fetch.busy = false;
                 return fetch.next();
@@ -406,7 +413,7 @@ impl<'a> Fetch<'a> {
             item: self.item,
             claim: self.claim,
             file: self.file.clone(),
-            reuse: self.reuse,
+            reuse: (self.reuse, self.probed < PROBES),
             what,
         }
     }

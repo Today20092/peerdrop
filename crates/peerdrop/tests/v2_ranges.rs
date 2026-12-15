@@ -500,3 +500,38 @@ async fn without_the_option_nothing_is_reused() {
     again(&receiver, &sender, &file, "a").await;
     assert_eq!(again(&receiver, &sender, &file, "b").await, all(&file));
 }
+
+/// Without `blake3`, the copy is a partial file of mode 0, whose start the
+/// sender checks (§7.2): one that differs is sent again from `0`.
+#[tokio::test]
+async fn without_a_digest_a_changed_file_still_arrives_as_sent() {
+    let old = Memory::new(noise(4 * MIB));
+    let mut bytes = old.bytes.clone();
+    bytes[MIB] ^= 1;
+    let new = Memory::new(bytes);
+    let (receiver, sender) = (reusing().await, node(key()).await);
+    for (file, delivery) in [(&old, "a"), (&new, "b")] {
+        let mut plain = ranged(file);
+        plain.item.blake3 = None;
+        let link = receiver.link(Mode::Push, None).await;
+        let report = give_as(&sender, &link, vec![plain], delivery).await;
+        assert!(report.arrived(), "{report:?}");
+    }
+    let files = receiver.files();
+    assert!(files.iter().any(|(_, bytes)| *bytes == new.bytes));
+    assert!(files.iter().any(|(_, bytes)| *bytes == old.bytes));
+}
+
+#[tokio::test]
+async fn a_much_smaller_file_at_the_same_path_arrives_as_sent() {
+    let old = Memory::new(noise(8 * MIB));
+    let new = Memory::new(old.bytes[..MIB + 7].to_vec());
+    let (receiver, sender) = (reusing().await, node(key()).await);
+    again(&receiver, &sender, &old, "a").await;
+    // Its start is that of the old one, so only the last group comes (§7.5).
+    assert_eq!(
+        again(&receiver, &sender, &new, "b").await,
+        [MIB as u64 / GROUP]
+    );
+    assert!(receiver.files().iter().any(|(_, b)| *b == new.bytes));
+}
