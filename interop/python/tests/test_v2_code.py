@@ -274,3 +274,29 @@ def test_finding_a_slot(tmp_path):
                         await nearby.find_slot("00" * 32, 417, 15)
 
     run(go())
+
+
+def test_a_code_works_once_for_one_of_two_and_also_if_its_transfer_fails(tmp_path):
+    """§11.2 rule 2 (#57): of two peers that know the code, one gets in; and a code that let a
+    peer in is used, though the person then said no to what it sent."""
+    from peerdrop_py.peer import Peer
+
+    async def go():
+        async with Meeting(tmp_path) as p:
+            c = await Peer.open(tmp_path / "c")
+            code = p.a.codes.open(FOR, 60)
+            both = await asyncio.gather(*(push(x, p.link, text="hi", code=code) for x in (p.b, c)))
+            ends = sorted(o.get("declined") or o["items"][0]["status"] for o in both)
+            assert ends == ["saved", "unauthorized"]
+
+            async def no(_):
+                return False
+
+            p.a.ask = no
+            code = p.a.codes.open(FOR, 60)
+            assert (await push(p.b, p.link, text="hi", code=code))["declined"] == "user_declined"
+            assert (await push(c, p.link, text="hi", code=code))["declined"] == "unauthorized"
+            assert len(list((tmp_path / "in").iterdir())) == 1
+            await c.endpoint.close()
+
+    run(go())
