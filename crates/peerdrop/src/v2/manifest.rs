@@ -358,6 +358,8 @@ impl Pages {
         let line = serde_json::to_string(&page).map_err(|_| DeclineReason::Internal)?;
         self.bytes += line.len();
         if self.bytes > MOST_BYTES {
+            // Never counted, so it is not given back either.
+            self.bytes -= line.len();
             return Err(DeclineReason::TooLarge);
         }
         self.count(line.len())?;
@@ -564,6 +566,16 @@ mod tests {
         other.add(0, &items).unwrap();
         open("r", false).add(0, &items).unwrap();
         drop(other);
+        assert_eq!(state.pages_of_strangers.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_stranger_whose_offer_is_too_large_gives_back_only_what_it_counted() {
+        let state = Arc::new(State::new(Memory::default()));
+        let mut pages = Pages::new(state.clone(), "page-x".into(), MOST_BYTES - 10);
+        pages.of_a_stranger().unwrap();
+        assert_eq!(pages.add(0, &dirs(10)), Err(DeclineReason::TooLarge));
+        drop(pages);
         assert_eq!(state.pages_of_strangers.load(Ordering::SeqCst), 0);
     }
 
