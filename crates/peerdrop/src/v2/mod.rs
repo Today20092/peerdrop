@@ -47,6 +47,7 @@
 //! | `meet` | §11.2 the exchange over the control stream |
 //! | `pair` | §11.3 pairing, once both know who the other is |
 //! | `trust` | §11.3 the peers that are paired, and those that were |
+//! | `packed` | §11.4 files packed with zstd, and the limits of unpacking |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -60,6 +61,9 @@
 //! The exchange of §11.2 is an experiment, off unless `Host::short_code` or
 //! `Node::connect_by_code` turns it on, or `Host::pairing` or `Node::pair` for
 //! pairing (§11.3). Its cryptography has had no outside review.
+//!
+//! Packed streams (§11.4) are an experiment too, off unless
+//! `NodeOptions::compress` turns them on.
 
 mod accept;
 mod cancel;
@@ -81,6 +85,8 @@ mod negotiated;
 mod offer;
 #[cfg(not(target_family = "wasm"))]
 mod outboards;
+#[cfg(not(target_family = "wasm"))]
+mod packed;
 mod paging;
 mod pair;
 mod pake;
@@ -124,6 +130,7 @@ pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
 #[cfg(not(target_family = "wasm"))]
 pub use outboards::Outboards;
+pub(crate) use packed::{Pack, Unpack, worth_packing};
 pub use paging::{Gathered, Paging};
 pub use pair::{Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
@@ -142,6 +149,44 @@ pub use source::{from_paths, from_reader};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
 pub use token::{Direction, Proof, token_id};
 pub use trust::{PairAs, PairedPeer, Trust};
+
+/// A browser has no zstd, so it never lists `x-compress-zstd` and these are
+/// never made.
+#[cfg(target_family = "wasm")]
+mod packed {
+    pub(crate) struct Bad;
+    pub(crate) enum Unpack {}
+    pub(crate) enum Pack {}
+    pub(crate) const SAMPLE: usize = 0;
+
+    pub(crate) fn worth_packing(_: Option<&str>, _: &[u8]) -> bool {
+        false
+    }
+
+    impl Unpack {
+        pub(crate) fn new() -> Result<Self, Bad> {
+            Err(Bad)
+        }
+        pub(crate) fn next(&mut self, _: &[u8], _: &mut usize) -> Result<Option<Vec<u8>>, Bad> {
+            match *self {}
+        }
+        pub(crate) fn done(&self) -> bool {
+            match *self {}
+        }
+    }
+
+    impl Pack {
+        pub(crate) fn new(_: u64) -> std::io::Result<Self> {
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+        pub(crate) fn push(&mut self, _: &[u8]) -> std::io::Result<Vec<u8>> {
+            match *self {}
+        }
+        pub(crate) fn end(self) -> std::io::Result<Vec<u8>> {
+            match self {}
+        }
+    }
+}
 
 /// The iroh binding's protocol name (§2.2).
 pub const ALPN: &[u8] = b"/peerdrop/2";

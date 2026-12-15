@@ -18,7 +18,8 @@ use super::send::CROSSING;
 use super::session::{Control, Quiet, Stall};
 use super::streams::{Arrived, Streams};
 use super::{
-    Accept, AcceptItem, Complete, Limits, Message, Mode, Negotiated, Offer, capability, paging,
+    Accept, AcceptItem, Complete, Limits, Message, Mode, Negotiated, Offer, Unpack, capability,
+    paging,
 };
 use crate::control::{self, Cancel, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter};
 use crate::delivery::{Intents, Journal};
@@ -331,6 +332,9 @@ impl<'a> Run<'a> {
                     }
                 },
                 arrived = self.streams.next(), if open => match arrived {
+                    Ok(arrived) if arrived.header.zstd && !self.negotiated.has(capability::X_COMPRESS_ZSTD) => {
+                        Stop::Lost(crate::wire::WireError::BadHeader.into())
+                    }
                     Ok(arrived) => {
                         turns += 1;
                         let ours = arrived.header.transfer_id == self.offer.transfer_id;
@@ -555,10 +559,12 @@ async fn receive_file(
     let (offset, body_len) = (arrived.header.offset, arrived.header.body_len);
     // The rest that was asked for, or the whole file (§7.3).
     let agreed = offset == plan.offset || offset == 0;
-    if !agreed || body_len != item.size.map(|size| size - offset) {
+    let unpack = arrived.header.zstd.then(Unpack::new).transpose();
+    let fits = agreed && body_len == item.size.map(|size| size - offset);
+    let (true, Ok(unpack)) = (fits, unpack) else {
         arrived.refuse();
         return failed(FailReason::NotReceived);
-    }
+    };
     let (to, record, hasher) = match plan.way {
         Way::Save { to, record, hasher } => {
             (to, record, hasher.map(|hasher| *hasher).unwrap_or_default())
@@ -610,7 +616,10 @@ async fn receive_file(
         meter.add(len);
         board.moved(&item.id, here.fetch_add(len, Relaxed) + len);
     };
-    let body = Body::new(&mut *writer, hasher, body_len, &moved);
+    let mut body = Body::new(&mut *writer, hasher, body_len, &moved);
+    if let Some(unpack) = unpack {
+        body = body.unpacked(unpack);
+    }
     let read = tokio::select! {
         biased;
         () = stop.halted(&item.id) => Err(Cut::Stopped),
@@ -661,19 +670,36 @@ async fn prove(arrived: Arrived, digest: &str, meter: &Meter) -> Result<(), Fail
     let mut hasher = blake3::Hasher::new();
     let mut tail = BytesMut::from(first);
     let (mut seen, expected) = (0, header.body_len.unwrap_or(0));
+    let mut unpack = match header.zstd {
+        true => Some(Unpack::new().map_err(|_| FailReason::NotReceived)?),
+        false => None,
+    };
     let mut buf = vec![0; 64 * 1024];
     loop {
         // The last 32 bytes can be the digest.
         let body = tail.split_to(tail.len().saturating_sub(TRAILER));
-        hasher.update(&body);
-        seen += body.len() as u64;
-        meter.add(body.len() as u64);
-        if seen > expected {
-            return Err(FailReason::NotReceived);
+        let mut take = |bytes: &[u8]| {
+            hasher.update(bytes);
+            seen += bytes.len() as u64;
+            meter.add(bytes.len() as u64);
+            (seen <= expected)
+                .then_some(())
+                .ok_or(FailReason::NotReceived)
+        };
+        match &mut unpack {
+            None => take(&body)?,
+            Some(unpack) => {
+                let mut used = 0;
+                let bad = |_| FailReason::NotReceived;
+                while let Some(piece) = unpack.next(&body, &mut used).map_err(bad)? {
+                    take(&piece)?;
+                }
+            }
         }
+        let ended = unpack.as_ref().is_none_or(Unpack::done);
         match stream.read(&mut buf).await {
             Ok(Some(len)) => tail.extend_from_slice(&buf[..len]),
-            Ok(None) if seen == expected && tail.len() == TRAILER => break,
+            Ok(None) if seen == expected && tail.len() == TRAILER && ended => break,
             _ => return Err(FailReason::NotReceived),
         }
     }

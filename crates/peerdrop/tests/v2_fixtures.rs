@@ -380,6 +380,7 @@ fn data_headers() {
     let all = load("data-v2");
     let header = DataHeader {
         mode: Mode::Whole,
+        zstd: false,
         transfer_id: text(&all, "transfer_id").into(),
         item_id: text(&all, "item_id").into(),
         offset: 0,
@@ -404,6 +405,10 @@ fn data_headers() {
         let read = DataHeader::parse(&hex(case, "stream_hex"));
         if name == "the stream ends inside the header" {
             assert_eq!(read, Ok(None), "{name}");
+        } else if name == "a flag" {
+            // Bad unless both peers list `x-compress-zstd` (§11.4), which a
+            // receiver checks: `v2_compress.rs`.
+            assert!(read.unwrap().unwrap().0.zstd, "{name}");
         } else {
             assert_eq!(read, Err(WireError::BadHeader), "{name}");
         }

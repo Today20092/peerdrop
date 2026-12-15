@@ -431,12 +431,26 @@ impl Meter {
     pub(crate) async fn write(
         &self,
         out: &mut SendStream,
-        mut bytes: bytes::Bytes,
+        bytes: bytes::Bytes,
     ) -> Result<(), iroh::endpoint::WriteError> {
-        let Some(pace) = &self.pace else {
-            let len = bytes.len() as u64;
-            out.write_chunk(bytes).await?;
-            self.add(len);
+        let len = bytes.len() as u64;
+        self.write_as(out, bytes, len).await
+    }
+
+    /// [`write`](Self::write) for `bytes` that stand for `counted` bytes of a
+    /// file, fewer or more: a packed stream (v2 §11.4) is paced by what goes
+    /// on the wire, and counted by the file.
+    pub(crate) async fn write_as(
+        &self,
+        out: &mut SendStream,
+        mut bytes: bytes::Bytes,
+        mut counted: u64,
+    ) -> Result<(), iroh::endpoint::WriteError> {
+        let Some(pace) = self.pace.as_ref().filter(|_| !bytes.is_empty()) else {
+            if !bytes.is_empty() {
+                out.write_chunk(bytes).await?;
+            }
+            self.add(counted);
             return Ok(());
         };
         let rate = pace.per_second.get();
@@ -448,9 +462,13 @@ impl Meter {
             if at > now {
                 n0_future::time::sleep(at - now).await;
             }
-            let len = part.len() as u64;
+            let len = (part.len() as u64).min(counted);
             out.write_chunk(part).await?;
+            counted -= len;
             self.add(len);
+        }
+        if counted > 0 {
+            self.add(counted);
         }
         Ok(())
     }

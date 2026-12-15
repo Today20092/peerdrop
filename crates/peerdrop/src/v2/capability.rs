@@ -34,6 +34,9 @@ pub const X_SHORT_CODE: &str = "x-short-code";
 /// Pairing (§11.3), as much of an experiment.
 pub const X_PAKE_PAIR: &str = "x-pake-pair";
 
+/// Packed data streams (§11.4), an experiment too.
+pub const X_COMPRESS_ZSTD: &str = "x-compress-zstd";
+
 /// What this peer lists in its `hello`.
 pub(crate) fn ours() -> Vec<String> {
     let implemented = REGISTRY.iter().filter(|(_, implemented)| *implemented);

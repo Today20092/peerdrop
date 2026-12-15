@@ -50,6 +50,10 @@ pub struct NodeOptions {
     pub private: Private,
     /// The UDP port to listen on; `None` takes any.
     pub port: Option<u16>,
+    /// Lists `x-compress-zstd` over v2 (§11.4): files that shrink go packed to
+    /// a peer that lists it too, and packed files from it are taken. An
+    /// experiment, off unless a person turns it on.
+    pub compress: bool,
 }
 
 /// Without the key, which is a secret.
@@ -60,6 +64,7 @@ impl std::fmt::Debug for NodeOptions {
             .field("route_policy", &self.route_policy)
             .field("private", &self.private)
             .field("port", &self.port)
+            .field("compress", &self.compress)
             .finish_non_exhaustive()
     }
 }
@@ -151,6 +156,7 @@ impl Node {
                 relayless,
                 relays,
                 dns: private.has_dns(),
+                compress: options.compress && cfg!(not(target_family = "wasm")),
             },
         })
     }

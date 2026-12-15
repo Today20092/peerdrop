@@ -1,5 +1,7 @@
 """What a peer may be able to do beyond the baseline (§4.3)."""
 
+from .packed import zstd
+
 # The whole registry of v2.0, and whether this peer implements each one, for either role. Say True
 # only once all of its section is kept.
 REGISTRY = {
@@ -23,7 +25,10 @@ REGISTRY = {
 # lists it.
 X_SHORT_CODE = "x-short-code"
 X_PAKE_PAIR = "x-pake-pair"
+# Packed data streams (§11.4), as much of an experiment, and only where Python has zstd.
+X_COMPRESS_ZSTD = "x-compress-zstd"
 
 
-def ours() -> list[str]:
-    return [name for name, implemented in REGISTRY.items() if implemented]
+def ours(compress=False) -> list[str]:
+    extra = [X_COMPRESS_ZSTD] if compress and zstd else []
+    return [name for name, implemented in REGISTRY.items() if implemented] + extra

@@ -327,6 +327,9 @@ class Peer:
         # Whether only peers that know a code of `codes` may offer without a token (v2 §11.2). An
         # experiment without an outside review of its cryptography: only a person turns it on.
         self.short_code = False
+        # Whether files that shrink go packed with zstd over v2, to a peer that wants that too
+        # (v2 §11.4). An experiment: only a person turns it on.
+        self.compress = False
         self.codes = Codes(store.home)
         self.trust = Trust(store.home)  # who is paired (v2 §11.3)
         self.contacts_only = False  # whether only they may offer without a token

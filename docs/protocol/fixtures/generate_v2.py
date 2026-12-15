@@ -1336,6 +1336,87 @@ FILES["pairing-v2.json"] = {
 }
 
 
+# --- compression (§11.4) ------------------------------------------------------
+# Zstandard frames written by hand from RFC 8878, with raw and RLE blocks only, so no zstd library
+# and no compressor version can change them.
+
+KIB = 1024
+
+
+def raw(data, last=False):
+    return struct.pack("<I", len(data) << 3 | last)[:3] + data
+
+
+def rle(byte, count, last=False):
+    return struct.pack("<I", count << 3 | 1 << 1 | last)[:3] + byte
+
+
+def zstd(*blocks, size=..., window_log=None, dictionary=None):
+    """A frame (RFC 8878 §3.1.1). Without `window_log` it is a single segment, which needs `size`."""
+    assert window_log is None or size is ..., "a size beside a window is not written here"
+    fcs = b"" if size is ... else struct.pack("<Q", size)[: 1 if size < 256 else 4 if size < 2**32 else 8]
+    fcs_flag = {0: 0, 1: 0, 4: 2, 8: 3}[len(fcs)]
+    descriptor = fcs_flag << 6 | (window_log is None) << 5 | (dictionary is not None)
+    window = b"" if window_log is None else bytes([(window_log - 10) << 3])
+    return b"\x28\xb5\x2f\xfd" + bytes([descriptor]) + window + (bytes([dictionary]) if dictionary is not None else b"") + fcs + b"".join(blocks)
+
+
+def packed(name, whole, result, frame=None, size=..., asked=0, offset=0, trailer=None, more=b"", body_len=None):
+    rest = whole[offset:]
+    frame = zstd(raw(rest[:5]), rle(rest[-1:], len(rest) - 5, last=True), size=len(rest)) if frame is None else frame
+    size = len(whole) if size is ... else size
+    body_len = size - offset if body_len is None else body_len
+    trailer = blake3(whole).digest() if trailer is None else trailer
+    stream = header(offset, body_len, flags=1) + frame + trailer + more
+    return {"name": name, "offered_size": size, "accepted_offset": asked, "whole_hex": whole.hex(), "stream_hex": stream.hex(), "result": result}
+
+
+loud = b"hello" + b"!" * 200
+good_frame = zstd(raw(b"hello"), rle(b"!", 200, last=True), size=len(loud))
+# 256 MiB of zeros in 2,048 RLE blocks: 8 KiB on the wire.
+BOMB_BLOCKS = 2048
+bomb = zstd(*(rle(b"\0", 128 * KIB, last=n == BOMB_BLOCKS - 1) for n in range(BOMB_BLOCKS)), window_log=17)
+FILES["compress-v2.json"] = {
+    "about": "Compression (§11.4), an experiment that is off unless a person turns it on. Streams with mode 0 and flag 1, from the first byte to FIN, for item 1 of `transfer_id`, between peers that both list `x-compress-zstd`. The receiver asked for `accepted_offset`, and the file is `whole_hex`. The frames are written by hand with raw and RLE blocks: a receiver must take any valid frame within the rules, whoever made it. `bomb_bytes` is how much the zip bomb would make: a receiver fails it at once and never holds that much. `bad_headers` are a protocol error even with the capability: the connection closes with code 1.",
+    "transfer_id": ID,
+    "item_id": "1",
+    "max_window_bytes": 8 * KIB * KIB,
+    "bomb_bytes": BOMB_BLOCKS * 128 * KIB,
+    "cases": [
+        packed("a file that packs", loud, "saved"),
+        packed("an empty file", b"", "saved", frame=zstd(raw(b"", last=True), size=0)),
+        packed("raw blocks only", b"hello", "saved", frame=zstd(raw(b"hel"), raw(b"lo", last=True), size=5)),
+        packed("a frame that does not say its size", loud, "saved", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=10)),
+        packed("a window of exactly 8 MiB", loud, "saved", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=23)),
+        packed("the rest of a file", loud, "saved", asked=100, offset=100),
+        packed("the sender starts again from 0", loud, "saved", asked=100),
+        packed("a zip bomb: 256 MiB from 8 KiB", loud, "not_received", frame=bomb),
+        packed("one byte more than offered", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 201, last=True), size=206)),
+        packed("one byte less than offered", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 199, last=True), size=204)),
+        packed("a frame that says it holds a terabyte", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), size=2**40)),
+        packed("a window over 8 MiB", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=24)),
+        packed("a frame that needs a dictionary", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), size=len(loud), dictionary=7)),
+        packed("a second frame after the first", loud, "not_received", frame=good_frame + zstd(raw(b"", last=True), size=0)),
+        packed("a reserved block type", loud, "not_received", frame=good_frame[:-4] + struct.pack("<I", 200 << 3 | 3 << 1 | 1)[:3] + b"!"),
+        packed("no frame at all", loud, "not_received", frame=b""),
+        packed("the stream ends inside the frame", loud, "not_received", frame=good_frame[:-1], trailer=b""),
+        packed("one byte after the trailer", loud, "not_received", more=b"\0"),
+        packed("a changed byte", loud, "hash_mismatch", frame=zstd(raw(b"hellp"), rle(b"!", 200, last=True), size=len(loud))),
+        packed("the digest of the packed bytes, not of the file", loud, "hash_mismatch", trailer=blake3(good_frame).digest()),
+        packed("a length that is not the offered one", loud, "not_received", body_len=204),
+    ],
+    "bad_headers": [
+        {"name": n, "stream_hex": s.hex()}
+        for n, s in (
+            ("flag 1 with an unknown length", header(0, UNKNOWN, flags=1)),
+            ("flag 1 in mode 1", header(0, 16384, mode=1, flags=1)),
+            ("flag 2", header(0, 5, flags=2)),
+            ("flags 3", header(0, 5, flags=3)),
+        )
+    ],
+}
+
+
 def text_of(name):
     return json.dumps(FILES[name], indent=1, ensure_ascii=True) + "\n"
 

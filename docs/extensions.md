@@ -30,6 +30,7 @@ A maintainer decides, and writes the reason in the pull request. "Not now" is a 
 | Experiment | State | What is missing |
 | --- | --- | --- |
 | `x-short-code`, `x-pake-pair` | Built in Rust and Python, off by default | An outside review of the cryptography |
-| `x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse` | Only the names are reserved | Everything |
+| `x-compress-zstd` | Built in Rust and Python 3.14 or later, off by default. Deferred: [measurements](benchmarks/compression.md) | Measurements on real networks (#34), a live exchange between the two peers, and a way to turn it on in the command |
+| `x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-content-reuse` | Only the names are reserved | Everything |
 
 Nothing has been promoted yet. An experiment does not hold up version 2.0.

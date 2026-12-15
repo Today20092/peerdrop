@@ -44,7 +44,7 @@ async def fetch(
         reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
         conn = await peer._connect(reachable, frames.ALPN)
         control = Control(await conn.open_bi())
-        negotiated = await greet(conn, control, hello.ours(about, peer.route_policy))
+        negotiated = await greet(conn, control, hello.ours(about, peer.route_policy, peer.compress))
         control.greeted(negotiated)
         if negotiated.has("multi_transfer"):
             async with one_of(Session(peer, conn, control, negotiated, True, takes=False)) as s:

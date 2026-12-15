@@ -308,6 +308,9 @@ impl Serving<'_> {
             ours.capabilities.push(capability::X_PAKE_PAIR.into());
         }
         ours.route_policy = self.route.policy;
+        if self.route.compress {
+            ours.capabilities.push(capability::X_COMPRESS_ZSTD.into());
+        }
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
         let control_on = |path| routes.control_on(path);

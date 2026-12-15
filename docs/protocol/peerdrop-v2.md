@@ -672,7 +672,7 @@ Every data stream starts with this header. Numbers are big-endian.
 | --- | --- | --- | --- |
 | 0 | 4 | `magic` | ASCII `PDD2` (`50 44 44 32`) |
 | 4 | 1 | `mode` | `0` whole file or its rest, `1` Bao range |
-| 5 | 1 | `flags` | `0` |
+| 5 | 1 | `flags` | `0`. `1` is a zstd body, only with `x-compress-zstd` (§11.4) |
 | 6 | 2 | `tid_len` | 1 to 64 |
 | 8 | `tid_len` = T | `transfer_id` | As in §3.2 |
 | 8 + T | 2 | `iid_len` | 1 to 64 |
@@ -1133,7 +1133,7 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.1 Reserved experiments
 
-`x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse`. They have no wire format yet. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-content-reuse`. They have no wire format yet. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1261,6 +1261,35 @@ The other device is not told. It finds out when it is refused.
 
 **Vectors.** [`pairing-v2.json`](fixtures/pairing-v2.json) holds the message and scenarios with two or three devices: both ways to pair, a no, a changed key, pairings at the same time, and unpairing. [The guide](conformance.md#play-the-pairing-scenarios) explains the steps.
 
+### 11.4 Compression: `x-compress-zstd`
+
+The file sender packs a file's bytes with [Zstandard](https://www.rfc-editor.org/rfc/rfc8878), one file at a time. Text and logs take fewer bytes on the wire; files that are packed already do not change. A peer lists `x-compress-zstd` only when its person turned it on, and both lists MUST hold it before a packed stream is sent.
+
+**The stream.** A packed stream is a mode 0 stream (§7.2) with `flags` `1`:
+
+```text
+header | one Zstandard frame | BLAKE3 of the whole file, 32 bytes | end of stream
+```
+
+- `offset` and `body_len` count **file bytes**, as in §7.2: the frame unpacks to exactly `body_len` bytes. `body_len` MUST be known, so a file without `size` is never packed.
+- The digest is of the file's own bytes, as in §7.2, never of the packed ones. A receiver checks it as §7.3 says.
+- One stream holds one frame, and a frame holds the bytes of one file. Nothing is packed across files, and ranges (mode 1) are never packed.
+- The frame needs no dictionary, and its window is at most 8 MiB (`window_log` 23 or less). A checksum in the frame is allowed and adds nothing.
+- `flags` `1` in mode 1, with an unknown `body_len`, or between peers that did not both list `x-compress-zstd`, and any other value of `flags`, are a bad header (§7.1).
+
+**Unpacking with bounded memory.** A receiver unpacks as the bytes arrive, never more than a fixed amount at a time, and counts what it unpacked before it writes it. It never holds a whole file or a whole frame. It MUST refuse a window over 8 MiB before it reserves one. Its memory is then the window, its buffers and nothing that depends on the file. The item is `"not_received"`, and the receiver stops the stream with code `0` at once, when:
+
+- the frame unpacks to one byte more than `body_len`: a small frame can claim to make far more, and the receiver stops at that byte, not at the end;
+- the frame asks for a dictionary or a larger window, or is not valid Zstandard;
+- the frame ends with fewer than `body_len` bytes, or the stream ends inside it;
+- anything but the 32 bytes of the digest follows the frame, also a second frame.
+
+Partial bytes of a packed stream count as any other (§7.2): the next attempt may ask for the rest with `offset`.
+
+**What to pack.** The sender decides per file. It SHOULD send files that do not shrink as plain mode 0 streams: files whose name says they are packed already (such as `.zip`, `.jpg`, `.mp4`, `.zst`), and files whose first bytes do not shrink by an eighth. The Rust peer packs the first 256 KiB at level 1 to see. A peer MAY never pack and still list `x-compress-zstd`, to unpack what it receives.
+
+**Vectors.** [`compress-v2.json`](fixtures/compress-v2.json) holds packed streams and their results, built by hand with raw and RLE blocks: a zip bomb of 256 MiB in 8 KiB, the window at and over 8 MiB, a dictionary, a second frame, a frame that is cut, and bad headers.
+
 ## 12. Vectors
 
 | File | Proves |
@@ -1279,6 +1308,7 @@ The other device is not told. It finds out when it is refused.
 | [`paths-v2.json`](fixtures/paths-v2.json) | Paths to take and to refuse (§6.3) |
 | [`spake2-v2.json`](fixtures/spake2-v2.json) | The experiment of §11.2: key schedule, points, codes, numbers and messages. Partly published, partly self-generated. Not part of v2.0 |
 | [`pairing-v2.json`](fixtures/pairing-v2.json) | The experiment of §11.3: its message, and scenarios of pairing, changed keys and unpairing. Not part of v2.0 |
+| [`compress-v2.json`](fixtures/compress-v2.json) | The experiment of §11.4: packed streams, a zip bomb and frames to refuse. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

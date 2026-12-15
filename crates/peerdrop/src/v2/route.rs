@@ -41,6 +41,8 @@ pub(crate) struct Ours {
     pub(crate) relays: Arc<[RelayUrl]>,
     /// A DNS server is on that list.
     pub(crate) dns: bool,
+    /// Lists `x-compress-zstd` (§11.4).
+    pub(crate) compress: bool,
 }
 
 impl Ours {

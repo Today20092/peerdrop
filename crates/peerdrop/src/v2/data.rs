@@ -21,6 +21,8 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataHeader {
     pub mode: Mode,
+    /// `flags` 1: the body is one zstd frame (§11.4).
+    pub zstd: bool,
     pub transfer_id: String,
     pub item_id: String,
     pub offset: u64,
@@ -33,7 +35,7 @@ impl DataHeader {
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(MAX_HEADER);
         out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&[self.mode as u8, 0]);
+        out.extend_from_slice(&[self.mode as u8, u8::from(self.zstd)]);
         for id in [&self.transfer_id, &self.item_id] {
             out.extend_from_slice(&(id.len() as u16).to_be_bytes());
             out.extend_from_slice(id.as_bytes());
@@ -58,9 +60,11 @@ impl DataHeader {
             1 => Mode::Range,
             _ => return Err(WireError::BadHeader),
         };
-        if flags != 0 {
+        // Whether both peers listed `x-compress-zstd` is the receiver's to check.
+        if flags > 1 {
             return Err(WireError::BadHeader);
         }
+        let zstd = flags == 1;
         let Some((transfer_id, at)) = id(bytes, 6)? else {
             return Ok(None);
         };
@@ -77,11 +81,13 @@ impl DataHeader {
                 .is_some_and(|end| end <= MAX_INTEGER),
             None => offset == 0 && mode == Mode::Whole,
         };
-        if !possible || (mode == Mode::Range && offset % CHUNK_GROUP != 0) {
+        let packable = mode == Mode::Whole && body_len.is_some();
+        if !possible || (mode == Mode::Range && offset % CHUNK_GROUP != 0) || (zstd && !packable) {
             return Err(WireError::BadHeader);
         }
         let header = Self {
             mode,
+            zstd,
             transfer_id,
             item_id,
             offset,

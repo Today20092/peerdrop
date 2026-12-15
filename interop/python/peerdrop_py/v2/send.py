@@ -15,7 +15,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import answers, bao, capability, frames, hello, meet, pake, route, token
+from . import answers, bao, capability, frames, hello, meet, packed, pake, route, token
 from . import link as links
 from .data import Header
 from .manifest import Gathered, Paged
@@ -248,7 +248,7 @@ class Sending:
         return frames.DONE
 
     async def greet(self, conn, about):
-        ours = hello.ours(about, self.peer.route_policy)
+        ours = hello.ours(about, self.peer.route_policy, self.peer.compress)
         if self.code:
             ours = meet.greeting(ours)
         negotiated = await greet(conn, self.control, ours)
@@ -632,7 +632,7 @@ class Sending:
         stream = source = None
         try:
             stream = await self.conn.open_uni()
-            offset, hasher, failed = want.get("offset", 0), blake3(), None
+            offset, hasher, failed, first, pack = want.get("offset", 0), blake3(), None, b"", None
             try:
                 if self.skips.halt_of(item["id"]):
                     raise OSError("it was stopped")
@@ -646,19 +646,24 @@ class Sending:
                 ):
                     offset, hasher = 0, blake3()
                     source.seek(0)
+                left = item["size"] - offset if "size" in item else None
+                # Its start tells whether it shrinks, and is sent first (§11.4).
+                if left is not None and self.negotiated.has(capability.X_COMPRESS_ZSTD):
+                    first = await in_thread(source.read, packed.SAMPLE)
+                    pack = packed.Pack(left) if packed.worth_packing(item["path"], first) else None
             except OSError as e:
                 offset, failed = 0, e
             self.resumed[item["id"]] = offset
             # Sent also when that failed: the receiver learns from a short stream which file
             # it will not get (§7.6).
             left = item["size"] - offset if "size" in item else None
-            header = Header(self.transfer, item["id"], offset, left)
+            header = Header(self.transfer, item["id"], offset, left, zstd=bool(pack) and not failed)
             await stream.write_all(header.encode())
             try:
                 if failed:
                     raise failed
                 who, digest = await race(
-                    sent=self._send_body(stream, source, hasher, left),
+                    sent=self._send_body(stream, source, hasher, left, first, pack),
                     skipped=self.skips.until(lambda: self.skips.halt_of(item["id"])),
                 )
                 if who == "skipped":
@@ -683,17 +688,23 @@ class Sending:
             if source and item.get("seekable", True):
                 source.close()
 
-    async def _send_body(self, stream, source, hasher, size) -> bytes:
+    async def _send_body(self, stream, source, hasher, size, first=b"", pack=None) -> bytes:
+        """`first`: the start of the file, read already. With `pack`, one zstd frame of the file
+        goes in place of its bytes (§11.4)."""
         sent = 0
-        while data := await in_thread(source.read, rules.CHUNK):
+        while data := first or await in_thread(source.read, rules.CHUNK):
+            first = b""
             sent += len(data)
             if size is not None and sent > size:
                 raise OSError("the file grew")
             hasher.update(data)
-            await stream.write_all(data)
+            if out := pack.push(data) if pack else data:
+                await stream.write_all(out)
             self.moved += 1
         if size is not None and sent != size:
             raise OSError("the file got shorter")
+        if pack:
+            await stream.write_all(pack.end())
         return hasher.digest()
 
     def report(self) -> dict:

@@ -419,8 +419,9 @@ async def read_data_header(read) -> tuple[str, str, int, int]:
     return (*ids, *struct.unpack(">QQ", await read_exact(read, 16)))
 
 
-async def read_file_body(read, body_len: int, item: dict, offset: int, hasher, write) -> None:
+async def read_file_body(read, body_len: int, item: dict, offset: int, hasher, write, unpack=None) -> None:
     """Passes the file's bytes to `write` and checks them. `hasher` holds the first `offset` bytes.
+    `unpack` reads a packed body (v2 §11.4) and returns its trailer.
 
     Returns only if the file passed every check; only then may the caller save it.
     """
@@ -428,7 +429,9 @@ async def read_file_body(read, body_len: int, item: dict, offset: int, hasher, w
     if body_len != size - offset if size is not None else offset != 0:
         raise ItemFailed("not_received")
     try:
-        if size is None and body_len == UNKNOWN_LENGTH:
+        if unpack:
+            trailer = await unpack(read, body_len, hasher, write)
+        elif size is None and body_len == UNKNOWN_LENGTH:
             trailer = b""  # the last 32 bytes so far
             while data := await read(CHUNK):
                 data = trailer + data

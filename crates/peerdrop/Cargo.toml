@@ -36,6 +36,8 @@ iroh-mdns-address-lookup = "0.6.1"
 netdev = { version = "0.48.1", default-features = false }
 rustls-pki-types = "1"
 tokio = { workspace = true, features = ["rt", "time", "fs", "net"] }
+# x-compress-zstd (§11.4). Without the old formats, which only widen what a frame can be.
+zstd = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -96,6 +98,12 @@ test = true
 name = "many"
 harness = false
 # `cargo test` runs 200 files, which checks they arrive and not the time.
+test = true
+
+[[bench]]
+name = "compress"
+harness = false
+# `cargo test` runs 4 MiB files, which checks they arrive and not the time.
 test = true
 
 [lints]

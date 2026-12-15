@@ -25,6 +25,7 @@ use super::{
     Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
     ItemKind, Limits, Message, Mode, Negotiated, Offer, capability,
 };
+use super::{Pack, worth_packing};
 use crate::control::{self, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter, Stop};
 use crate::send::{CHUNK, NotSent, SendEnd, SendReport, Sent, Source, Start};
 use crate::wire::{DeclineReason, FailReason, ItemResult, WireError};
@@ -460,6 +461,7 @@ impl Run<'_> {
         let stops = ledger.stops.clone();
         let skips = ledger.skips.clone();
         let can_pause = self.control.has(capability::PAUSE);
+        let packs = self.control.has(capability::X_COMPRESS_ZSTD);
         let board = Board::new(&self.offer.transfer_id);
         let mut told = Told::of(
             files
@@ -522,6 +524,7 @@ impl Run<'_> {
                     skip: skips.token(),
                     meter: &meter,
                     board: &board,
+                    packs,
                 };
                 jobs.push(async move {
                     let sent = match (range, want) {
@@ -788,6 +791,8 @@ struct Way<'a> {
     skip: control::Cancel,
     meter: &'a Meter,
     board: &'a Board,
+    /// Both peers listed `x-compress-zstd` (§11.4).
+    packs: bool,
 }
 
 async fn send_file(
@@ -817,10 +822,24 @@ async fn send_file(
         };
         let offset = start.as_ref().map_or(0, |start| start.offset);
         let body_len = item.size.map(|size| size - offset);
+        // Its start tells whether it shrinks, and is sent first (§11.4).
+        let mut first = bytes::BytesMut::new();
+        let mut start = start;
+        let mut pack = None;
+        if let (Ok(source), Some(len), true) = (&mut start, body_len, way.packs) {
+            match read_up_to(&mut source.reader, &mut first, super::packed::SAMPLE).await {
+                Ok(()) if worth_packing(Some(&item.path), &first) => {
+                    pack = Pack::new(len).ok();
+                }
+                Ok(()) => {}
+                Err(not_sent) => start = Err(not_sent),
+            }
+        }
         // Sent also for a source that failed: the receiver learns from a short
         // stream which file it will not get (§7.6).
         let header = DataHeader {
             mode: Mode::Whole,
+            zstd: pack.is_some(),
             transfer_id: transfer_id.to_owned(),
             item_id: item.id.clone(),
             offset,
@@ -833,7 +852,7 @@ async fn send_file(
                 tokio::select! {
                     biased;
                     () = way.skip.halted(&item.id) => Err(NotSent),
-                    sent = send_body(out, body_len, start, meter) => sent,
+                    sent = send_body(out, body_len, start, (first, pack), meter) => sent,
                 }
             }
             Err(not_sent) => Err(not_sent),
@@ -868,6 +887,7 @@ async fn send_range(
         let (offset, body_len) = span(range, size);
         let header = DataHeader {
             mode: Mode::Range,
+            zstd: false,
             transfer_id: transfer_id.to_owned(),
             item_id: item.id.clone(),
             offset,
@@ -901,21 +921,36 @@ async fn send_range(
     sent
 }
 
+/// Reads until `into` holds `len` bytes, or the source ends.
+async fn read_up_to(
+    reader: &mut crate::send::SourceReader,
+    into: &mut bytes::BytesMut,
+    len: usize,
+) -> Result<(), NotSent> {
+    into.reserve(len.saturating_sub(into.len()));
+    while into.len() < len {
+        if reader.read_buf(into).await.map_err(|_| NotSent)? == 0 {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// `first` is the start of the file, read already. With `pack`, the stream
+/// carries one zstd frame of the file in place of its bytes (§11.4).
 async fn send_body(
     out: &mut SendStream,
     size: Option<u64>,
     start: Start,
+    (mut first, mut pack): (bytes::BytesMut, Option<Pack>),
     meter: &Meter,
 ) -> Result<(), NotSent> {
     let (mut reader, mut hasher) = (start.reader, start.hasher);
     let mut sent = 0u64;
     loop {
-        let mut chunk = bytes::BytesMut::with_capacity(CHUNK);
-        while chunk.len() < CHUNK / 2 {
-            if reader.read_buf(&mut chunk).await.map_err(|_| NotSent)? == 0 {
-                break;
-            }
-        }
+        let mut chunk = std::mem::take(&mut first);
+        chunk.reserve(CHUNK.saturating_sub(chunk.len()));
+        read_up_to(&mut reader, &mut chunk, CHUNK / 2).await?;
         if chunk.is_empty() {
             break;
         }
@@ -926,13 +961,21 @@ async fn send_body(
             return Err(NotSent);
         }
         hasher.update(&chunk);
-        meter
-            .write(out, chunk.freeze())
-            .await
-            .map_err(|_| NotSent)?;
+        let wire = match &mut pack {
+            Some(pack) => pack.push(&chunk).map_err(|_| NotSent)?.into(),
+            None => chunk.freeze(),
+        };
+        meter.write_as(out, wire, len).await.map_err(|_| NotSent)?;
     }
     if size.is_some_and(|size| sent != size) {
         return Err(NotSent);
+    }
+    if let Some(pack) = pack {
+        let rest = pack.end().map_err(|_| NotSent)?;
+        meter
+            .write_as(out, rest.into(), 0)
+            .await
+            .map_err(|_| NotSent)?;
     }
     let digest = Bytes::copy_from_slice(hasher.finalize().as_bytes());
     out.write_chunk(digest).await.map_err(|_| NotSent)
