@@ -61,3 +61,19 @@ def test_bases_that_disagree_are_noise_and_a_network_without_tolerances_is_not_c
         run["network"] = "lan"
     verdict, _, why = perf.judge(lan, TOLERANCE)
     assert verdict == "incomplete" and "lan" in why[0]
+
+
+def test_a_candidate_whose_own_samples_reach_the_base_is_noise_not_slower():
+    # bytes/s of GitHub's runner on a change with no product code (PR #77): the first trials of a
+    # run were half as fast as the rest.
+    seen = [
+        [148132069, 138165958, 151087560, 139606540, 148401990, 136274380, 137388658, 151834818, 138635772, 148577440],
+        [72625025, 63604630, 63253321, 66965691, 63342039, 74494717, 132528781, 137500694, 142557331, 143733457],
+        [57827842, 58774004, 54003682, 92467019, 124974140, 131567433, 136296522, 134044006, 146915325, 138001168],
+    ]
+    runs = copy.deepcopy(CONTROLS[0])
+    for run, speeds in zip(runs, seen):
+        for sample, speed in zip(run["cases"]["bulk"]["samples"], speeds):
+            sample["bytes_per_s"] = speed
+    verdict, _, why = perf.judge(runs, TOLERANCE)
+    assert verdict == "noisy" and any("candidate" in line for line in why), why

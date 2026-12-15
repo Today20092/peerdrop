@@ -78,7 +78,13 @@ def judge(runs, tolerance):
         slower.append(f"{METRICS['startup_p95_us']}: {candidate['startup_p95_us']} against at most {worst_startup}")
     worst_speed = min(base["bytes_per_s_median"], again["bytes_per_s_median"])
     if candidate["bytes_per_s_median"] * (1 + limits["bytes_per_s_median"]) < worst_speed:
-        slower.append(f"{METRICS['bytes_per_s_median']}: {candidate['bytes_per_s_median']} against at least {worst_speed}")
+        # A slow median is a slowdown only if even the candidate's fastest trial is slow: on a shared
+        # runner whole stretches of trials run at half speed.
+        fastest = max(s["bytes_per_s"] for s in runs[1]["cases"]["bulk"]["samples"])
+        if fastest * (1 + limits["bytes_per_s_median"]) < worst_speed:
+            slower.append(f"{METRICS['bytes_per_s_median']}: {candidate['bytes_per_s_median']} against at least {worst_speed}")
+        else:
+            noisy.append(f"the candidate's own trials reach {fastest} bytes/s, so its median of {candidate['bytes_per_s_median']} is noise")
     if slower:
         return "slower", numbers, slower + noisy
     return ("noisy", numbers, noisy) if noisy else ("quiet", numbers, [])
