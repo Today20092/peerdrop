@@ -233,6 +233,32 @@ def test_a_crash_leaves_no_part_of_a_pipe(tmp_path):
     assert [part.exists() for part in parts] == [True, False, True]
 
 
+def test_the_room_comes_back_when_the_note_of_a_delivery_fails(tmp_path, monkeypatch):
+    def full(*_):
+        raise OSError(errno.ENOSPC, "full")
+
+    async def go():
+        async with Drive(tmp_path) as p:
+            monkeypatch.setattr(Peer, "_remember", full)
+            await p.ends(p.file("a", 9))
+            assert not p.a._room_held
+
+    run(go())
+
+
+def test_a_part_that_is_also_a_saved_file_is_let_go(tmp_path):
+    """A crash between the two steps of `_move` leaves the part as a second name of the saved
+    file. Writing to the part must not change that one."""
+    root = tmp_path.resolve()
+    part = Peer._partial(root, "p", "d", {"id": "a", "size": 5})
+    part.parent.mkdir()
+    saved = root / "a.txt"
+    saved.write_bytes(b"photo")
+    os.link(saved, part)
+    Peer._prune_partials(root)
+    assert not part.exists() and saved.read_bytes() == b"photo"
+
+
 def test_a_failed_write_says_that_the_drive_is_full(tmp_path, monkeypatch):
     """The system could not say how much was left."""
 

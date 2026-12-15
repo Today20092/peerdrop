@@ -10,6 +10,7 @@ from peerdrop_py import rules
 from peerdrop_py.v2 import bao, fetch, receive, send
 from test_fixtures import cases
 from test_peer import Pair, run
+from test_v2_code import without_a_token
 from test_v2_contract import BAO, payload_of
 
 GROUP = 16_384
@@ -116,7 +117,7 @@ def test_ranges_that_end_together_save_one_file(tmp_path, monkeypatch):
         async with Pair(tmp_path) as pair:
             inbox = pair.a.inbox = tmp_path / "inbox"
             pair.a.ask = lambda offer: asyncio.sleep(0, True)
-            addrs = pair.a.endpoint.addr().direct_addresses()
+            addrs = without_a_token(pair.a).addrs
             link = rules.Link(pair.a.id, "push", [], addrs, None)
             out = await send.push(pair.b, link, [file], digests=True)
             assert [i["status"] for i in out["items"]] == ["saved"]
@@ -154,7 +155,7 @@ def test_only_what_is_missing_or_damaged_comes_again(tmp_path, monkeypatch):
         async with Pair(tmp_path) as pair:
             inbox = pair.a.inbox = tmp_path / "inbox"
             pair.a.ask = lambda offer: asyncio.sleep(0, True)
-            addrs = pair.a.endpoint.addr().direct_addresses()
+            addrs = without_a_token(pair.a).addrs
             link = rules.Link(pair.a.id, "push", [], addrs, None)
 
             async def push():

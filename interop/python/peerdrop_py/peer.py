@@ -26,7 +26,7 @@ from .v2.session import race
 from .v2.trust import Trust
 from .v2 import receive as receive_v2
 from .v2.pause import Stop, Stops
-from .v2.route import enforced
+from .v2.route import enforced, reached
 
 FINAL = {"saved", "received"}
 CAPS = ["text", "resume", "fetch", "token", "delivery"]
@@ -34,6 +34,7 @@ ABOUT = {"app": "peerdrop-py/0.1", "device_name": "peerdrop-py", "device_kind": 
 FIRST_MESSAGE = 30  # seconds
 ANSWER = 300
 LINGER = 15
+LOCAL_PATH = 6  # seconds a peer without a token has to show that it is on this network
 KEPT_PARTIALS, KEPT_DAYS = 32, 7
 # How long a part of unknown length stays after its last byte. Nobody can go on with it, but another
 # process may still be writing it.
@@ -324,7 +325,8 @@ class Peer:
         # Whether peers may pair with this one now: None, "code" with a code of `codes`, or "qr"
         # with the link that it shows. As much of an experiment.
         self.pairing = None
-        # async (request) -> None for a no, or what `Trust.pin` takes: `label` and `replace`
+        # async (request) -> None for a no, or what `Trust.pin` takes: `label`, and as `replace` the
+        # id of the device in `key_changed`, if the person checked that this one takes its place
         self.confirm = None
         self.about = ABOUT  # what paired peers see
         self.max_bytes = None  # the most that one transfer may bring
@@ -335,6 +337,7 @@ class Peer:
         self.serving = set()
         self._stops = {}  # token id -> set when that token is revoked
         self._room_held = {}  # transfer -> its drive, and `held` of `Incoming`
+        self._nearby = {}  # peer -> when it was last on a local path
         self._uses_held = {}  # token id -> how many attempts rely on each reserved use
         self._manifests = asyncio.Semaphore(4)  # paged offers that may be read at once
         self._locks = weakref.WeakValueDictionary()
@@ -416,9 +419,19 @@ class Peer:
         await self.trust.unpaired(paired)
         wishes.add(Stop("cancel"))
 
-    def open_to(self, peer: str) -> bool:
-        """Whether a peer without a token, a code or a pairing may ask the person."""
-        return not (self.short_code or self.contacts_only or self.trust.revoked(peer))
+    async def open_to(self, peer: str, conn, within=None) -> bool:
+        """Whether a peer without a token, a code or a pairing may ask the person: only one on this
+        network (v2 §9.1). `within`: how long `conn` may take to find a local path."""
+        if self.short_code or self.contacts_only or self.trust.revoked(peer):
+            return False
+        # iroh may move the next connection of a peer to another path at once, and looks for a
+        # local one only every 5 s: so a local path counts for 6 s.
+        if time.monotonic() - self._nearby.get(peer, -LOCAL_PATH) < LOCAL_PATH:
+            return True
+        within = LOCAL_PATH if within is None else within
+        if near := await reached(conn, within, lambda path: path == "lan_direct"):
+            self._nearby[peer] = time.monotonic()
+        return near
 
     async def connected(self, session, first):
         """Runs a v2 session that can carry several transfers (v2 §4.2) to its end. An app that
@@ -488,8 +501,6 @@ class Peer:
 
     async def _answer(self, conn, peer, control):
         caps, challenge = None, None
-        shown = self.inbox and self.open_to(peer)
-        about = ABOUT if shown else {}
         while True:
             try:
                 message = await control.receive(FIRST_MESSAGE if caps is None else 2 * FIRST_MESSAGE)
@@ -500,12 +511,15 @@ class Peer:
                 named = {k: v for k, v in message.items() if k == "transfer_id"}
                 await control.send({"type": "decline", **named, "reason": "unsupported"})
             elif kind == "probe":
-                profile = {"type": "profile", "protocol": 1, "capabilities": CAPS, **about}
+                shown = self.inbox and await self.open_to(peer, conn)
+                profile = {"type": "profile", "protocol": 1, "capabilities": CAPS, **ABOUT}
                 refused = {"type": "refused", "reason": "not_discoverable"}
                 await control.send(profile if shown else refused)
                 return await self._linger(conn, control)
             elif kind == "hello":
                 caps, challenge = set(message["capabilities"]), secrets.token_hex(32)
+                # Its labels are no reason to wait.
+                about = ABOUT if self.inbox and await self.open_to(peer, conn, 0) else {}
                 await control.send({
                     "type": "hello", "protocol": rules.PROTOCOL, "capabilities": CAPS,
                     "challenge": challenge, **about,
@@ -517,7 +531,7 @@ class Peer:
                 regarding = {"transfer_id": message["transfer_id"]} if kind == "offer" else {}
                 try:
                     used, challenge = challenge, None  # one challenge, one proof
-                    token, record = self._check_proof(message, used, peer)
+                    token, record = await self._check_proof(message, used, peer, conn)
                     if kind == "fetch":
                         return await self._share(conn, peer, control, message, token, record)
                     delivery = message.get("delivery_id", message["transfer_id"])
@@ -535,11 +549,12 @@ class Peer:
             else:
                 raise Malformed(f"{kind} is not expected here")
 
-    def _check_proof(self, message, challenge, peer) -> tuple:
+    async def _check_proof(self, message, challenge, peer, conn) -> tuple:
         """The token's id and record, or two Nones for a stranger who may ask the person."""
         operation = message["type"]
         if "auth" not in message:
-            if operation == "offer" and self.inbox and self.ask and self.open_to(peer):
+            asks = operation == "offer" and self.inbox and self.ask
+            if asks and await self.open_to(peer, conn):
                 return None, None
             raise Declined("unauthorized")
         auth = message["auth"]
@@ -952,6 +967,12 @@ class Peer:
         transfers = {}
         folder = root / rules.PARTIALS
         for file in [*folder.glob("*.part"), *folder.glob("*.pipe")]:
+            with suppress(OSError):
+                # A crash in the middle of `_move` left this as a second name of the saved file.
+                # What is written here must not change that one.
+                if file.stat().st_nlink > 1:
+                    file.unlink()
+                    continue
             transfers.setdefault(file.name[:32], []).append(file)
         newest = {k: max(f.stat().st_mtime for f in v) for k, v in transfers.items()}
         kept = sorted(newest, key=newest.get, reverse=True)[:KEPT_PARTIALS]

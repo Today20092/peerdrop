@@ -17,11 +17,11 @@ class Stop(NamedTuple):
     ids: frozenset | None = None  # None: the whole transfer
     reason: str = "user_cancelled"
 
-    def within(self, offer) -> "Stop | None":
-        """Without the ids that `offer` does not have. None if none is left."""
+    def within(self, offered) -> "Stop | None":
+        """Without the ids that are not `offered`. None if none is left."""
         if self.ids is None:
             return self
-        ids = self.ids & {i["id"] for i in offer["items"]}
+        ids = self.ids & offered
         return self._replace(ids=ids) if ids else None
 
     def messages(self, transfer, limits) -> list[dict]:
@@ -33,43 +33,51 @@ class Stop(NamedTuple):
         return [message | {"item_ids": ids[n : n + most]} for n in range(0, len(ids), most)]
 
 
-def heard(message, offer) -> Stop:
-    """What the other peer sent, if it names only what `offer` has."""
-    if message["type"] not in ("pause", "cancel") or message["transfer_id"] != offer["transfer_id"]:
+def heard(message, transfer, offered) -> Stop:
+    """What the other peer sent, if it names only what was `offered`."""
+    if message["type"] not in ("pause", "cancel") or message["transfer_id"] != transfer:
         raise Malformed("not expected during a transfer")
     ids = message.get("item_ids")
-    if ids is not None and not set(ids) <= {i["id"] for i in offer["items"]}:
+    if ids is not None and not offered.issuperset(ids):
         raise Malformed("an item that was not offered")
     ids = None if ids is None else frozenset(ids)
     return Stop(message["type"], ids, message["reason"])
 
 
 class Stops:
-    """Every stop so far, in order. A cancel wins."""
+    """Every stop so far that changed something, in order. A cancel wins. The other peer may say the
+    same for ever, so a repetition is not kept."""
 
     def __init__(self):
         self.all, self._more = [], asyncio.Event()
+        self._whole, self._named = None, {}
 
     def add(self, stop: Stop):
+        done = (stop.halt, "cancel")
+        if self._whole in done:
+            return
+        if stop.ids is None:
+            self._whole = stop.halt
+        else:
+            stop = stop._replace(ids=frozenset(i for i in stop.ids if self._named.get(i) not in done))
+            if not stop.ids:
+                return
+            self._named |= dict.fromkeys(stop.ids, stop.halt)
         self.all.append(stop)
         self._more.set()
         self._more = asyncio.Event()
 
-    @staticmethod
-    def _wins(stops) -> str | None:
-        halts = {stop.halt for stop in stops}
-        return "cancel" if "cancel" in halts else "pause" if halts else None
-
     def halt(self) -> str | None:
         """How the whole transfer was stopped."""
-        return self._wins(s for s in self.all if s.ids is None)
+        return self._whole
 
     def halt_of(self, id) -> str | None:
         """How this item was stopped, alone or with the whole transfer."""
-        return self._wins(s for s in self.all if s.ids is None or id in s.ids)
+        halts = self._whole, self._named.get(id)
+        return "cancel" if "cancel" in halts else halts[0] or halts[1]
 
     def halt_by_name(self, id) -> str | None:
-        return self._wins(s for s in self.all if s.ids and id in s.ids)
+        return self._named.get(id)
 
     async def until(self, ready):
         while not ready():

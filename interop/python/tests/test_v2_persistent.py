@@ -7,6 +7,7 @@ from peerdrop_py import rules
 from peerdrop_py.v2 import persistent
 from peerdrop_py.v2.pause import Stop, Stops
 from test_peer import Pair, run, statuses
+from test_v2_code import without_a_token
 
 
 @asynccontextmanager
@@ -22,7 +23,7 @@ async def both_ways(home):
         pair.a.connected = connected
         for peer, inbox in (pair.a, "at-a"), (pair.b, "at-b"):
             peer.inbox, peer.ask = home / inbox, lambda offer: asyncio.sleep(0, True)
-        addrs = pair.a.endpoint.addr().direct_addresses()
+        addrs = without_a_token(pair.a).addrs
         ours = await persistent.connect(pair.b, rules.Link(pair.a.id, "push", [], addrs, None))
         try:
             yield pair, ours, await theirs
@@ -111,3 +112,27 @@ def test_stopping_one_leaves_the_others_alone(tmp_path):
             assert names(tmp_path / "at-a") == ["good"]
 
     run(go())
+
+
+def test_a_stop_said_again_is_kept_once():
+    """The other peer may say the same for ever (§6.7)."""
+    stops = Stops()
+    for _ in range(1000):
+        stops.add(Stop("pause", frozenset({"a", "b"})))
+        stops.add(Stop("pause", frozenset({"a"})))
+        stops.add(Stop("pause"))
+    stops.add(Stop("cancel", frozenset({"b"})))
+    stops.add(Stop("cancel", frozenset({"b"})))
+    assert len(stops.all) == 3
+    assert [stops.halt_of(i) for i in "abc"] == ["pause", "cancel", "pause"]
+    assert stops.halt() == "pause" and stops.halt_by_name("a") == "pause"
+    stops.add(Stop("cancel"))
+    assert [stops.halt_of(i) for i in "abc"] == ["cancel"] * 3
+    for _ in range(100):
+        stops.add(Stop("pause", frozenset({"c"})))
+    assert len(stops.all) == 4
+
+
+def test_a_link_does_not_show_its_token():
+    link = rules.Link("p" * 64, "push", [], [], "pdt_secret")
+    assert "pdt_secret" not in repr(link)

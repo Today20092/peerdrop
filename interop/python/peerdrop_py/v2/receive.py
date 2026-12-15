@@ -136,8 +136,10 @@ class Serving:
         """None when the session is over already."""
         first = await self.control.hear(frames.FIRST_MESSAGE)
         if first["type"] == "probe":
-            visible = self.peer.inbox and self.peer.open_to(self.from_id)
-            if visible or self.peer.trust.paired(self.from_id):
+            visible = self.peer.trust.paired(self.from_id) or (
+                self.peer.inbox and await self.peer.open_to(self.from_id, self.conn)
+            )
+            if visible:
                 return await self.control.say(hello.profile_of(self.peer.about))
             return await self.control.say({"type": "refused", "reason": "not_discoverable"})
         if first["type"] != "hello":
@@ -325,7 +327,7 @@ class Serving:
             return None, None, "unauthorized"
         self.paired = peer.trust.paired(self.from_id)
         # A token and a pairing each let a peer in by itself (§11.3).
-        if not (token or self.number or self.paired or peer.open_to(self.from_id)):
+        if not (token or self.number or self.paired or await peer.open_to(self.from_id, self.conn)):
             return None, None, "unauthorized"
         return token, record, None
 
@@ -454,7 +456,7 @@ class Serving:
         while True:
             message = await self.control.hear()
             if message["type"] != "progress":
-                return heard(message, offer)
+                return heard(message, offer["transfer_id"], self.offered)
             if message["transfer_id"] != offer["transfer_id"]:
                 raise Malformed("another transfer")
             self.told.hear(message)  # only advice
@@ -472,6 +474,7 @@ class Serving:
         remember of a delivery that is new.
         `spend` runs before `accept` leaves, and `over` ends it."""
         peer, transfer = self.peer, offer["transfer_id"]
+        self.offered = {i["id"] for i in offer["items"]}
         wishes, seen, can_pause = self.wishes or peer._wishes(), 0, self.control.has("pause")
         stops, board = self.stops, Board(transfer)
         files = {i["id"]: i for i in take if i["kind"] == "file"}
@@ -565,9 +568,9 @@ class Serving:
 
         key, who, tasks = object(), "done", []
         peer._room_held[key] = root.stat().st_dev, held
-        if first:  # on disk before `accept` leaves, so that a retry matches after a crash
-            peer._remember(self.from_id, delivery, *first)
         try:
+            if first:  # on disk before `accept` leaves, so that a retry matches after a crash
+                peer._remember(self.from_id, delivery, *first)
             spend()
             wants = [{"id": i["id"]} for i in take]
             for want in wants:
@@ -616,7 +619,7 @@ class Serving:
                         continue
                     who = "silent"
                 if who == "wish":
-                    stop = wishes.all[seen].within(offer)
+                    stop = wishes.all[seen].within(self.offered)
                     seen += 1
                     if not stop:
                         continue

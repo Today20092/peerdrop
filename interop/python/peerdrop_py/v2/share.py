@@ -21,8 +21,9 @@ async def answer(serving, fetch) -> bool:
     peer, holder = serving.peer, serving.from_id
     token, record = await serving._check_proof(fetch) if "auth" in fetch else (None, None)
     serving.paired = paired = peer.trust.paired(holder)
+    # A pairing gives access to no share (§11.3).
     if not token and not (
-        peer.shared and (serving.number or paired or peer.open_to(holder))
+        peer.shared and (serving.number or await peer.open_to(holder, serving.conn))
     ):
         raise Declined("unauthorized")
     # Nobody opens files that have no way to go (§5.2).
@@ -44,6 +45,11 @@ async def answer(serving, fetch) -> bool:
     known = store.read("given", [holder, delivery])[:1] if delivery else []
     if not (known and len(known[0]["items"]) == len(marks) and peer._same_delivery(known[0], place, marks)):  # fmt: skip
         known, delivery = [], secrets.token_hex(16)
+    if known:  # the receiver may then fetch only what it lacks (§7.4)
+        try:
+            await asyncio.to_thread(send.add_digests, items, sources)
+        except OSError:
+            raise Declined("internal") from None
     transfer = fetch["transfer_id"]
     offer = {"type": "offer", "transfer_id": transfer, "delivery_id": delivery, "items": items}
     sending = send.Sending(peer, offer, sources, retry=bool(known))
