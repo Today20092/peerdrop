@@ -121,8 +121,17 @@ impl Session {
     /// Ends with the trust in `peer`, as `state` has it.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn with_trust(mut self, state: &Arc<State>, peer: super::PairedPeer) -> Self {
-        self.hub.paired = Some((state.clone(), peer));
+        self.hub.trust = Some((state.clone(), Some(peer)));
         self
+    }
+
+    /// If the other peer is paired in `state`, what is sent to it stops when it
+    /// is unpaired (§11.3). Needed where a link led to it: `connect_paired`
+    /// does this, and [`keep`](Self::keep) with the state of its host.
+    pub fn trusting(mut self, state: &Arc<State>) -> Result<Self, Error> {
+        let trusted = self.hub.trusting(state);
+        trusted.map_err(|error| close(&self.hub.conn, error))?;
+        Ok(self)
     }
 
     /// The number, such as `064-096`, that both devices show after they met by
@@ -145,8 +154,9 @@ impl Session {
     /// It needs [`MULTI_TRANSFER`](capability::MULTI_TRANSFER), so ask
     /// [`negotiated`](Self::negotiated) first: without it, this ends the
     /// connection, which could still carry one transfer.
-    pub fn keep(self, host: Arc<dyn Host>) -> Result<Persistent, Error> {
+    pub fn keep(mut self, host: Arc<dyn Host>) -> Result<Persistent, Error> {
         let able = self.hub.negotiated.require(capability::MULTI_TRANSFER);
+        let able = able.and_then(|()| self.hub.trusting(host.state()));
         able.map_err(|error| close(&self.hub.conn, error))?;
         Ok(Persistent::start(self.hub, self.control, Some(host)))
     }
@@ -228,6 +238,7 @@ impl Hub {
         options: SendOptions,
     ) -> Result<SendReport, Error> {
         let stream = control.number();
+        let paired = self.paired()?;
         let (offer, pages) = self.offer(&items, token, options.delivery_id.clone(), stream)?;
         self.claim(&offer.transfer_id);
         let canceller = Canceller::default();
@@ -251,8 +262,8 @@ impl Hub {
         .go();
         let running = Box::pin(follow(&self.conn, &events, running));
         let unpaired = async {
-            match &self.paired {
-                Some((state, peer)) => state.unpaired(Some(peer)).await,
+            match &self.trust {
+                Some((state, _)) => state.unpaired(paired.as_ref()).await,
                 None => std::future::pending().await,
             }
         };

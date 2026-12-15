@@ -63,6 +63,8 @@ pub(crate) async fn serve(
             let (number, nearby) = (serving.number.take(), serving.nearby.clone());
             let mut hub = Hub::new(conn, me.into(), negotiated, route.clone(), false);
             (hub.number, hub.slot) = (number, slot.share());
+            hub.trusting(host.state())
+                .map_err(|error| super::client::close(&hub.conn, error))?;
             let hub = Arc::new(hub);
             host.connected(Persistent::of(&hub));
             let side = Answers {
@@ -227,16 +229,16 @@ impl Here {
 /// What let an offer or a `fetch` in. A token and a pairing are granted, and taken back, each
 /// by itself (§11.3).
 #[derive(Clone, Copy)]
-pub(super) struct Ways<'a> {
-    pub(super) token: Option<&'a Token>,
-    pub(super) paired: Option<&'a PairedPeer>,
+pub(crate) struct Ways<'a> {
+    pub(crate) token: Option<&'a Token>,
+    pub(crate) paired: Option<&'a PairedPeer>,
 }
 
 impl Ways<'_> {
     /// Resolves once the token is revoked or the peer unpaired. Either one stops
     /// what runs, also if the other still stands: that lets in the next offer,
     /// and not this one.
-    pub(super) async fn over(self, state: &State) -> DeclineReason {
+    pub(crate) async fn over(self, state: &State) -> DeclineReason {
         let token = self.token.map(Token::id);
         tokio::select! {
             () = revoked(state, token.as_deref()) => DeclineReason::TokenInvalid,
@@ -732,13 +734,19 @@ impl Serving<'_> {
                 token: token.as_ref(),
                 paired: paired.as_ref(),
             };
+            // Only a stranger may be refused for being elsewhere (§9.1). One holds
+            // no place while that is looked up.
+            let nearby = match self.stranger(ways.token, ways.paired) {
+                true => find_local_path(&mut self.nearby).await,
+                false => *self.nearby.borrow(),
+            };
             // One whose offer was taken before is no stranger.
-            let stranger = known.is_none() && self.stranger(token.as_ref(), paired.as_ref());
+            let stranger = known.is_none() && self.stranger(ways.token, ways.paired);
             let question = match self.slot.questions().ask(stranger) {
                 Ok(question) => question,
                 Err(reason) => return Ok(Handled::Declined(reason)),
             };
-            let taking = self.take(offer, negotiated, ways, &mut take, &here);
+            let taking = self.take(offer, negotiated, ways, nearby, &mut take, &here);
             let asked = taking.await?;
             drop(question);
             match asked {
@@ -820,16 +828,12 @@ impl Serving<'_> {
         offer: &Offer,
         negotiated: &Negotiated,
         ways: Ways<'_>,
+        nearby: bool,
         take: &mut Vec<wire::Item>,
         here: &Here,
     ) -> Result<Asked<Accepted>, Error> {
         let peer = negotiated.peer().to_string();
         let name = negotiated.labels().device_name.unwrap_or_default();
-        // Only a stranger may be refused for being elsewhere (§9.1).
-        let nearby = match self.stranger(ways.token, ways.paired) {
-            true => find_local_path(&mut self.nearby).await,
-            false => *self.nearby.borrow(),
-        };
         let incoming = Incoming {
             key_changed: self.host.state().key_changed(&name, &peer)?,
             paired: ways.paired.cloned(),

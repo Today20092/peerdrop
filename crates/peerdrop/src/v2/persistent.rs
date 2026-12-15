@@ -72,8 +72,9 @@ pub(crate) struct Hub {
     pub(super) ours: Ours,
     /// What the people may compare, if they met by code.
     pub(super) number: Option<String>,
-    /// Unpairing this peer stops what this side sends.
-    pub(super) paired: Option<(Arc<State>, PairedPeer)>,
+    /// Unpairing this peer stops what this side sends. With the pairing that the
+    /// session started with.
+    pub(super) trust: Option<(Arc<State>, Option<PairedPeer>)>,
     /// Whether this side connected.
     pub(super) initiator: bool,
     /// Kept once this side took, gave or started anything: then the other peer
@@ -103,13 +104,32 @@ impl Hub {
             negotiated,
             ours,
             number: None,
-            paired: None,
+            trust: None,
             initiator,
             slot: Slot::alone(),
             used: Mutex::default(),
             inboxes: Inboxes::default(),
             ending: watch::channel(false).0,
         }
+    }
+
+    /// Goes by `state`, unless the trust is known already.
+    pub(super) fn trusting(&mut self, state: &Arc<State>) -> Result<(), Error> {
+        if self.trust.is_none() {
+            let paired = state.paired(&self.negotiated.peer().to_string())?;
+            self.trust = Some((state.clone(), paired));
+        }
+        Ok(())
+    }
+
+    /// The pairing that what this side sends now depends on. It may have come
+    /// after the session.
+    pub(super) fn paired(&self) -> Result<Option<PairedPeer>, Error> {
+        Ok(match &self.trust {
+            Some((state, None)) => state.paired(&self.negotiated.peer().to_string())?,
+            Some((_, paired)) => paired.clone(),
+            None => None,
+        })
     }
 
     pub(super) fn persistent(&self) -> bool {

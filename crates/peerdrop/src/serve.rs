@@ -617,15 +617,34 @@ impl Serving<'_> {
         }
     }
 
+    /// How far this device trusts the peer over v2. `Err`: its person unpaired
+    /// it, and no token lets it in.
+    fn trust(
+        &self,
+        token: Option<&Token>,
+    ) -> Result<Result<Option<v2::PairedPeer>, DeclineReason>, Error> {
+        let known = self.host.state().peer(&self.peer)?;
+        let revoked = |p: &v2::PairedPeer| p.trust == v2::Trust::Revoked;
+        if token.is_none() && known.as_ref().is_some_and(revoked) {
+            return Ok(Err(DeclineReason::Unauthorized));
+        }
+        Ok(Ok(known.filter(|p| !revoked(p))))
+    }
+
     /// Receives what `offer` holds.
     async fn offer(&mut self, offer: &Offer) -> Handled {
         let token = match self.prove(offer.auth.as_ref(), Operation::Offer) {
             Ok(token) => token,
             Err(reason) => return Ok(Err(reason)),
         };
-        if token.is_none() && self.unpaired()? {
-            return Ok(Err(DeclineReason::Unauthorized));
-        }
+        let paired = match self.trust(token.as_ref())? {
+            Ok(paired) => paired,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let ways = v2::serve::Ways {
+            token: token.as_ref(),
+            paired: paired.as_ref(),
+        };
         let state = self.host.state().clone();
         let delivery = offer.delivery();
         let key = Key::new(Side::Receiver, &self.peer, delivery);
@@ -690,7 +709,7 @@ impl Serving<'_> {
             Ok(question) => question,
             Err(reason) => return Ok(Err(reason)),
         };
-        let accepted = match self.ask(self.host.incoming(incoming), token.as_ref()).await {
+        let accepted = match self.ask(self.host.incoming(incoming), ways).await {
             Asked::Yes(accepted) => accepted,
             Asked::No(reason) => return Ok(Err(reason)),
             Asked::Withdrawn => return Ok(Ok(())),
@@ -708,7 +727,6 @@ impl Serving<'_> {
         }
         // All on disk before `accept` leaves, so a crash keeps the use spent
         // and the retry matching (§3.4, §3.7).
-        let token_id = token.as_ref().map(Token::id);
         let mut journal = state.journal(&key, &self.peer, delivery, &offer.items, scope)?;
         if let Some(reserved) = &mut reserved {
             reserved.spend(&take)?;
@@ -738,7 +756,7 @@ impl Serving<'_> {
             tokio::pin!(running);
             tokio::select! {
                 outcome = &mut running => outcome,
-                () = stopped(&state, token_id.as_deref(), &accepted.cancel) => {
+                () = stopped(&state, ways, &accepted.cancel) => {
                     canceller.cancel();
                     running.await
                 }
@@ -766,21 +784,17 @@ impl Serving<'_> {
         Ok(Ok(()))
     }
 
-    /// Waits for the host's answer, unless the peer gives up first or the
-    /// token is revoked.
+    /// Waits for the host's answer, unless the peer gives up first or a way in
+    /// is closed.
     async fn ask<T>(
         &mut self,
         asking: BoxFuture<Result<T, DeclineReason>>,
-        token: Option<&Token>,
+        ways: v2::serve::Ways<'_>,
     ) -> Asked<T> {
         let state = self.host.state().clone();
-        let token = token.map(Token::id);
-        let never = Cancel::never();
         tokio::select! {
             biased;
-            () = stopped(&state, token.as_deref(), &never) => {
-                Asked::No(DeclineReason::TokenInvalid)
-            }
+            reason = ways.over(&state) => Asked::No(reason),
             answer = asking => match answer {
                 Ok(yes) => Asked::Yes(yes),
                 Err(reason) => Asked::No(reason),
@@ -798,16 +812,21 @@ impl Serving<'_> {
             Ok(token) => token,
             Err(reason) => return Ok(Err(reason)),
         };
-        if token.is_none() && self.unpaired()? {
-            return Ok(Err(DeclineReason::Unauthorized));
-        }
+        let paired = match self.trust(token.as_ref())? {
+            Ok(paired) => paired,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let ways = v2::serve::Ways {
+            token: token.as_ref(),
+            paired: paired.as_ref(),
+        };
         let state = self.host.state().clone();
         let question = match self.slot.questions().ask(token.is_none()) {
             Ok(question) => question,
             Err(reason) => return Ok(Err(reason)),
         };
         let sharing = self.host.share(self.peer.clone(), token.clone());
-        let outgoing = match self.ask(sharing, token.as_ref()).await {
+        let outgoing = match self.ask(sharing, ways).await {
             Asked::Yes(outgoing) => outgoing,
             Asked::No(reason) => return Ok(Err(reason)),
             Asked::Withdrawn => return Ok(Ok(())),
@@ -888,7 +907,7 @@ impl Serving<'_> {
             tokio::pin!(running);
             tokio::select! {
                 report = &mut running => report,
-                () = stopped(&state, token_id.as_deref(), &never) => {
+                () = stopped(&state, ways, &never) => {
                     canceller.cancel();
                     running.await
                 }
@@ -913,11 +932,11 @@ enum Asked<T> {
     Withdrawn,
 }
 
-/// Resolves when this side cancels, or when the token is revoked, which also
-/// stops what it started (§3.4).
-pub(crate) async fn stopped(state: &State, token: Option<&str>, cancel: &Cancel) {
+/// Resolves when this side cancels, or when a way in is closed, which also
+/// stops what it let in (§3.4, v2 §11.3).
+async fn stopped(state: &State, ways: v2::serve::Ways<'_>, cancel: &Cancel) {
     tokio::select! {
-        () = revoked(state, token) => {}
+        _ = ways.over(state) => {}
         () = cancel.cancelled() => {}
     }
 }
