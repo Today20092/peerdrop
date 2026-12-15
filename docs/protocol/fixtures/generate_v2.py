@@ -335,6 +335,8 @@ not_negotiated = [
     ("pause", {**cancel, "item_ids": ["1"]}, "malformed"),
     ("fetch", {"type": "fetch", "transfer_id": ID}, "malformed"),
     ("delivery", {"type": "delivery_check", "delivery_id": D}, "malformed"),
+    ("x-exec-mode", {**offer, "items": [{**items[0], "x-exec": True}]}, "malformed"),
+    ("x-symlink", {**offer, "items": [{"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b.txt"}]}, "malformed"),
 ]
 
 text = compact(offer)
@@ -1333,6 +1335,47 @@ FILES["pairing-v2.json"] = {
     },
     "names": {"a": "Alex's desk", "b": "Sam's phone", "c": "sam's PHONE"},
     "scenarios": [{"name": name, "steps": steps} for name, steps in PAIR_SCENARIOS.items()],
+}
+
+
+# --- metadata (§11.4) ---------------------------------------------------------
+
+LINK = {"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"}
+FILES["metadata-v2.json"] = {
+    "about": "The experiments x-exec-mode and x-symlink (§11.4), off unless a person turns them on. `targets` are "
+    "[path, x-target] of a link: `fine` ones a receiver makes, `refused` ones it leaves out as `skipped`, each with the "
+    "rule it breaks, with `max_path_bytes` 1024. `.peerdrop-partial` is the place of partial files of both reference "
+    "peers. `chains` are offers of several links, with the paths that are refused. `malformed_items` are malformed "
+    "even with both capabilities negotiated. `exec` gives a file mode as sent, as octal, and the mode it gets with the "
+    "execute bit.",
+    "targets": {
+        "fine": [
+            ["l", "b"], ["a/l", "b"], ["a/l", "../b"], ["a/b/l", "../../c/d"], ["l", "x/y/z"],
+            ["l", "\u65e5\u672c.txt"], ["l", "..."], ["l", "a..b"], ["a/l", "../.peerdrop-partialx"],
+            ["a/l", ".."], ["l", LONGEST],
+        ],
+        "refused": [
+            ["l", "", 1], ["l", LONGEST + "y", 1], ["l", "a\\b", 1], ["l", "a\nb", 1], ["l", "a\x7fb", 1],
+            ["l", "/etc/passwd", 2], ["a/l", "/a", 2], ["l", "C:/x", 2], ["l", "C:x", 2], ["l", "\\\\server\\x", 1],
+            ["l", "a/", 3], ["l", "a//b", 3], ["l", "./a", 3], ["l", "a/./b", 3], ["l", ".", 3],
+            ["a/l", "b/../c", 4], ["a/l", "../b/../c", 4], ["a/l", "b/..", 4],
+            ["l", "..", 5], ["a/l", "../..", 5], ["a/b/l", "../../../x", 5],
+            ["l", ".peerdrop-partial", 6], ["l", ".peerdrop-partial/k/f", 6], ["a/l", "../.PeerDrop-Partial/x", 6],
+        ],
+    },
+    "chains": [
+        {"links": [["a/s", ".."], ["a/t", "s/../x"]], "refused": ["a/t"]},
+        {"links": [["a/s", "../b"], ["a/t", "s/c"]], "refused": []},
+        {"links": [["s", "a"], ["t", "s/../../x"]], "refused": ["t"]},
+    ],
+    "malformed_items": [
+        {"name": "x-exec on a folder", "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": True}},
+        {"name": "x-exec that is not true or false", "item": {"id": "1", "kind": "file", "path": "a", "x-exec": 1}},
+        {"name": "a link without x-target", "item": {k: v for k, v in LINK.items() if k != "x-target"}},
+        {"name": "x-target on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": "b"}},
+        {"name": "x-target that is not text", "item": {**LINK, "x-target": 5}},
+    ],
+    "exec": [["644", "755"], ["600", "700"], ["640", "750"], ["604", "705"], ["200", "200"], ["755", "755"]],
 }
 
 

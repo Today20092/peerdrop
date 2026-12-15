@@ -214,8 +214,18 @@
         "seekable": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
         "mime": {"anyOf": [{"type": "string", "maxLength": 256}, {"type": "null"}]},
         "modified_ms": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
-        "blake3": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]}
-      }
+        "blake3": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]},
+        "x-exec": {"description": "§11.4, with x-exec-mode. Only on a file.", "type": "boolean"},
+        "x-target": {"description": "§11.4, with x-symlink. The text of a link; see link_target in metadata-v2.json.", "type": "string", "minLength": 1, "maxLength": 4096}
+      },
+      "allOf": [
+        {"if": {"required": ["x-exec"]}, "then": {"properties": {"kind": {"const": "file"}}}},
+        {
+          "if": {"required": ["kind"], "properties": {"kind": {"const": "x-symlink"}}},
+          "then": {"required": ["x-target"]},
+          "else": {"not": {"required": ["x-target"]}}
+        }
+      ]
     },
     "manifest": {
       "description": "§6.5.",
