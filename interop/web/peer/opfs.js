@@ -318,8 +318,13 @@ export class Opfs {
     const exact = this.#name(name);
     let opening = this.#open.get(exact);
     if (!opening) {
-      opening = this.#folder
-        .getFileHandle(exact, { create: make })
+      // Chromium on Linux and macOS refuses the site's storage until it restarts once a file
+      // is made in a folder that was deleted with the site's data, so look for the folder first.
+      const folder = make
+        ? navigator.storage.getDirectory().then((root) => root.getDirectoryHandle(this.#folder.name))
+        : Promise.resolve(this.#folder);
+      opening = folder
+        .then((at) => at.getFileHandle(exact, { create: make }))
         .then(lock)
         .then((handle) => {
           const shut = () => {
