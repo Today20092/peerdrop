@@ -5,8 +5,9 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use n0_future::boxed::BoxFuture;
+use peerdrop::path::visible;
 use peerdrop::state::State;
-use peerdrop::wire::{DeclineReason, DeviceKind, Profile};
+use peerdrop::wire::{DeclineReason, DeviceKind, Item, Profile};
 use peerdrop::{Accepted, Canceller, Event, Events, Host, Incoming, ReceiveReport};
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -121,7 +122,8 @@ impl Host for WebHost {
         let (answer, answered) = oneshot::channel();
         lock(&self.questions).insert(question, answer);
         let items = offer.items.iter();
-        let items = items.map(|i| json!({ "id": i.id, "path": i.path, "size": i.size }));
+        let shown = |i: &Item| i.path.as_deref().map(visible);
+        let items = items.map(|i| json!({ "id": i.id, "path": shown(i), "size": i.size }));
         let delivery = offer.delivery_id.clone();
         self.tell.say(
             "asked",
@@ -161,7 +163,7 @@ impl Host for WebHost {
     fn received(&self, report: ReceiveReport) {
         self.over(&report.delivery_id);
         let items = report.items.iter().map(|item| {
-            json!({ "path": item.path, "status": item.result.status, "reason": item.result.reason })
+            json!({ "path": item.path.as_deref().map(visible), "status": item.result.status, "reason": item.result.reason })
         });
         self.tell.say(
             "received",
