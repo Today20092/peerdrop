@@ -3,6 +3,7 @@
 //! stops leaves the others alone.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -72,6 +73,9 @@ pub(crate) struct Hub {
     pub(super) ours: Ours,
     /// What the people may compare, if they met by code.
     pub(super) number: Option<String>,
+    /// Whether the code still invites an offer: it lets the other device send
+    /// once (§11.2).
+    invited: AtomicBool,
     /// Unpairing this peer stops what this side sends. With the pairing that the
     /// session started with.
     pub(super) trust: Option<(Arc<State>, Option<PairedPeer>)>,
@@ -104,6 +108,7 @@ impl Hub {
             negotiated,
             ours,
             number: None,
+            invited: AtomicBool::new(true),
             trust: None,
             initiator,
             slot: Slot::alone(),
@@ -220,7 +225,10 @@ impl Hub {
                     me: &self.me,
                     host,
                     slot: &self.slot,
-                    number: self.number.clone(),
+                    number: self.number.clone().filter(|_| match &message {
+                        Message::Offer(_) => self.invited.swap(false, Ordering::Relaxed),
+                        _ => self.invited.load(Ordering::Relaxed),
+                    }),
                     nearby: side.nearby.clone(),
                     route: &self.ours,
                     fetching: false,
