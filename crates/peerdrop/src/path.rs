@@ -20,8 +20,9 @@ pub fn check(path: &str) -> Result<(), BadPath> {
 }
 
 /// Whether a link at `path` may point at `target` (§11.4): relative, `..` only
-/// at the start and no more of them than folders above it, and not into the
-/// place of partial files. `..` after a name could climb from wherever a link
+/// at the start and fewer of them than folders above it, so it lands inside the
+/// item's top folder, and not into the place of partial files. A link at the
+/// top has no folder to land in. `..` after a name could climb from wherever a link
 /// in the middle leads, so a chain of links would escape.
 #[cfg(not(target_family = "wasm"))]
 #[must_use]
@@ -40,11 +41,11 @@ pub fn link_target(path: &str, target: &str, max_path_bytes: u64) -> bool {
     let up = parts.iter().take_while(|part| **part == "..").count();
     let names = &parts[up..];
     let above = path.split('/').count() - 1;
-    if up > above || names.iter().any(|part| matches!(*part, "" | "." | "..")) {
+    if up >= above || names.iter().any(|part| matches!(*part, "" | "." | "..")) {
         return false;
     }
-    // Where it lands, from the destination. Any name counts, since a link of
-    // the offer may lead back to the top.
+    // Where it lands, from the destination. Any name counts, wherever it
+    // stands.
     let mut whole: Vec<&str> = path.split('/').take(above - up).collect();
     whole.extend(names);
     whole

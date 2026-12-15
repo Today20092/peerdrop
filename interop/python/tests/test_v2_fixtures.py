@@ -703,9 +703,10 @@ def test_what_a_sender_keeps_and_leaves_out(tmp_path, monkeypatch):
         left_out = []
         items, _ = shared.collect([trip], keep=("x-symlink", "x-exec-mode"), left_out=left_out)
         assert {i["path"]: i.get("x-target", i.get("x-exec")) for i in items} == {
-            "trip/a": True, "trip/back": "..", "trip/same": "a",
+            "trip/a": True, "trip/same": "a",
         }  # fmt: skip
-        assert sorted(p.name for p in left_out) == ["abs", "chain", "fifo", "self", "socket", "up"]
+        # `back` -> `..` would lead out of `trip`, to what the person did not choose.
+        assert sorted(p.name for p in left_out) == ["abs", "back", "chain", "fifo", "self", "socket", "up"]
     finally:
         listener.close()
 

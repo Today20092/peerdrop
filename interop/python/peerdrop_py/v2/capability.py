@@ -33,8 +33,12 @@ X_SYMLINK = "x-symlink"
 
 def metadata(turned_on) -> list[str]:
     """Those of §11.4 that a person turned on, as far as this system can apply them. Windows makes
-    links by path alone and has no execute bits, so there it lists none."""
-    return [] if os.name == "nt" else [n for n in (X_EXEC_MODE, X_SYMLINK) if n in turned_on]
+    links by path alone and has no execute bits, so there it lists none. A link is made in a folder
+    held open (§9.2), so `x-symlink` needs `os.symlink` with `dir_fd`."""
+    if os.name == "nt":
+        return []
+    can = {X_EXEC_MODE} | ({X_SYMLINK} if os.symlink in os.supports_dir_fd else set())
+    return [n for n in (X_EXEC_MODE, X_SYMLINK) if n in turned_on and n in can]
 
 
 def ours() -> list[str]:

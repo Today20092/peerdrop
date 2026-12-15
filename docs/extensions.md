@@ -30,7 +30,7 @@ A maintainer decides, and writes the reason in the pull request. "Not now" is a 
 | Experiment | State | What is missing |
 | --- | --- | --- |
 | `x-short-code`, `x-pake-pair` | Built in Rust and Python, off by default | An outside review of the cryptography |
-| `x-exec-mode`, `x-symlink` | Built in Rust and Python, off by default, applied only on Unix ([§11.4](protocol/peerdrop-v2.md#114-metadata-x-exec-mode-and-x-symlink)) | Measurements, an independent second implementation, and the CLI and kit adapters |
+| `x-exec-mode`, `x-symlink` | Built in Rust and Python, off by default, applied only on Unix ([§11.4](protocol/peerdrop-v2.md#114-metadata-x-exec-mode-and-x-symlink)). A Rust peer applies them when it receives a push; when it fetches it lists neither, so it gets no links and no execute bits that way. A Python peer applies them both ways, and lists `x-symlink` only where `os.symlink` takes `dir_fd` | Measurements, an independent second implementation, and the CLI and kit adapters |
 | `x-preview`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse` | Only the names are reserved | Everything |
 
 Nothing has been promoted yet. An experiment does not hold up version 2.0.

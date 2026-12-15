@@ -260,10 +260,10 @@ def link_target(path: str, target: str, max_path_bytes: int) -> bool:
     if any(p in ("", ".", "..") for p in rest):
         return False  # rules 3 and 4: `..` only at the start
     folders = path.split("/")[:-1]
-    if up > len(folders):
-        return False  # rule 5: out of the destination
+    if up >= len(folders):
+        return False  # rule 5: out of the item's top folder, or a link at the top
     lands = folders[: len(folders) - up] + rest
-    # Rule 6: any name, since a link of the offer may lead back to the top.
+    # Rule 6: any name, wherever it stands.
     return all(fold(p) != fold(PARTIALS) for p in lands)
 
 

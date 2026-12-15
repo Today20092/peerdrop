@@ -269,8 +269,9 @@ fn may_run(meta: &std::fs::Metadata) -> bool {
     }
 }
 
-/// The link at `path` as the item `name`, if its target stays inside what is
-/// sent and passes every rule a receiver checks (v2 §11.4).
+/// The link at `path` as the item `name`, if its target passes every rule a
+/// receiver checks (v2 §11.4), so it lands inside the chosen folder that holds
+/// it. Only the text is checked: a target may name something that is not sent.
 fn link(path: &Path, name: String) -> Option<Outgoing> {
     let target = std::fs::read_link(path).ok()?;
     let target = target.to_str()?;
@@ -464,10 +465,11 @@ mod tests {
         let link = |o: &Outgoing| (o.item.path.clone().unwrap(), o.item.link.clone().unwrap());
         let mut links: Vec<_> = links.map(link).collect();
         links.sort();
-        let want = [("trip/back", ".."), ("trip/same", "a")];
+        // `..` would lead out of `trip`, to what the person did not choose.
+        let want = [("trip/same", "a")];
         assert_eq!(links, want.map(|(p, t)| (p.to_owned(), t.to_owned())));
         let names: Vec<_> = left_out(&on).into_iter().map(|(name, _)| name).collect();
-        assert_eq!(names, ["abs", "chain", "self", "up"]);
+        assert_eq!(names, ["abs", "back", "chain", "self", "up"]);
     }
 
     #[cfg(unix)]

@@ -13,9 +13,14 @@ use peerdrop::{Error, Outgoing, SendEnd, SendOptions, SendReport};
 
 const BOTH: [&str; 2] = [X_EXEC_MODE, X_SYMLINK];
 
+/// An id is the last part of the path.
+fn id(path: &str) -> String {
+    path.rsplit('/').next().unwrap().into()
+}
+
 fn link_to(path: &str, target: &str) -> Outgoing {
     let item = Item {
-        id: path.into(),
+        id: id(path),
         kind: ItemKind::Link,
         path: Some(path.into()),
         link: Some(target.into()),
@@ -26,6 +31,7 @@ fn link_to(path: &str, target: &str) -> Outgoing {
 
 fn runnable(name: &str) -> Outgoing {
     let mut file = known(name, 3);
+    file.item.id = id(name);
     file.item.exec = true;
     file
 }
@@ -54,7 +60,7 @@ fn end(report: &SendReport, id: &str) -> SendEnd {
 async fn a_sender_stops_before_its_offer_when_the_receiver_did_not_turn_them_on() {
     let receiver = Receiver::start(true).await;
     for (item, experiment) in [
-        (link_to("l", "a"), X_SYMLINK),
+        (link_to("d/l", "a"), X_SYMLINK),
         (runnable("run"), X_EXEC_MODE),
     ] {
         let sent = send(&receiver, None, &BOTH, vec![item]).await;
@@ -74,7 +80,8 @@ async fn a_token_applies_only_the_experiments_it_names() {
     let mut granted = Token::new(Grant::Push("in".into()), plain.policy);
     granted.experiments = vec![X_SYMLINK.into(), X_EXEC_MODE.into()];
     receiver.host.state.issue(&granted).unwrap();
-    let items = || vec![link_to("l", "run"), link_to("up", "../x"), runnable("run")];
+    // In a folder: a link at the top is refused whatever its target.
+    let items = || vec![link_to("d/l", "run"), link_to("d/up", "../x"), runnable("d/run")];
 
     let report = send(&receiver, Some(&plain), &BOTH, items()).await.unwrap();
     assert_eq!(end(&report, "l"), SendEnd::Skipped, "not permitted");
@@ -98,9 +105,9 @@ async fn a_token_applies_only_the_experiments_it_names() {
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(made, SendEnd::Saved);
-        let target = std::fs::read_link(inbox.join("l")).unwrap();
+        let target = std::fs::read_link(inbox.join("d/l")).unwrap();
         assert_eq!(target, std::path::Path::new("run"));
-        let mode = std::fs::metadata(inbox.join("run (2)"))
+        let mode = std::fs::metadata(inbox.join("d/run (2)"))
             .unwrap()
             .permissions()
             .mode();
@@ -111,7 +118,7 @@ async fn a_token_applies_only_the_experiments_it_names() {
     {
         let not_saved = SendEnd::Failed(peerdrop::wire::FailReason::NotSaved);
         assert_eq!(made, not_saved);
-        assert!(std::fs::symlink_metadata(inbox.join("l")).is_err());
+        assert!(std::fs::symlink_metadata(inbox.join("d/l")).is_err());
     }
 }
 
@@ -131,7 +138,7 @@ async fn a_kept_session_applies_only_what_its_host_lists() {
     })
     .await;
     let theirs = there.host.sessions.lock().unwrap().pop().unwrap();
-    let items = vec![link_to("l", "run"), runnable("run")];
+    let items = vec![link_to("d/l", "run"), runnable("d/run")];
     let report = theirs.send(items, None, SendOptions::default()).await;
     let report = report.unwrap();
     assert_eq!(end(&report, "l"), SendEnd::Skipped);

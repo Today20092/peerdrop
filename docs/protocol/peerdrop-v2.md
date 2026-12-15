@@ -1301,16 +1301,16 @@ Otherwise a link is left out of `accept` and its result is `"skipped"`, and a fi
 2. is absolute: starts with `/`, or with a drive such as `C:`
 3. ends with `/`, or has an empty or `.` part
 4. has a `..` part after a name. `..` may only come first, as in `../../a`
-5. has more `..` parts than folders above the link's `path`, so that it leads out of the destination
-6. has any name, folded as item paths are (§6.3), equal to the name of the receiver's place of partial files, wherever that name stands. A link of the same offer may lead back to the top of the destination, as `a/s` → `..` does, so `a/s/.peerdrop-partial/k` would reach it
+5. has as many `..` parts as folders above the link's `path`, or more, so that it leads out of the item's top folder. A link at the top of the destination, with no folder above it, is refused whatever its target. Every target lands inside the top folder of its own item: `x/l` → `..` would name the whole destination, which held the receiver's files before, and a program that later follows links while it packs `x` would take them all
+6. has any name, folded as item paths are (§6.3), equal to the name of the receiver's place of partial files, wherever that name stands
 
-Rule 4 stops **chains**: a link in the middle of a target may point anywhere inside the destination, so a `..` after it would climb from there, not from where the text says. With `..` only at the start, the climb goes through the real folders above the link, which a receiver made through no link (§9.2). Every link a receiver makes then stays inside the destination, and so do targets that pass through other links of the offer.
+Rule 4 stops **chains**: a link in the middle of a target may point anywhere inside the destination, so a `..` after it would climb from there, not from where the text says. With `..` only at the start, the climb goes through the real folders above the link, which a receiver made through no link (§9.2). Every link a receiver makes then stays inside the top folder of its item, and so do targets that pass through other links of the offer.
 
 **Known limit.** The receiver checks a target as text. A link or junction that its person already had inside the destination is not seen: a target that passes through one leads wherever that one leads. The receiver never writes or reads through a link it makes, so this matters only to programs that later open the link. Send links only into a destination that holds no links of its own.
 
 The receiver makes the link in the folder of its `path`, which it holds as in §9.2, and never writes or reads through it. It never replaces anything: where the name is taken, the link gets another name as a file would. A link that the system refuses to make is `"not_saved"`. A target that does not exist is fine.
 
-**The sender** offers a link as `x-symlink` only when its person chose that, and only one whose target passes the rules above as it would arrive. Other links are reported to its person and not offered, as without the experiment. It never follows a link inside a chosen folder, so a link that loops cannot hold it. A file with any execute bit gets `"x-exec": true`, where `x-exec-mode` is on. If the other peer does not list the capability that an item needs, the sender stops before `offer` (§4.4).
+**The sender** offers a link as `x-symlink` only when its person chose that, and only one whose target passes the rules above as it would arrive, so it never names what is outside the folder its person chose. Other links are reported to its person and not offered, as without the experiment. It never follows a link inside a chosen folder, so a link that loops cannot hold it. A file with any execute bit gets `"x-exec": true`, where `x-exec-mode` is on. If the other peer does not list the capability that an item needs, the sender stops before `offer` (§4.4).
 
 **Special files.** With or without these experiments, a sender never offers a FIFO, a socket or a device. It reports each to its person and leaves it out.
 

@@ -98,3 +98,14 @@ def test_a_link_is_made_in_the_folder_held_not_one_swapped_in(tmp_path, monkeypa
     assert Peer._save_link(root, item, "a/b/l") == ("saved",)
     assert list(outside.iterdir()) == []
     assert os.readlink(root / "a-was" / "b" / "l") == "x"
+
+
+def test_links_are_not_listed_where_the_system_cannot_make_one_in_a_held_folder(monkeypatch):
+    def on(supports_dir_fd):
+        system = SimpleNamespace(name="posix", symlink=os.symlink, supports_dir_fd=supports_dir_fd)
+        monkeypatch.setattr(capability, "os", system)
+        return capability.metadata(BOTH)
+
+    assert on({os.symlink}) == [capability.X_EXEC_MODE, capability.X_SYMLINK]
+    # `_save_link` needs `dir_fd`: without it a link would end the whole receive.
+    assert on(set()) == [capability.X_EXEC_MODE]
