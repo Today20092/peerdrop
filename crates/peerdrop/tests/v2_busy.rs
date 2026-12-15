@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use common::*;
 use peerdrop::link::{Link, Mode};
+use peerdrop::v2::Persistent;
 use peerdrop::wire::{DeclineReason, FailReason};
 use peerdrop::{
     Canceller, Error, Node, Outgoing, SendEnd, SendOptions, SendReport, Source, SourceReader,
@@ -48,7 +49,10 @@ fn handles() -> usize {
         use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
         let mut count = 0;
         // SAFETY: the pseudo handle of this process, and a place for the count.
-        assert_ne!(unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) }, 0);
+        assert_ne!(
+            unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) },
+            0
+        );
         count as usize
     }
     #[cfg(unix)]
@@ -67,9 +71,15 @@ async fn refusals_hold_nothing(refuse: impl AsyncFn()) {
         refuse().await;
     }
     let grown = NOW.load(Relaxed).saturating_sub(memory);
-    assert!(grown < 1 << 20, "{grown} bytes more after {REFUSALS} refusals");
+    assert!(
+        grown < 1 << 20,
+        "{grown} bytes more after {REFUSALS} refusals"
+    );
     let more = handles().saturating_sub(open);
-    assert!(more < REFUSALS / 4, "{more} handles more after {REFUSALS} refusals");
+    assert!(
+        more < REFUSALS / 4,
+        "{more} handles more after {REFUSALS} refusals"
+    );
 }
 
 /// What the test host keeps of each connection, which an app need not.
@@ -127,7 +137,12 @@ async fn a_full_drive_takes_a_whole_transfer_again_once_its_room_is_free() {
         // The transfer that holds all the room goes on.
         let half = noise(LIMIT);
         writer.write_all(&half[..LIMIT / 2]).await.unwrap();
-        let written = || partials(&inbox).iter().map(|p| p.metadata().unwrap().len()).sum::<u64>();
+        let written = || {
+            partials(&inbox)
+                .iter()
+                .map(|p| p.metadata().unwrap().len())
+                .sum::<u64>()
+        };
         until("a part of it is on the drive", || written() > 0).await;
 
         refusals_hold_nothing(async || {
@@ -138,7 +153,10 @@ async fn a_full_drive_takes_a_whole_transfer_again_once_its_room_is_free() {
         })
         .await;
         let report = drive.send(vec![pipe("pipe", 1)]).await;
-        assert_eq!(report.items[0].end, SendEnd::Failed(FailReason::StorageFull));
+        assert_eq!(
+            report.items[0].end,
+            SendEnd::Failed(FailReason::StorageFull)
+        );
 
         match release {
             Release::Completion => {
@@ -163,7 +181,11 @@ async fn a_full_drive_takes_a_whole_transfer_again_once_its_room_is_free() {
         // byte, and one byte more does not.
         let room = LIMIT - written() as usize;
         let over = drive.send(vec![known("over", room + 1)]).await;
-        assert_eq!(over.declined, Some(DeclineReason::StorageFull), "{release:?}");
+        assert_eq!(
+            over.declined,
+            Some(DeclineReason::StorageFull),
+            "{release:?}"
+        );
         let fresh = format!("after-{name}");
         let sent = tokio::time::timeout(DEADLINE, drive.send(vec![known(&fresh, room)]));
         assert!(sent.await.unwrap().arrived(), "{release:?}");
@@ -176,7 +198,6 @@ async fn a_full_drive_takes_a_whole_transfer_again_once_its_room_is_free() {
     saved.sort();
     assert_eq!(drive.receiver.names(), saved);
 }
-
 
 /// The questions that strangers may have open at once (§8.5).
 const QUESTIONS: usize = 8;
@@ -236,7 +257,10 @@ impl Stranger {
     }
 
     async fn report(self) -> Result<SendReport, Error> {
-        let report = tokio::time::timeout(SOON, self.sent).await.unwrap().unwrap();
+        let report = tokio::time::timeout(SOON, self.sent)
+            .await
+            .unwrap()
+            .unwrap();
         self.node.close().await;
         report
     }
@@ -256,13 +280,19 @@ async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
         let (admitted, link) = (admitted.clone(), link.clone());
         async move {
             let session = admitted.connect_v2(&link, SOON, Some(&profile())).await;
-            session.unwrap().send(vec![item], None, SendOptions::default()).await
+            session
+                .unwrap()
+                .send(vec![item], None, SendOptions::default())
+                .await
         }
     });
     let bytes = noise(LIMIT);
     writer.write_all(&bytes[..LIMIT / 2]).await.unwrap();
     let inbox = host.inbox.clone();
-    until("a part of it is on the drive", || !partials(&inbox).is_empty()).await;
+    until("a part of it is on the drive", || {
+        !partials(&inbox).is_empty()
+    })
+    .await;
 
     host.answer.send_replace(None);
     let mut strangers = Vec::new();
@@ -275,7 +305,10 @@ async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
         host.sessions.lock().unwrap().clear();
         let session = knocker.connect_v2(&link, SOON, Some(&profile())).await;
         let items = vec![known("late", 1)];
-        let report = session.unwrap().send(items, None, SendOptions::default()).await;
+        let report = session
+            .unwrap()
+            .send(items, None, SendOptions::default())
+            .await;
         assert_eq!(report.unwrap().declined, Some(DeclineReason::Busy));
     })
     .await;
@@ -311,9 +344,15 @@ async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
     for n in 0..QUESTIONS {
         strangers.push(Stranger::offer(&link, &format!("again{n}")).await);
     }
-    until("every place is taken again", || asked() == before + QUESTIONS).await;
+    until("every place is taken again", || {
+        asked() == before + QUESTIONS
+    })
+    .await;
     let late = Stranger::offer(&link, "late").await;
-    assert_eq!(late.report().await.unwrap().declined, Some(DeclineReason::Busy));
+    assert_eq!(
+        late.report().await.unwrap().declined,
+        Some(DeclineReason::Busy)
+    );
     host.answer.send_replace(Some(Ok(())));
     for stranger in strangers.drain(..) {
         saved.push(stranger.name.clone());
@@ -322,7 +361,10 @@ async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
 
     // A fresh one goes straight through, whole.
     let fresh = Stranger::offer(&link, "fresh").await;
-    let report = tokio::time::timeout(DEADLINE, fresh.sent).await.unwrap().unwrap();
+    let report = tokio::time::timeout(DEADLINE, fresh.sent)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(report.unwrap().arrived());
     fresh.node.close().await;
     saved.push("fresh".into());
@@ -334,6 +376,155 @@ async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
     assert_eq!(receiver.names(), saved);
     assert!(given_up.iter().all(|name| !saved.contains(name)));
     for node in [admitted, knocker] {
+        node.close().await;
+    }
+}
+
+/// A transfer over `session` of a file that comes only as the test writes it.
+struct Running {
+    writer: DuplexStream,
+    canceller: Canceller,
+    sent: tokio::task::JoinHandle<Result<SendReport, Error>>,
+}
+
+impl Running {
+    fn start(session: &Persistent, name: &str) -> Self {
+        let (item, writer) = held(name, LIMIT);
+        let canceller = Canceller::default();
+        let options = SendOptions {
+            cancel: canceller.token(),
+            ..SendOptions::default()
+        };
+        let session = session.clone();
+        let sent = tokio::spawn(async move { session.send(vec![item], None, options).await });
+        Self {
+            writer,
+            canceller,
+            sent,
+        }
+    }
+
+    async fn report(self) -> Result<SendReport, Error> {
+        drop(self.writer);
+        tokio::time::timeout(SOON, self.sent)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+fn send_later(
+    session: &Persistent,
+    name: &str,
+) -> tokio::task::JoinHandle<Result<SendReport, Error>> {
+    let (session, items) = (session.clone(), vec![known(name, 1000)]);
+    tokio::spawn(async move { session.send(items, None, SendOptions::default()).await })
+}
+
+/// Waits for its turn: the receiver has not heard of it yet.
+async fn waits(
+    sent: &tokio::task::JoinHandle<Result<SendReport, Error>>,
+    there: &Receiver,
+    offers: usize,
+) {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!sent.is_finished(), "it did not wait");
+    assert_eq!(there.host.offers.lock().unwrap().len(), offers);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_starts_another_transfer_once_one_of_its_own_ends() {
+    let (here, there) = (Receiver::start(true).await, Receiver::start(true).await);
+    let link = there.link(Mode::Push, None).await;
+    let sender = node(None).await;
+    let session = sender.connect_v2(&link, SOON, Some(&profile())).await;
+    let session = session.unwrap().keep(here.host.clone()).unwrap();
+    let most = session
+        .negotiated()
+        .limits()
+        .max_concurrent_transfers
+        .unwrap() as usize;
+    let inbox = there.host.inbox.clone();
+    let bytes = noise(LIMIT);
+    // Each file, beside the outboard of its proofs.
+    let on_their_way = || {
+        let files = partials(&inbox)
+            .into_iter()
+            .filter(|p| p.extension().is_none_or(|e| e != "tree"));
+        files.filter(|p| p.metadata().unwrap().len() > 0).count()
+    };
+
+    // As many as both allow run, and each makes progress.
+    let mut running: Vec<_> = (0..most)
+        .map(|n| Running::start(&session, &format!("r{n}")))
+        .collect();
+    for transfer in &mut running {
+        transfer
+            .writer
+            .write_all(&bytes[..LIMIT / 2])
+            .await
+            .unwrap();
+    }
+    until("each has bytes on the drive", || on_their_way() == most).await;
+    let later = send_later(&session, "after-completion");
+    waits(&later, &there, most).await;
+    // Those that wait hold no more than their own few bytes.
+    let queued = Mutex::new(Vec::new());
+    refusals_hold_nothing(async || {
+        queued.lock().unwrap().push(send_later(&session, "queued"));
+    })
+    .await;
+    for queued in queued.into_inner().unwrap() {
+        queued.abort();
+    }
+    waits(&later, &there, most).await;
+
+    // One ends: the next starts.
+    let mut done = running.remove(0);
+    done.writer.write_all(&bytes[LIMIT / 2..]).await.unwrap();
+    assert!(done.report().await.unwrap().arrived());
+    let later = tokio::time::timeout(SOON, later).await.unwrap().unwrap();
+    assert!(later.unwrap().arrived());
+
+    // Full again, to the same number: one is cancelled, and the next starts.
+    let mut again = Running::start(&session, &format!("r{most}"));
+    again.writer.write_all(&bytes[..LIMIT / 2]).await.unwrap();
+    running.push(again);
+    until("each has bytes on the drive", || on_their_way() == most).await;
+    let later = send_later(&session, "after-cancel");
+    waits(&later, &there, most + 2).await;
+    let cancelled = running.remove(0);
+    cancelled.canceller.cancel();
+    assert!(cancelled.report().await.unwrap().cancelled);
+    let later = tokio::time::timeout(SOON, later).await.unwrap().unwrap();
+    assert!(later.unwrap().arrived());
+
+    // The connection goes, and every transfer on it with it.
+    sender.close().await;
+    for transfer in running {
+        let report = transfer.report().await;
+        assert!(report.is_err() || report.unwrap().error.is_some());
+    }
+
+    // A fresh one goes straight through, whole.
+    let fresh = node(None).await;
+    let session = fresh.connect_v2(&link, SOON, Some(&profile())).await;
+    let session = session.unwrap().keep(here.host.clone()).unwrap();
+    let sent = tokio::time::timeout(
+        DEADLINE,
+        session.send(vec![known("fresh", LIMIT)], None, SendOptions::default()),
+    );
+    assert!(sent.await.unwrap().unwrap().arrived());
+    let files = there.files();
+    let (_, got) = files.iter().find(|(name, _)| name == "fresh").unwrap();
+    assert_eq!(blake3::hash(got), blake3::hash(&bytes));
+    // Nothing stopped has a name.
+    assert_eq!(
+        there.names(),
+        ["after-cancel", "after-completion", "fresh", "r0"]
+    );
+    tokio::time::timeout(SOON, session.end()).await.unwrap();
+    for node in [&fresh, &here.node, &there.node] {
         node.close().await;
     }
 }
