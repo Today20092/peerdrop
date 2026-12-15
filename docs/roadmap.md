@@ -62,6 +62,7 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 | `#37` | Evaluate bounded compression | `#34` | Post-v2 · Agent | Experiment with per-item `x-compress-zstd` (never cross-item), entropy skip, zip-bomb output/memory caps, and ship/defer decision. |
 | `#38` | Reuse authorized content and changed ranges | `#22`, `#34` | Post-v2 · Agent | Unified experiment (absorbing `#39`) for strictly scoped authorized duplicate & changed-range reuse via `#22` verified ranges, stale-base rejection, zero oracle leakage, and ship/defer decision. |
 | ~~`#39`~~ | ~~Send only changed ranges~~ | — | Closed | Merged into `#38`. |
+| `#52` | Measure cold and warm time to first byte | `#8`, `#12` | Post-v2 · Agent | 30 trials each, fresh peers vs. a kept connection, 1 KiB and 1 MiB: discovery, connection, first byte and receipt with monotonic timestamps; median/p95, timeouts and failures apart. [Results](benchmarks/ttfb.md). |
 
 ## Developer adoption (`#6`)
 
