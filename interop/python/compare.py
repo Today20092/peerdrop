@@ -65,7 +65,7 @@ def compare(base, head) -> dict:
         now, rules = head[key], rules_of(head[key])
         was = {"checks": base[key]["checks"], "rules": rules_of(base[key])} if key in base else {"checks": [], "rules": []}
         entry = {"report": name, "role": role, "base": about(base.get(key)), "head": about(now)}
-        entry |= {"incomplete": sum(r["status"] == "incomplete" for r in rules), "by_hand": by_hand(now, rules)}
+        entry |= {s: sum(r["status"] == s for r in rules) for s in ("unsupported", "incomplete")} | {"by_hand": by_hand(now, rules)}
         for kind, field, id_of in (("rule", "rules", "id"), ("check", "checks", "test_id")):
             before = {x[id_of]: x["status"] for x in was[field]}
             after = {x[id_of]: x["status"] for x in {"checks": now["checks"], "rules": rules}[field]}
@@ -110,8 +110,8 @@ def summary(evidence) -> str:
             out += ["", f"### Changed {kind}s", "", f"| Report | {kind.title()} | Base | Change |", "| --- | --- | --- | --- |", *rows]
     out += ["", "### Not shown by the change", ""]
     out += ["Rules that the change's reports did not show to hold. None of them counts as a pass.", ""]
-    out += ["| Report | Incomplete: some checks did not run | Only a person can check |", "| --- | --- | --- |"]
-    out += [f"| `{r['report']}` | {r['incomplete']} | {len(r['by_hand'])} |" for r in evidence["reports"]]
+    out += ["| Report | Unsupported | Incomplete: some checks did not run | Only a person can check |", "| --- | --- | --- | --- |"]
+    out += [f"| `{r['report']}` | {r['unsupported']} | {r['incomplete']} | {len(r['by_hand'])} |" for r in evidence["reports"]]
     hand = {id: [r["report"] for r in evidence["reports"] if id in r["by_hand"]] for r in evidence["reports"] for id in r["by_hand"]}
     if hand:
         out += ["", "### Only a person can check", ""]
