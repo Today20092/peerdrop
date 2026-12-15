@@ -20,7 +20,7 @@ from .negotiated import Negotiated
 from .offer import acceptable, contradicts_itself, over_a_cap
 from .pause import CROSSING, EVERY, Board, Stop, Stops, Told, heard
 from .persistent import Session
-from .session import Control, Streams, race, refuse_others, stands_still, stop
+from .session import Control, Streams, race, refuse_others, stalled, stop
 
 TURN = 40  # seconds that an attempt waits for an earlier one, whose end takes 30 to notice
 KEPT = 4  # paged offers that broke off
@@ -612,8 +612,7 @@ class Serving:
                         (self.negotiated.routes, wishes) if can_pause else None,
                     ),
                     "never": self._take_streams(inc, waiting, prove, fetches, jobs, board),
-                    "silent": stands_still(lambda: (self.moved, self.told.total), patience),
-                    "unchanged": stands_still(lambda: (self.moved, board.changes), lambda: frames.NO_CHANGE),
+                    "silent": stalled(lambda: (self.moved, board.changes), lambda: self.told.total, patience),
                 }
                 works = {name: asyncio.create_task(work) for name, work in works.items()}
                 tasks += [
@@ -629,8 +628,6 @@ class Serving:
                     **{name: asyncio.shield(work) for name, work in works.items()},
                     look=asyncio.sleep(EVERY),
                 )
-                if who == "unchanged":
-                    who = "silent"
                 if who == "look":
                     if await self.control.advise(board):
                         continue

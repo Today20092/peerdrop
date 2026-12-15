@@ -9,13 +9,13 @@ use iroh::endpoint::Connection;
 use n0_future::{FuturesUnordered, StreamExt};
 
 use super::fetch::{Fetches, Next, work};
-use super::frame::{HASHING, NO_CHANGE, data_deadline};
+use super::frame::{HASHING, data_deadline};
 use super::pieces::Recorded;
 use super::progress::{Board, Told};
 use super::ranges::GROUP;
 use super::route::{Ours, lost};
 use super::send::CROSSING;
-use super::session::{Control, Quiet};
+use super::session::{Control, Quiet, Stall};
 use super::streams::{Arrived, Streams};
 use super::{
     Accept, AcceptItem, Complete, Limits, Message, Mode, Negotiated, Offer, capability, paging,
@@ -293,8 +293,7 @@ impl<'a> Run<'a> {
         // breaks the silence.
         let mut turns = 0;
         let mut seen = 0;
-        let mut quiet = Quiet::new();
-        let mut unchanged = Quiet::new();
+        let mut stall = Stall::new();
         let mut look = n0_future::time::interval(Quiet::STEP);
         let cancel = self.cancel.clone();
         loop {
@@ -440,8 +439,8 @@ impl<'a> Run<'a> {
                     let patience = if mute { HASHING } else { data_deadline() };
                     let advised = self.control.advise(board).await;
                     let stuck = matches!(advised, Err(Error::Timeout));
-                    if !stuck && unchanged.at(meter.done() + board.changes()) < NO_CHANGE
-                        && quiet.at(meter.done() + turns + told.total()) < patience {
+                    let items = meter.done() + board.changes();
+                    if !stuck && !stall.over(items, turns + told.total(), patience) {
                         continue;
                     }
                     Stop::Silent

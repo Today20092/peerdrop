@@ -183,6 +183,21 @@ async def race(**works):
         await asyncio.gather(*tasks.values(), return_exceptions=True)
 
 
+async def stalled(items, life, patience):
+    """Returns once no item changed for `frames.NO_CHANGE` seconds, whatever `progress` says, or
+    nothing at all for `patience()`. Two clocks, and one does not reset the other (§3.4)."""
+    counts = [items(), (items(), life())]
+    changed = [time.monotonic()] * 2
+    while True:
+        await asyncio.sleep(1)
+        now = time.monotonic()
+        for n, count in enumerate((items(), (items(), life()))):
+            if count != counts[n]:
+                counts[n], changed[n] = count, now
+        if now - changed[0] >= frames.NO_CHANGE or now - changed[1] >= patience():
+            return
+
+
 async def stands_still(count, patience):
     """Returns once `count()` has been the same for `patience()` seconds."""
     last, since = count(), time.monotonic()

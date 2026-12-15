@@ -607,3 +607,23 @@ def test_a_paused_connection_closes_once_control_may_not_stay_either():
         assert conn.closed == 0
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("moves", [False, True])
+def test_progress_alone_does_not_keep_an_item_waiting(monkeypatch, moves):
+    """§3.4 on a clock of the test's own: `progress` every 30 s ends after 10 min without a change
+    in any item (#61). An item that changes every 59 s keeps waiting, and a minute of silence still
+    ends it."""
+    from peerdrop_py.v2 import session
+
+    clock = [0.0]
+
+    async def sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(session, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(session, "asyncio", SimpleNamespace(sleep=sleep))
+    items = (lambda: min(30, int(clock[0] // 59))) if moves else (lambda: 0)
+    life = (lambda: 0) if moves else (lambda: int(clock[0] // 30))
+    asyncio.run(session.stalled(items, life, lambda: 60))
+    assert clock[0] == (30 * 59 + 60 if moves else 600)
