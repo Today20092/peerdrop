@@ -81,6 +81,11 @@ impl Control {
             .map_err(|_| Error::Timeout)?
     }
 
+    /// Whether a frame is on its way out, which no word fits behind.
+    pub(crate) fn writing(&self) -> bool {
+        self.writing
+    }
+
     pub(crate) async fn say(&mut self, message: &Message) -> Result<(), Error> {
         let frame = message.frame(self.limits)?;
         self.writing = true;

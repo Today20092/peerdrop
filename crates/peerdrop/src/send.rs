@@ -71,6 +71,51 @@ impl Source {
         (self.open)().await
     }
 
+    /// Whether [`reread`](Self::reread) can read it: a file of this device, and
+    /// not a stream, which can be read only once.
+    pub(crate) fn rereads(&self) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        return self.on_disk.is_some();
+        #[cfg(target_family = "wasm")]
+        false
+    }
+
+    /// At most `most` of its first bytes, read again apart from any transfer,
+    /// of a file that is still `size` long and, where it is known, was last
+    /// changed at `modified_ms`.
+    pub(crate) async fn reread(
+        &self,
+        size: u64,
+        modified_ms: Option<u64>,
+        most: usize,
+    ) -> std::io::Result<Vec<u8>> {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = (size, modified_ms, most);
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            use std::io::Read;
+            let on_disk = self
+                .on_disk
+                .clone()
+                .ok_or(std::io::ErrorKind::Unsupported)?;
+            let read = tokio::task::spawn_blocking(move || {
+                let file = (on_disk.open)()?;
+                let meta = file.metadata()?;
+                let modified = crate::source::modified_ms(&meta);
+                if meta.len() != size || modified_ms.is_some_and(|ms| modified != Some(ms)) {
+                    return Err(std::io::Error::other("the file changed"));
+                }
+                let mut bytes = Vec::new();
+                file.take(most as u64).read_to_end(&mut bytes)?;
+                Ok(bytes)
+            });
+            read.await.map_err(std::io::Error::other)?
+        }
+    }
+
     /// Opens what ranges are sent from.
     pub async fn parts(&self) -> std::io::Result<Arc<dyn PartReader>> {
         match &self.parts {

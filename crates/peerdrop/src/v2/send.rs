@@ -17,6 +17,7 @@ use super::frame::{HASHING, NO_CHANGE, data_deadline};
 use super::manifest;
 use super::paging::Gathered;
 use super::pieces;
+use super::preview;
 use super::progress::{Board, Told};
 use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
 use super::route::{Ours, Permissions, lost};
@@ -58,6 +59,9 @@ pub(crate) struct Run<'a> {
     /// Told what the receiver takes, before any byte of it leaves. If it
     /// fails, nothing is sent.
     pub(crate) accepted: Option<OnAccept<'a>>,
+    /// What the receiver may still see of pictures before it answers, in a
+    /// fetch with `x-preview` (§11.5). `None`: a request is malformed.
+    pub(crate) previews: Option<&'a preview::Budget>,
 }
 
 pub(crate) type OnAccept<'a> = Box<dyn FnOnce(&[AcceptItem]) -> Result<(), Error> + Send + 'a>;
@@ -336,8 +340,46 @@ impl Run<'_> {
                 told.hear(&progress);
                 Ok(None)
             }
+            Message::PreviewRequest(request)
+                if self.previews.is_some()
+                    && self.heard.is_empty()
+                    && request.transfer_id == self.offer.transfer_id =>
+            {
+                self.preview(&request.items).await?;
+                Ok(None)
+            }
             _ => Err(Error::Unexpected),
         }
+    }
+
+    /// Answers each id with the file itself, if it is a small enough picture
+    /// of this offer (§11.5).
+    async fn preview(&mut self, ids: &[String]) -> Result<(), Error> {
+        let Some(budget) = self.previews else {
+            return Err(Error::Unexpected);
+        };
+        for id in ids {
+            // Only a file of this offer, whatever is behind another kind.
+            let mut items = self.offer.items.iter();
+            let item = items.find(|i| i.id == *id && i.kind == ItemKind::File);
+            let source = item.and_then(|_| self.sources.get(id));
+            // Read again, so that a stream stays whole for the transfer, and
+            // a token counts none of it.
+            let rereads = source.filter(|source| source.rereads());
+            let offered = item.map(|item| item.size.filter(|_| rereads.is_some()));
+            let read = |most: usize| async move {
+                let (Some(source), Some(item)) = (rereads, item) else {
+                    return Err(std::io::ErrorKind::Unsupported.into());
+                };
+                source
+                    .reread(item.size.unwrap_or(0), item.modified_ms, most)
+                    .await
+            };
+            let tid = &self.offer.transfer_id;
+            let answer = budget.answer(tid, id, offered, read).await;
+            self.control.say(&Message::PreviewData(answer)).await?;
+        }
+        Ok(())
     }
 
     async fn say_cancel(&mut self, reason: CancelReason) {
@@ -348,6 +390,13 @@ impl Run<'_> {
 
     /// Takes the offer back before it was answered (§6.7, rule 4).
     async fn withdraw(mut self, why: Error) -> SendReport {
+        // A preview may be half out: the end of the stream tells enough.
+        if self.control.writing() {
+            return match why {
+                Error::Cancelled => self.cancelled(),
+                why => self.nothing_sent(SendEnd::NotDelivered, Some(why)),
+            };
+        }
         self.say_cancel(match why {
             Error::Timeout => CancelReason::Timeout,
             _ => CancelReason::UserCancelled,
