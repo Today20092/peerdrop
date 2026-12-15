@@ -61,7 +61,7 @@ Any other difference is a change in a peer, the kit or the contract, or a check 
 
 **Known:** `scenario.a_receiver_that_stays_on_the_local_network` failed once for the Python peer on 2026-12-14, before these reports. The kit ran 8 checks at once then, on a computer that was also busy. The check passed alone, and the published run has it as passed. The cause is not found yet.
 
-**Known:** `scenario.a_sender_that_tells_nothing_new_gets_none` failed for the command in two full runs on 2026-12-15, while another build ran on the same computer. It passed in each of four runs alone. The published run has it as failed. The cause is not found yet.
+**Known:** `scenario.a_sender_that_tells_nothing_new_gets_none` failed for the command in two full runs on 2026-12-15, while another build ran on the same computer. It passed in each of four runs alone, and the published run has it as passed. The cause is not found yet.
 
 Each JSON file has the [format of the kit's report](../schema/conformance-report-v1.schema.json). Two things are different from what the kit prints. The time of each check is left out. A failed check does not repeat what the peer said, because that text can hold paths or ids, and `next_command` shows it to you.
 
@@ -69,11 +69,11 @@ Each JSON file has the [format of the kit's report](../schema/conformance-report
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `12bc9665f533`. Commit `8de6e5b7f187`, Windows 11, 2026-12-15.
+Kit 1.1.0, rules 2.0-draft.1, contract `12bc9665f533`. Commit `1bedf93a6bf6`, Windows 11, 2026-12-15.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **fail** | 716 | 1 | 22 | 83 | 1 | 7 | 10 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 717 | 0 | 22 | 84 | 0 | 7 | 10 |
 | [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 739 | 0 | 0 | 91 | 0 | 0 | 10 |
 | [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 259 | 1 | 83 | 39 | 1 | 12 | 5 |
 | [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 130 | 55 | 1 | 17 | 9 |
@@ -82,7 +82,6 @@ Kit 1.1.0, rules 2.0-draft.1, contract `12bc9665f533`. Commit `8de6e5b7f187`, Wi
 
 | Rule | What it says | Level | Result | Checks passed | Why |
 | --- | --- | --- | --- | --- | --- |
-| `control.told_hashing` | A receiver waits for a sender that hashes as long as its progress shows more, and no longer | mandatory | **fail** | 1 of 2 | `scenario.a_sender_that_tells_nothing_new_gets_none` |
 | `hello.meeting` | In a meeting by code the initiator leaves its labels out too | optional | **unsupported** | 0 of 1 | `peerdrop send` has no meeting by code, so it always names itself |
 | `answer.some_items` | The person can take some items and leave others | optional | **unsupported** | 0 of 1 | `peerdrop approve` takes an offer as a whole |
 | `pause.items` | pause stops items and keeps what arrived. cancel can name items | optional, announced | **unsupported** | 27 of 28 | `peerdrop send` gives a digest only to a file that it sent before |
