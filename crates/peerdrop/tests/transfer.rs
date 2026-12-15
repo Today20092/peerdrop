@@ -375,6 +375,40 @@ async fn cancelling_stops_what_is_not_saved_and_keeps_what_is() {
     }
 }
 
+#[tokio::test]
+async fn a_cancel_that_comes_after_the_reset_it_caused_still_cancels() {
+    let mut receiver = Receiver::start(true).await;
+    let sender = node(None).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let whole = noise(1_000_000);
+    let mut raw = Raw::dial(&sender, &link).await;
+    raw.greet(&capability::ALL).await;
+    let items = vec![file("1", "big", Some(whole.len() as u64))];
+    raw.say(Message::Offer(offer("t1", "d", items))).await;
+    assert!(matches!(raw.hear().await, Some(Message::Accept { .. })));
+    let mut stream = raw.conn.open_uni().await.unwrap();
+    stream
+        .write_all(&stream_of("t1", "1", &whole, 0)[..300_000])
+        .await
+        .unwrap();
+    let inbox = receiver.host.inbox.clone();
+    until("the part is on disk", || !partials(&inbox).is_empty()).await;
+    // Streams have no order between them: the reset comes first (cancel rule 7).
+    stream.reset(0u32.into()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let cancel = Message::Cancel {
+        transfer_id: "t1".into(),
+        reason: Some("user_cancelled".into()),
+    };
+    raw.say(cancel).await;
+    let Some(Message::Complete { items, .. }) = raw.hear().await else {
+        panic!("no results");
+    };
+    assert_eq!(items[0].status, Status::Cancelled, "{items:?}");
+    assert!(receiver.report().await.cancelled);
+    until("no partial stays", || partials(&inbox).is_empty()).await;
+}
+
 /// Saves nothing, and takes its last step only when it is let.
 struct Slow {
     reached: watch::Sender<bool>,
