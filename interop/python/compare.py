@@ -21,22 +21,29 @@ def load(folder) -> dict:
     return out
 
 
+def worse(b, h) -> bool:
+    """A pass that is no longer one, or a failure that is new. Nothing else counts as a pass."""
+    return b == "pass" and h != "pass" or h == "fail" and b != "fail"
+
+
 def compare(base, head) -> dict:
     alerts = []
-    for (name, role), was in base.items():
-        now = head.get((name, role), {"checks": []})
-        before = {c["test_id"]: c["status"] for c in was["checks"]}
-        after = {c["test_id"]: c["status"] for c in now["checks"]}
-        for id in before.keys() | after.keys():
-            b, h = before.get(id, "missing"), after.get(id, "missing")
-            if b == "pass" and h != "pass":
-                alerts.append({"report": name, "role": role, "check": id, "base": b, "head": h})
+    for key in base.keys() | head.keys():
+        name, role = key
+        was, now = base.get(key, {"checks": [], "rules": []}), head.get(key, {"checks": [], "rules": []})
+        for kind, field, id_of in (("rule", "rules", "id"), ("check", "checks", "test_id")):
+            before = {x[id_of]: x["status"] for x in was[field]}
+            after = {x[id_of]: x["status"] for x in now[field]}
+            for id in sorted(before.keys() | after.keys()):
+                b, h = before.get(id, "missing"), after.get(id, "missing")
+                if worse(b, h):
+                    alerts.append({"report": name, "role": role, kind: id, "base": b, "head": h})
     return {"evidence_version": 1, "alert": bool(alerts), "alerts": alerts}
 
 
 def summary(evidence) -> str:
     out = ["## Compatibility against the base revision", ""]
-    out += [f"- `{a['report']}` ({a['role']}): `{a['check']}` {a['base']} → {a['head']}" for a in evidence["alerts"]]
+    out += [f"- `{a['report']}` ({a['role']}): `{a.get('rule') or a['check']}` {a['base']} → {a['head']}" for a in evidence["alerts"]]
     return "\n".join(out) + "\n"
 
 

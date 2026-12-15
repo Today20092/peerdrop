@@ -53,3 +53,12 @@ def test_a_removed_passing_check_raises_the_alert(tmp_path):
     assert code == 1 and evidence["alert"]
     assert {"report": "py", "role": "full-peer", "check": "a.two", "base": "pass", "head": "missing"} in evidence["alerts"]
     assert "a.two" in summary
+
+
+def test_a_new_failure_raises_the_alert(tmp_path):
+    base = {"cli": report("agent-cli", checks={"a.one": "pass"}, rules={"r.one": "pass"})}
+    head = {"cli": report("agent-cli", checks={"a.one": "pass", "a.new": "fail"}, rules={"r.one": "fail"})}
+    code, evidence, summary = run(tmp_path, base, head)
+    assert code == 1
+    assert {"report": "cli", "role": "agent-cli", "check": "a.new", "base": "missing", "head": "fail"} in evidence["alerts"]
+    assert {"report": "cli", "role": "agent-cli", "rule": "r.one", "base": "pass", "head": "fail"} in evidence["alerts"]
