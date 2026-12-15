@@ -139,7 +139,9 @@ fn cut_manifest(token: bool) -> Value {
     let base = scenarios.iter().find(name).unwrap()["steps"]
         .as_array()
         .unwrap();
-    let mut steps: Vec<Value> = [&base[..10], &base[11..16]].concat();
+    // The scenario crashes in place of the hang-up.
+    let hang_up = [json!({"on": "a", "hang_up": true})];
+    let mut steps: Vec<Value> = [&base[..9], &hang_up, &base[10..15]].concat();
     let mut setup = json!({});
     if token {
         setup = json!({"tokens": {"token": {"grant": "push", "target": "in"}}});
@@ -641,9 +643,12 @@ impl Script {
                     self.receiver().remembered() >= self.files().len()
                 })
                 .await;
-                self.wires.clear();
                 let receiver = self.receiver.take().unwrap();
-                self.receiver = Some(receiver.restart().await);
+                let restarted = receiver.restart().await;
+                // Only now: a receiver that saw its connections end first
+                // would write down how they ended, which a crash does not.
+                self.wires.clear();
+                self.receiver = Some(restarted);
             }
             "start" => self.start(with).await,
             // The report that follows waits longer than that.

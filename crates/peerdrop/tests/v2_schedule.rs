@@ -69,14 +69,14 @@ async fn a_small_file_does_not_wait_behind_four_large_ones() {
 
 /// Two streams share one rate, and a rate so slow that a whole chunk would
 /// take longer than the receiver's patience still arrives.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 async fn a_capped_rate_holds_over_every_stream_and_times_nothing_out() {
-    // The receiver gives up after 2 s without a byte. Each file is one chunk,
-    // which takes 4 s at this rate.
+    // The receiver gives up after 5 s without a byte. Each file is one chunk,
+    // which takes 8 s at this rate. 2 s was too tight for GitHub's Windows.
     // SAFETY: nextest runs each test in its own process, and this one sets it
     // before it starts a thread or reads it.
-    unsafe { std::env::set_var("PEERDROP_TEST_SILENCE", "2") };
-    const RATE: u64 = 32 << 10;
+    unsafe { std::env::set_var("PEERDROP_TEST_SILENCE", "5") };
+    const RATE: u64 = 16 << 10;
     let mut receiver = Receiver::start(true).await;
     let sender = node(None).await;
     let link = on_the_lan(receiver.link(Mode::Push, None).await);
@@ -97,9 +97,9 @@ async fn a_capped_rate_holds_over_every_stream_and_times_nothing_out() {
         "{report:?}"
     );
     assert!(report.error.is_none(), "{report:?}");
-    // 256 KiB is 8 s at the rate. The first piece of 8 KiB goes at once.
+    // 256 KiB is 16 s at the rate. The first piece of 4 KiB goes at once.
     let rate = f64::from(256 << 10) / took;
-    assert!(took >= 7.75, "{took} s");
+    assert!(took >= 15.75, "{took} s");
     assert!(rate >= 0.8 * RATE as f64, "{rate} bytes/s");
     assert_eq!(receiver.report().await.items.len(), 2);
     sender.close().await;
