@@ -157,7 +157,10 @@ def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, 
             # The range that holds group 24 stops in the middle, and nothing follows it.
             half = {"group": 24, "times": 1, "cut": 4 * GROUP, "hold": True}
             await sender.send_ranges("a", {"transfer_id": TRANSFER, "item": "1", "content": BIG, "change": half})
-            await asyncio.sleep(0.5)
+            # shortcut: the page tells nobody when it has stored a group, so this waits long enough
+            # for a slow runner (0.5 s was too short on GitHub's Windows); add a call for it if it
+            # fails again.
+            await asyncio.sleep(3)
             before = sender.asked()
 
             await reload(peer)
