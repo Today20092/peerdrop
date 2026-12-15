@@ -282,3 +282,78 @@ def test_good_pages_count_though_a_later_one_is_broken():
             await send.statuses(Says(page(1)), "d")
 
     run(go())
+
+
+class Stuck:
+    """A file that gives its first `part` bytes, and then waits until `go` is set."""
+
+    def __init__(self, file, part, go):
+        self.file, self.left, self.go = file, part, go
+
+    def read(self, n=-1):
+        if self.left <= 0:
+            self.go.wait(30)
+            return b""
+        data = self.file.read(min(n, self.left) if n >= 0 else self.left)
+        self.left -= len(data)
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self.file, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.file.close()
+
+
+@pytest.mark.parametrize("policy, ends", [("direct_only", "paused"), ("private_only", "not_delivered")])
+def test_a_lost_path_pauses_or_closes_and_the_file_goes_on(tmp_path, monkeypatch, policy, ends):
+    """§5.2 step 3. The sender sees its paths as relays. Under `direct_only` control may stay
+    there, so it pauses with `route_policy`; under `private_only` it may not, so it closes. Both
+    have `pause`. The partial file stays, and a retry on a path that both allow finishes it."""
+    import threading
+
+    part, size = 1 << 20, 3 << 20
+    lost_to, release = [None], threading.Event()  # the receiver, once its paths look lost
+    kinds, offering = route._kinds, send.offering
+
+    async def stuck(*args, **kw):
+        sending = await offering(*args, **kw)
+        for id, opener in list(sending.sources.items()):
+            sending.sources[id] = lambda opener=opener: Stuck(opener(), part, release)
+        return sending
+
+    def seen(conn):
+        if lost_to[0] and conn.remote_id().to_bytes().hex() == lost_to[0]:
+            return ["public_relay"] * len(conn.paths())
+        return kinds(conn)
+
+    monkeypatch.setattr(route, "_kinds", seen)
+
+    async def lose_the_path(receiver):
+        while not any(f.stat().st_size >= part for f in (tmp_path / "in").rglob("*") if f.is_file()):
+            await asyncio.sleep(0.01)
+        lost_to[0] = receiver.id
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            await both.b.endpoint.close()
+            both.b = await Peer.open(tmp_path / "b", route_policy=policy)
+            data = os.urandom(size)
+            (tmp_path / "src" / "big").write_bytes(data)
+            monkeypatch.setattr(send, "offering", stuck)
+            first, _ = await asyncio.gather(both.push("big"), lose_the_path(both.a))
+            assert first == {"big": ends}
+            assert any((tmp_path / "in").rglob("*")), "what arrived is kept"
+            release.set()
+            lost_to[0] = None
+            monkeypatch.setattr(send, "offering", offering)
+            assert await both.push("big") == {"big": "saved"}
+            assert (tmp_path / "in" / "big").read_bytes() == data
+
+    try:
+        run(go())
+    finally:
+        release.set()

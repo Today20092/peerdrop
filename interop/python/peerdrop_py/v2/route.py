@@ -107,5 +107,7 @@ async def lost(conn, allowed, pause=None):
             from .pause import Stop
 
             wishes.add(Stop("pause", reason="route_policy"))
-            await asyncio.Future()  # the transfer's ordinary pause path takes over
+            # The transfer's ordinary pause path takes over, until control may not stay either.
+            while not (now := _kinds(conn)) or any(map(routes.control_on, now)) or conn.close_reason() is not None:
+                await asyncio.sleep(0.1)
     conn.close(0, b"")

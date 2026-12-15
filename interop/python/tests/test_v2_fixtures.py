@@ -573,3 +573,37 @@ def test_only_growing_numbers_within_the_item_count():
         told.hear({"items": [{"id": id, "phase": "verifying_existing", "bytes_verified": verified}]})
         totals.append(told.total)
     assert totals == [4, 4, 4, 10, 10, 10]
+
+
+def test_a_paused_connection_closes_once_control_may_not_stay_either():
+    """§5.2 step 3: the pause goes on the control path. Once that is gone too, nothing waits."""
+    relay = [SimpleNamespace(remote_addr="relay", is_ip=False)]
+    wished, control = [], [True]
+
+    class Conn:
+        closed = None
+
+        def paths(self):
+            return relay
+
+        def close_reason(self):
+            return self.closed
+
+        def close(self, code, reason):
+            self.closed = code
+
+    routes = SimpleNamespace(control_on=lambda path: control[0])
+    wishes = SimpleNamespace(add=wished.append)
+
+    async def go():
+        conn = Conn()
+        watching = asyncio.create_task(route.lost(conn, lambda path: False, (routes, wishes)))
+        while not wished:
+            await asyncio.sleep(0.01)
+        assert [w.halt for w in wished] == ["pause"] and conn.closed is None
+        control[0] = False
+        async with asyncio.timeout(1):
+            await watching
+        assert conn.closed == 0
+
+    asyncio.run(go())
