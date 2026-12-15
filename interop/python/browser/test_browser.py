@@ -24,7 +24,7 @@ from peerdrop_py import rules
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.identity import fingerprint
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 GROUP = 16384
 BIG = {"pattern": 40 * GROUP + 5}
@@ -109,7 +109,7 @@ class Sender(Run):
         asked = await self.page.until(lambda e: e["event"] == "asked")
         expected = fingerprint(asked["peer"])
         card = self.page.page.locator(f"#question-{asked['question']}")
-        await card.get_by_text(f"Sender fingerprint: {expected}", exact=True).wait_for(timeout=5000)
+        await card.get_by_text(f"Sender fingerprint: {expected}.", exact=True).wait_for(timeout=5000)
         await self.page.answer(asked["question"], yes)
         return await self.hear(on)
 
@@ -471,6 +471,50 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
                 say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}]),
             )  # fmt: skip
             await page.get_by_text("Sending 1 file: 1 file delivered.").wait_for()
+
+    asyncio.run(go())
+
+
+# --- The question ---
+
+
+@browsers()
+def test_the_question_works_with_a_keyboard_and_names_the_sender_key(kind, site, relay, tmp_path):
+    """What a screen reader hears of it, and a person who uses no mouse."""
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            page = peer.page
+            await sender.hello()
+            await sender.play(offer(file("a.txt"), file("b.txt", id="2")))
+            # Worked out by the Python peer, from the key alone.
+            known = f"Sender fingerprint: {fingerprint(await sender.id_of('a'))}."
+            card = page.get_by_role("listitem", name="Someone wants to send you 2 files")
+            await expect(card).to_be_visible()
+            await expect(card.get_by_text(known, exact=True)).to_be_visible()
+            receive = card.get_by_role("button", name="Receive", exact=True)
+            # Also heard by one who goes straight to the button.
+            await expect(receive).to_have_accessible_description(known)
+            await expect(card.get_by_role("button", name="Decline", exact=True)).to_have_accessible_description(known)
+            for name in ("a.txt (5 bytes)", "b.txt (5 bytes)"):
+                await expect(card.get_by_role("checkbox", name=name)).to_be_checked()
+
+            # Only the keyboard: the first stop is the question, then its parts in order.
+            await page.locator("body").focus()
+            stops = []
+            for _ in range(4):
+                await page.keyboard.press("Tab")
+                stops.append(await page.evaluate("document.activeElement.closest('label')?.textContent ?? document.activeElement.textContent"))
+                if stops[-1] == "b.txt (5 bytes)":
+                    await page.keyboard.press("Space")
+            assert stops == ["a.txt (5 bytes)", "b.txt (5 bytes)", "Receive", "Decline"]
+            await page.keyboard.press("Shift+Tab")
+            await expect(receive).to_be_focused()
+            await page.keyboard.press("Enter")
+            accept = await sender.hear("a")
+            assert [item["id"] for item in accept["items"]] == ["1"], accept
+            # The question is gone, and the focus went where the transfer is shown.
+            await expect(page.locator("#transfers-title")).to_be_focused()
 
     asyncio.run(go())
 
