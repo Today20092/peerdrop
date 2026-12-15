@@ -35,6 +35,38 @@ pub const CONNECT: Duration = Duration::from_secs(30);
 pub const WRONG_CODE: &str =
     "that code is wrong, or it was used, tried too often or is over; ask for a new one";
 
+/// The PeerDrop version a transfer speaks. Kept and shown as its number.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(from = "u8", into = "u8")]
+pub enum Protocol {
+    V1 = 1,
+    V2 = 2,
+}
+
+impl From<u8> for Protocol {
+    /// What is not 2 has always been taken for 1.
+    fn from(number: u8) -> Self {
+        match number {
+            2 => Self::V2,
+            _ => Self::V1,
+        }
+    }
+}
+
+impl From<Protocol> for u8 {
+    fn from(protocol: Protocol) -> Self {
+        protocol as u8
+    }
+}
+
+/// `--protocol`, read as its number.
+pub fn protocol() -> impl clap::builder::TypedValueParser<Value = Protocol> {
+    use clap::builder::TypedValueParser;
+    clap::value_parser!(u8).range(1..=2).map(Protocol::from)
+}
+
 /// How long and how often to try. The same for every transfer.
 #[derive(Debug, Clone, clap::Args)]
 pub struct Trying {
@@ -94,8 +126,8 @@ pub struct SendArgs {
     pub network: Network,
     /// The PeerDrop version to speak. Without it the link says which, or the
     /// peer itself if it is nearby
-    #[arg(long, value_parser = clap::value_parser!(u8).range(1..=2))]
-    pub protocol: Option<u8>,
+    #[arg(long, value_parser = protocol())]
+    pub protocol: Option<Protocol>,
     /// Send no faster than this many bytes per second, over all files at
     /// once, for example 500K, 2M or 1G (K is 1024)
     #[arg(long, value_parser = crate::rate, value_name = "RATE")]
@@ -141,18 +173,18 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
     let code = typed.map(read_code).transpose()?;
     let (link, version) = match (to, &code) {
         (Some(to), _) => read_link(to)?,
-        (None, Some(code)) => (find_code(code, &args.network).await?, Some(2)),
+        (None, Some(code)) => (find_code(code, &args.network).await?, Some(Protocol::V2)),
         (None, None) => unreachable!("clap asks for one of them"),
     };
     // A paired device is named by its id, and knows this machine by its own.
     let paired = code.is_none()
         && version.is_none()
-        && args.protocol != Some(1)
+        && args.protocol != Some(Protocol::V1)
         && home.state()?.paired(&link.peer)?.is_some();
     let mut seen = Vec::new();
     let protocol = match code {
-        Some(_) => 2,
-        None if paired => 2,
+        Some(_) => Protocol::V2,
+        None if paired => Protocol::V2,
         None => match args.protocol.or(version) {
             Some(protocol) => protocol,
             None => match earlier_version(home, args.id.as_deref())? {
@@ -173,8 +205,8 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
         Some(name) => {
             let stdin = Box::pin(tokio::io::stdin());
             Some(vec![match protocol {
-                2 => v2::from_reader(name, stdin),
-                _ => from_reader(name, stdin).map_err(nothing)?,
+                Protocol::V2 => v2::from_reader(name, stdin),
+                Protocol::V1 => from_reader(name, stdin).map_err(nothing)?,
             }])
         }
         None => None,
@@ -253,17 +285,17 @@ async fn looker(network: &Network) -> Result<Node> {
 }
 
 /// The version that transfer `id` began with: each has deliveries of its own.
-fn earlier_version(home: &Home, id: Option<&str>) -> Result<Option<u8>> {
+fn earlier_version(home: &Home, id: Option<&str>) -> Result<Option<Protocol>> {
     let Some(id) = id else { return Ok(None) };
     Ok(home.load(id)?.map(|earlier| earlier.protocol))
 }
 
 /// The version that peer `id` speaks, as it says on this network, and where it
 /// was seen. Version 1 if it is not seen in time.
-async fn version_of(id: &str, network: &Network) -> (u8, Vec<SocketAddr>) {
+async fn version_of(id: &str, network: &Network) -> (Protocol, Vec<SocketAddr>) {
     use n0_future::StreamExt;
     let Ok(node) = looker(network).await else {
-        return (1, Vec::new());
+        return (Protocol::V1, Vec::new());
     };
     let look = async {
         let nearby = node.nearby(false).ok()?;
@@ -288,8 +320,9 @@ async fn version_of(id: &str, network: &Network) -> (u8, Vec<SocketAddr>) {
     node.close().await;
     match seen {
         // A later version comes with those before it.
-        Ok(Some((version, at))) => (version.min(2) as u8, at),
-        _ => (1, Vec::new()),
+        Ok(Some((version, at))) if version >= 2 => (Protocol::V2, at),
+        Ok(Some((_, at))) => (Protocol::V1, at),
+        _ => (Protocol::V1, Vec::new()),
     }
 }
 
@@ -305,7 +338,7 @@ pub async fn find_code(code: &v2::Code, network: &Network) -> Result<Link> {
 pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
     args.network.check()?;
     let (link, protocol) = read_link(&args.from)?;
-    let protocol = protocol.unwrap_or(1);
+    let protocol = protocol.unwrap_or(Protocol::V1);
     if link.mode != Mode::Pull {
         let wrong =
             "that link is not one to fetch from; ask for one made with `token create --share`";
@@ -386,7 +419,7 @@ pub async fn check(home: &Home, id: &str) -> Result<Reply> {
         // This side is the receiver: it knows by itself.
         return Ok(reply(Exit::Partial, "not_arrived").next(again));
     }
-    let answer = if record.protocol == 2 {
+    let answer = if record.protocol == Protocol::V2 {
         // Without the code of a meeting, as that works once: only this peer's
         // own identity counts here.
         let mut peer = Peer::start(&record).await?;
@@ -737,7 +770,7 @@ async fn run_send(
     seen: Vec<SocketAddr>,
 ) -> Result<Reply> {
     let id = record.id.clone();
-    let v2 = record.protocol == 2;
+    let v2 = record.protocol == Protocol::V2;
 
     let canceller = Canceller::default();
     let attempts = if once.is_some() { 1 } else { trying.attempts };
@@ -983,7 +1016,9 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     let folder = Arc::new(Folder::open(&into, options)?);
     let state = home.state()?;
     let canceller = Canceller::default();
-    let items: Arc<Items> = Arc::new(Mutex::new((record.protocol == 2).then(HashMap::new)));
+    let items: Arc<Items> = Arc::new(Mutex::new(
+        (record.protocol == Protocol::V2).then(HashMap::new),
+    ));
     // What the offer said, for the record, and where its files went.
     let offered: Arc<Mutex<Option<(String, FolderDelivery)>>> = Arc::default();
     let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
@@ -1022,7 +1057,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
             };
             let token = peer.link.token.as_ref();
             let got = async {
-                if record.protocol == 2 {
+                if record.protocol == Protocol::V2 {
                     let session = peer.dial_v2().await?;
                     let choose = |offer: Incoming| -> BoxFuture<v2::Chosen> {
                         Box::pin(async move { choose(&offer.delivery_id, offer.items) })
@@ -1165,7 +1200,7 @@ fn finish(home: &Home, record: &mut Record, reply: Reply, trace: &Trace) -> Resu
         _ => reply,
     };
     let reply = reply.with("id", id.as_str());
-    let reply = reply.with("protocol", record.protocol);
+    let reply = reply.with("protocol", u8::from(record.protocol));
     trace.reply("ended", &reply);
     home.save(record)?;
     Ok(reply)
@@ -1304,16 +1339,16 @@ fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<LeftOut>)> {
     let mut skipped = Vec::new();
     if !record.paths.is_empty() {
         let found = match record.protocol {
-            2 => v2::from_paths(&record.paths),
-            _ => from_paths(&record.paths),
+            Protocol::V2 => v2::from_paths(&record.paths),
+            Protocol::V1 => from_paths(&record.paths),
         };
         let found = found.map_err(nothing)?;
         (items, skipped) = (found.items, found.skipped);
     }
     if let Some(text) = &record.text {
         items.push(match record.protocol {
-            2 => v2::from_text(text),
-            _ => from_text(text)?,
+            Protocol::V2 => v2::from_text(text),
+            Protocol::V1 => from_text(text)?,
         });
     }
     Ok((items, skipped))

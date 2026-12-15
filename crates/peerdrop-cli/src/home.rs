@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::reply::{Exit, Reply, Result};
-use crate::transfer::{SAVED, lock};
+use crate::transfer::{Protocol, SAVED, lock};
 
 /// How often a process looks for word from another one.
 pub const POLL: Duration = Duration::from_millis(300);
@@ -39,7 +39,7 @@ pub struct Record {
     pub network: Network,
     /// The PeerDrop version it goes by.
     #[serde(default = "version_1")]
-    pub protocol: u8,
+    pub protocol: Protocol,
     /// The identity it was sent with: the receiver ties the delivery to it.
     pub key: String,
     /// Whether it goes to a paired device, which knows this machine's own key.
@@ -82,8 +82,8 @@ impl Record {
     }
 }
 
-fn version_1() -> u8 {
-    1
+fn version_1() -> Protocol {
+    Protocol::V1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -595,9 +595,9 @@ pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Resul
 }
 
 /// A link of v1, or also one of v2 where that is what the transfer speaks.
-pub fn parse_link(text: &str, protocol: u8) -> std::result::Result<Link, BadLink> {
+pub fn parse_link(text: &str, protocol: Protocol) -> std::result::Result<Link, BadLink> {
     match Link::parse(text) {
-        Err(BadLink::Version) if protocol == 2 => v2::link::parse(text),
+        Err(BadLink::Version) if protocol == Protocol::V2 => v2::link::parse(text),
         read => read,
     }
 }
@@ -605,12 +605,12 @@ pub fn parse_link(text: &str, protocol: u8) -> std::result::Result<Link, BadLink
 /// Reads a link: from a file, from stdin (`-`), or given as it is if it holds
 /// no secret. Others can read a command line, so a secret there is refused.
 /// Also says which version it is of; a peer's id alone is of none.
-pub fn read_link(from: &str) -> Result<(Link, Option<u8>)> {
+pub fn read_link(from: &str) -> Result<(Link, Option<Protocol>)> {
     let from = from.trim();
     let damaged = |e: BadLink| Reply::fail(Exit::Usage, "link_damaged", e.to_string());
     let parse = |text: &str| match Link::parse(text) {
-        Err(BadLink::Version) => v2::link::parse(text).map(|link| (link, Some(2))),
-        read => read.map(|link| (link, Some(1))),
+        Err(BadLink::Version) => v2::link::parse(text).map(|link| (link, Some(Protocol::V2))),
+        read => read.map(|link| (link, Some(Protocol::V1))),
     };
     if from.starts_with("peerdrop:") {
         let (link, version) = parse(from).map_err(damaged)?;
@@ -646,10 +646,10 @@ pub fn read_link(from: &str) -> Result<(Link, Option<u8>)> {
 }
 
 /// A link's text as `protocol` writes it, secret included.
-pub fn write_link(link: &Link, protocol: u8) -> String {
+pub fn write_link(link: &Link, protocol: Protocol) -> String {
     match protocol {
-        2 => v2::link::expose(link),
-        _ => link.expose(),
+        Protocol::V2 => v2::link::expose(link),
+        Protocol::V1 => link.expose(),
     }
 }
 

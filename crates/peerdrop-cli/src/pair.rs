@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use crate::home::{Home, Network, POLL, now_ms, read_code, read_link, write_link};
 use crate::reply::{Exit, Reply, Result};
 use crate::serve::{CODE, already_serving, question, say};
-use crate::transfer::{CONNECT, WRONG_CODE, find_code, profile};
+use crate::transfer::{CONNECT, Protocol, WRONG_CODE, find_code, profile};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum PairCommand {
@@ -146,7 +146,7 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
         pair_as,
         tell,
     });
-    let ready = json!({ "peer": link.peer, "link": write_link(&link, 2) });
+    let ready = json!({ "peer": link.peer, "link": write_link(&link, Protocol::V2) });
     say("ready", &Reply::ok(ready));
     let shown = json!({ "code": code.expose(), "expires_in_s": CODE.as_secs() });
     say("code", &Reply::ok(shown));

@@ -142,7 +142,7 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
             facts.extend([
                 ("transfer", n.into()),
                 ("kind", kind(record.kind).into()),
-                ("protocol", u64::from(record.protocol).into()),
+                ("protocol", u64::from(u8::from(record.protocol)).into()),
                 ("outcome", outcome.into()),
                 ("paired", record.paired.into()),
                 ("items", record.files.len().into()),

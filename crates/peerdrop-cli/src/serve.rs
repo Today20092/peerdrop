@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use crate::home::{Home, Items, Network, POLL, Pending, Serving, write_link};
 use crate::reply::{Exit, Reply, Result};
 use crate::trace::Trace;
-use crate::transfer::{lock, profile, received_reply, saved, sent_reply};
+use crate::transfer::{Protocol, lock, profile, received_reply, saved, sent_reply};
 
 /// The time a person has to answer an offer.
 const ANSWER: Duration = Duration::from_secs(270);
@@ -212,7 +212,7 @@ async fn moved(home: &Home, node: &Node, host: &CliHost) {
 fn ready(link: &Link, host: &CliHost) -> Result<()> {
     let ready = json!({
         "peer": link.peer,
-        "link": write_link(link, 2),
+        "link": write_link(link, Protocol::V2),
         "tokens": host.state.tokens()?.len(),
     });
     say("ready", &Reply::ok(ready));
