@@ -338,10 +338,13 @@ impl Receiver {
         self.host.dead.store(true, Ordering::SeqCst);
         self.task.abort();
         self.node.close().await;
-        // Each connection runs in a task of its own, which that does not stop.
-        // A dead process writes nothing more, so these have to end first.
+        // The v2 sessions it was given keep the state too.
+        self.host.sessions.lock().unwrap().clear();
+        // Each connection runs in a task of its own, which that does not stop,
+        // and a file may still be on its way to its name in a thread. A dead
+        // process writes nothing more, so these have to end first.
         until("the old connections end", || {
-            Arc::strong_count(&self.host) == 1
+            Arc::strong_count(&self.host) == 1 && Arc::strong_count(&self.host.state) == 1
         })
         .await;
         let (open, options) = (self.host.open, self.host.options.clone());
