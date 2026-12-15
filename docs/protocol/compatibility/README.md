@@ -8,7 +8,18 @@ These reports show what three version 2 peers of this repository do when the [ve
 | `peerdrop-py` | The [Python peer](../../../interop/python/README.md), written from the specification |
 | `clean-room-sender`, `clean-room-receiver` | The [client that a fresh agent built](../../../interop/clean-room/README.md) from the documents. It claims the two smallest roles, so it has two reports. Nobody maintains it |
 
-The [web page](../../../interop/web/README.md) has no report here. It needs a browser and a build for the web, which the one command below does not set up.
+The [web page](../../../interop/web/README.md) has two **partial** reports from Chromium 159.0.8154.6 on Windows.
+All 12 selected [durable storage checks](browser-durable.json) and all 8 [download checks](browser-handed_off.json) passed.
+Only the durable run covers recovery after a crash. Neither run establishes full browser conformance.
+To repeat them, build the page and relay as described in the [browser tests](../../../interop/python/browser/test_browser.py),
+then run `uv run --frozen pytest browser -k test_the_kit_finds_nothing_wrong` from `interop/python`.
+The command below refreshes only the four native reports. Check the browser reports against the same contract before publishing.
+
+The Python peer failed the edited-file receipt check in the full run. It passed on a
+[serial retry](peerdrop-py-retry.json) with three other checks that had varied between runs.
+The cause remains unresolved. The full verdict includes the original failure.
+The archived clean-room peer accepts both forms of progress together in both roles.
+Its files remain as submitted for the build trial.
 
 We made these reports ourselves, with our own kit. No outside party has checked them. The kit runs over loopback on one computer, so a report says nothing about real networks or other systems.
 
@@ -59,42 +70,38 @@ Each JSON file has the [format of the kit's report](../schema/conformance-report
 
 ## Results
 
-Kit 1.0.0, rules 2.0-draft.1, contract `9a8325318ef2`. Commit `228cc7566c6d`, Windows 11, 2026-12-14.
+Kit 1.1.0, rules 2.0-draft.1, contract `508756039b08`. Commit `b9af21e00074`, Windows 11, 2026-12-15.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 603 | 0 | 122 | 76 | 0 | 15 | 10 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **incomplete** | 722 | 0 | 3 | 90 | 0 | 1 | 10 |
-| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **pass** | 257 | 0 | 78 | 40 | 0 | 12 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **pass** | 362 | 0 | 129 | 56 | 0 | 17 | 9 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 713 | 0 | 19 | 84 | 0 | 7 | 10 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **fail** | 731 | 1 | 0 | 90 | 1 | 0 | 10 |
+| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 258 | 1 | 79 | 39 | 1 | 12 | 5 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 364 | 1 | 130 | 55 | 1 | 17 | 9 |
 
 ### What peerdrop-cli did not show
 
 | Rule | What it says | Level | Result | Checks passed | Why |
 | --- | --- | --- | --- | --- | --- |
 | `hello.meeting` | In a meeting by code the initiator leaves its labels out too | optional | **unsupported** | 0 of 1 | `peerdrop send` has no meeting by code, so it always names itself |
-| `hello.labels_shown` | Labels are shown apart from the identity, cut, and without control characters | optional | **unsupported** | 0 of 5 | the `peerdrop` command does not show how it computes a `labels` |
-| `route.pairs` | A session allows what both policies allow, for all 16 pairs | mandatory | **unsupported** | 0 of 16 | the `peerdrop` command does not show how it computes a `route` |
 | `answer.some_items` | The person can take some items and leave others | optional | **unsupported** | 0 of 1 | `peerdrop approve` takes an offer as a whole |
-| `manifest.digest` | snapshot_blake3 is the digest of the items in canonical order | optional, announced | **unsupported** | 0 of 2 | the `peerdrop` command does not show how it computes a `snapshot` |
-| `pause.items` | pause stops items and keeps what arrived. cancel can name items | optional, announced | **unsupported** | 26 of 27 | `peerdrop send` gives a digest only to a file that it sent before |
-| `ranges.bao` | Ranges of a file are checked against its digest before a byte is written | optional, announced | **unsupported** | 3 of 16 | `peerdrop send` gives a digest only to a file that it sent before |
+| `pause.items` | pause stops items and keeps what arrived. cancel can name items | optional, announced | **unsupported** | 27 of 28 | `peerdrop send` gives a digest only to a file that it sent before |
+| `ranges.bao` | Ranges of a file are checked against its digest before a byte is written | optional, announced | **unsupported** | 4 of 17 | `peerdrop send` gives a digest only to a file that it sent before |
 | `ranges.payload` | A range has the pre-order encoding with 16 KiB chunk groups, and ends where the range ends | optional, announced | **unsupported** | 9 of 11 | `peerdrop send` gives a digest only to a file that it sent before |
-| `identity.fingerprint` | A fingerprint that is shown is the one this document computes | mandatory | **unsupported** | 0 of 5 | the `peerdrop` command does not show how it computes a `fingerprint` |
-| `token.form` | A token is read exactly, and token_id comes from its secret | mandatory | **unsupported** | 0 of 9 | the `peerdrop` command does not show how it computes a `token` |
-| `token.proof` | Each operation has a fresh proof, bound to the session, both peers, the stream and the transfer | mandatory | **unsupported** | 8 of 14 | the `peerdrop` command does not show how it computes a `proof` |
 | `recovery.forgotten` | A kept part is not used once its delivery is forgotten | optional | **unsupported** | 0 of 1 | the `peerdrop` command forgets a delivery only with time |
 | `delivery.check` | delivery_check is answered with the stored results, only for the peer that sent them | mandatory | **unsupported** | 5 of 6 | the `peerdrop` command forgets a delivery only with time |
-| `link.read` | A link is read exactly, and a broken one is refused | mandatory | **unsupported** | 0 of 56 | the `peerdrop` command does not show how it computes a `link` |
-| `link.policy` | Only the hints that the route policy allows are used | mandatory | **unsupported** | 0 of 4 | the `peerdrop` command does not show how it computes a `link_hints` |
 
 ### What peerdrop-py did not show
 
 | Rule | What it says | Level | Result | Checks passed | Why |
 | --- | --- | --- | --- | --- | --- |
-| `token.limits` | Expiry, revoking, the bound peer, uses and bytes hold, also after a crash | mandatory | **unsupported** | 17 of 20 | peerdrop_py limits a token only by its uses and its time |
+| `delivery.no_second_copy` | A retry of a delivery saves no second copy, a saved file is proved again, and a changed item is a conflict | mandatory | **fail** | 6 of 7 | `scenario.an_edited_file_never_gets_the_old_receipt` |
 
 ### What clean-room-sender did not show
+
+| Rule | What it says | Level | Result | Checks passed | Why |
+| --- | --- | --- | --- | --- | --- |
+| `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 40 of 41 | `malformed.initiator.progress_with_both_forms` |
 
 It has no support for these optional capabilities, so their rules were not checked:
 
@@ -106,6 +113,10 @@ It has no support for these optional capabilities, so their rules were not check
 - `token`: `token.form`, `token.proof`, `token.storage`
 
 ### What clean-room-receiver did not show
+
+| Rule | What it says | Level | Result | Checks passed | Why |
+| --- | --- | --- | --- | --- | --- |
+| `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 46 of 47 | `malformed.acceptor.progress_with_both_forms` |
 
 It has no support for these optional capabilities, so their rules were not checked:
 
@@ -135,5 +146,5 @@ The kit cannot check these rules, or only a part of them. **No report here says 
 | `receive.reserve` | Offer two transfers at once that fit only alone to a receiver on a small drive: the second is declined. The kit cannot set how much a drive has left | by hand | by hand | – | by hand |
 | `receive.contained` | Swap a folder for a link during a transfer | by hand | by hand | – | by hand |
 | `receive.quarantine` | Read Zone.Identifier on Windows and com.apple.quarantine on macOS | by hand | by hand | – | by hand |
-| `link.policy` | Capture the traffic for a link with r, a and h hints | unsupported | rest by hand | rest by hand | rest by hand |
+| `link.policy` | Capture the traffic for a link with r, a and h hints | rest by hand | rest by hand | rest by hand | rest by hand |
 | `nearby.advertise` | Browse for `_peerdrop._udp.local.` and read its TXT record. `scripts/nearby-check.sh` finds `peerdrop` by it on a network without internet | rest by hand | rest by hand | – | rest by hand |

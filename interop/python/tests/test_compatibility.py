@@ -31,6 +31,14 @@ def test_browser_evidence_is_scoped_and_uses_the_same_contract(mode):
     assert not PRIVATE.search(json.dumps(report))
 
 
+def test_retry_is_separate_from_the_full_run():
+    retry = json.loads((OUT / "peerdrop-py-retry.json").read_text("utf-8"))
+    Draft202012Validator(REPORT).validate(retry)
+    assert retry["verdict"] == "partial" and retry["kit"] == stored()["peerdrop-py"]["kit"]
+    retry["kit"]["contract_blake3"] = ""
+    assert not PRIVATE.search(json.dumps(retry))
+
+
 def test_the_page_says_what_the_reports_say():
     page = (OUT / "README.md").read_text("utf-8")
     assert page == readme(stored())

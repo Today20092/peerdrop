@@ -1,0 +1,75 @@
+{
+ "report_version": 1,
+ "verdict": "partial",
+ "by_hand": [],
+ "role": "full-peer",
+ "summary": {
+  "pass": 4,
+  "fail": 0,
+  "unsupported": 0
+ },
+ "peer": {
+  "name": "peerdrop_py",
+  "version": "0.1.0",
+  "storage": "durable",
+  "capabilities": [
+   "bao_ranges",
+   "delivery",
+   "fetch",
+   "multi_transfer",
+   "paged_manifest",
+   "pause",
+   "token"
+  ],
+  "adapter": [
+   "python",
+   "interop/python/adapters/python_peer.py"
+  ],
+  "commit": "b9af21e000748023c03b0c617384aaad9f54a623"
+ },
+ "kit": {
+  "version": "1.1.0",
+  "matrix": "2.0-draft.1",
+  "contract_blake3": "508756039b081a496ecfa6185d706d189ef0886a92e7a7af94babb3313c0809a"
+ },
+ "environment": {
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "started": "2026-12-15T01:33:08Z"
+ },
+ "tools": {
+  "python": "3.14.0",
+  "iroh": "1.2.0",
+  "blake3": "1.0.12",
+  "jsonschema": "4.26.0"
+ },
+ "recovery": {
+  "eligible": false,
+  "saved_survives_a_crash": "not_run",
+  "partial_survives_a_crash": "not_run"
+ },
+ "rules": [],
+ "checks": [
+  {
+   "test_id": "scenario.an_edited_file_never_gets_the_old_receipt",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.a_cut_manifest_goes_on_in_other_pages",
+   "status": "pass",
+   "spec_section": "§6.5"
+  },
+  {
+   "test_id": "paths.refused_10",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.same_place_2",
+   "status": "pass",
+   "spec_section": "§6.3"
+  }
+ ]
+}

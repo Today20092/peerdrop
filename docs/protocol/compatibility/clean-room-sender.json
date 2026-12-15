@@ -1,11 +1,38 @@
 {
  "report_version": 1,
- "verdict": "pass",
+ "verdict": "fail",
+ "by_hand": [
+  {
+   "id": "route.fail_closed",
+   "spec_section": "§5.2",
+   "how": "Give the peer a relay that is not on its own list, and greet it with private_only. No peer of the kit has a relay"
+  },
+  {
+   "id": "route.before_dialling",
+   "spec_section": "§5.1",
+   "how": "Capture the traffic of a peer with each policy, from before it starts. `scripts/route-capture.sh` does it for `peerdrop`, and `scripts/network-change.sh` does it while a device leaves its network"
+  },
+  {
+   "id": "route.no_relayed_bytes",
+   "spec_section": "§5.1",
+   "how": "Capture the traffic while the direct path is blocked, as `scripts/route-capture.sh` does. A browser shows that it refuses the policy"
+  },
+  {
+   "id": "progress.rate",
+   "spec_section": "§6.6",
+   "how": "Count the progress messages of a long transfer"
+  },
+  {
+   "id": "link.policy",
+   "spec_section": "§10.1",
+   "how": "Capture the traffic for a link with r, a and h hints"
+  }
+ ],
  "role": "minimal-sender",
  "summary": {
-  "pass": 257,
-  "fail": 0,
-  "unsupported": 78
+  "pass": 258,
+  "fail": 1,
+  "unsupported": 79
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -21,18 +48,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "228cc7566c6d4f168e838b47f0976bee2ab7c48d"
+  "commit": "b9af21e000748023c03b0c617384aaad9f54a623"
  },
  "kit": {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "9a8325318ef26c332ffbad1787b41f7c21b67aa46fab82ce3a81e5d34a8839b7"
+  "contract_blake3": "508756039b081a496ecfa6185d706d189ef0886a92e7a7af94babb3313c0809a"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-14T23:42:15Z"
+  "started": "2026-12-15T01:34:47Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -93,7 +120,7 @@
    "id": "control.malformed",
    "spec_section": "§3.3",
    "level": "mandatory",
-   "status": "pass"
+   "status": "fail"
   },
   {
    "id": "control.sent_well",
@@ -673,6 +700,15 @@
  ],
  "checks": [
   {
+   "test_id": "malformed.initiator.progress_with_both_forms",
+   "status": "fail",
+   "spec_section": "§3.3",
+   "reason": "the peer did not do what the check expects",
+   "expected": "run next_command to see it",
+   "actual": "run next_command to see it",
+   "next_command": "uv run --frozen --project interop/python python interop/python/kit.py --role minimal-sender --only malformed.initiator.progress_with_both_forms -- uv run --frozen --project interop/clean-room/app python interop/clean-room/app/adapter.py"
+  },
+  {
    "test_id": "scenario.a_token_is_not_dropped_for_a_richer_peer",
    "status": "unsupported",
    "spec_section": "§4.4",
@@ -964,6 +1000,12 @@
    "test_id": "scenario.a_fetch_that_has_everything_says_so",
    "status": "unsupported",
    "spec_section": "§9.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_fetched_file_comes_in_ranges",
+   "status": "unsupported",
+   "spec_section": "§7.4",
    "reason": "the peer does not announce the capability that this is about"
   },
   {
@@ -1617,6 +1659,11 @@
   },
   {
    "test_id": "raw.initiator.an_integer_written_with_a_fraction",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.initiator.negative_zero",
    "status": "pass",
    "spec_section": "§3.2"
   },

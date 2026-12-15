@@ -1,11 +1,73 @@
 {
  "report_version": 1,
- "verdict": "incomplete",
+ "verdict": "fail",
+ "by_hand": [
+  {
+   "id": "route.fail_closed",
+   "spec_section": "§5.2",
+   "how": "Give the peer a relay that is not on its own list, and greet it with private_only. No peer of the kit has a relay"
+  },
+  {
+   "id": "route.before_dialling",
+   "spec_section": "§5.1",
+   "how": "Capture the traffic of a peer with each policy, from before it starts. `scripts/route-capture.sh` does it for `peerdrop`, and `scripts/network-change.sh` does it while a device leaves its network"
+  },
+  {
+   "id": "route.no_relayed_bytes",
+   "spec_section": "§5.1",
+   "how": "Capture the traffic while the direct path is blocked, as `scripts/route-capture.sh` does. A browser shows that it refuses the policy"
+  },
+  {
+   "id": "progress.rate",
+   "spec_section": "§6.6",
+   "how": "Count the progress messages of a long transfer"
+  },
+  {
+   "id": "result.saved",
+   "spec_section": "§6.8",
+   "how": "That the bytes outlast a loss of power needs a look at the code, or such a test"
+  },
+  {
+   "id": "result.no_names",
+   "spec_section": "§6.8",
+   "how": "Offer a name that is taken, and read every message"
+  },
+  {
+   "id": "token.storage",
+   "spec_section": "§8.2",
+   "how": "Read the file's permissions on each system"
+  },
+  {
+   "id": "receive.remote_strangers",
+   "spec_section": "§9.1",
+   "how": "Offer over a relay, a VPN or from a public address. `scripts/nearby-check.sh` does it for `peerdrop` over a VPN"
+  },
+  {
+   "id": "receive.reserve",
+   "spec_section": "§9.2",
+   "how": "Offer two transfers at once that fit only alone to a receiver on a small drive: the second is declined. The kit cannot set how much a drive has left"
+  },
+  {
+   "id": "receive.contained",
+   "spec_section": "§9.2",
+   "how": "Swap a folder for a link during a transfer"
+  },
+  {
+   "id": "receive.quarantine",
+   "spec_section": "§9.2.1",
+   "how": "Read Zone.Identifier on Windows and com.apple.quarantine on macOS"
+  },
+  {
+   "id": "link.policy",
+   "spec_section": "§10.1",
+   "how": "Capture the traffic for a link with r, a and h hints"
+  }
+ ],
  "role": "full-peer",
  "summary": {
-  "pass": 722,
-  "fail": 0,
-  "unsupported": 3
+  "pass": 731,
+  "fail": 1,
+  "unsupported": 0
  },
  "peer": {
   "name": "peerdrop_py",
@@ -24,18 +86,18 @@
    "python",
    "interop/python/adapters/python_peer.py"
   ],
-  "commit": "228cc7566c6d4f168e838b47f0976bee2ab7c48d"
+  "commit": "b9af21e000748023c03b0c617384aaad9f54a623"
  },
  "kit": {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "9a8325318ef26c332ffbad1787b41f7c21b67aa46fab82ce3a81e5d34a8839b7"
+  "contract_blake3": "508756039b081a496ecfa6185d706d189ef0886a92e7a7af94babb3313c0809a"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-14T23:39:10Z"
+  "started": "2026-12-15T01:31:03Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -522,8 +584,7 @@
    "id": "token.limits",
    "spec_section": "§8.4",
    "level": "mandatory",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "token.storage",
@@ -624,7 +685,7 @@
    "id": "delivery.no_second_copy",
    "spec_section": "§9.4",
    "level": "mandatory",
-   "status": "pass"
+   "status": "fail"
   },
   {
    "id": "delivery.one_at_a_time",
@@ -673,22 +734,13 @@
  ],
  "checks": [
   {
-   "test_id": "tokens.only_its_peer",
-   "status": "unsupported",
-   "spec_section": "§8.4",
-   "reason": "peerdrop_py limits a token only by its uses and its time"
-  },
-  {
-   "test_id": "tokens.only_the_first_peer",
-   "status": "unsupported",
-   "spec_section": "§8.4",
-   "reason": "peerdrop_py limits a token only by its uses and its time"
-  },
-  {
-   "test_id": "tokens.bytes",
-   "status": "unsupported",
-   "spec_section": "§8.4",
-   "reason": "peerdrop_py limits a token only by its uses and its time"
+   "test_id": "scenario.an_edited_file_never_gets_the_old_receipt",
+   "status": "fail",
+   "spec_section": "§9.4",
+   "reason": "the peer did not do what the check expects",
+   "expected": "run next_command to see it",
+   "actual": "run next_command to see it",
+   "next_command": "uv run --frozen --project interop/python python interop/python/kit.py --role full-peer --only scenario.an_edited_file_never_gets_the_old_receipt -- python interop/python/adapters/python_peer.py"
   },
   {
    "test_id": "scenario.a_file_arrives",
@@ -957,11 +1009,6 @@
   },
   {
    "test_id": "scenario.a_saved_file_is_proved_by_sending_it_all",
-   "status": "pass",
-   "spec_section": "§9.4"
-  },
-  {
-   "test_id": "scenario.an_edited_file_never_gets_the_old_receipt",
    "status": "pass",
    "spec_section": "§9.4"
   },
@@ -1856,6 +1903,11 @@
    "spec_section": "§6.5"
   },
   {
+   "test_id": "scenario.items_of_an_offer_in_pages_are_paused_and_cancelled",
+   "status": "pass",
+   "spec_section": "§6.7"
+  },
+  {
    "test_id": "scenario.a_retry_in_pages_names_every_item",
    "status": "pass",
    "spec_section": "§9.4"
@@ -2059,6 +2111,11 @@
    "test_id": "scenario.a_fetch_that_has_everything_says_so",
    "status": "pass",
    "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.a_fetched_file_comes_in_ranges",
+   "status": "pass",
+   "spec_section": "§7.4"
   },
   {
    "test_id": "scenario.an_answer_to_a_fetch_for_another_request",
@@ -2501,6 +2558,21 @@
    "spec_section": "§3.3"
   },
   {
+   "test_id": "malformed.acceptor.delivery_on_page_1",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.progress_with_both_forms",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.initiator.progress_with_both_forms",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
    "test_id": "malformed.acceptor.a_page_without_first_item",
    "status": "pass",
    "spec_section": "§3.3"
@@ -2762,6 +2834,16 @@
   },
   {
    "test_id": "raw.initiator.an_integer_written_with_a_fraction",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.negative_zero",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.initiator.negative_zero",
    "status": "pass",
    "spec_section": "§3.2"
   },
@@ -3784,6 +3866,21 @@
    "test_id": "recovery.a_partial_file_is_used_after_a_crash",
    "status": "pass",
    "spec_section": "§7.2"
+  },
+  {
+   "test_id": "tokens.only_its_peer",
+   "status": "pass",
+   "spec_section": "§8.4"
+  },
+  {
+   "test_id": "tokens.only_the_first_peer",
+   "status": "pass",
+   "spec_section": "§8.4"
+  },
+  {
+   "test_id": "tokens.bytes",
+   "status": "pass",
+   "spec_section": "§8.4"
   },
   {
    "test_id": "vector.link.valid_1",
