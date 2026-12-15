@@ -149,6 +149,12 @@ async fn main() {
     let args: Vec<String> = std::env::args().collect();
     // `cargo test` passes no `--bench`: a short run that checks the files arrive.
     let bench = args.iter().any(|a| a == "--bench");
+    // As `ttfb`: nextest lists nothing here, and a named test that is not this one skips it.
+    let named = args.iter().skip(1).find(|a| !a.starts_with('-'));
+    let other = !bench && named.is_some_and(|name| !"many".contains(name.as_str()));
+    if other || args.iter().any(|a| a == "--list") {
+        return;
+    }
     let files = arg(&args, "--files").unwrap_or(if bench { 10_000 } else { 200 });
     let rounds = arg(&args, "--rounds").unwrap_or(if bench { 3 } else { 1 });
     for round in 0..rounds {
