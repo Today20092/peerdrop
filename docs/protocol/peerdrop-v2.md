@@ -235,7 +235,7 @@ A minimal peer checks for these fields too. In `hello`, `challenge` and `max_con
 
 **A missing feature never weakens a request.** If an operation needs a token, a destination, confidentiality or a route policy and the peer cannot honour it, the caller MUST stop **before** it sends `offer` or `fetch`, and tell its user why. It MUST NOT send the operation without the requirement. A `decline` is no reason to try again without it either.
 
-**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person turns them on, and never change how a peer without them behaves. Message types of an experiment start with `x-` too, as does a field that it adds to a message of this document, and both need that capability to be negotiated. Fields inside an `x-` message need no such start. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know.
+**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person turns them on, and never change how a peer without them behaves. Message types of an experiment start with `x-` too, as does a field that it adds to a message of this document, and both need that capability to be negotiated. Fields inside an `x-` message need no such start. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know. A peer that does not implement an experiment applies the core rules to what it adds: it ignores an unknown field (§3.2), leaves out an item of an unknown kind (§6.1), and reads an unknown message `type` as malformed (§3.3). Only a peer that implements the experiment reads its fields and kinds as malformed when the capability is not negotiated (§4.3).
 
 ### 4.5 Limits
 
@@ -1283,7 +1283,7 @@ Two experiments that carry more than the bytes of a file. Each is separate, and 
 
 `x-target` is the text of the link, relative to the folder of `path`, with `/` between its parts. One longer than 4,096 characters (Unicode scalar values, as `maxLength` counts them) is malformed; one longer than effective `max_path_bytes` in UTF-8 bytes is refused (rule 1 below). An `x-symlink` item without `x-target`, or `x-target` on any other kind, is malformed. As everywhere, `null` in either field means the field is left out. Fields of files mean nothing on a link. Within an offer a link is like a file: a path that is also a folder of another item is the sender's mistake (§6.3). Neither field is part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
 
-Without the capability, these fields and this kind are malformed (§4.3).
+**Without the capability.** A peer that implements this experiment reads these fields and this kind as malformed when the capability is not negotiated (§4.3). A peer that does not implement it knows neither string, and the core rules decide: it ignores `x-exec` and `x-target` as unknown fields (§3.2 rule 3), and leaves an `x-symlink` item out as a kind it does not know (§6.1). It then saves the file without the bit and makes no link, which is why a sender sends neither to a peer that did not list the capability (§4.4).
 
 **When a receiver applies them.** Only when all three hold:
 
