@@ -143,6 +143,16 @@ Make a link to a folder of yours, as [above](#send-files-to-a-program), but add 
 
 A link to files you share goes in the same place, also with `--protocol 1`, and Waft fetches them.
 
+## Stay on this network
+
+With `--route-policy local_only` on both machines, PeerDrop uses no relay and no lookup, and connects only over the network that both devices are on. It does not go over a VPN, and it ignores devices that call from elsewhere. If the other device is not on this network, the transfer stops with `no_route`.
+
+What it cannot promise everywhere ([evidence](protocol/local-only-platforms.md)):
+
+- **macOS:** after the Mac leaves the network, some encrypted packets may go out by another way, such as a VPN, until PeerDrop notices: about a tenth of a second during a transfer. Linux and Windows send none.
+- **A VPN that looks like a network card** (TAP, ZeroTier) counts as this network.
+- **Finding devices nearby** goes out on the network that the system chooses for it, which may be a VPN that takes all traffic. Use a link if that matters.
+
 ## Use only your own servers
 
 By default PeerDrop finds devices and gets past routers with the public servers of [n0](https://n0.computer). With `--route-policy private_only` it never contacts those. Name your own instead, on both machines:
