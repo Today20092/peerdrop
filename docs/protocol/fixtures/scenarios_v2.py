@@ -644,13 +644,15 @@ acceptor("a_cancel_between_two_pages", "§6.7", meet(caps=PAGED), p[0], ack(0, 1
 
 FOUR = [A, B, C, E]
 CUT_LIST = [*meet(caps=PAGED), *(step for n, page in enumerate(paged(*FOUR)[:3]) for step in (page, ack(n, n + 1))), hang_up()]
+# The crash cuts it off: a stranger's pages go with a connection that ends first (#60).
+CRASHED = CUT_LIST[:-1]
 again, bigger = paged(*FOUR, t="t2", on="a2"), paged(*FOUR, size=2, t="t2", on="a2")
 ALL_FOUR = [
     *in_pages("accept", FOUR, [want("1", "2", "3", "4")], t="t2", on="a2"), *(stream(i, t="t2", on="a2") for i in "124"),
     *in_pages("complete", FOUR, [saved("1", "2", "3", "4")], t="t2", on="a2"), files(**{"a.txt": TEXT, "b.txt": TEXT, "e.txt": TEXT}),
 ]  # fmt: skip
-acceptor("a_cut_manifest_goes_on_after_a_restart", "§6.5", CUT_LIST, {"restart": True}, meet("a2", caps=PAGED), again[0], ack(0, 3, "t2", "a2"), again[3], ack(3, 4, "t2", "a2"), ALL_FOUR)
-acceptor("a_cut_manifest_goes_on_in_other_pages", "§6.5", CUT_LIST, {"restart": True}, meet("a2", caps=PAGED), bigger[0], ack(0, 3, "t2", "a2"), bigger[1], ack(1, 4, "t2", "a2"), ALL_FOUR)
+acceptor("a_cut_manifest_goes_on_after_a_restart", "§6.5", CRASHED, {"restart": True}, meet("a2", caps=PAGED), again[0], ack(0, 3, "t2", "a2"), again[3], ack(3, 4, "t2", "a2"), ALL_FOUR)
+acceptor("a_cut_manifest_goes_on_in_other_pages", "§6.5", CRASHED, {"restart": True}, meet("a2", caps=PAGED), bigger[0], ack(0, 3, "t2", "a2"), bigger[1], ack(1, 4, "t2", "a2"), ALL_FOUR)
 acceptor("another_peer_never_hears_of_a_cut_manifest", "§6.5", CUT_LIST, meet("b", caps=PAGED), paged(*FOUR, t="t2", on="b")[0], ack(0, 1, "t2", "b"))
 STOPPED = [file("1", "big", 300_000), file("2", "big2", 300_000), file("3", "c.txt")]
 acceptor(
