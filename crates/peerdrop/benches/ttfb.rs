@@ -8,6 +8,8 @@
 //! ```
 //!
 //! `docs/benchmarks/ttfb.md` explains every number and holds the results.
+//! With `--perf` it gives the samples that `scripts/perf.py` compares
+//! (`docs/benchmarks/perf.md`).
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
 use std::path::{Path, PathBuf};
@@ -424,6 +426,45 @@ async fn check(work: &Path) {
     println!("A delay of {DELAY:?} before the first byte shows up in that phase alone.");
 }
 
+/// What `scripts/perf.py` compares: name, file size, warmups, repetitions.
+/// All of them go over one kept connection, so no discovery is in them.
+const PERF: [(&str, u64, usize, usize); 2] = [("small", 1024, 5, 40), ("bulk", 32 * MIB, 2, 10)];
+
+/// The samples for one side of a comparison, `delay` slower when asked.
+async fn perf(work: &Path, delay: Duration, out: Option<String>) {
+    let warm = Warm::open().await;
+    let mut cases = serde_json::Map::new();
+    let mut n = 0;
+    for (name, bytes, warmups, repetitions) in PERF {
+        let mut samples = Vec::new();
+        for i in 0..warmups + repetitions {
+            n += 1;
+            let sample = warm.trial(work, n, bytes, delay).await;
+            std::fs::remove_file(work.join(format!("{n}.bin"))).unwrap();
+            if i >= warmups {
+                samples.push(sample);
+            }
+        }
+        let case = serde_json::json!({ "bytes": bytes, "warmups": warmups, "samples": samples });
+        cases.insert(name.into(), case);
+    }
+    warm.close().await;
+    let report = serde_json::json!({
+        // Both peers are in this process: the packets never leave the machine.
+        "network": "loopback",
+        "build": if cfg!(debug_assertions) { "debug" } else { "optimised" },
+        "system": std::env::consts::OS,
+        "processor": std::env::consts::ARCH,
+        "slowdown_ms": delay.as_millis() as u64,
+        "cases": cases,
+    });
+    let text = serde_json::to_string_pretty(&report).unwrap() + "\n";
+    match out {
+        Some(out) => std::fs::write(out, text).unwrap(),
+        None => print!("{text}"),
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -441,6 +482,10 @@ async fn main() {
     let work = tempfile::tempdir().unwrap();
     if !full {
         return check(work.path()).await;
+    }
+    if args.iter().any(|a| a == "--perf") {
+        let ms = value("--slowdown").map_or(0, |ms| ms.parse().unwrap());
+        return perf(work.path(), Duration::from_millis(ms), value("--out")).await;
     }
     let trials: usize = value("--trials").map_or(30, |n| n.parse().unwrap());
     let mdns = !args.iter().any(|a| a == "--no-mdns");
