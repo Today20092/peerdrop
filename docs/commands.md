@@ -60,6 +60,12 @@ It is done when `state` is `arrived`: the receiver has checked and saved every f
 
 That is a shortened reply. The real one also lists every item.
 
+To leave room on a slow line for everything else, cap the speed. `--max-rate` counts bytes per second over all files at once, with K, M or G in steps of 1024. A slow rate never times the transfer out. `retry` does not remember it: give it again. A retry of a `fetch` sends nothing, so it has no use there.
+
+```sh
+peerdrop send ./backup.tar --to inbox.secret --max-rate 2M
+```
+
 ## Send with a spoken code (experiment)
 
 **Nobody outside this project has reviewed the cryptography of this yet.** It is off unless you turn it on, and the options may change. Use a link for anything that matters.

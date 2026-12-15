@@ -106,9 +106,7 @@ pub(super) async fn send(
         // What was right still goes out when the rest can't.
         if ready.len() >= CHUNK || walk.next().is_none() || sent.is_err() {
             let chunk = ready.split().freeze();
-            let len = chunk.len() as u64;
-            out.write_chunk(chunk).await.map_err(|_| NotSent)?;
-            meter.add(len);
+            meter.write(out, chunk).await.map_err(|_| NotSent)?;
         }
     }
     sent

@@ -98,13 +98,13 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `12bc9665f533`. Commit `1bedf93a6bf6`, Windows 11, 2026-12-15.
+Kit 1.1.0, rules 2.0-draft.1, contract `f6af39cd4992`. Commit `55cc4690bc48`, Windows 11, 2026-12-15.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 717 | 0 | 22 | 84 | 0 | 7 | 10 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 739 | 0 | 0 | 91 | 0 | 0 | 10 |
-| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 259 | 1 | 83 | 39 | 1 | 12 | 5 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 718 | 0 | 22 | 85 | 0 | 7 | 10 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 740 | 0 | 0 | 92 | 0 | 0 | 10 |
+| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 1 | 83 | 40 | 1 | 12 | 5 |
 | [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 130 | 55 | 1 | 17 | 9 |
 
 ### What peerdrop-cli did not show

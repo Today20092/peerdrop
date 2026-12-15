@@ -1,0 +1,46 @@
+# Scheduling and rate limits
+
+What [#36](https://github.com/Today20092/peerdrop/issues/36) changed in how a sender uses its streams, how it was measured, and what waits for real networks.
+
+## Order of accept
+
+The sender starts files in the order the receiver lists them in `accept` ([§6.4](../protocol/peerdrop-v2.md#64-accept-and-decline)). The scenario `the_sender_keeps_the_order_of_accept` checks it with one stream at a time, for every peer the kit runs. The Rust and Python peers pass.
+
+## A small file beside four large ones
+
+**Before:** a transfer has 4 streams. Four large files ahead of a small one held all of them, and the small one waited until a large one ended.
+
+**Now:** when large files would take the last free stream, a file or a range of at most 4 MiB takes it first ([§7](../protocol/peerdrop-v2.md#7-data-streams) allows this). Otherwise the order of `accept` holds. With one stream there is no exception. Nothing changes on the wire.
+
+The test `v2_schedule::a_small_file_does_not_wait_behind_four_large_ones` holds the large files' bytes back until the small file is saved. It fails without the change.
+
+`cargo bench -p peerdrop --bench ttfb -- --mixed --trials 5`: four files of 64 MiB, then one of 1 MiB, in one transfer over a kept connection. Loopback, both peers in one process, optimised build, Windows 11, one PC:
+
+| | Small file saved, median (5 trials) | All saved, median |
+| --- | --- | --- |
+| Before (`v2/next`) | 2347 ms (1971 to 3231) | 2499 ms |
+| After | 172 ms (139 to 457) | 2177 ms |
+
+The small file arrives about 14 times sooner. The whole transfer takes as long as before.
+
+`python scripts/perf.py --base v2/next`: **quiet**. Small-file p95 startup 40.5 ms against 40.5 and 70.7 ms for the base runs; bulk 112.4 MB/s against 112.0 and 104.8 MB/s.
+
+## A capped rate
+
+`peerdrop send --max-rate 2M` and `retry --max-rate`, and `SendOptions::max_rate` in the library, cap the bytes per second of one transfer, over all its streams together. Version 1 transfers keep it too.
+
+- **How:** each piece of a file waits its turn before it is written, so the average never goes over the rate. QUIC's flow control is not involved: what is written is sent at once, and the windows never fill.
+- **No spurious timeouts:** a piece is at most a quarter of a second of the rate. A receiver gives up after 60 s without a byte; at a slow rate a whole chunk of 256 KiB would take longer than that, a piece never does.
+
+The test `v2_schedule::a_capped_rate_holds_over_every_stream_and_times_nothing_out` sends two files of 128 KiB at 32 KiB/s while the receiver gives up after 2 s of silence. Each file would be one 4 s write without pieces. It needs at least 7.75 s and 80 % of the rate on average, and every file saved. Without the pieces it fails at once.
+
+`python scripts/max_rate.py PEERDROP_BINARY --rate 1M --seconds 60` sends one file between two homes on this PC through the command (`serve --local`, a token, `send --max-rate`). Debug build: **62,914,560 bytes in 60.0 s, 100.0 % of 1 MiB/s, arrived**. For the ticket's run of several minutes, give `--seconds 300`; that was not run.
+
+## Adaptive concurrency: deferred until #34
+
+Adaptive concurrency changes how many streams a transfer opens from what the link does: more streams on a fast link with a long round trip, fewer on a lossy or memory-starved one. Loopback cannot show any of that. It has no round trip to speak of and no loss, so the 2 MiB `send_window` never limits it:
+
+- one file of 32 MiB on one stream: 112 MB/s (perf bulk median, above);
+- four files of 64 MiB beside one of 1 MiB: 257 MiB in about 2.2 s, about 120 MB/s (the mixed bench, after).
+
+Four streams move about as much as one. The limit on this PC is the processor and the disk, not the windows, so a controller tuned here would learn nothing. **Defer** it until [#34](https://github.com/Today20092/peerdrop/issues/34) measures LAN, WAN, lossy and relayed links on real hardware, and separates `send_window`, the per-stream receive window and the number of streams. Then compare fixed 4 streams against an adaptive count on those links, with the memory budgets of #34 as the bound.

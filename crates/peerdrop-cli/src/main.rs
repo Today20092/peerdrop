@@ -72,6 +72,11 @@ enum Command {
         /// save a second copy, so ask the user first
         #[arg(long)]
         accept_copy: bool,
+        /// Send no faster than RATE, as `send --max-rate`: for example 500K,
+        /// 2M or 1G (K is 1024). A retry does not remember the first one's,
+        /// and a retry of a fetch has nothing to send
+        #[arg(long, value_parser = rate, value_name = "RATE")]
+        max_rate: Option<std::num::NonZeroU64>,
         #[command(flatten)]
         trying: Trying,
     },
@@ -217,8 +222,12 @@ async fn run(cli: Cli) -> Result<Reply> {
         Command::Retry {
             id,
             accept_copy,
-            trying,
-        } => transfer::retry(&home, &id, accept_copy, &trying).await,
+            max_rate,
+            mut trying,
+        } => {
+            trying.max_rate = max_rate;
+            transfer::retry(&home, &id, accept_copy, &trying).await
+        }
         Command::Cancel { id, items } if items.is_empty() => transfer::cancel(&home, &id).await,
         Command::Cancel { id, items } => transfer::stop(&home, &id, false, items).await,
         Command::Pause { id, items } => transfer::stop(&home, &id, true, items).await,
@@ -281,6 +290,23 @@ fn duration(text: &str) -> std::result::Result<Duration, String> {
     total.map(Duration::from_secs).ok_or_else(wrong)
 }
 
+/// Bytes per second: a number with K, M or G after it, in steps of 1024.
+fn rate(text: &str) -> std::result::Result<std::num::NonZeroU64, String> {
+    let wrong = || format!("{text} is not a rate; write it like 500K, 2M or 1G (bytes per second)");
+    let unit = text.chars().last().ok_or_else(wrong)?;
+    let step = match unit.to_ascii_uppercase() {
+        'K' => 1 << 10,
+        'M' => 1 << 20,
+        'G' => 1 << 30,
+        _ => return Err(wrong()),
+    };
+    let number: u64 = text[..text.len() - unit.len_utf8()]
+        .parse()
+        .map_err(|_| wrong())?;
+    let bytes = number.checked_mul(step).and_then(std::num::NonZeroU64::new);
+    bytes.ok_or_else(wrong)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,6 +322,16 @@ mod tests {
         assert_eq!(duration("7d"), Ok(Duration::from_secs(604_800)));
         for wrong in ["", "5", "0s", "-1s", "1w", "999999999d", "é"] {
             assert!(duration(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn rates_count_in_steps_of_1024() {
+        assert_eq!(rate("500K").unwrap().get(), 512_000);
+        assert_eq!(rate("2m").unwrap().get(), 2_097_152);
+        assert_eq!(rate("1G").unwrap().get(), 1_073_741_824);
+        for wrong in ["", "5", "0K", "-1K", "1.5M", "1T", "99999999999999G", "é"] {
+            assert!(rate(wrong).is_err(), "{wrong}");
         }
     }
 

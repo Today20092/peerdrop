@@ -254,6 +254,7 @@ impl Hub {
             ours: &self.ours,
             retry: options.delivery_id.is_some(),
             answer_within: options.answer_within,
+            max_rate: options.max_rate,
             cancel: canceller.token(),
             events: options.events,
             heard: send::Heard::default(),
