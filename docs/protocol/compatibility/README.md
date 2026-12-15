@@ -63,6 +63,8 @@ Any other difference is a change in a peer, the kit or the contract, or a check 
 
 **Known:** `scenario.a_sender_that_tells_nothing_new_gets_none` failed for the command in two full runs on 2026-12-15, while another build ran on the same computer. It passed in each of four runs alone, and the published run has it as passed. The cause is not found yet.
 
+**Known:** `scenario.a_cut_manifest_goes_on_after_a_restart` failed for the command once on 2026-12-15, in the first run of `--out --browser` while other builds ran on the same computer. It passed alone. A comparison then raises an alert for it and for `manifest.pages`; run the check alone before you trust such an alert.
+
 Each JSON file has the [format of the kit's report](../schema/conformance-report-v1.schema.json). Two things are different from what the kit prints. The time of each check is left out. A failed check does not repeat what the peer said, because that text can hold paths or ids, and `next_command` shows it to you.
 
 ## Compare a change with its base
