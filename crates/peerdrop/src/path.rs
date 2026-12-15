@@ -26,7 +26,7 @@ pub fn check(path: &str) -> Result<(), BadPath> {
 #[cfg(not(target_family = "wasm"))]
 #[must_use]
 pub fn link_target(path: &str, target: &str, max_path_bytes: u64) -> bool {
-    let drive = target.as_bytes().get(1) == Some(&b':');
+    let drive = target.as_bytes().get(1) == Some(&b':') && target.as_bytes()[0].is_ascii_alphabetic();
     let shape = !target.is_empty()
         && target.len() as u64 <= max_path_bytes
         && !drive

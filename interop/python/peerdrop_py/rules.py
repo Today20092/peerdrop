@@ -10,6 +10,7 @@ import secrets
 import struct
 import unicodedata
 from dataclasses import dataclass, field
+from itertools import dropwhile
 from urllib.parse import quote, unquote
 
 from blake3 import blake3
@@ -245,6 +246,29 @@ def path_ok(path: str, windows: bool = os.name == "nt") -> bool:
     return not windows or not any(
         re.search(r'[:<>"|?*]|[ .]$', p) or _RESERVED.fullmatch(p) for p in parts
     )
+
+
+def link_target(path: str, target: str, max_path_bytes: int) -> bool:
+    """Whether a link at `path` may point at `target` (§11.4)."""
+    if not 1 <= len(target.encode()) <= max_path_bytes or re.search(r"[\x00-\x1f\x7f\\]", target):
+        return False  # rule 1
+    if target.startswith("/") or re.match(r"[A-Za-z]:", target):
+        return False  # rule 2: absolute
+    parts = target.split("/")
+    up = len(parts) - len(list(dropwhile(lambda p: p == "..", parts)))
+    rest = parts[up:]
+    if any(p in ("", ".", "..") for p in rest):
+        return False  # rules 3 and 4: `..` only at the start
+    folders = path.split("/")[:-1]
+    if up > len(folders):
+        return False  # rule 5: out of the destination
+    lands = folders[: len(folders) - up] + rest
+    return not lands or fold(lands[0]) != fold(PARTIALS)  # rule 6
+
+
+def executable(mode: int) -> int:
+    """The mode of a file that may run: execute where there is read (§11.4)."""
+    return mode | (mode & 0o444) >> 2
 
 
 def numbered(path: str, n: int) -> str:

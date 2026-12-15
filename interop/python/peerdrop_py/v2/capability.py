@@ -1,5 +1,7 @@
 """What a peer may be able to do beyond the baseline (§4.3)."""
 
+import os
+
 # The whole registry of v2.0, and whether this peer implements each one, for either role. Say True
 # only once all of its section is kept.
 REGISTRY = {
@@ -23,6 +25,16 @@ REGISTRY = {
 # lists it.
 X_SHORT_CODE = "x-short-code"
 X_PAKE_PAIR = "x-pake-pair"
+
+# Metadata (§11.4): execute bits and links, each its own experiment.
+X_EXEC_MODE = "x-exec-mode"
+X_SYMLINK = "x-symlink"
+
+
+def metadata(turned_on) -> list[str]:
+    """Those of §11.4 that a person turned on, as far as this system can apply them. Windows makes
+    links by path alone and has no execute bits, so there it lists none."""
+    return [] if os.name == "nt" else [n for n in (X_EXEC_MODE, X_SYMLINK) if n in turned_on]
 
 
 def ours() -> list[str]:

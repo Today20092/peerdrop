@@ -1268,10 +1268,17 @@ Two experiments that carry more than the bytes of a file. Each is separate, and 
 
 **`x-exec-mode`** adds one field to a `file` item: `"x-exec": true` means the file may be run on the sender's system. `false` means the same as leaving it out. On any other kind it is malformed.
 
-**`x-symlink`** adds an item kind, a link:
+**`x-symlink`** adds an item kind, a link. An offer with both:
 
 ```json
-{ "id": "4", "kind": "x-symlink", "path": "holiday/latest.jpg", "x-target": "beach.jpg" }
+{
+  "type": "offer",
+  "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc",
+  "items": [
+    { "id": "1", "kind": "file", "path": "tools/run.sh", "size": 120, "x-exec": true },
+    { "id": "2", "kind": "x-symlink", "path": "tools/latest", "x-target": "run.sh" }
+  ]
+}
 ```
 
 `x-target` is the text of the link, relative to the folder of `path`, with `/` between its parts, at most effective `max_path_bytes` long. An `x-symlink` item without `x-target`, or `x-target` on any other kind, is malformed. Fields of files mean nothing on a link. Within an offer a link is like a file: a path that is also a folder of another item is the sender's mistake (§6.3). Neither field is part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
@@ -1305,7 +1312,7 @@ The receiver makes the link in the folder of its `path`, which it holds as in §
 
 **Special files.** With or without these experiments, a sender never offers a FIFO, a socket or a device. It reports each to its person and leaves it out.
 
-**Vectors.** [`metadata-v2.json`](fixtures/metadata-v2.json) holds targets to take and to refuse, items that are malformed, and how the execute bit follows from a mode. `control-v2.json` holds offers with these fields that are malformed without the capability.
+**Schema and vectors.** [`x-metadata.schema.json`](schema/x-metadata.schema.json) holds the two fields; an item passes it beside the schema of v2.0. [`metadata-v2.json`](fixtures/metadata-v2.json) holds targets to take and to refuse, items that are malformed, and how the execute bit follows from a mode. `control-v2.json` holds offers with these fields that are malformed without the capability.
 
 ## 12. Vectors
 

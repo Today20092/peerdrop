@@ -214,24 +214,8 @@
         "seekable": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
         "mime": {"anyOf": [{"type": "string", "maxLength": 256}, {"type": "null"}]},
         "modified_ms": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
-        "blake3": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]},
-        "x-exec": {"description": "§11.4, with x-exec-mode. Only on a file.", "anyOf": [{"type": "boolean"}, {"type": "null"}]},
-        "x-target": {
-          "description": "§11.4, with x-symlink. The text of a link, which metadata-v2.json checks.",
-          "anyOf": [{"type": "string", "minLength": 1, "maxLength": 4096}, {"type": "null"}]
-        }
-      },
-      "allOf": [
-        {
-          "if": {"required": ["x-exec"], "properties": {"x-exec": {"type": "boolean"}}},
-          "then": {"properties": {"kind": {"const": "file"}}}
-        },
-        {
-          "if": {"required": ["kind"], "properties": {"kind": {"const": "x-symlink"}}},
-          "then": {"required": ["x-target"], "properties": {"x-target": {"type": "string"}}},
-          "else": {"not": {"required": ["x-target"], "properties": {"x-target": {"type": "string"}}}}
-        }
-      ]
+        "blake3": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]}
+      }
     },
     "manifest": {
       "description": "§6.5.",
