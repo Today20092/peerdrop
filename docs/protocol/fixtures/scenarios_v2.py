@@ -386,6 +386,22 @@ for name, request in [
 initiator("a_range_request_for_a_file_that_goes_whole", "§7.4", offer_ranges(), yes(), get(BIG), more([0, 1]), BROKEN, report("unconfirmed", "big"))
 initiator("a_range_request_nobody_agreed_on", "§4.3", start(hello(["x-preview"])), offered(), yes(), get(), more([0, 1]), BROKEN, report("unconfirmed"))
 initiator("a_range_request_before_the_answer", "§7.4", offer_ranges(), more([0, 1]), BROKEN, BIG_NO)
+# What a sender claims of a file in ranges that has no result (§6.8): each group has to go out, in
+# whatever order. A range that failed leaves its hole, though one before it went out; and a retry of
+# the same delivery sends only what is missing.
+SENT_LAST, GROWN = [LAST, get(BIG, range=[18, 19])], {"change": {"big": {"pattern": 300_001}}}
+initiator("a_range_file_that_went_out_in_another_order", "§6.8", offer_ranges(), SENT_LAST, more([0, 11]), get(BIG, range=[0, 11]), more([11, 18]), get(BIG, range=[11, 18]), hang_up(), report("unconfirmed", "big"))
+initiator(
+    "a_range_file_with_a_range_that_failed", "§6.8", offer_ranges(), SENT_LAST, GROWN, more([0, 11]), get(BIG, short=True, range=[0, 11]),
+    more([11, 18]), get(BIG, short=True, range=[11, 18]), hang_up(), BIG_NO,
+)  # fmt: skip
+AGAIN_IN_RANGES = [*start(hello(BAO), send=["big"], digests=True, delivery="d1"), *offer_ranges()[3:]]
+initiator(
+    "a_range_file_goes_on_in_a_retry", "§6.8", AGAIN_IN_RANGES, SENT_LAST, more([0, 11]), get(BIG, range=[0, 11]), hang_up(), BIG_NO,
+    *(json.loads(json.dumps(step).replace("$t", "$u")) for step in [
+        *AGAIN_IN_RANGES, yes({"id": "$i", "ranges": [[11, 18]]}), get(BIG, range=[11, 18]), told("saved"), DONE, report("saved", "big"),
+    ]),
+)  # fmt: skip
 
 # Pause, and cancel of some items (§6.6, §6.7).
 P = ["pause"]
