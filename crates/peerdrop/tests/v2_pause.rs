@@ -159,3 +159,81 @@ async fn a_cancel_beside_the_commit_tells_what_is_there() {
         assert!(partials(&receiver.host.inbox).is_empty());
     }
 }
+
+/// Sends `big` with a source that stops after its first part, and, once that
+/// part is at the receiver, makes this sender see its paths to it as `kind`.
+async fn lose_the_path(
+    policy: v2::RoutePolicy,
+    kind: v2::PathKind,
+) -> (Receiver, Node, Link, tempfile::TempDir, SendReport) {
+    let receiver = Receiver::start(true).await;
+    let link = on_the_lan(receiver.link(Mode::Push, None).await);
+    let (sender, dir) = (routed(None, policy).await, tempfile::tempdir().unwrap());
+    let path = dir.path().join("big");
+    std::fs::write(&path, noise(3 * PART)).unwrap();
+    let mut items = v2::from_paths(&[path.clone()]).unwrap().items;
+    items[0].source = Some(stuck(&path));
+    let to: iroh::EndpointId = receiver.node.id().parse().unwrap();
+    let inbox = receiver.host.inbox.clone();
+    let options = SendOptions {
+        delivery_id: Some("d".into()),
+        ..SendOptions::default()
+    };
+    let session = sender
+        .connect_v2(&link, SOON, Some(&profile()))
+        .await
+        .unwrap();
+    let (report, ()) = tokio::join!(session.send(items, None, options), async {
+        let arrived = || {
+            partials(&inbox)
+                .iter()
+                .flat_map(std::fs::metadata)
+                .any(|m| m.len() >= PART as u64 - 32)
+        };
+        until("a part arrived", arrived).await;
+        v2::see_paths_as(to, Some(kind));
+    });
+    v2::see_paths_as(to, None);
+    (receiver, sender, link, dir, report.unwrap())
+}
+
+/// The file goes on from what arrived, on a path that both allow again.
+async fn goes_on(receiver: &Receiver, sender: &Node, link: &Link, dir: &tempfile::TempDir) {
+    let items = v2::from_paths(&[dir.path().join("big")]).unwrap().items;
+    let (ends, resumed) = send(sender, link, items, "d", &Canceller::default()).await;
+    assert_eq!(ends, [SendEnd::Saved]);
+    assert!(resumed >= PART as u64 - 32, "{resumed}");
+    assert_eq!(receiver.files(), [("big".to_owned(), noise(3 * PART))]);
+}
+
+/// §5.2 step 3: control may still go where file bytes may not, so the sender
+/// pauses with `route_policy`, and the receiver keeps what came.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_payload_path_pauses_while_control_may_stay() {
+    let relay_only = (v2::RoutePolicy::DirectOnly, v2::PathKind::PublicRelay);
+    let (receiver, sender, link, dir, report) = lose_the_path(relay_only.0, relay_only.1).await;
+    assert_eq!(report.items[0].end, SendEnd::Paused, "{report:?}");
+    assert!(
+        !partials(&receiver.host.inbox).is_empty(),
+        "what arrived is kept"
+    );
+    goes_on(&receiver, &sender, &link, &dir).await;
+}
+
+/// §5.2 step 3: with no path left for control either, the sender says nothing
+/// and closes, though both have `pause`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_control_path_closes_though_pause_was_agreed() {
+    let (receiver, sender, link, dir, report) =
+        lose_the_path(v2::RoutePolicy::LocalOnly, v2::PathKind::OtherDirect).await;
+    assert!(
+        matches!(report.error, Some(peerdrop::Error::NoRoute(_))),
+        "{report:?}"
+    );
+    assert_ne!(report.items[0].end, SendEnd::Saved);
+    assert!(
+        !partials(&receiver.host.inbox).is_empty(),
+        "what arrived is kept"
+    );
+    goes_on(&receiver, &sender, &link, &dir).await;
+}

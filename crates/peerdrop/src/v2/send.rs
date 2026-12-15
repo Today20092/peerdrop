@@ -497,6 +497,7 @@ impl Run<'_> {
             can_pause.then_some(routes),
         );
         tokio::pin!(lost);
+        let mut route_gone = false;
         let error = loop {
             let stopping = stops.halt();
             while stopping.is_none() && jobs.len() < slots {
@@ -528,9 +529,16 @@ impl Run<'_> {
             }
             tokio::select! {
                 biased;
-                error = &mut lost, if stopping.is_none() => {
+                // Also while a stop waits for its results: losing control
+                // then closes at once (§5.2 step 3).
+                error = &mut lost, if !route_gone => {
+                    route_gone = true;
                     if !matches!(error, Error::Paused) {
                         break Some(error);
+                    }
+                    // Its bytes have stopped already.
+                    if stopping.is_some() {
+                        continue;
                     }
                     let stop = Stop { halt: Halt::Pause(super::PauseReason::RoutePolicy), items: None };
                     stops.stop(stop.clone());

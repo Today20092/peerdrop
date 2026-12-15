@@ -183,7 +183,38 @@ pub(crate) fn runs_on(conn: &Connection, ours: &Ours, allowed: impl Fn(PathKind)
 
 fn kinds(conn: &Connection, ours: &Ours) -> Vec<PathKind> {
     let paths = conn.paths();
+    #[cfg(debug_assertions)]
+    if let Some(kind) = seen_as(conn.remote_id()) {
+        return paths.iter().map(|_| kind).collect();
+    }
     paths.iter().map(|p| ours.kind(p.remote_addr())).collect()
+}
+
+/// Debug builds only: a test makes every path to `peer` look like `kind`, or
+/// as it is again with `None`, as if it had moved. A test cannot move a path
+/// of its own, nor run a relay.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn see_paths_as(peer: iroh::EndpointId, kind: Option<PathKind>) {
+    let mut all = SEEN_AS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|(id, _)| *id != peer);
+    all.extend(kind.map(|kind| (peer, kind)));
+}
+
+#[cfg(debug_assertions)]
+static SEEN_AS: std::sync::Mutex<Vec<(iroh::EndpointId, PathKind)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(debug_assertions)]
+fn seen_as(peer: iroh::EndpointId) -> Option<PathKind> {
+    let all = SEEN_AS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.iter()
+        .find(|(id, _)| *id == peer)
+        .map(|(_, kind)| *kind)
 }
 
 /// Whether a connection with the paths `now` lost the last one it may use. With
@@ -205,6 +236,8 @@ pub(crate) async fn lost(
     // The same path may lead elsewhere once this device is on another network,
     // and iroh tells nothing of that.
     let near_only = !allowed(PathKind::OtherDirect);
+    // Debug builds look anyway, as a test may change how paths look (`see_paths_as`).
+    let look = near_only || cfg!(debug_assertions);
     // A connection that ends says so itself.
     while conn.close_reason().is_none() {
         let now = kinds(conn, ours);
@@ -220,7 +253,7 @@ pub(crate) async fn lost(
             event = events.next() => if event.is_none() {
                 break;
             },
-            () = n0_future::time::sleep(LOOK), if near_only => {}
+            () = n0_future::time::sleep(LOOK), if look => {}
         }
     }
     std::future::pending().await
