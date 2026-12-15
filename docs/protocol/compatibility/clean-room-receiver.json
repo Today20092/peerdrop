@@ -1,0 +1,3272 @@
+{
+ "report_version": 1,
+ "verdict": "pass",
+ "role": "minimal-receiver",
+ "summary": {
+  "pass": 362,
+  "fail": 0,
+  "unsupported": 129
+ },
+ "peer": {
+  "name": "peerdrop-lite",
+  "version": "0.1.0",
+  "storage": "durable",
+  "capabilities": [],
+  "adapter": [
+   "uv",
+   "run",
+   "--frozen",
+   "--project",
+   "interop/clean-room/app",
+   "python",
+   "interop/clean-room/app/adapter.py"
+  ],
+  "commit": "228cc7566c6d4f168e838b47f0976bee2ab7c48d"
+ },
+ "kit": {
+  "version": "1.0.0",
+  "matrix": "2.0-draft.1",
+  "contract_blake3": "9a8325318ef26c332ffbad1787b41f7c21b67aa46fab82ce3a81e5d34a8839b7"
+ },
+ "environment": {
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "started": "2026-12-14T23:42:44Z"
+ },
+ "tools": {
+  "python": "3.14.0",
+  "iroh": "1.2.0",
+  "blake3": "1.0.12",
+  "jsonschema": "4.26.0"
+ },
+ "recovery": {
+  "eligible": true,
+  "saved_survives_a_crash": "pass",
+  "partial_survives_a_crash": "pass"
+ },
+ "rules": [
+  {
+   "id": "transport.identity",
+   "spec_section": "§2.1",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "transport.no_addresses",
+   "spec_section": "§2.1",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "transport.no_downgrade",
+   "spec_section": "§2.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "transport.window",
+   "spec_section": "§2.2",
+   "level": "optional",
+   "by_hand": "Read the transport's settings. The wire does not show why a sender waits",
+   "status": "by_hand"
+  },
+  {
+   "id": "control.length_first",
+   "spec_section": "§3.1",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "control.json",
+   "spec_section": "§3.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "control.lenient",
+   "spec_section": "§3.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "control.malformed",
+   "spec_section": "§3.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "control.sent_well",
+   "spec_section": "§3.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "control.deadlines",
+   "spec_section": "§3.4",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "control.told_hashing",
+   "spec_section": "§3.4",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "control.close_codes",
+   "spec_section": "§3.5",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "hello.first",
+   "spec_section": "§4.1",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "hello.private_labels",
+   "spec_section": "§4.1",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "hello.meeting",
+   "spec_section": "§4.1",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "hello.declined",
+   "spec_section": "§4.1",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "hello.labels_shown",
+   "spec_section": "§4.1",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "session.single",
+   "spec_section": "§4.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "session.sender_closes",
+   "spec_section": "§4.2",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "session.unique_transfer",
+   "spec_section": "§4.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "session.unique_transfers",
+   "spec_section": "§4.2",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce multi_transfer"
+  },
+  {
+   "id": "session.persistent",
+   "spec_section": "§4.2",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce multi_transfer"
+  },
+  {
+   "id": "capability.negotiated",
+   "spec_section": "§4.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "capability.fits_storage",
+   "spec_section": "§4.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "capability.not_negotiated",
+   "spec_section": "§4.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "capability.auth_not_ignored",
+   "spec_section": "§4.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "capability.fail_closed",
+   "spec_section": "§4.4",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "capability.experiments",
+   "spec_section": "§4.4",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "limits.bounds",
+   "spec_section": "§4.5",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "limits.effective",
+   "spec_section": "§4.5",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "route.pairs",
+   "spec_section": "§5.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "route.fail_closed",
+   "spec_section": "§5.2",
+   "level": "mandatory",
+   "by_hand": "Give the peer a relay that is not on its own list, and greet it with private_only. No peer of the kit has a relay",
+   "status": "by_hand"
+  },
+  {
+   "id": "route.local",
+   "spec_section": "§5.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "route.before_dialling",
+   "spec_section": "§5.1",
+   "level": "mandatory",
+   "by_hand": "Capture the traffic of a peer with each policy, from before it starts. `scripts/route-capture.sh` does it for `peerdrop`, and `scripts/network-change.sh` does it while a device leaves its network",
+   "status": "by_hand"
+  },
+  {
+   "id": "route.no_relayed_bytes",
+   "spec_section": "§5.1",
+   "level": "mandatory",
+   "by_hand": "Capture the traffic while the direct path is blocked, as `scripts/route-capture.sh` does. A browser shows that it refuses the policy",
+   "status": "by_hand"
+  },
+  {
+   "id": "offer.sent",
+   "spec_section": "§6.1",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "offer.received",
+   "spec_section": "§6.1",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "offer.pipe",
+   "spec_section": "§6.1",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "transfer.order",
+   "spec_section": "§6.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "paths.refused",
+   "spec_section": "§6.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "paths.contradiction",
+   "spec_section": "§6.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "paths.same_place",
+   "spec_section": "§6.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "answer.checked",
+   "spec_section": "§6.4",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "answer.left_out",
+   "spec_section": "§6.4",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "answer.some_items",
+   "spec_section": "§6.4",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "answer.decline_heard",
+   "spec_section": "§6.4",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "answer.decline_said",
+   "spec_section": "§6.4",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "answer.first_reason",
+   "spec_section": "§6.4",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "manifest.digest",
+   "spec_section": "§6.5",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce paged_manifest"
+  },
+  {
+   "id": "manifest.pages",
+   "spec_section": "§6.5",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce paged_manifest"
+  },
+  {
+   "id": "progress.advice",
+   "spec_section": "§6.6",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "progress.rate",
+   "spec_section": "§6.6",
+   "level": "mandatory",
+   "by_hand": "Count the progress messages of a long transfer",
+   "status": "by_hand"
+  },
+  {
+   "id": "pause.items",
+   "spec_section": "§6.6",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce pause"
+  },
+  {
+   "id": "cancel.sent",
+   "spec_section": "§6.7",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "cancel.by_receiver",
+   "spec_section": "§6.7",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "cancel.heard_by_receiver",
+   "spec_section": "§6.7",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "cancel.heard_by_sender",
+   "spec_section": "§6.7",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "result.saved",
+   "spec_section": "§6.8",
+   "level": "mandatory",
+   "by_hand": "That the bytes outlast a loss of power needs a look at the code, or such a test",
+   "status": "pass"
+  },
+  {
+   "id": "result.every_item",
+   "spec_section": "§6.8",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "result.claims",
+   "spec_section": "§6.8",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "result.no_names",
+   "spec_section": "§6.8",
+   "level": "mandatory",
+   "by_hand": "Offer a name that is taken, and read every message",
+   "status": "pass"
+  },
+  {
+   "id": "fetch.asks",
+   "spec_section": "§6.9",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce fetch"
+  },
+  {
+   "id": "fetch.fail_closed",
+   "spec_section": "§4.4",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce fetch"
+  },
+  {
+   "id": "fetch.delivery",
+   "spec_section": "§6.9",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce fetch"
+  },
+  {
+   "id": "data.header",
+   "spec_section": "§7.1",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "data.one_reader",
+   "spec_section": "§7.1",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "data.trailer_sent",
+   "spec_section": "§7.2",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "data.rest_sent",
+   "spec_section": "§7.2",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "data.checked",
+   "spec_section": "§7.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "ranges.bao",
+   "spec_section": "§7.4",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce bao_ranges"
+  },
+  {
+   "id": "ranges.payload",
+   "spec_section": "§7.5",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce bao_ranges"
+  },
+  {
+   "id": "data.short_stream",
+   "spec_section": "§7.6",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "data.stopped",
+   "spec_section": "§7.6",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "data.short_heard",
+   "spec_section": "§7.6",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "identity.fingerprint",
+   "spec_section": "§8.1",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "token.form",
+   "spec_section": "§8.2",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce token"
+  },
+  {
+   "id": "token.proof",
+   "spec_section": "§8.3",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce token"
+  },
+  {
+   "id": "token.limits",
+   "spec_section": "§8.4",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce token"
+  },
+  {
+   "id": "token.storage",
+   "spec_section": "§8.2",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce token"
+  },
+  {
+   "id": "receive.strangers",
+   "spec_section": "§9.1",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "receive.remote_strangers",
+   "spec_section": "§9.1",
+   "level": "mandatory",
+   "by_hand": "Offer over a relay, a VPN or from a public address. `scripts/nearby-check.sh` does it for `peerdrop` over a VPN",
+   "status": "by_hand"
+  },
+  {
+   "id": "receive.reserve",
+   "spec_section": "§9.2",
+   "level": "mandatory",
+   "by_hand": "Offer two transfers at once that fit only alone to a receiver on a small drive: the second is declined. The kit cannot set how much a drive has left",
+   "status": "by_hand"
+  },
+  {
+   "id": "receive.exact_size",
+   "spec_section": "§9.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "receive.contained",
+   "spec_section": "§9.2",
+   "level": "mandatory",
+   "by_hand": "Swap a folder for a link during a transfer",
+   "status": "by_hand"
+  },
+  {
+   "id": "receive.no_overwrite",
+   "spec_section": "§9.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "receive.quarantine",
+   "spec_section": "§9.2.1",
+   "level": "mandatory",
+   "by_hand": "Read Zone.Identifier on Windows and com.apple.quarantine on macOS",
+   "status": "by_hand"
+  },
+  {
+   "id": "receive.partials",
+   "spec_section": "§9.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "recovery.saved_stays",
+   "spec_section": "§9.3",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "recovery.goes_on",
+   "spec_section": "§7.2",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "recovery.only_its_own",
+   "spec_section": "§7.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "recovery.forgotten",
+   "spec_section": "§7.2",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "recovery.remembers",
+   "spec_section": "§9.3",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce delivery"
+  },
+  {
+   "id": "delivery.answered_at_once",
+   "spec_section": "§9.4",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "delivery.no_second_copy",
+   "spec_section": "§9.4",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "delivery.one_at_a_time",
+   "spec_section": "§9.4",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce delivery"
+  },
+  {
+   "id": "delivery.check",
+   "spec_section": "§9.5",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "the peer does not announce delivery"
+  },
+  {
+   "id": "link.read",
+   "spec_section": "§10.1",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "link.policy",
+   "spec_section": "§10.1",
+   "level": "optional",
+   "by_hand": "Capture the traffic for a link with r, a and h hints",
+   "status": "pass"
+  },
+  {
+   "id": "nearby.private",
+   "spec_section": "§10.2",
+   "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "nearby.advertise",
+   "spec_section": "§10.2",
+   "level": "optional",
+   "by_hand": "Browse for `_peerdrop._udp.local.` and read its TXT record. `scripts/nearby-check.sh` finds `peerdrop` by it on a network without internet",
+   "status": "pass"
+  },
+  {
+   "id": "extensions.off",
+   "spec_section": "§11",
+   "level": "mandatory",
+   "status": "pass"
+  }
+ ],
+ "checks": [
+  {
+   "test_id": "scenario.a_fetch_from_a_peer_that_shares_nothing",
+   "status": "unsupported",
+   "spec_section": "§4.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_file_comes_in_ranges",
+   "status": "unsupported",
+   "spec_section": "§7.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_that_differs_is_asked_for_again",
+   "status": "unsupported",
+   "spec_section": "§7.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_that_differs_twice_ends_the_file",
+   "status": "unsupported",
+   "spec_section": "§7.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_cut_short_is_asked_for_again",
+   "status": "unsupported",
+   "spec_section": "§7.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_cut_short_twice_ends_the_file",
+   "status": "unsupported",
+   "spec_section": "§7.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_with_bytes_after_it_is_asked_for_again",
+   "status": "unsupported",
+   "spec_section": "§7.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_with_bytes_after_it_twice_ends_the_file",
+   "status": "unsupported",
+   "spec_section": "§7.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.ranges_of_another_file",
+   "status": "unsupported",
+   "spec_section": "§7.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_size_that_is_not_the_files",
+   "status": "unsupported",
+   "spec_section": "§7.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.what_came_in_ranges_stays_for_the_next_attempt",
+   "status": "unsupported",
+   "spec_section": "§7.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.streams_that_are_no_open_range_are_stopped",
+   "status": "unsupported",
+   "spec_section": "§7.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.one_is_paused_one_cancelled_and_one_saved",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_pause_of_it_all_keeps_what_arrived",
+   "status": "unsupported",
+   "spec_section": "§6.6",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_cancel_wins_over_an_earlier_pause",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_pause_never_brings_back_what_was_cancelled",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_cancel_of_it_all_wins_over_a_paused_item",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_saved_item_stays_when_it_is_cancelled",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.an_item_is_cancelled_before_its_stream",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_receiver_pauses_one",
+   "status": "unsupported",
+   "spec_section": "§6.6",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_pause_and_a_cancel_cross",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_pause_of_no_items",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_cancel_of_no_items",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_pause_of_an_item_never_offered",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_receiver_pauses_one_of_a_minimal_peer",
+   "status": "unsupported",
+   "spec_section": "§4.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_receiver_cancels_one_of_a_minimal_peer",
+   "status": "unsupported",
+   "spec_section": "§4.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_receiver_pauses_all_of_a_minimal_peer",
+   "status": "unsupported",
+   "spec_section": "§4.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_file_in_ranges_is_paused",
+   "status": "unsupported",
+   "spec_section": "§6.6",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_file_in_ranges_is_cancelled",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_token_opens_its_folder",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_proof_is_for_one_operation",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_proof_is_not_good_twice",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_proof_without_the_capability",
+   "status": "unsupported",
+   "spec_section": "§4.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_pull_token_does_not_push",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.an_expired_token",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_revoked_token",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.revoking_ends_an_offer_that_waits",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.revoking_stops_what_runs",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_use_is_one_delivery",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_declined_offer_gives_the_use_back",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_cut_push_goes_on_for_the_same_use",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_revoked_token_does_not_go_on",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.an_offer_in_pages",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_manifest_of_one_page",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_without_the_first",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_page_with_more_items_than_agreed",
+   "status": "unsupported",
+   "spec_section": "§4.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_manifest_of_too_many_items",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_manifest_of_too_many_bytes",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_proof_on_a_manifest_is_never_ignored",
+   "status": "unsupported",
+   "spec_section": "§4.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_token_opens_its_folder_to_an_offer_in_pages",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_token_revoked_between_two_pages",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_with_more_items_than_declared",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_with_fewer_items_than_declared",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_with_more_bytes_than_declared",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_with_fewer_bytes_than_declared",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_with_an_id_again",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_with_an_id_out_of_order",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_with_a_path_again",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_with_a_file_in_the_place_of_a_folder",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_with_a_length_nobody_knows",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_that_is_not_in_the_digest",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_later_page_out_of_turn",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_cancel_between_two_pages",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_cut_manifest_goes_on_after_a_restart",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_cut_manifest_goes_on_in_other_pages",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.another_peer_never_hears_of_a_cut_manifest",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_retry_in_pages_names_every_item",
+   "status": "unsupported",
+   "spec_section": "§9.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_share_is_fetched_with_its_token",
+   "status": "unsupported",
+   "spec_section": "§6.9",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_share_is_not_open_without_its_token",
+   "status": "unsupported",
+   "spec_section": "§6.9",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_proof_is_for_one_fetch",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_fetch_is_not_good_twice",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_fetch_with_a_proof_nobody_agreed_on",
+   "status": "unsupported",
+   "spec_section": "§4.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_push_token_does_not_fetch",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.an_expired_pull_token",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_revoked_pull_token",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.revoking_takes_back_what_was_offered",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_use_is_one_fetched_delivery",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_cut_fetch_goes_on_for_the_same_use",
+   "status": "unsupported",
+   "spec_section": "§6.9",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_lost_offer_is_made_again",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_share_that_is_declined_gives_the_use_back",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_changed_share_is_another_delivery",
+   "status": "unsupported",
+   "spec_section": "§6.9",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_changed_share_needs_another_use",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_share_is_offered_in_pages",
+   "status": "unsupported",
+   "spec_section": "§6.9",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_result_outlives_a_crash",
+   "status": "unsupported",
+   "spec_section": "§9.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.what_a_crash_cut_short_is_unknown",
+   "status": "unsupported",
+   "spec_section": "§9.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.an_unknown_item_is_taken_again",
+   "status": "unsupported",
+   "spec_section": "§9.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.two_attempts_at_once_save_one_copy",
+   "status": "unsupported",
+   "spec_section": "§9.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.complete_is_lost_and_the_delivery_is_found",
+   "status": "unsupported",
+   "spec_section": "§9.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_delivery_in_pages_is_found_in_pages",
+   "status": "unsupported",
+   "spec_section": "§9.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.another_peer_learns_nothing",
+   "status": "unsupported",
+   "spec_section": "§9.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_forgotten_delivery_is_unknown",
+   "status": "unsupported",
+   "spec_section": "§9.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_check_nobody_agreed_on",
+   "status": "unsupported",
+   "spec_section": "§4.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.transfers_run_side_by_side",
+   "status": "unsupported",
+   "spec_section": "§4.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.data_streams_of_two_transfers_mixed_up",
+   "status": "unsupported",
+   "spec_section": "§7.1",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.more_files_while_a_transfer_runs",
+   "status": "unsupported",
+   "spec_section": "§4.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.transfers_one_after_another",
+   "status": "unsupported",
+   "spec_section": "§4.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_no_ends_only_its_stream",
+   "status": "unsupported",
+   "spec_section": "§4.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.an_id_of_a_running_transfer_is_used_again",
+   "status": "unsupported",
+   "spec_section": "§4.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.an_id_of_an_earlier_transfer_is_used_again",
+   "status": "unsupported",
+   "spec_section": "§4.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.more_transfers_at_once_than_agreed",
+   "status": "unsupported",
+   "spec_section": "§4.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.what_breaks_one_transfer_leaves_the_others",
+   "status": "unsupported",
+   "spec_section": "§3.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_sender_that_is_lost_leaves_the_others",
+   "status": "unsupported",
+   "spec_section": "§4.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_cancel_before_the_answer_ends_only_its_stream",
+   "status": "unsupported",
+   "spec_section": "§6.7",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.one_of_two_transfers_is_paused",
+   "status": "unsupported",
+   "spec_section": "§6.6",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_message_after_the_hellos_on_stream_0",
+   "status": "unsupported",
+   "spec_section": "§4.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_bad_header_could_be_for_any_transfer",
+   "status": "unsupported",
+   "spec_section": "§7.1",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.each_transfer_proves_its_own_token",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.each_transfer_has_its_own_receipt",
+   "status": "unsupported",
+   "spec_section": "§9.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.shares_are_fetched_side_by_side",
+   "status": "unsupported",
+   "spec_section": "§6.9",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "tokens.only_its_peer",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "tokens.only_the_first_peer",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "tokens.bytes",
+   "status": "unsupported",
+   "spec_section": "§8.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.snapshot.a_file_a_directory_and_an_empty_file",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.snapshot.ids_sort_as_bytes_digits_capitals_small_letters",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.token.id",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.token.not_1",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.token.not_2",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.token.not_3",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.token.not_4",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.token.not_5",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.token.not_6",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.token.not_7",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.token.not_8",
+   "status": "unsupported",
+   "spec_section": "§8.2",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.proof.1",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.proof.2",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.proof.3",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.proof.4",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.proof.5",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.proof.6",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_file_arrives",
+   "status": "pass",
+   "spec_section": "§1.1"
+  },
+  {
+   "test_id": "scenario.a_richer_peer_sends_to_a_minimal_one",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "scenario.empty_files_and_folders_arrive",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.a_length_nobody_knows",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.only_some_items_are_taken",
+   "status": "pass",
+   "spec_section": "§6.4"
+  },
+  {
+   "test_id": "scenario.a_bad_path_loses_only_that_item",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "scenario.a_kind_nobody_knows_is_left_out",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "scenario.after_a_no_the_sender_may_offer_again",
+   "status": "pass",
+   "spec_section": "§4.2"
+  },
+  {
+   "test_id": "scenario.nothing_in_it_can_be_taken",
+   "status": "pass",
+   "spec_section": "§6.4"
+  },
+  {
+   "test_id": "scenario.strangers_are_refused",
+   "status": "pass",
+   "spec_section": "§9.1"
+  },
+  {
+   "test_id": "scenario.two_items_at_one_path",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "scenario.a_file_that_is_also_a_folder",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "scenario.the_first_reason_is_the_answer",
+   "status": "pass",
+   "spec_section": "§6.4"
+  },
+  {
+   "test_id": "scenario.a_proof_is_never_ignored",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "scenario.a_file_over_the_senders_own_cap",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "scenario.more_items_than_the_limit",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "scenario.a_transfer_id_used_twice",
+   "status": "pass",
+   "spec_section": "§4.2"
+  },
+  {
+   "test_id": "scenario.a_sender_that_allows_only_private_relays",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "scenario.a_sender_that_stays_on_the_local_network",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "scenario.a_sender_that_wants_no_relayed_bytes",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "scenario.a_probe_shows_nothing_to_strangers",
+   "status": "pass",
+   "spec_section": "§10.2"
+  },
+  {
+   "test_id": "scenario.a_visible_peer_answers_a_probe",
+   "status": "pass",
+   "spec_section": "§10.2"
+  },
+  {
+   "test_id": "scenario.a_probe_after_the_hello",
+   "status": "pass",
+   "spec_section": "§10.2"
+  },
+  {
+   "test_id": "scenario.a_hello_after_the_probe",
+   "status": "pass",
+   "spec_section": "§10.2"
+  },
+  {
+   "test_id": "scenario.the_v1_protocol_number",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "scenario.an_offer_before_the_hello",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "scenario.a_second_hello",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "scenario.a_hello_too_long",
+   "status": "pass",
+   "spec_section": "§3.1"
+  },
+  {
+   "test_id": "scenario.an_offer_too_long",
+   "status": "pass",
+   "spec_section": "§3.1"
+  },
+  {
+   "test_id": "scenario.a_list_where_none_may_come",
+   "status": "pass",
+   "spec_section": "§3.1"
+  },
+  {
+   "test_id": "scenario.not_json",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "scenario.a_fetch_nobody_agreed_on",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "scenario.a_page_nobody_agreed_on",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "scenario.a_cancel_of_one_item_nobody_agreed_on",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "scenario.another_transfer_is_cancelled",
+   "status": "pass",
+   "spec_section": "§6.2"
+  },
+  {
+   "test_id": "scenario.a_second_control_stream",
+   "status": "pass",
+   "spec_section": "§4.2"
+  },
+  {
+   "test_id": "scenario.streams_that_fit_nothing_are_stopped",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.a_second_stream_for_one_file",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.a_sender_that_cannot_go_on",
+   "status": "pass",
+   "spec_section": "§7.6"
+  },
+  {
+   "test_id": "scenario.a_file_that_never_comes",
+   "status": "pass",
+   "spec_section": "§3.4"
+  },
+  {
+   "test_id": "scenario.a_session_where_nothing_starts",
+   "status": "pass",
+   "spec_section": "§3.4"
+  },
+  {
+   "test_id": "scenario.a_cancel_before_the_answer_is_not_answered",
+   "status": "pass",
+   "spec_section": "§6.7"
+  },
+  {
+   "test_id": "scenario.a_sender_cancels",
+   "status": "pass",
+   "spec_section": "§6.7"
+  },
+  {
+   "test_id": "scenario.a_receiver_cancels",
+   "status": "pass",
+   "spec_section": "§6.7"
+  },
+  {
+   "test_id": "scenario.a_cancel_after_the_results",
+   "status": "pass",
+   "spec_section": "§6.7"
+  },
+  {
+   "test_id": "scenario.a_cut_file_goes_on_where_it_stopped",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.a_sender_may_start_over_instead_of_going_on",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.another_peer_never_hears_of_a_part",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.a_part_of_another_delivery_is_not_used",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.a_part_of_a_forgotten_delivery_is_not_used",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.a_saved_file_with_its_digest_is_known",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.a_saved_file_is_proved_without_its_bytes",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.a_saved_file_is_proved_by_sending_it_all",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.an_edited_file_never_gets_the_old_receipt",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.a_changed_item_is_another_delivery",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.a_saved_pipe_cannot_be_proved",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.only_the_lost_item_is_sent_again",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.stream_a_small_file",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_an_empty_file",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_the_offered_digest_matches",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_an_unknown_length",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_an_unknown_length_empty",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_an_unknown_length_shorter_than_a_trailer",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_a_wrong_trailer",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_a_changed_byte",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_another_file_than_the_offered_digest",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_a_wrong_trailer_on_an_unknown_length",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_an_unknown_length_cut_short",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_an_unknown_length_less_than_a_trailer_in_all",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_the_sender_stops_early",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_one_byte_short",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_one_byte_after_the_trailer",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_an_offset_nobody_asked_for",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_a_length_that_is_not_the_offered_one",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_unknown_length_for_a_known_size",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.stream_a_length_for_an_unknown_size",
+   "status": "pass",
+   "spec_section": "§7.3"
+  },
+  {
+   "test_id": "scenario.header_the_v1_magic",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_mode_2",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_a_flag",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_a_flag_in_mode_1",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_no_transfer_id",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_a_transfer_id_of_65_bytes",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_a_transfer_id_with_a_space",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_no_item_id",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_an_item_id_of_65_bytes",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_an_item_id_that_is_not_ascii",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_unknown_length_from_an_offset",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_unknown_length_in_mode_1",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_mode_1_from_inside_a_chunk_group",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_an_offset_over_2_53_1",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_an_end_over_2_53_1",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.header_the_stream_ends_inside_the_header",
+   "status": "pass",
+   "spec_section": "§7.1"
+  },
+  {
+   "test_id": "scenario.a_pause_nobody_agreed_on",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "malformed.acceptor.no_type",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.an_unknown_type",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.the_v1_protocol_number",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.a_protocol_number_as_text",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.hello_without_limits",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.hello_without_route_policy",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.null_in_a_required_field",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.an_unknown_route_policy",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.token_without_a_challenge",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.token_with_a_null_challenge",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.a_short_challenge",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.uppercase_hex",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.multi_transfer_without_its_limit",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.capabilities_that_are_not_a_list",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.too_many_capabilities",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.a_label_over_256_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.acceptor.an_offer_of_nothing",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.an_offer_without_items",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_bad_transfer_id",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.an_empty_id",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.an_id_of_65_characters",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.an_id_that_ends_in_a_line_break",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.an_item_without_a_path",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.an_item_without_a_kind",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_negative_size",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_size_over_2_53_1",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_size_with_a_fraction",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_size_that_is_true",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_short_digest",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.auth_without_mac",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.page_0_without_a_manifest",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_manifest_without_page_index",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_manifest_on_page_1",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.auth_on_page_1",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_page_without_first_item",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_manifest_of_no_pages",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.a_manifest_over_250000_items",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.fetch_without_a_transfer_id",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.progress_of_nothing",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.progress_with_an_empty_list",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.progress_of_65_items",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.pause_of_no_items",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.cancel_of_no_items",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.pause_without_a_reason",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.two_items_with_one_id",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "raw.acceptor.not_json",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.an_empty_payload",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.not_an_object",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.bytes_after_the_object",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.not_utf_8",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.a_byte_order_mark",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.half_a_surrogate_pair",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.a_field_given_twice",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.an_integer_written_with_a_fraction",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.acceptor.an_integer_written_with_an_exponent",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "hello.acceptor.the_smallest_hello",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "hello.acceptor.hello_with_an_experiment_and_an_unknown_capability",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "hello.acceptor.an_unknown_device_kind_reads_as_other",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "offer.acceptor.offer",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "offer.acceptor.offer_with_a_token_and_a_delivery",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "offer.acceptor.null_is_the_same_as_leaving_out",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "offer.acceptor.an_unknown_item_kind",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "offer.acceptor.a_proof_of_the_wrong_form_is_token_invalid_not_malformed",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "offer.acceptor.a_path_that_breaks_the_rules_loses_only_that_item",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "offer.acceptor.unknown_fields_are_ignored",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "offer.acceptor.the_largest_integer",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "offer.acceptor.the_longest_id",
+   "status": "pass",
+   "spec_section": "§6.1"
+  },
+  {
+   "test_id": "hello.acceptor.route_policy_auto",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "unagreed.acceptor.1_token",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "unagreed.acceptor.3_paged_manifest",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "unagreed.acceptor.4_paged_manifest",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "unagreed.acceptor.8_pause",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "unagreed.acceptor.9_pause",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "unagreed.acceptor.10_fetch",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "unagreed.acceptor.11_delivery",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "limits.acceptor.max_control_bytes_zero",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_control_bytes_below_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_control_bytes_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_control_bytes_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_control_bytes_above_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_control_bytes_null",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_control_bytes_left_out",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_control_bytes_text",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_list_bytes_zero",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_list_bytes_below_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_list_bytes_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_list_bytes_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_list_bytes_above_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_list_bytes_null",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_list_bytes_left_out",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_list_bytes_text",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_items_per_page_zero",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_items_per_page_below_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_items_per_page_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_items_per_page_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_items_per_page_above_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_items_per_page_null",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_items_per_page_left_out",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_items_per_page_text",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_total_items_zero",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_total_items_below_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_total_items_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_total_items_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_total_items_above_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_total_items_null",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_total_items_left_out",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_total_items_text",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_streams_zero",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_streams_below_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_streams_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_streams_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_streams_above_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_streams_null",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_streams_left_out",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_streams_text",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_transfers_zero",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_transfers_below_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_transfers_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_transfers_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_transfers_above_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_transfers_null",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_transfers_left_out",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_concurrent_transfers_text",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_path_bytes_zero",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_path_bytes_below_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_path_bytes_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_path_bytes_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_path_bytes_above_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_path_bytes_null",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_path_bytes_left_out",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_path_bytes_text",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_file_bytes_zero",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_file_bytes_below_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_file_bytes_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_file_bytes_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_file_bytes_above_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_file_bytes_null",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_file_bytes_left_out",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_file_bytes_text",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_transfer_bytes_zero",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_transfer_bytes_below_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_transfer_bytes_the_floor",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_transfer_bytes_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_transfer_bytes_above_the_ceiling",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_transfer_bytes_null",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_transfer_bytes_left_out",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "limits.acceptor.max_transfer_bytes_text",
+   "status": "pass",
+   "spec_section": "§4.5"
+  },
+  {
+   "test_id": "paths.refused_1",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_2",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_3",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_4",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_5",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_6",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_7",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_8",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_9",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_10",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_11",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_12",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_13",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_14",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_15",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_16",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_17",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_18",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_19",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.refused_20",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.contradiction_1",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.contradiction_2",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.contradiction_3",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.contradiction_4",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.same_place_1",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.same_place_2",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.same_place_3",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.same_place_4",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.same_place_5",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.same_place_6",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "paths.same_place_7",
+   "status": "pass",
+   "spec_section": "§6.3"
+  },
+  {
+   "test_id": "experiments.acceptor",
+   "status": "pass",
+   "spec_section": "§4.4"
+  },
+  {
+   "test_id": "storage.acceptor",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "files.a_taken_name",
+   "status": "pass",
+   "spec_section": "§9.2"
+  },
+  {
+   "test_id": "recovery.a_saved_file_is_there_after_a_crash",
+   "status": "pass",
+   "spec_section": "§9.3"
+  },
+  {
+   "test_id": "recovery.a_partial_file_is_used_after_a_crash",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "vector.link.valid_1",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_2",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_3",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_4",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_5",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_6",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_7",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_8",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_9",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_10",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.another_scheme",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.version_1",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.no_peer",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_short_peer",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.uppercase_peer",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_unknown_mode",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.two_modes",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_broken_token",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_address_without_a_port",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_name_in_the_place_of_an_address",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_without_a_port",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.port_0",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_broken_escape",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_relay_that_is_not_https",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.no_version",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.version_3",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.version_20",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.two_modes_that_disagree",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_mode_without_a_value",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_name_with_an_escape_which_some_readers_take_for_a_second_mode",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_escape_that_is_not_hex",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_escape_with_a_sign",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_value_that_is_not_utf_8",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_empty_token",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.port_65536",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_port_with_a_sign",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_port_with_a_leading_zero",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_ipv6_address_without_brackets",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_ipv6_address_with_a_zone",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_relay_without_a_host",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_relay_with_a_user_name",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_relay_with_a_line_break",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_port_0",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_port_65536",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.no_host",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_address_in_the_place_of_a_host",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_ipv6_address_in_the_place_of_a_host",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_number_that_some_systems_read_as_an_address",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_a_space",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_a_zero_byte",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_that_is_a_path",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_that_is_not_in_ascii",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_an_empty_label",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_label_that_starts_with_a_hyphen",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_label_of_64_characters",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_of_254_characters",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link_hints.1_auto",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link_hints.2_direct_only",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link_hints.3_local_only",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link_hints.4_private_only",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.fingerprint.ae58ff88",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.fingerprint.d75a9801",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.fingerprint.da8d911d",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.fingerprint.b5ab3cb1",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.fingerprint.0bd10c43",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.route.auto_auto",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.auto_direct_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.auto_local_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.auto_private_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.direct_only_auto",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.direct_only_direct_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.direct_only_local_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.direct_only_private_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.local_only_auto",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.local_only_direct_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.local_only_local_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.local_only_private_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.private_only_auto",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.private_only_direct_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.private_only_local_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.private_only_private_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.labels.none",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "vector.labels.all_four",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "vector.labels.control_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "vector.labels.a_kind_nobody_knows",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "vector.labels.nothing_is_left",
+   "status": "pass",
+   "spec_section": "§4.1"
+  }
+ ]
+}

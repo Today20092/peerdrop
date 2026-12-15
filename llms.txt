@@ -21,6 +21,8 @@ Take the one line that fits your job. Links that carry a token are secrets: pass
 ## Optional
 
 - [Rules by role](docs/protocol/conformance/rules-v2.md): what each kind of peer must do
+- [Compatibility reports](docs/protocol/compatibility/README.md): what each peer of this repository passes, and what it does not show
+- [Versions](docs/versioning.md), [extensions](docs/extensions.md), [bug reports](docs/report-a-bug.md) and [security](SECURITY.md): what may change, and how to propose or report
 - [Python peer](interop/python/README.md): a whole implementation to read
 - [Specification of version 1](docs/protocol/peerdrop-v1.md): frozen. The Waft app speaks it
 - [Connect to the Waft app](docs/protocol/README.md): links and limits

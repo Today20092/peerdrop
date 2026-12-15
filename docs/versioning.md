@@ -1,0 +1,50 @@
+# Versions and compatibility
+
+**Nothing is released yet.** There is no package on crates.io, no tag and no GitHub release. The Rust library, the command and the Python peer all say `0.1.0`, and that number does not change with each commit. Until the first release, name the commit that you tested.
+
+Three things have versions of their own. A new version of one does not mean a new version of the others.
+
+| What | Its version | Today |
+| --- | --- | --- |
+| The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 is frozen. 2 is a draft |
+| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.1.0`, not published |
+| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.1.0`, not published |
+
+## The protocol
+
+**Version 1 is frozen.** A program that speaks it today will work with later programs. [What may still change](protocol/peerdrop-v1.md#7-version-1-and-later) is in its specification.
+
+**Version 2 is a draft until the release of 2.0.** A commit may change any rule, and the name `/peerdrop/2` stays the same. So two programs from different commits may fail together. To see which draft a program was checked against, compare `contract_blake3` in the [compatibility reports](protocol/compatibility/README.md). It is a digest of the specification, the schema, the rules and the test data.
+
+After the release of 2.0:
+
+- Version 2 is frozen in the same way as version 1.
+- A new feature must be a new capability, which a peer without it ignores. [The way in](extensions.md) is the same for everybody.
+- A change that makes two version 2 peers fail together needs version 3, with a new name on the wire.
+
+## The Rust library
+
+Before `1.0.0`, a change that can break your build raises the middle number, such as `0.1.0` to `0.2.0`. Every other change raises the last number. The same holds for a newer minimum version of Rust, which can also break your build.
+
+Cargo does not see a change in behaviour on the wire. The notes of a release must name each one.
+
+## The command and its JSON
+
+A script can rely on these:
+
+- the names of commands and options
+- the names of fields and events in the JSON output, and the type of each value
+- every `reason`, and every exit code
+- what any of these mean
+
+`peerdrop describe` prints the commands, options, reasons and exit codes as JSON.
+
+Before `1.0.0`, a change that removes or renames one of these raises the middle number, and the notes of the release say what to do. From `1.0.0`, it raises the first number.
+
+**New fields, events and reasons may come at any time.** Your script must ignore a field or event that it does not know, and treat an unknown `reason` by the exit code.
+
+These are for people, and may change at any time: the text in `message`, what goes to stderr, and `--help`. The options of an experiment, such as `--experimental-code`, may also change at any time.
+
+## Kit and reports
+
+The verification kit has its own version, and its reports have a `report_version`. A change that breaks a program that reads the reports raises `report_version`.

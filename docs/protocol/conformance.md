@@ -116,6 +116,8 @@ uv run --project interop/python python interop/python/kit.py --role minimal-rece
 | The Python implementation | `python interop/python/adapters/python_peer.py` |
 | [The web page](../../interop/web/peer), in Chromium | `python interop/python/adapters/browser_peer.py SITE`, with `--relay URL --jobs 2` for the kit. `--downloads` after `SITE` takes its storage away |
 
+[The published reports](compatibility/README.md) have the results of three peers.
+
 `--only TEST_ID` runs one check, or those of a pattern such as `'limits.*'`. `--report FILE` writes the report there and prints only its summary and failures. `--list` prints the checks of a role.
 
 ### Roles

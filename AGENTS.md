@@ -10,6 +10,8 @@ An open protocol that sends files straight between two programs, with a Rust lib
 | Build PeerDrop into another app | `skills/implement-peerdrop/SKILL.md` |
 | Change or look up a rule on the wire | `docs/protocol/peerdrop-v2.md`, and `docs/protocol/schema/peerdrop-v2.schema.json` for fields and bounds |
 | Add a check, a scenario or an adapter | `docs/protocol/conformance.md` |
+| Make the compatibility reports again | `docs/protocol/compatibility/README.md` |
+| Change what is stable, or promote an `x-` capability | `docs/versioning.md`, `docs/extensions.md` |
 | Change a command | `crates/peerdrop-cli/src/`, then the guide in `docs/commands.md` |
 | Build and try the release archive, or the library from another project | `scripts/package.py`, `scripts/peerdrop-clean-room.sh` |
 | See what is built and what waits | `docs/roadmap.md` |
