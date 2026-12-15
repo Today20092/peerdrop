@@ -26,7 +26,8 @@ pub fn check(path: &str) -> Result<(), BadPath> {
 #[cfg(not(target_family = "wasm"))]
 #[must_use]
 pub fn link_target(path: &str, target: &str, max_path_bytes: u64) -> bool {
-    let drive = target.as_bytes().get(1) == Some(&b':') && target.as_bytes()[0].is_ascii_alphabetic();
+    let drive =
+        target.as_bytes().get(1) == Some(&b':') && target.as_bytes()[0].is_ascii_alphabetic();
     let shape = !target.is_empty()
         && target.len() as u64 <= max_path_bytes
         && !drive
@@ -45,7 +46,9 @@ pub fn link_target(path: &str, target: &str, max_path_bytes: u64) -> bool {
     // Where it lands, from the destination.
     let mut whole: Vec<&str> = path.split('/').take(above - up).collect();
     whole.extend(names);
-    whole.first().is_none_or(|first| fold(first) != fold(crate::folder::PARTIALS))
+    whole
+        .first()
+        .is_none_or(|first| fold(first) != fold(crate::folder::PARTIALS))
 }
 
 /// The parts of a checked path as names this and every other common system can
@@ -231,7 +234,10 @@ mod tests {
         let all: serde_json::Value = serde_json::from_str(all).unwrap();
         let pair = |case: &serde_json::Value| {
             let case = case.as_array().unwrap();
-            (case[0].as_str().unwrap().to_owned(), case[1].as_str().unwrap().to_owned())
+            (
+                case[0].as_str().unwrap().to_owned(),
+                case[1].as_str().unwrap().to_owned(),
+            )
         };
         for case in all["targets"]["fine"].as_array().unwrap() {
             let (path, target) = pair(case);
@@ -246,7 +252,11 @@ mod tests {
             for link in chain["links"].as_array().unwrap() {
                 let (path, target) = pair(link);
                 let fine = !refused.iter().any(|r| r.as_str() == Some(path.as_str()));
-                assert_eq!(link_target(&path, &target, 1024), fine, "{path} -> {target}");
+                assert_eq!(
+                    link_target(&path, &target, 1024),
+                    fine,
+                    "{path} -> {target}"
+                );
             }
         }
     }

@@ -71,7 +71,9 @@ impl Session {
         // Only those of §11.4: the others have conversations of their own.
         let metadata = [capability::X_EXEC_MODE, capability::X_SYMLINK];
         let turned_on = experiments.iter().filter(|name| metadata.contains(name));
-        hello.capabilities.extend(turned_on.map(|name| (*name).to_owned()));
+        hello
+            .capabilities
+            .extend(turned_on.map(|name| (*name).to_owned()));
         Self::greeted(conn, me.into(), hello, route).await
     }
 

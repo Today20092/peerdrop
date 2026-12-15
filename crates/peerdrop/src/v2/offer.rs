@@ -203,12 +203,18 @@ impl Item {
             && self.blake3.as_deref().is_none_or(valid_digest)
             && (self.exec.is_none() || self.kind == ItemKind::File)
             && self.target.is_some() == (self.kind == ItemKind::Symlink)
-            && self.target.as_ref().is_none_or(|t| (1..=4096).contains(&t.len()))
+            && self
+                .target
+                .as_ref()
+                .is_none_or(|t| (1..=4096).contains(&t.len()))
     }
 
     /// The experiments of §11.4 that it needs.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
-        let exec = self.exec.is_some().then_some(super::capability::X_EXEC_MODE);
+        let exec = self
+            .exec
+            .is_some()
+            .then_some(super::capability::X_EXEC_MODE);
         let link = (self.kind == ItemKind::Symlink).then_some(super::capability::X_SYMLINK);
         exec.into_iter().chain(link)
     }
@@ -220,8 +226,7 @@ impl Item {
         !matches!(self.kind, ItemKind::Other(_))
             && self.path.len() as u64 <= limits.max_path_bytes
             && crate::path::check(&self.path).is_ok()
-            && (self.kind != ItemKind::Symlink
-                || crate::path::link_target(&self.path, target, limits.max_path_bytes))
+            && (self.kind != ItemKind::Symlink || link_target(&self.path, target, limits))
     }
 
     /// The size of a file.
@@ -238,6 +243,17 @@ impl Item {
     pub(crate) fn seekable(&self) -> bool {
         self.kind == ItemKind::File && self.size.is_some() && self.seekable != Some(false)
     }
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn link_target(path: &str, target: &str, limits: &Limits) -> bool {
+    crate::path::link_target(path, target, limits.max_path_bytes)
+}
+
+/// A page makes no links (§11.4), and never lists `x-symlink`.
+#[cfg(target_family = "wasm")]
+fn link_target(_: &str, _: &str, _: &Limits) -> bool {
+    false
 }
 
 /// The form a [`Destination`](crate::Destination) and a [`Host`](crate::Host)
@@ -262,7 +278,10 @@ impl From<&Item> for wire::Item {
             text: None,
             // Set only once a receiver may apply it (§11.4).
             exec: false,
-            link: item.target.clone().filter(|_| item.kind == ItemKind::Symlink),
+            link: item
+                .target
+                .clone()
+                .filter(|_| item.kind == ItemKind::Symlink),
         }
     }
 }

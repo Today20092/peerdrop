@@ -409,7 +409,10 @@ impl Delivery {
     /// Makes the link of `item` under its name, or "name (2)" when that is
     /// taken, in folders entered through no link. Its target was checked.
     fn link(&self, item: &Item) -> io::Result<()> {
-        let target = item.link.as_deref().ok_or_else(|| io::Error::other("no target"))?;
+        let target = item
+            .link
+            .as_deref()
+            .ok_or_else(|| io::Error::other("no target"))?;
         let mut parts = self.names(item.path.as_deref().unwrap_or_default(), true)?;
         let name = parts.pop().ok_or_else(|| io::Error::other("no name"))?;
         let (folder, below) = self.folders(&parts)?;
@@ -1075,7 +1078,10 @@ mod tests {
         std::fs::create_dir(dir.path().join("a")).unwrap();
         std::fs::write(dir.path().join("a/l"), b"mine").unwrap();
         let to = folder.delivery("p", "d");
-        assert_eq!(to.link(&link("1", "a/l", "../b")).await.status, Status::Saved);
+        assert_eq!(
+            to.link(&link("1", "a/l", "../b")).await.status,
+            Status::Saved
+        );
         assert_eq!(std::fs::read(dir.path().join("a/l")).unwrap(), b"mine");
         let made = std::fs::read_link(dir.path().join("a/l (2)")).unwrap();
         assert_eq!(made, Path::new("../b"));
@@ -1102,8 +1108,18 @@ mod tests {
         let mut run = file("1", "run.sh", Some(1));
         run.exec = true;
         assert_eq!(save(&to, &run, b"x").await.status, Status::Saved);
-        assert_eq!(save(&to, &file("2", "plain.sh", Some(1)), b"x").await.status, Status::Saved);
-        let mode = |name: &str| std::fs::metadata(dir.path().join(name)).unwrap().permissions().mode();
+        assert_eq!(
+            save(&to, &file("2", "plain.sh", Some(1)), b"x")
+                .await
+                .status,
+            Status::Saved
+        );
+        let mode = |name: &str| {
+            std::fs::metadata(dir.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+        };
         assert_eq!(mode("run.sh") & 0o111, (mode("run.sh") & 0o444) >> 2);
         assert_ne!(mode("run.sh") & 0o100, 0);
         assert_eq!(mode("plain.sh") & 0o111, 0);

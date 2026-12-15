@@ -452,7 +452,10 @@ mod tests {
         assert_eq!(off.items.len(), 1);
         assert!(left_out(&off).iter().all(|(_, why)| *why == Why::Link));
         assert_eq!(left_out(&off).len(), 6);
-        let keep = Keep { links: true, exec: false };
+        let keep = Keep {
+            links: true,
+            exec: false,
+        };
         let on = crate::v2::from_paths_keeping(chosen, keep).unwrap();
         let links = on.items.iter().filter(|o| o.item.kind == ItemKind::Link);
         let link = |o: &Outgoing| (o.item.path.clone().unwrap(), o.item.link.clone().unwrap());
@@ -477,10 +480,17 @@ mod tests {
         let _socket = std::os::unix::net::UnixListener::bind(trip.join("socket")).unwrap();
         // Making a device needs root: a link to one is left out as a link.
         std::os::unix::fs::symlink("/dev/null", trip.join("device")).unwrap();
-        let keep = Keep { links: true, exec: true };
+        let keep = Keep {
+            links: true,
+            exec: true,
+        };
         let found = crate::v2::from_paths_keeping(std::slice::from_ref(&trip), keep).unwrap();
         assert_eq!(found.items.len(), 1);
-        let want = [("device", Why::Link), ("fifo", Why::Special), ("socket", Why::Special)];
+        let want = [
+            ("device", Why::Link),
+            ("fifo", Why::Special),
+            ("socket", Why::Special),
+        ];
         assert_eq!(left_out(&found), want.map(|(n, w)| (n.to_owned(), w)));
         // Chosen by name, a device is followed and still not read.
         let chosen = crate::v2::from_paths(&[PathBuf::from("/dev/null")]);
@@ -504,7 +514,13 @@ mod tests {
             found.items.iter().map(|o| o.item.exec).collect::<Vec<_>>()
         };
         assert_eq!(exec(Keep::default()), [false, false]);
-        assert_eq!(exec(Keep { exec: true, links: false }), [true, false]);
+        assert_eq!(
+            exec(Keep {
+                exec: true,
+                links: false
+            }),
+            [true, false]
+        );
     }
 
     #[test]

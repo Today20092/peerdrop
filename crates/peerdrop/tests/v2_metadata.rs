@@ -41,7 +41,9 @@ async fn send(
     let me = profile();
     let session = sender.connect_v2_with(&link, SOON, Some(&me), experiments);
     let session = session.await?;
-    session.send(items, link.token.as_ref(), SendOptions::default()).await
+    session
+        .send(items, link.token.as_ref(), SendOptions::default())
+        .await
 }
 
 fn end(report: &SendReport, id: &str) -> SendEnd {
@@ -51,9 +53,15 @@ fn end(report: &SendReport, id: &str) -> SendEnd {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sender_stops_before_its_offer_when_the_receiver_did_not_turn_them_on() {
     let receiver = Receiver::start(true).await;
-    for (item, experiment) in [(link_to("l", "a"), X_SYMLINK), (runnable("run"), X_EXEC_MODE)] {
+    for (item, experiment) in [
+        (link_to("l", "a"), X_SYMLINK),
+        (runnable("run"), X_EXEC_MODE),
+    ] {
         let sent = send(&receiver, None, &BOTH, vec![item]).await;
-        assert!(matches!(sent, Err(Error::Unsupported(e)) if e == experiment), "{sent:?}");
+        assert!(
+            matches!(sent, Err(Error::Unsupported(e)) if e == experiment),
+            "{sent:?}"
+        );
     }
     assert!(receiver.host.offers.lock().unwrap().is_empty());
 }
@@ -77,7 +85,9 @@ async fn a_token_applies_only_the_experiments_it_names() {
     assert!(!run.exec, "not permitted");
     assert!(offered.items.iter().all(|i| i.kind != ItemKind::Link));
 
-    let report = send(&receiver, Some(&granted), &BOTH, items()).await.unwrap();
+    let report = send(&receiver, Some(&granted), &BOTH, items())
+        .await
+        .unwrap();
     assert_eq!(end(&report, "up"), SendEnd::Skipped, "outside");
     let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
     let run = offered.items.iter().find(|i| i.id == "run").unwrap();
@@ -90,7 +100,10 @@ async fn a_token_applies_only_the_experiments_it_names() {
         assert_eq!(made, SendEnd::Saved);
         let target = std::fs::read_link(inbox.join("l")).unwrap();
         assert_eq!(target, std::path::Path::new("run"));
-        let mode = std::fs::metadata(inbox.join("run (2)")).unwrap().permissions().mode();
+        let mode = std::fs::metadata(inbox.join("run (2)"))
+            .unwrap()
+            .permissions()
+            .mode();
         assert_ne!(mode & 0o100, 0);
     }
     // Windows makes links by path alone, so a folder makes none.
