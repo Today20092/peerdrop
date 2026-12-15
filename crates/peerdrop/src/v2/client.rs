@@ -48,6 +48,23 @@ impl Session {
         Self::open_on(conn, me, profile, Ours::default()).await
     }
 
+    /// [`open`](Self::open), listing the experiments of §11.4 that this peer's
+    /// person turned on: [`capability::X_EXEC_MODE`] and
+    /// [`capability::X_SYMLINK`]. Items that need one go only to a peer that
+    /// lists it too; see [`from_paths_keeping`](crate::from_paths_keeping).
+    pub async fn open_with(
+        conn: Connection,
+        me: impl Into<String>,
+        profile: Option<&Profile>,
+        experiments: &[&str],
+    ) -> Result<Self, Error> {
+        let mut hello = Hello::ours(profile);
+        let metadata = [capability::X_EXEC_MODE, capability::X_SYMLINK];
+        let turned_on = experiments.iter().filter(|name| metadata.contains(name));
+        hello.capabilities.extend(turned_on.map(|name| (*name).to_owned()));
+        Self::greeted(conn, me.into(), hello, Ours::default()).await
+    }
+
     /// [`open`](Self::open) for a peer whose
     /// [`Host::keeps_parts`](crate::Host::keeps_parts) is `false`.
     pub async fn open_without_storage(
@@ -302,6 +319,10 @@ impl Hub {
         }
         if !offer.valid() || offer.contradicts_itself() {
             return Err(invalid());
+        }
+        // Never sent to a peer that would read it as malformed (§4.4).
+        for name in offer.items.iter().flat_map(Item::needs) {
+            self.negotiated.require(name)?;
         }
         let pages = send::pages(&mut offer, &self.negotiated)?;
         Ok((offer, pages))

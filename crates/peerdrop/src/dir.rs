@@ -66,6 +66,18 @@ impl Dir {
         sys::remove(&self.0, plain(name)?, true)
     }
 
+    /// Makes the link `name` to `target` in this folder, which it never
+    /// replaces. Only on Unix: Windows makes links by path alone.
+    pub(crate) fn link(&self, name: &str, target: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        return sys::link(&self.0, plain(name)?, target);
+        #[cfg(windows)]
+        {
+            let _ = (name, target);
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     /// Makes new names in this folder last through a power cut.
     pub(crate) fn sync(&self) -> io::Result<()> {
         sys::sync(&self.0)
@@ -225,6 +237,13 @@ mod sys {
         let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
         // SAFETY: `name` is a C string, and `dir` is open.
         done(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) }).map(drop)
+    }
+
+    pub(super) fn link(dir: &File, name: &str, target: &str) -> io::Result<()> {
+        let (name, target) = (CString::new(name)?, CString::new(target)?);
+        // SAFETY: both are C strings, and `dir` is open.
+        let made = unsafe { libc::symlinkat(target.as_ptr(), dir.as_raw_fd(), name.as_ptr()) };
+        done(made).map(drop)
     }
 
     pub(super) fn sync(dir: &File) -> io::Result<()> {

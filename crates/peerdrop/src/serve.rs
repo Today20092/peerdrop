@@ -149,6 +149,16 @@ pub trait Host: Send + Sync + 'static {
     /// whose policy is `Ask` still needs a person's yes.
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
 
+    /// The experiments of v2 §11.4 that this peer applies to what it receives:
+    /// [`v2::capability::X_EXEC_MODE`], [`v2::capability::X_SYMLINK`]. Only a
+    /// person turns one on, and only where every destination can apply it:
+    /// [`Folder::metadata`](crate::Folder::metadata) says what a
+    /// [`FolderDelivery`](crate::FolderDelivery) can. An offer with a token
+    /// applies only those that its [`Token::experiments`] names.
+    fn metadata(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
     /// Whether what an attempt left of a file is still here for the next one,
     /// also after this peer was started again. Say `false` where files are only
     /// handed on, such as to a browser's downloads: then the peer does not say

@@ -260,9 +260,9 @@ impl From<&Item> for wire::Item {
             modified_ms: item.modified_ms,
             blake3: item.blake3.clone().filter(|_| file),
             text: None,
-            // Set only once a receiver may apply them (§11.4).
+            // Set only once a receiver may apply it (§11.4).
             exec: false,
-            link: None,
+            link: item.target.clone().filter(|_| item.kind == ItemKind::Symlink),
         }
     }
 }
