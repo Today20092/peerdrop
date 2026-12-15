@@ -48,18 +48,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "55cc4690bc48ade8b27efb76a5b738f9534919d5"
+  "commit": "51daf9a3f60698d00174c4f9baba7c6b7cb065d9"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "f6af39cd4992fc1ed718f331fe6174ef5fda71527573ebf0d39abfd2e1473cdc"
+  "contract_blake3": "a171dae6eaa496c2934d2e4f35cf19adf03755d6848fb5835c910fa7123e99cf"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T10:04:58Z"
+  "started": "2026-12-15T12:41:12Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -344,7 +344,7 @@
   },
   {
    "id": "answer.order",
-   "spec_section": "§6.4",
+   "spec_section": "§7",
    "level": "optional",
    "status": "pass"
   },
