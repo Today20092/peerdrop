@@ -681,7 +681,7 @@ def test_a_folder_that_leads_back_into_itself_is_left_out(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX links, pipes and modes")
-def test_what_a_sender_keeps_and_leaves_out(tmp_path):
+def test_what_a_sender_keeps_and_leaves_out(tmp_path, monkeypatch):
     import socket
 
     trip = tmp_path / "trip"
@@ -692,7 +692,9 @@ def test_what_a_sender_keeps_and_leaves_out(tmp_path):
         os.symlink(target, trip / name)
     os.mkfifo(trip / "fifo")
     listener = socket.socket(socket.AF_UNIX)
-    listener.bind(str(trip / "socket"))
+    # By a name relative to the folder: macOS takes no socket path over 104 bytes, and tmp_path is long there.
+    monkeypatch.chdir(trip)
+    listener.bind("socket")
     try:
         left_out = []
         items, _ = shared.collect([trip], left_out=left_out)
