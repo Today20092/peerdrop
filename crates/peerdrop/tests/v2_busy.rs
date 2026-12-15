@@ -29,19 +29,23 @@ static COUNTING: process::Counting = process::Counting;
 const REFUSALS: usize = 20;
 
 /// Refusals hold nothing: the memory and handles of `REFUSALS` of them stay
-/// below what they would take if each kept its connection (about 80 KB) or a
-/// handle. Threads that the runtime starts under load take a few.
-async fn refusals_hold_nothing(refuse: impl AsyncFn()) {
+/// below `most` bytes and what they would take if each kept a handle. Threads
+/// that the runtime starts under load take a few.
+async fn refusals_hold_nothing(most: usize, refuse: impl AsyncFn()) {
     refuse().await;
     let (memory, open) = (allocated(), handles());
     for _ in 0..REFUSALS {
         refuse().await;
     }
-    let grown = allocated().saturating_sub(memory);
-    assert!(
-        grown < 1 << 20,
-        "{grown} bytes more after {REFUSALS} refusals"
-    );
+    // A closed connection lingers a moment while it drains (on GitHub's Linux
+    // 20 refusals still held 1.8 MB right after): what leaks never goes.
+    let settled = std::time::Instant::now() + Duration::from_secs(5);
+    let mut grown = allocated().saturating_sub(memory);
+    while grown >= most && std::time::Instant::now() < settled {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        grown = allocated().saturating_sub(memory);
+    }
+    assert!(grown < most, "{grown} bytes more after {REFUSALS} refusals");
     let more = handles().saturating_sub(open);
     assert!(
         more < REFUSALS / 2,
@@ -112,7 +116,7 @@ async fn a_full_drive_takes_a_whole_transfer_again_once_its_room_is_free() {
         };
         until("a part of it is on the drive", || written() > 0).await;
 
-        refusals_hold_nothing(async || {
+        refusals_hold_nothing(1 << 20, async || {
             // The test host keeps every offer and session, with its connection.
             forget(&drive.receiver);
             let report = drive.send(vec![known("small", 1)]).await;
@@ -268,7 +272,7 @@ async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
     }
     until("every place is taken", || asked() == 1 + QUESTIONS).await;
     let knocker = node(None).await;
-    refusals_hold_nothing(async || {
+    refusals_hold_nothing(1 << 20, async || {
         host.sessions.lock().unwrap().clear();
         let session = knocker.connect_v2(&link, SOON, Some(&profile())).await;
         let items = vec![known("late", 1)];
@@ -435,9 +439,11 @@ async fn a_session_starts_another_transfer_once_one_of_its_own_ends() {
     until("each has bytes on the drive", || on_their_way() == most).await;
     let later = send_later(&session, "after-completion");
     waits(&later, &there, most).await;
-    // Those that wait hold no more than their own few bytes.
+    // Those that wait hold their own task and nothing of a connection. Such a
+    // task took about 56 KB on GitHub's Linux (1.1 MB for 20), and a kept
+    // connection would add about 80 KB more to each.
     let queued = Mutex::new(Vec::new());
-    refusals_hold_nothing(async || {
+    refusals_hold_nothing((REFUSALS * 100) << 10, async || {
         queued.lock().unwrap().push(send_later(&session, "queued"));
     })
     .await;

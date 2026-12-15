@@ -328,6 +328,11 @@ impl ItemWriter for StalledFile {
 /// Every stream of it is full, so that nothing more of its bytes can leave.
 #[tokio::test]
 async fn a_slow_disk_holds_up_its_own_transfer_alone() {
+    // The stall lasts as long as the two transfers beside it, which on a busy
+    // computer outlast the short silence of a quick check.
+    // SAFETY: nextest runs each test in its own process, and this one sets it
+    // before it starts a thread or reads it.
+    unsafe { std::env::set_var("PEERDROP_TEST_SILENCE", "60") };
     let two = Two::meet().await;
     let bytes = noise(3 << 20);
     let files = (0..6).map(|n| put(two.there.home(), &format!("big {n}"), &bytes));

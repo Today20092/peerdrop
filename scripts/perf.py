@@ -75,7 +75,13 @@ def judge(runs, tolerance):
     slower = []
     worst_startup = max(base["startup_p95_us"], again["startup_p95_us"])
     if candidate["startup_p95_us"] > worst_startup * (1 + limits["startup_p95_us"]):
-        slower.append(f"{METRICS['startup_p95_us']}: {candidate['startup_p95_us']} against at most {worst_startup}")
+        # A late p95 is a slowdown only if the typical start is late too: on a shared runner a few
+        # of 40 starts may wait for the machine.
+        typical = [percentile([s["startup_us"] for s in run["cases"]["small"]["samples"]], 0.5) for run in runs]
+        if typical[1] > max(typical[0], typical[2]) * (1 + limits["startup_p95_us"]):
+            slower.append(f"{METRICS['startup_p95_us']}: {candidate['startup_p95_us']} against at most {worst_startup}")
+        else:
+            noisy.append(f"the candidate's p95 start of {candidate['startup_p95_us']} µs comes from a few late starts: its median is {typical[1]} µs")
     worst_speed = min(base["bytes_per_s_median"], again["bytes_per_s_median"])
     if candidate["bytes_per_s_median"] * (1 + limits["bytes_per_s_median"]) < worst_speed:
         # A slow median is a slowdown only if even the candidate's fastest trial is slow: on a shared

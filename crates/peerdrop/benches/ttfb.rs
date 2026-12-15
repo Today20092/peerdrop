@@ -412,8 +412,10 @@ async fn check(work: &Path) {
     let plain = warm.trial(work, 2, 1024, Duration::ZERO).await;
     let slow = warm.trial(work, 3, 1024, DELAY).await;
     // The same delay after each MiB: the bulk phase slows, bytes per second fall.
-    let bulk = warm.trial(work, 4, MIB, Duration::ZERO).await;
-    let slow_bulk = warm.trial(work, 5, MIB, DELAY).await;
+    // Two MiB: the wait after the first falls inside the bulk phase, even if the
+    // receiver notes the first byte late (GitHub's Mac, 1 MiB: 496 ms of 500).
+    let bulk = warm.trial(work, 4, 2 * MIB, Duration::ZERO).await;
+    let slow_bulk = warm.trial(work, 5, 2 * MIB, DELAY).await;
     warm.close().await;
     let delay = DELAY.as_micros() as u64;
     assert!(plain.first_byte_us.unwrap() < delay, "{plain:?}");

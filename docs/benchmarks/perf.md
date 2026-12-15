@@ -26,7 +26,7 @@ It needs Rust and Python, takes a few minutes for the two optimised builds and a
 | Verdict | When | Job |
 | --- | --- | --- |
 | `slower` | The candidate is worse than the worse base run by more than the tolerance, in either number | Fails |
-| `noisy` | Not slower, and the two base runs differ by more than the tolerance, or the candidate's median bytes/s is slow while its own fastest trial is not | Warning |
+| `noisy` | Not slower, and the two base runs differ by more than the tolerance, or the candidate's median bytes/s is slow while its own fastest trial is not, or its p95 start is late while its median start is not | Warning |
 | `incomplete` | A side did not build, a run stopped, took more than 300 s, or had a trial that timed out or failed, or there is no tolerance for the network | Warning |
 | `quiet` | None of these | Passes |
 
