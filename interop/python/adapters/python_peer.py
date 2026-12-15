@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import capability, identity, link, pull, route, token
+from peerdrop_py.v2 import capability, identity, link, preview, pull, route, token
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
@@ -22,7 +22,7 @@ class Adapter:
         self.peer, self.inbox, self.questions, self.tasks = None, None, {}, []
 
     async def describe(self):
-        experiments = [capability.X_EXEC_MODE, capability.X_SYMLINK]
+        experiments = [capability.X_EXEC_MODE, capability.X_SYMLINK, capability.X_PREVIEW]
         return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable", "experiments": experiments}
 
     async def open(self, side, home, inbox, strangers, max_bytes):
@@ -122,6 +122,12 @@ class Adapter:
                 for item in sorted(input["items"], key=lambda i: i["id"]):
                     snapshot.add(item)
                 return {"snapshot_blake3": snapshot.digest()}
+            case "preview":  # §11.5
+                data = bytes.fromhex(input["hex"])
+                try:
+                    return preview.check(data + bytes(input.get("pad_to", len(data)) - len(data)))
+                except preview.Refused as e:
+                    return {"reason": e.reason}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
                 lists = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}

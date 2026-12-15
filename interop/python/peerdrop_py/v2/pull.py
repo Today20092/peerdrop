@@ -9,7 +9,7 @@ from iroh import iroh_ffi as iroh
 
 from .. import peer as shared
 from ..rules import Declined, Lost, Malformed
-from . import frames, hello, route, token
+from . import capability, frames, hello, route, token
 from . import link as links
 from .negotiated import NO_ROUTE, Unsupported, greet
 from .pause import Stops
@@ -21,10 +21,13 @@ OTHER = "another_delivery"
 
 
 async def fetch(
-    peer, link, into, delivery=None, accept_new=False, choose=None, about=shared.ABOUT
+    peer, link, into, delivery=None, accept_new=False, choose=None, about=shared.ABOUT, previews=None
 ) -> dict:
     """Takes into the folder `into` what is shared behind `link`, or what `choose` picks of it: an
     async function of the offer that returns True, or the ids of the items to take.
+
+    `previews`, (items) -> ids, turns on x-preview (§11.5): if the other peer has it too, `choose`
+    finds in the offer's `previews` a list of (id, (picture, bytes) or a reason).
 
     It never raises for what the other peer did. The result holds `items`, `cancelled`, and where
     they apply `delivery_id`, `declined` and `error`.
@@ -35,7 +38,7 @@ async def fetch(
     person says yes with `accept_new`.
     """
     fetching = Fetching(peer, link.peer, link.token, into, delivery)
-    fetching.accept_new, fetching.choose = accept_new, choose
+    fetching.accept_new, fetching.choose, fetching.previews_of = accept_new, choose, previews
     conn = control = streams = others = None
     closing = frames.DONE
 
@@ -44,7 +47,10 @@ async def fetch(
         reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
         conn = await peer._connect(reachable, frames.ALPN)
         control = Control(await conn.open_bi())
-        negotiated = await greet(conn, control, hello.ours(about, peer.route_policy))
+        ours = hello.ours(about, peer.route_policy)
+        if previews:
+            ours["capabilities"] = [*ours["capabilities"], capability.X_PREVIEW]
+        negotiated = await greet(conn, control, ours)
         control.greeted(negotiated)
         if negotiated.has("multi_transfer"):
             async with one_of(Session(peer, conn, control, negotiated, True, takes=False)) as s:
@@ -77,7 +83,7 @@ class Fetching:
         before = peer.store.read("fetches", self.key)
         self.wanted = delivery or (before[-1]["delivery"] if before else None)
         self.out = {"items": [], "cancelled": False}
-        self.accept_new, self.choose = False, None
+        self.accept_new, self.choose, self.previews_of = False, None, None
         self.wishes = Stops()  # what stops only this one
 
     async def attempt(self, work) -> int:
@@ -97,7 +103,7 @@ class Fetching:
 
     async def run(self, conn, control, streams, negotiated, initiator, transfer):
         asking, out = Serving(self.peer, conn, control, streams), self.out
-        asking.into, asking.ask = self.into, self.choose
+        asking.into, asking.ask, asking.previews_of = self.into, self.choose, self.previews_of
         asking.wishes = wishes = self.peer.hears(self.wishes)
         asking.paired = self.peer.trust.paired(self.holder)
         asking.initiator = initiator
