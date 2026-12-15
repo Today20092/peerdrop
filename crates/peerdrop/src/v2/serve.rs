@@ -524,8 +524,8 @@ impl Serving<'_> {
 
     /// Whether nothing lets the peer in but a person's answer. What this side
     /// asked for itself is no stranger's either.
-    pub(super) fn stranger(&self, token: Option<&Token>, paired: Option<&PairedPeer>) -> bool {
-        !self.fetching && self.number.is_none() && token.is_none() && paired.is_none()
+    pub(super) fn stranger(&self, ways: Ways<'_>) -> bool {
+        !self.fetching && self.number.is_none() && ways.token.is_none() && ways.paired.is_none()
     }
 
     /// Why `token` is no good any more: it may have gone, or run out, while
@@ -569,7 +569,11 @@ impl Serving<'_> {
         };
         // As for the questions: one whose offer was taken before is no stranger.
         let before = state.record(&Key::new(Side::Receiver, &peer, first.delivery()))?;
-        let stranger = before.is_none() && self.stranger(token.as_ref(), paired.as_ref());
+        let ways = Ways {
+            token: token.as_ref(),
+            paired: paired.as_ref(),
+        };
+        let stranger = before.is_none() && self.stranger(ways);
         if stranger
             && !self
                 .host
@@ -720,6 +724,10 @@ impl Serving<'_> {
             Ok(paired) => paired,
             Err(reason) => return Ok(Handled::Declined(reason)),
         };
+        let ways = Ways {
+            token: token.as_ref(),
+            paired: paired.as_ref(),
+        };
         if paired.is_some() {
             // Strangers can't push it out.
             self.slot.keep();
@@ -768,18 +776,14 @@ impl Serving<'_> {
         let accepted = if take.is_empty() {
             None
         } else {
-            let ways = Ways {
-                token: token.as_ref(),
-                paired: paired.as_ref(),
-            };
             // Only a stranger may be refused for being elsewhere (§9.1). One holds
             // no place while that is looked up.
-            let nearby = match self.stranger(ways.token, ways.paired) {
+            let nearby = match self.stranger(ways) {
                 true => find_local_path(&mut self.nearby).await,
                 false => *self.nearby.borrow(),
             };
             // One whose offer was taken before is no stranger.
-            let stranger = known.is_none() && self.stranger(ways.token, ways.paired);
+            let stranger = known.is_none() && self.stranger(ways);
             let question = match self.slot.questions().ask(stranger) {
                 Ok(question) => question,
                 Err(reason) => return Ok(Handled::Declined(reason)),
@@ -832,10 +836,6 @@ impl Serving<'_> {
         }
         .go();
         let running = Box::pin(follow(self.conn, &told, running));
-        let ways = Ways {
-            token: token.as_ref(),
-            paired: paired.as_ref(),
-        };
         let over = async {
             ways.over(&state).await;
         };
