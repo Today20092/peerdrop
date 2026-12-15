@@ -115,6 +115,13 @@ impl Message {
             Self::Cancel(cancel) => cancel.item_ids.is_some(),
             _ => false,
         };
+        let items = match self {
+            Self::Offer(offer) => offer.items.as_slice(),
+            _ => &[],
+        };
+        let mut experiments: Vec<_> = items.iter().flat_map(super::offer::Item::needs).collect();
+        experiments.sort_unstable();
+        experiments.dedup();
         let needs = [
             (capability::FETCH, matches!(self, Self::Fetch(_))),
             (capability::PAGED_MANIFEST, paged),
@@ -123,7 +130,7 @@ impl Message {
             (capability::PAUSE, pause),
         ];
         let needs = needs.iter().filter(|(_, needed)| *needed);
-        needs.map(|(name, _)| *name).collect()
+        needs.map(|(name, _)| *name).chain(experiments).collect()
     }
 
     /// Whether it keeps the rules that its types do not hold.

@@ -399,7 +399,8 @@ pub(crate) fn acceptable(item: &Item) -> bool {
             .as_deref()
             .is_some_and(|path| path::check(path).is_ok()),
         ItemKind::Text => true,
-        ItemKind::Unknown => false,
+        // v1 has no links.
+        ItemKind::Link | ItemKind::Unknown => false,
     }
 }
 

@@ -125,6 +125,9 @@ pub enum ItemKind {
     File,
     Dir,
     Text,
+    /// A link of v2's `x-symlink` (§11.4). Never in a v1 message.
+    #[serde(skip)]
+    Link,
     /// A kind this version does not know: left out of `accept` (§2.3).
     #[default]
     #[serde(other)]
@@ -147,6 +150,14 @@ pub struct Item {
     pub blake3: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Give the file execute bits: v2's `x-exec-mode`, where the receiver
+    /// allows it (§11.4). Never in a v1 message.
+    #[serde(skip)]
+    pub exec: bool,
+    /// The target of a [`ItemKind::Link`], checked (§11.4). Never in a v1
+    /// message.
+    #[serde(skip)]
+    pub link: Option<String>,
 }
 
 impl Item {
@@ -160,6 +171,7 @@ impl Item {
             ItemKind::File => "file",
             ItemKind::Dir => "dir",
             ItemKind::Text => "text",
+            ItemKind::Link => "x-symlink",
             ItemKind::Unknown => "unknown",
         };
         let number = |n: Option<u64>| n.map(|n| n.to_string());
@@ -215,7 +227,7 @@ impl Offer {
                 && match item.kind {
                     ItemKind::File | ItemKind::Dir => item.path.is_some(),
                     ItemKind::Text => item.text.as_ref().is_some_and(|t| t.len() <= MAX_TEXT),
-                    ItemKind::Unknown => true,
+                    ItemKind::Link | ItemKind::Unknown => true,
                 }
         };
         let valid = valid_id(&self.transfer_id)
