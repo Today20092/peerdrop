@@ -58,7 +58,7 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 |---|---|---|---|---|
 | `#34` | Measure direct transfer performance | `#8`, `#22`, `#28` | v2.0 · Hardware | Reproducible LAN/WAN/lossy/relay benchmarks covering 50 GB recovery state, 25k/250k metadata, 10k tiny files, concurrent transfers, and QUIC `send_window` vs. `stream_receive_window` tuning. |
 | `#35` | Batch small files and disk syncs | `#34` | Post-v2 · Agent | Measure grouped `fsync` + post-publish directory sync over existing streams FIRST; prototype `x-small-batch` wire batching only if stream overhead stays material. |
-| `#36` | Adapt concurrency, scheduling and rate limits | `#34` | Post-v2 · Agent | Preserve existing `accept.items` order, benchmark small-item slot reservation against 4-large-file starvation, test optional `--max-rate` without timeouts, and evaluate adaptive concurrency. |
+| `#36` | Adapt concurrency, scheduling and rate limits | `#34` | Post-v2 · Agent | Preserve existing `accept.items` order, benchmark small-item slot reservation against 4-large-file starvation, test optional `--max-rate` without timeouts, and evaluate adaptive concurrency. [Results](benchmarks/scheduling.md). |
 | `#37` | Evaluate bounded compression | `#34` | Post-v2 · Agent | Experiment with per-item `x-compress-zstd` (never cross-item), entropy skip, zip-bomb output/memory caps, and ship/defer decision. |
 | `#38` | Reuse authorized content and changed ranges | `#22`, `#34` | Post-v2 · Agent | Unified experiment (absorbing `#39`) for strictly scoped authorized duplicate & changed-range reuse via `#22` verified ranges, stale-base rejection, zero oracle leakage, and ship/defer decision. |
 | ~~`#39`~~ | ~~Send only changed ranges~~ | — | Closed | Merged into `#38`. |
