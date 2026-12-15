@@ -26,10 +26,12 @@ use peerdrop::{
     Outgoing, ReceiveReport, SendOptions, Source, SourceReader,
 };
 use serde::Serialize;
+use tokio::io::AsyncWriteExt;
 
 /// A trial that has not ended by then counts as a timeout.
 const TRIAL: Duration = Duration::from_secs(30);
-const SIZES: [u64; 2] = [1024, 1024 * 1024];
+const MIB: u64 = 1024 * 1024;
+const SIZES: [u64; 2] = [1024, MIB];
 /// The delay that the short run puts into one phase.
 const DELAY: Duration = Duration::from_millis(500);
 
@@ -91,7 +93,8 @@ impl Host for Takes {
     fn received(&self, _: ReceiveReport) {}
 }
 
-/// A file of `bytes`, whose opening waits `delay` first.
+/// A file of `bytes`, whose opening waits `delay` first, and whose reading
+/// waits `delay` again after each whole MiB.
 fn file(at: &Path, n: usize, bytes: u64, delay: Duration) -> Vec<Outgoing> {
     let path = at.join(format!("{n}.bin"));
     std::fs::write(&path, vec![7; bytes as usize]).unwrap();
@@ -99,7 +102,23 @@ fn file(at: &Path, n: usize, bytes: u64, delay: Duration) -> Vec<Outgoing> {
         let path = path.clone();
         Box::pin(async move {
             tokio::time::sleep(delay).await;
-            let reader: SourceReader = Box::pin(tokio::fs::File::open(path).await?);
+            if delay.is_zero() {
+                let reader: SourceReader = Box::pin(tokio::fs::File::open(path).await?);
+                return Ok(reader);
+            }
+            let data = tokio::fs::read(path).await?;
+            let (mut into, reader) = tokio::io::duplex(MIB as usize);
+            tokio::spawn(async move {
+                for part in data.chunks(MIB as usize) {
+                    if into.write_all(part).await.is_err() {
+                        return;
+                    }
+                    if part.len() as u64 == MIB {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+            });
+            let reader: SourceReader = Box::pin(reader);
             Ok(reader)
         })
     });
@@ -134,6 +153,9 @@ struct Sample {
     /// Request to first byte, and request to receipt.
     startup_us: Option<u64>,
     total_us: Option<u64>,
+    /// Useful bytes per second after the first byte: the file's size over
+    /// the receipt phase.
+    bytes_per_s: Option<u64>,
 }
 
 /// The moments of a trial, each `None` until it came.
@@ -154,6 +176,7 @@ impl Moments {
         };
         // Warm trials start connected.
         let ready = self.connected.or(self.start);
+        let receipt_us = between(self.first, self.receipt);
         Sample {
             mode,
             bytes,
@@ -161,9 +184,10 @@ impl Moments {
             discovery_us: between(self.start, self.found),
             connection_us: between(self.found, self.connected),
             first_byte_us: between(ready, self.first),
-            receipt_us: between(self.first, self.receipt),
+            receipt_us,
             startup_us: between(Some(start), self.first),
             total_us: between(Some(start), self.receipt),
+            bytes_per_s: receipt_us.map(|us| bytes * 1_000_000 / us.max(1)),
         }
     }
 }
@@ -385,11 +409,17 @@ async fn check(work: &Path) {
     let warm = Warm::open().await;
     let plain = warm.trial(work, 2, 1024, Duration::ZERO).await;
     let slow = warm.trial(work, 3, 1024, DELAY).await;
+    // The same delay after each MiB: the bulk phase slows, bytes per second fall.
+    let bulk = warm.trial(work, 4, MIB, Duration::ZERO).await;
+    let slow_bulk = warm.trial(work, 5, MIB, DELAY).await;
     warm.close().await;
     let delay = DELAY.as_micros() as u64;
     assert!(plain.first_byte_us.unwrap() < delay, "{plain:?}");
     assert!(slow.first_byte_us.unwrap() >= delay, "{slow:?}");
     assert!(slow.receipt_us.unwrap() < delay, "{slow:?}");
+    assert!(bulk.receipt_us.unwrap() < delay, "{bulk:?}");
+    assert!(slow_bulk.receipt_us.unwrap() >= delay, "{slow_bulk:?}");
+    assert!(slow_bulk.bytes_per_s < bulk.bytes_per_s, "{slow_bulk:?}");
     assert_eq!((plain.discovery_us, plain.connection_us), (None, None));
     println!("A delay of {DELAY:?} before the first byte shows up in that phase alone.");
 }
