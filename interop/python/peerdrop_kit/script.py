@@ -218,7 +218,13 @@ class Run:
         return self.endpoints[letter]
 
     def relay_mode(self):
-        return iroh.RelayMode.custom_from_urls([self.relay]) if self.relay else iroh.RelayMode.disabled()
+        if not self.relay:
+            return iroh.RelayMode.disabled()
+        # Only a meeting place: without QUIC address discovery, which the test relay has not,
+        # `online()` does not wait 3 s for probes that nobody answers.
+        relays = iroh.RelayMap.empty()
+        relays.insert(iroh.RelayConfig(url=self.relay))
+        return iroh.RelayMode.custom(relays)
 
     def alpn(self):
         return v2.ALPN if self.v2 else rules.ALPN
