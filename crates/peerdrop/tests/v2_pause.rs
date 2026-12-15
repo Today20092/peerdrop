@@ -171,7 +171,7 @@ async fn lose_the_path(
     let (sender, dir) = (routed(None, policy).await, tempfile::tempdir().unwrap());
     let path = dir.path().join("big");
     std::fs::write(&path, noise(3 * PART)).unwrap();
-    let mut items = v2::from_paths(&[path.clone()]).unwrap().items;
+    let mut items = v2::from_paths(std::slice::from_ref(&path)).unwrap().items;
     items[0].source = Some(stuck(&path));
     let to: iroh::EndpointId = receiver.node.id().parse().unwrap();
     let inbox = receiver.host.inbox.clone();
