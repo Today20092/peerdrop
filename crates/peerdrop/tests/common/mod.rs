@@ -4,7 +4,7 @@
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,9 +19,9 @@ use peerdrop::wire::{
     Profile,
 };
 use peerdrop::{
-    Accepted, Canceller, Destination, Error, Events, FetchOptions, Folder, FolderOptions, Host,
-    Incoming, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Session,
-    from_paths,
+    Accepted, Budget, Canceller, Destination, Error, Events, FetchOptions, Folder, FolderOptions,
+    Host, Incoming, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Session,
+    Source, SourceReader, from_paths, v2,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -649,4 +649,73 @@ pub fn offer(transfer: &str, delivery: &str, items: Vec<Item>) -> Offer {
         auth: None,
         items,
     }
+}
+
+/// A receiver on a drive whose free space is made up, so no drive is filled.
+pub struct Drive {
+    pub receiver: Receiver,
+    pub link: Link,
+    pub sender: Node,
+    pub free: Arc<AtomicU64>,
+}
+
+impl Drive {
+    pub async fn with(free: u64, max_bytes: Option<u64>) -> Self {
+        let free = Arc::new(AtomicU64::new(free));
+        let left = free.clone();
+        // Unfinished files take from it. Finished ones do not, so that each
+        // case finds the same drive.
+        let budget = Budget::with_free_space(move |inbox| {
+            let parts = partials(inbox).into_iter().map(std::fs::metadata);
+            let used: u64 = parts.flatten().map(|m| m.len()).sum();
+            Some(left.load(Relaxed).saturating_sub(used))
+        });
+        let options = FolderOptions {
+            max_bytes,
+            budget: Some(Arc::new(budget)),
+            ..FolderOptions::default()
+        };
+        let receiver = Receiver::with(true, options).await;
+        // Over a VPN, the receiver would first look for a local path.
+        let link = on_the_lan(receiver.link(Mode::Push, None).await);
+        Self {
+            receiver,
+            link,
+            sender: node(None).await,
+            free,
+        }
+    }
+
+    pub async fn offer(&self, items: Vec<Outgoing>, options: SendOptions) -> SendReport {
+        let me = profile();
+        let session = self.sender.connect_v2(&self.link, SOON, Some(&me));
+        let session = session.await.unwrap();
+        session.send(items, None, options).await.unwrap()
+    }
+
+    pub async fn send(&self, items: Vec<Outgoing>) -> SendReport {
+        self.offer(items, SendOptions::default()).await
+    }
+}
+
+pub fn known(name: &str, size: usize) -> Outgoing {
+    let item = Item {
+        id: name.into(),
+        kind: ItemKind::File,
+        path: Some(name.into()),
+        size: Some(size as u64),
+        ..Item::default()
+    };
+    let source = Source::new(move || {
+        let reader: SourceReader = Box::pin(std::io::Cursor::new(noise(size)));
+        Box::pin(async { Ok(reader) })
+    });
+    Outgoing {
+        item,
+        source: Some(source),
+    }
+}
+
+pub fn pipe(name: &str, size: usize) -> Outgoing {
+    v2::from_reader(name, Box::pin(std::io::Cursor::new(noise(size))))
 }
