@@ -675,10 +675,12 @@ impl Serving<'_> {
         if offer.over_a_cap(limits) {
             return Ok(Handled::Declined(DeclineReason::TooLarge));
         }
-        // Negotiated, so the person turned it on; and the token allows it (§11.4).
+        // Negotiated, so the person turned it on; listed by the host, which a
+        // kept session's opener may not have; and the token allows it (§11.4).
+        let listed = self.host.metadata();
         let may = |name: &str| {
             let granted = |t: &Token| t.experiments.iter().any(|e| e == name);
-            negotiated.has(name) && token.as_ref().is_none_or(granted)
+            negotiated.has(name) && listed.contains(&name) && token.as_ref().is_none_or(granted)
         };
         let (links, exec) = (may(capability::X_SYMLINK), may(capability::X_EXEC_MODE));
         let mut take: Vec<wire::Item> = offer

@@ -1287,7 +1287,7 @@ Without the capability, these fields and this kind are malformed (§4.3).
 
 **When a receiver applies them.** Only when all three hold:
 
-1. The capability is negotiated, so its person turned it on.
+1. The capability is negotiated, so its person turned it on. A peer that listed it only to send, and then takes offers on the same connection (§4.2), applies only what it would list as a receiver.
 2. The person said yes to this offer, or the offer is one that needs no question (a paired peer, a token with `auto_accept`). An app that asks shows that the offer holds links or programs.
 3. If the offer proved a token, the token permits this experiment. A token permits none unless its issuer named it at creation.
 

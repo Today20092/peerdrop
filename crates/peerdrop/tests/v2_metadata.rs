@@ -114,3 +114,30 @@ async fn a_token_applies_only_the_experiments_it_names() {
         assert!(std::fs::symlink_metadata(inbox.join("l")).is_err());
     }
 }
+
+/// A sender's experiments are not its host's: a kept session applies to what
+/// it receives only what its host lists.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_session_applies_only_what_its_host_lists() {
+    let (here, there) = (Receiver::start(true).await, Receiver::start(true).await);
+    *there.host.metadata.lock().unwrap() = BOTH.to_vec();
+    let link = on_the_lan(there.link(Mode::Push, None).await);
+    let sender = node(None).await;
+    let me = profile();
+    let session = sender.connect_v2_with(&link, SOON, Some(&me), &BOTH);
+    let ours = session.await.unwrap().keep(here.host.clone()).unwrap();
+    until("the session on the other side", || {
+        there.host.sessions.lock().unwrap().len() == 1
+    })
+    .await;
+    let theirs = there.host.sessions.lock().unwrap().pop().unwrap();
+    let items = vec![link_to("l", "run"), runnable("run")];
+    let report = theirs.send(items, None, SendOptions::default()).await;
+    let report = report.unwrap();
+    assert_eq!(end(&report, "l"), SendEnd::Skipped);
+    let offered = here.host.offers.lock().unwrap().pop().unwrap();
+    let run = offered.items.iter().find(|i| i.id == "run").unwrap();
+    assert!(!run.exec);
+    assert!(offered.items.iter().all(|i| i.kind != ItemKind::Link));
+    drop(ours);
+}
