@@ -8,7 +8,9 @@ use peerdrop::owner_only;
 use peerdrop::v2::{RoutePolicy, Trust};
 use serde_json::json;
 
-use crate::home::{self, Home, Kind, Network, now_ms, parse_link};
+use crate::home::{self, Home, Kind, now_ms};
+use crate::links::parse_link;
+use crate::network::{self, Network};
 use crate::reply::{Reply, Result};
 use crate::trace::{self, Aliases, Fact, Facts, reason};
 
@@ -99,7 +101,7 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
 
     let mut net = trace::network(network);
     // With a key of its own, as this machine's peer may run now.
-    let node = home::start(home::parse_key(&home::new_key())?, network, None).await;
+    let node = network::start(home::parse_key(&home::new_key())?, network, None).await;
     net.insert("started", node.is_ok().into());
     match node {
         Ok(node) => {
@@ -142,7 +144,7 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
             facts.extend([
                 ("transfer", n.into()),
                 ("kind", kind(record.kind).into()),
-                ("protocol", u64::from(record.protocol).into()),
+                ("protocol", u64::from(u8::from(record.protocol)).into()),
                 ("outcome", outcome.into()),
                 ("paired", record.paired.into()),
                 ("items", record.files.len().into()),

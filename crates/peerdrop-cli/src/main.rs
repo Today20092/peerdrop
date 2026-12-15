@@ -6,6 +6,8 @@
 mod describe;
 mod doctor;
 mod home;
+mod links;
+mod network;
 mod pair;
 mod reply;
 mod serve;
@@ -149,7 +151,7 @@ enum Command {
     /// For one transfer, give `--trace-out` to the command that runs it.
     Doctor {
         #[command(flatten)]
-        network: home::Network,
+        network: network::Network,
     },
     /// Show this machine's id, and whether it serves
     Id,

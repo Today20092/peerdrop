@@ -121,6 +121,18 @@ impl Shared {
         self.store.durable()
     }
 
+    /// The page's state: in the store if that keeps it, or else in memory.
+    fn kept<T>(
+        &self,
+        memory: impl FnOnce(&state::Memory) -> state::Result<T>,
+        store: impl FnOnce(&Store) -> Result<T, JsValue>,
+    ) -> state::Result<T> {
+        if !self.durable() {
+            return memory(&self.memory);
+        }
+        store(&self.store).map_err(|e| StateError(text(&e)))
+    }
+
     /// Where the items of one delivery go. `cap`: the most bytes it may bring.
     pub fn delivery(&self, peer: &str, delivery: &str, cap: Option<u64>) -> Box<dyn Destination> {
         let left = Arc::new(Mutex::new(cap));
@@ -165,40 +177,29 @@ impl Storage for Shared {
     }
 
     fn load(&self, key: &str) -> state::Result<Option<String>> {
-        if !self.durable() {
-            return self.memory.load(key);
-        }
-        self.store.load(key).map_err(|e| StateError(text(&e)))
+        self.kept(|memory| memory.load(key), |store| store.load(key))
     }
 
     fn save(&self, key: &str, value: &str) -> state::Result<()> {
-        if !self.durable() {
-            return self.memory.save(key, value);
-        }
-        let saved = self.store.save(key, value);
-        saved.map_err(|e| StateError(text(&e)))
+        self.kept(
+            |memory| memory.save(key, value),
+            |store| store.save(key, value),
+        )
     }
 
     fn append(&self, key: &str, line: &str) -> state::Result<()> {
-        if !self.durable() {
-            return self.memory.append(key, line);
-        }
-        let added = self.store.append(key, line);
-        added.map_err(|e| StateError(text(&e)))
+        self.kept(
+            |memory| memory.append(key, line),
+            |store| store.append(key, line),
+        )
     }
 
     fn remove(&self, key: &str) -> state::Result<()> {
-        if !self.durable() {
-            return self.memory.remove(key);
-        }
-        self.store.remove(key).map_err(|e| StateError(text(&e)))
+        self.kept(|memory| memory.remove(key), |store| store.remove(key))
     }
 
     fn list(&self, prefix: &str) -> state::Result<Vec<String>> {
-        if !self.durable() {
-            return self.memory.list(prefix);
-        }
-        self.store.list(prefix).map_err(|e| StateError(text(&e)))
+        self.kept(|memory| memory.list(prefix), |store| store.list(prefix))
     }
 }
 

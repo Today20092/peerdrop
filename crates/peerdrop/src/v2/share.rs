@@ -44,7 +44,7 @@ impl Serving<'_> {
             token,
             paired: paired.as_ref(),
         };
-        let stranger = self.stranger(token, paired.as_ref());
+        let stranger = self.stranger(ways);
         let question = match self.slot.questions().ask(stranger) {
             Ok(question) => question,
             Err(reason) => return declined(reason),

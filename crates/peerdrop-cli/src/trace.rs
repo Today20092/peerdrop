@@ -19,7 +19,7 @@ use peerdrop::{ActivePath, Event, owner_only};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::home::Network;
+use crate::network::Network;
 use crate::reply::{DECLINES, Exit, REASONS, Reply, Result};
 use crate::transfer::lock;
 

@@ -3,23 +3,22 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use peerdrop::link::{BadLink, Link};
 use peerdrop::state::{Files, State};
-use peerdrop::v2::{self, Code, Outboards, PauseReason, RoutePolicy};
-use peerdrop::{Canceller, Lookup, Node, NodeOptions, Private, check_id, owner_only};
-use serde::de::value::Error as ValueError;
-use serde::de::{DeserializeOwned, IntoDeserializer};
+use peerdrop::v2::{Outboards, PauseReason};
+use peerdrop::{Canceller, Node, check_id, owner_only};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::network::{Network, start};
 use crate::reply::{Exit, Reply, Result};
-use crate::transfer::{SAVED, lock};
+use crate::transfer::{Protocol, SAVED, lock};
 
 /// How often a process looks for word from another one.
 pub const POLL: Duration = Duration::from_millis(300);
@@ -39,7 +38,7 @@ pub struct Record {
     pub network: Network,
     /// The PeerDrop version it goes by.
     #[serde(default = "version_1")]
-    pub protocol: u8,
+    pub protocol: Protocol,
     /// The identity it was sent with: the receiver ties the delivery to it.
     pub key: String,
     /// Whether it goes to a paired device, which knows this machine's own key.
@@ -82,8 +81,8 @@ impl Record {
     }
 }
 
-fn version_1() -> u8 {
-    1
+fn version_1() -> Protocol {
+    Protocol::V1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -487,171 +486,6 @@ pub fn parse_key(text: &str) -> Result<[u8; 32]> {
         let damaged = "a key file in the PeerDrop home is damaged";
         Reply::fail(Exit::Failed, "io", damaged)
     })
-}
-
-/// Reads a spoken code: from a file, or from stdin (`-`).
-pub fn read_code(from: &str) -> Result<Code> {
-    if Code::parse(from).is_ok() {
-        let message = "others can read a command line; put the code in a file, or pass `-` and \
-                       type it";
-        return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
-    }
-    let typed = match from {
-        "-" => {
-            let mut line = String::new();
-            io::stdin().read_line(&mut line)?;
-            line
-        }
-        file => std::fs::read_to_string(file)?,
-    };
-    Code::parse(&typed).map_err(|e| Reply::fail(Exit::Usage, "code_damaged", e.to_string()))
-}
-
-/// Where a transfer may go.
-#[derive(Debug, Clone, Default, clap::Args, Serialize, Deserialize)]
-pub struct Network {
-    /// Use no relay and no lookup: only the addresses in the link
-    #[arg(long)]
-    pub local: bool,
-    /// Which routes to allow. `direct_only`: never over a relay. `local_only`:
-    /// only on this local network, not over a VPN. `private_only`: no public
-    /// relay or lookup, but those given with --relay and --lookup
-    #[arg(
-        long = "route-policy",
-        value_name = "POLICY",
-        default_value = "auto",
-        value_parser = route
-    )]
-    #[serde(default)]
-    pub route: RoutePolicy,
-    /// A relay for `--route-policy private_only`, such as https://relay.example. Can
-    /// be given more than once
-    #[arg(long = "relay", value_name = "URL")]
-    #[serde(default)]
-    pub relays: Vec<String>,
-    /// A lookup service for `--route-policy private_only`: the address of a pkarr
-    /// server, dns://IP:PORT/DOMAIN, dns://IP for names only, or dht, which is
-    /// public. Can be given more than once
-    #[arg(long, value_name = "SERVICE", value_parser = lookup)]
-    #[serde(default)]
-    pub lookup: Vec<String>,
-    /// Certificates in PEM to trust for these servers, beside the well-known
-    /// authorities
-    #[arg(long, value_name = "FILE", value_parser = file)]
-    #[serde(default)]
-    pub ca: Option<PathBuf>,
-}
-
-impl Network {
-    fn options(&self, key: [u8; 32], port: Option<u16>) -> Result<NodeOptions> {
-        let invalid = |e: peerdrop::Error| Reply::fail(Exit::Usage, "usage", e.to_string());
-        let lookup = self.lookup.iter().map(|text| text.parse());
-        let authorities = match &self.ca {
-            Some(path) => std::fs::read(path)
-                .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))?,
-            None => Vec::new(),
-        };
-        let options = NodeOptions {
-            key: Some(key),
-            internet: !self.local,
-            port,
-            route_policy: self.route,
-            private: Private {
-                relays: self.relays.clone(),
-                lookup: lookup
-                    .collect::<std::result::Result<_, _>>()
-                    .map_err(invalid)?,
-                authorities,
-            },
-            compress: false,
-        };
-        options.check().map_err(invalid)?;
-        Ok(options)
-    }
-
-    /// Whether a peer can start with these and keep to them.
-    pub fn check(&self) -> Result<()> {
-        self.options([0; 32], None).map(drop)
-    }
-}
-
-fn lookup(text: &str) -> std::result::Result<String, String> {
-    let read = text.parse::<Lookup>().map_err(|e| e.to_string())?;
-    Ok(read.to_string())
-}
-
-/// Whole, as a retry may run in another folder.
-fn file(text: &str) -> io::Result<PathBuf> {
-    std::path::absolute(text)
-}
-
-fn route(text: &str) -> std::result::Result<RoutePolicy, String> {
-    RoutePolicy::deserialize(IntoDeserializer::<ValueError>::into_deserializer(text))
-        .map_err(|_| "one of auto, direct_only, local_only, private_only".into())
-}
-
-/// Starts a peer.
-pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Result<Node> {
-    Ok(Node::start(network.options(key, port)?).await?)
-}
-
-/// A link of v1, or also one of v2 where that is what the transfer speaks.
-pub fn parse_link(text: &str, protocol: u8) -> std::result::Result<Link, BadLink> {
-    match Link::parse(text) {
-        Err(BadLink::Version) if protocol == 2 => v2::link::parse(text),
-        read => read,
-    }
-}
-
-/// Reads a link: from a file, from stdin (`-`), or given as it is if it holds
-/// no secret. Others can read a command line, so a secret there is refused.
-/// Also says which version it is of; a peer's id alone is of none.
-pub fn read_link(from: &str) -> Result<(Link, Option<u8>)> {
-    let from = from.trim();
-    let damaged = |e: BadLink| Reply::fail(Exit::Usage, "link_damaged", e.to_string());
-    let parse = |text: &str| match Link::parse(text) {
-        Err(BadLink::Version) => v2::link::parse(text).map(|link| (link, Some(2))),
-        read => read.map(|link| (link, Some(1))),
-    };
-    if from.starts_with("peerdrop:") {
-        let (link, version) = parse(from).map_err(damaged)?;
-        if link.token.is_some() {
-            let message = "a link with a token is a secret, and others can read a command line; \
-                           put it in a file and pass the file, or pass - and write it to stdin";
-            return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
-        }
-        return Ok((link, version));
-    }
-    if from.len() == 64 && from.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let link = Link {
-            peer: from.to_ascii_lowercase(),
-            mode: peerdrop::link::Mode::Push,
-            relays: Vec::new(),
-            addrs: Vec::new(),
-            hosts: Vec::new(),
-            token: None,
-        };
-        return Ok((link, None));
-    }
-    let mut text = String::new();
-    let source: Box<dyn Read> = if from == "-" {
-        Box::new(io::stdin())
-    } else {
-        Box::new(
-            File::open(from).map_err(|e| Reply::fail(Exit::Usage, "io", format!("{from}: {e}")))?,
-        )
-    };
-    // No link is longer; a wrong file may be.
-    source.take(64 << 10).read_to_string(&mut text)?;
-    parse(text.trim()).map_err(damaged)
-}
-
-/// A link's text as `protocol` writes it, secret included.
-pub fn write_link(link: &Link, protocol: u8) -> String {
-    match protocol {
-        2 => v2::link::expose(link),
-        _ => link.expose(),
-    }
 }
 
 /// Writes a new file only this user can read. Never replaces one.
