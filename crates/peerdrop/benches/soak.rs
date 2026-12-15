@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use iroh::SecretKey;
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
@@ -34,7 +35,7 @@ use peerdrop::state::{Files, State};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
     Accepted, Canceller, Destination, Events, Folder, FolderDelivery, FolderOptions, Host,
-    Incoming, ItemWriter, Node, NodeOptions, Opened, ReceiveReport, SendOptions, Source,
+    Incoming, Intent, ItemWriter, Node, NodeOptions, Opened, ReceiveReport, SendOptions, Source,
     SourceReader,
 };
 use tokio::io::{AsyncRead, ReadBuf};
@@ -45,6 +46,7 @@ static COUNTING: process::Counting = process::Counting;
 
 /// A sender moves a file in parts of this size.
 const PART: u64 = 256 * 1024;
+const TAIL: u64 = 32;
 /// How long one cycle may take, retries included, before the run is stalled.
 const STALLED: Duration = Duration::from_secs(120);
 
@@ -117,7 +119,7 @@ impl Cycle {
     fn plan(rng: &mut Rng) -> Self {
         let a_sends = rng.next() % 2 == 0;
         let size = rng.within(2, 4) * PART + rng.within(0, PART - 1);
-        let fault = [Fault::None, Fault::Midway, Fault::Saved][rng.within(0, 0) as usize];
+        let fault = [Fault::None, Fault::Midway, Fault::Saved][rng.within(0, 1) as usize];
         let how = [How::Drop, How::Restart][rng.within(0, 1) as usize];
         let gate = rng.within(1, size / PART - 1) * PART;
         Self {
@@ -444,21 +446,16 @@ fn deliver(peers: &mut Peers, outbox: &Path, cycle: u64, seed: u64, plan: &Cycle
     match plan.fault {
         Fault::None => peers.sender(plan.a_sends).say(&send(None)),
         Fault::Midway => {
+            // The receiver holds the last bytes back: they may be the digest.
+            let written = plan.gate - TAIL;
+            peers.receiver(plan.a_sends).say(&format!("hold {written}"));
             peers.sender(plan.a_sends).say(&send(Some(plan.gate)));
-            let partial = inbox.join(".peerdrop-partial");
-            let enough = plan.gate.saturating_sub(PART).max(1);
-            let until = Instant::now() + STALLED;
-            while size_of(&partial) < enough {
-                if Instant::now() > until {
-                    return Err("stalled");
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            peers.receiver(plan.a_sends).wait("cut")?;
             interrupt(peers, plan, b_receives)?;
             peers.sender(plan.a_sends).say(&send(None));
         }
         Fault::Saved => {
-            peers.receiver(plan.a_sends).say("hold");
+            peers.receiver(plan.a_sends).say("hold saved");
             peers.sender(plan.a_sends).say(&send(None));
             peers.receiver(plan.a_sends).wait("cut")?;
             interrupt(peers, plan, b_receives)?;
@@ -614,7 +611,7 @@ async fn peer(args: &[String]) {
     let host = Arc::new(Inbox {
         state: Arc::new(State::new(Files::open(home.join("state")).unwrap())),
         folder: Folder::open(home.join("inbox"), FolderOptions::default()).unwrap(),
-        hold: Arc::new(Mutex::new(false)),
+        hold: Arc::new(Mutex::new(Hold::No)),
         go: go.clone(),
     });
     let serving = tokio::spawn({
@@ -647,9 +644,12 @@ async fn peer(args: &[String]) {
     while let Some(line) = commands.recv().await {
         let words: Vec<&str> = line.split_whitespace().collect();
         match words[..] {
-            ["hold"] => {
+            ["hold", "saved"] => {
                 go.send_replace(false);
-                *host.hold.lock().unwrap() = true;
+                *host.hold.lock().unwrap() = Hold::Saved;
+            }
+            ["hold", written] => {
+                *host.hold.lock().unwrap() = Hold::Written(written.parse().unwrap());
             }
             ["go"] => {
                 go.send_replace(true);
@@ -746,8 +746,7 @@ impl AsyncRead for Gated {
 struct Inbox {
     state: Arc<State>,
     folder: Folder,
-    /// Whether the next file saved waits for `go` before the sender hears of it.
-    hold: Arc<Mutex<bool>>,
+    hold: Arc<Mutex<Hold>>,
     go: watch::Sender<bool>,
 }
 
@@ -779,10 +778,21 @@ impl Host for Inbox {
     fn received(&self, _: ReceiveReport) {}
 }
 
-/// The real folder, which can hold a saved delivery before the sender hears.
+/// Where a receiver says `cut`, once.
+#[derive(Clone, Copy, PartialEq)]
+enum Hold {
+    No,
+    /// Once this many bytes of a file are written.
+    Written(u64),
+    /// Once a whole delivery is saved and noted, and before the sender hears
+    /// of it. It waits there for `go`.
+    Saved,
+}
+
+/// The real folder, which says where it is.
 struct Held {
     inner: Arc<FolderDelivery>,
-    hold: Arc<Mutex<bool>>,
+    hold: Arc<Mutex<Hold>>,
     go: watch::Sender<bool>,
 }
 
@@ -796,11 +806,22 @@ impl Destination for Held {
     }
 
     fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
-        self.inner.open(item, offset)
+        let (opened, hold) = (self.inner.open(item, offset), self.hold.clone());
+        Box::pin(async move {
+            let inner = opened.await?;
+            let writer: Box<dyn ItemWriter> = Box::new(Counted {
+                inner,
+                written: offset,
+                hold,
+            });
+            Ok(writer)
+        })
     }
 
-    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
-        self.inner.parts(item, keep)
+    // shortcut: files resume by their prefix, as `benches/recovery.rs` shows
+    // for v2; ranges would need their writes counted too.
+    fn parts(&self, _: &Item, _: bool) -> BoxFuture<Option<Opened>> {
+        Box::pin(async { None })
     }
 
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
@@ -816,7 +837,14 @@ impl Destination for Held {
     }
 
     fn finish(&self, whole: bool) -> BoxFuture<Result<(), FailReason>> {
-        let held = whole && std::mem::take(&mut *self.hold.lock().unwrap());
+        let held = whole && {
+            let mut hold = self.hold.lock().unwrap();
+            let saved = *hold == Hold::Saved;
+            if saved {
+                *hold = Hold::No;
+            }
+            saved
+        };
         let (inner, go) = (self.inner.clone(), self.go.subscribe());
         Box::pin(async move {
             if held {
@@ -826,5 +854,40 @@ impl Destination for Held {
             }
             inner.finish(whole).await
         })
+    }
+}
+
+/// Counts what is written of one file.
+struct Counted {
+    inner: Box<dyn ItemWriter>,
+    written: u64,
+    hold: Arc<Mutex<Hold>>,
+}
+
+impl ItemWriter for Counted {
+    fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
+        self.written += bytes.len() as u64;
+        let (writing, written, hold) = (self.inner.write(bytes), self.written, self.hold.clone());
+        Box::pin(async move {
+            writing.await?;
+            let mut hold = hold.lock().unwrap();
+            if matches!(*hold, Hold::Written(at) if written >= at) {
+                *hold = Hold::No;
+                println!("cut");
+            }
+            Ok(())
+        })
+    }
+
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        self.inner.commit(intent)
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        self.inner.keep()
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        self.inner.discard()
     }
 }
