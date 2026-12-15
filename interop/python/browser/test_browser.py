@@ -211,6 +211,35 @@ def test_browser_name_collisions(kind, site, relay, tmp_path):
 
 
 @browsers()
+def test_files_whose_names_collide_keep_the_files_from_before(kind, site, relay, tmp_path):
+    """Through the page: a file and a folder of one name, in both orders, and two
+    spellings of one name. What came first keeps its name and its bytes."""
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            sent = ["x", "X/b", "Y/b", "y", "é.txt", "é.txt", "other.txt"]
+            for n, path in enumerate(sent):
+                on, t, text = f"a{n}", f"t{n}", f"file {n}"
+                await sender.hello(on)
+                await sender.asks(file(path, len(text)), on=on, t=t)
+                await sender.play(stream({"text": text}, on=on, t=t), hear("complete", on=on, items=[{"id": "1", "status": "saved"}]))
+            assert await peer.files() == {
+                "x": b"file 0",
+                "X (2)/b": b"file 1",
+                "Y/b": b"file 2",
+                "y (2)": b"file 3",
+                "é.txt": b"file 4",
+                "é (2).txt": b"file 5",
+                "other.txt": b"file 6",
+            }
+            await reload(peer)
+            assert len(await peer.files()) == len(sent)
+
+    asyncio.run(go())
+
+
+@browsers()
 def test_a_saved_file_can_be_downloaded_and_removed(kind, site, relay, tmp_path):
     async def go():
         async with opened(kind, site, relay, tmp_path) as (peer, sender):
