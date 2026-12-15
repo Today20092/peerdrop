@@ -143,6 +143,7 @@ impl Hub {
             () = n0_future::time::sleep(PROMPT) => return Err(Error::Timeout),
         };
         let other = wanted.is_some_and(|id| id != offer.delivery());
+        let previews = options.previews.clone();
         let host = Choosing {
             state: state.clone(),
             choose: Mutex::new(Some(choose)),
@@ -166,6 +167,7 @@ impl Hub {
             route: &self.ours,
             fetching: true,
             initiator: self.initiator,
+            wanted: previews.as_ref(),
         };
         let (reason, error) = if other && !options.accept_new_delivery {
             host.forget()?;

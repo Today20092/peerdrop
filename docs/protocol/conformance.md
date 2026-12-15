@@ -173,7 +173,7 @@ A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one o
 
 | `op` | Fields | What it does, and its result |
 | --- | --- | --- |
-| `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads. Of such a peer the kit asks for no unfinished parts, lets it leave out empty folders and drop the folders of a path, and says `unsupported` where a check needs what it knew before a restart. Optional `experiments`: the `x-` capabilities of §11 that your peer implements, even if off by default. The kit checks only of those that their fields are malformed when not negotiated; for others it says `unsupported` |
+| `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads. Of such a peer the kit asks for no unfinished parts, lets it leave out empty folders and drop the folders of a path, and says `unsupported` where a check needs what it knew before a restart. Optional `experiments`: the `x-` capabilities of §11 that your peer implements, even if off by default. The kit runs the checks of an experiment, such as that its fields are malformed when not negotiated, only on a peer that lists it; for others it says `unsupported` |
 | `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox` (unfinished ones may be there only under a folder `.peerdrop-partial`), and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
 | `answer` | `question`, `accept`, `paths` | The person answers an `asked` event. With `paths`, they take only those |
 | `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels`, `digests` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token: a peer without `token` refuses it and reports each file as `not_delivered`, so it is not `unsupported`. `labels: false`: a meeting by code. `digests`: offer each file with its `blake3`. Fields that do not apply are null |
@@ -242,6 +242,8 @@ Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder 
 ## Play the pairing scenarios
 
 [`pairing-v2.json`](fixtures/pairing-v2.json) is about the experiment of [§11.3](peerdrop-v2.md#113-pairing-x-pake-pair), so the kit does not run it. Every device in it runs the implementation under test. `names` are the devices, and what each one calls itself. All of them listen, hide from strangers, and take nothing from them. Each scenario starts with new devices that trust nobody.
+
+[`preview-v2.json`](fixtures/preview-v2.json) is about the experiment of [§11.5](peerdrop-v2.md#115-previews-x-preview). The kit runs its `pictures` as `experiment.preview.*` vectors, and only for a peer whose `describe` lists `x-preview` in `experiments`. For any other peer they are `unsupported`.
 
 | Step | What happens |
 | --- | --- |

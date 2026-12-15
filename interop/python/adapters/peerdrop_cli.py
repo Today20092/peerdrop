@@ -41,7 +41,7 @@ class Adapter:
     async def describe(self):
         version = subprocess.run([self.program, "--version"], capture_output=True, text=True, check=True)
         name, version = version.stdout.split()
-        experiments = ["x-exec-mode", "x-symlink"]  # §11.4, off unless turned on
+        experiments = ["x-exec-mode", "x-symlink", "x-preview"]  # §11.4, §11.5; off unless turned on
         return {"name": name, "version": version, "storage": "durable", "experiments": experiments}
 
     async def open(self, side, home, inbox, strangers, max_bytes):

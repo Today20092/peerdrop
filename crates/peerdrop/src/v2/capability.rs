@@ -39,6 +39,8 @@ pub const X_EXEC_MODE: &str = "x-exec-mode";
 
 /// Links (§11.4), off unless a person turns it on.
 pub const X_SYMLINK: &str = "x-symlink";
+/// Previews (§11.5), off unless a person turns it on.
+pub const X_PREVIEW: &str = "x-preview";
 
 /// What this peer lists in its `hello`.
 pub(crate) fn ours() -> Vec<String> {

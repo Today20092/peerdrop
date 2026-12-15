@@ -42,6 +42,7 @@ def validator(name=None):
 
 
 MESSAGE = validator()
+PREVIEW = Draft202012Validator(json.loads((FOLDER / "../schema/x-preview.schema.json").read_text("utf-8")))
 
 
 def codes(name):
@@ -221,7 +222,8 @@ def test_every_code_has_a_vector():
 
 @pytest.mark.parametrize("text", re.findall(r"```json\n(.*?)```", SPEC, re.S), ids=lambda t: t[:40])
 def test_spec_examples(text):
-    MESSAGE.validate(parse(text.encode()))
+    message = parse(text.encode())
+    (PREVIEW if message["type"].startswith("x-preview") else MESSAGE).validate(message)
 
 
 def test_spec_names_everything():
@@ -603,6 +605,17 @@ def test_bad_bao_ranges(case):
     assert blake3(bytes(payload)).hexdigest() == case["payload_blake3"]
     with pytest.raises(ValueError):
         verify(bytes(payload), case["size"], bytes.fromhex(case["root"]), *case["range"])
+
+
+def test_messages_of_the_preview_experiment():
+    """§11.5 keeps its two messages apart from the schema of v2.0."""
+    Draft202012Validator.check_schema(PREVIEW.schema)
+    extra = PREVIEW
+    preview = json.loads((FOLDER / "preview-v2.json").read_text("utf-8"))
+    for case in preview["messages"]["valid"]:
+        assert extra.is_valid(case["message"]), case["name"]
+    for case in preview["messages"]["malformed"]:
+        assert not extra.is_valid(case["message"]), case["name"]
 
 
 def test_items_of_the_metadata_experiments():

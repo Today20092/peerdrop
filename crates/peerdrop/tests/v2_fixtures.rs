@@ -4,6 +4,7 @@
 
 use peerdrop::link::{Link, Mode as LinkMode};
 use peerdrop::token::{Operation, Secret};
+use peerdrop::v2;
 use peerdrop::v2::{
     BAO_CHUNK_LOG, DataHeader, Direct, Direction, FrameLimits, Frames, GREETING, Hello, Item,
     Limits, Message, Mode, Negotiated, PathKind, Proof, RoutePolicy, Services, capability,
@@ -530,6 +531,40 @@ fn a_link_leaves_out_what_no_reader_takes() {
     mine.hosts.push("192.0.2.7:4000".into());
     assert_eq!(link::expose(&mine), bare);
     assert_eq!(link::qr(&mine), Some(bare));
+}
+
+#[test]
+fn pictures_that_may_be_previews() {
+    let preview = load("preview-v2");
+    for case in list(&preview, "pictures") {
+        let mut bytes = hex(case, "hex");
+        if let Some(len) = case["pad_to"].as_u64() {
+            bytes.resize(usize::try_from(len).unwrap(), 0);
+        }
+        let got = match v2::preview::check(&bytes) {
+            Ok(picture) => serde_json::to_value(picture).unwrap(),
+            Err(reason) => json!({"reason": reason}),
+        };
+        assert_eq!(got, case["expected"], "{}", text(case, "name"));
+    }
+}
+
+#[test]
+fn messages_of_previews() {
+    let preview = load("preview-v2");
+    let parse = |case: &Value| Message::parse(case["message"].to_string().as_bytes());
+    for case in list(&preview["messages"], "valid") {
+        let message = parse(case).unwrap_or_else(|e| panic!("{}: {e}", text(case, "name")));
+        assert_eq!(
+            message.needs(),
+            [capability::X_PREVIEW],
+            "{}",
+            text(case, "name")
+        );
+    }
+    for case in list(&preview["messages"], "malformed") {
+        assert!(parse(case).is_err(), "{}", text(case, "name"));
+    }
 }
 
 #[test]
