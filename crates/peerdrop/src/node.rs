@@ -639,7 +639,10 @@ mod tests {
         let handshakes = Handshakes::<From>::default();
         let mut flood: Vec<_> = (0..HANDSHAKES).map(|_| handshakes.begin(key(1))).collect();
         let mut honest = handshakes.begin(key(2));
-        assert!(waits(&mut honest), "all places were taken, and it still came in");
+        assert!(
+            waits(&mut honest),
+            "all places were taken, and it still came in"
+        );
         assert!(!waits(&mut flood[0]), "the oldest of the flood made room");
         assert!(flood[1..].iter_mut().all(waits));
         // New keys each time: the oldest leaves, and the newest is in.
@@ -649,7 +652,9 @@ mod tests {
         // Each way a handshake ends drops its receiver: done, failed, timed
         // out, or pushed out. Then all places are free again.
         drop((flood, honest, fresh));
-        let mut after: Vec<_> = (0..HANDSHAKES).map(|n| handshakes.begin(key(n as u8))).collect();
+        let mut after: Vec<_> = (0..HANDSHAKES)
+            .map(|n| handshakes.begin(key(n as u8)))
+            .collect();
         assert!(after.iter_mut().all(waits), "none of them had to make room");
     }
 
