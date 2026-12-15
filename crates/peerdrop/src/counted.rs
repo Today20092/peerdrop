@@ -62,6 +62,10 @@ impl Destination for Counted<'_> {
         self.inner.text(item)
     }
 
+    fn link(&self, item: &Item) -> BoxFuture<ItemResult> {
+        self.inner.link(item)
+    }
+
     fn discard_partials(&self) -> BoxFuture<()> {
         self.inner.discard_partials()
     }

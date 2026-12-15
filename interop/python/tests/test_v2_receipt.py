@@ -368,7 +368,8 @@ def cut_manifest(token: bool) -> dict:
     from peerdrop_kit.script import SCENARIOS_V2
 
     base = next(s for s in SCENARIOS_V2 if s["name"] == "a_cut_manifest_goes_on_after_a_restart")
-    steps = copy.deepcopy(base["steps"][:10] + base["steps"][11:16])
+    hang_up = {"on": "a", "hang_up": True}  # the scenario crashes in its place
+    steps = copy.deepcopy(base["steps"][:9] + [hang_up] + base["steps"][10:15])
     scenario = {"name": f"cut, token: {token}", "role": "acceptor", "setup": {}, "steps": steps}
     if token:
         scenario["setup"] = {"tokens": {"token": {"grant": "push", "target": "in"}}}

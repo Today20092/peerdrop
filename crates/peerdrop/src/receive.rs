@@ -55,6 +55,11 @@ pub trait Destination: Send + Sync {
     }
     /// Makes an empty folder.
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult>;
+    /// Makes a link whose target, in `item.link`, was checked (v2 §11.4).
+    fn link(&self, item: &Item) -> BoxFuture<ItemResult> {
+        let failed = ItemResult::failed(&item.id, FailReason::NotSaved);
+        Box::pin(async { failed })
+    }
     /// Stores or shows a text.
     fn text(&self, item: &Item) -> BoxFuture<ItemResult>;
     /// Deletes what this delivery left unfinished.
@@ -407,7 +412,8 @@ pub(crate) fn acceptable(item: &Item) -> bool {
             .as_deref()
             .is_some_and(|path| path::check(path).is_ok()),
         ItemKind::Text => true,
-        ItemKind::Unknown => false,
+        // v1 has no links.
+        ItemKind::Link | ItemKind::Unknown => false,
     }
 }
 

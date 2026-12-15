@@ -24,7 +24,7 @@ use crate::v2::tree::{Pair, outboard_len};
 use crate::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
 
 /// Holds unfinished files until a retry: a folder per delivery.
-const PARTIALS: &str = ".peerdrop-partial";
+pub(crate) const PARTIALS: &str = ".peerdrop-partial";
 /// With [`FolderOptions::reuse`], what each peer saved here: a file for each
 /// peer and path, named by their hash under the folder's key, that holds the
 /// digest, length and time of that file. Only this user can read it: the
@@ -92,6 +92,20 @@ impl Folder {
             options,
             pruned: Arc::default(),
         })
+    }
+
+    /// The experiments of v2 §11.4 that a folder can apply: execute bits and
+    /// links on Unix, none elsewhere. Offer them in
+    /// [`Host::metadata`](crate::Host::metadata) only once a person turned
+    /// them on.
+    #[must_use]
+    pub fn metadata() -> Vec<&'static str> {
+        use crate::v2::capability::{X_EXEC_MODE, X_SYMLINK};
+        if cfg!(unix) {
+            vec![X_EXEC_MODE, X_SYMLINK]
+        } else {
+            Vec::new()
+        }
     }
 
     #[must_use]
@@ -526,6 +540,13 @@ impl Delivery {
         if !file.mark()? {
             self.unmarked.store(true, Ordering::Relaxed);
         }
+        #[cfg(unix)]
+        if item.exec {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = file.file.metadata()?.permissions().mode();
+            let mode = fs::Permissions::from_mode(executable(mode));
+            file.file.set_permissions(mode)?;
+        }
         // A time this system cannot hold is left out.
         let ms = item.modified_ms.map(Duration::from_millis);
         if let Some(at) = ms.and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(ms)) {
@@ -537,6 +558,36 @@ impl Delivery {
         let ticket = self.publish(file, item, path, intent)?;
         self.names_on_disk(ticket);
         Ok(())
+    }
+
+    /// Makes the link of `item` under its name, or "name (2)" when that is
+    /// taken, in folders entered through no link. Its target was checked.
+    fn link(&self, item: &Item) -> io::Result<()> {
+        let target = item
+            .link
+            .as_deref()
+            .ok_or_else(|| io::Error::other("no target"))?;
+        let mut parts = self.names(item.path.as_deref().unwrap_or_default(), true)?;
+        let name = parts.pop().ok_or_else(|| io::Error::other("no name"))?;
+        let (folder, below) = self.folders(&parts)?;
+        let folder = folder.as_ref().unwrap_or(&self.dir);
+        for n in 1..10_000 {
+            let name = numbered(&name, n);
+            let to = below.join(&name);
+            if !lock(&self.taken).insert(fold(&to.to_string_lossy())) {
+                continue;
+            }
+            match folder.link(&name, target) {
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                done => done?,
+            }
+            // Windows made no link above.
+            #[cfg(unix)]
+            folder.sync()?;
+            lock(&self.saved).insert(item.id.clone(), self.root.join(to));
+            return Ok(());
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
     }
 
     /// shortcut: a crash in here leaves the text unknown; give it an
@@ -715,6 +766,12 @@ impl Delivery {
     }
 }
 
+/// A file's mode with execute bits where it has read bits (v2 §11.4).
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn executable(mode: u32) -> u32 {
+    mode | (mode & 0o444) >> 2
+}
+
 /// How many names are tried for a folder.
 const MOST_FOLDERS: usize = 100;
 
@@ -867,6 +924,11 @@ impl Destination for FolderDelivery {
     fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
         let (delivery, item) = (self.0.clone(), item.clone());
         Box::pin(blocking(move || result(&item, delivery.save_text(&item))))
+    }
+
+    fn link(&self, item: &Item) -> BoxFuture<ItemResult> {
+        let (delivery, item) = (self.0.clone(), item.clone());
+        Box::pin(blocking(move || result(&item, delivery.link(&item))))
     }
 
     fn discard_partials(&self) -> BoxFuture<()> {
@@ -1451,6 +1513,88 @@ mod tests {
         inside.kind = ItemKind::Dir;
         assert_eq!(to.dir(&inside).await.status, Status::Failed);
         assert!(!dir.path().join(PARTIALS).join("mine").exists());
+    }
+
+    #[test]
+    fn an_execute_bit_follows_each_read_bit() {
+        let all = include_str!("../../../docs/protocol/fixtures/metadata-v2.json");
+        let all: serde_json::Value = serde_json::from_str(all).unwrap();
+        for case in all["exec"].as_array().unwrap() {
+            let octal = |at: usize| u32::from_str_radix(case[at].as_str().unwrap(), 8).unwrap();
+            assert_eq!(executable(octal(0)), octal(1), "{case}");
+        }
+    }
+
+    fn link(id: &str, path: &str, target: &str) -> Item {
+        Item {
+            id: id.into(),
+            kind: ItemKind::Link,
+            path: Some(path.into()),
+            link: Some(target.into()),
+            ..Item::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_is_made_and_replaces_nothing() {
+        let (dir, folder) = folder(1 << 20, None);
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::write(dir.path().join("a/l"), b"mine").unwrap();
+        let to = folder.delivery("p", "d");
+        assert_eq!(to.link(&link("1", "a/l", "b")).await.status, Status::Saved);
+        assert_eq!(std::fs::read(dir.path().join("a/l")).unwrap(), b"mine");
+        let made = std::fs::read_link(dir.path().join("a/l (2)")).unwrap();
+        assert_eq!(made, Path::new("b"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_is_not_made_through_a_link() {
+        let (dir, folder) = folder(1 << 20, None);
+        let outside = tempfile::tempdir().unwrap();
+        lead(&dir.path().join("a"), outside.path());
+        let to = folder.delivery("p", "d");
+        assert_eq!(to.link(&link("1", "a/l", "x")).await.status, Status::Saved);
+        assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+        assert!(std::fs::read_link(dir.path().join("a (2)/l")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_executable_file_gets_execute_bits_only_when_allowed() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let mut run = file("1", "run.sh", Some(1));
+        run.exec = true;
+        assert_eq!(save(&to, &run, b"x").await.status, Status::Saved);
+        assert_eq!(
+            save(&to, &file("2", "plain.sh", Some(1)), b"x")
+                .await
+                .status,
+            Status::Saved
+        );
+        let mode = |name: &str| {
+            std::fs::metadata(dir.path().join(name))
+                .unwrap()
+                .permissions()
+                .mode()
+        };
+        assert_eq!(mode("run.sh") & 0o111, (mode("run.sh") & 0o444) >> 2);
+        assert_ne!(mode("run.sh") & 0o100, 0);
+        assert_eq!(mode("plain.sh") & 0o111, 0);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_folder_makes_no_link_where_it_cannot_hold_the_way() {
+        assert!(Folder::metadata().is_empty());
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let made = to.link(&link("1", "l", "b")).await;
+        assert_eq!(made.status, Status::Failed);
+        assert!(std::fs::symlink_metadata(dir.path().join("l")).is_err());
     }
 
     #[tokio::test]

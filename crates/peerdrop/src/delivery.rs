@@ -644,7 +644,7 @@ fn size(item: &Item) -> Option<u64> {
     match item.kind {
         ItemKind::File => item.size,
         ItemKind::Text => Some(item.text.as_ref().map_or(0, |text| text.len() as u64)),
-        ItemKind::Dir | ItemKind::Unknown => Some(0),
+        ItemKind::Dir | ItemKind::Link | ItemKind::Unknown => Some(0),
     }
 }
 
