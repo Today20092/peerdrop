@@ -365,6 +365,7 @@ impl Intent {
     }
 
     /// The digest of the file that is about to get its name.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn digest(&self) -> Option<blake3::Hash> {
         self.0.as_ref().map(|(.., digest)| *digest)
     }
