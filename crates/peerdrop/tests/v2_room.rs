@@ -5,88 +5,15 @@
 
 mod common;
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 
 use common::*;
-use peerdrop::link::{Link, Mode};
 use peerdrop::token::Grant;
-use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind};
-use peerdrop::{
-    Budget, Canceller, Event, Events, FolderOptions, Node, Outgoing, SendEnd, SendOptions,
-    SendReport, Source, SourceReader, v2,
-};
+use peerdrop::wire::{DeclineReason, FailReason};
+use peerdrop::{Canceller, Event, Events, Outgoing, SendEnd, SendOptions, Source, SourceReader};
 
 /// More than one message may list, so they come in pages.
 const MANY: u64 = 10_001;
-
-struct Drive {
-    receiver: Receiver,
-    link: Link,
-    sender: Node,
-    free: Arc<AtomicU64>,
-}
-
-impl Drive {
-    async fn with(free: u64, max_bytes: Option<u64>) -> Self {
-        let free = Arc::new(AtomicU64::new(free));
-        let left = free.clone();
-        // Unfinished files take from it. Finished ones do not, so that each
-        // case finds the same drive.
-        let budget = Budget::with_free_space(move |inbox| {
-            let parts = partials(inbox).into_iter().map(std::fs::metadata);
-            let used: u64 = parts.flatten().map(|m| m.len()).sum();
-            Some(left.load(Relaxed).saturating_sub(used))
-        });
-        let options = FolderOptions {
-            max_bytes,
-            budget: Some(Arc::new(budget)),
-            ..FolderOptions::default()
-        };
-        let receiver = Receiver::with(true, options).await;
-        // Over a VPN, the receiver would first look for a local path.
-        let link = on_the_lan(receiver.link(Mode::Push, None).await);
-        Self {
-            receiver,
-            link,
-            sender: node(None).await,
-            free,
-        }
-    }
-
-    async fn offer(&self, items: Vec<Outgoing>, options: SendOptions) -> SendReport {
-        let me = profile();
-        let session = self.sender.connect_v2(&self.link, SOON, Some(&me));
-        let session = session.await.unwrap();
-        session.send(items, None, options).await.unwrap()
-    }
-
-    async fn send(&self, items: Vec<Outgoing>) -> SendReport {
-        self.offer(items, SendOptions::default()).await
-    }
-}
-
-fn known(name: &str, size: usize) -> Outgoing {
-    let item = Item {
-        id: name.into(),
-        kind: ItemKind::File,
-        path: Some(name.into()),
-        size: Some(size as u64),
-        ..Item::default()
-    };
-    let source = Source::new(move || {
-        let reader: SourceReader = Box::pin(std::io::Cursor::new(noise(size)));
-        Box::pin(async { Ok(reader) })
-    });
-    Outgoing {
-        item,
-        source: Some(source),
-    }
-}
-
-fn pipe(name: &str, size: usize) -> Outgoing {
-    v2::from_reader(name, Box::pin(std::io::Cursor::new(noise(size))))
-}
 
 fn many() -> Vec<Outgoing> {
     (0..MANY).map(|n| known(&format!("{n:05}"), 1)).collect()
