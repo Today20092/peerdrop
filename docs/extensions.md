@@ -1,0 +1,35 @@
+# How an extension becomes part of PeerDrop
+
+An extension starts as an experiment. It becomes part of the stable protocol when it has measurements, a second implementation and tests with bad input. [§4.4 of the specification](protocol/peerdrop-v2.md#44-fail-closed-and-experiments) has the rules for its messages.
+
+## Start an experiment
+
+1. Open an issue. Say what people cannot do today, and why the [capabilities that exist](protocol/peerdrop-v2.md#43-capabilities) do not solve it.
+2. Choose a name that starts with `x-`, such as `x-preview`. The names in [§11 of the specification](protocol/peerdrop-v2.md#11-extensions-outside-v20) are taken.
+3. Keep it off until a person turns it on.
+4. Make sure that a peer without it works as before.
+
+You need no permission to try an experiment in your own program.
+
+## Promote it
+
+A pull request can promote an experiment when all of these are true:
+
+- [ ] **Measurements.** They compare it with the stable protocol on the same files and network, and anybody can run them again. They show the cost too, such as memory. A feature that is not about speed shows instead what a person can now do.
+- [ ] **Two implementations.** Somebody wrote the second one from the text alone, without reading the first. They exchange files in both directions.
+- [ ] **Bad input.** The test data has messages that a peer must refuse: wrong, too large, out of order, and sent without the capability. Both implementations refuse them.
+- [ ] **The whole contract.** The specification, schema, test data, rules and both implementations change together. The [verification kit](protocol/conformance.md#add-a-check) checks it.
+- [ ] **An outside review**, if it adds cryptography or a new way to get access. The reviewer is not one of its authors, and the result is public.
+
+Then it gets a name without `x-`. The stable version is a new capability: a peer does not treat the `x-` name as the same thing. A new capability is always optional for peers that exist already.
+
+A maintainer decides, and writes the reason in the pull request. "Not now" is a possible answer, also when every box is ticked, because each capability costs every implementer time.
+
+## Where the experiments are now
+
+| Experiment | State | What is missing |
+| --- | --- | --- |
+| `x-short-code`, `x-pake-pair` | Built in Rust and Python, off by default | An outside review of the cryptography |
+| `x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse` | Only the names are reserved | Everything |
+
+Nothing has been promoted yet. An experiment does not hold up version 2.0.

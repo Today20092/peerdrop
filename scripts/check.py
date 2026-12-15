@@ -44,7 +44,10 @@ def step(name, *command, cwd=ROOT, env=None):
     ok = done.returncode == 0
     print(f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - start:.0f}s)", flush=True)
     if not ok:
-        tail = done.stdout.decode("utf-8", "replace").splitlines()[-60:]
+        lines = done.stdout.decode("utf-8", "replace").splitlines()
+        # A panic is printed where it happened, often far above the end.
+        panics = [n for n, line in enumerate(lines) if "panicked at" in line][:5]
+        tail = [line for n in panics for line in lines[n : n + 8]] + lines[-60:]
         print("\n".join(tail), f"\nfull log: {log}\nrerun only this, in {cwd}: {subprocess.list2cmdline(command)}", flush=True)
     return ok
 

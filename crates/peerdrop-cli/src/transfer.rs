@@ -2,6 +2,7 @@
 //! not end well.
 
 use std::collections::{HashMap, HashSet};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -140,6 +141,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
         && version.is_none()
         && args.protocol != Some(1)
         && home.state()?.paired(&link.peer)?.is_some();
+    let mut seen = Vec::new();
     let protocol = match code {
         Some(_) => 2,
         None if paired => 2,
@@ -147,7 +149,11 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
             Some(protocol) => protocol,
             None => match earlier_version(home, args.id.as_deref())? {
                 Some(protocol) => protocol,
-                None => version_of(&link.peer, &args.network).await,
+                None => {
+                    let protocol;
+                    (protocol, seen) = version_of(&link.peer, &args.network).await;
+                    protocol
+                }
             },
         },
     };
@@ -219,7 +225,7 @@ pub async fn send(home: &Home, args: SendArgs) -> Result<Reply> {
         }
     }
     home.save(&record)?;
-    let mut reply = run_send(home, record, once, code, false, &args.trying).await?;
+    let mut reply = run_send(home, record, once, code, false, &args.trying, seen).await?;
     if !skipped.is_empty() {
         let skipped: Vec<_> = skipped.iter().map(ToString::to_string).collect();
         reply = reply.with("left_out", skipped);
@@ -244,19 +250,21 @@ fn earlier_version(home: &Home, id: Option<&str>) -> Result<Option<u8>> {
     Ok(home.load(id)?.map(|earlier| earlier.protocol))
 }
 
-/// The version that peer `id` speaks, as it says on this network. Version 1 if
-/// it is not seen in time.
-async fn version_of(id: &str, network: &Network) -> u8 {
+/// The version that peer `id` speaks, as it says on this network, and where it
+/// was seen. Version 1 if it is not seen in time.
+async fn version_of(id: &str, network: &Network) -> (u8, Vec<SocketAddr>) {
     use n0_future::StreamExt;
     let Ok(node) = looker(network).await else {
-        return 1;
+        return (1, Vec::new());
     };
     let look = async {
         let nearby = node.nearby(false).ok()?;
         let mut sightings = nearby.watch().await;
         while let Some(sighting) = sightings.next().await {
             match sighting {
-                Sighting::Seen { link, protocol } if link.peer == id => return Some(protocol),
+                Sighting::Seen { link, protocol } if link.peer == id => {
+                    return Some((protocol, link.addrs));
+                }
                 _ => {}
             }
         }
@@ -270,10 +278,11 @@ async fn version_of(id: &str, network: &Network) -> u8 {
     };
     let seen = tokio::time::timeout(within, look).await;
     node.close().await;
-    // A later version comes with those before it.
-    seen.ok()
-        .flatten()
-        .map_or(1, |version| version.min(2) as u8)
+    match seen {
+        // A later version comes with those before it.
+        Ok(Some((version, at))) => (version.min(2) as u8, at),
+        _ => (1, Vec::new()),
+    }
 }
 
 /// The peer on this network that shows the slot of `code`.
@@ -343,7 +352,7 @@ pub async fn retry(home: &Home, id: &str, accept_copy: bool, trying: &Trying) ->
                 let reply = Reply::fail(Exit::Failed, "not_repeatable", message);
                 return Err(reply.next(format!("peerdrop check {id}")));
             }
-            run_send(home, record, None, None, accept_copy, trying).await
+            run_send(home, record, None, None, accept_copy, trying, Vec::new()).await
         }
     }
 }
@@ -572,23 +581,28 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
         }
     };
     let _ = tokio::time::timeout(time, watch).await;
-    let mut peers = Vec::new();
-    for (id, (link, protocol)) in found {
-        let mut peer = json!({ "id": id, "protocol": protocol });
-        let probe = async {
+    // All at once, or each peer that never answers adds its whole wait.
+    let probes = found.into_iter().map(|(id, (link, protocol))| {
+        let node = &node;
+        async move {
+            let mut peer = json!({ "id": id, "protocol": protocol });
             let within = Duration::from_secs(3);
-            if protocol == 1 {
-                return node.connect(&link, within).await?.probe().await;
+            let probed = match protocol {
+                1 => match node.connect(&link, within).await {
+                    Ok(session) => session.probe().await,
+                    Err(e) => Err(e),
+                },
+                _ => node.probe_v2(&link, within).await,
+            };
+            if let Ok(Some(probed)) = probed {
+                let profile = probed.profile.cleaned();
+                // Chosen by the peer, so anyone can claim any name.
+                peer["claims"] = json!({ "device_name": profile.device_name, "app": profile.app });
             }
-            node.probe_v2(&link, within).await
-        };
-        if let Ok(Some(probed)) = probe.await {
-            let profile = probed.profile.cleaned();
-            // Chosen by the peer, so anyone can claim any name.
-            peer["claims"] = json!({ "device_name": profile.device_name, "app": profile.app });
+            peer
         }
-        peers.push(peer);
-    }
+    });
+    let peers = n0_future::join_all(probes).await;
     node.close().await;
     Ok(Reply::ok(json!({ "peers": peers })))
 }
@@ -602,6 +616,9 @@ struct Peer {
     key: [u8; 32],
     network: Network,
     link: Link,
+    /// Where a peer with a bare id was seen. With many peers about, mDNS lets
+    /// each answer only now and then, so it may not be seen again for a while.
+    seen: Vec<SocketAddr>,
     /// Who is paired here, if the other peer is.
     paired: Option<Arc<State>>,
     /// The spoken code to prove, what counts its uses, and the number that
@@ -623,6 +640,7 @@ impl Peer {
             key,
             network: record.network.clone(),
             link,
+            seen: Vec::new(),
             paired: None,
             code: None,
             number: std::sync::OnceLock::new(),
@@ -658,8 +676,18 @@ impl Peer {
         }
     }
 
+    /// The link, with where the peer was seen if it has no address. The node
+    /// looks for the peer as well, in case it moved.
+    fn dialled(&self) -> Link {
+        let mut link = self.link.clone();
+        if link.addrs.is_empty() {
+            link.addrs.clone_from(&self.seen);
+        }
+        link
+    }
+
     async fn dial(&self) -> std::result::Result<Session, Error> {
-        let mut session = self.node().connect(&self.link, CONNECT).await?;
+        let mut session = self.node().connect(&self.dialled(), CONNECT).await?;
         session.greet(&profile("peerdrop")).await?;
         Ok(session)
     }
@@ -671,7 +699,7 @@ impl Peer {
                 let id = &self.link.peer;
                 node.connect_paired(state, id, CONNECT, &us).await
             }
-            None => node.connect_v2(&self.link, CONNECT, Some(&us)).await,
+            None => node.connect_v2(&self.dialled(), CONNECT, Some(&us)).await,
         }
     }
 
@@ -695,6 +723,7 @@ async fn run_send(
     code: Option<v2::Code>,
     accept_copy: bool,
     trying: &Trying,
+    seen: Vec<SocketAddr>,
 ) -> Result<Reply> {
     let id = record.id.clone();
     let v2 = record.protocol == 2;
@@ -733,6 +762,7 @@ async fn run_send(
     let trace = Trace::open(trying.trace_out.as_deref(), &record.network)?;
     let mut peer = Peer::start(&record).await?;
     peer.trace = trace;
+    peer.seen = seen;
     if let Some(code) = code {
         peer.code = Some((code, home.state()?));
     }

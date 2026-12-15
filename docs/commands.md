@@ -133,6 +133,8 @@ peerdrop discover
 
 The reply holds an `id` for each device. Use it as the address: `peerdrop send ./report.pdf --to ID`.
 
+When many PeerDrop devices share a network, each one answers the search only every few seconds, to keep the traffic low. `discover` can then miss a device: give it more time with `--time 10s`. `send --to ID` waits up to 30 seconds to see the device, and then connects where it saw it.
+
 Some networks block this search, and some systems don't permit it. A link works there too: the person copies it or shows its QR code. Both devices can also join the hotspot of one phone. Neither needs the internet.
 
 ## Get files from Waft
@@ -196,7 +198,7 @@ peerdrop doctor
 peerdrop send ./backup.tar --to inbox.secret --trace-out trace.jsonl
 ```
 
-`doctor` checks this computer and its network, and says what is wrong. `--trace-out` writes what happens in one transfer to a new file; `fetch`, `retry` and `serve` have it too. Both hold only numbers and words from a fixed list. Peers and transfers are numbered. There is no name, address, id, link, token or file name in them, so you can put them in a bug report. Don't post other output: it names your files and devices.
+`doctor` checks this computer and its network, and says what is wrong. `--trace-out` writes what happens in one transfer to a new file; `fetch`, `retry` and `serve` have it too. Both hold only numbers and words from a fixed list. Peers and transfers are numbered. There is no name, address, id, link, token or file name in them, so you can put them in a [bug report](https://github.com/Today20092/peerdrop/blob/main/docs/report-a-bug.md). Don't post other output: it names your files and devices.
 
 ## Take access away
 

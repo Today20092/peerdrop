@@ -119,6 +119,8 @@ uv run --project interop/python python interop/python/kit.py --role minimal-rece
 
 The Python implementation asks for ranges (§7.4) only for a file of at most 4 MiB, and goes on from the end of its part for a larger one: its hashing is pure Python and slow. The checks use small files, so this does not change its results.
 
+[The published reports](compatibility/README.md) have the results of three peers.
+
 `--only TEST_ID` runs one check, or those of a pattern such as `'limits.*'`. `--report FILE` writes the report there and prints only its summary and failures. `--list` prints the checks of a role.
 
 ### Roles
