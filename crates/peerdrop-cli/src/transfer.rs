@@ -212,26 +212,14 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
         None => None,
     };
     let mut record = Record {
-        id: args.id.clone().unwrap_or_else(new_id),
-        kind: Kind::Send,
-        link: write_link(&link, protocol),
-        network: args.network,
-        protocol,
         key: match paired {
             true => home::write_key(&home.key()?),
             false => home::new_key(),
         },
         paired,
-        created_ms: now_ms(),
-        once: false,
-        files: Vec::new(),
         paths: absolute(&args.paths)?,
         text: args.text,
-        into: None,
-        replace: false,
-        saved: Vec::new(),
-        delivery: None,
-        outcome: None,
+        ..Record::new(Kind::Send, args.id.clone(), &link, args.network, protocol)
     };
     let _claim = home.claim(&record.id)?;
     if let Some(earlier) = home.load(&record.id)? {
@@ -345,23 +333,9 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
         return Err(Reply::fail(Exit::Usage, "link_damaged", wrong));
     }
     let mut record = Record {
-        id: args.id.clone().unwrap_or_else(new_id),
-        kind: Kind::Fetch,
-        link: write_link(&link, protocol),
-        network: args.network,
-        protocol,
-        key: home::new_key(),
-        paired: false,
-        created_ms: now_ms(),
-        once: false,
-        files: Vec::new(),
-        paths: Vec::new(),
-        text: None,
         into: Some(std::path::absolute(&args.into)?),
         replace: args.replace,
-        saved: Vec::new(),
-        delivery: None,
-        outcome: None,
+        ..Record::new(Kind::Fetch, args.id.clone(), &link, args.network, protocol)
     };
     let _claim = home.claim(&record.id)?;
     if let Some(earlier) = home.load(&record.id)? {
@@ -484,13 +458,10 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
         return Ok(reply(false).with("message", "it was not running"));
     }
     home.say("cancel", id)?;
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(10) {
-        tokio::time::sleep(home::POLL).await;
-        let taken = !home.has_word("cancel", id);
-        if taken && (!known || home.claim(id).is_ok()) {
-            return Ok(reply(true));
-        }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let taken = || !home.has_word("cancel", id) && (!known || home.claim(id).is_ok());
+    if wait_for(deadline, || taken().then_some(())).await.is_some() {
+        return Ok(reply(true));
     }
     home.take_word("cancel", id)?;
     let none = format!("no running transfer has the id {id}");
@@ -508,23 +479,19 @@ pub async fn stop(home: &Home, id: &str, pause: bool, items: Vec<String>) -> Res
     }
     // Another command's wish may not be heard yet.
     let deadline = Instant::now() + Duration::from_secs(10);
-    while home.has_word("stop", id) && Instant::now() < deadline {
-        tokio::time::sleep(home::POLL).await;
-    }
+    wait_for(deadline, || (!home.has_word("stop", id)).then_some(())).await;
     home.take_word("stopped", id)?;
     let wish = Stop { pause, items };
     home.say_this("stop", id, &wish)?;
-    let said = loop {
-        tokio::time::sleep(home::POLL).await;
-        if let Some(said) = home.take_this::<Stopped>("stopped", id)? {
-            break said;
-        }
-        if Instant::now() > deadline {
-            home.take_word("stop", id)?;
-            let none = format!("no running transfer has the id {id}");
-            return Err(Reply::fail(Exit::Failed, "not_found", none).next("peerdrop list"));
-        }
+    let said = wait_for(deadline, || {
+        home.take_this::<Stopped>("stopped", id).transpose()
+    });
+    let Some(said) = said.await else {
+        home.take_word("stop", id)?;
+        let none = format!("no running transfer has the id {id}");
+        return Err(Reply::fail(Exit::Failed, "not_found", none).next("peerdrop list"));
     };
+    let said = said?;
     if said.cannot {
         let message = "this transfer speaks PeerDrop 1, which can only be cancelled as a whole";
         let reply = Reply::fail(Exit::Failed, "not_pausable", message).with("id", id);
@@ -539,13 +506,26 @@ pub async fn stop(home: &Home, id: &str, pause: bool, items: Vec<String>) -> Res
     if !whole {
         return Ok(reply.with("items", wish.items));
     }
-    while known && home.claim(id).is_err() && Instant::now() < deadline {
-        tokio::time::sleep(home::POLL).await;
+    if known {
+        wait_for(deadline, || home.claim(id).is_ok().then_some(())).await;
     }
     Ok(match known {
         true => reply.next(format!("peerdrop retry {id}")),
         false => reply.with("message", "the sender can go on with it"),
     })
+}
+
+/// Looks every [`home::POLL`] until `found` gives something, or `deadline` is past.
+async fn wait_for<T>(deadline: Instant, mut found: impl FnMut() -> Option<T>) -> Option<T> {
+    loop {
+        if let Some(found) = found() {
+            return Some(found);
+        }
+        if Instant::now() > deadline {
+            return None;
+        }
+        tokio::time::sleep(home::POLL).await;
+    }
 }
 
 pub fn list(home: &Home, limit: usize) -> Result<Reply> {
@@ -660,6 +640,7 @@ struct Peer {
     key: [u8; 32],
     network: Network,
     link: Link,
+    protocol: Protocol,
     /// Where a peer with a bare id was seen. With many peers about, mDNS lets
     /// each answer only now and then, so it may not be seen again for a while.
     seen: Vec<SocketAddr>,
@@ -684,6 +665,7 @@ impl Peer {
             key,
             network: record.network.clone(),
             link,
+            protocol: record.protocol,
             seen: Vec::new(),
             paired: None,
             code: None,
@@ -738,12 +720,23 @@ impl Peer {
 
     async fn dial_v2(&self) -> std::result::Result<v2::Session, Error> {
         let (node, us) = (self.node(), profile("peerdrop"));
-        match &self.paired {
-            Some(state) => {
+        match (&self.code, &self.paired) {
+            (Some((code, state)), _) => {
+                let session = node
+                    .connect_by_code(&self.link, CONNECT, state, code)
+                    .await?;
+                // The other person sees it too, next to the question.
+                let number = self
+                    .number
+                    .get_or_init(|| session.number().unwrap_or("").into());
+                eprintln!("the number on both devices: {number}");
+                Ok(session)
+            }
+            (None, Some(state)) => {
                 let id = &self.link.peer;
                 node.connect_paired(state, id, CONNECT, &us).await
             }
-            None => node.connect_v2(&self.dialled(), CONNECT, Some(&us)).await,
+            (None, None) => node.connect_v2(&self.dialled(), CONNECT, Some(&us)).await,
         }
     }
 
@@ -815,8 +808,12 @@ async fn run_send(
     }
     let peer = peer;
     let work = async |late: &AtomicBool| {
-        let mut attempt = 1;
-        loop {
+        let stopped = || canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
+        let broken: fn(&Tried) -> Option<&Error> = |tried| match tried {
+            Tried::Sent(report) => report.error.as_ref(),
+            Tried::Forgotten => None,
+        };
+        tries(attempts, &peer, stopped, broken, async || {
             let mut items = items()?;
             if let Some(outboards) = &outboards {
                 // The receiver may have all of a file, or a part with damage.
@@ -825,24 +822,9 @@ async fn run_send(
                     let _ = outboards.digest(item).await;
                 }
             }
-            let tried = if v2 {
-                send_once_v2(home, &id, &peer, items, &mut doubt, &canceller, trying).await
-            } else {
-                send_once(home, &id, &peer, items, &mut doubt, &canceller, trying).await
-            };
-            let broken = match &tried {
-                Ok(Tried::Sent(report)) => report.error.as_ref(),
-                Ok(Tried::Forgotten) => None,
-                Err(error) => Some(error),
-            };
-            let stop = canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
-            let begun = attempt > 1 || tried.is_ok();
-            if stop || attempt == attempts || !broken.is_some_and(|e| passes(e, begun)) {
-                return Ok::<_, Reply>(tried);
-            }
-            pause(&mut attempt, broken, &peer.trace).await;
-            peer.follow().await;
-        }
+            Ok(send_once(home, &id, &peer, items, &mut doubt, &canceller, trying).await)
+        })
+        .await
     };
     let files = record.files.iter();
     let files = v2.then(|| files.map(|f| (f.path.clone(), f.id.clone())).collect());
@@ -899,6 +881,34 @@ enum Tried {
     Forgotten,
 }
 
+/// A session of either version: both send alike. One at a time, as before.
+#[allow(clippy::large_enum_variant)]
+enum Sending {
+    V1(Session),
+    V2(v2::Session),
+}
+
+impl Sending {
+    async fn check(&mut self, id: &str) -> std::result::Result<Answer, Error> {
+        match self {
+            Self::V1(session) => session.check(id).await,
+            Self::V2(session) => session.check(id).await,
+        }
+    }
+
+    async fn send(
+        self,
+        items: Vec<Outgoing>,
+        token: Option<&peerdrop::token::Secret>,
+        options: SendOptions,
+    ) -> std::result::Result<SendReport, Error> {
+        match self {
+            Self::V1(session) => session.send(items, token, options).await,
+            Self::V2(session) => session.send(items, token, options).await,
+        }
+    }
+}
+
 /// One attempt. Items in `doubt` are asked about before anything is offered
 /// again (§3.7).
 async fn send_once(
@@ -910,7 +920,10 @@ async fn send_once(
     canceller: &Canceller,
     trying: &Trying,
 ) -> std::result::Result<Tried, Error> {
-    let mut session = peer.dial().await?;
+    let mut session = match peer.protocol {
+        Protocol::V2 => Sending::V2(peer.dial_v2().await?),
+        Protocol::V1 => Sending::V1(peer.dial().await?),
+    };
     if !doubt.is_empty() && !settled(session.check(id).await, doubt)? {
         return Ok(Tried::Forgotten);
     }
@@ -939,40 +952,6 @@ fn settled(
         Err(error) => return Err(error),
     }
     Ok(doubt.is_empty())
-}
-
-/// [`send_once`] over v2.
-async fn send_once_v2(
-    home: &Home,
-    id: &str,
-    peer: &Peer,
-    items: Vec<Outgoing>,
-    doubt: &mut HashSet<String>,
-    canceller: &Canceller,
-    trying: &Trying,
-) -> std::result::Result<Tried, Error> {
-    let mut session = match &peer.code {
-        Some((code, state)) => {
-            let (node, link) = (peer.node(), &peer.link);
-            let session = node.connect_by_code(link, CONNECT, state, code).await?;
-            // The other person sees it too, next to the question.
-            let number = peer
-                .number
-                .get_or_init(|| session.number().unwrap_or("").into());
-            eprintln!("the number on both devices: {number}");
-            session
-        }
-        None => peer.dial_v2().await?,
-    };
-    if !doubt.is_empty() && !settled(session.check(id).await, doubt)? {
-        return Ok(Tried::Forgotten);
-    }
-    let options = send_options(home, id, peer, canceller, trying);
-    let report = session
-        .send(items, peer.link.token.as_ref(), options)
-        .await?;
-    doubt.extend(unsure(&report));
-    Ok(Tried::Sent(report))
 }
 
 fn send_options(
@@ -1026,8 +1005,12 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     peer.trace = trace;
     let peer = peer;
     let work = async |late: &AtomicBool| {
-        let mut attempt = 1;
-        loop {
+        let stopped = || canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
+        let broken: fn(&ReceiveReport) -> Option<&Error> = |report| match report.arrived() {
+            true => None,
+            false => report.error.as_ref(),
+        };
+        tries(trying.attempts, &peer, stopped, broken, async || {
             let options = FetchOptions {
                 delivery_id: record.delivery.clone(),
                 accept_new_delivery: false,
@@ -1075,19 +1058,9 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                 record.delivery = Some(id.clone());
                 record.add_saved(saved(delivery));
             }
-            let broken = match &got {
-                Ok(report) if report.arrived() => None,
-                Ok(report) => report.error.as_ref(),
-                Err(error) => Some(error),
-            };
-            let stop = canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
-            let begun = attempt > 1 || got.is_ok();
-            if stop || attempt == trying.attempts || !broken.is_some_and(|e| passes(e, begun)) {
-                return Ok::<_, Reply>(got);
-            }
-            pause(&mut attempt, broken, &peer.trace).await;
-            peer.follow().await;
-        }
+            Ok(got)
+        })
+        .await
     };
     let stops = (&*items, &canceller);
     let (got, late) = bounded(home, &id, stops, trying.timeout, &peer, work).await?;
@@ -1121,6 +1094,31 @@ fn resumed(reply: Reply, kept: &AtomicU64) -> Reply {
     match kept.load(Ordering::Relaxed) {
         0 => reply,
         bytes => reply.with("resumed_bytes", bytes),
+    }
+}
+
+/// Runs `once` up to `most` times, while what broke may pass. `broken` says
+/// what broke in an attempt that did not fail as a whole.
+async fn tries<T>(
+    most: u32,
+    peer: &Peer,
+    stopped: impl Fn() -> bool,
+    broken: fn(&T) -> Option<&Error>,
+    mut once: impl AsyncFnMut() -> Result<std::result::Result<T, Error>>,
+) -> Result<std::result::Result<T, Error>> {
+    let mut attempt = 1;
+    loop {
+        let tried = once().await?;
+        let broken = match &tried {
+            Ok(done) => broken(done),
+            Err(error) => Some(error),
+        };
+        let begun = attempt > 1 || tried.is_ok();
+        if stopped() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
+            return Ok(tried);
+        }
+        pause(&mut attempt, broken, &peer.trace).await;
+        peer.follow().await;
     }
 }
 
@@ -1423,6 +1421,35 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Record {
+    /// A new transfer, with its own key and nothing in it yet.
+    fn new(
+        kind: Kind,
+        id: Option<String>,
+        link: &Link,
+        network: Network,
+        protocol: Protocol,
+    ) -> Self {
+        Self {
+            id: id.unwrap_or_else(new_id),
+            kind,
+            link: write_link(link, protocol),
+            network,
+            protocol,
+            key: home::new_key(),
+            paired: false,
+            created_ms: now_ms(),
+            once: false,
+            files: Vec::new(),
+            paths: Vec::new(),
+            text: None,
+            into: None,
+            replace: false,
+            saved: Vec::new(),
+            delivery: None,
+            outcome: None,
+        }
+    }
+
     fn repeatable(&self) -> bool {
         !self.once
     }
