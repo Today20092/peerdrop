@@ -22,6 +22,7 @@ import live
 from blake3 import blake3
 from iroh import iroh_ffi as iroh
 from live import check, digests, exe, exe_serves, exe_token, same, until
+from peerdrop_kit.script import on_the_lan
 from peerdrop_py import nearby, rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import capability, code, frames, hello, route
@@ -85,7 +86,8 @@ def partial_bytes(folder):
 
 
 def without_a_token(peer):
-    addrs = peer.endpoint.addr().direct_addresses()
+    # Loopback: from another address of this PC, the source may be its VPN, which is not local.
+    addrs = on_the_lan(peer.endpoint)
     return rules.Link(peer.id, "push", [], addrs, None)
 
 

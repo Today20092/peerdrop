@@ -80,7 +80,7 @@ def test_a_good_peer_passes_what_it_has_and_the_rest_is_unsupported():
 def test_a_peer_that_remembers_nothing_is_no_broken_one():
     lost = ("recovery.a_partial*", "scenario.a_cut_file_goes_on*", "scenario.a_saved_file_is_proved_w*", "scenario.a_changed_item*")
     code, report = broken("forgetful", "minimal-receiver", *lost, "recovery.a_saved*")
-    assert (code, report["summary"]) == (3, {"pass": 1, "fail": 0, "unsupported": 4})
+    assert (code, report["summary"]) == (3, {"pass": 1, "fail": 0, "unsupported": 4}), [c for c in report["checks"] if c["status"] == "fail"]
     assert {c["reason"] for c in report["checks"] if c["status"] == "unsupported"} == {FORGETFUL}
 
 
