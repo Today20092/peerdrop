@@ -14,7 +14,7 @@ cargo run -p peerdrop-web --example web -- bundle target/wasm32-unknown-unknown/
 python -m http.server --directory target/web 8000
 ```
 
-Open `http://localhost:8000`. Elsewhere than on `localhost`, the page needs HTTPS. It uses n0's public relays. Only loopback test pages accept query settings such as `?relay=URL`.
+Open `http://localhost:8000`. Elsewhere than on `localhost`, the page needs HTTPS. It uses n0's public relays. The settings in the address, such as `?relay=URL`, are only for tests: the page reads them only when the test harness (`peerdrop_kit/browser.py`) switched test mode on.
 
 ## What it keeps
 
@@ -27,7 +27,7 @@ Open `http://localhost:8000`. Elsewhere than on `localhost`, the page needs HTTP
 | After a reload | The same peer. Only what is missing or damaged comes again | The same peer in this tab. A file starts again from its beginning |
 | A damaged file | Only its damaged parts come again | The browser shows a failed download |
 
-In both, the page never has a whole file in memory. If a disk is slower than the network, Chromium also makes the sender of a download wait. Firefox and WebKit do not: they take what comes and hold it themselves. Unfinished files of the last seven days are kept. Only one tab at a time can be the peer. A browser can delete the storage of a page, so the page asks it not to, and starts again as a new peer if that happens.
+In both, the page never has a whole file in memory. If a disk is slower than the network, Chromium also makes the sender of a download wait. Firefox and WebKit do not: they take what comes and hold it themselves. Unfinished files of the last seven days are kept. Chromium and Firefox count the holes of such a file as used, so a resumed file needs room only for what it still grows by. Only one tab at a time can be the peer. A browser can delete the storage of a page, so the page asks it not to, and starts again as a new peer if that happens.
 
 **`saved` in a private window.** Chromium gives a private window OPFS too, and deletes it when the window closes. The page cannot tell such a window from a normal one, so it says `saved` there as well. It does not wait for the browser to promise to keep the files (`navigator.storage.persist()`): Chromium promises that only to sites that a person uses often, so most normal windows would lose `saved` and the recovery that goes with it. When the browser does not promise, the page tells the person that the files may go, and to download the ones they want to keep.
 

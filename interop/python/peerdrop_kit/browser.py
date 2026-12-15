@@ -21,6 +21,8 @@ CLICK_MS = 5000
 
 # Each thing that the peer says, also what it said before the page was ready.
 LISTEN = 'addEventListener("peerdrop", ({ detail }) => heard(detail));'
+# Lets the address set the page's test settings (interop/web/peer/page.js). No address can.
+TEST_MODE = "window.peerdropTest = true;"
 CALL = '([what, more]) => import("./page.js").then(({ call }) => call(what, more))'
 READ = """async (name) => {
   const { call } = await import("./page.js");
@@ -82,7 +84,7 @@ class WebPeer:
             processes = (await session.send("SystemInfo.getProcessInfo"))["processInfo"]
             (self.pid,) = [p["id"] for p in processes if p["type"] == "browser"]
         await self.context.expose_binding("heard", self._said)
-        await self.context.add_init_script(LISTEN)
+        await self.context.add_init_script(LISTEN + TEST_MODE)
         self.page = self.context.pages[0]
         self.url = f"http://127.0.0.1:{self.server.server_port}/?{urlencode(parameters)}"
         return await self.load()

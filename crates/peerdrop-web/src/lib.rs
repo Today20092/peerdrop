@@ -86,11 +86,11 @@ impl Peer {
         let tell = Tell(Arc::new(send_wrapper::SendWrapper::new(tell)));
         let store = store::Shared::new(store);
         let state = Arc::new(State::new(store.clone()));
-        state.clone().recover().await;
         let max_bytes = max_bytes.map(|most| most as u64);
         let host = WebHost::new(state, store, name, open, max_bytes, tell.clone());
         let host = Arc::new(host);
-        n0_future::task::spawn(serve(endpoint.clone(), host.clone()));
+        let (answering, serving) = (endpoint.clone(), host.clone());
+        n0_future::task::spawn(async move { Server::default().accept(&answering, serving).await });
         Ok(Self {
             endpoint,
             host,
@@ -218,25 +218,6 @@ impl Peer {
                 None => canceller.pause(PauseReason::UserPaused),
             }
         }
-    }
-}
-
-async fn serve(endpoint: Endpoint, host: Arc<WebHost>) {
-    let (server, me) = (Server::default(), endpoint.id().to_string());
-    let handshakes = Arc::new(tokio::sync::Semaphore::new(64));
-    while let Some(incoming) = endpoint.accept().await {
-        let Ok(slot) = handshakes.clone().try_acquire_owned() else {
-            incoming.refuse();
-            continue;
-        };
-        let (server, me, host) = (server.clone(), me.clone(), host.clone());
-        n0_future::task::spawn(async move {
-            if let Ok(Ok(conn)) = timeout(Duration::from_secs(20), incoming).await {
-                drop(slot);
-                // A peer that breaks the rules only loses its connection.
-                let _ = server.serve(conn, &me, &*host).await;
-            }
-        });
     }
 }
 

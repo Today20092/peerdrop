@@ -10,21 +10,22 @@ but for Chromium.
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import pytest
 from iroh import iroh_ffi as iroh
-from peerdrop_kit.browser import WebPeer
+from peerdrop_kit.browser import TEST_MODE, WebPeer, serve
 from peerdrop_kit.checks import CAPABILITIES, TRANSFER, file, hear, meet, offer, say, stream
 from peerdrop_kit.script import Connection, Run, content
 from peerdrop_py import rules
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.identity import fingerprint
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 GROUP = 16384
 BIG = {"pattern": 40 * GROUP + 5}
@@ -109,7 +110,7 @@ class Sender(Run):
         asked = await self.page.until(lambda e: e["event"] == "asked")
         expected = fingerprint(asked["peer"])
         card = self.page.page.locator(f"#question-{asked['question']}")
-        await card.get_by_text(f"Sender fingerprint: {expected}", exact=True).wait_for(timeout=5000)
+        await card.get_by_text(f"Sender fingerprint: {expected}.", exact=True).wait_for(timeout=5000)
         await self.page.answer(asked["question"], yes)
         return await self.hear(on)
 
@@ -188,6 +189,119 @@ def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, 
     asyncio.run(go())
 
 
+ESTIMATE = "    const { quota, usage } = await navigator.storage.estimate();\n"
+# The quota that the test writes into `quota.txt`, and what the browser says is used.
+SMALL_QUOTA = '    const quota = Number(await (await fetch("quota.txt", { cache: "no-store" })).text());\n    const { usage } = await navigator.storage.estimate();\n'
+USAGE = "navigator.storage.estimate().then(({ usage }) => usage)"
+
+
+@browsers()
+def test_a_resume_needs_room_only_for_what_is_missing_and_none_is_promised_twice(kind, site, relay, tmp_path):
+    """Chromium and Firefox count the holes of a file as used, so only what grows needs room."""
+    size = 40 * GROUP + 5
+    page = tmp_path / "site"
+    shutil.copytree(site, page)
+    opfs = (page / "opfs.js").read_text(encoding="utf-8")
+    (page / "opfs.js").write_text(opfs.replace(ESTIMATE, SMALL_QUOTA), encoding="utf-8")
+    (page / "quota.txt").write_text(str(1 << 40))
+
+    async def go():
+        async with opened(kind, page, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+
+            async def leave_room(bytes):
+                (page / "quota.txt").write_text(str(await peer.page.evaluate(USAGE) + bytes))
+
+            item = file("big", size) | {"blake3": await sender.value(DIGEST, "a")}
+            await sender.hello()
+            await sender.asks(item, delivery_id="d1")
+            # The last group comes first, so the part is as long as the file, with holes.
+            half = {"group": 24, "times": 1, "cut": 4 * GROUP, "hold": True}
+            await sender.send_ranges("a", {"transfer_id": TRANSFER, "item": "1", "content": BIG, "change": half})
+            await asyncio.sleep(0.5)
+            await reload(peer)
+            assert (await peer.call("unfinished"))["bytes"] >= size
+
+            # Less than the file, but all that is missing fits in its holes.
+            await leave_room(size // 2)
+            await sender.hello("a2")
+            accept = await sender.asks(item, on="a2", t="t2", delivery_id="d1")
+            assert accept["type"] == "accept", accept
+            await sender.send_ranges("a2", {"transfer_id": "t2", "item": "1", "content": BIG})
+            await sender.play(hear("complete", on="a2", items=[{"id": "1", "status": "saved"}]))
+
+            # Room for one more file, and two ask at once: the second is not promised the same room.
+            await leave_room(size + size // 2)
+            other = file("other", size) | {"blake3": await sender.value(DIGEST, "a")}
+            await sender.hello("a3")
+            assert (await sender.asks(other, on="a3", t="t3", delivery_id="d3"))["type"] == "accept"
+            await sender.hello("a4")
+            declined = await sender.asks(other, on="a4", t="t4", delivery_id="d4")
+            assert declined["type"] == "decline" and declined["reason"] == "storage_full", declined
+
+    asyncio.run(go())
+
+
+KEEP = "  async keep(name, about) {\n"
+KEPT = "      this.#log.change({ file: exact, to: file });\n"
+# The worker says so, and goes no further: as a page that is closed there.
+STOP = '    postMessage({ event: "boundary" });\n    await new Promise(() => {});\n'
+
+
+def stopping(site, to, at):
+    """The same page, but its store stops at `at` the first time a file gets its name."""
+    shutil.copytree(site, to)
+    opfs = (to / "opfs.js").read_text(encoding="utf-8")
+    assert opfs.count(at) == 1
+    (to / "opfs.js").write_text(opfs.replace(at, at + STOP if at == KEEP else at + STOP.replace("    ", "      ")), encoding="utf-8")
+    return to
+
+
+@browsers()
+@pytest.mark.parametrize("boundary", ("before_the_name", "after_the_name", "after_the_result"))
+def test_a_save_that_was_interrupted_is_not_saved_twice(kind, boundary, site, relay, tmp_path):
+    """A reload at each step of giving a file its name, then the sender tries again."""
+    at = {"before_the_name": KEEP, "after_the_name": KEPT}.get(boundary)
+    page = stopping(site, tmp_path / "site", at) if at else site
+    item = file() | {"blake3": rules.blake3(b"hello").hexdigest()}
+
+    async def go():
+        async with opened(kind, page, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            await sender.hello()
+            await sender.asks(item, delivery_id="d1")
+            await sender.play(stream())
+            if at:
+                await peer.until(lambda e: e["event"] == "boundary")
+                (tmp_path / "site" / "opfs.js").write_bytes((site / "opfs.js").read_bytes())
+            else:
+                await sender.play(hear("complete", items=[{"id": "1", "status": "saved"}]))
+            await reload(peer)
+
+            await sender.hello("a2")
+            await sender.play(offer(item, on="a2", t="t2", delivery_id="d1"))
+            heard = asyncio.ensure_future(sender.hear("a2"))
+            asked = asyncio.ensure_future(peer.until(lambda e: e["event"] == "asked"))
+            await asyncio.wait({heard, asked}, return_when=asyncio.FIRST_COMPLETED)
+            was_asked = asked.done()
+            if was_asked:
+                await peer.answer(asked.result()["question"])
+            asked.cancel()
+            said = await heard
+            if said["type"] == "accept":
+                await sender.play(stream(on="a2", t="t2", offset=said["items"][0].get("offset", 0)))
+                said = await sender.hear("a2", "complete")
+            assert said["items"] == [{"id": "1", "status": "saved"}], said
+            # Only a name that was not given yet makes the person decide again.
+            assert was_asked == (boundary == "before_the_name")
+            assert await peer.files() == {"a.txt": b"hello"}
+            await reload(peer)
+            assert await peer.files() == {"a.txt": b"hello"}
+            assert await peer.call("unfinished") == {"files": 0, "bytes": 0}
+
+    asyncio.run(go())
+
+
 @browsers()
 def test_browser_name_collisions(kind, site, relay, tmp_path):
     async def go():
@@ -209,6 +323,35 @@ def test_browser_name_collisions(kind, site, relay, tmp_path):
                     [old, incoming],
                 )
                 assert result == expected
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_files_whose_names_collide_keep_the_files_from_before(kind, site, relay, tmp_path):
+    """Through the page: a file and a folder of one name, in both orders, and two
+    spellings of one name. What came first keeps its name and its bytes."""
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            sent = ["x", "X/b", "Y/b", "y", "é.txt", "é.txt", "other.txt"]
+            for n, path in enumerate(sent):
+                on, t, text = f"a{n}", f"t{n}", f"file {n}"
+                await sender.hello(on)
+                await sender.asks(file(path, len(text)), on=on, t=t)
+                await sender.play(stream({"text": text}, on=on, t=t), hear("complete", on=on, items=[{"id": "1", "status": "saved"}]))
+            assert await peer.files() == {
+                "x": b"file 0",
+                "X (2)/b": b"file 1",
+                "Y/b": b"file 2",
+                "y (2)": b"file 3",
+                "é.txt": b"file 4",
+                "é (2).txt": b"file 5",
+                "other.txt": b"file 6",
+            }
+            await reload(peer)
+            assert len(await peer.files()) == len(sent)
 
     asyncio.run(go())
 
@@ -474,6 +617,122 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
                 say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}]),
             )  # fmt: skip
             await page.get_by_text("Sending 1 file: 1 file delivered.").wait_for()
+
+    asyncio.run(go())
+
+
+# --- Connections ---
+
+
+@browsers("chromium")
+def test_places_for_connections_come_back_however_the_connections_end(kind, site, relay, tmp_path):
+    """More attempts than the page lets into their handshake at once (64, as the native peer),
+    that end done or failed: afterwards an ordinary transfer still works. Pushing out is
+    checked in `crates/peerdrop/src/node.rs`, where the page's code is."""
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            there = iroh.EndpointAddr(iroh.EndpointId.from_string(peer.id), sender.relay, [])
+            endpoint = await sender.endpoint("z")
+
+            async def attempt(alpn):
+                with suppress(iroh.IrohError):
+                    conn = await endpoint.connect(there, alpn)
+                    conn.close(0, b"")
+
+            for alpn in (sender.alpn(), b"not-peerdrop"):
+                async with asyncio.timeout(60):
+                    await asyncio.gather(*(attempt(alpn) for _ in range(80)))
+            await sender.hello()
+            await sender.asks(file())
+            await sender.play(stream(), hear("complete", items=[{"id": "1", "status": "saved"}]))
+
+    asyncio.run(go())
+
+
+# --- The question ---
+
+
+@browsers()
+def test_the_question_works_with_a_keyboard_and_names_the_sender_key(kind, site, relay, tmp_path):
+    """What a screen reader hears of it, and a person who uses no mouse."""
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            page = peer.page
+            await sender.hello()
+            await sender.play(offer(file("a.txt"), file("b.txt", id="2")))
+            # Worked out by the Python peer, from the key alone.
+            known = f"Sender fingerprint: {fingerprint(await sender.id_of('a'))}."
+            card = page.get_by_role("listitem", name="Someone wants to send you 2 files")
+            await expect(card).to_be_visible()
+            await expect(card.get_by_text(known, exact=True)).to_be_visible()
+            receive = card.get_by_role("button", name="Receive", exact=True)
+            # Also heard by one who goes straight to the button.
+            await expect(receive).to_have_accessible_description(known)
+            await expect(card.get_by_role("button", name="Decline", exact=True)).to_have_accessible_description(known)
+            for name in ("a.txt (5 bytes)", "b.txt (5 bytes)"):
+                await expect(card.get_by_role("checkbox", name=name)).to_be_checked()
+
+            # Only the keyboard: the first stop is the question, then its parts in order.
+            await page.locator("body").focus()
+            stops = []
+            for _ in range(4):
+                await page.keyboard.press("Tab")
+                stops.append(await page.evaluate("document.activeElement.closest('label')?.textContent ?? document.activeElement.textContent"))
+                if stops[-1] == "b.txt (5 bytes)":
+                    await page.keyboard.press("Space")
+            assert stops == ["a.txt (5 bytes)", "b.txt (5 bytes)", "Receive", "Decline"]
+            await page.keyboard.press("Shift+Tab")
+            await expect(receive).to_be_focused()
+            await page.keyboard.press("Enter")
+            accept = await sender.hear("a")
+            assert [item["id"] for item in accept["items"]] == ["1"], accept
+            # The question is gone, and the focus went where the transfer is shown.
+            await expect(page.locator("#transfers-title")).to_be_focused()
+
+    asyncio.run(go())
+
+
+# --- Test settings ---
+
+# A worker that only remembers how the page started it.
+STARTED_WITH = """window.Worker = class {
+  constructor() {
+    window.started = new Promise((resolve) => (this.postMessage = ({ do: what, ...more }) => what === "start" && resolve(more)));
+  }
+};"""
+
+
+@browsers()
+def test_settings_in_the_address_work_only_in_test_mode(kind, site, tmp_path):
+    """A page on `localhost` is normal use too (interop/web/README.md)."""
+    query = "?relay=http://127.0.0.1:9/&storage=downloads&receive=no&max=5"
+
+    async def go():
+        async with async_playwright() as playwright:
+            browser = getattr(playwright, kind)
+            if kind != "chromium" and not Path(browser.executable_path).exists():
+                pytest.skip(f"Playwright has no {kind} here")
+            server = serve(site)
+            launched = await browser.launch()
+            try:
+                started = {}
+                for test_mode in (False, True):
+                    context = await launched.new_context()
+                    await context.add_init_script(STARTED_WITH + (TEST_MODE if test_mode else ""))
+                    page = await context.new_page()
+                    for host in ("127.0.0.1", "localhost"):
+                        await page.goto(f"http://{host}:{server.server_port}/{query}")
+                        said = await page.evaluate("window.started")
+                        started[test_mode, host] = {k: said.get(k) for k in ("relay", "downloads", "open", "maxBytes")}
+                    await context.close()
+            finally:
+                await launched.close()
+                server.shutdown()
+            normal = {"relay": None, "downloads": False, "open": True, "maxBytes": None}
+            tested = {"relay": "http://127.0.0.1:9/", "downloads": True, "open": False, "maxBytes": 5}
+            assert started == {(False, "127.0.0.1"): normal, (False, "localhost"): normal, (True, "127.0.0.1"): tested, (True, "localhost"): tested}
 
     asyncio.run(go())
 

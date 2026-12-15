@@ -2,7 +2,7 @@
 //! don't have one already.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
@@ -12,7 +12,6 @@ use iroh::endpoint::{
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
 use n0_future::{StreamExt, join_all};
-use tokio::sync::oneshot;
 
 use crate::ALPN;
 use crate::client::{Probed, Session};
@@ -21,8 +20,8 @@ use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
 use crate::private::Private;
-use crate::serve::{Host, Server, came_from, surplus};
-use crate::state::{State, lock};
+use crate::serve::{Handshakes, Host, Server, came_from};
+use crate::state::State;
 use crate::token::Secret;
 use crate::v2::route::{self, Ours};
 use crate::v2::{self, RoutePolicy};
@@ -461,33 +460,6 @@ impl Node {
     }
 }
 
-/// How many connections may be in their handshake at once.
-const HANDSHAKES: usize = 64;
-
-/// The handshakes that run, oldest first. Nobody has proved a key yet, so no
-/// peer is known here: when there are too many, one of the busiest address
-/// makes room. An honest one ends within a few round trips.
-#[derive(Default)]
-struct Handshakes(Mutex<Vec<(Option<IpAddr>, oneshot::Sender<()>)>>);
-
-impl Handshakes {
-    /// The handshake has to drop the receiver when it is over, and to end when
-    /// that resolves.
-    fn begin(&self, from: Option<IpAddr>) -> oneshot::Receiver<()> {
-        let mut running = lock(&self.0);
-        running.retain(|(_, push_out)| !push_out.is_closed());
-        if running.len() >= HANDSHAKES {
-            let all: Vec<_> = running.iter().map(|(from, _)| *from).collect();
-            if let Some(at) = surplus(&all) {
-                running.remove(at);
-            }
-        }
-        let (push_out, pushed_out) = oneshot::channel();
-        running.push((from, push_out));
-        pushed_out
-    }
-}
-
 /// The paired `peer`, and where to dial it. The call reaches this key or nobody.
 fn trusted(state: &State, peer: &str) -> Result<(v2::PairedPeer, Link), Error> {
     let paired = state.paired(peer)?;
@@ -626,7 +598,9 @@ fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use tokio::sync::oneshot::error::TryRecvError;
+    use tokio::sync::oneshot::{self, error::TryRecvError};
+
+    use crate::serve::HANDSHAKES;
 
     use super::*;
 
@@ -658,6 +632,34 @@ mod tests {
         drop(flood);
         let mut next: Vec<_> = (1..HANDSHAKES).map(|_| handshakes.begin(None)).collect();
         assert!(waits(&mut honest) && next.iter_mut().all(waits));
+    }
+
+    /// What a web page, which hears of everyone through a relay, keys them by.
+    #[test]
+    fn a_relayed_flood_never_turns_an_honest_handshake_away_and_every_end_gives_its_place_back() {
+        type From = Result<Option<IpAddr>, Option<EndpointId>>;
+        let key = |n: u8| Err(Some(SecretKey::from_bytes(&[n; 32]).public()));
+        let waits = |r: &mut oneshot::Receiver<()>| r.try_recv() == Err(TryRecvError::Empty);
+        let handshakes = Handshakes::<From>::default();
+        let mut flood: Vec<_> = (0..HANDSHAKES).map(|_| handshakes.begin(key(1))).collect();
+        let mut honest = handshakes.begin(key(2));
+        assert!(
+            waits(&mut honest),
+            "all places were taken, and it still came in"
+        );
+        assert!(!waits(&mut flood[0]), "the oldest of the flood made room");
+        assert!(flood[1..].iter_mut().all(waits));
+        // New keys each time: the oldest leaves, and the newest is in.
+        let mut fresh: Vec<_> = (3..=200).map(|n| handshakes.begin(key(n))).collect();
+        assert!(!waits(&mut honest) && fresh.last_mut().is_some_and(waits));
+
+        // Each way a handshake ends drops its receiver: done, failed, timed
+        // out, or pushed out. Then all places are free again.
+        drop((flood, honest, fresh));
+        let mut after: Vec<_> = (0..HANDSHAKES)
+            .map(|n| handshakes.begin(key(n as u8)))
+            .collect();
+        assert!(after.iter_mut().all(waits), "none of them had to make room");
     }
 
     /// `internet` is set by hand, so that this reaches no public server.

@@ -1,11 +1,12 @@
 // What the person sees and does. The peer itself runs in `worker.js`.
 //
-// Parameters of the address, all for tests: `relay`, `storage=downloads` to
+// Parameters of the address, only for tests: `relay`, `storage=downloads` to
 // use no storage, `receive=no` to take nothing, and `max`, a limit in bytes.
+// The page reads them only when a test harness set `peerdropTest` before it
+// loaded: no address can switch them on, also not one on `localhost`.
 
 const $ = (id) => document.getElementById(id);
-const local = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
-const asked = new URLSearchParams(local ? location.search : "");
+const asked = new URLSearchParams(globalThis.peerdropTest === true ? location.search : "");
 const KEY = "peerdrop-key";
 const AWAKE_MS = 10_000;
 /** A longer list does not help to decide. */
@@ -59,7 +60,14 @@ function report(detail) {
 function ask({ question, delivery, sender, fingerprint, items }) {
   const card = make("li", "", { id: `question-${question}` });
   const name = sender?.device_name;
-  const title = make("h2", `${name ? `“${name}”` : "Someone"} wants to send you ${count(items.length)}`);
+  const title = make("h2", `${name ? `“${name}”` : "Someone"} wants to send you ${count(items.length)}`, {
+    id: `question-${question}-title`,
+  });
+  card.setAttribute("aria-labelledby", title.id);
+  // The key that the connection proved, apart from the name that anybody can choose.
+  const key = make("p", fingerprint ? `Sender fingerprint: ${fingerprint}.` : "Sender fingerprint unavailable.", {
+    id: `question-${question}-key`,
+  });
   const list = make("ul");
   const picks = items.slice(0, MOST_SHOWN).map((item) => {
     const pick = make("input", "", { type: "checkbox", checked: true, value: item.id });
@@ -85,12 +93,17 @@ function ask({ question, delivery, sender, fingerprint, items }) {
     call("answer", { question, accept: some, ids });
   };
   const row = make("div", "", { className: "row" });
+  const button = (word, more) => {
+    const made = make("button", word, { type: "button", ...more });
+    // Heard also by a person who goes straight to the button.
+    made.setAttribute("aria-describedby", key.id);
+    return made;
+  };
   row.append(
-    make("button", "Receive", { type: "button", className: "main", onclick: () => decide(true) }),
-    make("button", "Decline", { type: "button", onclick: () => decide(false) }),
+    button("Receive", { className: "main", onclick: () => decide(true) }),
+    button("Decline", { onclick: () => decide(false) }),
   );
-  card.append(title);
-  card.append(make("p", fingerprint ? `Sender fingerprint: ${fingerprint}` : "Sender fingerprint unavailable"));
+  card.append(title, key);
   if (name) card.append(make("p", "The sender chose this name. Nobody checked it.", { className: "soft" }));
   card.append(list);
   if (items.length > MOST_SHOWN) card.append(make("p", `And ${count(items.length - MOST_SHOWN)} more.`));
