@@ -24,8 +24,8 @@ pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
 
 /// [`from_paths`], with the metadata of §11.4 that this peer's person chose to
 /// send. Such items go only over a [`Session`](super::Session) that listed
-/// those experiments in [`open_with`](super::Session::open_with), to a peer
-/// that lists them too.
+/// those experiments, as [`Node::connect_v2_with`](crate::Node::connect_v2_with)
+/// opens one, to a peer that lists them too.
 #[cfg(not(target_family = "wasm"))]
 pub fn from_paths_keeping(paths: &[PathBuf], keep: Keep) -> io::Result<Paths> {
     let rules = Rules {

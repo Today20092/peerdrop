@@ -45,24 +45,7 @@ impl Session {
         me: impl Into<String>,
         profile: Option<&Profile>,
     ) -> Result<Self, Error> {
-        Self::open_on(conn, me, profile, Ours::default()).await
-    }
-
-    /// [`open`](Self::open), listing the experiments of §11.4 that this peer's
-    /// person turned on: [`capability::X_EXEC_MODE`] and
-    /// [`capability::X_SYMLINK`]. Items that need one go only to a peer that
-    /// lists it too; see [`from_paths_keeping`](super::from_paths_keeping).
-    pub async fn open_with(
-        conn: Connection,
-        me: impl Into<String>,
-        profile: Option<&Profile>,
-        experiments: &[&str],
-    ) -> Result<Self, Error> {
-        let mut hello = Hello::ours(profile);
-        let metadata = [capability::X_EXEC_MODE, capability::X_SYMLINK];
-        let turned_on = experiments.iter().filter(|name| metadata.contains(name));
-        hello.capabilities.extend(turned_on.map(|name| (*name).to_owned()));
-        Self::greeted(conn, me.into(), hello, Ours::default()).await
+        Self::open_on(conn, me, profile, Ours::default(), &[]).await
     }
 
     /// [`open`](Self::open) for a peer whose
@@ -82,8 +65,14 @@ impl Session {
         me: impl Into<String>,
         profile: Option<&Profile>,
         route: Ours,
+        experiments: &[&str],
     ) -> Result<Self, Error> {
-        Self::greeted(conn, me.into(), Hello::ours(profile), route).await
+        let mut hello = Hello::ours(profile);
+        // Only those of §11.4: the others have conversations of their own.
+        let metadata = [capability::X_EXEC_MODE, capability::X_SYMLINK];
+        let turned_on = experiments.iter().filter(|name| metadata.contains(name));
+        hello.capabilities.extend(turned_on.map(|name| (*name).to_owned()));
+        Self::greeted(conn, me.into(), hello, route).await
     }
 
     async fn greeted(

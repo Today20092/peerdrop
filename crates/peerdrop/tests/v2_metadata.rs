@@ -1,0 +1,103 @@
+//! Execute bits and links (§11.4): off unless both people turn them on, and
+//! a token permits them.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use common::*;
+use peerdrop::link::Mode;
+use peerdrop::token::{Grant, Token};
+use peerdrop::v2::capability::{X_EXEC_MODE, X_SYMLINK};
+use peerdrop::wire::{Item, ItemKind};
+use peerdrop::{Error, Outgoing, SendEnd, SendOptions, SendReport};
+
+const BOTH: [&str; 2] = [X_EXEC_MODE, X_SYMLINK];
+
+fn link_to(path: &str, target: &str) -> Outgoing {
+    let item = Item {
+        id: path.into(),
+        kind: ItemKind::Link,
+        path: Some(path.into()),
+        link: Some(target.into()),
+        ..Item::default()
+    };
+    Outgoing { item, source: None }
+}
+
+fn runnable(name: &str) -> Outgoing {
+    let mut file = known(name, 3);
+    file.item.exec = true;
+    file
+}
+
+async fn send(
+    receiver: &Receiver,
+    token: Option<&Token>,
+    experiments: &[&str],
+    items: Vec<Outgoing>,
+) -> Result<SendReport, Error> {
+    let link = on_the_lan(receiver.link(Mode::Push, token).await);
+    let sender = node(None).await;
+    let me = profile();
+    let session = sender.connect_v2_with(&link, SOON, Some(&me), experiments);
+    let session = session.await?;
+    session.send(items, link.token.as_ref(), SendOptions::default()).await
+}
+
+fn end(report: &SendReport, id: &str) -> SendEnd {
+    report.items.iter().find(|i| i.id == id).unwrap().end
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sender_stops_before_its_offer_when_the_receiver_did_not_turn_them_on() {
+    let receiver = Receiver::start(true).await;
+    for (item, experiment) in [(link_to("l", "a"), X_SYMLINK), (runnable("run"), X_EXEC_MODE)] {
+        let sent = send(&receiver, None, &BOTH, vec![item]).await;
+        assert!(matches!(sent, Err(Error::Unsupported(e)) if e == experiment), "{sent:?}");
+    }
+    assert!(receiver.host.offers.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_applies_only_the_experiments_it_names() {
+    let receiver = Receiver::start(false).await;
+    *receiver.host.metadata.lock().unwrap() = BOTH.to_vec();
+    let plain = receiver.token(Grant::Push("in".into()), None);
+    let mut granted = Token::new(Grant::Push("in".into()), plain.policy);
+    granted.experiments = vec![X_SYMLINK.into(), X_EXEC_MODE.into()];
+    receiver.host.state.issue(&granted).unwrap();
+    let items = || vec![link_to("l", "run"), link_to("up", "../x"), runnable("run")];
+
+    let report = send(&receiver, Some(&plain), &BOTH, items()).await.unwrap();
+    assert_eq!(end(&report, "l"), SendEnd::Skipped, "not permitted");
+    assert_eq!(end(&report, "up"), SendEnd::Skipped, "outside");
+    assert_eq!(end(&report, "run"), SendEnd::Saved);
+    let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
+    let run = offered.items.iter().find(|i| i.id == "run").unwrap();
+    assert!(!run.exec, "not permitted");
+    assert!(offered.items.iter().all(|i| i.kind != ItemKind::Link));
+
+    let report = send(&receiver, Some(&granted), &BOTH, items()).await.unwrap();
+    assert_eq!(end(&report, "up"), SendEnd::Skipped, "outside");
+    let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
+    let run = offered.items.iter().find(|i| i.id == "run").unwrap();
+    assert!(run.exec);
+    let made = end(&report, "l");
+    let inbox = receiver.host.inbox.join("in");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(made, SendEnd::Saved);
+        let target = std::fs::read_link(inbox.join("l")).unwrap();
+        assert_eq!(target, std::path::Path::new("run"));
+        let mode = std::fs::metadata(inbox.join("run (2)")).unwrap().permissions().mode();
+        assert_ne!(mode & 0o100, 0);
+    }
+    // Windows makes links by path alone, so a folder makes none.
+    #[cfg(windows)]
+    {
+        let not_saved = SendEnd::Failed(peerdrop::wire::FailReason::NotSaved);
+        assert_eq!(made, not_saved);
+        assert!(std::fs::symlink_metadata(inbox.join("l")).is_err());
+    }
+}
