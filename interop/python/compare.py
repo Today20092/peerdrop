@@ -1,6 +1,6 @@
 """Compares the kit's reports of the base revision with those of a change, rule by rule and role by role.
 
-    python interop/python/compare.py BASE_FOLDER HEAD_FOLDER --evidence FILE --summary FILE
+    uv run --frozen --project interop/python python interop/python/compare.py BASE_FOLDER HEAD_FOLDER --evidence FILE --summary FILE
 
 Each folder holds reports as compatibility.py --out writes them. The evidence is JSON, the summary
 Markdown for a person. Exit codes: 0 nothing got worse, 1 an alert, 2 the comparison could not run.
@@ -11,6 +11,8 @@ import json
 import sys
 from pathlib import Path
 
+from jsonschema import Draft202012Validator, ValidationError
+from kit import REPORT
 from peerdrop_kit import matrix
 
 
@@ -19,6 +21,7 @@ def load(folder) -> dict:
     out = {}
     for file in sorted(Path(folder).glob("*.json")):
         r = json.loads(file.read_text("utf-8"))
+        Draft202012Validator(REPORT).validate(r)
         out[file.stem, r["role"]] = r
     return out
 
@@ -123,7 +126,13 @@ def main(argv=None) -> int:
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--summary", type=Path, required=True)
     args = parser.parse_args(argv)
-    evidence = compare(load(args.base), load(args.head))
+    try:
+        evidence = compare(load(args.base), load(args.head))
+    except (OSError, ValueError, ValidationError) as e:
+        print(f"the comparison could not run: {e}", file=sys.stderr)
+        return 2
+    for file in (args.evidence, args.summary):
+        file.parent.mkdir(parents=True, exist_ok=True)
     args.evidence.write_text(json.dumps(evidence, indent=1) + "\n", "utf-8")
     args.summary.write_text(summary(evidence), "utf-8")
     return 1 if evidence["alert"] else 0

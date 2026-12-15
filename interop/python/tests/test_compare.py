@@ -130,3 +130,12 @@ def test_the_published_reports_compare_with_themselves_without_an_alert(tmp_path
     assert code == 0 and not evidence["missing"]
     assert {r["role"] for r in evidence["reports"]} == {"agent-cli", "full-peer", "minimal-sender", "minimal-receiver", "browser-peer"}
     assert all(r["incomplete"] for r in evidence["reports"] if r["role"] == "browser-peer")
+
+
+def test_a_report_that_is_not_one_stops_the_comparison(tmp_path):
+    broken = report()
+    del broken["rules"]
+    for side in ("base", "head"):
+        (tmp_path / side).mkdir()
+        (tmp_path / side / "py.json").write_text(json.dumps(broken), "utf-8")
+    assert compare.main([str(tmp_path / "base"), str(tmp_path / "head"), "--evidence", str(tmp_path / "e"), "--summary", str(tmp_path / "s")]) == 2
