@@ -57,12 +57,13 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 | Issue | Ticket | Blocked by | Track / Gate | Outcome |
 |---|---|---|---|---|
 | `#34` | Measure direct transfer performance | `#8`, `#22`, `#28` | v2.0 · Hardware | Reproducible LAN/WAN/lossy/relay benchmarks covering 50 GB recovery state, 25k/250k metadata, 10k tiny files, concurrent transfers, and QUIC `send_window` vs. `stream_receive_window` tuning. |
-| `#35` | Batch small files and disk syncs | `#34` | Post-v2 · Agent | Measure grouped `fsync` + post-publish directory sync over existing streams FIRST; prototype `x-small-batch` wire batching only if stream overhead stays material. |
+| `#35` | Batch small files and disk syncs | `#34` | Post-v2 · Agent | Measure grouped `fsync` + post-publish directory sync over existing streams FIRST; prototype `x-small-batch` wire batching only if stream overhead stays material. Step 1 built; step 2 deferred until `#34`. [Results](benchmarks/many.md). |
 | `#36` | Adapt concurrency, scheduling and rate limits | `#34` | Post-v2 · Agent | Preserve existing `accept.items` order, benchmark small-item slot reservation against 4-large-file starvation, test optional `--max-rate` without timeouts, and evaluate adaptive concurrency. |
 | `#37` | Evaluate bounded compression | `#34` | Post-v2 · Agent | Experiment with per-item `x-compress-zstd` (never cross-item), entropy skip, zip-bomb output/memory caps, and ship/defer decision. |
 | `#38` | Reuse authorized content and changed ranges | `#22`, `#34` | Post-v2 · Agent | Unified experiment (absorbing `#39`) for strictly scoped authorized duplicate & changed-range reuse via `#22` verified ranges, stale-base rejection, zero oracle leakage, and ship/defer decision. |
 | ~~`#39`~~ | ~~Send only changed ranges~~ | — | Closed | Merged into `#38`. |
 | `#52` | Measure cold and warm time to first byte | `#8`, `#12` | Post-v2 · Agent | 30 trials each, fresh peers vs. a kept connection, 1 KiB and 1 MiB: discovery, connection, first byte and receipt with monotonic timestamps; median/p95, timeouts and failures apart. [Results](benchmarks/ttfb.md). |
+| `#53` | Catch transfer performance regressions in CI | `#34`, `#52` | Post-v2 · Agent | Each pull request against its base on one runner: base, candidate, base again; small-file p95 startup and sustained bytes per second; tolerances from loopback control runs until `#34`; noisy and incomplete runs apart. [How](benchmarks/perf.md). |
 
 ## Developer adoption (`#6`)
 

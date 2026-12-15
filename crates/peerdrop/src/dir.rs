@@ -78,7 +78,9 @@ impl Dir {
         }
     }
 
-    /// Makes new names in this folder last through a power cut.
+    /// Makes new names in this folder last through a power cut. Windows has
+    /// no such call for a folder: there a sync of the file keeps its name.
+    #[cfg(unix)]
     pub(crate) fn sync(&self) -> io::Result<()> {
         sys::sync(&self.0)
     }
@@ -100,18 +102,16 @@ impl Unpublished {
     }
 
     /// Gives the file its final name. A name that is taken is
-    /// [`io::ErrorKind::AlreadyExists`], unless `replace` is set.
+    /// [`io::ErrorKind::AlreadyExists`], unless `replace` is set. Until
+    /// [`Dir::sync`] (Unix) or a sync of the file (Windows), a power cut may
+    /// undo it.
     pub(crate) fn publish(&self, to: &Dir, name: &str, replace: bool) -> io::Result<()> {
         let name = plain(name)?;
         #[cfg(unix)]
         sys::rename(&self.at.0.0, &self.at.1, &to.0, name, replace)?;
         #[cfg(windows)]
         sys::rename(&self.file, &to.0, name, replace)?;
-        // The file has its name now: an error would make the next attempt save
-        // it a second time. Without the sync, only a power cut may undo it.
-        #[cfg(windows)]
-        let _ = self.file.sync_all(); // NTFS logs the new name with the file
-        let _ = to.sync();
+        // The caller makes the name last: one sync can serve many files.
         Ok(())
     }
 
@@ -619,12 +619,6 @@ mod sys {
                 size_of::<FILE_DISPOSITION_INFO>() as u32,
             )
         })
-    }
-
-    /// Windows has no such call for a folder.
-    #[allow(clippy::unnecessary_wraps)]
-    pub(super) fn sync(_: &File) -> io::Result<()> {
-        Ok(())
     }
 
     /// The native call: the Win32 one refuses a folder handle.
