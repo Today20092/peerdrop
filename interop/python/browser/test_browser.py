@@ -186,6 +186,59 @@ def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, 
     asyncio.run(go())
 
 
+ESTIMATE = "    const { quota, usage } = await navigator.storage.estimate();\n"
+# The quota that the test writes into `quota.txt`, and what the browser says is used.
+SMALL_QUOTA = '    const quota = Number(await (await fetch("quota.txt", { cache: "no-store" })).text());\n    const { usage } = await navigator.storage.estimate();\n'
+USAGE = "navigator.storage.estimate().then(({ usage }) => usage)"
+
+
+@browsers()
+def test_a_resume_needs_room_only_for_what_is_missing_and_none_is_promised_twice(kind, site, relay, tmp_path):
+    """Chromium and Firefox count the holes of a file as used, so only what grows needs room."""
+    size = 40 * GROUP + 5
+    page = tmp_path / "site"
+    shutil.copytree(site, page)
+    opfs = (page / "opfs.js").read_text(encoding="utf-8")
+    (page / "opfs.js").write_text(opfs.replace(ESTIMATE, SMALL_QUOTA), encoding="utf-8")
+    (page / "quota.txt").write_text(str(1 << 40))
+
+    async def go():
+        async with opened(kind, page, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+
+            async def leave_room(bytes):
+                (page / "quota.txt").write_text(str(await peer.page.evaluate(USAGE) + bytes))
+
+            item = file("big", size) | {"blake3": await sender.value(DIGEST, "a")}
+            await sender.hello()
+            await sender.asks(item, delivery_id="d1")
+            # The last group comes first, so the part is as long as the file, with holes.
+            half = {"group": 24, "times": 1, "cut": 4 * GROUP, "hold": True}
+            await sender.send_ranges("a", {"transfer_id": TRANSFER, "item": "1", "content": BIG, "change": half})
+            await asyncio.sleep(0.5)
+            await reload(peer)
+            assert (await peer.call("unfinished"))["bytes"] >= size
+
+            # Less than the file, but all that is missing fits in its holes.
+            await leave_room(size // 2)
+            await sender.hello("a2")
+            accept = await sender.asks(item, on="a2", t="t2", delivery_id="d1")
+            assert accept["type"] == "accept", accept
+            await sender.send_ranges("a2", {"transfer_id": "t2", "item": "1", "content": BIG})
+            await sender.play(hear("complete", on="a2", items=[{"id": "1", "status": "saved"}]))
+
+            # Room for one more file, and two ask at once: the second is not promised the same room.
+            await leave_room(size + size // 2)
+            other = file("other", size) | {"blake3": await sender.value(DIGEST, "a")}
+            await sender.hello("a3")
+            assert (await sender.asks(other, on="a3", t="t3", delivery_id="d3"))["type"] == "accept"
+            await sender.hello("a4")
+            declined = await sender.asks(other, on="a4", t="t4", delivery_id="d4")
+            assert declined["type"] == "decline" and declined["reason"] == "storage_full", declined
+
+    asyncio.run(go())
+
+
 KEEP = "  async keep(name, about) {\n"
 KEPT = "      this.#log.change({ file: exact, to: file });\n"
 # The worker says so, and goes no further: as a page that is closed there.

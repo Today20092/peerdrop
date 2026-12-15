@@ -326,6 +326,10 @@ export class Opfs {
     return free;
   }
 
+  async size(name) {
+    return this.#size(this.#name(name));
+  }
+
   exact(name) {
     return this.#name(name);
   }

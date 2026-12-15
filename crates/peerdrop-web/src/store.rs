@@ -43,6 +43,9 @@ extern "C" {
 
     #[wasm_bindgen(method, catch)]
     async fn room(this: &Store) -> Result<JsValue, JsValue>;
+    /// The length of an unfinished file, if there is one.
+    #[wasm_bindgen(method, catch)]
+    async fn size(this: &Store, name: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     fn exact(this: &Store, name: &str) -> Result<String, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -268,23 +271,29 @@ impl Delivery {
         part.ok_or_else(|| JsValue::from_str("it was not made"))
     }
 
-    /// These bytes are written, so they are no longer only promised.
+    /// The files grew by these bytes, so they are no longer only promised.
     fn wrote(&self, bytes: u64) {
         let mine = self.promised.load(Relaxed).min(bytes);
         self.promised.fetch_sub(mine, Relaxed);
         self.shared.promised.fetch_sub(mine, Relaxed);
     }
 
+    /// Browsers count a file's length as used, holes too (Chromium and Firefox
+    /// were measured), so what is already there needs no more room, verified
+    /// or not: bytes that are missing or damaged are written into its holes.
+    /// A part that is thrown away gives its room back first.
     async fn has_room(&self, items: &[Item]) -> Result<bool, JsValue> {
         let store = &self.shared.store;
+        let there = |name: String| async move {
+            let len = store.size(&name).await?;
+            Ok::<_, JsValue>(len.as_f64().unwrap_or(0.0) as u64)
+        };
         let mut needed = 0u64;
         for item in items.iter().filter(|item| item.kind == ItemKind::File) {
-            let size = item.size.unwrap_or(0);
-            // OPFS length includes sparse gaps. Until verified extents are
-            // available here, reserve the entire file.
-            needed = needed
-                .saturating_add(size)
-                .saturating_add(outboard_len(size));
+            let (size, name) = (item.size.unwrap_or(0), self.name(item));
+            let tree = outboard_len(size).saturating_sub(there(format!("{name}.tree")).await?);
+            let file = size.saturating_sub(there(name).await?);
+            needed = needed.saturating_add(file).saturating_add(tree);
         }
         // A browser that can't tell is no reason to decline (v2 §9.2).
         let free = store.room().await?.as_f64().map_or(u64::MAX, |n| n as u64);
@@ -510,10 +519,17 @@ struct PartsOf {
     to: Arc<Delivery>,
 }
 
+/// Writes `bytes` at `at`, and says how much longer `part` got: a write into
+/// one of its holes takes no more room.
+fn grow(part: &Part, at: u64, bytes: &[u8]) -> Result<u64, JsValue> {
+    let before = part.size()? as u64;
+    part.write(at as f64, bytes)?;
+    Ok((at + bytes.len() as u64).saturating_sub(before))
+}
+
 impl PartsOf {
     async fn write(&self, at: u64, bytes: &[u8], pairs: &[Pair]) -> Result<(), JsValue> {
-        self.file.write(at as f64, bytes)?;
-        self.to.wrote(bytes.len() as u64);
+        self.to.wrote(grow(&self.file, at, bytes)?);
         if pairs.is_empty() {
             return Ok(());
         }
@@ -526,8 +542,7 @@ impl PartsOf {
         // Neighbours together: each write is a call into the browser.
         for run in pairs.chunk_by(|one, other| one.0 + one.1.len() as u64 == other.0) {
             let bytes: Vec<u8> = run.iter().flat_map(|(_, pair)| *pair).collect();
-            tree.write(run[0].0 as f64, &bytes)?;
-            self.to.wrote(bytes.len() as u64);
+            self.to.wrote(grow(tree, run[0].0, &bytes)?);
         }
         Ok(())
     }
