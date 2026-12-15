@@ -24,7 +24,7 @@ use crate::v2::tree::{Pair, outboard_len};
 use crate::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
 
 /// Holds unfinished files until a retry: a folder per delivery.
-const PARTIALS: &str = ".peerdrop-partial";
+pub(crate) const PARTIALS: &str = ".peerdrop-partial";
 /// How many deliveries' unfinished files are kept, and how long (§3.6).
 const KEEP: usize = 32;
 const KEEP_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);

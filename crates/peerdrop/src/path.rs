@@ -19,6 +19,35 @@ pub fn check(path: &str) -> Result<(), BadPath> {
     if bad { Err(BadPath) } else { Ok(()) }
 }
 
+/// Whether a link at `path` may point at `target` (§11.4): relative, `..` only
+/// at the start and no more of them than folders above it, and not into the
+/// place of partial files. `..` after a name could climb from wherever a link
+/// in the middle leads, so a chain of links would escape.
+#[cfg(not(target_family = "wasm"))]
+#[must_use]
+pub fn link_target(path: &str, target: &str, max_path_bytes: u64) -> bool {
+    let drive = target.as_bytes().get(1) == Some(&b':');
+    let shape = !target.is_empty()
+        && target.len() as u64 <= max_path_bytes
+        && !drive
+        && !target.contains('\\')
+        && !target.bytes().any(|b| b < 0x20 || b == 0x7F);
+    if !shape {
+        return false;
+    }
+    let parts: Vec<_> = target.split('/').collect();
+    let up = parts.iter().take_while(|part| **part == "..").count();
+    let names = &parts[up..];
+    let above = path.split('/').count() - 1;
+    if up > above || names.iter().any(|part| matches!(*part, "" | "." | "..")) {
+        return false;
+    }
+    // Where it lands, from the destination.
+    let mut whole: Vec<&str> = path.split('/').take(above - up).collect();
+    whole.extend(names);
+    whole.first().is_none_or(|first| fold(first) != fold(crate::folder::PARTIALS))
+}
+
 /// The parts of a checked path as names this and every other common system can
 /// hold: a character some system refuses becomes `_`.
 pub fn local_parts(path: &str) -> Result<Vec<String>, BadPath> {
@@ -194,6 +223,33 @@ fn is_hidden(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_link_target_stays_inside_the_destination() {
+        let all = include_str!("../../../docs/protocol/fixtures/metadata-v2.json");
+        let all: serde_json::Value = serde_json::from_str(all).unwrap();
+        let pair = |case: &serde_json::Value| {
+            let case = case.as_array().unwrap();
+            (case[0].as_str().unwrap().to_owned(), case[1].as_str().unwrap().to_owned())
+        };
+        for case in all["targets"]["fine"].as_array().unwrap() {
+            let (path, target) = pair(case);
+            assert!(link_target(&path, &target, 1024), "{path} -> {target}");
+        }
+        for case in all["targets"]["refused"].as_array().unwrap() {
+            let (path, target) = pair(case);
+            assert!(!link_target(&path, &target, 1024), "{path} -> {target}");
+        }
+        for chain in all["chains"].as_array().unwrap() {
+            let refused: Vec<_> = chain["refused"].as_array().unwrap().iter().collect();
+            for link in chain["links"].as_array().unwrap() {
+                let (path, target) = pair(link);
+                let fine = !refused.iter().any(|r| r.as_str() == Some(path.as_str()));
+                assert_eq!(link_target(&path, &target, 1024), fine, "{path} -> {target}");
+            }
+        }
+    }
 
     #[test]
     fn a_shown_path_keeps_its_length_and_loses_what_hides() {
