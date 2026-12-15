@@ -1,7 +1,7 @@
 //! The file sender's side of a transfer (§6.2, §7.2, §7.6), whoever
 //! connected.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -114,28 +114,29 @@ enum Word {
     Ranges(RangeRequest),
 }
 
-/// Successful group intervals. A later retry can fill a hole. Keep this
-/// bounded even if a peer asks for isolated groups indefinitely.
+/// Successful group intervals, by start. A later retry can fill a hole.
+/// Nothing is dropped: a hole stays apart only around a group that was sent,
+/// so this holds at most one entry per group (16 KiB) that went out.
 #[derive(Default)]
-struct Coverage(Vec<ranges::GroupRange>);
+struct Coverage(BTreeMap<u64, u64>);
 
 impl Coverage {
     fn record(&mut self, (mut start, mut end): ranges::GroupRange) {
-        self.0.retain(|&(a, b)| {
-            if b < start || a > end {
-                return true;
-            }
-            start = start.min(a);
-            end = end.max(b);
-            false
-        });
-        if self.0.len() < 2 * MAX_RANGES {
-            self.0.push((start, end));
+        // The one before may touch it; every other that does starts within it.
+        let before = self.0.range(..start).next_back().map(|(&a, &b)| (a, b));
+        if let Some((a, b)) = before.filter(|&(_, b)| b >= start) {
+            self.0.remove(&a);
+            (start, end) = (a, end.max(b));
         }
+        while let Some((&a, &b)) = self.0.range(start..=end).next() {
+            self.0.remove(&a);
+            end = end.max(b);
+        }
+        self.0.insert(start, end);
     }
 
     fn whole(&self, size: u64) -> bool {
-        self.0.as_slice() == [(0, ranges::groups(size))]
+        self.0.len() == 1 && self.0.get(&0) == Some(&ranges::groups(size))
     }
 }
 
@@ -872,5 +873,18 @@ fn a_last_group_and_repeated_groups_do_not_cover_a_gap() {
         assert!(!coverage.whole(size));
     }
     coverage.record((2, 3));
+    assert!(coverage.whole(size));
+}
+
+#[test]
+fn many_isolated_groups_still_add_up_to_a_whole_file() {
+    let mut coverage = Coverage::default();
+    let groups = 4 * MAX_RANGES as u64 + 2;
+    let size = groups * ranges::GROUP;
+    let (even, odd) = (0..groups).partition::<Vec<_>, _>(|g| g % 2 == 0);
+    for g in even.into_iter().chain(odd) {
+        assert!(!coverage.whole(size));
+        coverage.record((g, g + 1));
+    }
     assert!(coverage.whole(size));
 }

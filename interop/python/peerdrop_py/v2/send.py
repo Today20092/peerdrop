@@ -6,6 +6,7 @@ import os
 import secrets
 import threading
 import time
+from bisect import bisect_left
 from contextlib import suppress
 
 from blake3 import blake3
@@ -574,15 +575,20 @@ class Sending:
         return await asyncio.shield(self.trees[item["id"]])
 
     def _sent_groups(self, item, range_):
-        """Only successful writes count. A retry may fill an earlier gap."""
+        """Only successful writes count. A retry may fill an earlier gap. Nothing is dropped:
+        sorted spans hold at most one entry per group that went out."""
         spans = self.coverage.setdefault(item["id"], [])
         start, end = range_
-        for a, b in spans.copy():
-            if a <= end and b >= start:
-                spans.remove((a, b))
-                start, end = min(start, a), max(end, b)
-        if len(spans) < 2 * bao.MAX_RANGES:
-            spans.append((start, end))
+        # The spans that touch it are together, from the one before it.
+        lo = max(0, bisect_left(spans, (start,)) - 1)
+        hi = lo
+        while hi < len(spans) and spans[hi][0] <= end:
+            if spans[hi][1] >= start:
+                start, end = min(start, spans[hi][0]), max(end, spans[hi][1])
+            else:
+                lo += 1
+            hi += 1
+        spans[lo:hi] = [(start, end)]
         self.whole[item["id"]] = spans == [(0, bao.groups(item["size"]))]
 
     async def _send_range(self, item, range_):
