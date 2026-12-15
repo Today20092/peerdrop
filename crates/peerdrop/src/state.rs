@@ -182,6 +182,8 @@ pub struct State {
     storage: Box<dyn Storage>,
     /// The deliveries an attempt is running for (§3.7).
     pub(crate) running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The attempt that has each turn, which its files on their way keep.
+    pub(crate) attempts: Mutex<HashMap<String, std::sync::Weak<crate::delivery::Attempt>>>,
     /// What is promised of each token to deliveries that are not accepted yet
     /// (§3.4). Whoever counts or binds a token holds this meanwhile.
     ///
@@ -213,6 +215,7 @@ impl State {
         let state = Self {
             storage: Box::new(storage),
             running: Mutex::default(),
+            attempts: Mutex::default(),
             reserved: Mutex::default(),
             manifests: Arc::new(tokio::sync::Semaphore::new(MANIFESTS)),
             manifests_of_strangers: tokio::sync::Semaphore::new(MANIFESTS_OF_STRANGERS),
