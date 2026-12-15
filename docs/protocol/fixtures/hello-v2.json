@@ -1,0 +1,240 @@
+{
+ "about": "What two hellos make. `capabilities`: those in both lists are `negotiated` (\u00a74.3). An operation that needs one of `refused` stops before its offer or fetch (\u00a74.4), from either side. `labels`: what a peer `sent` about itself, and what an app may `show` (\u00a74.1); null is absent.",
+ "capabilities": [
+  {
+   "name": "two minimal peers",
+   "one": [],
+   "other": [],
+   "negotiated": [],
+   "refused": [
+    "multi_transfer",
+    "pause",
+    "bao_ranges",
+    "paged_manifest",
+    "token",
+    "fetch",
+    "delivery"
+   ]
+  },
+  {
+   "name": "two full peers",
+   "one": [
+    "multi_transfer",
+    "pause",
+    "bao_ranges",
+    "paged_manifest",
+    "token",
+    "fetch",
+    "delivery"
+   ],
+   "other": [
+    "multi_transfer",
+    "pause",
+    "bao_ranges",
+    "paged_manifest",
+    "token",
+    "fetch",
+    "delivery"
+   ],
+   "negotiated": [
+    "multi_transfer",
+    "pause",
+    "bao_ranges",
+    "paged_manifest",
+    "token",
+    "fetch",
+    "delivery"
+   ],
+   "refused": [
+    "x-preview"
+   ]
+  },
+  {
+   "name": "a full and a minimal peer",
+   "one": [
+    "multi_transfer",
+    "pause",
+    "bao_ranges",
+    "paged_manifest",
+    "token",
+    "fetch",
+    "delivery"
+   ],
+   "other": [],
+   "negotiated": [],
+   "refused": [
+    "multi_transfer",
+    "pause",
+    "bao_ranges",
+    "paged_manifest",
+    "token",
+    "fetch",
+    "delivery"
+   ]
+  },
+  {
+   "name": "only what both have",
+   "one": [
+    "token",
+    "fetch",
+    "pause"
+   ],
+   "other": [
+    "pause",
+    "token",
+    "delivery"
+   ],
+   "negotiated": [
+    "pause",
+    "token"
+   ],
+   "refused": [
+    "fetch",
+    "delivery"
+   ]
+  },
+  {
+   "name": "order and repeats mean nothing",
+   "one": [
+    "token",
+    "pause",
+    "token"
+   ],
+   "other": [
+    "pause",
+    "token"
+   ],
+   "negotiated": [
+    "pause",
+    "token"
+   ],
+   "refused": [
+    "fetch"
+   ]
+  },
+  {
+   "name": "strings nobody knows",
+   "one": [
+    "later",
+    "token"
+   ],
+   "other": [
+    "newer",
+    "token"
+   ],
+   "negotiated": [
+    "token"
+   ],
+   "refused": [
+    "later",
+    "newer"
+   ]
+  },
+  {
+   "name": "names are compared as they are",
+   "one": [
+    "token",
+    "Pause"
+   ],
+   "other": [
+    "TOKEN",
+    "pause",
+    " token"
+   ],
+   "negotiated": [],
+   "refused": [
+    "token",
+    "pause"
+   ]
+  },
+  {
+   "name": "an experiment only one turned on",
+   "one": [
+    "x-preview"
+   ],
+   "other": [],
+   "negotiated": [],
+   "refused": [
+    "x-preview"
+   ]
+  },
+  {
+   "name": "a token is never dropped for a peer without it",
+   "one": [
+    "token"
+   ],
+   "other": [
+    "fetch"
+   ],
+   "negotiated": [],
+   "refused": [
+    "token"
+   ]
+  }
+ ],
+ "labels": [
+  {
+   "name": "none",
+   "sent": {},
+   "show": {
+    "app": null,
+    "app_version": null,
+    "device_name": null,
+    "device_kind": null
+   }
+  },
+  {
+   "name": "all four",
+   "sent": {
+    "app": "example",
+    "app_version": "1.0",
+    "device_name": "B\u00fcro",
+    "device_kind": "cli"
+   },
+   "show": {
+    "app": "example",
+    "app_version": "1.0",
+    "device_name": "B\u00fcro",
+    "device_kind": "cli"
+   }
+  },
+  {
+   "name": "control characters",
+   "sent": {
+    "app": "a\nb",
+    "app_version": "1\u001b[2J",
+    "device_name": "\u0000x\u007f\u0085"
+   },
+   "show": {
+    "app": "ab",
+    "app_version": "1[2J",
+    "device_name": "x",
+    "device_kind": null
+   }
+  },
+  {
+   "name": "a kind nobody knows",
+   "sent": {
+    "device_kind": "fridge"
+   },
+   "show": {
+    "app": null,
+    "app_version": null,
+    "device_name": null,
+    "device_kind": "other"
+   }
+  },
+  {
+   "name": "nothing is left",
+   "sent": {
+    "device_name": "\r\n"
+   },
+   "show": {
+    "app": null,
+    "app_version": null,
+    "device_name": null,
+    "device_kind": null
+   }
+  }
+ ]
+}

@@ -1,0 +1,378 @@
+//! What a person may pass on to whoever helps them: `--trace-out`, and the
+//! facts of `doctor`.
+//!
+//! Nothing is scrubbed here, because nothing has to be: a [`Fact`] holds a
+//! number, a yes or no, or a word that is written in this program. A name, a
+//! link, an address, a token or the text of an error has no way in. Peers and
+//! transfers are numbered as they come up.
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::Write;
+use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use peerdrop::v2::RoutePolicy;
+use peerdrop::{ActivePath, Event, owner_only};
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::home::Network;
+use crate::reply::{DECLINES, Exit, REASONS, Reply, Result};
+use crate::transfer::lock;
+
+/// Something that says nothing about who, where or what.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Fact {
+    Word(&'static str),
+    Number(u64),
+    Flag(bool),
+}
+
+impl From<&'static str> for Fact {
+    fn from(word: &'static str) -> Self {
+        Self::Word(word)
+    }
+}
+
+impl From<u64> for Fact {
+    fn from(number: u64) -> Self {
+        Self::Number(number)
+    }
+}
+
+impl From<usize> for Fact {
+    fn from(number: usize) -> Self {
+        Self::Number(number as u64)
+    }
+}
+
+impl From<bool> for Fact {
+    fn from(flag: bool) -> Self {
+        Self::Flag(flag)
+    }
+}
+
+pub type Facts = BTreeMap<&'static str, Fact>;
+
+/// This program and what it runs on.
+pub fn program() -> Facts {
+    Facts::from([
+        ("version", env!("CARGO_PKG_VERSION").into()),
+        ("system", std::env::consts::OS.into()),
+        ("processor", std::env::consts::ARCH.into()),
+    ])
+}
+
+/// What was asked of the network, without the names of its servers.
+pub fn network(network: &Network) -> Facts {
+    Facts::from([
+        ("local", network.local.into()),
+        ("route", policy(network.route).into()),
+        ("relays_given", network.relays.len().into()),
+        ("lookups_given", network.lookup.len().into()),
+        ("own_authority", network.ca.is_some().into()),
+    ])
+}
+
+fn policy(policy: RoutePolicy) -> &'static str {
+    match policy {
+        RoutePolicy::Auto => "auto",
+        RoutePolicy::DirectOnly => "direct_only",
+        RoutePolicy::LocalOnly => "local_only",
+        RoutePolicy::PrivateOnly => "private_only",
+    }
+}
+
+/// A reason as this program writes it, or `other` for what it does not know.
+pub fn reason(text: &str) -> &'static str {
+    const MORE: [&str; 3] = ["arrived", "failed", "usage"];
+    let own = REASONS.iter().map(|(reason, _)| *reason).chain(MORE);
+    let known = own.chain(DECLINES.iter().map(|(name, _)| *name));
+    known.into_iter().find(|r| *r == text).unwrap_or("other")
+}
+
+/// What kind of address it is.
+pub fn kind(addr: &SocketAddr) -> &'static str {
+    match addr.ip().to_canonical() {
+        ip if ip.is_loopback() => "loopback",
+        IpAddr::V4(ip) => match ip.octets() {
+            _ if ip.is_private() || ip.is_link_local() => "private",
+            [100, 64..=127, ..] => "shared",
+            _ => "public",
+        },
+        IpAddr::V6(ip) if ip.is_unique_local() || ip.is_unicast_link_local() => "private",
+        IpAddr::V6(_) => "public",
+    }
+}
+
+fn way(path: &ActivePath) -> &'static str {
+    match path {
+        ActivePath::Relay(_) => "relay",
+        ActivePath::Direct(addr) => kind(addr),
+    }
+}
+
+/// The words for what became of an item.
+const ENDS: [&str; 9] = [
+    "saved",
+    "received",
+    "skipped",
+    "cancelled",
+    "paused",
+    "failed",
+    "unconfirmed",
+    "not_delivered",
+    "unknown",
+];
+
+/// Numbers for names, in the order in which they come up.
+#[derive(Debug, Default)]
+pub struct Aliases(Vec<String>);
+
+impl Aliases {
+    pub fn of(&mut self, name: &str) -> u64 {
+        let at = self.0.iter().position(|known| known == name);
+        let at = at.unwrap_or_else(|| {
+            self.0.push(name.to_owned());
+            self.0.len() - 1
+        });
+        at as u64 + 1
+    }
+}
+
+/// A file with one line for each thing that happens, or nothing.
+#[derive(Debug, Clone, Default)]
+pub struct Trace(Option<Arc<Mutex<Open>>>);
+
+#[derive(Debug)]
+struct Open {
+    file: File,
+    start: Instant,
+    peers: Aliases,
+    transfers: Aliases,
+    progress: Option<Instant>,
+}
+
+#[derive(Serialize)]
+struct Line {
+    at_ms: u64,
+    event: &'static str,
+    #[serde(flatten)]
+    facts: Facts,
+}
+
+impl Open {
+    /// A full disk must not end a transfer.
+    fn write(&mut self, event: &'static str, facts: Facts) {
+        let at_ms = self.start.elapsed().as_millis() as u64;
+        let line = Line {
+            at_ms,
+            event,
+            facts,
+        };
+        let line = serde_json::to_string(&line).unwrap_or_default();
+        let _ = writeln!(self.file, "{line}");
+    }
+}
+
+impl Trace {
+    /// Starts `file`, which must not be there yet.
+    pub fn open(file: Option<&Path>, asked: &Network) -> Result<Self> {
+        let Some(path) = file else {
+            return Ok(Self::default());
+        };
+        let file = owner_only::create_file(path)
+            .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))?;
+        let mut open = Open {
+            file,
+            start: Instant::now(),
+            peers: Aliases::default(),
+            transfers: Aliases::default(),
+            progress: None,
+        };
+        let mut facts = program();
+        facts.extend(network(asked));
+        open.write("start", facts);
+        Ok(Self(Some(Arc::new(Mutex::new(open)))))
+    }
+
+    pub fn note(&self, event: &'static str, facts: impl Into<Facts>) {
+        if let Some(open) = &self.0 {
+            lock(open).write(event, facts.into());
+        }
+    }
+
+    /// What a transfer says while it runs.
+    pub fn event(&self, event: &Event) {
+        let (name, facts) = match event {
+            Event::Offered => ("offered", Facts::new()),
+            Event::Path(path) => ("path", Facts::from([("way", way(path).into())])),
+            Event::Accepted => ("accepted", Facts::new()),
+            Event::Resumed(bytes) => ("resumed", Facts::from([("bytes", (*bytes).into())])),
+            Event::AllSent => ("all_sent", Facts::new()),
+            Event::Progress { done, total } => {
+                let Some(open) = &self.0 else { return };
+                let mut open = lock(open);
+                if open.progress.is_some_and(|at| at.elapsed().as_secs() < 2) {
+                    return;
+                }
+                open.progress = Some(Instant::now());
+                drop(open);
+                let mut facts = Facts::from([("done", (*done).into())]);
+                facts.extend(total.map(|total| ("total", total.into())));
+                ("progress", facts)
+            }
+        };
+        self.note(name, facts);
+    }
+
+    /// The allowed part of what was printed. Everything else in it stays out.
+    pub fn reply(&self, event: &'static str, reply: &Reply) {
+        let Some(open) = &self.0 else { return };
+        let mut open = lock(open);
+        let mut facts = Facts::from([("exit", (reply.exit as u64).into())]);
+        let number = |key| reply.get(key).and_then(Value::as_u64);
+        let text = |key| reply.get(key).and_then(Value::as_str);
+        facts.extend(reply.reason().map(|r| ("reason", reason(r).into())));
+        facts.extend(text("last_problem").map(|r| ("last_problem", reason(r).into())));
+        for key in [
+            "protocol",
+            "bytes",
+            "items",
+            "resumed_bytes",
+            "unconfirmed_items",
+        ] {
+            facts.extend(number(key).map(|n| (key, n.into())));
+        }
+        if let Some(items) = reply.get("items").filter(|i| i.is_object()) {
+            facts.extend(items["total"].as_u64().map(|n| ("items", n.into())));
+            for end in ENDS {
+                facts.extend(items["counts"][end].as_u64().map(|n| (end, n.into())));
+            }
+        }
+        if let Some(path) = reply.get("path") {
+            let direct = path["direct"].as_str().and_then(|a| a.parse().ok());
+            let relayed = path["relay"].is_string().then_some("relay");
+            let way = direct.map(|addr| kind(&addr)).or(relayed);
+            facts.extend(way.map(|way| ("way", way.into())));
+        }
+        facts.extend(text("peer").map(|peer| ("peer", open.peers.of(peer).into())));
+        // The id of a question is not one of a transfer.
+        let id = text("id").filter(|_| event != "asked");
+        facts.extend(id.map(|id| ("transfer", open.transfers.of(id).into())));
+        open.write(event, facts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::reply::wire_name;
+    use serde_json::json;
+
+    /// Every field of a reply, filled with what a hostile peer or a careless
+    /// error could bring.
+    #[test]
+    fn nothing_planted_gets_out_of_a_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("trace");
+        let trace = Trace::open(Some(&file), &Network::default()).unwrap();
+        let planted = [
+            "pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "peerdrop%3A%2F%2Fv2%2Fab%23pdt%5FAAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+            "6b1f4c7e9d2a5b8c0f3e6d9a2b5c8e1f4a7d0c3b6e9f2a5d8c1b4e7f0a3d6c9b",
+            "417-abandon-zebra-useful",
+            "203.0.113.77:4000",
+            "C:\\Users\\alice\\tax return.pdf",
+            "Alice's laptop\"},{\"x\":\"",
+        ];
+        for text in planted {
+            let mut reply = Reply::fail(Exit::Failed, text, format!("lost: {text}"));
+            for key in [
+                "id",
+                "peer",
+                "claims",
+                "state",
+                "last_problem",
+                "names",
+                "path",
+                "saved",
+                "into",
+                "unconfirmed",
+                "protocol",
+                "bytes",
+                "link",
+                "code",
+                "number",
+                "label",
+            ] {
+                reply = reply.with(key, text);
+            }
+            let item = json!({ "path": text, "status": text, "reason": text });
+            let items =
+                json!({ "total": 2, "counts": { "saved": 1, text: 1 }, "not_arrived": [item] });
+            trace.reply("ended", &reply.with("items", items));
+            for path in [
+                json!({ "relay": text }),
+                json!({ "direct": text }),
+                json!(text),
+            ] {
+                let reply = Reply::ok(json!({ "path": path, "items": text }));
+                trace.reply("ended", &reply);
+            }
+            let relay = ActivePath::Relay(format!("https://{text}/"));
+            trace.event(&Event::Path(relay));
+        }
+        let direct = ActivePath::Direct("203.0.113.77:4000".parse().unwrap());
+        trace.event(&Event::Path(direct));
+        let written = std::fs::read_to_string(&file).unwrap();
+        for text in planted {
+            assert!(!written.contains(text), "{text}");
+        }
+        for part in [
+            "pdt", "6b1f", "zebra", "203.0", "4000", "alice", "tax", "Alice", "%",
+        ] {
+            assert!(!written.contains(part), "{part}: {written}");
+        }
+        // What remains is of use.
+        assert!(written.contains(r#""way":"public""#), "{written}");
+        assert!(written.contains(r#""way":"relay""#));
+        assert!(written.contains(r#""reason":"other""#));
+        assert!(written.contains(r#""saved":1"#));
+        assert!(written.contains(r#""peer":7,"#));
+        assert!(owner_only::is_private(&file).unwrap());
+        // A file of the user's is never written over.
+        assert!(Trace::open(Some(&file), &Network::default()).is_err());
+    }
+
+    #[test]
+    fn every_reason_there_is_has_its_word() {
+        for (known, _) in REASONS {
+            assert_eq!(reason(known), known);
+        }
+        for (name, decline) in DECLINES {
+            assert_eq!(wire_name(decline), name);
+            assert_eq!(reason(name), name);
+        }
+        assert_eq!(reason("pdt_x"), "other");
+    }
+
+    #[test]
+    fn an_address_is_told_by_its_kind_alone() {
+        for (addr, wanted) in [
+            ("127.0.0.1:1", "loopback"),
+            ("[::ffff:10.0.0.1]:1", "private"),
+            ("169.254.3.4:1", "private"),
+            ("100.71.29.14:1", "shared"),
+            ("8.8.8.8:1", "public"),
+            ("[fd00::1]:1", "private"),
+            ("[2001:db8::1]:1", "public"),
+        ] {
+            assert_eq!(kind(&addr.parse().unwrap()), wanted, "{addr}");
+        }
+    }
+}

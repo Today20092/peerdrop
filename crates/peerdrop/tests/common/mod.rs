@@ -2,15 +2,18 @@
 //! that writes its own frames, so it can break the rules.
 #![allow(dead_code, clippy::unwrap_used)]
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
-use peerdrop::state::{Files, State};
+use peerdrop::state::{self, Files, State, StateError, Storage};
 use peerdrop::token::{Grant, Policy, Secret, Token};
+use peerdrop::v2::{Chosen, Persistent, RoutePolicy};
 use peerdrop::wire::{
     DeclineReason, Frames, Hello, Item, ItemKind, MAX_LIST_MESSAGE, Message, Offer, PROTOCOL,
     Profile,
@@ -30,24 +33,38 @@ pub struct Receiver {
     pub host: Arc<TestHost>,
     pub reports: mpsc::UnboundedReceiver<ReceiveReport>,
     home: tempfile::TempDir,
-    key: [u8; 32],
+    peer: NodeOptions,
     task: tokio::task::JoinHandle<()>,
 }
 
 pub struct TestHost {
     pub state: Arc<State>,
+    /// Its process was killed: the state takes no more writes.
+    pub dead: Arc<AtomicBool>,
     pub inbox: PathBuf,
     pub options: FolderOptions,
     /// Takes offers that come without a token.
     pub open: bool,
+    /// Whether it meets peers by spoken code.
+    pub short_code: AtomicBool,
+    /// Whether it hands its files on, like a page that fills a download.
+    pub hands_on: AtomicBool,
     /// Offers wait here until it holds an answer.
     pub answer: watch::Sender<Option<Result<(), DeclineReason>>>,
+    /// The paths it wants of an offer; `None` takes all of it.
+    pub takes: Mutex<Option<Vec<String>>>,
     pub offers: Mutex<Vec<Incoming>>,
     pub canceller: Mutex<Canceller>,
     pub share: Mutex<Vec<PathBuf>>,
     pub text: Mutex<Option<String>>,
+    /// Shared too, as a file whose length nobody knows.
+    pub pipe: Mutex<Option<Vec<u8>>>,
+    /// Shares without a token too.
+    pub shares_openly: AtomicBool,
     pub shared: Mutex<Vec<SendReport>>,
     pub refused: Mutex<Vec<DeclineReason>>,
+    /// Those that can carry several transfers.
+    pub sessions: Mutex<Vec<Persistent>>,
     reports: mpsc::UnboundedSender<ReceiveReport>,
 }
 
@@ -56,7 +73,7 @@ impl Host for TestHost {
         &self.state
     }
 
-    fn profile(&self, _: &str, _: &Connection) -> Option<Profile> {
+    fn profile(&self, _: &str, _: bool) -> Option<Profile> {
         self.open.then(|| Profile {
             app: "test".into(),
             device_name: "receiver".into(),
@@ -66,7 +83,7 @@ impl Host for TestHost {
 
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
         self.offers.lock().unwrap().push(offer.clone());
-        if !self.open && offer.token.is_none() {
+        if !self.open && offer.token.is_none() && offer.met_by_code.is_none() {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let root = match offer.token.as_ref().map(|t| &t.grant) {
@@ -76,17 +93,34 @@ impl Host for TestHost {
         let folder = Folder::open(root, self.options.clone()).unwrap();
         let destination = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
         let cancel = self.canceller.lock().unwrap().token();
+        let takes = self.takes.lock().unwrap().clone().map(|paths| {
+            let wanted = |item: &Item| item.path.as_ref().is_some_and(|p| paths.contains(p));
+            let items = offer.items.iter().filter(|i| wanted(i));
+            items.map(|i| i.id.clone()).collect()
+        });
         let mut answer = self.answer.subscribe();
         Box::pin(async move {
             let answer = *answer.wait_for(Option::is_some).await.unwrap();
             answer.unwrap()?;
             Ok(Accepted {
-                items: None,
+                items: takes,
                 destination,
                 cancel,
                 events: Events::default(),
             })
         })
+    }
+
+    fn connected(&self, session: Persistent) {
+        self.sessions.lock().unwrap().push(session);
+    }
+
+    fn short_code(&self) -> bool {
+        self.short_code.load(Ordering::Relaxed)
+    }
+
+    fn keeps_parts(&self) -> bool {
+        !self.hands_on.load(Ordering::Relaxed)
     }
 
     fn refused(&self, reason: DeclineReason) {
@@ -104,10 +138,14 @@ impl Host for TestHost {
     ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
         let paths = self.share.lock().unwrap().clone();
         let text = self.text.lock().unwrap().clone();
+        let pipe = self.pipe.lock().unwrap().clone();
+        let allowed = token.is_some() || self.shares_openly.load(Ordering::Relaxed);
         Box::pin(async move {
-            token.ok_or(DeclineReason::Unauthorized)?;
+            allowed.then_some(()).ok_or(DeclineReason::Unauthorized)?;
             let mut items = from_paths(&paths).unwrap().items;
             items.extend(text.map(|t| peerdrop::from_text(&t).unwrap()));
+            let pipe = pipe.map(|bytes| Box::pin(std::io::Cursor::new(bytes)));
+            items.extend(pipe.map(|reader| peerdrop::v2::from_reader("pipe", reader)));
             Ok(items)
         })
     }
@@ -117,40 +155,164 @@ impl Host for TestHost {
     }
 }
 
+/// Where a receiver can die around the final name of a file (§9.3).
+pub const BEFORE_THE_NAME: Fault = Fault {
+    key: "will-",
+    nth: 1,
+    after: true,
+};
+/// The first write makes the record, and the second has the results.
+pub const BEFORE_THE_NOTE: Fault = Fault {
+    key: "got-",
+    nth: 2,
+    after: false,
+};
+pub const AFTER_THE_NOTE: Fault = Fault {
+    after: true,
+    ..BEFORE_THE_NOTE
+};
+
+/// The state write at which a process dies: the `nth` one to a key that starts
+/// with `key`, right before it or right after.
+#[derive(Clone, Copy)]
+pub struct Fault {
+    pub key: &'static str,
+    pub nth: usize,
+    pub after: bool,
+}
+
+/// State of a process that dies: from then on it writes nothing.
+struct Dying {
+    files: Files,
+    fault: Option<Fault>,
+    seen: Mutex<usize>,
+    /// Set when the process is killed from outside.
+    dead: Arc<AtomicBool>,
+}
+
+impl Dying {
+    fn write(&self, key: &str, write: impl FnOnce() -> state::Result<()>) -> state::Result<()> {
+        if self.dead.load(Ordering::SeqCst) {
+            return Err(StateError::new("the process is dead"));
+        }
+        let Some(fault) = self.fault else {
+            return write();
+        };
+        let seen = {
+            let mut seen = self.seen.lock().unwrap();
+            *seen += usize::from(key.starts_with(fault.key) || *seen >= fault.nth);
+            *seen
+        };
+        match seen.cmp(&fault.nth) {
+            std::cmp::Ordering::Less => write(),
+            std::cmp::Ordering::Equal => {
+                if fault.after {
+                    write()?;
+                }
+                panic!("the process dies here, as the test wants");
+            }
+            std::cmp::Ordering::Greater => Err(StateError::new("the process is dead")),
+        }
+    }
+}
+
+impl Storage for Dying {
+    fn load(&self, key: &str) -> state::Result<Option<String>> {
+        self.files.load(key)
+    }
+
+    fn save(&self, key: &str, value: &str) -> state::Result<()> {
+        self.write(key, || self.files.save(key, value))
+    }
+
+    fn append(&self, key: &str, line: &str) -> state::Result<()> {
+        if self.files.load(key)?.is_none() {
+            return Err(StateError::new("nothing to append to"));
+        }
+        self.write(key, || self.files.append(key, line))
+    }
+
+    fn remove(&self, key: &str) -> state::Result<()> {
+        self.write(key, || self.files.remove(key))
+    }
+
+    fn list(&self, prefix: &str) -> state::Result<Vec<String>> {
+        self.files.list(prefix)
+    }
+}
+
+/// What a process finds in `dir`, until it dies at `fault`.
+pub fn state_in(dir: &Path, fault: Option<Fault>) -> State {
+    mortal_state_in(dir, fault).0
+}
+
+/// [`state_in`], and the switch that kills it.
+fn mortal_state_in(dir: &Path, fault: Option<Fault>) -> (State, Arc<AtomicBool>) {
+    let dead = Arc::new(AtomicBool::new(false));
+    let state = State::new(Dying {
+        files: Files::open(dir).unwrap(),
+        fault,
+        seen: Mutex::default(),
+        dead: dead.clone(),
+    });
+    (state, dead)
+}
+
 impl Receiver {
     pub async fn start(open: bool) -> Self {
         Self::with(open, FolderOptions::default()).await
     }
 
     pub async fn with(open: bool, options: FolderOptions) -> Self {
+        Self::routed(RoutePolicy::Auto, open, options).await
+    }
+
+    pub async fn routed(route_policy: RoutePolicy, open: bool, options: FolderOptions) -> Self {
+        let peer = NodeOptions {
+            route_policy,
+            ..NodeOptions::default()
+        };
+        Self::as_peer(peer, open, options).await
+    }
+
+    pub async fn as_peer(mut peer: NodeOptions, open: bool, options: FolderOptions) -> Self {
         let home = tempfile::tempdir().unwrap();
-        let key = *blake3::hash(Secret::generate().expose().as_bytes()).as_bytes();
-        Self::on(home, key, open, options, Vec::new()).await
+        peer.key = Some(*blake3::hash(Secret::generate().expose().as_bytes()).as_bytes());
+        Self::on(home, peer, open, options, Vec::new(), None).await
     }
 
     async fn on(
         home: tempfile::TempDir,
-        key: [u8; 32],
+        peer: NodeOptions,
         open: bool,
         options: FolderOptions,
         share: Vec<PathBuf>,
+        fault: Option<Fault>,
     ) -> Self {
         let (tx, reports) = mpsc::unbounded_channel();
+        let (state, dead) = mortal_state_in(&home.path().join("state"), fault);
         let host = Arc::new(TestHost {
-            state: Arc::new(State::new(Files::open(home.path().join("state")).unwrap())),
+            state: Arc::new(state),
+            dead,
             inbox: home.path().join("inbox"),
             options,
             open,
+            short_code: AtomicBool::default(),
+            hands_on: AtomicBool::default(),
             answer: watch::channel(Some(Ok(()))).0,
+            takes: Mutex::default(),
             offers: Mutex::default(),
             canceller: Mutex::default(),
             share: Mutex::new(share),
             text: Mutex::default(),
+            pipe: Mutex::default(),
+            shares_openly: AtomicBool::default(),
             shared: Mutex::default(),
             refused: Mutex::default(),
+            sessions: Mutex::default(),
             reports: tx,
         });
-        let node = node(Some(key)).await;
+        let node = Node::start(peer.clone()).await.unwrap();
         let task = tokio::spawn({
             let (node, host) = (node.clone(), host.clone());
             async move { node.serve(host).await }
@@ -160,18 +322,34 @@ impl Receiver {
             host,
             reports,
             home,
-            key,
+            peer,
             task,
         }
     }
 
     /// The same device after its process died.
     pub async fn restart(self) -> Self {
+        self.restart_to_die(None).await
+    }
+
+    /// And that dies again at `fault`.
+    pub async fn restart_to_die(self, fault: impl Into<Option<Fault>>) -> Self {
+        // A process that is killed writes nothing as its connections end.
+        self.host.dead.store(true, Ordering::SeqCst);
         self.task.abort();
         self.node.close().await;
+        // The v2 sessions it was given keep the state too.
+        self.host.sessions.lock().unwrap().clear();
+        // Each connection runs in a task of its own, which that does not stop,
+        // and a file may still be on its way to its name in a thread. A dead
+        // process writes nothing more, so these have to end first.
+        until("the old connections end", || {
+            Arc::strong_count(&self.host) == 1 && Arc::strong_count(&self.host.state) == 1
+        })
+        .await;
         let (open, options) = (self.host.open, self.host.options.clone());
         let share = self.host.share.lock().unwrap().clone();
-        Self::on(self.home, self.key, open, options, share).await
+        Self::on(self.home, self.peer, open, options, share, fault.into()).await
     }
 
     pub async fn link(&self, mode: Mode, token: Option<&Token>) -> Link {
@@ -200,6 +378,24 @@ impl Receiver {
     /// The folder everything of this device is in.
     pub fn home(&self) -> &Path {
         self.home.path()
+    }
+
+    /// How many items the records on disk call saved.
+    pub fn remembered(&self) -> usize {
+        let state = std::fs::read_dir(self.home.path().join("state")).unwrap();
+        let records = state.flatten().filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("got-") && name.ends_with(".json")
+        });
+        let texts = records.flat_map(|entry| std::fs::read_to_string(entry.path()));
+        texts.map(|text| text.matches(r#""saved""#).count()).sum()
+    }
+
+    /// How many keys of its state start with `prefix`.
+    pub fn state_keys(&self, prefix: &str) -> usize {
+        let files = Files::open(self.home.path().join("state")).unwrap();
+        files.list(prefix).unwrap().len()
     }
 
     /// As if the deliveries were so old that they were dropped.
@@ -237,6 +433,22 @@ fn collect(root: &Path, at: &Path, files: &mut Vec<(String, Vec<u8>)>) {
     }
 }
 
+/// A folder that leads elsewhere. A junction needs no rights, unlike a symlink.
+pub fn lead(at: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([at, to])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
 /// The unfinished files that wait in a folder.
 pub fn partials(folder: &Path) -> Vec<PathBuf> {
     let deliveries = std::fs::read_dir(folder.join(".peerdrop-partial"));
@@ -248,8 +460,13 @@ pub fn partials(folder: &Path) -> Vec<PathBuf> {
 }
 
 pub async fn node(key: Option<[u8; 32]>) -> Node {
+    routed(key, RoutePolicy::Auto).await
+}
+
+pub async fn routed(key: Option<[u8; 32]>, route_policy: RoutePolicy) -> Node {
     let options = NodeOptions {
         key,
+        route_policy,
         ..NodeOptions::default()
     };
     Node::start(options).await.unwrap()
@@ -301,6 +518,33 @@ pub async fn fetch(
     session
         .fetch(state, link.token.as_ref(), options, choose)
         .await
+}
+
+/// [`fetch`] over v2, with this `token`.
+pub async fn fetch_v2(
+    node: &Node,
+    link: &Link,
+    token: Option<&Secret>,
+    state: &Arc<State>,
+    to: &Path,
+    options: FetchOptions,
+) -> Result<ReceiveReport, Error> {
+    let folder = Folder::open(to, FolderOptions::default()).unwrap();
+    let session = node.connect_v2(link, SOON, Some(&profile())).await?;
+    let choose = move |offer: Incoming| -> BoxFuture<Chosen> {
+        let to: Box<dyn Destination> = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
+        Box::pin(async move { Ok((offer.items, to)) })
+    };
+    session.fetch(state, token, options, choose).await
+}
+
+/// Keeps the addresses where a `local_only` script can be: not those of a VPN.
+pub fn on_the_lan(mut link: Link) -> Link {
+    link.addrs.retain(|addr| match addr.ip() {
+        IpAddr::V4(ip) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+    });
+    link
 }
 
 /// Bytes that differ everywhere, so a shifted part is noticed.

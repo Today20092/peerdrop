@@ -1,0 +1,407 @@
+{
+ "about": "Links (\u00a710.1). A reader refuses every link in `invalid`. `qr`: `link` is the full link as it is written, and `qr` the short one for a QR code, or null if there is none and people get the full link as text or a file. `routes`: the hints of `link` that a peer may use, by its own policy and without any private relay on its list; a name that is left out is never looked up. `wrapped`: the same link behind a web page.",
+ "valid": [
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [],
+   "addrs": [],
+   "hosts": [],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=pull#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "pull",
+   "relays": [],
+   "addrs": [],
+   "hosts": [],
+   "token": "pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=192.0.2.7:4000&a=%5B2001%3Adb8%3A%3A1%5D%3A4000",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [],
+   "addrs": [
+    "192.0.2.7:4000",
+    "[2001:db8::1]:4000"
+   ],
+   "hosts": [],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?r=https%3A%2F%2Frelay.example%2F&h=nas.local:4000",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [
+    "https://relay.example/"
+   ],
+   "addrs": [],
+   "hosts": [
+    "nas.local:4000"
+   ],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?later=1&later=2",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [],
+   "addrs": [],
+   "hosts": [],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?later&&m=pull&",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "pull",
+   "relays": [],
+   "addrs": [],
+   "hosts": [],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=%70ull&r=https%3a%2f%2Frelay.example/a+b",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "pull",
+   "relays": [
+    "https://relay.example/a+b"
+   ],
+   "addrs": [],
+   "hosts": [],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&r=https://relay2.example./a%2520b",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [
+    "https://relay.example/",
+    "https://relay2.example./a%20b"
+   ],
+   "addrs": [],
+   "hosts": [],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=xn--bcher-kva.example:1&h=NAS-1.local:65535",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [],
+   "addrs": [],
+   "hosts": [
+    "xn--bcher-kva.example:1",
+    "NAS-1.local:65535"
+   ],
+   "token": null
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=[2001:DB8:0::1]:4000",
+   "peer": "ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "mode": "push",
+   "relays": [],
+   "addrs": [
+    "[2001:db8::1]:4000"
+   ],
+   "hosts": [],
+   "token": null
+  }
+ ],
+ "invalid": [
+  {
+   "name": "another scheme",
+   "link": "https://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+  },
+  {
+   "name": "version 1",
+   "link": "peerdrop://v1/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+  },
+  {
+   "name": "no peer",
+   "link": "peerdrop://v2/"
+  },
+  {
+   "name": "a short peer",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502"
+  },
+  {
+   "name": "uppercase peer",
+   "link": "peerdrop://v2/AE58FF8833241AC82D6FF7611046ED67B5072D142C588D0063E942D9A75502B6"
+  },
+  {
+   "name": "an unknown mode",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=both"
+  },
+  {
+   "name": "two modes",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&m=push"
+  },
+  {
+   "name": "a broken token",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6#pdt_x"
+  },
+  {
+   "name": "an address without a port",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=192.0.2.7"
+  },
+  {
+   "name": "a name in the place of an address",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=nas.local:4000"
+  },
+  {
+   "name": "a host without a port",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=nas.local"
+  },
+  {
+   "name": "port 0",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=192.0.2.7:0"
+  },
+  {
+   "name": "a broken escape",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?r=%2"
+  },
+  {
+   "name": "a relay that is not https",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?r=http%3A%2F%2Frelay.example%2F"
+  },
+  {
+   "name": "no version",
+   "link": "peerdrop://ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+  },
+  {
+   "name": "version 3",
+   "link": "peerdrop://v3/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+  },
+  {
+   "name": "version 20",
+   "link": "peerdrop://v20/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+  },
+  {
+   "name": "two modes that disagree",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&m=pull"
+  },
+  {
+   "name": "a mode without a value",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m"
+  },
+  {
+   "name": "a name with an escape, which some readers take for a second mode",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&%6D=pull"
+  },
+  {
+   "name": "an escape that is not hex",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?later=%zz"
+  },
+  {
+   "name": "an escape with a sign",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?later=%+1"
+  },
+  {
+   "name": "a value that is not UTF-8",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?later=%FF"
+  },
+  {
+   "name": "an empty token",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6#"
+  },
+  {
+   "name": "port 65536",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=192.0.2.7:65536"
+  },
+  {
+   "name": "a port with a sign",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=192.0.2.7:+80"
+  },
+  {
+   "name": "a port with a leading zero",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=192.0.2.7:080"
+  },
+  {
+   "name": "an IPv6 address without brackets",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=2001:db8::1:4000"
+  },
+  {
+   "name": "an IPv6 address with a zone",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?a=%5Bfe80::1%253%5D:4000"
+  },
+  {
+   "name": "a relay without a host",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?r=https://"
+  },
+  {
+   "name": "a relay with a user name",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?r=https://relay.example%40192.0.2.7/"
+  },
+  {
+   "name": "a relay with a line break",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?r=https://relay.example/%0A"
+  },
+  {
+   "name": "a host with port 0",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=nas.local:0"
+  },
+  {
+   "name": "a host with port 65536",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=nas.local:65536"
+  },
+  {
+   "name": "no host",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=:4000"
+  },
+  {
+   "name": "an address in the place of a host",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=192.0.2.7:4000"
+  },
+  {
+   "name": "an IPv6 address in the place of a host",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=%5B2001:db8::1%5D:4000"
+  },
+  {
+   "name": "a number that some systems read as an address",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=0x7f000001:4000"
+  },
+  {
+   "name": "a host with a space",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=nas%20one.local:4000"
+  },
+  {
+   "name": "a host with a zero byte",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=nas.local%00.example:4000"
+  },
+  {
+   "name": "a host that is a path",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=nas.local/a:4000"
+  },
+  {
+   "name": "a host that is not in ASCII",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=b%C3%BCcher.example:4000"
+  },
+  {
+   "name": "a host with an empty label",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=nas..local:4000"
+  },
+  {
+   "name": "a label that starts with a hyphen",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=-nas.local:4000"
+  },
+  {
+   "name": "a label of 64 characters",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.local:4000"
+  },
+  {
+   "name": "a host of 254 characters",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?h=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.com2:4000"
+  }
+ ],
+ "qr": [
+  {
+   "name": "no hints",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "qr": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+  },
+  {
+   "name": "many addresses: one public and one private, and not that of a container",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&r=https://relay2.example./a%2520b&a=10.0.0.5:4000&a=172.17.0.1:4000&a=192.168.1.5:4000&a=198.51.100.7:4000&a=203.0.113.9:4000#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "qr": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=198.51.100.7:4000&a=10.0.0.5:4000#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+  },
+  {
+   "name": "a name before an address",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=pull&a=10.0.0.5:4000&a=172.17.0.1:4000&a=192.168.1.5:4000&a=198.51.100.7:4000&a=203.0.113.9:4000&h=nas.example:4000",
+   "qr": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=pull&a=10.0.0.5:4000&h=nas.example:4000"
+  },
+  {
+   "name": "only private addresses",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=127.0.0.1:1&a=172.17.0.1:1&a=192.168.1.5:1&a=192.168.2.5:1",
+   "qr": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=192.168.1.5:1&a=192.168.2.5:1"
+  },
+  {
+   "name": "a container, a VPN and the same computer come last",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=100.64.0.1:1&a=127.0.0.1:1&a=172.17.0.1:1",
+   "qr": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&a=100.64.0.1:1&a=172.17.0.1:1"
+  },
+  {
+   "name": "an address and a relay that do not fit together",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr.example/&a=%5B2001:db8:1111:2222:3333:4444:5555:6666%5D:40000#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "qr": null
+  },
+  {
+   "name": "a second address that does not fit, and one that does",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr.example/&a=192.0.2.7:1&a=%5B2001:db8:1111:2222:3333:4444:5555:6666%5D:40000&a=%5B2001:db8:1111:2222:3333:4444:5555:7777%5D:40000&a=%5Bfe80::1%5D:1#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "qr": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr.example/&a=192.0.2.7:1&a=%5Bfe80::1%5D:1#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+  },
+  {
+   "name": "a relay that does not fit",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx&a=10.0.0.5:4000&a=172.17.0.1:4000&a=192.168.1.5:4000&a=198.51.100.7:4000&a=203.0.113.9:4000",
+   "qr": null
+  },
+  {
+   "name": "a name that does not fit",
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&h=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx.example:4000",
+   "qr": null
+  }
+ ],
+ "routes": [
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=127.0.0.1:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
+   "policy": "auto",
+   "relays": [
+    "https://relay.example/"
+   ],
+   "addrs": [
+    "127.0.0.1:4000",
+    "198.51.100.7:4000",
+    "100.64.0.1:4000"
+   ],
+   "hosts": [
+    "nas.example:4000"
+   ]
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=127.0.0.1:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
+   "policy": "direct_only",
+   "relays": [
+    "https://relay.example/"
+   ],
+   "addrs": [
+    "127.0.0.1:4000",
+    "198.51.100.7:4000",
+    "100.64.0.1:4000"
+   ],
+   "hosts": [
+    "nas.example:4000"
+   ]
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=127.0.0.1:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
+   "policy": "local_only",
+   "relays": [],
+   "addrs": [
+    "127.0.0.1:4000"
+   ],
+   "hosts": []
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay.example/&a=127.0.0.1:4000&a=198.51.100.7:4000&a=100.64.0.1:4000&h=nas.example:4000",
+   "policy": "private_only",
+   "relays": [],
+   "addrs": [
+    "127.0.0.1:4000",
+    "198.51.100.7:4000",
+    "100.64.0.1:4000"
+   ],
+   "hosts": []
+  }
+ ],
+ "wrapped": [
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6",
+   "page": "https://example.app/receive#peerdrop%3A%2F%2Fv2%2Fae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6"
+  },
+  {
+   "link": "peerdrop://v2/ae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6?m=push&r=https://relay2.example./a%2520b&a=%5B2001:db8:1111:2222:3333:4444:5555:6666%5D:40000&h=nas.example:4000#pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+   "page": "https://example.app/receive#peerdrop%3A%2F%2Fv2%2Fae58ff8833241ac82d6ff7611046ed67b5072d142c588d0063e942d9a75502b6%3Fm%3Dpush%26r%3Dhttps%3A%2F%2Frelay2.example.%2Fa%252520b%26a%3D%255B2001%3Adb8%3A1111%3A2222%3A3333%3A4444%3A5555%3A6666%255D%3A40000%26h%3Dnas.example%3A4000%23pdt_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+  }
+ ]
+}

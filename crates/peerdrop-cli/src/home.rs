@@ -1,20 +1,25 @@
 //! The folder that holds this program's identity, its tokens and what it
 //! started. Processes talk to each other through files in it.
 
-use std::fs::{File, OpenOptions};
+use std::collections::HashMap;
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use peerdrop::link::Link;
+use peerdrop::link::{BadLink, Link};
 use peerdrop::state::{Files, State};
-use peerdrop::{Canceller, Node, NodeOptions, check_id};
-use serde::de::DeserializeOwned;
+use peerdrop::v2::{self, Code, Outboards, PauseReason, RoutePolicy};
+use peerdrop::{Canceller, Lookup, Node, NodeOptions, Private, check_id, owner_only};
+use serde::de::value::Error as ValueError;
+use serde::de::{DeserializeOwned, IntoDeserializer};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::reply::{Exit, Reply, Result};
+use crate::transfer::{SAVED, lock};
 
 /// How often a process looks for word from another one.
 pub const POLL: Duration = Duration::from_millis(300);
@@ -24,17 +29,25 @@ pub struct Home(PathBuf);
 
 /// What `send` and `fetch` keep, so that a later process can check, retry or
 /// cancel it. It holds the link's secret and the transfer's own key.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
     pub id: String,
     pub kind: Kind,
     /// The link, with its secret.
     pub link: String,
-    pub local: bool,
+    #[serde(flatten)]
+    pub network: Network,
+    /// The PeerDrop version it goes by.
+    #[serde(default = "version_1")]
+    pub protocol: u8,
     /// The identity it was sent with: the receiver ties the delivery to it.
     pub key: String,
+    /// Whether it goes to a paired device, which knows this machine's own key.
+    #[serde(default)]
+    pub paired: bool,
     pub created_ms: u64,
-    /// Whether it came from stdin, which cannot be read twice.
+    /// Whether it came from stdin, which cannot be read twice, or went by a
+    /// code, which works once.
     #[serde(default)]
     pub once: bool,
     /// What to send, and how it looked at first.
@@ -46,12 +59,31 @@ pub struct Record {
     pub text: Option<String>,
     #[serde(default)]
     pub into: Option<PathBuf>,
+    /// Whether a fetched file takes the place of one with its name.
+    #[serde(default)]
+    pub replace: bool,
+    /// Where a fetch put files, in all its attempts. The first of very many.
+    #[serde(default)]
+    pub saved: Vec<String>,
     /// The delivery a fetch got. A send uses its own id.
     #[serde(default)]
     pub delivery: Option<String>,
     /// The last known result.
     #[serde(default)]
     pub outcome: Option<String>,
+}
+
+impl Record {
+    pub fn add_saved(&mut self, paths: Vec<String>) {
+        self.saved.extend(paths);
+        self.saved.sort();
+        self.saved.dedup();
+        self.saved.truncate(SAVED);
+    }
+}
+
+fn version_1() -> u8 {
+    1
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,7 +123,38 @@ pub struct Pending {
     pub names: Vec<String>,
     pub into: String,
     pub token: Option<String>,
+    /// Shown on both devices, if the sender knew the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    /// What the user calls the sender, if the two are paired.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired: Option<String>,
+    /// The paired device whose name the sender has, with another key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_changed: Option<String>,
 }
+
+/// A wish for the process that runs a transfer: to pause it, or to pause or
+/// cancel `items` of it. All of it is cancelled with the word `cancel`.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Stop {
+    pub pause: bool,
+    /// Their paths. Empty: the whole transfer.
+    pub items: Vec<String>,
+}
+
+/// What that process says to it.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Stopped {
+    /// The transfer speaks v1, which has no way to do this.
+    pub cannot: bool,
+    /// Names that no item has. Nothing was stopped then.
+    pub unknown: Vec<String>,
+}
+
+/// The ids of a transfer's items by path. `None`: they can't be stopped. One
+/// that fetches hears of them only with the offer.
+pub type Items = Mutex<Option<HashMap<String, String>>>;
 
 impl Home {
     /// `$PEERDROP_HOME`, or `.peerdrop` in the user's folder.
@@ -101,18 +164,43 @@ impl Home {
             let none = "this user has no home folder; set PEERDROP_HOME";
             Reply::fail(Exit::Failed, "io", none)
         })?;
-        for dir in [&dir, &dir.join("transfers"), &dir.join("say")] {
-            let mut builder = std::fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            builder.create(dir)?;
+        // A folder the user made may hold more than this; only what is ours in
+        // it becomes private.
+        if !dir.exists() {
+            owner_only::create_dir(&dir)?;
+        }
+        for ours in ["transfers", "say"] {
+            owner_only::create_dir(&dir.join(ours))?;
+        }
+        let key = dir.join("key");
+        if key.exists() {
+            owner_only::protect(&key)?;
         }
         Ok(Self(dir))
     }
 
+    /// The files and folders that hold secrets.
+    pub fn secrets(&self) -> Vec<PathBuf> {
+        let all = [
+            "key",
+            "state",
+            "transfers",
+            "say",
+            "serving.json",
+            "outboards",
+        ];
+        let all = all.iter().map(|name| self.0.join(name));
+        all.filter(|path| path.exists()).collect()
+    }
+
     pub fn state(&self) -> Result<Arc<State>> {
         Ok(Arc::new(State::new(Files::open(self.0.join("state"))?)))
+    }
+
+    /// The digests of files that were sent, so that each is read once for them.
+    pub fn outboards(&self) -> Result<Outboards> {
+        // Those of 256 GB of files.
+        Ok(Outboards::open(self.0.join("outboards"), 1 << 30)?)
     }
 
     /// This machine's lasting identity, made on first use.
@@ -126,6 +214,27 @@ impl Home {
             }
         }
         parse_key(&std::fs::read_to_string(&path)?)
+    }
+
+    /// Starts the peer that others know this machine as, on its own port if that
+    /// is free: links and pairings made before hold it. Only a `port` that was
+    /// asked for has to be free.
+    pub async fn start_as_me(&self, network: &Network, port: Option<u16>) -> Result<Node> {
+        let key = self.key()?;
+        let node = match port.or(self.last_port()) {
+            Some(wanted) => match start(key, network, Some(wanted)).await {
+                Err(error) if port.is_some() => return Err(error),
+                Err(_) => start(key, network, None).await?,
+                Ok(node) => node,
+            },
+            None => start(key, network, None).await?,
+        };
+        // Not an address from a link: a router may show another port there.
+        let sockets = node.endpoint().bound_sockets();
+        if let Some(port) = sockets.iter().find(|s| s.is_ipv4()).map(|s| s.port()) {
+            self.keep_port(port)?;
+        }
+        Ok(node)
     }
 
     pub fn save(&self, record: &Record) -> Result<()> {
@@ -171,8 +280,16 @@ impl Home {
             Reply::fail(Exit::Failed, "busy", busy).next(format!("peerdrop check {id}"))
         })?;
         // Word left over from an earlier run is not for this one.
-        self.take_word("cancel", id)?;
+        self.forget_words(id)?;
         Ok(file)
+    }
+
+    /// Takes away what nobody heard.
+    pub fn forget_words(&self, id: &str) -> Result<()> {
+        for word in ["cancel", "stop", "stopped"] {
+            self.take_word(word, id)?;
+        }
+        Ok(())
     }
 
     /// Holds the right to serve; `None` if another process has it.
@@ -227,6 +344,19 @@ impl Home {
         }
     }
 
+    /// Leaves a word that holds something.
+    pub fn say_this(&self, word: &str, id: &str, what: &impl Serialize) -> Result<()> {
+        check_id(id)?;
+        replace(&self.word(word, id), what)
+    }
+
+    /// What that word holds, if it is there. It is gone then.
+    pub fn take_this<T: DeserializeOwned>(&self, word: &str, id: &str) -> Result<Option<T>> {
+        let said = read(&self.word(word, id))?;
+        self.take_word(word, id)?;
+        Ok(said)
+    }
+
     /// Whether nobody took that word yet.
     pub fn has_word(&self, word: &str, id: &str) -> bool {
         self.word(word, id).exists()
@@ -236,22 +366,73 @@ impl Home {
         self.0.join("say").join(format!("{word}-{id}"))
     }
 
-    /// Cancels `canceller` once `peerdrop cancel <id>` or Ctrl-C says so.
-    pub async fn watch_cancel(&self, id: &str, canceller: &Canceller) {
+    /// Stops what `peerdrop cancel` and `peerdrop pause` ask for, until all of
+    /// it is cancelled, also by Ctrl-C.
+    pub async fn watch_stops(&self, id: &str, items: &Items, canceller: &Canceller) {
         loop {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => break,
                 () = tokio::time::sleep(POLL) => {}
             }
-            if self.take_word("cancel", id).unwrap_or(false) {
-                break;
+            if self.hear_stop(id, items, canceller) {
+                return;
             }
         }
         canceller.cancel();
     }
 
-    pub fn ask(&self, pending: &Pending) -> Result<()> {
-        replace(&self.pending_file(&pending.id), pending)
+    /// Does what another process asked of transfer `id`. Whether all of it is
+    /// cancelled now.
+    pub fn hear_stop(&self, id: &str, items: &Items, canceller: &Canceller) -> bool {
+        if self.take_word("cancel", id).unwrap_or(false) {
+            canceller.cancel();
+            return true;
+        }
+        let Ok(Some(stop)) = self.take_this::<Stop>("stop", id) else {
+            return false;
+        };
+        let items = lock(items);
+        // A fetch learns its items from the offer: a wish about some of them
+        // waits for it.
+        if !stop.items.is_empty() && items.as_ref().is_some_and(HashMap::is_empty) {
+            let _ = self.say_this("stop", id, &stop);
+            return false;
+        }
+        let mut said = Stopped {
+            cannot: items.is_none(),
+            ..Stopped::default()
+        };
+        if let Some(items) = &*items {
+            let (mut ids, mut unknown) = (Vec::new(), Vec::new());
+            for item in stop.items {
+                // By its path, or by its id.
+                let id = items
+                    .get(&item)
+                    .or_else(|| items.values().find(|id| **id == item));
+                match id {
+                    Some(id) => ids.push(id.clone()),
+                    None => unknown.push(item),
+                }
+            }
+            match (stop.pause, ids.is_empty()) {
+                _ if !unknown.is_empty() => said.unknown = unknown,
+                (true, true) => canceller.pause(PauseReason::UserPaused),
+                (true, false) => canceller.pause_items(ids, PauseReason::UserPaused),
+                (false, _) => canceller.cancel_items(ids),
+            }
+        }
+        let _ = self.say_this("stopped", id, &said);
+        false
+    }
+
+    /// The text that goes with the share of a token, if it has one.
+    pub fn shared_text(&self, token: &str) -> Result<Option<String>> {
+        check_id(token)?;
+        Ok(read(&self.word("text", token))?)
+    }
+
+    pub fn ask(&self, id: &str, question: &Value) -> Result<()> {
+        replace(&self.pending_file(id), question)
     }
 
     pub fn asked(&self, id: &str) -> Result<bool> {
@@ -263,11 +444,13 @@ impl Home {
         let _ = std::fs::remove_file(self.pending_file(id));
     }
 
-    pub fn pending(&self) -> Result<Vec<Pending>> {
+    pub fn pending(&self) -> Result<Vec<Value>> {
         let mut all = Vec::new();
         for entry in std::fs::read_dir(self.0.join("say"))? {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == "json") {
+            let name = path.file_name().and_then(|name| name.to_str());
+            // Not one that is being written.
+            if name.is_some_and(|n| n.starts_with("pending-") && n.ends_with(".json")) {
                 all.extend(read(&path)?);
             }
         }
@@ -277,7 +460,7 @@ impl Home {
     /// Forgets offers a `serve` that died left waiting.
     pub fn forget_pending(&self) -> Result<()> {
         for pending in self.pending()? {
-            self.answered(&pending.id);
+            self.answered(pending["id"].as_str().unwrap_or_default());
         }
         Ok(())
     }
@@ -291,7 +474,11 @@ impl Home {
 pub fn new_key() -> String {
     let mut key = [0; 32];
     getrandom::fill(&mut key).expect("the system has randomness");
-    HEXLOWER.encode(&key)
+    write_key(&key)
+}
+
+pub fn write_key(key: &[u8; 32]) -> String {
+    HEXLOWER.encode(key)
 }
 
 pub fn parse_key(text: &str) -> Result<[u8; 32]> {
@@ -302,39 +489,148 @@ pub fn parse_key(text: &str) -> Result<[u8; 32]> {
     })
 }
 
-/// Starts a peer. `local` keeps off every public relay and lookup.
-pub async fn start(key: [u8; 32], local: bool, port: Option<u16>) -> Result<Node> {
-    let options = NodeOptions {
-        key: Some(key),
-        internet: !local,
-        port,
+/// Reads a spoken code: from a file, or from stdin (`-`).
+pub fn read_code(from: &str) -> Result<Code> {
+    if Code::parse(from).is_ok() {
+        let message = "others can read a command line; put the code in a file, or pass `-` and \
+                       type it";
+        return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
+    }
+    let typed = match from {
+        "-" => {
+            let mut line = String::new();
+            io::stdin().read_line(&mut line)?;
+            line
+        }
+        file => std::fs::read_to_string(file)?,
     };
-    Ok(Node::start(options).await?)
+    Code::parse(&typed).map_err(|e| Reply::fail(Exit::Usage, "code_damaged", e.to_string()))
+}
+
+/// Where a transfer may go.
+#[derive(Debug, Clone, Default, clap::Args, Serialize, Deserialize)]
+pub struct Network {
+    /// Use no relay and no lookup: only the addresses in the link
+    #[arg(long)]
+    pub local: bool,
+    /// Which routes to allow. `direct_only`: never over a relay. `local_only`:
+    /// only on this local network, not over a VPN. `private_only`: no public
+    /// relay or lookup, but those given with --relay and --lookup
+    #[arg(
+        long = "route-policy",
+        value_name = "POLICY",
+        default_value = "auto",
+        value_parser = route
+    )]
+    #[serde(default)]
+    pub route: RoutePolicy,
+    /// A relay for `--route-policy private_only`, such as https://relay.example. Can
+    /// be given more than once
+    #[arg(long = "relay", value_name = "URL")]
+    #[serde(default)]
+    pub relays: Vec<String>,
+    /// A lookup service for `--route-policy private_only`: the address of a pkarr
+    /// server, dns://IP:PORT/DOMAIN, dns://IP for names only, or dht, which is
+    /// public. Can be given more than once
+    #[arg(long, value_name = "SERVICE", value_parser = lookup)]
+    #[serde(default)]
+    pub lookup: Vec<String>,
+    /// Certificates in PEM to trust for these servers, beside the well-known
+    /// authorities
+    #[arg(long, value_name = "FILE", value_parser = file)]
+    #[serde(default)]
+    pub ca: Option<PathBuf>,
+}
+
+impl Network {
+    fn options(&self, key: [u8; 32], port: Option<u16>) -> Result<NodeOptions> {
+        let invalid = |e: peerdrop::Error| Reply::fail(Exit::Usage, "usage", e.to_string());
+        let lookup = self.lookup.iter().map(|text| text.parse());
+        let authorities = match &self.ca {
+            Some(path) => std::fs::read(path)
+                .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))?,
+            None => Vec::new(),
+        };
+        let options = NodeOptions {
+            key: Some(key),
+            internet: !self.local,
+            port,
+            route_policy: self.route,
+            private: Private {
+                relays: self.relays.clone(),
+                lookup: lookup
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(invalid)?,
+                authorities,
+            },
+        };
+        options.check().map_err(invalid)?;
+        Ok(options)
+    }
+
+    /// Whether a peer can start with these and keep to them.
+    pub fn check(&self) -> Result<()> {
+        self.options([0; 32], None).map(drop)
+    }
+}
+
+fn lookup(text: &str) -> std::result::Result<String, String> {
+    let read = text.parse::<Lookup>().map_err(|e| e.to_string())?;
+    Ok(read.to_string())
+}
+
+/// Whole, as a retry may run in another folder.
+fn file(text: &str) -> io::Result<PathBuf> {
+    std::path::absolute(text)
+}
+
+fn route(text: &str) -> std::result::Result<RoutePolicy, String> {
+    RoutePolicy::deserialize(IntoDeserializer::<ValueError>::into_deserializer(text))
+        .map_err(|_| "one of auto, direct_only, local_only, private_only".into())
+}
+
+/// Starts a peer.
+pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Result<Node> {
+    Ok(Node::start(network.options(key, port)?).await?)
+}
+
+/// A link of v1, or also one of v2 where that is what the transfer speaks.
+pub fn parse_link(text: &str, protocol: u8) -> std::result::Result<Link, BadLink> {
+    match Link::parse(text) {
+        Err(BadLink::Version) if protocol == 2 => v2::link::parse(text),
+        read => read,
+    }
 }
 
 /// Reads a link: from a file, from stdin (`-`), or given as it is if it holds
 /// no secret. Others can read a command line, so a secret there is refused.
-pub fn read_link(from: &str) -> Result<Link> {
+/// Also says which version it is of; a peer's id alone is of none.
+pub fn read_link(from: &str) -> Result<(Link, Option<u8>)> {
     let from = from.trim();
-    let damaged =
-        |e: peerdrop::link::BadLink| Reply::fail(Exit::Usage, "link_damaged", e.to_string());
+    let damaged = |e: BadLink| Reply::fail(Exit::Usage, "link_damaged", e.to_string());
+    let parse = |text: &str| match Link::parse(text) {
+        Err(BadLink::Version) => v2::link::parse(text).map(|link| (link, Some(2))),
+        read => read.map(|link| (link, Some(1))),
+    };
     if from.starts_with("peerdrop:") {
-        let link = Link::parse(from).map_err(damaged)?;
+        let (link, version) = parse(from).map_err(damaged)?;
         if link.token.is_some() {
             let message = "a link with a token is a secret, and others can read a command line; \
                            put it in a file and pass the file, or pass - and write it to stdin";
             return Err(Reply::fail(Exit::Usage, "secret_on_command_line", message));
         }
-        return Ok(link);
+        return Ok((link, version));
     }
     if from.len() == 64 && from.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Ok(Link {
+        let link = Link {
             peer: from.to_ascii_lowercase(),
             mode: peerdrop::link::Mode::Push,
             relays: Vec::new(),
             addrs: Vec::new(),
+            hosts: Vec::new(),
             token: None,
-        });
+        };
+        return Ok((link, None));
     }
     let mut text = String::new();
     let source: Box<dyn Read> = if from == "-" {
@@ -346,16 +642,20 @@ pub fn read_link(from: &str) -> Result<Link> {
     };
     // No link is longer; a wrong file may be.
     source.take(64 << 10).read_to_string(&mut text)?;
-    Link::parse(text.trim()).map_err(damaged)
+    parse(text.trim()).map_err(damaged)
+}
+
+/// A link's text as `protocol` writes it, secret included.
+pub fn write_link(link: &Link, protocol: u8) -> String {
+    match protocol {
+        2 => v2::link::expose(link),
+        _ => link.expose(),
+    }
 }
 
 /// Writes a new file only this user can read. Never replaces one.
 pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
+    let mut file = owner_only::create_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()
 }

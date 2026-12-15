@@ -1,0 +1,57 @@
+//! Turns files on this device into items to send over v2 (§6.1, §6.3): names
+//! go as they are, and text goes as a small file.
+
+use std::io;
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
+
+#[cfg(not(target_family = "wasm"))]
+use super::Limits;
+use crate::send::{Outgoing, Source, SourceReader};
+#[cfg(not(target_family = "wasm"))]
+use crate::source::{self, Paths, Rules};
+use crate::wire::{Item, ItemKind};
+
+/// Files and folders, with everything inside a folder under its name. An
+/// item's id comes from its path, so a retry gives the same ones.
+///
+/// The sender must not change a name to suit the receiver, which leaves out
+/// one that no peer may write, such as `a\b` from Linux.
+#[cfg(not(target_family = "wasm"))]
+pub fn from_paths(paths: &[PathBuf]) -> io::Result<Paths> {
+    let rules = Rules {
+        naming: |name| Ok(name.to_owned()),
+        most: Limits::OURS.max_total_items as usize,
+    };
+    source::collect(paths, rules)
+}
+
+/// A stream nobody knows the length of, such as standard input. It can be
+/// read once, so it can't be sent again.
+#[cfg(not(target_family = "wasm"))]
+#[must_use]
+pub fn from_reader(name: &str, reader: SourceReader) -> Outgoing {
+    source::once(name.to_owned(), reader)
+}
+
+/// A short text. v2 has no text item, so it is a file.
+#[must_use]
+pub fn from_text(text: &str) -> Outgoing {
+    let bytes = bytes::Bytes::copy_from_slice(text.as_bytes());
+    let item = Item {
+        id: "text".into(),
+        kind: ItemKind::File,
+        path: Some("message.txt".into()),
+        size: Some(bytes.len() as u64),
+        mime: Some("text/plain".into()),
+        ..Item::default()
+    };
+    let source = Source::new(move || {
+        let reader: SourceReader = Box::pin(io::Cursor::new(bytes.clone()));
+        Box::pin(async { Ok(reader) })
+    });
+    Outgoing {
+        item,
+        source: Some(source),
+    }
+}

@@ -1,0 +1,727 @@
+"""The side that connects: greets, offers, and sends what is taken (§6.2, §7.2, §7.6)."""
+
+import asyncio
+import io
+import os
+import secrets
+import threading
+import time
+from contextlib import suppress
+
+from blake3 import blake3
+from iroh import iroh_ffi as iroh
+
+from .. import peer as shared
+from .. import rules
+from ..rules import Declined, Lost, Malformed
+from . import answers, bao, capability, frames, hello, meet, pake, route, token
+from . import link as links
+from .data import Header
+from .manifest import Gathered, Paged
+from .negotiated import NO_ROUTE, Unsupported, greet
+from .offer import over_a_cap
+from .pause import CROSSING, EVERY, Board, Stop, Stops, Told, heard
+from .persistent import Session, one_of
+from .session import Control, race, refuse_others, stands_still
+
+
+async def push(
+    peer, link, paths=(), text=None, pipe=None, delivery=None, about=shared.ABOUT, code=None,
+    digests=False,
+) -> dict:
+    """Sends files and folders, a short text, and a pipe: a name and an open, unbuffered file.
+    `peer.pause` and `peer.cancel_items` stop some of them once the receiver accepted.
+    `about` holds the labels it greets with, and is empty when nobody may know who this is (§4.1).
+
+    It never raises for what the other peer did. The result holds how each item ended, as far as
+    this side knows (§6.8): `items`, `cancelled`, and where they apply `declined` and `error`.
+
+    `code`, from `code.parse`, proves to the other peer that this one was invited (§11.2). It then
+    greets without `about`, and the result holds the `number` that both devices show. That is an
+    experiment without an outside review of its cryptography: only a person turns it on.
+
+    One attempt. After a cut, the same `delivery` goes on where the receiver stopped. `resumed`
+    holds the bytes of each item that the receiver had already. With `digests`, the receiver can
+    also repair what it has of a file, up to `bao.MOST` bytes, group by group (§7.4).
+    """
+    sending = await offering(peer, paths, text, pipe, delivery, digests)
+    conn = control = others = None
+    closing = frames.DONE
+
+    async def work():
+        nonlocal conn, control, others
+        labels = about
+        if code:
+            sending.code, labels = code, {}
+            sending.w = await asyncio.to_thread(
+                pake.password, capability.X_SHORT_CODE, code.text
+            )
+        reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
+        conn = await peer._connect(reachable, frames.ALPN)
+        control = sending.control = Control(await conn.open_bi())
+        negotiated = await sending.greet(conn, labels)
+        if negotiated.has("multi_transfer"):
+            number = sending.number
+            async with one_of(Session(peer, conn, control, negotiated, True, number, False)) as s:
+                await s.run_sending(sending, link.token)
+            return
+        others = asyncio.create_task(refuse_others(conn))
+        await sending.prepare(link.token)
+        await sending.run()
+        await control.finish()
+
+    try:
+        closing = await sending.attempt(work())
+    finally:
+        if others:
+            others.cancel()
+        if control:
+            control.drop()
+        if conn:
+            conn.close(closing, b"")
+    return sending.report()
+
+
+async def offering(peer, paths, text, pipe, delivery, digests) -> "Sending":
+    """A new attempt to send these."""
+    items, sources = await asyncio.to_thread(gather, paths, text, pipe)
+    if digests:
+        await asyncio.to_thread(add_digests, items, sources)
+    offer = {
+        "type": "offer", "transfer_id": secrets.token_hex(16),
+        "delivery_id": delivery or secrets.token_hex(16), "items": items,
+    }  # fmt: skip
+    return Sending(peer, offer, sources, retry=delivery is not None)
+
+
+async def check(peer, link, delivery, about=shared.ABOUT) -> dict:
+    """What the receiver knows of a delivery (§9.5): its `state`, and once that is `ended` the
+    result of each item in `items`, by id. `unconfirmed` is what the receiver can't prove, and then
+    a person decides about another copy. So is an item that is not there: its page never came.
+
+    It raises what went wrong: `Lost`, `Declined`, `Malformed`, or `Unsupported`.
+    """
+    reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
+    conn = await peer._connect(reachable, frames.ALPN)
+    control = others = None
+    closing = frames.DONE
+    try:
+        control = Control(await conn.open_bi())
+        negotiated = await greet(conn, control, hello.ours(about, peer.route_policy))
+        negotiated.require("delivery")
+        control.greeted(negotiated)
+        if negotiated.has("multi_transfer"):
+            async with one_of(Session(peer, conn, control, negotiated, True, takes=False)) as s:
+                return await s.check(delivery)
+        others = asyncio.create_task(refuse_others(conn))
+        answer = await asked(control, delivery)
+        await control.finish()
+        return answer
+    except Malformed:
+        closing = frames.PROTOCOL_ERROR
+        raise
+    except iroh.IrohError as e:
+        raise Lost from e
+    finally:
+        if others:
+            others.cancel()
+        if control:
+            control.drop()
+        conn.close(closing, b"")
+
+
+async def asked(control, delivery) -> dict:
+    """Asks on `control`, and puts the answer together."""
+    await control.say({"type": "delivery_check", "delivery_id": delivery})
+    pages = await statuses(control, delivery)
+    items = [i for page in pages for i in page.get("items", ())]
+    for item in items:
+        if item["status"] == "unknown":
+            item["status"] = "unconfirmed"
+    return {"state": pages[0]["state"], "items": {i["id"]: i for i in items}}
+
+
+async def statuses(control, delivery) -> list[dict]:
+    """The pages of an answer. Of one that breaks off, those before that still count (§6.5)."""
+    pages = []
+    while not pages or len(pages) < pages[0].get("total_pages", 1):
+        try:
+            page = await control.hear(frames.FIRST_MESSAGE)
+            answers.check_status([*pages, page], delivery)
+        except (Malformed, Lost, iroh.IrohError):
+            if not pages:
+                raise
+            break
+        pages.append(page)
+    return pages
+
+
+def gather(paths, text, pipe) -> tuple[list[dict], dict]:
+    """The items to offer, and behind each id what opens its content."""
+    most = hello.OURS["max_total_items"]
+    items, files = shared.collect(paths, most=most) if paths else ([], {})
+    offered = {i["id"]: i for i in items}
+
+    def opener(file, item):
+        def open_it():
+            f = open(file, "rb")
+            try:
+                shared.still_there(file)
+                stat = os.fstat(f.fileno())
+                if (stat.st_size, shared.modified_ms(stat)) != (item["size"], item["modified_ms"]):
+                    raise OSError("the file changed")
+            except OSError:
+                f.close()
+                raise
+            return f
+
+        return open_it
+
+    sources = {id: opener(file, offered[id]) for id, file in files.items()}
+    if text is not None:  # v2 has no text item (§6.1)
+        data = text.encode()
+        taken = {i["path"] for i in items}
+        names = ("message.txt", *(f"message-{n}.txt" for n in range(2, len(items) + 3)))
+        path = next(name for name in names if name not in taken)
+        items.append({"id": "text", "kind": "file", "path": path, "size": len(data)})
+        sources["text"] = lambda: io.BytesIO(data)
+    if pipe:
+        name, stream = pipe
+        if not rules.path_ok(name, windows=False):
+            raise ValueError(f"PeerDrop cannot carry this name: {name!r}")
+        items.append({"id": "pipe", "kind": "file", "path": name, "seekable": False})
+        sources["pipe"] = lambda: stream
+    if not items:
+        raise ValueError("there is nothing to send")
+    return items, sources
+
+
+def add_digests(items, sources):
+    for item in items:
+        if item["kind"] == "file" and item.get("size", bao.MOST + 1) <= bao.MOST:
+            with sources[item["id"]]() as f:
+                item["blake3"] = blake3(f.read()).hexdigest()
+
+
+class Sending:
+    def __init__(self, peer, offer, sources, retry):
+        self.peer, self.offer, self.sources, self.retry = peer, offer, sources, retry
+        self.transfer = offer["transfer_id"]
+        self.conn = self.control = self.declined = self.error = None
+        self.code = self.w = self.number = None
+        self.paired = None  # what is kept of the other peer; unpairing it stops this
+        self.token = None  # the id of the token that pays for this; revoking it stops this too
+        self.spend = lambda: None  # spends a use of it, before the first byte leaves
+        self.whole = {}  # each accepted item, and whether it was sent to its end
+        self.results = {}
+        self.wishes, self.seen = peer._wishes(), 0  # what this side's person stops
+        # What either side stopped, and what this side did on its own, as the receiver has no
+        # `pause`.
+        self.stops, self.skips = Stops(), Stops()
+        self.board = Board(self.transfer)
+        self.offered = {i["id"] for i in offer["items"]}
+        self.told = Told({i["id"]: i.get("size") for i in offer["items"]})
+        self.moved = 0  # changes whenever something leaves
+        self.resumed = {}
+        self.ranged = {}  # each item that goes in ranges, and how many are asked for and not sent
+        self.trees = {}  # the outboard of each of these
+        self.turns = asyncio.Queue()  # what is to be sent: an item, and its want or one range
+        self.pages = None  # of an offer that does not fit one frame
+        self.accepts = self.completes = None  # the pages of its answers
+        self.writing = False  # whether a frame of the offer is on its way out
+
+    async def attempt(self, work) -> int:
+        """Does `work`, and notes why it failed. Returns the code that ends its connection."""
+        try:
+            await work
+        except Malformed as e:
+            self.error = f"broken protocol: {e}"
+            return frames.PROTOCOL_ERROR
+        except Declined as e:
+            self.declined = e.reason
+        except (Unsupported, ValueError) as e:
+            self.error = str(e)
+        except (Lost, iroh.IrohError):
+            self.error = "connection_lost"
+        return frames.DONE
+
+    async def greet(self, conn, about):
+        ours = hello.ours(about, self.peer.route_policy)
+        if self.code:
+            ours = meet.greeting(ours)
+        negotiated = await greet(conn, self.control, ours)
+        if self.code:
+            negotiated.require(capability.X_SHORT_CODE)
+            them, codes = negotiated.peer_id, self.peer.codes
+            self.number = await meet.join(
+                self.control, codes, self.peer.id, them, self.code, self.w
+            )
+        self.control.greeted(negotiated)
+        self.use(conn, negotiated, True)
+        return negotiated
+
+    def use(self, conn, negotiated, initiator):
+        """`initiator`: whether this side connected, which a proof covers (§8.3)."""
+        self.conn, self.negotiated, self.initiator = conn, negotiated, initiator
+        self.paired = self.peer.trust.paired(negotiated.peer_id)
+
+    async def prepare(self, link_token):
+        """Makes the offer fit for `control`. Nothing was sent yet."""
+        if link_token:
+            # An offer without its proof would be another request (§4.4).
+            self.negotiated.require("token")
+            self.offer["auth"] = token.auth(
+                link_token, self.negotiated.theirs["challenge"], self.negotiated.peer_id,
+                self.peer.id, self.initiator, await self.control.number(), self.offer,
+            )
+        if not await route.reached(
+            self.conn, route.PAYLOAD_PATH, self.negotiated.routes.payload_on
+        ):
+            raise Unsupported(NO_ROUTE)
+        await self.lay_out()
+
+    async def lay_out(self):
+        """Cuts the offer in pages if it does not fit one frame. It raises for one that the other
+        peer can't take."""
+        self.limits = self.negotiated.limits
+        items = self.offer["items"]
+        if over_a_cap(items, self.limits):
+            raise Declined("too_large")
+        try:
+            self._fits_one_frame(items)
+        except ValueError:
+            if not self.negotiated.has("paged_manifest"):
+                raise
+            self.pages = await asyncio.to_thread(Paged, self.offer, self.limits)
+            self.accepts = Gathered(self.offer, every=False, fits=answers.fits)
+            self.completes = Gathered(self.offer, every=True)
+
+    def _fits_one_frame(self, items):
+        if len(items) > self.limits["max_items_per_page"]:
+            raise ValueError("more files than one transfer can list: send fewer at once")
+        frames.encode(self.offer, self.control.limits)
+        # The longest answer has to fit too.
+        worst = [{"id": i["id"], "status": "failed", "reason": "hash_mismatch"} for i in items]
+        worst = {"type": "complete", "transfer_id": self.transfer, "items": worst}
+        frames.encode(worst, self.control.limits)
+
+    async def run(self):
+        who, _ = await race(offered=self._propose(), user_cancelled=self._over())
+        if who == "user_cancelled":
+            self.stops.add(Stop("cancel"))
+            if not self.writing:  # no word fits behind half a frame
+                await self._withdraw(who)
+            return
+        who, answer = await race(
+            answer=self._answer(),
+            user_cancelled=self._over(),
+            timeout=self._no_answer(),
+        )
+        if who != "answer":
+            await self._withdraw(who)
+        elif answer["type"] == "accept":
+            try:
+                self.spend()
+            except Declined as e:
+                self.error = e.reason  # the token went meanwhile
+                return
+            await self._stream(answer)
+
+    async def _over(self):
+        """Returns once what let this go on is gone, or the person cancelled it all."""
+        revoked = self.peer._stop(self.token).wait()
+        wished = self.wishes.until(lambda: self.wishes.halt() == "cancel")
+        await race(stopped=self.peer.stopped(self.paired), revoked=revoked, wished=wished)
+
+    async def _cancel_when_over(self):
+        await self._over()
+        self.wishes.add(Stop("cancel"))
+
+    async def _propose(self):
+        """Sends the offer, and all its pages."""
+        messages, index = self.pages.messages if self.pages else [self.offer], 0
+        while index < len(messages):
+            try:
+                async with asyncio.timeout(frames.DATA):
+                    self.writing = True
+                    await self.control.say(messages[index])
+                    self.writing = False
+                    if not self.pages:
+                        return
+                    heard = await self._next()
+            except TimeoutError:
+                raise Lost from None
+            if heard["type"] == "decline":
+                raise Declined(heard["reason"])
+            # Past what the receiver has from an earlier attempt.
+            index = self.pages.after(index, heard)
+
+    async def _no_answer(self):
+        """Returns when the receiver's time is over. What it has already may take it longer to hash
+        than a person gets: that has a clock of its own (§3.4)."""
+        until, last = time.monotonic() + frames.ANSWER, 0
+        while time.monotonic() < until:
+            await asyncio.sleep(1)
+            if self.told.total != last:
+                last, until = self.told.total, max(until, time.monotonic() + frames.HASHING)
+
+    async def _next(self) -> dict:
+        while True:
+            message = await self.control.hear()
+            if message.get("transfer_id") != self.transfer:
+                raise Malformed("another transfer")
+            if message["type"] != "progress":
+                return message
+            self.told.hear(message)  # only advice
+
+    async def _answer(self) -> dict:
+        """The answer to the offer, with the entries of all its pages."""
+        kind, last = None, False
+        while not last:
+            message = await self._next()
+            if message["type"] == "manifest_ack" and self.stops.halt() and not kind:
+                continue  # it crossed the cancel
+            if kind not in (None, message["type"]):
+                raise Malformed("half an answer, and then another")
+            kind = message["type"]
+            match kind:
+                case "accept" if self.pages:
+                    last = self.accepts.add(message)
+                case "accept":
+                    answers.check_accept(message, self.offer)
+                    last = True
+                case "complete":
+                    last = self._completed(message)
+                case "decline":
+                    raise Declined(message["reason"])
+                case _:
+                    raise Malformed("not an answer")
+        if kind == "accept":
+            message["items"] = self.accepts.entries if self.pages else message["items"]
+            # A folder is over as soon as it is accepted.
+            folders = {i["id"] for i in self.offer["items"] if i["kind"] == "dir"}
+            self.whole = {i["id"]: i["id"] in folders for i in message["items"]}
+        return message
+
+    def _completed(self, message) -> bool:
+        """Notes these results, and says whether they are the last."""
+        if self.pages:
+            last = self.completes.add(message)
+        else:
+            answers.check_complete(message, self.offer)
+            last = True
+        self.results |= {i["id"]: i for i in message["items"]}
+        return last
+
+    async def _word(self) -> bool:
+        """The receiver's next word after `accept`: True for its results, False for a stop of
+        items or of all, which they follow."""
+        while (message := await self._next())["type"] in ("complete", "range_request"):
+            if message["type"] == "range_request":
+                self._more_ranges(message)
+            elif self._completed(message):
+                return True
+        self.stops.add(heard(message, self.transfer, self.offered))
+        return False
+
+    def _more_ranges(self, message):
+        id = message["item_id"]
+        if id not in self.ranged:
+            raise Malformed("ranges of an item that was not accepted with ranges")
+        item = next(i for i in self.offer["items"] if i["id"] == id)
+        answers.check_ranges(message["ranges"], item)
+        if not self.stops.halt_of(id):  # else they crossed
+            self._send_ranges(item, message["ranges"])
+
+    def _send_ranges(self, item, ranges):
+        open_ = self.ranged[item["id"]] = self.ranged.get(item["id"], 0) + len(ranges)
+        if open_ > 2 * bao.MAX_RANGES:
+            raise Malformed("too many ranges at once")
+        for range_ in ranges:
+            self.turns.put_nowait((item, range_))
+
+    async def _say_cancel(self, reason):
+        await self.control.say({"type": "cancel", "transfer_id": self.transfer, "reason": reason})
+
+    async def _withdraw(self, reason):
+        """Takes the offer back before it was answered (§6.7, rule 4)."""
+        if reason == "user_cancelled":
+            self.stops.add(Stop("cancel"))
+        else:
+            self.error = reason
+        with suppress(TimeoutError, Lost, Declined):
+            await self._say_cancel(reason)
+            async with asyncio.timeout(CROSSING):
+                answer = await self._answer()
+            if answer["type"] == "accept":
+                # They crossed. No stream is opened, and the receiver says how each item ended.
+                self.stops.add(Stop("cancel"))
+                async with asyncio.timeout(frames.LAST_WORD):
+                    while not await self._word():
+                        pass
+
+    async def _stream(self, accept):
+        """Sends the accepted files until the receiver says how they ended."""
+        items = {i["id"]: i for i in self.offer["items"]}
+        for want in accept["items"]:
+            if "ranges" in want:
+                self._send_ranges(items[want["id"]], want["ranges"])
+            elif not self.whole[want["id"]]:
+                self.turns.put_nowait((items[want["id"]], want))
+        jobs = {}  # only those that run, by item: there can be very many files
+
+        async def send_some():
+            while True:
+                item, want = await self.turns.get()
+                if self.stops.halt_of(id := item["id"]):
+                    continue
+                send = self._send_range if isinstance(want, tuple) else self._send_file
+                job = asyncio.create_task(send(item, want))
+                jobs.setdefault(id, set()).add(job)
+                await asyncio.wait({job})
+                jobs[id].discard(job)
+                if not jobs[id]:
+                    del jobs[id]
+
+        at_once = self.limits["max_concurrent_streams"]
+        senders = [asyncio.create_task(send_some()) for _ in range(at_once)]
+
+        async def end_jobs(ids):
+            tasks = [job for id in ids for job in jobs.get(id, ())]
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+        no_route = asyncio.create_task(
+            route.lost(self.conn, self.negotiated.routes.payload_on)
+        )
+        quiet = asyncio.create_task(stands_still(
+            lambda: (self.moved, self.board.changes, self.told.total), lambda: frames.NO_CHANGE
+        ))  # fmt: skip
+        over = asyncio.create_task(self._cancel_when_over())
+        deadline = None
+        try:
+            while True:
+                # Only a cancel still goes behind a pause of it all.
+                waits = {}
+                if self.stops.halt() != "cancel":
+                    waits["wish"] = self.wishes.after(self.seen)
+                if deadline:
+                    waits["late"] = asyncio.sleep(max(0, deadline - time.monotonic()))
+                else:
+                    waits |= {"late": asyncio.shield(quiet), "look": asyncio.sleep(EVERY)}
+                who, last = await race(
+                    word=self._word(), no_route=asyncio.shield(no_route), **waits
+                )
+                if who == "no_route":
+                    self.error = NO_ROUTE
+                    return
+                if who == "look" and not await self.control.advise(self.board):
+                    who = "late"
+                if who == "late":
+                    self.error = "timeout"
+                if who == "late" or last is True and who == "word":
+                    return
+                if who == "wish" and not await self._wish(deadline is not None):
+                    return
+                await end_jobs([id for id in jobs if self.stops.halt_of(id)])
+                if self.stops.halt() and not deadline:
+                    deadline = time.monotonic() + frames.LAST_WORD
+        finally:
+            others = (*senders, no_route, quiet, over)
+            for task in others:
+                task.cancel()
+            await asyncio.gather(*others, return_exceptions=True)
+            await end_jobs(jobs)
+
+    async def _wish(self, stopping) -> bool:
+        """Does what this side's person wants next. False if that ends the connection."""
+        stop = self.wishes.all[self.seen].within(self.offered)
+        self.seen += 1
+        if not stop or stopping and stop.halt == "pause":
+            return True
+        whole = stop.ids is None
+        if self.control.has("pause") or whole and stop.halt == "cancel":
+            self.stops.add(stop)
+            try:
+                async with asyncio.timeout(frames.LAST_WORD):
+                    await self.control.say_stop(self.transfer, stop)
+            except TimeoutError:
+                self.error = "timeout"
+                return False
+        elif whole:
+            self.stops.add(stop)
+            self.error = "paused"  # the receiver only sees that the connection ends (§4.3)
+            return False
+        else:
+            self.skips.add(stop)  # these end like a source that fails (§7.6)
+        return True
+
+    async def _outboard(self, item) -> bytes:
+        def build():
+            with self.sources[item["id"]]() as f:
+                root, outboard = bao.outboard(f.read, item["size"])
+            if root.hex() != item["blake3"]:
+                raise OSError("the file changed")
+            return outboard
+
+        if item["id"] not in self.trees:
+            self.trees[item["id"]] = in_thread(build)
+        return await asyncio.shield(self.trees[item["id"]])
+
+    async def _send_range(self, item, range_):
+        """One range, with the hash pairs that prove it (§7.5)."""
+        stream = None
+        try:
+            stream = await self.conn.open_uni()
+            header = Header(self.transfer, item["id"], *bao.span(range_, item["size"]), 1)
+            await stream.write_all(header.encode())
+            try:
+                outboard = await self._outboard(item)
+                with await in_thread(self.sources[item["id"]]) as f:
+                    walk = bao.Walk(bytes.fromhex(item["blake3"]), item["size"], range_)
+                    while part := walk.next():
+                        if self.skips.halt_of(item["id"]):
+                            raise OSError("it was stopped")
+                        kind, at, length = part
+                        if kind == "pair":
+                            data = outboard[at : at + length]
+                        else:
+                            f.seek(at)
+                            data = f.read(length)
+                        if not await in_thread(walk.take, data):
+                            raise OSError("the file changed")
+                        if not walk.next():
+                            # The receiver may have had the rest already.
+                            self.whole[item["id"]] = True
+                        await stream.write_all(data)
+                        self.moved += 1
+            except OSError as e:
+                self.peer.report({"event": "not_sent", "path": item["path"], "what": str(e)})
+            await stream.finish()
+            self.ranged[item["id"]] -= 1
+        except asyncio.CancelledError:
+            if stream:
+                with suppress(iroh.IrohError):
+                    await stream.reset(frames.DONE)
+            raise
+        except iroh.IrohError:
+            self.ranged[item["id"]] -= 1  # the receiver stopped it, or the connection is gone
+
+    async def _send_file(self, item, want):
+        stream = source = None
+        try:
+            stream = await self.conn.open_uni()
+            offset, hasher, failed = want.get("offset", 0), blake3(), None
+            try:
+                if self.skips.halt_of(item["id"]):
+                    raise OSError("it was stopped")
+                source = await in_thread(self.sources[item["id"]])
+
+                def hashed(n):
+                    self.board.hashed(item["id"], item["size"], n)
+
+                if offset and not await in_thread(
+                    starts_with, source, offset, want["prefix_blake3"], hasher, hashed
+                ):
+                    offset, hasher = 0, blake3()
+                    source.seek(0)
+            except OSError as e:
+                offset, failed = 0, e
+            self.resumed[item["id"]] = offset
+            # Sent also when that failed: the receiver learns from a short stream which file
+            # it will not get (§7.6).
+            left = item["size"] - offset if "size" in item else None
+            header = Header(self.transfer, item["id"], offset, left)
+            await stream.write_all(header.encode())
+            try:
+                if failed:
+                    raise failed
+                who, digest = await race(
+                    sent=self._send_body(stream, source, hasher, left),
+                    skipped=self.skips.until(lambda: self.skips.halt_of(item["id"])),
+                )
+                if who == "skipped":
+                    raise OSError("it was stopped")
+                # Noted before the last bytes leave: from then on the file may have arrived.
+                self.whole[item["id"]] = True
+                await stream.write_all(digest)
+            except OSError as e:
+                self.peer.report({"event": "not_sent", "path": item["path"], "what": str(e)})
+            await stream.finish()  # also after a source that failed: ended, not reset
+            self.moved += 1
+        except asyncio.CancelledError:
+            if stream:
+                with suppress(iroh.IrohError):
+                    await stream.reset(frames.DONE)
+            raise
+        except iroh.IrohError:
+            pass  # the receiver stopped reading this file, or the connection is gone
+        finally:
+            self.board.ended(item["id"])
+            # Closing a pipe would wait for a read that hangs.
+            if source and item.get("seekable", True):
+                source.close()
+
+    async def _send_body(self, stream, source, hasher, size) -> bytes:
+        sent = 0
+        while data := await in_thread(source.read, rules.CHUNK):
+            sent += len(data)
+            if size is not None and sent > size:
+                raise OSError("the file grew")
+            hasher.update(data)
+            await stream.write_all(data)
+            self.moved += 1
+        if size is not None and sent != size:
+            raise OSError("the file got shorter")
+        return hasher.digest()
+
+    def report(self) -> dict:
+        def end(item):
+            if not self.whole and not self.results:  # no answer, or a no
+                return {"status": "cancelled" if cancelled else "not_delivered"}
+            whole, result = self.whole.get(item["id"]), self.results.get(item["id"])
+            halt = self.stops.halt_of(item["id"]) or self.skips.halt_of(item["id"])
+            # Results without an `accept` are of an earlier attempt, and so are those that got lost.
+            retry = self.retry or bool(self.results) and not self.whole
+            return answers.claim(item, whole, result, halt, retry)
+
+        cancelled = self.stops.halt() == "cancel"
+
+        items = [{"id": i["id"], "path": i["path"], **end(i)} for i in self.offer["items"]]
+        out = {"delivery_id": self.offer["delivery_id"], "items": items, "cancelled": cancelled}
+        more = {"resumed": {k: v for k, v in self.resumed.items() if v}}
+        more |= {"declined": self.declined, "error": self.error, "number": self.number}
+        return out | {k: v for k, v in more.items() if v}
+
+
+def starts_with(source, length, digest, hasher, hashed) -> bool:
+    """Whether the first `length` bytes have this digest. `hasher` has read them then, and `hashed`
+    hears how many so far."""
+    total = length
+    while length and (data := source.read(min(length, rules.CHUNK))):
+        hasher.update(data)
+        length -= len(data)
+        hashed(total - length)
+    return not length and hasher.hexdigest() == digest
+
+
+def in_thread(work, *args) -> asyncio.Future:
+    """As `asyncio.to_thread`, but a pipe that says nothing does not keep the program alive."""
+    loop = asyncio.get_running_loop()
+    future = loop.create_future()
+
+    def settle(method, value):
+        if not future.done():
+            method(value)
+
+    def run():
+        try:
+            out = future.set_result, work(*args)
+        except Exception as e:
+            out = future.set_exception, e
+        with suppress(RuntimeError):  # the loop is gone
+            loop.call_soon_threadsafe(settle, *out)
+
+    threading.Thread(target=run, daemon=True).start()
+    return future

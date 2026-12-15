@@ -1,0 +1,717 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/peerdrop-v2.schema.json",
+  "title": "PeerDrop v2 control messages",
+  "description": "Validates one control message (the JSON after the 4-byte length). The rules are in ../peerdrop-v2.md; § numbers point there. null in an optional field means omitted. Unknown fields are valid and ignored. Rules that compare fields or messages are not expressible here: see `semantic` in ../fixtures/control-v2.json. `frame_limit` is an annotation: the largest frame, in bytes or as the name of a limit. Every definition in $defs can be used alone, for example $defs/limits.",
+  "type": "object",
+  "required": ["type"],
+  "properties": {
+    "type": {
+      "enum": [
+        "probe",
+        "profile",
+        "refused",
+        "hello",
+        "offer",
+        "manifest_ack",
+        "accept",
+        "decline",
+        "fetch",
+        "range_request",
+        "progress",
+        "pause",
+        "cancel",
+        "complete",
+        "delivery_check",
+        "delivery_status"
+      ]
+    }
+  },
+  "allOf": [
+    {"if": {"required": ["type"], "properties": {"type": {"const": "probe"}}}, "then": {"$ref": "#/$defs/probe"}},
+    {"if": {"required": ["type"], "properties": {"type": {"const": "profile"}}}, "then": {"$ref": "#/$defs/profile"}},
+    {"if": {"required": ["type"], "properties": {"type": {"const": "refused"}}}, "then": {"$ref": "#/$defs/refused"}},
+    {"if": {"required": ["type"], "properties": {"type": {"const": "hello"}}}, "then": {"$ref": "#/$defs/hello"}},
+    {"if": {"required": ["type"], "properties": {"type": {"const": "offer"}}}, "then": {"$ref": "#/$defs/offer"}},
+    {
+      "if": {"required": ["type"], "properties": {"type": {"const": "manifest_ack"}}},
+      "then": {"$ref": "#/$defs/manifest_ack"}
+    },
+    {"if": {"required": ["type"], "properties": {"type": {"const": "accept"}}}, "then": {"$ref": "#/$defs/accept"}},
+    {"if": {"required": ["type"], "properties": {"type": {"const": "decline"}}}, "then": {"$ref": "#/$defs/decline"}},
+    {"if": {"required": ["type"], "properties": {"type": {"const": "fetch"}}}, "then": {"$ref": "#/$defs/fetch"}},
+    {
+      "if": {"required": ["type"], "properties": {"type": {"const": "range_request"}}},
+      "then": {"$ref": "#/$defs/range_request"}
+    },
+    {
+      "if": {"required": ["type"], "properties": {"type": {"const": "progress"}}},
+      "then": {"$ref": "#/$defs/progress"}
+    },
+    {"if": {"required": ["type"], "properties": {"type": {"const": "pause"}}}, "then": {"$ref": "#/$defs/pause"}},
+    {"if": {"required": ["type"], "properties": {"type": {"const": "cancel"}}}, "then": {"$ref": "#/$defs/cancel"}},
+    {
+      "if": {"required": ["type"], "properties": {"type": {"const": "complete"}}},
+      "then": {"$ref": "#/$defs/complete"}
+    },
+    {
+      "if": {"required": ["type"], "properties": {"type": {"const": "delivery_check"}}},
+      "then": {"$ref": "#/$defs/delivery_check"}
+    },
+    {
+      "if": {"required": ["type"], "properties": {"type": {"const": "delivery_status"}}},
+      "then": {"$ref": "#/$defs/delivery_status"}
+    }
+  ],
+  "$defs": {
+    "uint": {
+      "description": "Every integer in a control message.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "id": {
+      "description": "transfer_id, delivery_id and item ids: 1 to 64 of A-Z a-z 0-9 _ -.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "not": {"pattern": "[^A-Za-z0-9_-]"}
+    },
+    "hex32": {
+      "description": "32 bytes as lowercase hex.",
+      "type": "string",
+      "minLength": 64,
+      "maxLength": 64,
+      "not": {"pattern": "[^0-9a-f]"}
+    },
+    "future_code": {
+      "description": "The form of every code, so that one added later is not malformed.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "not": {"pattern": "[^a-z0-9_-]"}
+    },
+    "core_capability": {
+      "description": "The whole v2.0 registry (§4.3).",
+      "enum": ["multi_transfer", "pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery"]
+    },
+    "experimental_capability": {
+      "description": "An experiment. Never part of the v2.0 contract (§4.4).",
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 64,
+      "pattern": "^x-",
+      "not": {"pattern": "[^a-z0-9-]"}
+    },
+    "capability": {
+      "description": "Peers ignore strings they do not know.",
+      "anyOf": [
+        {"$ref": "#/$defs/core_capability"},
+        {"$ref": "#/$defs/experimental_capability"},
+        {"type": "string", "minLength": 1, "maxLength": 64}
+      ]
+    },
+    "route_policy": {
+      "description": "§5. Unknown values are malformed, because guessing would weaken the policy.",
+      "enum": ["auto", "direct_only", "local_only", "private_only"]
+    },
+    "close_code": {
+      "description": "QUIC application code for closing a connection or resetting a stream (§3.5).",
+      "oneOf": [{"const": 0, "title": "done"}, {"const": 1, "title": "protocol_error"}]
+    },
+    "limits": {
+      "description": "§4.5. Effective limit = the smaller of the two peers' values.",
+      "type": "object",
+      "required": [
+        "max_control_bytes",
+        "max_list_bytes",
+        "max_items_per_page",
+        "max_total_items",
+        "max_concurrent_streams",
+        "max_path_bytes"
+      ],
+      "properties": {
+        "max_control_bytes": {
+          "description": "Largest frame whose type has frame_limit max_control_bytes.",
+          "type": "integer",
+          "minimum": 4096,
+          "maximum": 65536
+        },
+        "max_list_bytes": {
+          "description": "Largest offer, accept, complete or delivery_status frame.",
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 2097152
+        },
+        "max_items_per_page": {"description": "Items in one frame.", "type": "integer", "minimum": 1, "maximum": 10000},
+        "max_total_items": {"description": "Items in one transfer, over all pages.", "type": "integer", "minimum": 1, "maximum": 250000},
+        "max_concurrent_streams": {"description": "Open data streams per transfer.", "type": "integer", "minimum": 1, "maximum": 64},
+        "max_concurrent_transfers": {
+          "anyOf": [
+            {
+              "description": "Running operations per session. Required with multi_transfer.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 16
+            },
+            {"type": "null"}
+          ]
+        },
+        "max_path_bytes": {"description": "UTF-8 bytes of one item path.", "type": "integer", "minimum": 255, "maximum": 1024},
+        "max_file_bytes": {
+          "anyOf": [
+            {
+              "description": "null or omitted: no cap disclosed.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            {"type": "null"}
+          ]
+        },
+        "max_transfer_bytes": {
+          "anyOf": [
+            {
+              "description": "null or omitted: no cap disclosed.",
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "auth": {
+      "description": "Token proof (§8.3). A wrong form inside these two strings is token_invalid, not malformed.",
+      "type": "object",
+      "required": ["token_id", "mac"],
+      "properties": {"token_id": {"type": "string"}, "mac": {"type": "string"}}
+    },
+    "safe_path": {
+      "description": "What a sender may write in item.path. A receiver leaves an item out if its path breaks this; the message is not malformed (§6.3). The byte limit and Windows names are extra checks.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024,
+      "allOf": [
+        {"not": {"pattern": "[\\u0000-\\u001f\\u007f\\\\]"}},
+        {"not": {"pattern": "^/"}},
+        {"not": {"pattern": "/$"}},
+        {"not": {"pattern": "//"}},
+        {"not": {"pattern": "^[A-Za-z]:"}},
+        {"not": {"pattern": "(^|/)\\.\\.?(/|$)"}}
+      ]
+    },
+    "offer_item": {
+      "description": "A file or a directory. A receiver leaves out an item whose kind it does not know.",
+      "type": "object",
+      "required": ["id", "kind", "path"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "kind": {"anyOf": [{"enum": ["file", "dir"]}, {"$ref": "#/$defs/future_code"}]},
+        "path": {"description": "See safe_path.", "type": "string"},
+        "size": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
+        "seekable": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "mime": {"anyOf": [{"type": "string", "maxLength": 256}, {"type": "null"}]},
+        "modified_ms": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
+        "blake3": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]}
+      }
+    },
+    "manifest": {
+      "description": "§6.5.",
+      "type": "object",
+      "required": ["pages", "total_items", "total_bytes", "snapshot_blake3"],
+      "properties": {
+        "pages": {"$ref": "#/$defs/uint", "minimum": 1},
+        "total_items": {"$ref": "#/$defs/uint", "minimum": 1, "maximum": 250000},
+        "total_bytes": {"$ref": "#/$defs/uint"},
+        "snapshot_blake3": {"$ref": "#/$defs/hex32"}
+      }
+    },
+    "range": {
+      "description": "[start, end) in 16 KiB chunk groups, start < end.",
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "prefixItems": [{"$ref": "#/$defs/uint"}, {"$ref": "#/$defs/uint", "minimum": 1}]
+    },
+    "ranges": {
+      "description": "Sorted, not overlapping (§7.4).",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1024,
+      "items": {"$ref": "#/$defs/range"}
+    },
+    "accept_item": {
+      "description": "No offset and no ranges: the whole file. offset asks to go on from a prefix, ranges asks for verified ranges.",
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "offset": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
+        "prefix_blake3": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]},
+        "ranges": {"anyOf": [{"$ref": "#/$defs/ranges"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["offset"], "properties": {"offset": {"type": "integer", "minimum": 1}}},
+          "then": {"required": ["prefix_blake3"], "properties": {"prefix_blake3": {"not": {"type": "null"}}}}
+        },
+        {
+          "if": {"required": ["ranges"], "properties": {"ranges": {"not": {"type": "null"}}}},
+          "then": {
+            "allOf": [
+              {"not": {"required": ["offset"], "properties": {"offset": {"not": {"type": "null"}}}}},
+              {"not": {"required": ["prefix_blake3"], "properties": {"prefix_blake3": {"not": {"type": "null"}}}}}
+            ]
+          }
+        }
+      ]
+    },
+    "failure_reason": {
+      "description": "Why an item failed (§6.8). A code a peer does not know reads as `not_saved`.",
+      "anyOf": [
+        {"enum": ["not_received", "hash_mismatch", "storage_full", "too_large", "not_saved"]},
+        {"$ref": "#/$defs/future_code"}
+      ]
+    },
+    "result_item": {
+      "description": "The outcome of one item. A status a peer does not know reads as failed. unconfirmed is a sender's own conclusion and never sent.",
+      "type": "object",
+      "required": ["id", "status"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "status": {
+          "anyOf": [
+            {"enum": ["saved", "received", "paused", "skipped", "cancelled", "failed"]},
+            {"allOf": [{"$ref": "#/$defs/future_code"}, {"not": {"enum": ["unconfirmed", "unknown"]}}]}
+          ]
+        },
+        "reason": {"anyOf": [{"$ref": "#/$defs/failure_reason"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "failed"}}},
+          "then": {"required": ["reason"], "properties": {"reason": {"not": {"type": "null"}}}}
+        }
+      ]
+    },
+    "status_item": {
+      "description": "As result_item, and unknown for an item the receiver cannot prove.",
+      "type": "object",
+      "required": ["id", "status"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "status": {
+          "anyOf": [
+            {"enum": ["saved", "received", "paused", "skipped", "cancelled", "failed", "unknown"]},
+            {"allOf": [{"$ref": "#/$defs/future_code"}, {"not": {"enum": ["unconfirmed"]}}]}
+          ]
+        },
+        "reason": {"anyOf": [{"$ref": "#/$defs/failure_reason"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"const": "failed"}}},
+          "then": {"required": ["reason"], "properties": {"reason": {"not": {"type": "null"}}}}
+        }
+      ]
+    },
+    "progress_item": {
+      "description": "One active item.",
+      "type": "object",
+      "required": ["id", "phase", "bytes_done"],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "phase": {
+          "description": "What the item is doing. A code a peer does not know reads as `transferring`.",
+          "anyOf": [{"enum": ["verifying_existing", "transferring", "committing", "paused"]}, {"$ref": "#/$defs/future_code"}]
+        },
+        "bytes_done": {"$ref": "#/$defs/uint"},
+        "bytes_verified": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]}
+      }
+    },
+    "decline_reason": {
+      "description": "Why an operation or a hello was refused (§6.4). A code a peer does not know reads as `internal`.",
+      "anyOf": [
+        {
+          "enum": [
+            "user_declined",
+            "unauthorized",
+            "token_invalid",
+            "token_expired",
+            "token_used_up",
+            "delivery_conflict",
+            "manifest_invalid",
+            "route_policy",
+            "busy",
+            "too_large",
+            "storage_full",
+            "unsupported",
+            "internal"
+          ]
+        },
+        {"$ref": "#/$defs/future_code"}
+      ]
+    },
+    "cancel_reason": {
+      "description": "Why a cancel was sent (§6.7). A code a peer does not know reads as `internal`.",
+      "anyOf": [{"enum": ["user_cancelled", "timeout", "internal"]}, {"$ref": "#/$defs/future_code"}]
+    },
+    "pause_reason": {
+      "description": "Why a pause was sent (§6.6). A code a peer does not know reads as `user_paused`.",
+      "anyOf": [
+        {"enum": ["user_paused", "route_policy", "backgrounded", "network_changing", "storage_pressure"]},
+        {"$ref": "#/$defs/future_code"}
+      ]
+    },
+    "refused_reason": {
+      "description": "Why a probe was refused (§10.2). A code a peer does not know reads as `not_discoverable`.",
+      "anyOf": [{"enum": ["not_discoverable", "busy"]}, {"$ref": "#/$defs/future_code"}]
+    },
+    "probe": {
+      "description": "Asks a nearby peer for its labels. Alone on its own connection.",
+      "frame_limit": 4096,
+      "type": "object",
+      "required": ["type"],
+      "properties": {"type": {"const": "probe"}}
+    },
+    "profile": {
+      "description": "The answer of a discoverable peer.",
+      "frame_limit": 4096,
+      "type": "object",
+      "required": ["type", "protocol", "capabilities"],
+      "properties": {
+        "type": {"const": "profile"},
+        "protocol": {"const": 2},
+        "app": {"anyOf": [{"type": "string", "maxLength": 256}, {"type": "null"}]},
+        "app_version": {"anyOf": [{"type": "string", "maxLength": 256}, {"type": "null"}]},
+        "device_name": {"anyOf": [{"type": "string", "maxLength": 256}, {"type": "null"}]},
+        "device_kind": {
+          "anyOf": [
+            {
+              "description": "desktop, phone, tablet, web, cli, service or other. Anything else reads as other.",
+              "type": "string",
+              "maxLength": 64
+            },
+            {"type": "null"}
+          ]
+        },
+        "capabilities": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/capability"}}
+      }
+    },
+    "refused": {
+      "description": "The answer of a peer that does not show itself.",
+      "frame_limit": 4096,
+      "type": "object",
+      "required": ["type", "reason"],
+      "properties": {"type": {"const": "refused"}, "reason": {"$ref": "#/$defs/refused_reason"}}
+    },
+    "hello": {
+      "description": "First message on control stream 0, once from each side.",
+      "frame_limit": 4096,
+      "type": "object",
+      "required": ["type", "protocol", "capabilities", "limits", "route_policy"],
+      "properties": {
+        "type": {"const": "hello"},
+        "protocol": {"const": 2},
+        "app": {"anyOf": [{"type": "string", "maxLength": 256}, {"type": "null"}]},
+        "app_version": {"anyOf": [{"type": "string", "maxLength": 256}, {"type": "null"}]},
+        "device_name": {"anyOf": [{"type": "string", "maxLength": 256}, {"type": "null"}]},
+        "device_kind": {
+          "anyOf": [
+            {
+              "description": "desktop, phone, tablet, web, cli, service or other. Anything else reads as other.",
+              "type": "string",
+              "maxLength": 64
+            },
+            {"type": "null"}
+          ]
+        },
+        "capabilities": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/capability"}},
+        "limits": {"$ref": "#/$defs/limits"},
+        "route_policy": {"$ref": "#/$defs/route_policy"},
+        "challenge": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["capabilities"], "properties": {"capabilities": {"contains": {"const": "token"}}}},
+          "then": {"required": ["challenge"], "properties": {"challenge": {"not": {"type": "null"}}}}
+        },
+        {
+          "if": {"required": ["capabilities"], "properties": {"capabilities": {"contains": {"const": "multi_transfer"}}}},
+          "then": {
+            "properties": {
+              "limits": {
+                "required": ["max_concurrent_transfers"],
+                "properties": {"max_concurrent_transfers": {"not": {"type": "null"}}}
+              }
+            }
+          }
+        }
+      ]
+    },
+    "offer": {
+      "description": "File sender to receiver. With a paged manifest, one offer frame per page.",
+      "frame_limit": "max_list_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id", "items"],
+      "properties": {
+        "type": {"const": "offer"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "delivery_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "auth": {"anyOf": [{"$ref": "#/$defs/auth"}, {"type": "null"}]},
+        "manifest": {"anyOf": [{"$ref": "#/$defs/manifest"}, {"type": "null"}]},
+        "page_index": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
+        "first_item": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
+        "items": {"type": "array", "minItems": 1, "maxItems": 10000, "items": {"$ref": "#/$defs/offer_item"}}
+      },
+      "oneOf": [
+        {
+          "title": "not paged",
+          "allOf": [
+            {"not": {"required": ["manifest"], "properties": {"manifest": {"not": {"type": "null"}}}}},
+            {"not": {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}}},
+            {"not": {"required": ["first_item"], "properties": {"first_item": {"not": {"type": "null"}}}}}
+          ]
+        },
+        {
+          "title": "page 0",
+          "allOf": [
+            {"required": ["manifest"], "properties": {"manifest": {"not": {"type": "null"}}}},
+            {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}},
+            {"required": ["first_item"], "properties": {"first_item": {"not": {"type": "null"}}}}
+          ],
+          "properties": {"page_index": {"const": 0}, "first_item": {"const": 0}}
+        },
+        {
+          "title": "later page",
+          "allOf": [
+            {"not": {"required": ["manifest"], "properties": {"manifest": {"not": {"type": "null"}}}}},
+            {"not": {"required": ["auth"], "properties": {"auth": {"not": {"type": "null"}}}}},
+            {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}},
+            {"required": ["first_item"], "properties": {"first_item": {"not": {"type": "null"}}}}
+          ],
+          "properties": {"page_index": {"minimum": 1}, "first_item": {"minimum": 1}}
+        }
+      ]
+    },
+    "manifest_ack": {
+      "description": "Receiver to file sender, after each offer page.",
+      "frame_limit": "max_control_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id", "page_index", "next_item"],
+      "properties": {
+        "type": {"const": "manifest_ack"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "page_index": {"$ref": "#/$defs/uint"},
+        "next_item": {"$ref": "#/$defs/uint", "minimum": 1}
+      }
+    },
+    "accept": {
+      "description": "Receiver to file sender: the items it wants.",
+      "frame_limit": "max_list_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id", "items"],
+      "properties": {
+        "type": {"const": "accept"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "delivery_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "snapshot_blake3": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]},
+        "page_index": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
+        "total_pages": {"anyOf": [{"$ref": "#/$defs/uint", "minimum": 1}, {"type": "null"}]},
+        "items": {"type": "array", "minItems": 1, "maxItems": 10000, "items": {"$ref": "#/$defs/accept_item"}}
+      },
+      "anyOf": [
+        {
+          "allOf": [
+            {"required": ["delivery_id"], "properties": {"delivery_id": {"not": {"type": "null"}}}},
+            {"required": ["snapshot_blake3"], "properties": {"snapshot_blake3": {"not": {"type": "null"}}}},
+            {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}},
+            {"required": ["total_pages"], "properties": {"total_pages": {"not": {"type": "null"}}}}
+          ]
+        },
+        {
+          "allOf": [
+            {"not": {"required": ["snapshot_blake3"], "properties": {"snapshot_blake3": {"not": {"type": "null"}}}}},
+            {"not": {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}}},
+            {"not": {"required": ["total_pages"], "properties": {"total_pages": {"not": {"type": "null"}}}}}
+          ]
+        }
+      ]
+    },
+    "decline": {
+      "description": "Refuses a hello, an offer or a fetch. transfer_id is omitted only for a hello, and in a meeting by code or a pairing (sections 11.2 and 11.3).",
+      "frame_limit": "max_control_bytes",
+      "type": "object",
+      "required": ["type", "reason"],
+      "properties": {
+        "type": {"const": "decline"},
+        "transfer_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "reason": {"$ref": "#/$defs/decline_reason"}
+      }
+    },
+    "fetch": {
+      "description": "Receiver to file sender: asks for an offer.",
+      "frame_limit": "max_control_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id"],
+      "properties": {
+        "type": {"const": "fetch"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "delivery_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "auth": {"anyOf": [{"$ref": "#/$defs/auth"}, {"type": "null"}]}
+      }
+    },
+    "range_request": {
+      "description": "Receiver to file sender: more ranges of an item it accepted with ranges.",
+      "frame_limit": "max_control_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id", "item_id", "ranges"],
+      "properties": {
+        "type": {"const": "range_request"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "item_id": {"$ref": "#/$defs/id"},
+        "ranges": {"$ref": "#/$defs/ranges"}
+      }
+    },
+    "progress": {
+      "description": "Advisory, at most 4 per second for a transfer.",
+      "frame_limit": "max_control_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id"],
+      "properties": {
+        "type": {"const": "progress"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "phase": {"anyOf": [{"const": "waiting_consent"}, {"type": "null"}]},
+        "items": {
+          "anyOf": [
+            {"type": "array", "minItems": 1, "maxItems": 64, "items": {"$ref": "#/$defs/progress_item"}},
+            {"type": "null"}
+          ]
+        }
+      },
+      "anyOf": [
+        {"required": ["phase"], "properties": {"phase": {"not": {"type": "null"}}}},
+        {"required": ["items"], "properties": {"items": {"not": {"type": "null"}}}}
+      ]
+    },
+    "pause": {
+      "description": "Stops items and keeps their partial files.",
+      "frame_limit": "max_control_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id", "reason"],
+      "properties": {
+        "type": {"const": "pause"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "item_ids": {"anyOf": [{"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}, {"type": "null"}]},
+        "reason": {"$ref": "#/$defs/pause_reason"}
+      }
+    },
+    "cancel": {
+      "description": "Stops items and deletes their partial files.",
+      "frame_limit": "max_control_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id", "reason"],
+      "properties": {
+        "type": {"const": "cancel"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "item_ids": {"anyOf": [{"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/id"}}, {"type": "null"}]},
+        "reason": {"$ref": "#/$defs/cancel_reason"}
+      }
+    },
+    "complete": {
+      "description": "Receiver to file sender: the outcome of every offered item.",
+      "frame_limit": "max_list_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id", "items"],
+      "properties": {
+        "type": {"const": "complete"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "delivery_id": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "snapshot_blake3": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]},
+        "page_index": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
+        "total_pages": {"anyOf": [{"$ref": "#/$defs/uint", "minimum": 1}, {"type": "null"}]},
+        "items": {"type": "array", "minItems": 1, "maxItems": 10000, "items": {"$ref": "#/$defs/result_item"}}
+      },
+      "anyOf": [
+        {
+          "allOf": [
+            {"required": ["delivery_id"], "properties": {"delivery_id": {"not": {"type": "null"}}}},
+            {"required": ["snapshot_blake3"], "properties": {"snapshot_blake3": {"not": {"type": "null"}}}},
+            {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}},
+            {"required": ["total_pages"], "properties": {"total_pages": {"not": {"type": "null"}}}}
+          ]
+        },
+        {
+          "allOf": [
+            {"not": {"required": ["snapshot_blake3"], "properties": {"snapshot_blake3": {"not": {"type": "null"}}}}},
+            {"not": {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}}},
+            {"not": {"required": ["total_pages"], "properties": {"total_pages": {"not": {"type": "null"}}}}}
+          ]
+        }
+      ]
+    },
+    "delivery_check": {
+      "description": "File sender to receiver: what became of this delivery?",
+      "frame_limit": "max_control_bytes",
+      "type": "object",
+      "required": ["type", "delivery_id"],
+      "properties": {"type": {"const": "delivery_check"}, "delivery_id": {"$ref": "#/$defs/id"}}
+    },
+    "delivery_status": {
+      "description": "The answer to delivery_check. A state a peer does not know reads as unknown.",
+      "frame_limit": "max_list_bytes",
+      "type": "object",
+      "required": ["type", "delivery_id", "state"],
+      "properties": {
+        "type": {"const": "delivery_status"},
+        "delivery_id": {"$ref": "#/$defs/id"},
+        "snapshot_blake3": {"anyOf": [{"$ref": "#/$defs/hex32"}, {"type": "null"}]},
+        "page_index": {"anyOf": [{"$ref": "#/$defs/uint"}, {"type": "null"}]},
+        "total_pages": {"anyOf": [{"$ref": "#/$defs/uint", "minimum": 1}, {"type": "null"}]},
+        "state": {"anyOf": [{"enum": ["ended", "active", "unknown"]}, {"$ref": "#/$defs/future_code"}]},
+        "items": {
+          "anyOf": [
+            {"type": "array", "minItems": 1, "maxItems": 10000, "items": {"$ref": "#/$defs/status_item"}},
+            {"type": "null"}
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"const": "ended"}}},
+          "then": {"required": ["items"], "properties": {"items": {"not": {"type": "null"}}}},
+          "else": {
+            "allOf": [
+              {"not": {"required": ["items"], "properties": {"items": {"not": {"type": "null"}}}}},
+              {"not": {"required": ["snapshot_blake3"], "properties": {"snapshot_blake3": {"not": {"type": "null"}}}}},
+              {"not": {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}}},
+              {"not": {"required": ["total_pages"], "properties": {"total_pages": {"not": {"type": "null"}}}}}
+            ]
+          }
+        },
+        {
+          "anyOf": [
+            {
+              "allOf": [
+                {"required": ["snapshot_blake3"], "properties": {"snapshot_blake3": {"not": {"type": "null"}}}},
+                {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}},
+                {"required": ["total_pages"], "properties": {"total_pages": {"not": {"type": "null"}}}}
+              ]
+            },
+            {
+              "allOf": [
+                {
+                  "not": {"required": ["snapshot_blake3"], "properties": {"snapshot_blake3": {"not": {"type": "null"}}}}
+                },
+                {"not": {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}}},
+                {"not": {"required": ["total_pages"], "properties": {"total_pages": {"not": {"type": "null"}}}}}
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -12,7 +12,10 @@ use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::Semaphore;
 
-use crate::control::{Cancel, Canceller, Control, Error, Event, Events, LAST_WORD, Meter};
+use crate::control::{
+    ActivePath, Cancel, Canceller, Control, Count, Error, Event, Events, LAST_WORD, Meter,
+};
+use crate::parts::PartReader;
 use crate::wire::{
     AcceptItem, DataHeader, DeclineReason, FailReason, Item, ItemKind, ItemResult, MAX_ITEMS,
     MAX_LIST_MESSAGE, Message, Offer, Status, WireError,
@@ -23,17 +26,57 @@ pub type SourceReader = Pin<Box<dyn AsyncRead + Send>>;
 
 /// Opens an item's bytes from the start, again for every attempt.
 #[derive(Clone)]
-pub struct Source(Arc<dyn Fn() -> BoxFuture<std::io::Result<SourceReader>> + Send + Sync>);
+pub struct Source {
+    open: Open<SourceReader>,
+    /// `None` when only whole files can be sent from it.
+    parts: Option<Open<Arc<dyn PartReader>>>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) on_disk: Option<OnDisk>,
+}
+
+type Open<T> = Arc<dyn Fn() -> BoxFuture<std::io::Result<T>> + Send + Sync>;
+
+/// A file of this device, for [`Outboards`](crate::v2::Outboards).
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+pub(crate) struct OnDisk {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) open: Arc<dyn Fn() -> std::io::Result<std::fs::File> + Send + Sync>,
+}
 
 impl Source {
     pub fn new(
         open: impl Fn() -> BoxFuture<std::io::Result<SourceReader>> + Send + Sync + 'static,
     ) -> Self {
-        Self(Arc::new(open))
+        Self {
+            open: Arc::new(open),
+            parts: None,
+            #[cfg(not(target_family = "wasm"))]
+            on_disk: None,
+        }
     }
 
-    async fn open(&self) -> std::io::Result<SourceReader> {
-        (self.0)().await
+    /// Also sends ranges, from what `open` opens for each. The item has to say
+    /// its `size` and its `blake3`.
+    #[must_use]
+    pub fn with_parts(
+        mut self,
+        open: impl Fn() -> BoxFuture<std::io::Result<Arc<dyn PartReader>>> + Send + Sync + 'static,
+    ) -> Self {
+        self.parts = Some(Arc::new(open));
+        self
+    }
+
+    pub(crate) async fn open(&self) -> std::io::Result<SourceReader> {
+        (self.open)().await
+    }
+
+    /// Opens what ranges are sent from.
+    pub async fn parts(&self) -> std::io::Result<Arc<dyn PartReader>> {
+        match &self.parts {
+            Some(open) => open().await,
+            None => Err(std::io::ErrorKind::Unsupported.into()),
+        }
     }
 }
 
@@ -54,6 +97,8 @@ pub enum SendEnd {
     Received,
     Skipped,
     Cancelled,
+    /// Stopped for now: the same delivery goes on with it (v2 §6.6).
+    Paused,
     Failed(FailReason),
     /// Sent whole, and no answer came: it may have arrived, or it may not.
     Unconfirmed,
@@ -81,6 +126,8 @@ pub struct SendReport {
     pub cancelled: bool,
     /// Why it ended before the receiver's results came.
     pub error: Option<Error>,
+    /// The way the connection took, at last.
+    pub path: Option<ActivePath>,
 }
 
 impl SendReport {
@@ -95,7 +142,7 @@ impl SendReport {
 
 /// How many files travel at once (§3.3).
 const PARALLEL: usize = 4;
-const CHUNK: usize = 256 * 1024;
+pub(crate) const CHUNK: usize = 256 * 1024;
 
 /// Whether one message can list what is offered (§3.1).
 pub(crate) fn fits(offer: &Offer) -> Result<(), Error> {
@@ -243,12 +290,13 @@ impl Run<'_> {
         // What is sent whole: items that travel in the offer are, by now.
         let mut whole: HashMap<String, bool> = HashMap::new();
         let mut files = Vec::new();
+        let offered: HashMap<_, _> = self.offer.items.iter().map(|i| (&i.id, i)).collect();
         for want in wanted {
-            let item = self.offer.items.iter().find(|i| i.id == want.id);
+            let item = offered.get(&want.id);
             let is_file = item.is_some_and(|i| i.kind == ItemKind::File);
             whole.insert(want.id.clone(), !is_file);
             if let Some(item) = item.filter(|_| is_file) {
-                files.push((item.clone(), want));
+                files.push(((*item).clone(), want));
             }
         }
         let total = files.iter().map(|(item, want)| {
@@ -350,7 +398,8 @@ impl Run<'_> {
                     Status::Received => SendEnd::Received,
                     Status::Skipped => SendEnd::Skipped,
                     Status::Cancelled => SendEnd::Cancelled,
-                    Status::Failed => {
+                    // v1 has no pause, so that is a status it does not know.
+                    Status::Failed | Status::Paused => {
                         SendEnd::Failed(result.reason.unwrap_or(FailReason::NotSaved))
                     }
                 },
@@ -373,6 +422,7 @@ impl Run<'_> {
             declined: None,
             cancelled: false,
             error: None,
+            path: None,
         }
     }
 
@@ -406,7 +456,7 @@ impl Drop for Unfinished {
 }
 
 /// The file could not be sent whole. The receiver learns it from the reset.
-struct NotSent;
+pub(crate) struct NotSent;
 
 async fn send_file(
     conn: &Connection,
@@ -422,19 +472,13 @@ async fn send_file(
     let mut stream = Unfinished(Some(opened));
     let sending = async {
         let source = source.ok_or(NotSent)?;
-        let mut reader = source.open().await.map_err(|_| NotSent)?;
-        let mut hasher = blake3::Hasher::new();
-        let mut offset = want.offset.unwrap_or(0);
-        if offset > 0 {
-            let same = hash_prefix(&mut reader, &mut hasher, offset).await?
-                && want.prefix_blake3.as_deref() == Some(hasher.finalize().to_hex().as_str());
-            if !same {
-                // The source or the kept part changed: send it all (§3.2).
-                reader = source.open().await.map_err(|_| NotSent)?;
-                hasher.reset();
-                offset = 0;
-            }
-        }
+        let prefix = want.prefix_blake3.as_deref();
+        let start = Start::find(&source, want.offset.unwrap_or(0), prefix, &|_| {}).await?;
+        let Start {
+            mut reader,
+            mut hasher,
+            offset,
+        } = start;
         let out = stream.0.as_mut().ok_or(NotSent)?;
         let body = item.size.map(|size| size - offset);
         let header = DataHeader {
@@ -482,11 +526,52 @@ async fn send_file(
     Ok(())
 }
 
+/// A source, open where its stream begins.
+pub(crate) struct Start {
+    pub(crate) reader: SourceReader,
+    /// Fed with the bytes before `offset`.
+    pub(crate) hasher: blake3::Hasher,
+    pub(crate) offset: u64,
+}
+
+impl Start {
+    /// Behind the first `offset` bytes if their digest is `prefix`, else at
+    /// the beginning: the source or the kept part changed (§3.2).
+    pub(crate) async fn find(
+        source: &Source,
+        offset: u64,
+        prefix: Option<&str>,
+        hashed: Count<'_>,
+    ) -> Result<Self, NotSent> {
+        let mut reader = source.open().await.map_err(|_| NotSent)?;
+        let mut hasher = blake3::Hasher::new();
+        if offset > 0 {
+            let same = hash_prefix(&mut reader, &mut hasher, offset, hashed).await?
+                && prefix == Some(hasher.finalize().to_hex().as_str());
+            if !same {
+                reader = source.open().await.map_err(|_| NotSent)?;
+                hasher.reset();
+                return Ok(Self {
+                    reader,
+                    hasher,
+                    offset: 0,
+                });
+            }
+        }
+        Ok(Self {
+            reader,
+            hasher,
+            offset,
+        })
+    }
+}
+
 /// Feeds the first `len` bytes to `hasher`; false when the source is shorter.
 async fn hash_prefix(
     reader: &mut SourceReader,
     hasher: &mut blake3::Hasher,
     len: u64,
+    hashed: Count<'_>,
 ) -> Result<bool, NotSent> {
     let mut prefix = reader.take(len);
     let mut buf = vec![0; CHUNK];
@@ -497,6 +582,7 @@ async fn hash_prefix(
             n => {
                 hasher.update(&buf[..n]);
                 read += n as u64;
+                hashed(read);
             }
         }
     }

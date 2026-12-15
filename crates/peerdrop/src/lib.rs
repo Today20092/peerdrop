@@ -11,15 +11,25 @@
 
 mod client;
 mod control;
+mod counted;
 mod delivery;
 #[cfg(not(target_family = "wasm"))]
+mod dir;
+#[cfg(not(target_family = "wasm"))]
 mod folder;
+#[cfg(not(target_family = "wasm"))]
+mod lan;
 pub mod link;
 #[cfg(not(target_family = "wasm"))]
 pub mod nearby;
 #[cfg(not(target_family = "wasm"))]
 mod node;
+#[cfg(not(target_family = "wasm"))]
+pub mod owner_only;
+mod parts;
 pub mod path;
+#[cfg(not(target_family = "wasm"))]
+mod private;
 mod receive;
 mod send;
 mod serve;
@@ -27,19 +37,24 @@ mod serve;
 mod source;
 pub mod state;
 pub mod token;
+pub mod v2;
 pub mod wire;
 
 pub use client::{Answer, FetchOptions, Probed, SendOptions, Session, check_id};
-pub use control::{Cancel, Canceller, Error, Event, Events};
+pub use control::{ActivePath, Cancel, Canceller, Error, Event, Events};
+pub use delivery::Intent;
 #[cfg(not(target_family = "wasm"))]
 pub use folder::{Budget, Folder, FolderDelivery, FolderOptions};
 #[cfg(not(target_family = "wasm"))]
 pub use node::{Node, NodeOptions};
+pub use parts::{Opened, PartReader, PartWriter, Stored};
+#[cfg(not(target_family = "wasm"))]
+pub use private::{Lookup, Private};
 pub use receive::{Destination, ItemWriter, ReceiveReport, Received};
 pub use send::{Outgoing, SendEnd, SendReport, Sent, Source, SourceReader};
-pub use serve::{Accepted, Host, Incoming, Server, is_nearby};
+pub use serve::{Accepted, Host, Incoming, Server};
 #[cfg(not(target_family = "wasm"))]
-pub use source::{Paths, from_paths, from_reader, from_text};
+pub use source::{LeftOut, Paths, Why, from_paths, from_reader, from_text};
 
 /// The iroh binding's protocol name (§4.1).
 pub const ALPN: &[u8] = b"/peerdrop/1";

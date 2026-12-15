@@ -25,7 +25,7 @@ PeerDrop lets two programs send files to each other without an account. It runs 
 
 ## Send a file
 
-Install the command. You need [Rust](https://rustup.rs).
+Install the command. You need [Rust](https://rustup.rs) and a C compiler.
 
 ```sh
 cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
@@ -58,32 +58,39 @@ The reply says `"state": "arrived"` once the receiver has checked and saved ever
 | Add transfers to a Rust program | [Rust library](crates/peerdrop) |
 | Use it from a script or an agent | [`peerdrop` command](crates/peerdrop-cli) |
 | See it in another language | [Python example](interop/python) |
+| Try version 2 in a web page (draft) | [Web page](interop/web) |
 | Exchange files with the Waft app | [Connect to Waft](docs/protocol/README.md) |
 | Write your own implementation | [v1 specification](docs/protocol/peerdrop-v1.md), [conformance cases](docs/protocol/conformance.md) and [JSON fixtures](docs/protocol/fixtures) |
 
 If you write your own, implement one role first. Check its exact messages against the fixtures, then exchange files with a separate program.
 
-Version 2 is planned and isn't available yet. The [v2 working specification](docs/draft.md) and [v2 wire architecture contract](docs/protocol/v2-architecture.md) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
+AI agents start at [llms.txt](llms.txt). [One skill](crates/peerdrop-cli/skill/SKILL.md) teaches the command, [another](skills/implement-peerdrop/SKILL.md) how to build version 2 into an app.
+
+Version 2 is a draft. The command, the Rust library and the Python peer speak it, and the command writes version 2 links unless you add `--protocol 1`. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
 
 ## Contribute
 
-From this folder, run the Rust tests and build the command:
+Run one command from this folder. It checks formatting and lints, runs every Rust and Python test, and sends files between the two over v2. It needs [uv](https://docs.astral.sh/uv/) and [cargo-nextest](https://nexte.st/). GitHub runs the same command on Linux, Windows and macOS.
 
 ```sh
-cargo test --locked --workspace
-cargo build --locked -p peerdrop-cli
+python scripts/check.py
 ```
 
-From `interop/python`, run the Python tests, then the cross-language tests with the absolute path to the command you built. Allow about 1 GB of temporary space.
+If you change v1, also run its cross-language test from `interop/python`, with the absolute path to the built command. Allow about 1 GB of temporary space.
 
 ```sh
-uv run --frozen pytest
 uv run --frozen python live.py --peer PATH
 ```
 
 A change to the wire format needs the rule, language-neutral fixtures and observable results in both implementations. Keep v1 compatible, or use a separate experimental binding.
 
-To [report a problem](https://github.com/Today20092/peerdrop/issues), include a redacted message sequence. Never include access links or private keys.
+| You want to | Read |
+| --- | --- |
+| Report a bug without giving away names or secrets | [Report a bug](docs/report-a-bug.md) |
+| Report a security problem in private | [Security](SECURITY.md) |
+| Know what may change, and when | [Versions and compatibility](docs/versioning.md) |
+| Propose a new feature of the protocol | [Extensions](docs/extensions.md) |
+| See which rules each peer was shown to keep | [Compatibility reports](docs/protocol/compatibility/README.md) |
 
 ## Origin
 

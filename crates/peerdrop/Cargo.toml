@@ -12,33 +12,73 @@ keywords = ["p2p", "file-transfer", "iroh", "peerdrop"]
 [dependencies]
 blake3 = "1"
 bytes = "1"
+curve25519-dalek = "5.1"
 data-encoding = "2.8"
+hkdf = "0.13"
+hmac = "0.13"
 n0-future = "0.3"
+noq-proto = { version = "1.6", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+scrypt = { version = "0.12", default-features = false }
+sha2 = "0.11"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync", "macros", "io-util"] }
+zeroize = "1.9"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 getrandom = "0.3"
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 iroh = "1.6"
+iroh-mainline-address-lookup = "0.6.1"
 iroh-mdns-address-lookup = "0.6.1"
-noq-proto = { version = "1.6", default-features = false }
-tokio = { workspace = true, features = ["rt", "time", "fs"] }
+# The version netwatch uses, so nothing is built twice.
+netdev = { version = "0.48.1", default-features = false }
+rustls-pki-types = "1"
+tokio = { workspace = true, features = ["rt", "time", "fs", "net"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.61", features = [
+    "Wdk_Foundation",
+    "Wdk_Storage_FileSystem",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"] }
 iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
 
 [dev-dependencies]
+bao-tree = { version = "0.17", default-features = false }
+iroh-relay = { version = "1.6", features = ["server"] }
+rcgen = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 tempfile = "3"
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[[bench]]
+name = "recovery"
+harness = false
+# `cargo test` runs a short version, which checks the bytes and not the time.
+test = true
+
+[[bench]]
+name = "paging"
+harness = false
+test = true
 
 [lints]
 workspace = true

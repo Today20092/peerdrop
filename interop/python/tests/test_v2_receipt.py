@@ -1,0 +1,284 @@
+"""What a receiver still knows after a crash, and tells a sender that did not hear it (§9.3 to
+§9.5)."""
+
+import asyncio
+import os
+from contextlib import suppress
+
+import pytest
+from peerdrop_py import rules
+from peerdrop_py.peer import Peer, Store
+from peerdrop_py.rules import Lost, Malformed
+from peerdrop_kit.script import play
+from peerdrop_py.v2 import hello, route, send
+from peerdrop_py.v2.pull import fetch
+from test_peer import run, tree
+from test_v2_code import without_a_token
+from test_v2_pair import until
+
+
+class Died(BaseException):
+    """The process ends here."""
+
+
+async def yes(offer):
+    return True
+
+
+class Devices:
+    """A receiver that can die, and a sender."""
+
+    def __init__(self, home):
+        self.home = home
+        (home / "src").mkdir()
+
+    async def __aenter__(self):
+        await self.start()
+        self.b = await Peer.open(self.home / "b")
+        return self
+
+    async def __aexit__(self, *_):
+        await self.stop()
+        await self.b.endpoint.close()
+
+    async def start(self):
+        self.a = a = await Peer.open(self.home / "a", True)
+        a.inbox, a.ask = self.home / "in", yes
+        self.serving = asyncio.create_task(a.serve())
+
+    async def stop(self):
+        self.serving.cancel()
+        await asyncio.gather(self.serving, *self.a.serving, return_exceptions=True)
+        await self.a.endpoint.close()
+
+    async def restart(self):
+        await self.stop()
+        await self.start()
+
+    @property
+    def link(self):
+        addrs = without_a_token(self.a).addrs
+        return rules.Link(self.a.id, "push", [], addrs, None)
+
+    async def push(self, *names, **how):
+        paths = [self.home / "src" / name for name in names]
+        out = await send.push(self.b, self.link, paths, delivery="d", **how)
+        return {i["path"]: i["status"] for i in out["items"]}
+
+    async def check(self, by=None):
+        """Once the receiver found out itself what it knows."""
+        while (status := await send.check(by or self.b, self.link, "d"))["state"] == "active":
+            await asyncio.sleep(0.01)
+        return status
+
+
+@pytest.mark.parametrize("ranges", [False, True])
+@pytest.mark.parametrize("point", ["before the name", "before the note", "before the answer"])
+def test_a_crash_around_the_final_name(tmp_path, monkeypatch, point, ranges):
+    """It makes no second file, and `delivery_check` tells what the disk proves."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            content = b"hello" * 10_000
+            (tmp_path / "src" / "a.txt").write_bytes(content)
+            append, noted = Store.append, []
+
+            def dies(store, kind, key, value):
+                if noted:
+                    raise Died  # a dead process writes nothing more
+                intends = kind == "intents"
+                saves = kind == "deliveries" and value.get("status") == "saved"
+                if intends and point == "before the name" or saves:
+                    noted.append(asyncio.create_task(both.a.endpoint.close()))
+                    if point != "before the note":
+                        append(store, kind, key, value)
+                    raise Died
+                append(store, kind, key, value)
+
+            # A receiver that dies leaves its state as it was: nothing cleans up behind it.
+            with monkeypatch.context() as dying:  # `undo` would also undo what conftest.py patches
+                dying.setattr(Store, "append", dies)
+                dying.setattr(Peer, "_reconcile", lambda *_: asyncio.sleep(0))
+                assert set((await both.push("a.txt", digests=ranges)).values()) == {"unconfirmed"}
+            assert noted
+            await both.restart()
+            saved = point != "before the name"
+            assert tree(tmp_path / "in").get("a.txt") == (content if saved else None)
+            status = await both.check()
+            assert status["state"] == "ended"
+            want = "saved" if saved else "unconfirmed"
+            assert [i["status"] for i in status["items"].values()] == [want]
+            assert await both.push("a.txt", digests=ranges) == {"a.txt": "saved"}
+            assert tree(tmp_path / "in") == {"a.txt": content}
+            await until(lambda: not both.a.store.all("intents"))  # names do not stay
+
+    run(go())
+
+
+def test_a_fetch_after_a_crash(tmp_path, monkeypatch):
+    """It makes no second file, and the share counts one use."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "a.txt").write_text("hello")
+            link = both.a.issue("pull", tmp_path / "src" / "a.txt", max_uses=1)
+            append, closing = Store.append, []
+
+            def dies(store, kind, key, value):
+                saves = kind == "deliveries" and value.get("status") == "saved"
+                if saves and store is both.b.store:
+                    closing.append(asyncio.create_task(both.b.endpoint.close()))
+                    raise Died
+                append(store, kind, key, value)
+
+            into = tmp_path / "in"
+            with monkeypatch.context() as dying, suppress(Died):
+                dying.setattr(Store, "append", dies)
+                assert not (await fetch(both.b, link, into))["items"]
+            assert tree(into) == {"a.txt": b"hello"}
+            await asyncio.gather(*closing)
+            both.b = await Peer.open(tmp_path / "b")
+            out = await fetch(both.b, link, into)
+            assert [i["status"] for i in out["items"]] == ["saved"], out
+            assert tree(into) == {"a.txt": b"hello"}
+
+    run(go())
+
+
+@pytest.mark.parametrize("fetched", [False, True])
+def test_a_delivery_goes_on_in_another_folder(tmp_path, fetched):
+    """Without a token the folder is no part of it: what is saved stays where it is (§9.4)."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            src = tmp_path / "src"
+            (src / "a.txt").write_text("a")
+            (src / "b.txt").write_text("b")
+            both.a.shared = src
+            link = both.link
+
+            async def take(into, *names):
+                async def choose(offer):
+                    return {i["id"] for i in offer["items"] if i["path"].endswith(names)}
+
+                if not fetched:
+                    both.a.inbox, both.a.ask = tmp_path / into, choose
+                    return await both.push("a.txt", "b.txt", digests=True)
+                out = await fetch(both.b, link, tmp_path / into, delivery=known, choose=choose)
+                ends = {i["path"].split("/")[-1]: i["status"] for i in out["items"]}
+                return ends | {"delivery": out["delivery_id"]}
+
+            known = None
+            first = await take("in", "a.txt")
+            known = first.pop("delivery", None)
+            assert first == {"a.txt": "saved", "b.txt": "skipped"}
+            second = await take("other", "b.txt")
+            assert second.pop("delivery", None) == known
+            assert second == {"a.txt": "saved", "b.txt": "saved"}
+            names = [{p.split("/")[-1] for p in tree(tmp_path / i)} for i in ("in", "other")]
+            assert names == ([{"src", "a.txt"}, {"src", "b.txt"}] if fetched else [{"a.txt"}, {"b.txt"}])
+
+    run(go())
+
+
+def test_no_route_is_said_after_what_no_new_try_can_mend(tmp_path, monkeypatch):
+    async def reached(conn, within, allowed):
+        return allowed.__name__ == "control_on"
+
+    monkeypatch.setattr(route, "reached", reached)
+    hi = {"protocol": 2, "capabilities": [], "limits": hello.OURS, "route_policy": "auto"}
+    steps = [{"connect": True}, {"say": {"type": "hello", **hi}}, {"hear": {"type": "hello"}}]
+    for path, reason in [("../a", "unsupported"), ("a", "route_policy")]:
+        item = {"id": "1", "kind": "file", "path": path, "size": 1}
+        steps += [
+            {"say": {"type": "offer", "transfer_id": reason, "items": [item]}},
+            {"hear": {"type": "decline", "reason": reason}},
+        ]
+    steps = [{"on": "a", **step} for step in steps]
+    play({"name": "route", "role": "acceptor", "setup": {}, "steps": steps}, tmp_path, v2=True)
+
+
+def test_the_sender_may_ask(tmp_path, monkeypatch):
+    """In one answer or in pages, and nobody else learns a thing (§9.5)."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            names = [f"{n}.txt" for n in range(9)]
+            for name in names:
+                (tmp_path / "src" / name).write_text(name)
+            assert (await both.check())["state"] == "unknown"
+            monkeypatch.setitem(hello.OURS, "max_items_per_page", 4)
+            assert set((await both.push(*names)).values()) == {"saved"}
+            before = tree(tmp_path / "in")
+            status = await both.check()
+            assert status["state"] == "ended" and len(status["items"]) == 9
+            assert {i["status"] for i in status["items"].values()} == {"saved"}
+            stranger = await Peer.open(tmp_path / "c")
+            assert await both.check(by=stranger) == {"state": "unknown", "items": {}}
+            await stranger.endpoint.close()
+            both.a.store.remove("deliveries", [both.b.id, "d"])
+            assert (await both.check())["state"] == "unknown"
+            assert tree(tmp_path / "in") == before
+
+    run(go())
+
+
+def test_a_delivery_that_runs_is_not_forgotten(tmp_path):
+    """A person may take minutes to answer a retry, and many others can come meanwhile."""
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            (tmp_path / "src" / "a.txt").write_text("a")
+            (tmp_path / "src" / "b.txt").write_text("b")
+            answer, asked = asyncio.Event(), []
+
+            async def only_a(offer):
+                return {i["id"] for i in offer["items"] if i["path"] == "a.txt"}
+
+            async def waits(offer):
+                asked.append(offer)
+                await answer.wait()
+                return True
+
+            both.a.ask = only_a
+            assert await both.push("a.txt", "b.txt") == {"a.txt": "saved", "b.txt": "skipped"}
+            record = both.a.store.file("deliveries", [both.b.id, "d"])
+            os.utime(record, (1, 1))
+            both.a.ask = waits
+            retry = asyncio.create_task(both.push("a.txt", "b.txt"))
+            await until(lambda: asked)
+            assert (await send.check(both.b, both.link, "d"))["state"] == "active"
+            for n in range(500):
+                file = both.a.store.file("deliveries", ["other", str(n)])
+                file.write_text("{}")
+            both.a._remember("other", "last", "", {})
+            assert record.exists()
+            answer.set()
+            assert set((await retry).values()) == {"saved"}
+            assert set(tree(tmp_path / "in")) == {"a.txt", "b.txt"}
+
+    run(go())
+
+
+def test_good_pages_count_though_a_later_one_is_broken():
+    def page(n, **wrong):
+        head = {"type": "delivery_status", "delivery_id": "d", "state": "ended"}
+        head |= {"snapshot_blake3": "00" * 32, "total_pages": 3, "page_index": n}
+        return head | {"items": [{"id": str(n), "status": "saved"}]} | wrong
+
+    class Says:
+        def __init__(self, *pages):
+            self.pages = list(pages)
+
+        async def hear(self, within):
+            if not self.pages:
+                raise Lost
+            return self.pages.pop(0)
+
+    async def go():
+        for pages in [page(0), page(1)], [page(0), page(1), page(2, total_pages=4)]:
+            assert await send.statuses(Says(*pages), "d") == [page(0), page(1)]
+        with pytest.raises(Malformed):
+            await send.statuses(Says(page(1)), "d")
+
+    run(go())

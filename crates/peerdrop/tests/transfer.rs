@@ -15,8 +15,8 @@ use peerdrop::wire::{
     DataHeader, DeclineReason, FailReason, Item, ItemResult, Message, Offer, Status,
 };
 use peerdrop::{
-    Answer, Canceller, Destination, Event, Events, FetchOptions, FolderOptions, ItemWriter, Node,
-    SendEnd, SendOptions, SourceReader, from_paths, from_reader,
+    Answer, Canceller, Destination, Event, Events, FetchOptions, FolderOptions, Intent, ItemWriter,
+    Node, SendEnd, SendOptions, SourceReader, from_paths, from_reader,
 };
 use tokio::sync::watch;
 
@@ -375,6 +375,40 @@ async fn cancelling_stops_what_is_not_saved_and_keeps_what_is() {
     }
 }
 
+#[tokio::test]
+async fn a_cancel_that_comes_after_the_reset_it_caused_still_cancels() {
+    let mut receiver = Receiver::start(true).await;
+    let sender = node(None).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let whole = noise(1_000_000);
+    let mut raw = Raw::dial(&sender, &link).await;
+    raw.greet(&capability::ALL).await;
+    let items = vec![file("1", "big", Some(whole.len() as u64))];
+    raw.say(Message::Offer(offer("t1", "d", items))).await;
+    assert!(matches!(raw.hear().await, Some(Message::Accept { .. })));
+    let mut stream = raw.conn.open_uni().await.unwrap();
+    stream
+        .write_all(&stream_of("t1", "1", &whole, 0)[..300_000])
+        .await
+        .unwrap();
+    let inbox = receiver.host.inbox.clone();
+    until("the part is on disk", || !partials(&inbox).is_empty()).await;
+    // Streams have no order between them: the reset comes first (cancel rule 7).
+    stream.reset(0u32.into()).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let cancel = Message::Cancel {
+        transfer_id: "t1".into(),
+        reason: Some("user_cancelled".into()),
+    };
+    raw.say(cancel).await;
+    let Some(Message::Complete { items, .. }) = raw.hear().await else {
+        panic!("no results");
+    };
+    assert_eq!(items[0].status, Status::Cancelled, "{items:?}");
+    assert!(receiver.report().await.cancelled);
+    until("no partial stays", || partials(&inbox).is_empty()).await;
+}
+
 /// Saves nothing, and takes its last step only when it is let.
 struct Slow {
     reached: watch::Sender<bool>,
@@ -430,7 +464,7 @@ impl ItemWriter for SlowWriter {
         Box::pin(async { Ok(()) })
     }
 
-    fn commit(mut self: Box<Self>) -> BoxFuture<ItemResult> {
+    fn commit(mut self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
         Box::pin(async move {
             self.reached.send_replace(true);
             self.go.wait_for(|go| *go).await.unwrap();
@@ -618,6 +652,79 @@ async fn a_stream_reset_before_its_header_still_gets_a_result() {
         panic!("no results");
     };
     assert_eq!(items[0].reason, Some(FailReason::NotReceived));
+}
+
+/// Folders that turn into links while the bytes are on their way.
+#[tokio::test]
+async fn a_receiver_writes_nowhere_else_when_a_folder_is_swapped() {
+    use tokio::io::AsyncWriteExt;
+    let receiver = Receiver::start(true).await;
+    let inbox = receiver.host.inbox.clone();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(inbox.join("docs")).unwrap();
+    let sender = node(None).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let (mut pipe, reader) = tokio::io::duplex(1 << 16);
+    let mut item = from_reader("x", Box::pin(reader)).unwrap();
+    item.item.path = Some("docs/x".into());
+    let session = dial(&sender, &link).await;
+    let sending = tokio::spawn(session.send(vec![item], None, SendOptions::default()));
+    let bytes = noise(1_000_000);
+    pipe.write_all(&bytes[..500_000]).await.unwrap();
+    until("the file grows", || {
+        let files = partials(&inbox);
+        files
+            .iter()
+            .any(|f| f.metadata().is_ok_and(|m| m.len() > 0))
+    })
+    .await;
+    std::fs::rename(inbox.join("docs"), inbox.join("moved")).unwrap();
+    lead(&inbox.join("docs"), outside.path());
+    let place = inbox.join(".peerdrop-partial");
+    let swapped = std::fs::rename(&place, inbox.join("moved partials")).is_ok();
+    // Windows does not let go of a folder with an open file in it.
+    assert_eq!(swapped, cfg!(unix));
+    if swapped {
+        lead(&place, outside.path());
+    }
+    pipe.write_all(&bytes[500_000..]).await.unwrap();
+    drop(pipe);
+    let report = sending.await.unwrap().unwrap();
+    assert!(report.arrived(), "{report:?}");
+    assert!(std::fs::read(inbox.join("docs (2)/x")).unwrap() == bytes);
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_sender_reads_nothing_else_when_a_folder_is_swapped() {
+    let receiver = Receiver::start(true).await;
+    receiver.host.answer.send_replace(None);
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("a"), "secret").unwrap();
+    let trip = dir.path().join("trip");
+    std::fs::create_dir_all(trip.join("day")).unwrap();
+    std::fs::write(trip.join("day/a"), "public").unwrap();
+    std::fs::write(trip.join("b"), "public").unwrap();
+    let sender = node(None).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let items = from_paths(std::slice::from_ref(&trip)).unwrap().items;
+    let session = dial(&sender, &link).await;
+    let sending = tokio::spawn(session.send(items, None, SendOptions::default()));
+    until("the offer", || {
+        !receiver.host.offers.lock().unwrap().is_empty()
+    })
+    .await;
+    std::fs::rename(trip.join("day"), trip.join("old")).unwrap();
+    lead(&trip.join("day"), outside.path());
+    receiver.host.answer.send_replace(Some(Ok(())));
+    let report = sending.await.unwrap().unwrap();
+    let arrived = report.items.iter().map(|i| i.end == SendEnd::Saved);
+    assert_eq!(arrived.collect::<Vec<_>>(), [true, false], "{report:?}");
+    assert_eq!(
+        receiver.files(),
+        [("trip/b".to_owned(), b"public".to_vec())]
+    );
 }
 
 #[tokio::test]

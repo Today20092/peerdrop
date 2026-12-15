@@ -1,0 +1,255 @@
+//! `private_only` with relays and lookup services of its own (v2 §5.1).
+//! `scripts/route-capture.sh` checks on the wire that nothing else is called.
+
+#![allow(clippy::unwrap_used)]
+
+mod common;
+#[path = "common/private.rs"]
+mod servers;
+
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{Receiver, SOON, profile, until};
+use peerdrop::link::{Link, Mode};
+use peerdrop::v2::{PathKind, RoutePolicy};
+use peerdrop::{
+    ActivePath, Error, Event, Events, FolderOptions, Lookup, Node, NodeOptions, Private,
+    SendOptions, SendReport,
+};
+use servers::{Answer, PrivateServers};
+
+const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+async fn servers() -> PrivateServers {
+    PrivateServers::start(HERE, None).await
+}
+
+/// All that `servers` offers but DNS.
+fn list(servers: &PrivateServers) -> Private {
+    Private {
+        relays: vec![servers.relay.clone()],
+        lookup: vec![Lookup::Pkarr(servers.pkarr.clone())],
+        authorities: servers.certificate.clone().into_bytes(),
+    }
+}
+
+fn options(private: Private) -> NodeOptions {
+    NodeOptions {
+        internet: true,
+        route_policy: RoutePolicy::PrivateOnly,
+        private,
+        ..NodeOptions::default()
+    }
+}
+
+async fn node(private: Private) -> Node {
+    Node::start(options(private)).await.unwrap()
+}
+
+async fn receiver(private: Private) -> Receiver {
+    Receiver::as_peer(options(private), true, FolderOptions::default()).await
+}
+
+/// Sends one file, and says which ways it took.
+async fn send(from: &Node, link: &Link) -> Result<(SendReport, Vec<ActivePath>), Error> {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
+    let session = from.connect_v2(link, SOON, Some(&profile())).await?;
+    let items = peerdrop::v2::from_paths(&[dir.path().join("a.txt")]).unwrap();
+    let paths = Arc::new(Mutex::new(Vec::new()));
+    let seen = paths.clone();
+    let options = SendOptions {
+        events: Events::new(move |event| {
+            if let Event::Path(path) = event {
+                seen.lock().unwrap().push(path);
+            }
+        }),
+        ..SendOptions::default()
+    };
+    let report = session.send(items.items, None, options).await?;
+    assert!(report.arrived(), "{report:?}");
+    let paths = paths.lock().unwrap().clone();
+    Ok((report, paths))
+}
+
+fn bare(peer: &str) -> Link {
+    peerdrop::v2::link::parse(&format!("peerdrop://v2/{peer}")).unwrap()
+}
+
+#[tokio::test]
+async fn a_file_goes_by_the_private_relay_and_the_private_lookup() {
+    let servers = servers().await;
+    let mut receiver = receiver(list(&servers)).await;
+    let link = receiver.link(Mode::Push, None).await;
+    assert_eq!(link.relays, std::slice::from_ref(&servers.relay));
+    until("the receiver is known", || servers.published() > 0).await;
+    // Only its id is known, so it takes the lookup.
+    let (report, paths) = send(&node(list(&servers)).await, &bare(&link.peer))
+        .await
+        .unwrap();
+    assert_eq!(receiver.files(), [("a.txt".into(), b"hello".to_vec())]);
+    assert!(!paths.is_empty());
+    assert_eq!(report.path.as_ref(), paths.last());
+    let received = receiver.report().await;
+    assert!(received.path.is_some());
+
+    // The relay alone, as to a device behind a router: the way is told as it is.
+    let mut over = link.clone();
+    over.addrs.clear();
+    let before = servers.relayed();
+    let mut private = list(&servers);
+    private.lookup.clear();
+    let (_, paths) = send(&node(private).await, &over).await.unwrap();
+    assert_eq!(paths[0], ActivePath::Relay(servers.relay.clone()));
+    assert!(servers.relayed() > before);
+}
+
+#[tokio::test]
+async fn a_relay_on_the_list_counts_as_private_and_both_sides_agree() {
+    let servers = servers().await;
+    let receiver = receiver(list(&servers)).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let sender = node(list(&servers)).await;
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    let routes = session.negotiated().routes();
+    assert!(routes.payload_on(PathKind::PrivateRelay));
+    assert!(!routes.payload_on(PathKind::PublicRelay));
+}
+
+#[tokio::test]
+async fn a_relay_that_is_not_listed_is_not_called() {
+    let (mine, theirs) = (servers().await, servers().await);
+    let receiver = receiver(list(&theirs)).await;
+    let mut link = receiver.link(Mode::Push, None).await;
+    assert_eq!(link.relays, std::slice::from_ref(&theirs.relay));
+    link.addrs.clear();
+    let mut private = list(&mine);
+    // Trusted, so that a call would go through.
+    private.authorities = theirs.certificate.clone().into_bytes();
+    private.lookup.clear();
+    let sender = node(private.clone()).await;
+    let refused = sender.connect_v2(&link, SOON, None).await.err().unwrap();
+    assert!(matches!(refused, Error::NoRoute(_)), "{refused}");
+
+    // Nor one that a lookup names, also if the link has none.
+    until("the receiver is known", || theirs.published() > 0).await;
+    private.lookup = vec![Lookup::Dns {
+        server: theirs.dns,
+        domain: Some("p2p.example".into()),
+    }];
+    let id: iroh::EndpointId = link.peer.parse().unwrap();
+    let name = format!("_iroh.{}.p2p.example", id.to_z32());
+    let text = Answer::Texts(vec![format!("relay={}", theirs.relay)]);
+    theirs.names.lock().unwrap().insert(name.clone(), text);
+    let before = theirs.relayed();
+    let sender = node(private.clone()).await;
+    let by_id = bare(&link.peer);
+    let failed = sender.connect_v2(&by_id, Duration::from_secs(3), None);
+    assert!(failed.await.is_err());
+    assert!(theirs.asked.lock().unwrap().contains(&name));
+    assert_eq!(theirs.relayed(), before);
+
+    // It was the list: with that relay on it, the same lookup leads there.
+    private.relays.push(theirs.relay.clone());
+    let sender = node(private).await;
+    let session = sender.connect_v2(&by_id, SOON, None).await;
+    session.unwrap();
+}
+
+#[tokio::test]
+async fn an_unreachable_private_relay_ends_the_transfer() {
+    let servers = servers().await;
+    let receiver = receiver(list(&servers)).await;
+    let mut link = receiver.link(Mode::Push, None).await;
+    link.addrs.clear();
+    let mut private = list(&servers);
+    private.lookup.clear();
+    let sender = node(private).await;
+    servers.stop_relay().await;
+    // Nothing will answer, so the waits need not be real.
+    tokio::time::pause();
+    // QUIC gives up after 30 s. The reason is the same before and after that.
+    for within in [3, 60] {
+        let failed = sender.connect_v2(&link, Duration::from_secs(within), None);
+        let failed = failed.await.err().unwrap();
+        assert!(matches!(failed, Error::NoRoute(_)), "{failed}");
+    }
+}
+
+#[tokio::test]
+async fn a_name_is_asked_of_the_private_dns_server_only() {
+    let servers = servers().await;
+    let receiver = receiver(Private::default()).await;
+    let sockets = receiver.node.endpoint().bound_sockets();
+    let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+    let mut link = bare(&receiver.node.id());
+    link.hosts = vec![format!("nas.example:{port}")];
+    let found = Answer::Address([127, 0, 0, 1]);
+    servers
+        .names
+        .lock()
+        .unwrap()
+        .insert("nas.example".into(), found);
+    let dns = Private {
+        lookup: vec![format!("dns://{}", servers.dns).parse().unwrap()],
+        ..Private::default()
+    };
+    send(&node(dns).await, &link).await.unwrap();
+    assert!(
+        servers
+            .asked
+            .lock()
+            .unwrap()
+            .contains(&"nas.example".into())
+    );
+    // Without such a server nobody is asked, as the system's DNS is public.
+    let sender = node(Private::default()).await;
+    let failed = sender.connect_v2(&link, SOON, None).await.err().unwrap();
+    assert!(matches!(failed, Error::NoRoute(_)), "{failed}");
+}
+
+#[tokio::test]
+async fn a_list_that_would_not_be_kept_to_is_refused() {
+    let private = Private {
+        relays: vec!["https://relay.example".into()],
+        ..Private::default()
+    };
+    let refused = async |options| {
+        let error = Node::start(options).await.err().unwrap();
+        assert!(matches!(error, Error::Invalid(_)), "{error}");
+    };
+    for route_policy in [
+        RoutePolicy::Auto,
+        RoutePolicy::DirectOnly,
+        RoutePolicy::LocalOnly,
+    ] {
+        let options = options(private.clone());
+        refused(NodeOptions {
+            route_policy,
+            ..options
+        })
+        .await;
+    }
+    let offline = options(private.clone());
+    refused(NodeOptions {
+        internet: false,
+        ..offline
+    })
+    .await;
+    for relay in ["http://relay.example", "relay.example", ""] {
+        let relays = vec![relay.into()];
+        refused(options(Private {
+            relays,
+            ..Private::default()
+        }))
+        .await;
+    }
+    let authorities = b"not a certificate".to_vec();
+    refused(options(Private {
+        authorities,
+        ..private
+    }))
+    .await;
+}

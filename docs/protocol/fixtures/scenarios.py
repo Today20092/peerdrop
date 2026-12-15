@@ -11,6 +11,7 @@ docs/protocol/conformance.md says what each step means.
 import json
 import pathlib
 
+FOLDER = pathlib.Path(__file__).parent
 ALL = ["text", "resume", "fetch", "token", "delivery"]
 TEXT = {"text": "hello"}
 BIG = {"pattern": 300_000}
@@ -48,8 +49,9 @@ def hear(type, on="a", **fields):
     return {"on": on, "hear": {"type": type, **fields}}
 
 
-def closed(on="a"):
-    return {"on": on, "closed": True}
+def closed(on="a", code=True):
+    """The end of the control stream. Over v2, `code` is what the connection closed with."""
+    return {"on": on, "closed": code}
 
 
 def hang_up(on="a"):
@@ -542,14 +544,19 @@ initiator(
     say("offer", protocol=1, transfer_id="t2", delivery_id="d2", items=[A]), {"on": "a", "refused": True}, {"files": {}}, tokens=PULL,
 )
 
-out = pathlib.Path(__file__).with_name("scenarios.json")
-names = [s["name"] for s in scenarios]
-assert len(set(names)) == len(names)
-lines = []
-for s in scenarios:
-    head = json.dumps({k: v for k, v in s.items() if k != "steps"}, ensure_ascii=False)[1:-1]
-    steps = ",\n   ".join(json.dumps(step, ensure_ascii=False) for step in s["steps"])
-    lines.append(f"  {{{head}, \"steps\": [\n   {steps}]}}")
-about = "Conversations with a PeerDrop peer. docs/protocol/conformance.md explains the steps. Made by scenarios.py."
-out.write_text('{"about": ' + json.dumps(about) + ', "scenarios": [\n' + ",\n".join(lines) + "\n]}\n", encoding="utf-8", newline="\n")
-print(len(scenarios), "scenarios")
+
+def write(name, scenarios, about):
+    names = [s["name"] for s in scenarios]
+    assert len(set(names)) == len(names)
+    lines = []
+    for s in scenarios:
+        head = json.dumps({k: v for k, v in s.items() if k != "steps"}, ensure_ascii=False)[1:-1]
+        steps = ",\n   ".join(json.dumps(step, ensure_ascii=False) for step in s["steps"])
+        lines.append(f"  {{{head}, \"steps\": [\n   {steps}]}}")
+    text = '{"about": ' + json.dumps(about) + ', "scenarios": [\n' + ",\n".join(lines) + "\n]}\n"
+    (FOLDER / name).write_text(text, encoding="utf-8", newline="\n")
+    print(len(scenarios), "scenarios")
+
+
+if __name__ == "__main__":
+    write("scenarios.json", scenarios, "Conversations with a PeerDrop peer. docs/protocol/conformance.md explains the steps. Made by scenarios.py.")

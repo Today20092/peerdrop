@@ -1,0 +1,276 @@
+"""Meeting by spoken code (§11.2): the shared vectors, who gets in, and what a stranger can learn."""
+
+import asyncio
+import json
+import time
+
+import pytest
+from blake3 import blake3
+from peerdrop_py import nearby, rules
+from peerdrop_py.rules import Malformed
+from peerdrop_py.v2 import capability, frames, hello, meet, messages, pake, persistent
+from peerdrop_py.v2.code import WORDS, Code, Codes, parse
+from peerdrop_py.v2.negotiated import greet
+from peerdrop_py.v2.send import push
+from peerdrop_py.v2.session import Control
+from peerdrop_kit.script import on_the_lan
+from test_fixtures import FOLDER, cases
+from test_peer import Pair, run
+
+ALL = json.loads((FOLDER / "spake2-v2.json").read_text("utf-8"))
+FOR = capability.X_SHORT_CODE
+OURS = hello.frame_limits(hello.OURS)
+BASE = bytes.fromhex("58" + "66" * 31)  # a good point
+
+
+def unhex(case, *names):
+    return [bytes.fromhex(case[n]) for n in names]
+
+
+# --- the vectors ---
+
+
+def test_key_schedule_of_rfc_9382():
+    for case in ALL["rfc9382"]["cases"]:
+        parts = unhex(case, "share_a", "share_b", "k", "w")
+        got = pake.schedule(case["a"].encode(), case["b"].encode(), *parts, b"")
+        assert list(got) == unhex(case, "ke", "confirm_a", "confirm_b")
+
+
+def test_points_of_rfc_9588():
+    reduced = pake.curve.crypto_core_ed25519_scalar_reduce
+    for case in ALL["rfc9588"]["cases"]:
+        w, x, y = (reduced(v + bytes(32)) for v in unhex(case, "w", "x", "y"))
+        a, b = pake.Exchange(True, w, x), pake.Exchange(False, w, y)
+        assert [a.share, b.share] == unhex(case, "share_a", "share_b")
+        assert a._shared(b.share) == b._shared(a.share) == bytes.fromhex(case["k"])
+
+
+@cases(ALL["meetings"]["cases"])
+def test_meetings(case):
+    w = pake.password(case["extension"], case["code"])
+    assert w[::-1].hex() == case["w_big_endian"]
+    x, y = unhex(case, "x_little_endian", "y_little_endian")
+    a, b = pake.Exchange(True, w, x), pake.Exchange(False, w, y)
+    assert [a.share, b.share] == unhex(case, "share_a", "share_b")
+    ids = case["initiator"], case["acceptor"]
+    a, b = a.finish(b.share, *ids), b.finish(a.share, *ids)
+    assert [a.proof, b.proof] == unhex(case, "confirm_a", "confirm_b")
+    assert a.confirm(b.proof) == b.confirm(a.proof) == case["number"]
+    assert a.confirm(a.proof) is None
+
+
+def test_bad_points():
+    exchange = pake.Exchange(True, pake.password(FOR, "x"))
+    for case in ALL["bad_shares"]["cases"]:
+        assert exchange.finish(bytes.fromhex(case["share"]), "a", "b") is None, case["name"]
+    case = ALL["cancels"]
+    w = pake.password(case["extension"], case["code"])
+    from_a, from_b = unhex(case, "from_initiator", "from_acceptor")
+    assert pake.Exchange(True, w).finish(from_b, "a", "b") is None
+    assert pake.Exchange(False, w).finish(from_a, "a", "b") is None
+
+
+@cases(ALL["numbers"]["cases"])
+def test_numbers(case):
+    ke = bytes.fromhex(case["ke"])
+    assert pake.number(ke, case["one"], case["other"]) == case["number"]
+    assert pake.number(ke, case["other"], case["one"]) == case["number"]
+
+
+def test_codes_as_people_type_them():
+    codes = ALL["codes"]
+    assert blake3("\n".join(WORDS).encode()).hexdigest() == codes["words_blake3"]
+    for case in codes["good"]:
+        assert parse(case["typed"]) == Code(case["slot"], case["code"])
+    for typed in codes["bad"]:
+        with pytest.raises(ValueError):
+            parse(typed)
+    assert "able" not in repr(parse("1-able-able-able"))
+
+
+def test_messages():
+    def read(message):
+        return messages.decode(json.dumps(message).encode(), OURS)
+
+    for case in ALL["messages"]["valid"]:
+        assert read(case["message"])["type"] == case["message"]["type"]
+    for case in ALL["messages"]["malformed"]:
+        with pytest.raises(Malformed):
+            read(case["message"])
+
+
+# --- the records ---
+
+
+def test_lockout_and_restarts(tmp_path):
+    burnt = Codes(tmp_path).open(FOR, 60)
+    assert all(Codes(tmp_path).admit(burnt.slot) for _ in range(3))
+    assert Codes(tmp_path).admit(burnt.slot) is None
+    used = Codes(tmp_path).open(FOR, 60)
+    admitted = Codes(tmp_path).admit(used.slot)
+    assert admitted.password == pake.password(FOR, used.text)
+    assert Codes(tmp_path).redeem(admitted) and not Codes(tmp_path).redeem(admitted)
+    assert Codes(tmp_path).admit(used.slot) is None
+    expired = Codes(tmp_path).open(FOR, 0)
+    assert Codes(tmp_path).admit(expired.slot) is None
+    late = Codes(tmp_path).open(FOR, 0.5)
+    admitted = Codes(tmp_path).admit(late.slot)
+    time.sleep(0.6)
+    assert admitted and not Codes(tmp_path).redeem(admitted)
+
+
+def test_occupied_slots(tmp_path):
+    codes, others = Codes(tmp_path), set(range(1, 1000)) - {7}
+    assert codes.open(FOR, 60, others).slot == 7
+    for _ in range(3):
+        codes.admit(7)
+    with pytest.raises(ValueError):
+        codes.open(FOR, 60, others)
+
+
+def test_a_joiner_stops(tmp_path):
+    one, other = bytes(32), bytes(31) + b"\1"
+    assert [Codes(tmp_path).may_try(one) for _ in range(4)] == [True, True, True, False]
+    assert Codes(tmp_path).may_try(other)
+    Codes(tmp_path).tried_enough(other)
+    assert not Codes(tmp_path).may_try(other)
+
+
+# --- over a connection ---
+
+
+def without_a_token(peer):
+    """A link that a stranger on this network might have."""
+    return rules.Link(peer.id, "push", [], on_the_lan(peer.endpoint), None)
+
+
+class Meeting(Pair):
+    async def __aenter__(self):
+        await super().__aenter__()
+
+        async def yes(_):
+            return True
+
+        self.a.inbox, self.a.ask, self.a.short_code = self.home / "in", yes, True
+        self.link = without_a_token(self.a)
+        return self
+
+    async def raw(self, *said):
+        """What the listening peer answers a fresh connection that says this."""
+        conn = await self.b._connect(self.link, frames.ALPN)
+        control, heard = Control(await conn.open_bi()), []
+        for message in said:
+            await control.say(message)
+            try:
+                heard.append(await control.hear(10))
+            except rules.Lost:
+                heard.append(None)
+                break
+        control.drop()
+        conn.close(0, b"")
+        return heard
+
+
+def test_one_transfer_by_code(tmp_path):
+    async def go():
+        async with Meeting(tmp_path) as p:
+            code = p.a.codes.open(FOR, 60)
+            wrong = parse(f"{code.slot}-able-able-able")
+            out = await push(p.b, p.link, text="hi", code=wrong)
+            assert out["declined"] == "unauthorized" and "number" not in out
+            out = await push(p.b, p.link, text="hi", code=parse(code.text.upper().replace("-", " ")))
+            assert [i["status"] for i in out["items"]] == ["saved"]
+            met = next(e for e in p.events if e["event"] == "met")
+            assert met["number"] == out["number"]
+            p.b.codes.tried_enough = p.b.codes.may_try = lambda w: True
+            again = await push(p.b, p.link, text="hi", code=code)
+            assert again["declined"] == "unauthorized"
+            assert (await push(p.b, p.link, text="hi"))["declined"] == "unauthorized"
+            assert len(list((tmp_path / "in").iterdir())) == 1
+            p.a.short_code = False
+            off = await push(p.b, p.link, text="hi", code=code)
+            assert FOR in off["error"]
+
+    run(go())
+
+
+def test_a_code_lets_a_kept_session_send_once(tmp_path):
+    """Only the first offer of a session that met by code was invited (§11.2)."""
+
+    async def go():
+        async with Meeting(tmp_path) as p:
+            code = p.a.codes.open(FOR, 60)
+            w = await asyncio.to_thread(pake.password, FOR, code.text)
+            conn = await p.b._connect(p.link, frames.ALPN)
+            control = Control(await conn.open_bi())
+            negotiated = await greet(conn, control, meet.greeting(hello.ours()))
+            await meet.join(control, p.b.codes, p.b.id, negotiated.peer_id, code, w)
+            control.greeted(negotiated)
+            session = persistent.Session(p.b, conn, control, negotiated, True, takes=False)
+            session.start()
+            ends = []
+            for _ in range(2):
+                out = await session.push(text="hi")
+                ends.append(out.get("declined") or out["items"][0]["status"])
+            await session.end()
+            assert ends == ["saved", "unauthorized"]
+
+    run(go())
+
+
+def test_nobody_is_named_and_three_guesses_are_all(tmp_path):
+    async def go():
+        async with Meeting(tmp_path) as p:
+            code = p.a.codes.open(FOR, 60)
+            hi = meet.greeting(hello.ours())
+            share = {"type": "x-pake-share", "slot": code.slot, "share": BASE.hex()}
+            guess = {"type": "x-pake-confirm", "mac": "00" * 32}
+            many = await asyncio.gather(*(p.raw(hi, share, guess) for _ in range(8)))
+            kinds = [[m and m["type"] for m in heard] for heard in many]
+            assert kinds.count(["hello", "x-pake-share", "decline"]) == 3, kinds
+            labels = {"app", "app_version", "device_name", "device_kind"}
+            assert not [m for heard in many for m in heard if m and labels & m.keys()]
+            declined = await push(p.b, p.link, text="hi", code=code)
+            assert declined["declined"] == "unauthorized"
+
+    run(go())
+
+
+def test_a_joiner_names_nobody(tmp_path):
+    async def go():
+        async with Meeting(tmp_path) as p:
+            heard = []
+
+            async def false_host(self, conn):
+                control = Control(await conn.accept_bi())
+                heard.append(await control.hear(10))
+                await control.say(meet.greeting(hello.ours()))
+                heard.append(await control.hear(10))
+                await control.say({"type": "x-pake-share", "share": BASE.hex()})
+                heard.append(await control.hear(10))
+                await control.say({"type": "x-pake-confirm", "mac": "00" * 32})
+                await conn.closed()
+
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr("peerdrop_py.peer.receive_v2.serve", false_host)
+                out = await push(p.b, p.link, text="hi", code=parse("1-able-able-able"))
+            assert "broken protocol" in out["error"]
+            assert [m["type"] for m in heard] == ["hello", "x-pake-share", "x-pake-confirm"]
+            assert set(heard[0]) == {"type", "protocol", "capabilities", "limits", "route_policy", "challenge"}
+            assert set(heard[1]) | set(heard[2]) == {"type", "slot", "share", "mac"}
+
+    run(go())
+
+
+def test_finding_a_slot(tmp_path):
+    async def go():
+        async with Meeting(tmp_path) as p:
+            async with nearby.showing(p.a, 417):
+                link = await nearby.find_slot(p.b.id, 417, 15)
+                assert link.peer == p.a.id
+                async with nearby.showing(p.b, 417):
+                    with pytest.raises(ValueError, match="two devices"):
+                        await nearby.find_slot("00" * 32, 417, 15)
+
+    run(go())

@@ -1,61 +1,158 @@
 //! A PeerDrop peer on its own iroh endpoint (spec §4): for programs that
 //! don't have one already.
 
-use std::net::SocketAddr;
-use std::sync::Arc;
-use std::time::Duration;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use iroh::endpoint::{QuicTransportConfig, presets};
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey};
-use noq_proto::congestion::Bbr3Config;
+use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
+use iroh::endpoint::{
+    BindOpts, Builder, ConnectError, ConnectingError, Connection, ConnectionError, IncomingAddr,
+    PortmapperConfig, presets,
+};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
+use n0_future::{StreamExt, join_all};
+use tokio::sync::oneshot;
 
 use crate::ALPN;
-use crate::client::Session;
+use crate::client::{Probed, Session};
 use crate::control::Error;
+use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
-use crate::serve::{Host, Server};
+use crate::private::Private;
+use crate::serve::{Host, Server, came_from, surplus};
+use crate::state::{State, lock};
 use crate::token::Secret;
+use crate::v2::route::{self, Ours};
+use crate::v2::{self, RoutePolicy};
+use crate::wire::Profile;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct NodeOptions {
     /// This peer's identity. Keep it to ask about or retry a delivery later.
     /// `None` makes a new one.
     pub key: Option<[u8; 32]>,
     /// Uses n0's public relays and lookup, so peers on other networks reach
-    /// each other. Without it only the addresses in a link are tried.
+    /// each other. Without it only the addresses in a link are tried. The
+    /// route policy limits it: `direct_only` leaves the lookup of addresses,
+    /// `local_only` leaves nothing, and `private_only` what is in `private`.
     pub internet: bool,
+    /// Which paths this peer allows, over v1 too. It holds before the endpoint
+    /// exists, so another policy takes another node (v2 §5.1).
+    ///
+    /// `direct_only` has no relay, also none to find a way through two routers
+    /// that hide their devices. `local_only` uses the networks that this device
+    /// is on when the node starts: on others, start it again. [`Node::moved`]
+    /// says when.
+    pub route_policy: RoutePolicy,
+    /// The relays and lookup services for `private_only`. Any other policy
+    /// would use public ones beside them, so it refuses a list.
+    pub private: Private,
     /// The UDP port to listen on; `None` takes any.
     pub port: Option<u16>,
+}
+
+/// Without the key, which is a secret.
+impl std::fmt::Debug for NodeOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeOptions")
+            .field("internet", &self.internet)
+            .field("route_policy", &self.route_policy)
+            .field("private", &self.private)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
+}
+
+impl NodeOptions {
+    /// Whether a node can start with these and keep to them. [`Node::start`]
+    /// checks it too.
+    pub fn check(&self) -> Result<(), Error> {
+        let keeps = self.internet && self.route_policy == RoutePolicy::PrivateOnly;
+        if !keeps && !self.private.is_empty() {
+            return Err(Error::Invalid(
+                "a list of relays and lookup services takes the route policy `private_only`, \
+                 and can't go with only the addresses in a link"
+                    .into(),
+            ));
+        }
+        self.private.relays()?;
+        self.private.certificates()?;
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct Node {
     endpoint: Endpoint,
     internet: bool,
+    route: Ours,
+    /// The only networks that its sockets are on, under `local_only`.
+    lan: Option<Lan>,
+    /// Ends with the last clone of this node.
+    #[cfg(target_os = "linux")]
+    pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
 }
 
 impl Node {
     pub async fn start(options: NodeOptions) -> Result<Self, Error> {
         let key = options.key.map(|key| SecretKey::from_bytes(&key));
-        let mut builder = if options.internet {
-            Endpoint::builder(presets::N0)
-        } else {
+        let policy = options.route_policy;
+        options.check()?;
+        let private = &options.private;
+        let private_only = policy == RoutePolicy::PrivateOnly;
+        let relays = private.relays()?;
+        let relayless = !options.internet
+            || match policy {
+                RoutePolicy::Auto => false,
+                RoutePolicy::PrivateOnly => relays.is_empty(),
+                RoutePolicy::DirectOnly | RoutePolicy::LocalOnly => true,
+            };
+        // Built up from nothing, so that what a policy forbids was never there.
+        let mut builder = if relayless || private_only {
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
+        } else {
+            Endpoint::builder(presets::N0)
+        };
+        if private_only {
+            builder = private.apply(builder, &relays)?;
         }
-        .secret_key(key.unwrap_or_else(SecretKey::generate))
-        .transport_config(transport())
-        .alpns(vec![ALPN.to_vec()]);
-        if let Some(port) = options.port {
+        if options.internet && policy == RoutePolicy::DirectOnly {
+            // It asks, and does not publish its own IP addresses there: a link
+            // has them.
+            builder = builder
+                .address_lookup(PkarrResolver::n0_dns())
+                .address_lookup(DnsAddressLookup::n0_dns());
+        }
+        builder = builder
+            .secret_key(key.unwrap_or_else(SecretKey::generate))
+            .transport_config(v2::transport())
+            .alpns(vec![v2::ALPN.to_vec(), ALPN.to_vec()]);
+        let lan = (policy == RoutePolicy::LocalOnly).then(|| Lan::now().bindable());
+        if let Some(lan) = &lan {
+            builder = on_the_lan(builder, lan, options.port.unwrap_or(0))?;
+        } else if let Some(port) = options.port {
             let any = SocketAddr::from(([0, 0, 0, 0], port));
             builder = builder
                 .clear_ip_transports()
                 .bind_addr(any)
                 .map_err(Error::connection)?;
         }
+        let endpoint = builder.bind().await.map_err(Error::connection)?;
+        private.look_up(&endpoint, &relays)?;
         Ok(Self {
-            endpoint: builder.bind().await.map_err(Error::connection)?,
+            #[cfg(target_os = "linux")]
+            pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
+            lan,
+            endpoint,
             internet: options.internet,
+            route: Ours {
+                policy,
+                relayless,
+                relays,
+                dns: private.has_dns(),
+            },
         })
     }
 
@@ -69,25 +166,172 @@ impl Node {
         &self.endpoint
     }
 
+    /// Whether this device has other local networks than when this node
+    /// started, so that only a new node can use them. Only under `local_only`:
+    /// any other node follows by itself.
+    #[must_use]
+    pub fn has_moved(&self) -> bool {
+        let lan = self.lan.as_ref();
+        lan.is_some_and(|lan| Lan::now().bindable() != *lan)
+    }
+
+    /// Resolves once this node [has moved](Self::has_moved). Give a new one the
+    /// same key and the same [`State`], and let what still runs on this one end
+    /// first.
+    pub async fn moved(&self) {
+        while !self.has_moved() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+
     /// A link to this peer as it can be reached now (§4.3).
     pub async fn link(&self, mode: Mode, token: Option<Secret>) -> Link {
-        if self.internet {
+        if !self.route.relayless {
             // Offline it works with the addresses alone.
             let online = self.endpoint.online();
             let _ = tokio::time::timeout(Duration::from_secs(10), online).await;
         }
         let addr = self.endpoint.addr();
+        let mut addrs: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
+        // Only good on this device, so it goes if there is another.
+        if addrs.iter().any(|addr| !addr.ip().is_loopback()) {
+            addrs.retain(|addr| !addr.ip().is_loopback());
+        }
         Link {
             peer: self.id(),
             mode,
             relays: addr.relay_urls().map(ToString::to_string).collect(),
-            addrs: addr.ip_addrs().copied().collect(),
+            addrs,
+            hosts: Vec::new(),
             token,
         }
     }
 
     /// Connects to the peer behind `link`.
     pub async fn connect(&self, link: &Link, within: Duration) -> Result<Session, Error> {
+        let conn = self.dial(link, within, ALPN).await?;
+        Session::open(conn, self.id()).await
+    }
+
+    /// [`connect`](Self::connect) over PeerDrop v2, and greets as `profile`,
+    /// or without any label if that is `None`.
+    /// A peer that speaks only v1 can't be reached this way.
+    pub async fn connect_v2(
+        &self,
+        link: &Link,
+        within: Duration,
+        profile: Option<&Profile>,
+    ) -> Result<v2::Session, Error> {
+        let conn = self.dial_v2(link, within).await?;
+        v2::Session::open_on(conn, self.id(), profile, self.route.clone()).await
+    }
+
+    async fn dial_v2(&self, link: &Link, within: Duration) -> Result<Connection, Error> {
+        let start = Instant::now();
+        // Before any name is looked up. `dial` checks what the names gave.
+        let names = v2::link::allowed_by(link, self.routes(), &self.route).hosts;
+        let mut link = link.clone();
+        link.addrs
+            .extend(self.resolve(&names, LOOKUP.min(within / 2)).await);
+        let left = within.saturating_sub(start.elapsed());
+        self.dial(&link, left, v2::ALPN).await
+    }
+
+    /// Connects to the peer that showed or said `code`, and proves to it that
+    /// this one knows it (v2 §11.2). [`Nearby::find_slot`] finds its `link`.
+    ///
+    /// Experimental: the cryptography has had no outside review. Use it only
+    /// where a person turned it on.
+    pub async fn connect_by_code(
+        &self,
+        link: &Link,
+        within: Duration,
+        state: &State,
+        code: &v2::Code,
+    ) -> Result<v2::Session, Error> {
+        let conn = self.dial_v2(link, within).await?;
+        v2::Session::open_by_code(conn, &self.id(), state, code, self.route.clone()).await
+    }
+
+    /// Asks who is behind `link`, over PeerDrop v2, without starting anything
+    /// (v2 §10.2). `None`: it hides. What it says of itself proves nothing.
+    pub async fn probe_v2(&self, link: &Link, within: Duration) -> Result<Option<Probed>, Error> {
+        v2::probe(&self.dial(link, within, v2::ALPN).await?).await
+    }
+
+    /// Starts to pair with the peer behind `link` (v2 §11.3): with the `code`
+    /// that it shows, or without one if this person scanned `link` from its
+    /// screen. A link that came in another way proves nobody.
+    ///
+    /// Experimental: the cryptography of the code has had no outside review.
+    /// Use it only where a person turned it on.
+    pub async fn pair(
+        &self,
+        link: &Link,
+        within: Duration,
+        state: &State,
+        code: Option<&v2::Code>,
+    ) -> Result<v2::Pairing, Error> {
+        let conn = self.dial_v2(link, within).await?;
+        v2::Pairing::open(conn, &self.id(), link, state, code, self.route.clone()).await
+    }
+
+    /// Asks a paired peer who it is now. It answers also when it hides from
+    /// everyone else.
+    pub async fn probe_paired(
+        &self,
+        state: &State,
+        peer: &str,
+        within: Duration,
+    ) -> Result<Option<Probed>, Error> {
+        self.probe_v2(&trusted(state, peer)?.1, within).await
+    }
+
+    /// Connects to a paired peer, by its id and where it was last. What is sent
+    /// stops when the peer is unpaired.
+    pub async fn connect_paired(
+        &self,
+        state: &Arc<State>,
+        peer: &str,
+        within: Duration,
+        profile: &Profile,
+    ) -> Result<v2::Session, Error> {
+        let (paired, link) = trusted(state, peer)?;
+        let session = self.connect_v2(&link, within, Some(profile)).await?;
+        Ok(session.with_trust(state, paired))
+    }
+
+    /// What this peer may use to reach another (§5.1 of v2).
+    fn routes(&self) -> v2::Permissions {
+        let mut routes = self.route.policy.permissions();
+        if !self.internet {
+            routes.public_lookup = v2::Services::None;
+        }
+        if self.route.relayless {
+            routes.signaling_relay = v2::Services::None;
+            routes.payload_relay = v2::Services::None;
+        }
+        routes
+    }
+
+    /// The addresses behind `hosts`. One that is not found is left out.
+    async fn resolve(&self, hosts: &[String], within: Duration) -> Vec<SocketAddr> {
+        let lookups = hosts.iter().take(MOST_NAMES).map(|host| async move {
+            if self.route.policy == RoutePolicy::PrivateOnly {
+                let (name, port) = host.rsplit_once(':')?;
+                let port = port.parse().ok()?;
+                let dns = self.endpoint.dns_resolver().ok()?;
+                let found = dns.lookup_ipv4_ipv6(name, within).await.ok()?;
+                return Some(found.map(|ip| SocketAddr::new(ip, port)).collect());
+            }
+            let found = tokio::time::timeout(within, tokio::net::lookup_host(host)).await;
+            found.ok()?.ok().map(Vec::from_iter)
+        });
+        let found = join_all(lookups).await;
+        found.into_iter().flatten().flatten().collect()
+    }
+
+    async fn dial(&self, link: &Link, within: Duration, alpn: &[u8]) -> Result<Connection, Error> {
         let damaged = |_| Error::Invalid("that link is damaged".into());
         let id: EndpointId = link.peer.parse().map_err(damaged)?;
         let mut addr = EndpointAddr::new(id);
@@ -95,34 +339,107 @@ impl Node {
             let relay = relay
                 .parse()
                 .map_err(|_| Error::Invalid("that link is damaged".into()))?;
-            addr = addr.with_relay_url(relay);
+            if self.route.dials(&relay) {
+                addr = addr.with_relay_url(relay);
+            }
         }
+        let policy = self.route.policy;
+        let (lan, local_only) = (Lan::now(), policy == RoutePolicy::LocalOnly);
         for ip in &link.addrs {
-            addr = addr.with_ip_addr(*ip);
+            if !local_only || lan.holds(ip) {
+                let dialled = lan.dialled(*ip).into_iter();
+                addr.addrs.extend(dialled.map(TransportAddr::Ip));
+            }
         }
-        let connecting = self.endpoint.connect(addr, ALPN);
-        let conn = tokio::time::timeout(within, connecting)
-            .await
-            .map_err(|_| Error::Timeout)?
-            .map_err(Error::connection)?;
-        Session::open(conn, self.id()).await
+        if local_only && addr.is_empty() && !(link.addrs.is_empty() && link.relays.is_empty()) {
+            return Err(Error::NoRoute(
+                "`local_only` stays on this network, and the other device is not on it",
+            ));
+        }
+        // Nothing of the link is left, so what fails is at most the lookup.
+        let nowhere = policy == RoutePolicy::PrivateOnly && addr.is_empty();
+        let connecting = self.endpoint.connect(addr, alpn);
+        let conn = match tokio::time::timeout(within, connecting).await {
+            Ok(Ok(conn)) => conn,
+            Ok(Err(error)) if !nowhere && !unanswered(&error) => {
+                return Err(Error::connection(error));
+            }
+            _ => {
+                return Err(match policy {
+                    RoutePolicy::DirectOnly => Error::NoRoute(
+                        "`direct_only` uses no relay, and the other device did not answer \
+                         directly. Two devices behind routers need the same network, IPv6 or a \
+                         forwarded port",
+                    ),
+                    RoutePolicy::PrivateOnly => NOT_BY_THE_LIST,
+                    _ => Error::Timeout,
+                });
+            }
+        };
+        self.stay_local(&conn);
+        Ok(conn)
+    }
+
+    /// Under `local_only`, ends `conn` when the other peer brings it to a path
+    /// that leaves the local network. This peer never opens one, but it would
+    /// answer on one.
+    fn stay_local(&self, conn: &Connection) {
+        if self.route.policy != RoutePolicy::LocalOnly {
+            return;
+        }
+        let mut events = conn.path_events();
+        // It must not keep the connection open.
+        let conn = conn.weak_handle();
+        let ours = self.route.clone();
+        tokio::spawn(async move {
+            while let Some(conn) = conn.upgrade() {
+                if route::runs_on(&conn, &ours, |path| path != v2::PathKind::LanDirect) {
+                    return conn.close(v2::Close::Done.into(), b"");
+                }
+                drop(conn);
+                if events.next().await.is_none() {
+                    return;
+                }
+            }
+        });
     }
 
     /// Finds peers on this network, and shows this one if `advertise`.
     pub fn nearby(&self, advertise: bool) -> Result<Nearby, Error> {
-        Nearby::start(&self.endpoint, advertise)
+        let private_only = self.route.policy == RoutePolicy::PrivateOnly;
+        let relays = private_only.then(|| self.route.relays.clone());
+        Nearby::start(&self.endpoint, advertise, relays)
     }
 
     /// Answers peers until the endpoint closes.
     pub async fn serve(&self, host: Arc<dyn Host>) {
-        let server = Server::default();
+        tokio::spawn(host.state().clone().recover());
+        let server = Server::on(self.route.clone());
+        let handshakes = Handshakes::default();
         while let Some(incoming) = self.endpoint.accept().await {
+            // Not even a refusal leaves the local network.
+            if self.route.policy == RoutePolicy::LocalOnly
+                && !matches!(incoming.remote_addr(), IncomingAddr::Ip(addr) if Lan::now().holds(&addr))
+            {
+                incoming.ignore();
+                continue;
+            }
             let (host, server, me) = (host.clone(), server.clone(), self.id());
+            let node = self.clone();
+            let from = match incoming.remote_addr() {
+                IncomingAddr::Ip(addr) => came_from(Some(addr.ip())),
+                _ => None,
+            };
+            let pushed_out = handshakes.begin(from);
             tokio::spawn(async move {
-                let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(20), incoming).await
-                else {
+                let conn = tokio::select! {
+                    conn = tokio::time::timeout(Duration::from_secs(20), incoming) => conn,
+                    _ = pushed_out => return,
+                };
+                let Ok(Ok(conn)) = conn else {
                     return;
                 };
+                node.stay_local(&conn);
                 // A peer that breaks the rules only loses its connection.
                 let _ = server.serve(conn, &me, &*host).await;
             });
@@ -131,26 +448,293 @@ impl Node {
 
     /// Lets the last messages out, then ends every connection.
     pub async fn close(&self) {
+        // It holds the sockets, and the next node may want the same port.
+        #[cfg(target_os = "linux")]
+        if let Some(pinned) = &self.pinned {
+            pinned.abort();
+        }
         self.endpoint.close().await;
     }
 }
 
-/// The most that may be on its way in one stream. noq ends the connection once
-/// a stream holds more than 1024 parts with holes between them, and a burst of
-/// loss makes a hole per two packets of 1200 bytes, so more than about 2.3 MB
-/// is not safe (n0-computer/noq#891). It allows 20 MiB/s at 100 ms.
-const WINDOW: u32 = 2 << 20;
+/// How many connections may be in their handshake at once.
+const HANDSHAKES: usize = 64;
 
-/// BBR, not CUBIC, which reads every lost packet as congestion: on a busy PC,
-/// 10 MB over loopback went from 8-40 s to 2-3 s.
-fn transport() -> QuicTransportConfig {
-    QuicTransportConfig::builder()
-        .max_concurrent_bidi_streams(4u32.into())
-        .stream_receive_window(WINDOW.into())
-        .receive_window((4 * WINDOW).into())
-        // Keeps peers with larger windows safe too.
-        .send_window(WINDOW.into())
-        .keep_alive_interval(Duration::from_secs(10))
-        .congestion_controller_factory(Arc::new(Bbr3Config::default()))
-        .build()
+/// The handshakes that run, oldest first. Nobody has proved a key yet, so no
+/// peer is known here: when there are too many, one of the busiest address
+/// makes room. An honest one ends within a few round trips.
+#[derive(Default)]
+struct Handshakes(Mutex<Vec<(Option<IpAddr>, oneshot::Sender<()>)>>);
+
+impl Handshakes {
+    /// The handshake has to drop the receiver when it is over, and to end when
+    /// that resolves.
+    fn begin(&self, from: Option<IpAddr>) -> oneshot::Receiver<()> {
+        let mut running = lock(&self.0);
+        running.retain(|(_, push_out)| !push_out.is_closed());
+        if running.len() >= HANDSHAKES {
+            let all: Vec<_> = running.iter().map(|(from, _)| *from).collect();
+            if let Some(at) = surplus(&all) {
+                running.remove(at);
+            }
+        }
+        let (push_out, pushed_out) = oneshot::channel();
+        running.push((from, push_out));
+        pushed_out
+    }
+}
+
+/// The paired `peer`, and where to dial it. The call reaches this key or nobody.
+fn trusted(state: &State, peer: &str) -> Result<(v2::PairedPeer, Link), Error> {
+    let paired = state.paired(peer)?;
+    let paired = paired.ok_or_else(|| Error::Invalid("that peer is not paired".into()))?;
+    let link = paired.link()?;
+    Ok((paired, link))
+}
+
+/// Whether QUIC gave up on a silent peer, which it does after 30 s: there was
+/// no connection that could be lost.
+fn unanswered(error: &ConnectError) -> bool {
+    use ConnectionError::TimedOut;
+    matches!(
+        error,
+        ConnectError::Connection {
+            source: TimedOut,
+            ..
+        } | ConnectError::Connecting {
+            source: ConnectingError::ConnectionError {
+                source: TimedOut,
+                ..
+            },
+            ..
+        }
+    )
+}
+
+const NOT_BY_THE_LIST: Error = Error::NoRoute(
+    "`private_only` uses only the relays and lookup services on this device's list, and the other \
+     device did not answer directly or by those. Check that they run, and that the relay of the \
+     link is one of them",
+);
+
+/// How long the names of a link may take, as its other hints wait for them.
+const LOOKUP: Duration = Duration::from_secs(5);
+/// How many names of a link are looked up, so that no link causes a flood.
+const MOST_NAMES: usize = 8;
+
+/// Sockets on the local networks only. Each takes what is for its own network,
+/// and none is the default, so iroh drops what is for any other address. No
+/// router is asked to open a port.
+fn on_the_lan(builder: Builder, lan: &Lan, port: u16) -> Result<Builder, Error> {
+    let mut builder = builder
+        .clear_ip_transports()
+        .portmapper_config(PortmapperConfig::Disabled);
+    for net in lan.networks() {
+        let opts = BindOpts::default()
+            .set_prefix_len(net.prefix_len())
+            .set_is_default_route(false)
+            // Loopback is always there; another may go at any moment.
+            .set_is_required(net.addr() == IpAddr::V4(Ipv4Addr::LOCALHOST));
+        builder = builder
+            .bind_addr_with_opts((net.addr(), port), opts)
+            .map_err(Error::connection)?;
+    }
+    Ok(builder)
+}
+
+/// Keeps each socket of a `local_only` endpoint to the network it is on, and to
+/// what it reaches there without a router. Linux would send by any other that
+/// leads to the address, such as a VPN, once that one is gone. Windows does
+/// not: it sends only by the interface that has the address of the socket.
+///
+/// shortcut: macOS may do as Linux does, and then a few packets leave before
+/// [`route::lost`] sees the change; set `IP_BOUND_IF` there too once a real Mac
+/// can show it.
+#[cfg(target_os = "linux")]
+fn keep_pinned(endpoint: &Endpoint) -> Result<Arc<n0_future::task::AbortOnDropHandle<()>>, Error> {
+    pin(endpoint).map_err(Error::connection)?;
+    let endpoint = endpoint.clone();
+    // iroh opens new sockets when the networks change, and has no hook for it.
+    let again = n0_future::task::spawn(async move {
+        while !endpoint.is_closed() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // A socket whose network is gone has nothing to be kept to.
+            let _ = pin(&endpoint);
+        }
+    });
+    Ok(Arc::new(n0_future::task::AbortOnDropHandle::new(again)))
+}
+
+#[cfg(target_os = "linux")]
+fn pin(endpoint: &Endpoint) -> std::io::Result<()> {
+    use std::mem::{ManuallyDrop, size_of};
+    use std::net::UdpSocket;
+    use std::os::fd::FromRawFd;
+
+    let interfaces = netdev::get_interfaces();
+    let mut bound = endpoint.bound_sockets();
+    bound.retain(|at| !at.ip().is_loopback());
+    for entry in std::fs::read_dir("/proc/self/fd")?.flatten() {
+        let name = entry.file_name();
+        let Some(fd) = name.to_str().and_then(|fd| fd.parse().ok()) else {
+            continue;
+        };
+        // SAFETY: it is only asked for its address, and never closed here.
+        let socket = ManuallyDrop::new(unsafe { UdpSocket::from_raw_fd(fd) });
+        let Ok(at) = socket.local_addr() else {
+            continue;
+        };
+        let Some(found) = bound.iter().position(|bound| *bound == at) else {
+            continue;
+        };
+        let mut on = interfaces.iter();
+        let Some(on) = on.find(|i| i.ip_addrs().contains(&at.ip())) else {
+            continue;
+        };
+        let (level, option) = match at.ip() {
+            IpAddr::V4(_) => (libc::IPPROTO_IP, libc::IP_UNICAST_IF),
+            IpAddr::V6(_) => (libc::IPPROTO_IPV6, libc::IPV6_UNICAST_IF),
+        };
+        for (level, option, value) in [
+            (level, option, on.index.to_be()),
+            (libc::SOL_SOCKET, libc::SO_DONTROUTE, 1),
+        ] {
+            // SAFETY: `value` is the four bytes that each of these takes.
+            let set = unsafe {
+                let value = std::ptr::from_ref(&value).cast();
+                let len = size_of::<u32>() as libc::socklen_t;
+                libc::setsockopt(fd, level, option, value, len)
+            };
+            if set != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+        }
+        bound.swap_remove(found);
+    }
+    if bound.is_empty() {
+        return Ok(());
+    }
+    Err(std::io::Error::other(
+        "a socket can't be kept to its local network, as `local_only` needs",
+    ))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use tokio::sync::oneshot::error::TryRecvError;
+
+    use super::*;
+
+    #[test]
+    fn options_do_not_show_the_key() {
+        let options = NodeOptions {
+            key: Some([0xab; 32]),
+            ..NodeOptions::default()
+        };
+        let shown = format!("{options:?}");
+        assert!(!shown.contains("key") && !shown.contains("171"), "{shown}");
+    }
+
+    #[test]
+    fn handshakes_are_bounded_and_the_busiest_address_makes_room() {
+        let handshakes = Handshakes::default();
+        let from = |last| Some(IpAddr::from([192, 168, 8, last]));
+        let mut honest = handshakes.begin(from(1));
+        let mut flood: Vec<_> = (0..200).map(|_| handshakes.begin(from(2))).collect();
+        let waits = |r: &mut oneshot::Receiver<()>| r.try_recv() == Err(TryRecvError::Empty);
+        assert!(
+            waits(&mut honest),
+            "the oldest, but the only one from there"
+        );
+        let left: Vec<_> = flood.iter_mut().map(waits).collect();
+        assert_eq!(left.iter().filter(|waits| **waits).count(), HANDSHAKES - 1);
+        assert!(left[200 - (HANDSHAKES - 1)..].iter().all(|waits| *waits));
+        // One that is over takes no place.
+        drop(flood);
+        let mut next: Vec<_> = (1..HANDSHAKES).map(|_| handshakes.begin(None)).collect();
+        assert!(waits(&mut honest) && next.iter_mut().all(waits));
+    }
+
+    /// `internet` is set by hand, so that this reaches no public server.
+    #[tokio::test]
+    async fn a_name_in_a_link_is_looked_up_only_if_lookup_is_allowed() {
+        let host = Node::start(NodeOptions::default()).await.unwrap();
+        let sockets = host.endpoint.bound_sockets();
+        let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+        let mut link = host.link(Mode::Push, None).await;
+        link.addrs.clear();
+        link.hosts = vec!["not-there.invalid:1".into(), format!("localhost:{port}")];
+        for (route_policy, internet, looks) in [
+            (RoutePolicy::Auto, true, true),
+            (RoutePolicy::DirectOnly, true, true),
+            (RoutePolicy::LocalOnly, true, false),
+            (RoutePolicy::PrivateOnly, true, false),
+            (RoutePolicy::Auto, false, false),
+            (RoutePolicy::DirectOnly, false, false),
+        ] {
+            let options = NodeOptions {
+                route_policy,
+                ..NodeOptions::default()
+            };
+            let mut node = Node::start(options).await.unwrap();
+            node.internet = internet;
+            // Only the name leads to the host, and every policy allows its
+            // loopback address: a call means that the name was looked up.
+            let within = Duration::from_secs(if looks { 20 } else { 2 });
+            let accept = async {
+                let conn = host.endpoint.accept().await.unwrap().await.unwrap();
+                conn.alpn().to_vec()
+            };
+            let called = tokio::select! {
+                // It goes no further, as nothing answers its `hello`.
+                alpn = accept => {
+                    assert_eq!(alpn, v2::ALPN);
+                    true
+                }
+                done = node.connect_v2(&link, within, None) => {
+                    assert!(done.is_err());
+                    false
+                }
+            };
+            assert_eq!(called, looks, "{route_policy:?}, internet: {internet}");
+            node.close().await;
+        }
+    }
+
+    /// QUIC gives up after 30 s by itself, which may be before `within` ends.
+    #[tokio::test]
+    async fn silence_has_one_reason_whichever_clock_ends_first() {
+        let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let peer = SecretKey::generate().public();
+        let link = format!(
+            "peerdrop://v1/{peer}?m=push&a={}",
+            silent.local_addr().unwrap()
+        );
+        let link = Link::parse(&link).unwrap();
+        for route_policy in [
+            RoutePolicy::Auto,
+            RoutePolicy::DirectOnly,
+            RoutePolicy::PrivateOnly,
+        ] {
+            let options = NodeOptions {
+                route_policy,
+                ..NodeOptions::default()
+            };
+            let node = Node::start(options).await.unwrap();
+            // Nothing will answer, so the waits need not be real.
+            tokio::time::pause();
+            for within in [1, 60] {
+                let dialled = node.dial(&link, Duration::from_secs(within), v2::ALPN);
+                let error = dialled.await.unwrap_err();
+                let told = match route_policy {
+                    RoutePolicy::Auto => matches!(error, Error::Timeout),
+                    _ => matches!(error, Error::NoRoute(_)),
+                };
+                assert!(told, "{route_policy:?}, {within} s: {error}");
+            }
+            tokio::time::resume();
+            node.close().await;
+        }
+    }
 }

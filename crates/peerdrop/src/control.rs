@@ -1,13 +1,17 @@
 //! The control stream, and what every transfer shares: errors, cancelling and
 //! progress.
 
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use iroh::TransportAddr;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
+use n0_future::StreamExt;
 use tokio::sync::watch;
 
 use crate::state::StateError;
+use crate::v2::PauseReason;
 use crate::wire::{DeclineReason, Frames, Message, WireError};
 
 /// How long a peer may take over a message that needs no person.
@@ -31,12 +35,25 @@ pub enum Error {
     Declined(DeclineReason),
     #[error("the other peer does not support {0}")]
     Unsupported(&'static str),
+    /// The route policies (v2 §5) leave no way to go, or none any more.
+    #[error("no route that both devices allow: {0}")]
+    NoRoute(&'static str),
+    /// Another key than the one that was paired has this name. Nothing was
+    /// paired: a person has to check which one is right (v2 §11.3).
+    #[error(
+        "`{0}` is paired with another key: that device was set up anew, or another one pretends to be it"
+    )]
+    KeyChanged(String),
     /// The share behind this link changed or forgot the delivery asked for, so
     /// taking what it offers now may make second copies (§3.7).
     #[error("the sender no longer has that delivery")]
     DeliveryGone,
     #[error("cancelled")]
     Cancelled,
+    /// This side paused the whole transfer, and the other peer can only notice
+    /// that the connection ended (v2 §4.3).
+    #[error("paused")]
+    Paused,
     #[error(transparent)]
     State(#[from] StateError),
     #[error("{0}")]
@@ -59,23 +76,137 @@ impl Error {
     }
 }
 
-/// Stops transfers: give each one a [`Cancel`] from here.
+/// How an item is stopped. `Cancel` wins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Halt {
+    Pause(PauseReason),
+    Cancel,
+}
+
+/// One wish to stop the whole transfer (`None`), or these items of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stop {
+    pub(crate) halt: Halt,
+    pub(crate) items: Option<BTreeSet<String>>,
+}
+
+/// Every wish so far that changed something, in order, and what they make of
+/// the whole transfer and of each item. The other peer may say the same for
+/// ever: a wish that adds nothing is not kept, and none is read twice.
+#[derive(Debug, Default)]
+struct Stops {
+    all: Vec<Arc<Stop>>,
+    whole: Option<Halt>,
+    named: HashMap<String, Halt>,
+}
+
+/// Of two, cancel wins; of two pauses, the first.
+fn both(one: Option<Halt>, other: Option<Halt>) -> Option<Halt> {
+    match (one, other) {
+        (Some(Halt::Cancel), _) | (_, Some(Halt::Cancel)) => Some(Halt::Cancel),
+        _ => one.or(other),
+    }
+}
+
+impl Stops {
+    /// Adds what `stop` changes. Whether it changed anything.
+    fn add(&mut self, mut stop: Stop) -> bool {
+        let halt = stop.halt;
+        let done = |now: Option<Halt>| now == both(now, Some(halt)) && now.is_some();
+        if done(self.whole) {
+            return false;
+        }
+        match &mut stop.items {
+            None => self.whole = both(self.whole, Some(halt)),
+            Some(ids) => {
+                ids.retain(|id| !done(self.named.get(id).copied()));
+                if ids.is_empty() {
+                    return false;
+                }
+                for id in ids.iter() {
+                    let now = self.named.get(id).copied();
+                    self.named
+                        .insert(id.clone(), both(now, Some(halt)).unwrap_or(halt));
+                }
+            }
+        }
+        self.all.push(Arc::new(stop));
+        true
+    }
+}
+
+fn cancels_all(stops: &Stops) -> bool {
+    stops.whole == Some(Halt::Cancel)
+}
+
+fn halt_of(stops: &Stops, id: &str) -> Option<Halt> {
+    both(stops.whole, stops.named.get(id).copied())
+}
+
+/// Stops transfers, or some of their items: give each transfer a [`Cancel`]
+/// from here.
+///
+/// Only a v2 transfer can be paused, or stopped in part; v1 passes over those
+/// wishes. One that comes before the other peer accepted waits until then. To go
+/// on with what was paused, send those items again with the same `delivery_id`.
 #[derive(Debug, Clone)]
-pub struct Canceller(Arc<watch::Sender<bool>>);
+pub struct Canceller(Arc<watch::Sender<Stops>>);
 
 /// A transfer's side of a [`Canceller`].
 #[derive(Debug, Clone)]
-pub struct Cancel(watch::Receiver<bool>);
+pub struct Cancel(watch::Receiver<Stops>);
 
 impl Default for Canceller {
     fn default() -> Self {
-        Self(Arc::new(watch::channel(false).0))
+        Self(Arc::new(watch::channel(Stops::default()).0))
     }
 }
 
 impl Canceller {
     pub fn cancel(&self) {
-        self.0.send_replace(true);
+        self.add(Halt::Cancel, None);
+    }
+
+    /// Stops these items for good, and deletes what arrived of them. One that
+    /// is saved already stays.
+    pub fn cancel_items(&self, ids: impl IntoIterator<Item = String>) {
+        self.add(Halt::Cancel, Some(ids.into_iter().collect()));
+    }
+
+    /// Stops the transfer, and keeps what arrived.
+    pub fn pause(&self, reason: PauseReason) {
+        self.add(Halt::Pause(reason), None);
+    }
+
+    /// Stops these items, and keeps what arrived of them.
+    pub fn pause_items(&self, ids: impl IntoIterator<Item = String>, reason: PauseReason) {
+        self.add(Halt::Pause(reason), Some(ids.into_iter().collect()));
+    }
+
+    fn add(&self, halt: Halt, items: Option<BTreeSet<String>>) {
+        // No items are not the whole transfer.
+        if items.as_ref().is_none_or(|ids| !ids.is_empty()) {
+            self.stop(Stop { halt, items });
+        }
+    }
+
+    pub(crate) fn stop(&self, stop: Stop) {
+        self.0.send_if_modified(|stops| stops.add(stop));
+    }
+
+    /// How this item was stopped, alone or with the whole transfer.
+    pub(crate) fn halt_of(&self, id: &str) -> Option<Halt> {
+        halt_of(&self.0.borrow(), id)
+    }
+
+    /// How this item was stopped by its name.
+    pub(crate) fn halt_by_name(&self, id: &str) -> Option<Halt> {
+        self.0.borrow().named.get(id).copied()
+    }
+
+    /// How the whole transfer was stopped.
+    pub(crate) fn halt(&self) -> Option<Halt> {
+        self.0.borrow().whole
     }
 
     #[must_use]
@@ -88,19 +219,68 @@ impl Cancel {
     /// For a transfer nobody cancels.
     #[must_use]
     pub fn never() -> Self {
-        Self(watch::channel(false).1)
+        Self(watch::channel(Stops::default()).1)
     }
 
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        *self.0.borrow()
+        cancels_all(&self.0.borrow())
     }
 
-    /// Resolves once cancelled; never, if its [`Canceller`] is gone.
+    /// Resolves once all of it is cancelled; never, if its [`Canceller`] is
+    /// gone.
     pub async fn cancelled(&self) {
-        let mut seen = self.0.clone();
-        if seen.wait_for(|c| *c).await.is_err() {
+        self.until(cancels_all).await;
+    }
+
+    /// Resolves once this item is stopped, alone or with the whole transfer.
+    pub(crate) async fn halted(&self, id: &str) {
+        self.until(|stops| halt_of(stops, id).is_some()).await;
+    }
+
+    /// The wish after the first `seen`, which it counts. Safe to drop and call
+    /// again.
+    pub(crate) async fn next(&self, seen: &mut usize) -> Arc<Stop> {
+        let mut stops = self.0.clone();
+        let now = stops.wait_for(|stops| stops.all.len() > *seen).await;
+        let Some(next) = now.ok().map(|now| now.all[*seen].clone()) else {
+            return std::future::pending().await;
+        };
+        *seen += 1;
+        next
+    }
+
+    async fn until(&self, ready: impl Fn(&Stops) -> bool) {
+        let mut stops = self.0.clone();
+        let ready = stops.wait_for(|stops| ready(stops)).await.is_ok();
+        if !ready {
             std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// Runs `transfer`, which holds a [`Cancel`] of `canceller`. It hears every wish
+/// of `cancel`, and is cancelled once `over` resolves. It comes boxed, as it
+/// is so large that a few nested ones overflow the main thread's stack, which is
+/// 1 MiB on Windows.
+pub(crate) async fn unless<T>(
+    cancel: &Cancel,
+    over: impl Future<Output = ()>,
+    canceller: &Canceller,
+    mut transfer: std::pin::Pin<Box<impl Future<Output = T>>>,
+) -> T {
+    tokio::pin!(over);
+    let (mut seen, mut open) = (0, true);
+    loop {
+        tokio::select! {
+            // A wish from before the start is there before the transfer looks.
+            biased;
+            stop = cancel.next(&mut seen) => canceller.stop((*stop).clone()),
+            () = &mut over, if open => {
+                open = false;
+                canceller.cancel();
+            }
+            done = &mut transfer => return done,
         }
     }
 }
@@ -110,6 +290,9 @@ impl Cancel {
 pub enum Event {
     /// The offer is with the other peer, whose person may have to answer.
     Offered,
+    /// The bytes take this way now. It comes first, and again when iroh finds a
+    /// better way or loses this one.
+    Path(ActivePath),
     /// Bytes move from here on.
     Accepted,
     /// A file goes on from an earlier attempt: this many bytes are not sent
@@ -122,6 +305,52 @@ pub enum Event {
     },
     /// Every byte is over; the receiver still saves.
     AllSent,
+}
+
+/// The way a connection's bytes take.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivePath {
+    /// Straight to this address of the other peer, or of its router.
+    Direct(std::net::SocketAddr),
+    /// Over the relay with this URL.
+    Relay(String),
+}
+
+impl ActivePath {
+    /// `None` while `conn` has no path, or one of another kind.
+    fn of(conn: &Connection) -> Option<Self> {
+        let paths = conn.paths();
+        match paths.iter().find(|path| path.is_selected())?.remote_addr() {
+            TransportAddr::Ip(addr) => Some(Self::Direct(*addr)),
+            TransportAddr::Relay(url) => Some(Self::Relay(url.to_string())),
+            _ => None,
+        }
+    }
+}
+
+/// Runs `work` and tells `events` which way `conn` takes meanwhile. Also
+/// returns the last one.
+pub(crate) async fn follow<T>(
+    conn: &Connection,
+    events: &Events,
+    work: impl Future<Output = T>,
+) -> (T, Option<ActivePath>) {
+    let mut changes = conn.path_events();
+    let mut last = None;
+    tokio::pin!(work);
+    loop {
+        let now = ActivePath::of(conn);
+        if now.is_some() && now != last {
+            last.clone_from(&now);
+            now.into_iter()
+                .for_each(|path| events.emit(Event::Path(path)));
+        }
+        tokio::select! {
+            done = &mut work => return (done, last),
+            Some(_) = changes.next() => {}
+        }
+    }
 }
 
 /// Where a transfer's [`Event`]s go. Called from the transfer: return fast.
@@ -144,6 +373,9 @@ impl Default for Events {
     }
 }
 
+/// Hears a number of bytes while work goes on.
+pub(crate) type Count<'a> = &'a (dyn Fn(u64) + Sync);
+
 /// The bytes that moved, told at most five times a second.
 pub(crate) struct Meter {
     events: Events,
@@ -164,6 +396,11 @@ impl Meter {
         if offset > 0 {
             self.events.emit(Event::Resumed(offset));
         }
+    }
+
+    /// The bytes that moved so far.
+    pub(crate) fn done(&self) -> u64 {
+        crate::state::lock(&self.seen).0
     }
 
     pub(crate) fn add(&self, bytes: u64) {
@@ -241,5 +478,42 @@ impl Control {
     /// No more messages from this end.
     pub(crate) fn finish(&mut self) {
         let _ = self.send.finish();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod stop_tests {
+    use super::*;
+
+    fn ids(ids: &[&str]) -> impl Iterator<Item = String> {
+        ids.iter().map(|id| (*id).to_owned())
+    }
+
+    /// The other peer may say the same for ever (§6.7).
+    #[test]
+    fn a_wish_said_again_is_kept_once() {
+        let canceller = Canceller::default();
+        for _ in 0..1000 {
+            canceller.pause_items(ids(&["a", "b"]), PauseReason::UserPaused);
+            canceller.pause_items(ids(&["a"]), PauseReason::RoutePolicy);
+            canceller.pause(PauseReason::UserPaused);
+        }
+        canceller.cancel_items(ids(&["b"]));
+        canceller.cancel_items(ids(&["b"]));
+        assert_eq!(canceller.0.borrow().all.len(), 3);
+        assert_eq!(canceller.halt_of("b"), Some(Halt::Cancel));
+        assert_eq!(
+            canceller.halt_by_name("a"),
+            Some(Halt::Pause(PauseReason::UserPaused))
+        );
+        assert_eq!(
+            canceller.halt_of("c"),
+            Some(Halt::Pause(PauseReason::UserPaused))
+        );
+        canceller.cancel();
+        assert_eq!(canceller.halt_of("c"), Some(Halt::Cancel));
+        canceller.pause_items(ids(&["c"]), PauseReason::UserPaused);
+        assert_eq!(canceller.0.borrow().all.len(), 4);
     }
 }

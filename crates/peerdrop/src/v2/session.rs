@@ -1,0 +1,212 @@
+//! Control streams (§4.2): stream 0, and that of each operation of a persistent
+//! session.
+
+use std::time::Duration;
+
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use n0_future::time::Instant;
+
+use super::progress::Board;
+use super::{Close, FrameLimits, Frames, GREETING, Message, Negotiated};
+use crate::control::{Error, REPLY_TIMEOUT, Stop};
+use crate::wire::WireError;
+
+/// One end of a control stream.
+pub(crate) struct Control {
+    send: SendStream,
+    recv: RecvStream,
+    frames: Frames,
+    limits: FrameLimits,
+    /// Once both `hello`s are over.
+    negotiated: Option<Negotiated>,
+    /// A frame is on its way out, so no word fits behind it.
+    writing: bool,
+}
+
+impl Control {
+    pub(crate) async fn open(conn: &Connection) -> Result<Self, Error> {
+        let (send, recv) = conn.open_bi().await.map_err(Error::connection)?;
+        Ok(Self::new(send, recv))
+    }
+
+    pub(crate) async fn accept(conn: &Connection) -> Result<Self, Error> {
+        let (send, recv) = conn.accept_bi().await.map_err(Error::connection)?;
+        Ok(Self::new(send, recv))
+    }
+
+    pub(super) fn new(send: SendStream, recv: RecvStream) -> Self {
+        Self {
+            send,
+            recv,
+            frames: Frames::default(),
+            limits: GREETING,
+            negotiated: None,
+            writing: false,
+        }
+    }
+
+    /// The number that a proof covers (§2.1).
+    pub(crate) fn number(&self) -> u64 {
+        self.send.id().into()
+    }
+
+    /// The `hello`s are over: their limits count from here on.
+    pub(crate) fn greeted(&mut self, negotiated: &Negotiated) {
+        self.limits = FrameLimits::of(negotiated.limits());
+        self.negotiated = Some(negotiated.clone());
+    }
+
+    /// Whether both peers have `capability` (§4.3).
+    pub(crate) fn has(&self, capability: &str) -> bool {
+        let negotiated = self.negotiated.as_ref();
+        negotiated.is_some_and(|negotiated| negotiated.has(capability))
+    }
+
+    /// Says a wish to stop, in as many messages as it takes.
+    pub(crate) async fn say_stop(&mut self, transfer_id: &str, stop: &Stop) -> Result<(), Error> {
+        for message in stop.messages(transfer_id, self.limits) {
+            self.say(&message).await?;
+        }
+        Ok(())
+    }
+
+    /// Says what is new on `board`, if it is time. A peer that no longer reads
+    /// gives an [`Error::Timeout`]: advice must not hold up the deadlines.
+    pub(crate) async fn advise(&mut self, board: &Board) -> Result<(), Error> {
+        let Some(progress) = board.next() else {
+            return Ok(());
+        };
+        n0_future::time::timeout(REPLY_TIMEOUT, self.say(&progress))
+            .await
+            .map_err(|_| Error::Timeout)?
+    }
+
+    pub(crate) async fn say(&mut self, message: &Message) -> Result<(), Error> {
+        let frame = message.frame(self.limits)?;
+        self.writing = true;
+        let said = self.send.write_all(&frame).await;
+        self.writing = false;
+        said.map_err(Error::connection)
+    }
+
+    /// The next message, where an `offer`, `accept` or `complete` may come.
+    /// Safe to drop and call again: what was read stays.
+    pub(crate) async fn hear(&mut self) -> Result<Message, Error> {
+        self.hear_within(self.limits).await
+    }
+
+    /// The next message, where none with a list may come (§3.1).
+    pub(crate) async fn hear_short(&mut self) -> Result<Message, Error> {
+        self.hear_within(self.limits.without_lists()).await
+    }
+
+    async fn hear_within(&mut self, limits: FrameLimits) -> Result<Message, Error> {
+        loop {
+            if let Some(message) = self.frames.next(limits)? {
+                let negotiated = self.negotiated.as_ref();
+                let most = negotiated.map(|n| n.limits().max_items_per_page);
+                let too_many = most.is_some_and(|most| message.listed() as u64 > most);
+                // Never read as if it were not there (§4.3).
+                if too_many || !message.needs().iter().all(|needed| self.has(needed)) {
+                    return Err(WireError::Malformed.into());
+                }
+                return Ok(message);
+            }
+            // A long frame is read in small steps.
+            let chunk = self.recv.read_chunk(16 * 1024).await;
+            match chunk.map_err(Error::connection)? {
+                Some(bytes) => self.frames.push(&bytes),
+                None if self.frames.is_empty() => {
+                    return Err(Error::Connection("the other peer hung up".into()));
+                }
+                None => return Err(WireError::Malformed.into()),
+            }
+        }
+    }
+
+    /// [`hear`](Self::hear), where no person is asked (§3.4).
+    pub(crate) async fn reply(&mut self) -> Result<Message, Error> {
+        n0_future::time::timeout(REPLY_TIMEOUT, self.hear())
+            .await
+            .map_err(|_| Error::Timeout)?
+    }
+
+    /// No more messages from this end.
+    pub(crate) fn finish(&mut self) {
+        // Half a frame would be malformed.
+        let _ = match self.writing {
+            true => self.send.reset(Close::Done.into()),
+            false => self.send.finish(),
+        };
+    }
+
+    /// Ends only this stream, whose messages broke the protocol (§3.3).
+    pub(super) fn refuse(&mut self) {
+        let _ = self.send.reset(Close::ProtocolError.into());
+        let _ = self.recv.stop(Close::ProtocolError.into());
+    }
+
+    /// Waits until the other peer finished its side, and drops what it still
+    /// says.
+    pub(super) async fn drained(&mut self) {
+        while let Ok(Some(_)) = self.recv.read_chunk(16 * 1024).await {}
+    }
+
+    /// Waits until the other peer finishes its side, and it may say nothing
+    /// before. Safe to drop and call again.
+    pub(super) async fn ended(&mut self) -> Result<(), Error> {
+        let heard = self.recv.read_chunk(1).await;
+        match heard.map_err(Error::connection)? {
+            None if self.frames.is_empty() => Ok(()),
+            _ => Err(Error::Unexpected),
+        }
+    }
+}
+
+/// Runs `work`, and meanwhile refuses every further control stream (§4.2,
+/// rule 4).
+pub(crate) async fn alone<T>(conn: &Connection, work: impl Future<Output = T>) -> T {
+    let refuse = async {
+        while let Ok((send, recv)) = conn.accept_bi().await {
+            Control::new(send, recv).refuse();
+        }
+        std::future::pending().await
+    };
+    tokio::select! {
+        biased;
+        done = work => done,
+        never = refuse => never,
+    }
+}
+
+/// Whether the other peer broke the protocol, which ends the connection with
+/// code 1 and without an answer (§3.3).
+pub(crate) fn broken(error: &Error) -> bool {
+    matches!(error, Error::Unexpected | Error::Protocol(_))
+}
+
+/// How long a count has stood still.
+pub(crate) struct Quiet {
+    count: u64,
+    since: Instant,
+}
+
+impl Quiet {
+    /// How often to look.
+    pub(crate) const STEP: Duration = Duration::from_millis(250);
+
+    pub(crate) fn new() -> Self {
+        Self {
+            count: 0,
+            since: Instant::now(),
+        }
+    }
+
+    pub(crate) fn at(&mut self, count: u64) -> Duration {
+        if count != self.count {
+            self.count = count;
+            self.since = Instant::now();
+        }
+        self.since.elapsed()
+    }
+}

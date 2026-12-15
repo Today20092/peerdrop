@@ -1,0 +1,59 @@
+# Builds the archives that a release would hold, and tries each one. It publishes nothing: they stay with the run.
+name: package
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/package.yml
+      - scripts/package.py
+      - scripts/peerdrop-clean-room.sh
+      # What goes in the archives.
+      - crates/**
+      - Cargo.lock
+      - Cargo.toml
+      - docs/commands.md
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - windows-latest # x86_64
+          # A program needs the glibc of the system that built it, or a newer one. This one has 2.35.
+          - ubuntu-22.04 # x86_64
+          - ubuntu-22.04-arm # aarch64
+          - macos-latest # arm64
+          - macos-15-intel # x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv run --no-project --python 3.13 python scripts/package.py --twice
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: peerdrop-${{ matrix.os }}
+          path: dist/
+          if-no-files-found: error
+      - name: A separate Rust project and the archive exchange files
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: scripts/peerdrop-clean-room.sh "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA" dist/peerdrop-*[pz]

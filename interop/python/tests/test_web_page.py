@@ -1,0 +1,138 @@
+"""The web page that opens a link (§10.1), in a real browser: it takes the secret out of its own
+address before the rest of it is read, and asks nobody else for anything."""
+
+import base64
+import hashlib
+import json
+import re
+import shutil
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from peerdrop_py.v2 import link as links
+from test_fixtures import FOLDER
+
+PAGE = (Path(__file__).parents[2] / "web" / "receive.html").read_text("utf-8")
+WRAPPED = json.loads((FOLDER / "links-v2.json").read_text("utf-8"))["wrapped"]
+BROWSERS = (
+    "msedge", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome",
+    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+    "C:/Program Files/Google/Chrome/Application/chrome.exe",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+)  # fmt: skip
+# Opens each address in a frame, looks while the page is still loading, lets the server send the
+# rest with `/go`, and then puts another fragment into the address of the loaded page.
+WATCH = """<!doctype html><iframe></iframe><script>
+const frame = document.querySelector("iframe"), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const look = () => {
+  const { document: page, location, performance } = frame.contentWindow;
+  const shown = (id) => !page.getElementById(id).hidden;
+  return { address: location.href, opens: page.getElementById("open").getAttribute("href"),
+    found: shown("found"), missing: shown("missing"),
+    asked: performance.getEntriesByType("resource").map((e) => e.name) };
+};
+(async () => {
+  const seen = [];
+  for (const fragment of FRAGMENTS) {
+    const before = frame.contentDocument;
+    const loaded = new Promise((r) => (frame.onload = r));
+    frame.src = "/receive?x=" + seen.length + "#" + fragment;
+    let early = null;
+    while (early === null) {
+      await wait(20);
+      const { location, document: page } = frame.contentWindow;
+      // The page before has the same address, and may still be here.
+      if (page !== before && location.pathname === "/receive" && page.querySelector("style, title"))
+        early = { address: location.href, state: page.readyState };
+    }
+    await fetch("/go", { method: "POST" });
+    await loaded;
+    seen.push({ early, ...look() });
+  }
+  // The page listens since before this, so it hears of the change first.
+  const changed = new Promise((r) => frame.contentWindow.addEventListener("hashchange", r));
+  frame.contentWindow.location.hash = FRAGMENTS[0];
+  await changed;
+  seen.push(look());
+  await fetch("/seen", { method: "POST", body: JSON.stringify(seen) });
+})();
+</script>"""
+
+
+def test_the_page_names_every_script_and_style_it_runs():
+    policy = re.search(r'Content-Security-Policy" content="([^"]+)"', PAGE)[1]
+    for kind in ("script", "style"):
+        (block,) = re.findall(rf"<{kind}[^>]*>(.*?)</{kind}>", PAGE, re.S)
+        digest = base64.b64encode(hashlib.sha256(block.encode()).digest()).decode()
+        assert f"{kind}-src 'sha256-{digest}';" in policy
+    assert policy.startswith("default-src 'none';")
+    assert not re.search(r"\b(src|srcset|action)=|https?://|@import|url\(", PAGE)
+
+
+def test_a_page_opens_the_link_in_its_fragment(tmp_path):
+    browser = next(filter(None, map(shutil.which, BROWSERS)), None)
+    if not browser:
+        pytest.skip("no Chromium browser is installed")
+    good = [case["page"].partition("#")[2] for case in WRAPPED]
+    bad = ["", "%E0%A4%A", "javascript%3Aalert(1)", "peerdrop%3A%2F%2Fv1%2F" + "ab" * 32]
+    watch = WATCH.replace("FRAGMENTS", json.dumps(good + bad))
+    requests, seen, go, done = [], [], threading.Event(), threading.Event()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.requestline + str(self.headers))
+            path = self.path.partition("?")[0]
+            page = {"/": watch, "/receive": PAGE}.get(path)
+            self.send_response(200 if page else 404)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            if page:
+                head, end, body = page.partition("</head>")
+                self.wfile.write((head + end).encode())
+                self.wfile.flush()
+                if body:
+                    go.wait(60)  # the rest comes once the page was seen without it
+                    go.clear()
+                    self.wfile.write(body.encode())
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(204)
+            self.end_headers()
+            if self.path == "/go":
+                return go.set()
+            seen.extend(json.loads(body))
+            done.set()
+
+        def log_message(self, *_):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    home = f"http://127.0.0.1:{server.server_port}"
+    options = ["--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={tmp_path}"]
+    running = subprocess.Popen([browser, *options, home + "/"], stderr=subprocess.DEVNULL)
+    try:
+        assert done.wait(60), "the page did not answer"
+    finally:
+        running.kill()
+        running.wait()
+        server.shutdown()
+        server.server_close()
+
+    *loaded, again = seen
+    for page in loaded:
+        assert page["early"] == {"address": home + "/receive", "state": "loading"}
+    for page in seen:
+        assert page["address"] == home + "/receive"
+        assert page["asked"] == []
+        assert page["missing"] != page["found"]
+    for case, page in zip([*WRAPPED, WRAPPED[0]], [*loaded[: len(good)], again], strict=True):
+        assert page["found"] and page["opens"] == case["link"]
+        assert links.write(links.parse(page["opens"]))
+    for page in loaded[len(good) :]:
+        assert page["missing"] and page["opens"] is None
+    assert not [r for r in requests if "pdt_" in r or "peerdrop" in r]

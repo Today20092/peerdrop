@@ -1,0 +1,349 @@
+"""A connection that carries many transfers, from both sides (§4.2). Each has a control stream of
+its own, so one that fails, stalls or stops leaves the others alone."""
+
+import asyncio
+import secrets
+from contextlib import asynccontextmanager, suppress
+
+from iroh import iroh_ffi as iroh
+
+from ..rules import Lost, Malformed
+from . import frames
+from .data import read_header
+from .session import Control, stop
+
+FAREWELL = 5  # seconds that the other peer has to finish a stream that is over
+REFUSED = 64  # the most operations of the other peer that came to nothing
+OPERATIONS = 10_000  # the most that it may start: every id is remembered
+
+
+async def connect(peer, link, about=None, takes=True) -> "Session":
+    """Connects to the peer behind `link`, for any number of transfers from both sides. `takes`:
+    whether that peer may start some too. It raises for a peer that can't, or that is not there."""
+    from .. import peer as shared  # these need this module
+    from . import hello, route
+    from . import link as links
+    from .negotiated import greet
+
+    reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
+    conn = await peer._connect(reachable, frames.ALPN)
+    try:
+        control = Control(await conn.open_bi())
+        ours = hello.ours(shared.ABOUT if about is None else about, peer.route_policy)
+        negotiated = await greet(conn, control, ours)
+        negotiated.require("multi_transfer")
+    except BaseException as e:
+        conn.close(frames.PROTOCOL_ERROR if isinstance(e, Malformed) else frames.DONE, b"")
+        raise
+    control.greeted(negotiated)
+    session = Session(peer, conn, control, negotiated, True, takes=takes)
+    session.start()
+    return session
+
+
+@asynccontextmanager
+async def one_of(session):
+    """`session`, started for one transfer alone."""
+    session.start()
+    try:
+        yield session
+    except asyncio.CancelledError:
+        session.conn.close(frames.DONE, b"")
+        raise
+    finally:
+        await session.end()
+
+
+class Inbox:
+    """The data streams of one transfer. `set_max_concurrent_uni_streams` bounds how many wait."""
+
+    def __init__(self):
+        self._arrived = asyncio.Queue()
+        self.put = self._arrived.put_nowait
+        self.next = self._arrived.get
+
+    async def refuse(self):
+        while not self._arrived.empty():
+            await stop(self._arrived.get_nowait()[1])
+
+
+class Session:
+    """What every transfer of one connection shares, after both hellos. `push` and `fetch` start
+    more from this side, also while others run; `takes` says whether the other side may.
+
+    It lasts until `end`, or until the other peer ends it.
+    """
+
+    def __init__(self, peer, conn, control, negotiated, initiator, number=None, takes=True):
+        self.peer, self.conn, self.negotiated, self.number = peer, conn, negotiated, number
+        self.takes, self.initiator, self._control = takes, initiator, control
+        self._invited = number  # a code lets the other peer offer once (§11.2)
+        self.most = negotiated.limits["max_concurrent_transfers"]
+        self._slots = asyncio.Semaphore(self.most)  # what this side may still open
+        self._used = set()  # the transfer_id of every operation so far, from either side
+        self._inboxes = {}  # by transfer_id, where its data streams go
+        self._open = 0  # what the other side opened and is not over
+        self._quiet = asyncio.Event()
+        self._quiet.set()  # while none of these runs
+        self._ending, self._theirs = asyncio.Event(), asyncio.Event()
+        self._tasks = set()
+
+    # --- What both sides do ---
+
+    def start(self, first=None):
+        """`first`: a control stream that came already."""
+        self._run = asyncio.create_task(self.run(first))
+
+    async def end(self):
+        """Ends the session once every transfer is over. Nothing new starts on either side."""
+        self._ending.set()
+        with suppress(Malformed):
+            await asyncio.shield(self._run)
+
+    async def run(self, first=None):
+        """Runs the session to its end."""
+        works = [self._accept(first), self._data(), self._stream_0(), self._goodbye()]
+        works = [asyncio.create_task(work) for work in works]
+        code = frames.DONE
+        try:
+            done, _ = await asyncio.wait(works, return_when=asyncio.FIRST_COMPLETED)
+            for work in done:
+                work.result()
+            if not self.initiator:
+                with suppress(TimeoutError):
+                    async with asyncio.timeout(frames.LAST_WORD):
+                        await self.conn.closed()
+        except Lost:
+            pass  # it said all it had to, or is gone
+        except Malformed:
+            code = frames.PROTOCOL_ERROR
+            raise
+        finally:
+            self._ending.set()
+            self.conn.close(code, b"")
+            # What runs ends with the connection.
+            tasks = [*works, *self._tasks]
+            for work in works:
+                work.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self._control.drop()
+
+    async def _goodbye(self):
+        """Returns once both sides said that nothing more comes, and nothing runs."""
+        await self._ending.wait()
+        for _ in range(self.most):  # all of them: what this side started is over
+            await self._slots.acquire()
+        await self._control.finish()
+        self._slots.release()  # who waits for one sees that it is over
+        while True:
+            await self._quiet.wait()
+            with suppress(TimeoutError):
+                async with asyncio.timeout(FAREWELL):
+                    await self._theirs.wait()
+            if self._quiet.is_set():
+                return
+
+    async def _stream_0(self):
+        await self._control.ended()
+        self._theirs.set()
+        self._ending.set()
+        await asyncio.Event().wait()
+
+    def _spawn(self, work):
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return task
+
+    async def _accept(self, first):
+        started = refused = 0
+        while True:
+            try:
+                control, first = first or Control(await self.conn.accept_bi()), None
+            except iroh.IrohError as e:
+                raise Lost from e
+            if self._open >= self.most:
+                await control.refuse()
+                continue
+            started += 1
+            if started >= OPERATIONS:
+                self._ending.set()
+            self._open += 1
+            self._quiet.clear()
+
+            def over(task):
+                nonlocal refused
+                refused += not (task.cancelled() or task.exception() is None and task.result())
+                if refused >= REFUSED:
+                    self._ending.set()
+
+            self._spawn(self._serve(control)).add_done_callback(over)
+
+    async def _data(self):
+        """The one reader of data streams (§7.1): it hands each to its transfer."""
+        broken = asyncio.get_running_loop().create_future()
+
+        async def pass_on(stream):
+            try:
+                header = await read_header(stream.read)
+            except iroh.IrohError:
+                return  # reset before its header: it tells nothing (§7.6)
+            except Malformed as e:  # it could be for any of them
+                if not broken.done():
+                    broken.set_exception(e)
+                return
+            if inbox := self._inboxes.get(header.transfer):
+                inbox.put((header, stream))
+            else:
+                await stop(stream)
+
+        async def accept():
+            try:
+                while True:
+                    self._spawn(pass_on(await self.conn.accept_uni()))
+            except iroh.IrohError as e:
+                raise Lost from e
+
+        accepting = asyncio.create_task(accept())
+        try:
+            await asyncio.wait({accepting, broken}, return_when=asyncio.FIRST_COMPLETED)
+            await (broken if broken.done() else accepting)
+        finally:
+            accepting.cancel()
+            broken.cancel()
+
+    @asynccontextmanager
+    async def _inbox(self, transfer):
+        inbox = self._inboxes[transfer] = Inbox()
+        try:
+            yield inbox
+        finally:
+            del self._inboxes[transfer]
+            await inbox.refuse()
+
+    def _claim(self, transfer):
+        if transfer in self._used:
+            raise Malformed("an id that another operation had")
+        self._used.add(transfer)
+
+    # --- What the other side starts ---
+
+    async def _serve(self, control) -> bool:
+        """Runs one operation. False if it came to nothing."""
+        taken = broken = False
+        try:
+            taken = await self._handle(control)
+        except Malformed as e:
+            broken = True
+            self.peer.report({"event": "ended", "by": "Malformed", "what": str(e)})
+        except Lost:
+            pass
+        finally:
+            control.drop()
+            # Before this side says so: the other peer may start the next one then (§4.2, rule 3).
+            self._open -= 1
+            if not self._open:
+                self._quiet.set()
+            await (control.refuse() if broken else control.finish())
+        return taken
+
+    async def _handle(self, control) -> bool:
+        from .receive import Serving, opens, tell_status  # they need this module
+
+        control.greeted(self.negotiated)
+        message = await control.hear(frames.FIRST_MESSAGE)
+        if message["type"] == "delivery_check":
+            await tell_status(self.peer, control, self.negotiated.peer_id, message)
+            return False
+        transfer = opens(message)
+        self._claim(transfer)
+        reason = "busy"
+        if self.takes and not self._ending.is_set():
+            async with self._inbox(transfer) as inbox:
+                serving = Serving(self.peer, self.conn, control, inbox)
+                serving.agreed(self.negotiated)
+                serving.number, serving.initiator = self._invited, self.initiator
+                if message["type"] == "offer":
+                    self._invited = None
+                over, reason = await serving.operate(message)
+            if not reason:
+                return over
+            self.peer.report({"event": "declined", "from": serving.from_id, "reason": reason})
+        await control.say({"type": "decline", "transfer_id": transfer, "reason": reason})
+        return False
+
+    # --- What this side starts ---
+
+    @asynccontextmanager
+    async def _operation(self):
+        """A control stream, once fewer than `most` of them run."""
+        async with self._slots:
+            if self._ending.is_set():
+                raise Lost
+            try:
+                control = Control(await self.conn.open_bi())
+            except iroh.IrohError as e:
+                raise Lost from e
+            control.greeted(self.negotiated)
+            try:
+                yield control
+            except Malformed:
+                await control.refuse()
+                raise
+            finally:
+                await control.finish()
+                # Until the other peer finished its side too, it counts this one as open.
+                with suppress(TimeoutError, Lost, Malformed):
+                    async with asyncio.timeout(FAREWELL):
+                        while True:
+                            await control.hear()
+                control.drop()
+
+    async def push(
+        self, paths=(), text=None, pipe=None, delivery=None, digests=False, token=None, wishes=None
+    ) -> dict:
+        """Sends like `send.push`, over this connection, with its own consent, proof and results.
+        `wishes`, a `pause.Stops`, stops this transfer and no other."""
+        from . import send
+
+        sending = await send.offering(self.peer, paths, text, pipe, delivery, digests)
+        await sending.attempt(self.run_sending(sending, token, wishes))
+        return sending.report()
+
+    async def run_sending(self, sending, token=None, wishes=None):
+        if wishes:
+            sending.wishes = self.peer.hears(wishes)
+        sending.use(self.conn, self.negotiated, self.initiator)
+        self._claim(sending.transfer)
+        async with self._operation() as control:
+            sending.control = control
+            await sending.prepare(token)
+            await sending.run()
+
+    async def check(self, delivery) -> dict:
+        """What the other side knows of a delivery, like `send.check`. It may be one that this
+        connection carries."""
+        from . import send
+
+        self.negotiated.require("delivery")
+        async with self._operation() as control:
+            return await send.asked(control, delivery)
+
+    async def fetch(
+        self, into, token=None, delivery=None, accept_new=False, choose=None, wishes=None
+    ) -> dict:
+        """Takes a share like `pull.fetch`, over this connection."""
+        from . import pull
+
+        fetching = pull.Fetching(self.peer, self.negotiated.peer_id, token, into, delivery)
+        fetching.accept_new, fetching.choose = accept_new, choose
+        fetching.wishes = wishes or fetching.wishes
+        await fetching.attempt(self.run_fetching(fetching))
+        return fetching.out
+
+    async def run_fetching(self, fetching):
+        transfer = secrets.token_hex(16)
+        self._claim(transfer)
+        async with self._operation() as control, self._inbox(transfer) as inbox:
+            await fetching.run(self.conn, control, inbox, self.negotiated, self.initiator, transfer)
+

@@ -7,7 +7,7 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::token::{Grant, Policy, Token};
 use serde_json::{Value, json};
 
-use crate::home::{Home, now_ms, write_new};
+use crate::home::{Home, now_ms, write_link, write_new};
 use crate::reply::{Exit, Reply, Result};
 
 #[derive(Debug, clap::Subcommand)]
@@ -35,6 +35,9 @@ pub struct CreateArgs {
     /// Let the holder fetch this file or folder, and nothing else
     #[arg(long, value_name = "PATH", group = "grant")]
     pub share: Option<PathBuf>,
+    /// Also share this short text. Version 2 brings it as `message.txt`
+    #[arg(long, conflicts_with = "into")]
+    pub text: Option<String>,
     /// The new file to write the link to
     #[arg(long, value_name = "FILE")]
     pub link_file: PathBuf,
@@ -48,6 +51,23 @@ pub struct CreateArgs {
     /// left out
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
     pub uses: Option<u32>,
+    /// The most bytes that all its transfers together may move. A retry does
+    /// not count again. No limit if left out
+    #[arg(long, value_name = "BYTES")]
+    pub max_total_bytes: Option<u64>,
+    /// Only for the peer with this id. Not for the `peerdrop` command, which
+    /// has a new id for each transfer
+    #[arg(long, value_parser = peer, value_name = "PEER_ID", conflicts_with = "first_peer")]
+    pub peer: Option<String>,
+    /// Only for the first peer that uses it, so that a copy of the link is of
+    /// no use then. From the `peerdrop` command that is one transfer and its
+    /// retries
+    #[arg(long)]
+    pub first_peer: bool,
+    /// The PeerDrop version of the link: 1 for a program that cannot read links
+    /// of version 2, such as Waft
+    #[arg(long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=2))]
+    pub protocol: u8,
     /// A note for yourself
     #[arg(long)]
     pub label: Option<String>,
@@ -63,6 +83,13 @@ fn expiry(text: &str) -> std::result::Result<Expiry, String> {
     crate::duration(text).map(|time| Expiry(Some(time)))
 }
 
+fn peer(text: &str) -> std::result::Result<String, String> {
+    if text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(text.to_ascii_lowercase());
+    }
+    Err("a peer id has 64 characters, from 0 to 9 and a to f".into())
+}
+
 pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
     match command {
         TokenCommand::Create(args) => create(home, args),
@@ -73,12 +100,19 @@ pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
                 let used = state.uses(&token.id())?;
                 let mut line = describe(&token);
                 line["used"] = used.into();
+                if token.max_total_bytes.is_some() {
+                    line["used_bytes"] = state.bytes_used(&token.id())?.into();
+                }
+                if let Some(peer) = state.holder(&token)? {
+                    line["peer"] = peer.into();
+                }
                 all.push(line);
             }
             Ok(Reply::ok(json!({ "tokens": all })))
         }
         TokenCommand::Revoke { id } => {
             if home.state()?.revoke(&id)? {
+                home.take_word("text", &id)?;
                 return Ok(Reply::ok(json!({ "id": id, "revoked": true })));
             }
             let none = format!("no token has the id {id}");
@@ -88,6 +122,11 @@ pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
 }
 
 fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
+    if let Some(text) = &args.text {
+        // Says now what it would say at the first fetch.
+        peerdrop::from_text(text)
+            .map_err(|e| Reply::fail(Exit::Usage, "too_large", e.to_string()))?;
+    }
     let (grant, mode) = match (args.into, args.share) {
         (Some(folder), _) => {
             std::fs::create_dir_all(&folder)?;
@@ -108,6 +147,9 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     let mut token = Token::new(grant, policy);
     token.label = args.label;
     token.max_uses = args.uses;
+    token.max_total_bytes = args.max_total_bytes;
+    token.allowed_peer = args.peer;
+    token.lock_to_first_peer = args.first_peer;
     token.expires_ms = args
         .expires
         .0
@@ -118,6 +160,7 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
         mode,
         relays: Vec::new(),
         addrs: Vec::new(),
+        hosts: Vec::new(),
         token: Some(token.secret.clone()),
     };
     let running = serving.is_some();
@@ -125,16 +168,24 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
         (link.relays, link.addrs) = (serving.relays, serving.addrs);
     }
     // First the file: a token whose link nobody has is of no use.
-    write_new(&args.link_file, link.expose().as_bytes()).map_err(|e| {
+    let written = write_link(&link, args.protocol);
+    write_new(&args.link_file, written.as_bytes()).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             let message = format!("{} is there already", args.link_file.display());
             return Reply::fail(Exit::Failed, "link_file_exists", message);
         }
         e.into()
     })?;
-    if let Err(error) = home.state()?.issue(&token) {
+    let shared = args
+        .text
+        .map(|text| home.say_this("text", &token.id(), &text));
+    let issued = shared
+        .transpose()
+        .and_then(|_| Ok(home.state()?.issue(&token)?));
+    if let Err(error) = issued {
         let _ = std::fs::remove_file(&args.link_file);
-        return Err(error.into());
+        let _ = home.take_word("text", &token.id());
+        return Err(error);
     }
     let file = std::path::absolute(&args.link_file)?;
     let reply =
@@ -167,6 +218,15 @@ fn describe(token: &Token) -> Value {
     }
     if let Some(uses) = token.max_uses {
         line["max_uses"] = uses.into();
+    }
+    if let Some(bytes) = token.max_total_bytes {
+        line["max_total_bytes"] = bytes.into();
+    }
+    if let Some(peer) = &token.allowed_peer {
+        line["peer"] = peer.clone().into();
+    }
+    if token.lock_to_first_peer {
+        line["first_peer"] = true.into();
     }
     line
 }

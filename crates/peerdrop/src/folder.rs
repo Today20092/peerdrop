@@ -2,20 +2,25 @@
 //! over a file that is there, and never past the room that is left.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 
-use crate::path::local_parts;
+use crate::delivery::Intent;
+use crate::dir::{Dir, Unpublished, taken};
+use crate::parts::{Opened, PartReader, PartWriter, Stored, read_at, write_at, write_pairs};
+use crate::path::{fit, fold, local_parts, numbered};
 use crate::receive::{Destination, ItemWriter};
 use crate::send::SourceReader;
 use crate::state::lock;
+use crate::v2::ranges::GROUP;
+use crate::v2::tree::{Pair, outboard_len};
 use crate::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
 
 /// Holds unfinished files until a retry: a folder per delivery.
@@ -23,6 +28,11 @@ const PARTIALS: &str = ".peerdrop-partial";
 /// How many deliveries' unfinished files are kept, and how long (§3.6).
 const KEEP: usize = 32;
 const KEEP_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// Ends the name of an unfinished file of unknown length.
+const PIPE: &str = ".pipe";
+/// How long one stays after its last byte. Nobody can go on
+/// with it, but another process may still be writing it.
+const PIPE_FOR: Duration = Duration::from_secs(60 * 60);
 /// How much room a file of unknown length takes at a time.
 const STEP: u64 = 8 << 20;
 
@@ -30,6 +40,7 @@ const STEP: u64 = 8 << 20;
 #[derive(Debug, Clone)]
 pub struct Folder {
     root: PathBuf,
+    dir: Arc<Dir>,
     options: FolderOptions,
 }
 
@@ -39,6 +50,10 @@ pub struct FolderOptions {
     pub max_bytes: Option<u64>,
     /// `None` shares the process's one budget. Tests bring their own.
     pub budget: Option<Arc<Budget>>,
+    /// A file takes the place of one that was here, in one step. Only for a
+    /// person who chose it. Without it, the new file gets another name. Two
+    /// files of one delivery never replace each other.
+    pub replace: bool,
 }
 
 impl Folder {
@@ -49,8 +64,9 @@ impl Folder {
         fs::create_dir_all(&root)?;
         // Resolved once: what is inside is judged against the real folder.
         let root = root.canonicalize()?;
-        prune(&root.join(PARTIALS));
-        Ok(Self { root, options })
+        let dir = Arc::new(Dir::open(&root)?);
+        prune(&dir, &root);
+        Ok(Self { root, dir, options })
     }
 
     #[must_use]
@@ -65,8 +81,12 @@ impl Folder {
         let name = blake3::hash(format!("{peer}\0{delivery_id}").as_bytes());
         let shared = LazyLock::force(&SHARED).clone();
         let budget = self.options.budget.clone().unwrap_or(shared);
+        let key = name.to_hex()[..32].to_owned();
+        *lock(&LIVE)
+            .entry((self.root.clone(), key.clone()))
+            .or_default() += 1;
         FolderDelivery(Arc::new(Delivery {
-            partials: self.root.join(PARTIALS).join(&name.to_hex()[..32]),
+            key,
             room: Room {
                 drive: drive_of(&self.root),
                 at: self.root.clone(),
@@ -76,10 +96,17 @@ impl Folder {
             allowance: self.options.max_bytes.map(Mutex::new),
             taken: Mutex::default(),
             saved: Mutex::default(),
+            unmarked: AtomicBool::new(false),
+            replace: self.options.replace,
             root: self.root.clone(),
+            dir: self.dir.clone(),
         }))
     }
 }
+
+/// The running deliveries, by root and key, and how many attempts each has:
+/// `prune` leaves them alone.
+static LIVE: LazyLock<Mutex<HashMap<(PathBuf, String), usize>>> = LazyLock::new(Mutex::default);
 
 static SHARED: LazyLock<Arc<Budget>> = LazyLock::new(Arc::default);
 
@@ -127,16 +154,25 @@ impl Room {
         let mut promised = lock(&self.budget.promised);
         let of_drive = promised.entry(self.drive.clone()).or_default();
         // A system that can't say is no reason to refuse: a failed write is.
-        let fits = (self.budget.free)(&self.at).is_none_or(|free| {
-            of_drive
-                .checked_add(bytes)
-                .is_some_and(|wanted| wanted <= free)
-        });
+        let fits = bytes == 0
+            || (self.budget.free)(&self.at).is_none_or(|free| {
+                of_drive
+                    .checked_add(bytes)
+                    .is_some_and(|wanted| wanted <= free)
+            });
         if fits {
             *of_drive = of_drive.saturating_add(bytes);
             *lock(&self.held) += bytes;
         }
         fits
+    }
+
+    /// Holds the room of bytes that were just deleted, to write them again.
+    fn take_back(&self, bytes: u64) {
+        let mut promised = lock(&self.budget.promised);
+        let of_drive = promised.entry(self.drive.clone()).or_default();
+        *of_drive = of_drive.saturating_add(bytes);
+        *lock(&self.held) += bytes;
     }
 
     /// These bytes are on the drive now, or no longer wanted.
@@ -163,165 +199,248 @@ pub struct FolderDelivery(Arc<Delivery>);
 
 struct Delivery {
     root: PathBuf,
-    partials: PathBuf,
+    /// Every write goes through it, name by name.
+    dir: Arc<Dir>,
+    /// This delivery's folder in [`PARTIALS`].
+    key: String,
     room: Room,
     /// What is left of `max_bytes` for files of unknown length.
     allowance: Option<Mutex<u64>>,
-    /// Final paths this delivery used, in lower case: two items whose names
-    /// differ only in case must not meet (§3.5).
+    replace: bool,
+    /// Final paths this delivery used, folded: two items that some system
+    /// takes for one must not meet (§3.5).
     taken: Mutex<HashSet<String>>,
     saved: Mutex<HashMap<String, PathBuf>>,
+    unmarked: AtomicBool,
 }
 
 impl FolderDelivery {
-    /// Where the items this attempt saved are, by item id.
+    /// Where the items this attempt saved are, by item id. A name that was
+    /// taken got a number. For the person here only: told to the sender, it
+    /// would say which names exist.
     #[must_use]
     pub fn saved(&self) -> HashMap<String, PathBuf> {
         lock(&self.0.saved).clone()
     }
+
+    /// Whether a saved file has no mark as a download, because this disk has
+    /// no place for one, such as FAT. Windows and macOS have such a mark.
+    #[must_use]
+    pub fn unmarked(&self) -> bool {
+        self.0.unmarked.load(Ordering::Relaxed)
+    }
+}
+
+/// An unfinished file's name.
+fn partial_name(item: &Item) -> String {
+    let name = &blake3::hash(item.identity().as_bytes()).to_hex()[..32];
+    let end = if item.size.is_some() { "" } else { PIPE };
+    format!("{name}{end}")
+}
+
+/// How much of a file is on the disk. Holes are no bytes, and the rest of its
+/// last block is none either.
+fn on_disk(file: &fs::File) -> io::Result<u64> {
+    Ok(file.metadata()?.len().min(taken(file)?))
+}
+
+/// The name of its outboard, beside it.
+fn outboard_name(item: &Item) -> String {
+    partial_name(item) + ".tree"
+}
+
+/// The room for the outboard of a file that may come in ranges.
+fn outboard_room(item: &Item) -> u64 {
+    let size = item
+        .size
+        .filter(|size| *size > GROUP && item.blake3.is_some());
+    size.map_or(0, outboard_len)
+}
+
+/// The room for `item` when nothing of it is here.
+fn full_room(item: &Item) -> u64 {
+    item.size.unwrap_or(0).saturating_add(outboard_room(item))
+}
+
+/// How much of that room what an earlier attempt left has already.
+fn kept(partials: &Dir, item: &Item) -> u64 {
+    let here = |name: &str| partials.read(name).and_then(|file| on_disk(&file));
+    let file = here(&partial_name(item)).unwrap_or(0);
+    let outboard = here(&outboard_name(item)).unwrap_or(0);
+    file.min(item.size.unwrap_or(0)) + outboard.min(outboard_room(item))
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        let mut live = lock(&LIVE);
+        let this = (self.root.clone(), self.key.clone());
+        if let Some(users) = live.get_mut(&this) {
+            *users -= 1;
+            if *users == 0 {
+                live.remove(&this);
+            }
+        }
+    }
 }
 
 impl Delivery {
-    fn partial(&self, item: &Item) -> PathBuf {
-        let name = blake3::hash(item.identity().as_bytes());
-        self.partials.join(&name.to_hex()[..32])
+    /// This delivery's unfinished files. Only while [`FOLDERS`] is held.
+    fn partials(&self, make: bool) -> io::Result<Dir> {
+        self.dir.enter(PARTIALS, make)?.enter(&self.key, make)
     }
 
-    /// Makes the folders `parts` names, refusing any that is a link out.
-    fn folders(&self, parts: &[String]) -> io::Result<PathBuf> {
-        let partials = || io::Error::other("the folder of unfinished files");
-        if parts
-            .first()
-            .is_some_and(|p| p.eq_ignore_ascii_case(PARTIALS))
-        {
-            return Err(partials());
+    /// The names of `path` on this system, short enough for this place.
+    fn names(&self, path: &str, file: bool) -> io::Result<Vec<String>> {
+        let parts = local_parts(path).map_err(io::Error::other)?;
+        if parts.first().is_some_and(|part| fold(part) == PARTIALS) {
+            return Err(io::Error::other("the folder of unfinished files"));
         }
-        let mut at = self.root.clone();
+        fit(&self.root.to_string_lossy(), parts, file)
+            .ok_or_else(|| io::ErrorKind::InvalidFilename.into())
+    }
+
+    /// Enters the folders `parts` names, and makes those that are missing.
+    /// Where something else has the name, also a link, the folder gets a
+    /// number, as a file would: a failure would tell the sender what is here.
+    fn folders(&self, parts: &[String]) -> io::Result<(Option<Dir>, PathBuf)> {
+        let mut at: Option<Dir> = None;
+        let mut path = PathBuf::new();
         for part in parts {
-            let above = at.clone();
-            at.push(part);
-            match fs::create_dir(&at) {
-                Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
-                Ok(()) => sync_folder(&above)?,
-                Err(_) => {}
-            }
-            // Also true for a Windows junction.
-            let found = fs::symlink_metadata(&at)?;
-            if found.is_symlink() || !found.is_dir() {
-                return Err(io::Error::other("not a folder of this receive"));
-            }
+            let above = at.as_ref().unwrap_or(&self.dir);
+            let mut tries = (1..=MOST_FOLDERS).map(|n| {
+                let name = numbered(part, n);
+                above.enter(&name, true).map(|dir| (dir, name))
+            });
+            let found = tries.find_map(Result::ok);
+            let (dir, name) = match found {
+                Some(found) => found,
+                None => above.enter(part, true).map(|dir| (dir, part.clone()))?,
+            };
+            path.push(name);
+            at = Some(dir);
         }
-        let real = at.canonicalize()?;
-        // Under another name too, such as Windows' short one.
-        let kept = self.root.join(PARTIALS).canonicalize();
-        if kept.is_ok_and(|kept| real.starts_with(kept)) {
-            return Err(partials());
-        }
-        if real.starts_with(&self.root) {
-            Ok(at)
-        } else {
-            Err(io::Error::other("outside the folder"))
-        }
+        Ok((at, path))
     }
 
     /// Gives a finished file its name, or "name (2)" when that is taken.
-    fn publish(&self, from: &Path, item: &Item, name: &str) -> io::Result<()> {
-        let mut parts = local_parts(name).map_err(io::Error::other)?;
+    fn publish(
+        &self,
+        from: &Unpublished,
+        item: &Item,
+        path: &str,
+        intent: &Intent,
+    ) -> io::Result<()> {
+        let mut parts = self.names(path, true)?;
         let name = parts.pop().ok_or_else(|| io::Error::other("no name"))?;
-        let folder = self.folders(&parts)?;
-        let dot = name.rfind('.').filter(|dot| *dot > 0);
-        let (stem, extension) = name.split_at(dot.unwrap_or(name.len()));
+        let (folder, below) = self.folders(&parts)?;
+        let folder = folder.as_ref().unwrap_or(&self.dir);
+        // A `~` can be the short name of some other file on Windows.
+        let replace = self.replace && !name.contains('~');
         for n in 1..10_000 {
-            let to = folder.join(match n {
-                1 => name.clone(),
-                n => format!("{stem} ({n}){extension}"),
-            });
-            let folded = to.to_string_lossy().to_lowercase();
-            if !lock(&self.taken).insert(folded) {
+            let name = numbered(&name, n);
+            let to = below.join(&name);
+            if !lock(&self.taken).insert(fold(&to.to_string_lossy())) {
                 continue;
             }
-            match rename_new(from, &to) {
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(e) => return Err(e),
-                Ok(()) => {
-                    sync_folder(&folder)?;
-                    lock(&self.saved).insert(item.id.clone(), to);
-                    return Ok(());
+            let target = self.root.join(to);
+            let replace = n == 1 && replace && !intent.saved_before(&target);
+            // Only saves a write for each name that is taken: publishing tells.
+            if !replace && fs::symlink_metadata(&target).is_ok() {
+                continue;
+            }
+            intent.publish_as(&target).map_err(io::Error::other)?;
+            // Fails where a folder has the name.
+            let replaced = replace && from.publish(folder, &name, true).is_ok();
+            if !replaced {
+                match from.publish(folder, &name, false) {
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                    done => done?,
                 }
             }
+            lock(&self.saved).insert(item.id.clone(), target);
+            return Ok(());
         }
         Err(io::ErrorKind::AlreadyExists.into())
     }
 
-    fn save_text(&self, item: &Item) -> io::Result<()> {
-        let temporary = self.partial(item);
-        let mut file = self.open_partial(&temporary, 0)?;
-        file.write_all(item.text.as_deref().unwrap_or_default().as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        self.publish(&temporary, item, "message.txt")?;
-        self.tidy();
-        Ok(())
+    /// Everything from the last byte to the final name.
+    fn finish(
+        &self,
+        file: &Unpublished,
+        item: &Item,
+        path: &str,
+        intent: &Intent,
+    ) -> io::Result<()> {
+        // First, as it changes the time. Nobody sees the file without it.
+        if !file.mark()? {
+            self.unmarked.store(true, Ordering::Relaxed);
+        }
+        // A time this system cannot hold is left out.
+        let ms = item.modified_ms.map(Duration::from_millis);
+        if let Some(at) = ms.and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(ms)) {
+            let _ = file.file.set_modified(at);
+        }
+        // "Saved" lets the sender delete its copy: it must be on disk.
+        file.file.sync_all()?;
+        self.publish(file, item, path, intent)
     }
 
-    /// The unfinished file at `path`, cut to `offset` and ready to go on.
-    fn open_partial(&self, path: &Path, offset: u64) -> io::Result<File> {
-        let _folders = lock(&FOLDERS);
-        fs::create_dir_all(&self.partials)?;
-        if offset == 0 {
-            // Never cut in place: after a crash between its two steps,
-            // `rename_new` leaves the saved file under this name too.
-            match fs::remove_file(path) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-            return File::create_new(path);
+    /// shortcut: a crash in here leaves the text unknown; give it an
+    /// [`Intent`] if v1 texts, the only ones, still matter then.
+    fn save_text(&self, item: &Item) -> io::Result<()> {
+        let file = self.open_partial(item, 0)?;
+        let text = item.text.as_deref().unwrap_or_default();
+        let done = (&file.file)
+            .write_all(text.as_bytes())
+            .and_then(|()| self.finish(&file, item, "message.txt", &Intent::default()));
+        if done.is_err() {
+            let _ = file.remove();
         }
-        let mut file = File::options().write(true).open(path)?;
-        file.set_len(offset)?;
-        file.seek(SeekFrom::Start(offset))?;
-        Ok(file)
+        drop(file);
+        self.tidy();
+        done
+    }
+
+    /// The unfinished file of `item`, cut to `offset` and ready to go on.
+    fn open_partial(&self, item: &Item, offset: u64) -> io::Result<Unpublished> {
+        let name = partial_name(item);
+        let _folders = lock(&FOLDERS);
+        let partials = self.partials(true)?;
+        let deleted = kept(&partials, item);
+        // It stops short of what is written from here on.
+        let _ = partials.remove_file(&outboard_name(item));
+        if offset == 0 {
+            // Never cut in place: after a crash between the two steps of a
+            // rename by hard link, the saved file has this name too.
+            match partials.remove_file(&name) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => self.room.take_back(deleted),
+            }
+            return partials.write(&name, true);
+        }
+        let partial = partials.write(&name, false)?;
+        partial.file.set_len(offset)?;
+        (&partial.file).seek(SeekFrom::Start(offset))?;
+        Ok(partial)
     }
 
     /// Removes the partial folders once they are empty.
     fn tidy(&self) {
         let _folders = lock(&FOLDERS);
-        let _ = fs::remove_dir(&self.partials);
-        let _ = fs::remove_dir(self.root.join(PARTIALS));
+        if let Ok(partials) = self.dir.enter(PARTIALS, false) {
+            let _ = partials.remove_dir(&self.key);
+            drop(partials);
+            let _ = self.dir.remove_dir(PARTIALS);
+        }
     }
 }
 
-/// Held while partial folders come and go: another file's `tidy` must not
-/// take the folder a new partial was about to use.
+/// How many names are tried for a folder.
+const MOST_FOLDERS: usize = 100;
+
+/// Held while partial folders come and go, and while one is entered: another
+/// file's `tidy` must not take the folder a new partial was about to use.
 static FOLDERS: Mutex<()> = Mutex::new(());
-
-/// Makes a new name in `folder` last through a power cut.
-fn sync_folder(folder: &Path) -> io::Result<()> {
-    if cfg!(unix) {
-        File::open(folder)?.sync_all()?;
-    }
-    Ok(())
-}
-
-/// Moves `from` to `to` unless something is there.
-fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    // A hard link fails on a taken name, which a rename would replace.
-    match fs::hard_link(from, to) {
-        Ok(()) => {
-            let _ = fs::remove_file(from);
-            Ok(())
-        }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(e),
-        // This filesystem has no hard links (FAT, some network drives): hold
-        // the name with an empty file, then replace that.
-        Err(_) => {
-            File::create_new(to)?;
-            fs::rename(from, to).inspect_err(|_| {
-                let _ = fs::remove_file(to);
-            })
-        }
-    }
-}
 
 /// Runs file work off the async threads.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
@@ -349,13 +468,17 @@ impl Destination for FolderDelivery {
     fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
         let (delivery, items) = (self.0.clone(), items.to_vec());
         Box::pin(blocking(move || {
+            // Here too: a peer that runs for months opens its folder once.
+            prune(&delivery.dir, &delivery.root);
             let files = items.iter().filter(|i| i.kind == ItemKind::File);
+            let _folders = lock(&FOLDERS);
+            let partials = delivery.partials(false).ok();
             let (mut total, mut needed) = (0u64, 0u64);
             for item in files {
                 let size = item.size.unwrap_or(0);
-                let kept = fs::metadata(delivery.partial(item)).map_or(0, |m| m.len());
                 total = total.checked_add(size).ok_or(DeclineReason::TooLarge)?;
-                needed += size.saturating_sub(kept);
+                let kept = partials.as_ref().map_or(0, |dir| kept(dir, item));
+                needed = needed.saturating_add(full_room(item) - kept);
             }
             if let Some(allowance) = &delivery.allowance {
                 let mut left = lock(allowance);
@@ -367,41 +490,78 @@ impl Destination for FolderDelivery {
     }
 
     fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
-        let path = self.0.partial(item);
-        Box::pin(async move {
-            let file = tokio::fs::File::open(path).await.ok()?;
-            let len = file.metadata().await.ok()?.len();
-            let reader: SourceReader = Box::pin(file);
+        let (delivery, name) = (self.0.clone(), partial_name(item));
+        Box::pin(blocking(move || {
+            let _folders = lock(&FOLDERS);
+            let file = delivery.partials(false).ok()?.read(&name).ok()?;
+            let len = file.metadata().ok()?.len();
+            let reader: SourceReader = Box::pin(tokio::fs::File::from_std(file));
             Some((len, reader))
-        })
+        }))
     }
 
     fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
         let (delivery, item) = (self.0.clone(), item.clone());
         Box::pin(blocking(move || {
-            let path = delivery.partial(&item);
-            let file = delivery.open_partial(&path, offset);
+            let file = delivery.open_partial(&item, offset);
             let file = file.map_err(|e| reason(&e))?;
             let writer: Box<dyn ItemWriter> = Box::new(Writer {
                 file: Arc::new(file),
                 known: item.size.is_some(),
-                held: Arc::default(),
+                held: Arc::new(full_room(&item).saturating_sub(offset).into()),
                 delivery: delivery.clone(),
                 item,
-                path,
             });
             Ok(writer)
+        }))
+    }
+
+    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
+        let (delivery, item) = (self.0.clone(), item.clone());
+        Box::pin(blocking(move || {
+            let name = partial_name(&item);
+            let here = |file: &Unpublished| on_disk(&file.file).unwrap_or(0);
+            let old = {
+                let _folders = lock(&FOLDERS);
+                let partials = || delivery.partials(false).ok().filter(|_| keep);
+                let file = partials().and_then(|dir| dir.write(&name, false).ok());
+                let outboard = partials()
+                    .filter(|_| file.is_some())
+                    .and_then(|dir| dir.write(&outboard_name(&item), false).ok());
+                file.map(|file| (file, outboard))
+            };
+            let (file, outboard) = match old {
+                Some(old) => old,
+                None => (delivery.open_partial(&item, 0).ok()?, None),
+            };
+            file.sparse(true);
+            let pairs = outboard.as_ref().map_or(0, here);
+            let held = Held {
+                file: item.size.unwrap_or(0).saturating_sub(here(&file)),
+                pairs: outboard_room(&item).saturating_sub(pairs),
+            };
+            Some(Opened {
+                len: file.file.metadata().ok()?.len(),
+                outboard: outboard.is_some(),
+                file: Arc::new(Parts(Arc::new(PartsOf {
+                    file,
+                    outboard: Mutex::new(outboard),
+                    held: Mutex::new(held),
+                    delivery,
+                    item,
+                }))),
+            })
         }))
     }
 
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
         let (delivery, item) = (self.0.clone(), item.clone());
         Box::pin(blocking(move || {
-            let made = local_parts(item.path.as_deref().unwrap_or_default())
-                .map_err(io::Error::other)
+            let made = delivery
+                .names(item.path.as_deref().unwrap_or_default(), false)
                 .and_then(|parts| delivery.folders(&parts));
-            if let Ok(path) = &made {
-                lock(&delivery.saved).insert(item.id.clone(), path.clone());
+            if let Ok((_, below)) = &made {
+                lock(&delivery.saved).insert(item.id.clone(), delivery.root.join(below));
             }
             result(&item, made.map(drop))
         }))
@@ -415,18 +575,27 @@ impl Destination for FolderDelivery {
     fn discard_partials(&self) -> BoxFuture<()> {
         let delivery = self.0.clone();
         Box::pin(blocking(move || {
-            let _ = fs::remove_dir_all(&delivery.partials);
+            {
+                let _folders = lock(&FOLDERS);
+                clear(&delivery.dir, &delivery.root, &delivery.key, |_| true);
+            }
             delivery.tidy();
         }))
+    }
+
+    fn finish(&self, _: bool) -> BoxFuture<Result<(), FailReason>> {
+        // Whoever asks what was saved may keep this for long.
+        self.0.room.give_back(u64::MAX);
+        Box::pin(async { Ok(()) })
     }
 }
 
 struct Writer {
-    file: Arc<File>,
-    path: PathBuf,
+    file: Arc<Unpublished>,
     item: Item,
     known: bool,
-    /// Room taken for an unknown length and not yet written.
+    /// The file's part of the delivery's room. One that is kept for later
+    /// leaves it there, as it may go on.
     held: Arc<AtomicU64>,
     delivery: Arc<Delivery>,
 }
@@ -448,8 +617,13 @@ impl Writer {
                 .ok_or(FailReason::StorageFull)?;
             held.fetch_add(got, Ordering::Relaxed);
         }
-        held.fetch_sub(len, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// The file needs no more room.
+    fn release(&self) {
+        let held = self.held.swap(0, Ordering::Relaxed);
+        self.delivery.room.give_back(held);
     }
 }
 
@@ -462,31 +636,27 @@ impl ItemWriter for Writer {
             if !known {
                 Self::grow(&delivery, &held, len)?;
             }
-            (&*file).write_all(&bytes).map_err(|e| reason(&e))?;
+            (&file.file).write_all(&bytes).map_err(|e| reason(&e))?;
+            held.fetch_sub(len, Ordering::Relaxed);
             delivery.room.give_back(len);
             Ok(())
         }))
     }
 
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult> {
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         Box::pin(blocking(move || {
-            let finish = || {
-                // A time this system cannot hold is left out.
-                let ms = self.item.modified_ms.map(Duration::from_millis);
-                if let Some(at) = ms.and_then(|ms| SystemTime::UNIX_EPOCH.checked_add(ms)) {
-                    let _ = self.file.set_modified(at);
-                }
-                // "Saved" lets the sender delete its copy: it must be on disk.
-                self.file.sync_all()?;
-                let name = self.item.path.as_deref().unwrap_or_default();
-                self.delivery.publish(&self.path, &self.item, name)
-            };
-            let done = finish();
+            let Self { file, item, .. } = &*self;
+            let path = item.path.as_deref().unwrap_or_default();
+            let done = self.delivery.finish(file, item, path, &intent);
             if done.is_err() {
-                let _ = fs::remove_file(&self.path);
+                let _ = file.remove();
             }
-            self.delivery.tidy();
-            result(&self.item, done)
+            self.release();
+            let (result, delivery) = (result(item, done), self.delivery.clone());
+            // Closed before the sender hears of it.
+            drop(self);
+            delivery.tidy();
+            result
         }))
     }
 
@@ -496,31 +666,197 @@ impl ItemWriter for Writer {
 
     fn discard(self: Box<Self>) -> BoxFuture<()> {
         Box::pin(blocking(move || {
-            let Self { file, path, .. } = &*self;
-            let _ = file.set_len(0);
-            let _ = fs::remove_file(path);
+            let _ = self.file.file.set_len(0);
+            let _ = self.file.remove();
+            self.release();
             self.delivery.tidy();
         }))
     }
 }
 
+/// An unfinished file that is written in any order, and its outboard.
+struct Parts(Arc<PartsOf>);
+
+struct PartsOf {
+    file: Unpublished,
+    /// Made with the first pair.
+    outboard: Mutex<Option<Unpublished>>,
+    held: Mutex<Held>,
+    item: Item,
+    delivery: Arc<Delivery>,
+}
+
+/// Their part of the delivery's room. Without a digest there is none for pairs.
+#[derive(Default)]
+struct Held {
+    file: u64,
+    pairs: u64,
+}
+
+impl PartsOf {
+    /// Bytes were written. Those that were here before, and wrong, took no
+    /// room, so the disk is asked.
+    fn wrote(&self) {
+        let here = on_disk(&self.file.file).unwrap_or(0);
+        let missing = self.item.size.unwrap_or(0).saturating_sub(here);
+        let mut held = lock(&self.held);
+        let done = held.file.saturating_sub(missing);
+        held.file -= done;
+        self.delivery.room.give_back(done);
+    }
+
+    /// The file needs no more room.
+    fn release(&self) {
+        let held = std::mem::take(&mut *lock(&self.held));
+        self.delivery.room.give_back(held.file + held.pairs);
+    }
+
+    fn write_pairs(&self, pairs: &[Pair]) -> io::Result<()> {
+        let bytes: u64 = pairs.iter().map(|(_, pair)| pair.len() as u64).sum();
+        let room = &self.delivery.room;
+        // Without a digest nobody needs the outboard yet, and `prepare` did
+        // not count it. The file goes first.
+        let extra = outboard_room(&self.item) == 0;
+        if pairs.is_empty() || extra && !room.take(bytes) {
+            return Ok(());
+        }
+        let mut outboard = lock(&self.outboard);
+        if outboard.is_none() {
+            let _folders = lock(&FOLDERS);
+            let partials = self.delivery.partials(true)?;
+            *outboard = Some(partials.write(&outboard_name(&self.item), true)?);
+        }
+        if let Some(outboard) = &*outboard {
+            write_pairs(&outboard.file, 0, pairs)?;
+        }
+        let mut held = lock(&self.held);
+        let done = if extra { bytes } else { bytes.min(held.pairs) };
+        held.pairs = held.pairs.saturating_sub(done);
+        room.give_back(done);
+        Ok(())
+    }
+
+    fn clean(&self) {
+        if let Some(outboard) = lock(&self.outboard).take() {
+            let _ = outboard.remove();
+        }
+    }
+}
+
+impl PartReader for Parts {
+    fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<io::Result<Bytes>> {
+        let this = self.0.clone();
+        Box::pin(blocking(move || match from {
+            Stored::File => read_at(&this.file.file, at, len),
+            Stored::Outboard => lock(&this.outboard).as_ref().map_or_else(
+                || Ok(Bytes::new()),
+                |outboard| read_at(&outboard.file, at, len),
+            ),
+        }))
+    }
+}
+
+impl PartWriter for Parts {
+    fn write(&self, at: u64, bytes: Bytes, pairs: Vec<Pair>) -> BoxFuture<Result<(), FailReason>> {
+        let this = self.0.clone();
+        Box::pin(blocking(move || {
+            write_at(&this.file.file, at, &bytes).map_err(|e| reason(&e))?;
+            this.wrote();
+            this.write_pairs(&pairs).map_err(|e| reason(&e))
+        }))
+    }
+
+    fn commit(self: Arc<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        let this = self.0.clone();
+        // Closed before the sender hears of it.
+        drop(self);
+        Box::pin(blocking(move || {
+            let PartsOf { file, item, .. } = &*this;
+            file.sparse(false);
+            let path = item.path.as_deref().unwrap_or_default();
+            let done = this.delivery.finish(file, item, path, &intent);
+            if done.is_err() {
+                let _ = file.remove();
+            }
+            this.clean();
+            this.release();
+            let (result, delivery) = (result(item, done), this.delivery.clone());
+            drop(this);
+            delivery.tidy();
+            result
+        }))
+    }
+
+    fn discard(self: Arc<Self>) -> BoxFuture<()> {
+        let this = self.0.clone();
+        drop(self);
+        Box::pin(blocking(move || {
+            let _ = this.file.file.set_len(0);
+            let _ = this.file.remove();
+            this.clean();
+            this.release();
+            let delivery = this.delivery.clone();
+            drop(this);
+            delivery.tidy();
+        }))
+    }
+}
+
 /// Deletes unfinished files nobody came back for.
-fn prune(partials: &Path) {
-    let Ok(entries) = fs::read_dir(partials) else {
+fn prune(dir: &Dir, root: &Path) {
+    let _folders = lock(&FOLDERS);
+    let live = lock(&LIVE);
+    // Listed by path, and only for names: `clear` goes by handle.
+    let Ok(entries) = fs::read_dir(root.join(PARTIALS)) else {
         return;
     };
-    let mut deliveries: Vec<(SystemTime, PathBuf)> = entries
+    let mut deliveries: Vec<(SystemTime, String)> = entries
         .flatten()
-        .map(|e| (newest_in(&e.path()), e.path()))
+        .filter_map(|e| Some((newest_in(&e.path()), e.file_name().into_string().ok()?)))
         .collect();
     deliveries.sort_unstable_by(|a, b| b.cmp(a));
     let now = SystemTime::now();
-    for (n, (at, path)) in deliveries.into_iter().enumerate() {
+    for (n, (at, key)) in deliveries.into_iter().enumerate() {
         let old = now.duration_since(at).is_ok_and(|age| age > KEEP_FOR);
-        if n >= KEEP || old {
-            let _ = fs::remove_dir_all(path);
+        let this = (root.to_owned(), key);
+        if live.contains_key(&this) {
+            continue;
+        }
+        let all = n >= KEEP || old;
+        let mut files = fs::read_dir(root.join(PARTIALS).join(&this.1))
+            .into_iter()
+            .flatten()
+            .flatten();
+        // Left alone otherwise: another process may be about to use the folder.
+        if all || files.any(|file| dead_pipe(&file.path(), now)) {
+            clear(dir, root, &this.1, |file| all || dead_pipe(file, now));
         }
     }
+}
+
+fn dead_pipe(file: &Path, now: SystemTime) -> bool {
+    let modified = || fs::metadata(file).and_then(|m| m.modified()).ok();
+    let age = || now.duration_since(modified()?).ok();
+    file.extension().is_some_and(|end| end == &PIPE[1..]) && age().is_some_and(|age| age > PIPE_FOR)
+}
+
+/// Deletes those unfinished files of one delivery that `goes` says.
+fn clear(dir: &Dir, root: &Path, key: &str, goes: impl Fn(&Path) -> bool) {
+    let Ok(partials) = dir.enter(PARTIALS, false) else {
+        return;
+    };
+    if let Ok(folder) = partials.enter(key, false) {
+        let names = fs::read_dir(root.join(PARTIALS).join(key));
+        for entry in names.into_iter().flatten().flatten() {
+            if !goes(&entry.path()) {
+                continue;
+            }
+            if let Some(name) = entry.file_name().to_str() {
+                let _ = folder.remove_file(name);
+            }
+        }
+    }
+    let _ = partials.remove_dir(key);
 }
 
 fn newest_in(folder: &Path) -> SystemTime {
@@ -551,7 +887,7 @@ fn drive_of(path: &Path) -> String {
 #[cfg(unix)]
 // statvfs field widths differ by target.
 #[allow(clippy::useless_conversion)]
-fn free_space(path: &Path) -> Option<u64> {
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: every bit pattern is a valid statvfs.
@@ -562,7 +898,7 @@ fn free_space(path: &Path) -> Option<u64> {
 }
 
 #[cfg(windows)]
-fn free_space(path: &Path) -> Option<u64> {
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut free = 0;
@@ -579,13 +915,15 @@ fn free_space(path: &Path) -> Option<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn free_space(_: &Path) -> Option<u64> {
+pub(crate) fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delivery::{Key, Side};
+    use crate::state::State;
 
     fn file(id: &str, path: &str, size: Option<u64>) -> Item {
         Item {
@@ -602,9 +940,27 @@ mod tests {
         let options = FolderOptions {
             max_bytes,
             budget: Some(Arc::new(Budget::with_free_space(move |_| Some(free)))),
+            ..FolderOptions::default()
         };
         let folder = Folder::open(dir.path(), options).unwrap();
         (dir, folder)
+    }
+
+    /// A folder that leads elsewhere. A junction needs no rights, unlike a
+    /// symlink.
+    fn lead(at: &Path, to: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, at).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([at, to])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
     }
 
     async fn save(to: &FolderDelivery, item: &Item, bytes: &[u8]) -> ItemResult {
@@ -613,7 +969,7 @@ mod tests {
             Err(reason) => return ItemResult::failed(&item.id, reason),
         };
         match writer.write(Bytes::copy_from_slice(bytes)).await {
-            Ok(()) => writer.commit().await,
+            Ok(()) => writer.commit(Intent::default()).await,
             Err(reason) => {
                 writer.discard().await;
                 ItemResult::failed(&item.id, reason)
@@ -670,7 +1026,8 @@ mod tests {
         let item = file("1", "a", Some(3));
         assert_eq!(save(&to, &item, b"one").await.status, Status::Saved);
         // As if the partial name had not been removed yet.
-        let partial = to.0.partial(&item);
+        let partial = dir.path().join(PARTIALS).join(&to.0.key);
+        let partial = partial.join(partial_name(&item));
         fs::create_dir_all(partial.parent().unwrap()).unwrap();
         fs::hard_link(dir.path().join("a"), &partial).unwrap();
         let mut writer = to.open(&item, 0).await.unwrap();
@@ -698,24 +1055,283 @@ mod tests {
     async fn a_link_inside_the_folder_leads_nowhere() {
         let (dir, folder) = folder(1 << 20, None);
         let outside = tempfile::tempdir().unwrap();
-        let link = dir.path().join("out");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
-        // A junction needs no rights, unlike a symlink.
-        #[cfg(windows)]
-        assert!(
-            std::process::Command::new("cmd")
-                .args(["/c", "mklink", "/J"])
-                .args([&link, outside.path()])
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
+        lead(&dir.path().join("out"), outside.path());
         let to = folder.delivery("p", "d");
         let saved = save(&to, &file("1", "out/x.txt", Some(1)), b"x").await;
-        assert_eq!(saved.reason, Some(FailReason::NotSaved));
+        // Not a failure: that would tell the sender of the link.
+        assert_eq!(saved.status, Status::Saved);
+        assert!(dir.path().join("out (2)/x.txt").is_file());
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn the_place_of_partial_files_cannot_lead_outside() {
+        let (dir, folder) = folder(1 << 20, None);
+        let outside = tempfile::tempdir().unwrap();
+        // Old enough to be cleared, if anything went through the link.
+        for n in 0..KEEP + 3 {
+            let old = outside.path().join(n.to_string());
+            fs::create_dir(&old).unwrap();
+            fs::write(old.join("mine"), "x").unwrap();
+        }
+        let partials = dir.path().join(PARTIALS);
+        lead(&partials, outside.path());
+        let to = folder.delivery("p", "d");
+        let item = file("1", "a", Some(1));
+        assert_eq!(
+            save(&to, &item, b"x").await.reason,
+            Some(FailReason::NotSaved)
+        );
+        to.discard_partials().await;
+        Folder::open(dir.path(), FolderOptions::default()).unwrap();
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), KEEP + 3);
+        assert!(outside.path().join("0/mine").exists());
+
+        // One level down: the delivery's own folder.
+        fs::remove_dir(&partials)
+            .or_else(|_| fs::remove_file(&partials))
+            .unwrap();
+        fs::create_dir(&partials).unwrap();
+        let victim = outside.path().join("0");
+        lead(&partials.join(&to.0.key), &victim);
+        assert_eq!(
+            save(&to, &item, b"x").await.reason,
+            Some(FailReason::NotSaved)
+        );
+        to.discard_partials().await;
+        assert_eq!(fs::read_dir(victim).unwrap().count(), 1);
+    }
+
+    /// What `complete` says is all that a sender learns.
+    #[tokio::test]
+    async fn the_results_do_not_tell_what_was_here() {
+        let (_empty, nothing) = folder(1 << 20, None);
+        let (dir, full) = folder(1 << 20, None);
+        let outside = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("file"), "before").unwrap();
+        fs::write(at("file (2)"), "before").unwrap();
+        fs::create_dir_all(at("folder/sub")).unwrap();
+        fs::write(at("folder/sub/x"), "before").unwrap();
+        lead(&at("link"), outside.path());
+        let long = "n".repeat(230);
+        fs::write(at(&long[..60]), "before").unwrap();
+        let paths = [
+            "file",
+            "folder",
+            "folder/sub/x",
+            "file/x",
+            "link/x",
+            "link",
+            &long,
+        ];
+        let mut told = Vec::new();
+        for folder in [nothing, full] {
+            let to = folder.delivery("p", "d");
+            let mut results = Vec::new();
+            for (n, path) in paths.iter().enumerate() {
+                results.push(save(&to, &file(&n.to_string(), path, Some(1)), b"x").await);
+            }
+            let mut made = file("dir", "file/empty", None);
+            made.kind = ItemKind::Dir;
+            results.push(to.dir(&made).await);
+            told.push(results);
+        }
+        assert_eq!(told[0], told[1]);
+        assert!(
+            told[0].iter().all(|r| r.status == Status::Saved),
+            "{told:?}"
+        );
+        for kept in ["file", "file (2)", "folder/sub/x"] {
+            assert_eq!(fs::read(at(kept)).unwrap(), b"before");
+        }
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    fn fixture() -> serde_json::Value {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/protocol/fixtures/paths-v2.json"
+        );
+        serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn two_names_for_one_place_make_two_files() {
+        let all = fixture();
+        let pairs = ["same_place", "file_and_folder"].map(|key| all[key].as_array().unwrap());
+        for pair in pairs.into_iter().flatten() {
+            let both = [0, 1].map(|n| pair[n].as_str().unwrap());
+            for order in [[0, 1], [1, 0]] {
+                let (_dir, folder) = folder(1 << 20, None);
+                let to = folder.delivery("p", "d");
+                for n in order {
+                    let item = file(&n.to_string(), both[n], Some(1));
+                    let saved = save(&to, &item, &[n as u8]).await;
+                    assert_eq!(saved.status, Status::Saved, "{pair}");
+                }
+                let saved = to.saved();
+                for n in order {
+                    let path = &saved[&n.to_string()];
+                    assert_eq!(fs::read(path).unwrap(), [n as u8], "{pair} {path:?}");
+                }
+                let names = order.map(|n| fold(&saved[&n.to_string()].to_string_lossy()));
+                assert_ne!(names[0], names[1], "{pair}");
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_short_name_is_not_another_way_in() {
+        let (dir, folder) = folder(1 << 20, None);
+        let long = dir.path().join("a long folder name");
+        fs::create_dir(&long).unwrap();
+        // This drive may make no short names; then there is nothing to show.
+        if !dir.path().join("ALONGF~1").exists() {
+            return;
+        }
+        let to = folder.delivery("p", "d");
+        let saved = save(&to, &file("1", "ALONGF~1/x", Some(1)), b"x").await;
+        assert_eq!(saved.status, Status::Saved);
+        assert_eq!(fs::read_dir(long).unwrap().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_path_stays_short_enough_for_other_programs() {
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let path = format!("{}/{}.txt", "d".repeat(100), "f".repeat(200));
+        // Twice: the number on the second one must fit too.
+        for id in ["1", "2"] {
+            let saved = save(&to, &file(id, &path, Some(1)), b"x").await;
+            assert_eq!(saved.status, Status::Saved);
+            let path = to.saved()[id].to_string_lossy().into_owned();
+            let seen = path.strip_prefix(r"\\?\").unwrap();
+            assert!(
+                seen.encode_utf16().count() <= 259 && seen.ends_with(".txt"),
+                "{seen}"
+            );
+        }
+        let deep = format!("{}/{}/f", "d".repeat(120), "e".repeat(120));
+        let saved = save(&to, &file("3", &deep, Some(1)), b"x").await;
+        assert_eq!(saved.reason, Some(FailReason::NotSaved));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no half path");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_file_is_marked_before_it_has_its_name() {
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let item = file("1", "setup.exe", Some(1));
+        let file = to.0.open_partial(&item, 0).unwrap();
+        assert!(file.mark().unwrap());
+        let mark = |path: &Path| fs::read_to_string(format!("{}:Zone.Identifier", path.display()));
+        let partial = dir
+            .path()
+            .join(PARTIALS)
+            .join(&to.0.key)
+            .join(partial_name(&item));
+        assert!(mark(&partial).unwrap().contains("ZoneId=3"));
+        drop(file);
+
+        let saved = save(&to, &item, b"x").await;
+        assert_eq!(saved.status, Status::Saved);
+        assert!(
+            mark(&dir.path().join("setup.exe"))
+                .unwrap()
+                .contains("ZoneId=3")
+        );
+        assert!(!to.unmarked());
+
+        // Nothing gets a name without it.
+        let item = self::file("2", "two.exe", Some(1));
+        let writer = to.open(&item, 0).await.unwrap();
+        let partial = partial.with_file_name(partial_name(&item));
+        let stream = format!("{}:Zone.Identifier", partial.display());
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut held = fs::File::options();
+        let held = held.write(true).create(true).truncate(false).share_mode(4);
+        let held = held.open(stream).unwrap();
+        assert_eq!(
+            writer.commit(Intent::default()).await.reason,
+            Some(FailReason::NotSaved)
+        );
+        drop(held);
+        assert!(!dir.path().join("two.exe").exists());
+    }
+
+    #[tokio::test]
+    async fn a_time_comes_back_to_the_millisecond() {
+        let (dir, folder) = folder(1 << 20, None);
+        for (n, ms) in [1, 1_797_080_000_123, 4_102_444_800_999]
+            .into_iter()
+            .enumerate()
+        {
+            let mut item = file("1", &n.to_string(), Some(1));
+            item.modified_ms = Some(ms);
+            let to = folder.delivery("p", &n.to_string());
+            assert_eq!(save(&to, &item, b"x").await.status, Status::Saved);
+            let path = dir.path().join(n.to_string());
+            let sent = crate::from_paths(&[path]).unwrap();
+            assert_eq!(sent.items[0].item.modified_ms, Some(ms));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_person_can_have_a_file_replaced() {
+        let (dir, folder) = folder(1 << 20, None);
+        let replace = FolderOptions {
+            replace: true,
+            ..folder.options.clone()
+        };
+        let folder = Folder::open(dir.path(), replace).unwrap();
+        fs::write(dir.path().join("a"), "before").unwrap();
+        fs::create_dir(dir.path().join("b")).unwrap();
+        let to = folder.delivery("p", "d");
+        for (id, path) in [("1", "a"), ("2", "A"), ("3", "b")] {
+            let saved = save(&to, &file(id, path, Some(1)), id.as_bytes()).await;
+            assert_eq!(saved.status, Status::Saved, "{path}");
+        }
+        assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"1");
+        assert_eq!(fs::read(dir.path().join("A (2)")).unwrap(), b"2");
+        assert_eq!(fs::read(dir.path().join("b (2)")).unwrap(), b"3");
+    }
+
+    /// Also when an earlier attempt brought the first one, in a process that
+    /// ended since (§6.3).
+    #[tokio::test]
+    async fn a_replaced_file_is_never_one_of_the_same_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let replace = FolderOptions {
+            replace: true,
+            ..FolderOptions::default()
+        };
+        let state = Arc::new(State::new(crate::state::Memory::default()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = [file("1", "a.txt", Some(3)), file("2", "A.TXT", Some(3))];
+        for (item, bytes) in items.iter().zip([b"one", b"two"]) {
+            let folder = Folder::open(dir.path(), replace.clone()).unwrap();
+            let mut journal = state.journal(&key, "p", "d", &items, None).unwrap();
+            let to = folder.delivery("p", "d");
+            let mut writer = to.open(item, 0).await.ok().unwrap();
+            writer.write(Bytes::from_static(bytes)).await.unwrap();
+            let digest = blake3::hash(bytes);
+            let saved = writer.commit(journal.intents.of(&item.id, digest)).await;
+            journal.note_file(&saved, &digest).unwrap();
+            journal.finish().unwrap();
+        }
+        // Where case counts, such as on Linux, the second is `A.TXT`; else `A (2).TXT`.
+        let mut kept: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| fs::read(e.path()).unwrap())
+            .collect();
+        kept.sort();
+        assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"one");
+        assert_eq!(kept, [b"one", b"two"]);
     }
 
     #[tokio::test]
@@ -728,6 +1344,230 @@ mod tests {
         assert_eq!(second.prepare(&items).await, full);
         drop(first);
         assert_eq!(second.prepare(&items).await, Ok(()), "room comes back");
+    }
+
+    /// A folder on a drive with as much room as the test says at the time.
+    fn changing(free: u64) -> (tempfile::TempDir, Folder, Arc<AtomicU64>) {
+        let dir = tempfile::tempdir().unwrap();
+        let free = Arc::new(AtomicU64::new(free));
+        let left = free.clone();
+        let budget = Budget::with_free_space(move |_| Some(left.load(Ordering::Relaxed)));
+        let options = FolderOptions {
+            budget: Some(Arc::new(budget)),
+            ..FolderOptions::default()
+        };
+        let folder = Folder::open(dir.path(), options).unwrap();
+        (dir, folder, free)
+    }
+
+    /// What an attempt at `item` leaves when it is cut off after `bytes`.
+    async fn cut_off(to: &FolderDelivery, item: &Item, bytes: &[u8]) {
+        let mut writer = to.open(item, 0).await.unwrap();
+        writer.write(Bytes::copy_from_slice(bytes)).await.unwrap();
+        writer.keep().await;
+    }
+
+    async fn fits(folder: &Folder, size: u64) -> bool {
+        let other = folder.delivery("p", "other");
+        other
+            .prepare(&[file("1", "other", Some(size))])
+            .await
+            .is_ok()
+    }
+
+    #[tokio::test]
+    async fn the_holes_of_a_sparse_file_still_need_room() {
+        const SIZE: u64 = 50 << 30;
+        let (dir, folder, free) = changing(0);
+        let to = folder.delivery("p", "d");
+        let item = file("1", "a", Some(SIZE));
+        let part = dir.path().join(PARTIALS).join(&to.0.key);
+        fs::create_dir_all(&part).unwrap();
+        let part = part.join(partial_name(&item));
+        let mut sparse = fs::File::create(&part).unwrap();
+        // Before it grows: without the flag, NTFS would take all 50 GB.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("fsutil")
+                .args(["sparse", "setflag"])
+                .arg(&part)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        sparse.seek(SeekFrom::Start(SIZE - 16_384)).unwrap();
+        sparse.write_all(&[1; 16_384]).unwrap();
+        sparse.sync_all().unwrap();
+        drop(sparse);
+        assert_eq!(fs::metadata(&part).unwrap().len(), SIZE);
+        for (left, fits) in [
+            (1 << 20, Err(DeclineReason::StorageFull)),
+            // APFS can give out some MiB more than the 16 KiB.
+            (SIZE - (64 << 20), Err(DeclineReason::StorageFull)),
+            (SIZE - 16_384, Ok(())),
+        ] {
+            free.store(left, Ordering::Relaxed);
+            let to = folder.delivery("p", "d");
+            assert_eq!(to.prepare(std::slice::from_ref(&item)).await, fits);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_starts_again_needs_all_its_room() {
+        let (_dir, folder, free) = changing(100_000);
+        let item = file("1", "a", Some(100_000));
+        cut_off(&folder.delivery("p", "d"), &item, &[0; 60_000]).await;
+        free.store(40_000, Ordering::Relaxed);
+        let to = folder.delivery("p", "d");
+        assert_eq!(to.prepare(std::slice::from_ref(&item)).await, Ok(()));
+        // The sender doesn't have these bytes. The old ones go.
+        let mut writer = to.open(&item, 0).await.unwrap();
+        free.store(100_000, Ordering::Relaxed);
+        assert!(!fits(&folder, 1).await);
+        writer.write(Bytes::from(vec![0; 60_000])).await.unwrap();
+        free.store(40_000, Ordering::Relaxed);
+        assert!(!fits(&folder, 1).await);
+        writer.discard().await;
+        free.store(100_000, Ordering::Relaxed);
+        assert!(fits(&folder, 100_000).await, "it failed, and needs none");
+    }
+
+    #[tokio::test]
+    async fn every_end_gives_the_room_back() {
+        let (_dir, folder, _) = changing(100);
+        let to = folder.delivery("p", "d");
+        let items = ["1", "2"].map(|id| file(id, id, Some(30)));
+        to.prepare(&items).await.unwrap();
+        assert!(!fits(&folder, 41).await);
+        cut_off(&to, &items[0], b"on").await;
+        assert!(!fits(&folder, 43).await, "it may go on");
+        let writer = to.open(&items[1], 0).await.unwrap();
+        writer.discard().await;
+        assert!(fits(&folder, 72).await);
+        assert!(!fits(&folder, 73).await);
+        // Someone may still look at what it saved.
+        to.finish(false).await.unwrap();
+        assert!(fits(&folder, 100).await);
+    }
+
+    #[tokio::test]
+    async fn a_stream_of_unknown_length_keeps_no_room_it_did_not_use() {
+        let (_dir, folder, _) = changing(STEP + 1);
+        let to = folder.delivery("p", "d");
+        let item = file("1", "pipe", None);
+        to.prepare(std::slice::from_ref(&item)).await.unwrap();
+        let mut writer = to.open(&item, 0).await.unwrap();
+        writer.write(Bytes::from_static(b"x")).await.unwrap();
+        assert!(!fits(&folder, STEP).await, "it has taken a step");
+        assert_eq!(writer.commit(Intent::default()).await.status, Status::Saved);
+        assert!(fits(&folder, STEP + 1).await);
+    }
+
+    #[tokio::test]
+    async fn empty_files_fit_on_a_full_drive() {
+        let (_dir, folder, free) = changing(10);
+        let first = folder.delivery("p", "first");
+        first.prepare(&[file("1", "a", Some(10))]).await.unwrap();
+        // Another program took what was promised.
+        free.store(0, Ordering::Relaxed);
+        assert!(fits(&folder, 0).await);
+        assert!(!fits(&folder, 1).await);
+    }
+
+    #[tokio::test]
+    async fn a_drive_that_cannot_say_what_is_left_refuses_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = FolderOptions {
+            budget: Some(Arc::new(Budget::with_free_space(|_| None))),
+            ..FolderOptions::default()
+        };
+        let folder = Folder::open(dir.path(), options).unwrap();
+        assert!(fits(&folder, 1 << 50).await);
+        let to = folder.delivery("p", "d");
+        let saved = save(&to, &file("1", "pipe", None), b"x").await;
+        assert_eq!(saved.status, Status::Saved);
+        // Then a failed write says it.
+        for kind in [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded] {
+            assert_eq!(reason(&kind.into()), FailReason::StorageFull);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_hash_pairs_of_a_file_need_room_too() {
+        // 2,560 groups have 2,559 pairs of 64 bytes.
+        let (size, pairs) = (40 << 20, 163_776);
+        let mut item = file("1", "a", Some(size));
+        let full = Err(DeclineReason::StorageFull);
+        for (digest, free, fits) in [
+            (None, size, Ok(())),
+            (Some("ab".repeat(32)), size + pairs - 1, full),
+            (Some("ab".repeat(32)), size + pairs, Ok(())),
+        ] {
+            item.blake3 = digest;
+            let (_dir, folder) = folder(free, None);
+            let to = folder.delivery("p", "d");
+            assert_eq!(to.prepare(std::slice::from_ref(&item)).await, fits);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_holes_of_an_unfinished_file_still_need_room() {
+        // APFS fills a hole of less than 16 MiB when it writes the file back,
+        // and then it needs no room.
+        let size = 64 << 20;
+        let item = file("1", "a", Some(size));
+        let (dir, whole) = folder(size, None);
+        let to = whole.delivery("p", "d");
+        let part = to.parts(&item, false).await.unwrap();
+        let end = Bytes::from(vec![1; GROUP as usize]);
+        let written = part.file.write(size - GROUP, end, Vec::new()).await;
+        assert_eq!(written, Ok(()));
+        drop((part, to));
+        let kept = whole.delivery("p", "d");
+        assert_eq!(kept.partial(&item).await.unwrap().0, size);
+        drop(kept);
+        for (free, fits) in [
+            (size / 2, Err(DeclineReason::StorageFull)),
+            (size - GROUP, Ok(())),
+        ] {
+            let options = FolderOptions {
+                budget: Some(Arc::new(Budget::with_free_space(move |_| Some(free)))),
+                ..FolderOptions::default()
+            };
+            let folder = Folder::open(dir.path(), options).unwrap();
+            let to = folder.delivery("p", "d");
+            assert_eq!(to.prepare(std::slice::from_ref(&item)).await, fits);
+        }
+    }
+
+    #[tokio::test]
+    async fn mending_a_file_takes_no_room_of_others() {
+        let size: u64 = 1 << 20;
+        let (_dir, folder, free) = changing(2 * size);
+        let item = file("1", "a", Some(size));
+        cut_off(
+            &folder.delivery("p", "d"),
+            &item,
+            &vec![0; size as usize / 2],
+        )
+        .await;
+        // Half of it is here, and wrong.
+        free.store(3 * size / 2, Ordering::Relaxed);
+        let to = folder.delivery("p", "d");
+        let items = [item.clone(), file("2", "b", Some(size))];
+        assert_eq!(to.prepare(&items).await, Ok(()));
+        let parts = to.parts(&item, true).await.unwrap().file;
+        let half = || Bytes::from(vec![1; size as usize / 2]);
+        parts.write(0, half(), Vec::new()).await.unwrap();
+        assert!(!fits(&folder, 1).await, "the same bytes again");
+        parts.write(size / 2, half(), Vec::new()).await.unwrap();
+        free.store(size, Ordering::Relaxed);
+        assert!(!fits(&folder, 1).await, "the other file still comes");
+        parts.discard().await;
+        free.store(2 * size, Ordering::Relaxed);
+        assert!(fits(&folder, size).await);
+        assert!(!fits(&folder, size + 1).await);
     }
 
     #[tokio::test]
@@ -770,7 +1610,7 @@ mod tests {
         for n in 0..KEEP + 3 {
             let delivery = dir.path().join(PARTIALS).join(n.to_string());
             fs::create_dir_all(&delivery).unwrap();
-            let file = File::create(delivery.join("x")).unwrap();
+            let file = fs::File::create(delivery.join("x")).unwrap();
             if n == 0 {
                 let long_ago = SystemTime::now() - KEEP_FOR - KEEP_FOR;
                 file.set_modified(long_ago).unwrap();
@@ -779,5 +1619,68 @@ mod tests {
         Folder::open(dir.path(), FolderOptions::default()).unwrap();
         let left = fs::read_dir(dir.path().join(PARTIALS)).unwrap().count();
         assert_eq!(left, KEEP);
+    }
+
+    #[tokio::test]
+    async fn a_crash_leaves_no_part_of_a_pipe() {
+        let (dir, folder) = folder(1 << 20, None);
+        let items = [file("1", "known", Some(3)), file("2", "pipe", None)];
+        let parts = || all_parts(&dir.path().join(PARTIALS));
+        let to = folder.delivery("p", "d");
+        for item in &items {
+            cut_off(&to, item, b"on").await;
+        }
+        let long_ago = SystemTime::now() - PIPE_FOR - PIPE_FOR;
+        for part in parts() {
+            let file = fs::File::options().write(true).open(part).unwrap();
+            file.set_modified(long_ago).unwrap();
+        }
+        let reopen = || Folder::open(dir.path(), FolderOptions::default()).unwrap();
+        reopen();
+        assert_eq!(parts().len(), 2, "it runs");
+        // As a crash does, as far as another process can see.
+        drop(to);
+        cut_off(&folder.delivery("p", "new"), &items[1], b"on").await;
+        reopen();
+        assert_eq!(
+            parts().len(),
+            2,
+            "the known one, and one that may still run"
+        );
+        let to = folder.delivery("p", "d");
+        assert!(to.partial(&items[0]).await.is_some());
+    }
+
+    /// Every unfinished file in the folders of `partials`.
+    fn all_parts(partials: &Path) -> Vec<PathBuf> {
+        let deliveries = fs::read_dir(partials).unwrap().flatten();
+        let files = deliveries.flat_map(|d| fs::read_dir(d.path()).unwrap().flatten());
+        files.map(|f| f.path()).collect()
+    }
+
+    #[tokio::test]
+    async fn an_open_folder_drops_old_parts_but_not_one_in_use() {
+        let (dir, folder) = folder(1 << 20, None);
+        let item = file("1", "a", Some(3));
+        let mut old = Vec::new();
+        for name in ["abandoned", "running"] {
+            let to = folder.delivery("p", name);
+            let mut writer = to.open(&item, 0).await.unwrap();
+            writer.write(Bytes::from_static(b"on")).await.unwrap();
+            writer.keep().await;
+            let part = dir.path().join(PARTIALS).join(&to.0.key);
+            old.push((part.join(partial_name(&item)), to));
+        }
+        // Windows can give the same time to all that is made in some 16 ms.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for n in 0..KEEP {
+            fs::create_dir(dir.path().join(PARTIALS).join(n.to_string())).unwrap();
+        }
+        let (abandoned, ended) = old.remove(0);
+        drop(ended);
+        let next = folder.delivery("p", "next");
+        next.prepare(std::slice::from_ref(&item)).await.unwrap();
+        assert!(old[0].0.exists(), "in use");
+        assert!(!abandoned.exists());
     }
 }

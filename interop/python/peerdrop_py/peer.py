@@ -19,7 +19,14 @@ from blake3 import blake3
 from iroh import iroh_ffi as iroh
 
 from . import rules
-from .rules import ItemFailed, Malformed
+from .rules import Declined, ItemFailed, Lost, Malformed
+from .v2 import frames as v2
+from .v2.code import Codes
+from .v2.session import race
+from .v2.trust import Trust
+from .v2 import receive as receive_v2
+from .v2.pause import Stop, Stops
+from .v2.route import enforced, reached
 
 FINAL = {"saved", "received"}
 CAPS = ["text", "resume", "fetch", "token", "delivery"]
@@ -27,7 +34,11 @@ ABOUT = {"app": "peerdrop-py/0.1", "device_name": "peerdrop-py", "device_kind": 
 FIRST_MESSAGE = 30  # seconds
 ANSWER = 300
 LINGER = 15
+LOCAL_PATH = 6  # seconds a peer without a token has to show that it is on this network
 KEPT_PARTIALS, KEPT_DAYS = 32, 7
+# How long a part of unknown length stays after its last byte. Nobody can go on with it, but another
+# process may still be writing it.
+KEPT_PIPE = 3600
 STEP = 16 * 1024 * 1024
 
 
@@ -41,16 +52,6 @@ def _fast_write(self, value):
 iroh._UniffiRustBufferBuilder.write = _fast_write
 
 
-class Lost(Exception):
-    """The connection ended before the transfer did."""
-
-
-class Declined(Exception):
-    def __init__(self, reason):
-        super().__init__(reason)
-        self.reason = reason
-
-
 class AskPerson(Exception):
     """Going on could make a second copy, so a person decides (§3.7)."""
 
@@ -59,13 +60,14 @@ def short_hash(*parts) -> str:
     return blake3(json.dumps(parts).encode()).hexdigest()[:32]
 
 
-def hash_start(file: Path, length: int):
-    """A hasher that has read the first `length` bytes."""
-    hasher = blake3()
+def hash_start(file: Path, length: int, hashed=lambda n: None):
+    """A hasher that has read the first `length` bytes. `hashed` hears how many so far."""
+    hasher, total = blake3(), length
     with open(file, "rb") as f:
         while length and (data := f.read(min(length, 1 << 20))):
             hasher.update(data)
             length -= len(data)
+            hashed(total - length)
     return hasher
 
 
@@ -80,16 +82,29 @@ def free_space(folder) -> int:
         return 2**64
 
 
-def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
+def on_disk(file: Path) -> int:
+    """How many bytes of a partial file are on the disk. Holes are none (v2 §9.2)."""
+    stat = file.stat()
+    if os.name != "nt":
+        return min(stat.st_size, stat.st_blocks * 512)
+    size = ctypes.windll.kernel32.GetCompressedFileSizeW
+    size.restype, high = ctypes.c_ulong, ctypes.c_ulong()
+    low = size(str(file), ctypes.byref(high))
+    if low == 2**32 - 1:  # the system cannot tell
+        return 0
+    return min(stat.st_size, high.value << 32 | low)
+
+
+def collect(paths, text=None, most=rules.MAX_ITEMS) -> tuple[list[dict], dict[str, Path]]:
     """The items to offer, and the file behind each id. Ids follow the order of the paths."""
     found = []
-    for path in map(Path, paths):
-        path = path.resolve(strict=True)
+    roots = list(dict.fromkeys(Path(path).resolve(strict=True) for path in paths))
+    for path, root in zip(roots, rules.distinct([(path.name, str(path)) for path in roots])):
         if path.is_file():
-            found.append((path.name, path))
+            found.append((root, path))
         for folder, dirs, files in os.walk(path):
             dirs.sort()
-            rel = (Path(path.name) / Path(folder).relative_to(path)).as_posix()
+            rel = (Path(root) / Path(folder).relative_to(path)).as_posix()
             if not dirs and not files:
                 found.append((rel, None))
             for name in sorted(files):
@@ -97,6 +112,10 @@ def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
                     found.append((f"{rel}/{name}", Path(folder) / name))
     items, sources = [], {}
     for number, (name, file) in enumerate(found, 1):
+        try:
+            name.encode()
+        except UnicodeEncodeError:  # the system gave bytes that are no text
+            raise ValueError(f"this name is not Unicode: {name!r}") from None
         if not rules.path_ok(name, windows=False):
             raise ValueError(f"PeerDrop cannot carry this name: {name!r}")
         item = {"id": str(number), "kind": "file" if file else "dir", "path": name}
@@ -107,9 +126,71 @@ def collect(paths, text=None) -> tuple[list[dict], dict[str, Path]]:
         items.append(item)
     if text is not None:
         items.append({"id": "text", "kind": "text", "text": text})
-    if not 1 <= len(items) <= rules.MAX_ITEMS:
-        raise ValueError("a delivery holds 1 to 10,000 items")
+    if not 1 <= len(items) <= most:
+        raise ValueError(f"a delivery holds 1 to {most:,} items")
     return items, sources
+
+
+def still_there(file: Path):
+    """Raises if a folder on the way to a chosen file was swapped for a link.
+
+    shortcut: checked after opening, by path, so a swap that is undone in between is missed; the
+    Rust crate holds the folder open and goes by handle. Enough for a test peer.
+    """
+    if Path(os.path.realpath(file)) != file:
+        raise OSError("a folder became a link")
+
+
+def is_link(path) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def folder_below(root: Path, parts) -> Path:
+    """Makes the folders `parts` names, and passes no link. Where something else has a name, the
+    folder gets a number: a failure would tell the sender that it is there.
+
+    shortcut: checks by path just before use; as in `still_there`.
+    """
+    at = root
+    for part in parts:
+        for n in range(1, 100):
+            new = at / rules.numbered(part, n)
+            with suppress(FileExistsError):
+                new.mkdir()
+            if new.is_dir() and not is_link(new):
+                at = new
+                break
+        else:
+            raise OSError("no name for a folder")
+    return at
+
+
+def partials_in(root: Path) -> Path:
+    """The place of unfinished files, which no link may lead away."""
+    folder = root / rules.PARTIALS
+    folder.mkdir(exist_ok=True)
+    if is_link(folder):
+        raise OSError("the place of unfinished files is a link")
+    return folder
+
+
+def mark(file: Path):
+    """Marks a file from somebody else on Windows, before it has its name (v2 §9.2).
+
+    shortcut: not on macOS, where Python has no call for it; the Rust crate does that.
+    """
+    if os.name != "nt":
+        return
+    try:
+        with open(f"{file}:Zone.Identifier", "wb") as stream:
+            stream.write(b"[ZoneTransfer]\r\nZoneId=3\r\n")
+    except OSError:
+        flags = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetVolumeInformationW(
+            file.anchor, None, 0, None, None, ctypes.byref(flags), None, 0
+        )
+        if flags.value & 0x40000:  # the disk has named streams, so this was something else
+            raise
 
 
 def named(items: list[dict], results: dict) -> list[dict]:
@@ -118,12 +199,24 @@ def named(items: list[dict], results: dict) -> list[dict]:
     return [results[i["id"]] | paths[i["id"]] for i in items if i["id"] in results]
 
 
+def holds(path: str, digest: str) -> bool:
+    """Whether the file is there, whole. A pipe would keep a reader waiting."""
+    file = Path(path)
+    try:
+        if not file.is_file() or is_link(file):
+            return False
+        return hash_start(file, file.stat().st_size).hexdigest() == digest
+    except OSError:
+        return False
+
+
 class Store:
     """One append-only file of JSON lines per record: a crash loses at most the last line."""
 
     def __init__(self, home: Path):
         self.home = home
-        home.mkdir(parents=True, exist_ok=True)
+        # Also on Windows this keeps other users out, with all that is made in it.
+        home.mkdir(0o700, parents=True, exist_ok=True)
 
     def file(self, kind, key) -> Path:
         return self.home / kind / f"{short_hash(key)}.jsonl"
@@ -136,6 +229,9 @@ class Store:
 
     def read(self, kind, key) -> list:
         return self._lines(self.file(kind, key))
+
+    def remove(self, kind, key):
+        self.file(kind, key).unlink(missing_ok=True)
 
     def all(self, kind) -> list[list]:
         return [self._lines(f) for f in (self.home / kind).glob("*.jsonl")]
@@ -204,29 +300,57 @@ class Incoming:
     partials: dict  # id -> its temporary file
     starts: dict  # id -> (offset, hasher) of a part that goes on
     names: dict  # id -> final path
-    held: list  # [drive, bytes not yet written] (§3.6)
+    held: dict  # id -> the room that is promised to it and not yet written (§3.6)
     spare: float  # bytes of unknown size that the receiver's own limit still allows
     settle: Callable
+    delivery: list  # the key of its record
 
 
 class Peer:
     def __init__(self, endpoint, store: Store, report=lambda event: None):
         self.endpoint, self.store, self.report = endpoint, store, report
         self.id = endpoint.id().to_bytes().hex()
+        self.route_policy = "auto"  # over v2; `open` sets it, as it holds before the endpoint
         self.inbox = None  # a folder for offers without a token; setting it makes the peer visible
-        self.ask = None  # async (offer) -> bool: the person's answer, needed for such offers
+        # async (offer) -> the person's answer, needed for such offers: a bool, or over v2 also
+        # the ids of the items to take
+        self.ask = None
+        self.shared = None  # over v2: a file or a folder that a peer may fetch without a token
+        # Whether only peers that know a code of `codes` may offer without a token (v2 §11.2). An
+        # experiment without an outside review of its cryptography: only a person turns it on.
+        self.short_code = False
+        self.codes = Codes(store.home)
+        self.trust = Trust(store.home)  # who is paired (v2 §11.3)
+        self.contacts_only = False  # whether only they may offer without a token
+        # Whether peers may pair with this one now: None, "code" with a code of `codes`, or "qr"
+        # with the link that it shows. As much of an experiment.
+        self.pairing = None
+        # async (request) -> None for a no, or what `Trust.pin` takes: `label`, and as `replace` the
+        # id of the device in `key_changed`, if the person checked that this one takes its place
+        self.confirm = None
+        self.about = ABOUT  # what paired peers see
         self.max_bytes = None  # the most that one transfer may bring
         self.attempts = 6
         self.free = free_space
         self.cancelled = asyncio.Event()
+        self._stopping = weakref.WeakSet()  # the stops of each transfer that runs over v2
         self.serving = set()
         self._stops = {}  # token id -> set when that token is revoked
-        self._room_held = {}
+        self._room_held = {}  # transfer -> its drive, and `held` of `Incoming`
+        self._nearby = {}  # peer -> when it was last on a local path
         self._uses_held = {}  # token id -> how many attempts rely on each reserved use
+        self._manifests = asyncio.Semaphore(4)  # paged offers that may be read at once
         self._locks = weakref.WeakValueDictionary()
 
     @classmethod
-    async def open(cls, home, listen=False, report=lambda event: None):
+    async def open(cls, home, listen=False, report=lambda event: None, route_policy="auto"):
+        enforced(route_policy)
+        peer = await cls._open(home, listen, report)
+        peer.route_policy = route_policy
+        return peer
+
+    @classmethod
+    async def _open(cls, home, listen, report):
         iroh.uniffi_set_event_loop(asyncio.get_running_loop())
         store = Store(Path(home))
         port_file = store.home / "port"
@@ -238,7 +362,7 @@ class Peer:
                 relay_mode=iroh.RelayMode.disabled(),
                 secret_key=store.secret_key(),
                 bind_addr=f"0.0.0.0:{port}",
-                alpns=[rules.ALPN] if listen else [],
+                alpns=[v2.ALPN, rules.ALPN] if listen else [],
             )
 
         if not listen:
@@ -258,6 +382,61 @@ class Peer:
         """Cancels every transfer that runs. Finished files stay."""
         for stop in (self.cancelled, *self._stops.values()):
             stop.set()
+        self._stop_items(Stop("cancel"))
+
+    def cancel_items(self, ids):
+        """Over v2: stops these items for good, and deletes what arrived of them."""
+        if ids:
+            self._stop_items(Stop("cancel", frozenset(ids)))
+
+    def pause(self, ids=None, reason="user_paused"):
+        """Over v2: stops these items, or all, and keeps what arrived. To go on, send them again
+        with the same delivery id."""
+        if ids is None or ids:
+            self._stop_items(Stop("pause", None if ids is None else frozenset(ids), reason))
+
+    def _stop_items(self, stop):
+        for stops in self._stopping:
+            stops.add(stop)
+
+    def _wishes(self) -> Stops:
+        """Hears what the person stops from now on."""
+        return self.hears(Stops())
+
+    def hears(self, stops: Stops) -> Stops:
+        """Has `stops`, those of one transfer, hear too what the person stops of all."""
+        self._stopping.add(stops)
+        if self.cancelled.is_set():
+            stops.add(Stop("cancel"))
+        return stops
+
+    async def stopped(self, paired=None):
+        """Returns once everything is cancelled, or the peer of this record is unpaired."""
+        await race(all=self.cancelled.wait(), unpaired=self.trust.unpaired(paired))
+
+    async def _cancel_unpaired(self, paired, wishes: Stops):
+        """Cancels the transfer that hears `wishes`, once the peer of this record is unpaired."""
+        await self.trust.unpaired(paired)
+        wishes.add(Stop("cancel"))
+
+    async def open_to(self, peer: str, conn, within=None) -> bool:
+        """Whether a peer without a token, a code or a pairing may ask the person: only one on this
+        network (v2 §9.1). `within`: how long `conn` may take to find a local path."""
+        if self.short_code or self.contacts_only or self.trust.revoked(peer):
+            return False
+        # iroh may move the next connection of a peer to another path at once, and looks for a
+        # local one only every 5 s: so a local path counts for 6 s.
+        if time.monotonic() - self._nearby.get(peer, -LOCAL_PATH) < LOCAL_PATH:
+            return True
+        within = LOCAL_PATH if within is None else within
+        if near := await reached(conn, within, lambda path: path == "lan_direct"):
+            self._nearby[peer] = time.monotonic()
+        return near
+
+    async def connected(self, session, first):
+        """Runs a v2 session that can carry several transfers (v2 §4.2) to its end. An app that
+        wants to start some over it gets hold of it here."""
+        await session.run(first)
 
     def _stop(self, token) -> asyncio.Event:
         return self._stops.setdefault(token, asyncio.Event()) if token else self.cancelled
@@ -284,6 +463,14 @@ class Peer:
         self._stop(token).set()
 
     async def serve(self):
+        # Soon after the start: a person may move or change a file later.
+        recovering = asyncio.create_task(self._recover())
+        try:
+            await self._accept()
+        finally:
+            recovering.cancel()
+
+    async def _accept(self):
         while incoming := await self.endpoint.accept_next():
             # shortcut: one limit for everybody; make it per peer before facing the internet
             if len(self.serving) >= 64:
@@ -298,8 +485,11 @@ class Peer:
         try:
             async with asyncio.timeout(FIRST_MESSAGE):
                 conn = await (await incoming.accept()).connect()
-                conn.set_max_concurrent_uni_streams(8)
-                control = Control(await conn.accept_bi())
+                conn.set_max_concurrent_uni_streams(32)  # 4 for each of 8 transfers of v2
+                if conn.alpn() != v2.ALPN:
+                    control = Control(await conn.accept_bi())
+            if conn.alpn() == v2.ALPN:
+                return await receive_v2.serve(self, conn)
             await self._answer(conn, conn.remote_id().to_bytes().hex(), control)
         except (Malformed, Lost, EOFError, TimeoutError, iroh.IrohError) as e:
             self.report({"event": "ended", "by": type(e).__name__, "what": str(e)})
@@ -311,7 +501,6 @@ class Peer:
 
     async def _answer(self, conn, peer, control):
         caps, challenge = None, None
-        about = ABOUT if self.inbox else {}
         while True:
             try:
                 message = await control.receive(FIRST_MESSAGE if caps is None else 2 * FIRST_MESSAGE)
@@ -322,23 +511,27 @@ class Peer:
                 named = {k: v for k, v in message.items() if k == "transfer_id"}
                 await control.send({"type": "decline", **named, "reason": "unsupported"})
             elif kind == "probe":
-                profile = {"type": "profile", "protocol": 1, "capabilities": CAPS, **about}
+                shown = self.inbox and await self.open_to(peer, conn)
+                profile = {"type": "profile", "protocol": 1, "capabilities": CAPS, **ABOUT}
                 refused = {"type": "refused", "reason": "not_discoverable"}
-                await control.send(profile if self.inbox else refused)
+                await control.send(profile if shown else refused)
                 return await self._linger(conn, control)
             elif kind == "hello":
                 caps, challenge = set(message["capabilities"]), secrets.token_hex(32)
+                # Its labels are no reason to wait.
+                about = ABOUT if self.inbox and await self.open_to(peer, conn, 0) else {}
                 await control.send({
                     "type": "hello", "protocol": rules.PROTOCOL, "capabilities": CAPS,
                     "challenge": challenge, **about,
                 })  # fmt: skip
             elif kind == "delivery_check" and caps is not None:
+                await self._recover_one(peer, message["delivery_id"])
                 await control.send(self._delivery_status(peer, message["delivery_id"]))
             elif kind == "offer" or kind == "fetch" and caps is not None:
                 regarding = {"transfer_id": message["transfer_id"]} if kind == "offer" else {}
                 try:
                     used, challenge = challenge, None  # one challenge, one proof
-                    token, record = self._check_proof(message, used, peer)
+                    token, record = await self._check_proof(message, used, peer, conn)
                     if kind == "fetch":
                         return await self._share(conn, peer, control, message, token, record)
                     delivery = message.get("delivery_id", message["transfer_id"])
@@ -356,11 +549,12 @@ class Peer:
             else:
                 raise Malformed(f"{kind} is not expected here")
 
-    def _check_proof(self, message, challenge, peer) -> tuple:
+    async def _check_proof(self, message, challenge, peer, conn) -> tuple:
         """The token's id and record, or two Nones for a stranger who may ask the person."""
         operation = message["type"]
         if "auth" not in message:
-            if operation == "offer" and self.inbox and self.ask:
+            asks = operation == "offer" and self.inbox and self.ask
+            if asks and await self.open_to(peer, conn):
                 return None, None
             raise Declined("unauthorized")
         auth = message["auth"]
@@ -372,11 +566,16 @@ class Peer:
         mac = rules.token_mac(secret, challenge, self.id, peer, operation)
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
+        self._admit(record, operation)
+        return auth["token_id"], record
+
+    @staticmethod
+    def _admit(record, operation):
+        """What a right proof still has to pass, in both versions."""
         if record["grant"] != {"offer": "push", "fetch": "pull"}[operation]:
             raise Declined("token_invalid")
         if record["expires_at"] is not None and time.time() >= record["expires_at"]:
             raise Declined("token_expired")
-        return auth["token_id"], record
 
     @contextmanager
     def _use(self, token, record, peer, delivery):
@@ -427,15 +626,72 @@ class Peer:
         lines = self.store.read("deliveries", [peer, delivery])
         results = {}
         for line in lines[1:]:
+            # v2 notes the digest of what it saved: a later offer must not differ from it.
+            if digest := line.pop("blake3", None):
+                lines[0]["items"][line["id"]][1] = digest
+            if line.pop("dropped", None):  # cancelled by its name, for good (v2 §6.7)
+                lines[0].setdefault("dropped", set()).add(line["id"])
             if results.get(line["id"], {}).get("status") not in FINAL:
                 results[line["id"]] = line
         return (lines[0] if lines else {}), results
 
-    def _remember(self, peer, delivery, place, marks):
-        self.store.append("deliveries", [peer, delivery], {"place": place, "items": marks})
-        # A spent use needs its delivery for as long as the token exists.
+    @staticmethod
+    def _same_delivery(known, place, marks, snapshot=None) -> bool:
+        """Whether these are items of the delivery in `known`, unchanged, and for one target. An
+        offer in pages, with the digest `snapshot`, must name every item again (v2 §9.4)."""
+        before = known.get("snapshot")
+        if snapshot and (before != snapshot if before else len(known["items"]) != len(marks)):
+            return False
+        firsts = {id: known["items"].get(id) for id in marks}
+        return known["place"] == place and all(
+            first and first[0] == digest and not (b3 and first[1] and b3 != first[1])
+            for first, (digest, b3) in zip(firsts.values(), marks.values())
+        )
+
+    def _remember(self, peer, delivery, place, marks, snapshot=None):
+        first = {"place": place, "items": marks} | ({"snapshot": snapshot} if snapshot else {})
+        self.store.append("deliveries", [peer, delivery], first)
+        # A person may still be asked about one that runs. A spent use needs its delivery for as
+        # long as the token exists.
+        runs = [key for key, lock in self._locks.items() if lock.locked()]
         uses = [line["use"] for token in self.store.all("tokens") for line in token[1:]]
-        self.store.prune("deliveries", 500, {self.store.file("deliveries", u) for u in uses})
+        self.store.prune("deliveries", 500, {self.store.file("deliveries", k) for k in uses + runs})
+
+    def _intend(self, inc: "Incoming", id, digest):
+        """Stores each name that a finished file is about to get. Only this tells, after a crash,
+        whether it was saved (v2 §9.3)."""
+
+        def intend(target):
+            line = {"of": inc.delivery, "id": id, "blake3": digest, "path": str(target)}
+            self.store.append("intents", inc.delivery, line)
+
+        return intend
+
+    async def _reconcile(self, peer, delivery):
+        """Finds out which files an attempt saved and did not note. Only while its lock is held."""
+        key = [peer, delivery]
+        if not (lines := self.store.read("intents", key)):
+            return
+        known, results = self._remembered(peer, delivery)
+        for line in lines:
+            over = results.get(line["id"], {}).get("status") in FINAL
+            if not known or over or line["id"] in known.get("dropped", ()):
+                continue
+            if await asyncio.to_thread(holds, line["path"], line["blake3"]):
+                saved = {"id": line["id"], "status": "saved"}
+                self.store.append("deliveries", key, saved | {"blake3": line["blake3"]})
+        self.store.remove("intents", key)
+
+    async def _recover_one(self, peer, delivery):
+        lock = self._lock(peer, delivery)
+        if not lock.locked() and self.store.file("intents", [peer, delivery]).exists():
+            async with lock:
+                await self._reconcile(peer, delivery)
+
+    async def _recover(self):
+        for lines in self.store.all("intents"):
+            if lines:
+                await self._recover_one(*lines[0]["of"])
 
     async def _linger(self, conn, control, on_cancel=lambda: None):
         """Keeps the connection until the other side closes it, or for 15 seconds."""
@@ -456,11 +712,15 @@ class Peer:
         results = None
         if await self._until_cancel(control, transfer, lock.acquire(), stop, waits=True):
             try:
+                await self._reconcile(peer, delivery)
                 results = await self._receive_one(
                     conn, peer, control, offer, delivery, into, caps, place, spend, stop, ask
                 )
             finally:
-                lock.release()
+                try:
+                    await self._reconcile(peer, delivery)
+                finally:
+                    lock.release()
         if results is None:  # cancelled before the answer
             if stop.is_set():
                 await self._linger(conn, control)
@@ -473,13 +733,8 @@ class Peer:
         transfer, items = offer["transfer_id"], {i["id"]: i for i in offer["items"]}
         marks = {id: [rules.item_digest(i), i.get("blake3")] for id, i in items.items()}
         known, before = self._remembered(peer, delivery)
-        if known:
-            if known["place"] != place:
-                raise Declined("delivery_conflict")
-            for id, (digest, b3) in marks.items():
-                first = known["items"].get(id)
-                if not first or first[0] != digest or (b3 and first[1] and b3 != first[1]):
-                    raise Declined("delivery_conflict")
+        if known and not self._same_delivery(known, place, marks):
+            raise Declined("delivery_conflict")
         results = {id: before[id] for id in items if before.get(id, {}).get("status") in FINAL}
 
         def settle(id, status, reason=None):
@@ -495,7 +750,7 @@ class Peer:
             return (
                 item["kind"] in ("file", "dir")
                 and rules.path_ok(item["path"])
-                and (root / item["path"]).resolve().is_relative_to(root)
+                and not (os.name == "nt" and rules.too_long(str(root), item["path"]))
             )
 
         wanted, refused = [], []
@@ -508,8 +763,8 @@ class Peer:
         # What an earlier attempt left here, and the room this one needs.
         self._prune_partials(root)
         files = {i["id"]: i for i in wanted if i["kind"] == "file"}
-        partials = {id: self._partial(root, peer, delivery, id) for id in files}
-        starts, accept = {}, []
+        partials = {id: self._partial(root, peer, delivery, i) for id, i in files.items()}
+        starts, accept, held = {}, [], {id: i.get("size", 0) for id, i in files.items()}
         for item in wanted:
             entry = {"id": item["id"]}
             partial = partials.get(item["id"])
@@ -517,16 +772,16 @@ class Peer:
             if 0 < have <= item.get("size", 0) and "resume" in caps:
                 hasher = await asyncio.to_thread(hash_start, partial, have)
                 starts[item["id"]] = (have, hasher)
+                held[item["id"]] -= on_disk(partial)
                 entry |= {"offset": have, "prefix_blake3": hasher.hexdigest()}
             accept.append(entry)
         total = sum(i.get("size", 0) for i in files.values())
-        need = total - sum(have for have, _ in starts.values())
         limit = 2**64 - 1 if self.max_bytes is None else self.max_bytes
 
         def check_room():
             if total > limit:
                 raise Declined("too_large")
-            if files and need > self._room(root):
+            if not self._fits(root, held):
                 raise Declined("storage_full")
 
         def drop_partials():
@@ -543,8 +798,8 @@ class Peer:
             if not yes:
                 raise Declined("user_declined")
             check_room()  # the answer may have taken a while
-        key, held = object(), [root.drive, need]
-        self._room_held[key] = held
+        key = object()
+        self._room_held[key] = root.stat().st_dev, held
         arrived = True
         try:
             if wanted:
@@ -561,7 +816,7 @@ class Peer:
                 if files:
                     arrived = await self._until_cancel(control, transfer, self._take_files(
                         conn, Incoming(transfer, root, files, partials, starts, names, held,
-                                       limit - total, settle),
+                                       limit - total, settle, [peer, delivery]),
                     ), stop)  # fmt: skip
             for item in refused:
                 settle(item["id"], "skipped")
@@ -630,18 +885,22 @@ class Peer:
                     await stream.stop(0)
                 return  # the file it was for is "not_received" in the end (§3.3)
             item, partial = waiting.pop(id), inc.partials[id]
+            if not offset:  # the old part goes, if there was one
+                inc.held[id] = item.get("size", 0)
             try:
                 start, hasher = inc.starts.get(id, (0, None)) if offset else (0, blake3())
                 if offset != start:
                     raise ItemFailed("not_received")
-                partial.parent.mkdir(exist_ok=True)
+                partials_in(inc.root)
                 with open(partial, "r+b" if offset else "wb", buffering=0) as f:
                     f.seek(offset)
                     write = self._writer(f, inc, item)
                     await rules.read_file_body(stream.read, length, item, offset, hasher, write)
                     await asyncio.to_thread(os.fsync, f.fileno())
                 # Nothing from here to the return waits, so a cancel cannot come in between.
-                self._move(partial, inc.root, inc.names[id])
+                intend = self._intend(inc, id, hasher.hexdigest())
+                self._move(partial, inc.root, inc.names[id], intend)
+                inc.held.pop(id, None)
                 return inc.settle(id, "saved")
             except ItemFailed as e:
                 reason = e.reason
@@ -651,6 +910,7 @@ class Peer:
                 reason = "storage_full" if e.errno == errno.ENOSPC else "not_saved"
             if reason != "not_received" or "size" not in item:
                 partial.unlink(missing_ok=True)
+            inc.held.pop(id, None)
             with suppress(iroh.IrohError):
                 await stream.stop(0)
             inc.settle(id, "failed", reason)
@@ -666,62 +926,82 @@ class Peer:
         return True
 
     def _room(self, root) -> int:
-        taken = sum(size for drive, size in self._room_held.values() if drive == root.drive)
+        drive = root.stat().st_dev
+        taken = sum(sum(held.values()) for on, held in self._room_held.values() if on == drive)
         return self.free(root) - taken
 
+    def _fits(self, root, held) -> bool:
+        need = sum(held.values())
+        return not need or need <= self._room(root)
+
     def _writer(self, file, inc: Incoming, item):
-        extra = 0  # room taken from the budget for a file of unknown size
+        id, held = item["id"], inc.held
 
         def write(data):
-            nonlocal extra
             if "size" not in item:
                 if len(data) > inc.spare:
                     raise ItemFailed("too_large")
                 inc.spare -= len(data)
-                while extra < len(data):
+                while held[id] < len(data):
                     step = min(STEP, self._room(inc.root))
                     if step <= 0:
                         raise ItemFailed("storage_full")
-                    inc.held[1] += step
-                    extra += step
-                extra -= len(data)
+                    held[id] += step
             view = memoryview(data)
             while view:
                 view = view[file.write(view) :]
-            inc.held[1] = max(0, inc.held[1] - len(data))
+            held[id] = max(0, held[id] - len(data))
 
         return write
 
     @staticmethod
-    def _partial(root, peer, delivery, id) -> Path:
-        return root / rules.PARTIALS / f"{short_hash(peer, delivery)}-{short_hash(id)}.part"
+    def _partial(root, peer, delivery, item) -> Path:
+        end = "part" if "size" in item else "pipe"
+        name = f"{short_hash(peer, delivery)}-{short_hash(item['id'])}.{end}"
+        return root / rules.PARTIALS / name
 
     @staticmethod
     def _prune_partials(root):
+        if is_link(root / rules.PARTIALS):
+            return
         transfers = {}
-        for file in (root / rules.PARTIALS).glob("*.part"):
+        folder = root / rules.PARTIALS
+        for file in [*folder.glob("*.part"), *folder.glob("*.pipe")]:
+            with suppress(OSError):
+                # A crash in the middle of `_move` left this as a second name of the saved file.
+                # What is written here must not change that one.
+                if file.stat().st_nlink > 1:
+                    file.unlink()
+                    continue
             transfers.setdefault(file.name[:32], []).append(file)
         newest = {k: max(f.stat().st_mtime for f in v) for k, v in transfers.items()}
         kept = sorted(newest, key=newest.get, reverse=True)[:KEPT_PARTIALS]
+        now = time.time()
         for key, files in transfers.items():
-            if key not in kept or newest[key] < time.time() - KEPT_DAYS * 86400:
-                for file in files:
-                    with suppress(OSError):  # in use
+            all_go = key not in kept or newest[key] < now - KEPT_DAYS * 86400
+            for file in files:
+                with suppress(OSError):  # in use, or gone
+                    if all_go or (
+                        file.suffix == ".pipe" and file.stat().st_mtime < now - KEPT_PIPE
+                    ):
                         file.unlink()
 
     @staticmethod
-    def _move(source: Path, root: Path, name: str):
-        """Gives a finished file its final name, and never replaces another file."""
-        folder = (root / name).parent
-        folder.mkdir(parents=True, exist_ok=True)
+    def _move(source: Path, root: Path, name: str, intend=lambda target: None):
+        """Gives a finished file its final name, and never replaces another file. `intend` hears
+        each name before it is tried."""
+        *folders, name = name.split("/")
+        folder = folder_below(root, folders)
+        mark(source)
         # shortcut: reads the folder for every file, quick up to some thousand files in one
-        taken = set() if os.name == "nt" else {n.casefold() for n in os.listdir(folder)}
+        taken = set() if os.name == "nt" else {rules.fold(n) for n in os.listdir(folder)}
         n = 1
         while True:
-            target = root / rules.numbered(name, n)
+            target = folder / rules.numbered(name, n)
             n += 1
-            if target.name.casefold() in taken:
+            if rules.fold(target.name) in taken or os.path.lexists(target):
                 continue
+            intend(target)
             try:
                 if os.name == "nt":
                     os.rename(source, target)  # fails if the name is taken, on Windows only
@@ -735,10 +1015,9 @@ class Peer:
     def _save_inline(self, root, item, name) -> tuple:
         try:
             if item["kind"] == "dir":
-                (root / name).mkdir(parents=True, exist_ok=True)
+                folder_below(root, name.split("/"))
             else:
-                draft = root / rules.PARTIALS / f"{secrets.token_hex(16)}.txt"
-                draft.parent.mkdir(exist_ok=True)
+                draft = partials_in(root) / f"{secrets.token_hex(16)}.txt"
                 with open(draft, "wb") as f:
                     f.write(item["text"].encode())
                     f.flush()
@@ -904,6 +1183,7 @@ class Peer:
                 return
             try:
                 with open(source, "rb") as f:
+                    still_there(source)
                     stat = os.fstat(f.fileno())
                     if (stat.st_size, modified_ms(stat)) != (item["size"], item["modified_ms"]):
                         raise OSError("the file changed")
@@ -939,14 +1219,21 @@ class Peer:
 
     # --- The holder: dialling a link ---
 
-    async def _dial(self, link):
+    async def _connect(self, link, alpn):
         addr = iroh.EndpointAddr(iroh.EndpointId.from_string(link.peer), None, link.addrs)
         try:
             async with asyncio.timeout(FIRST_MESSAGE):
-                conn = await self.endpoint.connect(addr, rules.ALPN)
-                conn.set_max_concurrent_uni_streams(8)
-                return conn, Control(await conn.open_bi())
+                conn = await self.endpoint.connect(addr, alpn)
         except (iroh.IrohError, TimeoutError) as e:
+            raise Lost from e
+        conn.set_max_concurrent_uni_streams(32)
+        return conn
+
+    async def _dial(self, link):
+        conn = await self._connect(link, rules.ALPN)
+        try:
+            return conn, Control(await conn.open_bi())
+        except iroh.IrohError as e:
             raise Lost from e
 
     async def _hello(self, control) -> dict:

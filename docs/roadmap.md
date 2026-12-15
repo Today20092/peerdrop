@@ -1,6 +1,6 @@
 # PeerDrop v2 work map
 
-The [draft](draft.md) sets the product goals, and [v2-architecture.md](protocol/v2-architecture.md) (finalized by `#46` into `peerdrop-v2.md`) is the sole source of truth for wire rules. Waft will upgrade directly to v2 ([Waft #634](https://github.com/Today20092/waft/issues/634)).
+The [draft](draft.md) sets the product goals, and [peerdrop-v2.md](protocol/peerdrop-v2.md) is the sole source of truth for wire rules. Waft will upgrade directly to v2 ([Waft #634](https://github.com/Today20092/waft/issues/634)).
 
 Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses its real GitHub issue number. Tickets marked **Post-v2** are experiments or optional extensions that do **not** block v2.0 release (`#44`/`#45`). Tickets `#33` (merged into `#47`) and `#39` (merged into `#38`) were closed to keep the protocol lean.
 
@@ -21,7 +21,7 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 | `#12` | Find nearby peers offline | `#8`, `#11` | v2.0 · Agent | Deduplicated `v=2` mDNS, accurate LAN vs. VPN/Tailscale/ULA locality, pre-handshake & pending-prompt admission caps (preserving v1's 64-conn cap), and manual/hostname/hotspot fallback. |
 | `#13` | Enforce route policy | `#9` | v2.0 · Agent | Pre-dial local policy enforcement, transport-level zero-relayed-payload guarantee for `direct_only` (or reject unsupported), full 4×4 intersection, local suspension on path loss, and independent traffic capture. |
 | `#14` | Choose private relays and address lookup | `#13` | v2.0 · Agent | Custom private relays + private pkarr/DNS lookup + DHT toggle + `h=` hints while completely disabling public n0 relays and `dns.iroh.link`, verified by packet capture. |
-| `#15` | Exchange by spoken code | `#9` | v2.0 · Agent | Sole owner of the reviewed **RFC 9382 SPAKE2 (Ed25519)** exchange + SAS derivation + serverless expiring rendezvous with atomic global 3-guess lockout, restart expiry, and slot-collision handling. |
+| `#15` | Exchange by spoken code | `#9` | v2.0 · Agent | Sole owner of the **RFC 9382 SPAKE2 (Ed25519)** exchange + SAS derivation + serverless expiring rendezvous with atomic global 3-guess lockout, restart expiry, and slot-collision handling. Off by default: nobody outside the project has reviewed the cryptography. |
 | `#16` | Pair and forget two apps | `#9`, `#15` | v2.0 · Agent | Reuses `#15` SPAKE2 (plus independent QR endpoint verification) for mutual trust persistence, private reconnection, fail-closed key-change warning, and revocation without granting folder access. |
 | `#17` | Restrict a grant to one peer and quota | `#9` | v2.0 · Agent | Pre-bound & atomic TOFU peer binding, fresh per-operation token proofs, crash-safe `max_total_bytes`/`max_uses` accounting, live-vs-snapshot pull rules, and private permissions on ALL secret files (Unix & Windows). |
 | `#47` | Support persistent multi-transfer connections | `#9`, `#17`, `#24` | v2.0 · Agent | One connection-level `PDD2` stream dispatcher, exact stream-0 vs. new-stream lifecycle, concurrent & bidirectional transfers (including follow-up offers, absorbing `#33`), per-operation auth, and minimal-peer fallback. |
@@ -32,8 +32,8 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 
 | Issue | Ticket | Blocked by | Track / Gate | Outcome |
 |---|---|---|---|---|
-| `#20` | Build a recovery benchmark | `#8` | v2.0 · Agent | Deterministic fault-injection harness comparing existing v1 prefix-resume control vs. v2 restart-from-zero baseline, measuring wire bytes and disk reread bytes separately. |
-| `#21` | Resume across desktop restarts | `#20` | v2.0 · Agent | Durable atomic checkpoints bound to strong content identity (detecting same-length edits), sparse-extent storage checks, startup disk validation, and bounded crash retention cleanup. |
+| `#20` | Build a recovery benchmark | `#8` | v2.0 · Agent | Deterministic fault-injection harness comparing existing v1 prefix-resume control vs. v2 restart-from-zero baseline, measuring wire bytes and disk reread bytes separately. [Results](benchmarks/recovery.md). |
+| `#21` | Resume across desktop restarts | `#20` | v2.0 · Agent | Durable atomic checkpoints bound to strong content identity (detecting same-length edits), sparse-extent storage checks, startup disk validation, and bounded crash retention cleanup. [Results](benchmarks/recovery.md#results). |
 | `#22` | Verify and repair ranges | `#9`, `#21` | v2.0 · Agent | `PDD2` `mode=1` `bao-tree` (`chunk_log=4`) verified ranges, honest two-path recovery (committed-root Bao vs. uncommitted first-pass), streamed ~0.39% outboard (~195 MB/50 GB) budgeted in storage, sparse repair, and concurrent range streams. |
 | `#23` | Pause, cancel and retry selected items | `#9`, `#13`, `#21` | v2.0 · Agent | Wire `pause` (preserving partials) and `cancel` with bounded multi-frame `item_ids`, fresh-attempt resume via `delivery_id`, commit/cancel precedence, and session-rate-limited `progress` with separate deadlines. |
 | `#24` | Recover a lost final receipt | `#8`, `#21`, `#23`, `#28` | v2.0 · Agent | Private pre-publish commit intention + startup reconciliation, read-only `delivery_check` / explicit paged `delivery_status` (never `default_status:"saved"`), and truthful sender-local `unconfirmed` vs. `unknown`. |

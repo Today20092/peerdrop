@@ -1,0 +1,40 @@
+# Security
+
+## Report a vulnerability
+
+**Do not put the details in a public issue.** Report it in private, on GitHub:
+
+1. Open the [Security tab](https://github.com/Today20092/peerdrop/security) of this repository.
+2. Select **Report a vulnerability**.
+3. Say which commit and system you used, what an attacker can do, and the steps to repeat it.
+
+If GitHub does not show that button, private reporting is not turned on yet. Then [open an issue](https://github.com/Today20092/peerdrop/issues/new) that says only that you have a security report. Leave out the details. A maintainer will then give you a private place to send them.
+
+Never send a real link, token, spoken code or key, also not in private. Make new ones for the report.
+
+A small project maintains PeerDrop in its free time. We promise no time for an answer or a fix, and we pay no rewards. We ask you to wait for a fix before you publish the details. We will name you in the published advisory if you want that.
+
+## What is covered
+
+We fix problems on the `main` branch only. There is no release yet, so no older version gets fixes.
+
+We want to hear about a problem in any of these:
+
+- the [version 1](docs/protocol/peerdrop-v1.md) and [version 2](docs/protocol/peerdrop-v2.md) specifications
+- the Rust library and the `peerdrop` command
+- the [Python peer](interop/python/README.md) and [our copy of swarm-discovery](vendor/swarm-discovery/WAFT.md)
+- the web page in `interop/web`
+
+Two examples are a peer that writes outside the folder it was given, and `--trace-out` writing a name or an address.
+
+The [clean-room client](interop/clean-room/README.md) is evidence from a trial. Nobody maintains it, so do not use it for real files.
+
+## What nobody outside the project has reviewed
+
+**There has been no outside security review of PeerDrop.** One is planned [before version 2.0](docs/roadmap.md).
+
+Spoken codes and pairing use cryptography that we built from [RFC 9382](https://www.rfc-editor.org/rfc/rfc9382). They are off by default for that reason, and stay off until an outside review clears them. `--experimental-code` turns them on. Use a link for anything that matters.
+
+The access tokens and the writing of received files have tests, and have had no outside review either. The transport's encryption comes from [iroh](https://www.iroh.computer), which is a project of its own.
+
+There are no signed programs. An archive that you [build yourself](docs/commands.md#build-an-archive) has a checksum beside it. The checksum shows a damaged file. It does not show who made the file.

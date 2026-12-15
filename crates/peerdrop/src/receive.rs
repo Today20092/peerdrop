@@ -1,8 +1,8 @@
 //! The receiver's side of a transfer (spec §3.2, §3.3, §3.6, §3.7), whoever
 //! connected.
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
 
 use bytes::{Bytes, BytesMut};
 use iroh::endpoint::{Connection, RecvStream};
@@ -10,8 +10,11 @@ use n0_future::boxed::BoxFuture;
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncReadExt;
 
-use crate::control::{Cancel, Canceller, Control, Error, Event, Events, LAST_WORD, Meter};
-use crate::delivery::Journal;
+use crate::control::{
+    ActivePath, Cancel, Canceller, Control, Count, Error, Event, Events, LAST_WORD, Meter,
+};
+use crate::delivery::{Intent, Intents, Journal};
+use crate::parts::Opened;
 use crate::path;
 use crate::send::SourceReader;
 use crate::state::lock;
@@ -19,6 +22,10 @@ use crate::wire::{
     AcceptItem, DataHeader, DeclineReason, FailReason, Item, ItemKind, ItemResult,
     MAX_CONTROL_MESSAGE, MAX_HEADER, MAX_LIST_MESSAGE, Message, Offer, Status, TRAILER,
 };
+
+/// How long a data stream's reset may run ahead of the `cancel` that caused it
+/// (cancel rule 7).
+const CROSSING: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Where one transfer's items go. The engine checks every byte; a destination
 /// stores them, keeps its room (§3.6) and gives finished files their names.
@@ -32,6 +39,12 @@ pub trait Destination: Send + Sync {
     /// Opens a file for its bytes from `offset` on, keeping exactly the bytes
     /// before it. 0 starts it afresh.
     fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>>;
+    /// Opens a file whose parts come in any order. With `keep`, what an earlier
+    /// attempt left stays. `None`: it can't, and takes whole files only.
+    fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
+        let _ = (item, keep);
+        Box::pin(async { None })
+    }
     /// Makes an empty folder.
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult>;
     /// Stores or shows a text.
@@ -53,7 +66,10 @@ pub trait ItemWriter: Send {
     fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>>;
     /// The bytes are checked: gives the file its final name. Runs to its end
     /// even when the transfer is cancelled meanwhile.
-    fn commit(self: Box<Self>) -> BoxFuture<ItemResult>;
+    ///
+    /// `intent` hears the name first. A destination that does not tell it
+    /// leaves the file unknown after a crash at the wrong moment.
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult>;
     /// The stream was cut off: a later attempt may carry on from here.
     fn keep(self: Box<Self>) -> BoxFuture<()>;
     fn discard(self: Box<Self>) -> BoxFuture<()>;
@@ -79,6 +95,8 @@ pub struct ReceiveReport {
     pub cancelled: bool,
     /// The connection broke before the sender could hear the results.
     pub error: Option<Error>,
+    /// The way the connection took, at last.
+    pub path: Option<ActivePath>,
 }
 
 impl ReceiveReport {
@@ -96,6 +114,7 @@ impl ReceiveReport {
                 .collect(),
             cancelled: false,
             error: None,
+            path: None,
         }
     }
 
@@ -147,7 +166,11 @@ impl Run<'_> {
                 ..AcceptItem::default()
             };
             if item.kind == ItemKind::File {
-                let (offset, hasher) = self.kept(item).await;
+                let (offset, hasher) = if self.resume {
+                    kept(self.destination, item, &|_| {}).await
+                } else {
+                    (0, blake3::Hasher::new())
+                };
                 if offset > 0 {
                     want.offset = Some(offset);
                     want.prefix_blake3 = Some(hasher.finalize().to_hex().to_string());
@@ -208,34 +231,6 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// How much of `item` an earlier attempt left, and that part's hash, read
-    /// back now: an old digest would not show damage since (§3.2).
-    async fn kept(&self, item: &Item) -> (u64, blake3::Hasher) {
-        let afresh = (0, blake3::Hasher::new());
-        let Some(size) = item.size.filter(|_| self.resume) else {
-            return afresh;
-        };
-        let Some((len, mut reader)) = self.destination.partial(item).await else {
-            return afresh;
-        };
-        if len == 0 || len > size {
-            return afresh;
-        }
-        let mut hasher = blake3::Hasher::new();
-        let mut buf = vec![0; 256 * 1024];
-        let mut read = 0;
-        loop {
-            match reader.read(&mut buf).await {
-                Ok(0) if read == len => return (len, hasher),
-                Ok(0) | Err(_) => return afresh,
-                Ok(n) => {
-                    hasher.update(&buf[..n]);
-                    read += n as u64;
-                }
-            }
-        }
-    }
-
     async fn files(&mut self, plans: HashMap<String, Plan>) -> Result<Outcome, Error> {
         let count = plans.len();
         let total = plans
@@ -243,9 +238,10 @@ impl Run<'_> {
             .map(|p| p.item.size.map(|s| s - p.offset))
             .sum::<Option<u64>>();
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
-        let mut waiting: Vec<String> = plans.keys().cloned().collect();
+        let mut waiting: HashSet<String> = plans.keys().cloned().collect();
         let plans = Mutex::new(plans);
         let stop = Canceller::default();
+        let intents = self.journal.intents.clone();
         let mut jobs = FuturesUnordered::new();
         let mut ended = 0;
         let mut outcome = Outcome::default();
@@ -264,6 +260,7 @@ impl Run<'_> {
                         &self.offer.transfer_id,
                         &plans,
                         self.destination,
+                        &intents,
                         stop.token(),
                         &meter,
                     )),
@@ -272,7 +269,7 @@ impl Run<'_> {
                 done = jobs.next(), if !jobs.is_empty() => {
                     ended += 1;
                     if let Some(Some(result)) = done {
-                        waiting.retain(|id| *id != result.id);
+                        waiting.remove(&result.id);
                         self.journal.note(&result)?;
                     }
                 }
@@ -310,6 +307,40 @@ impl Run<'_> {
             self.destination.discard_partials().await;
         }
         Ok(outcome)
+    }
+}
+
+/// How much of `item` an earlier attempt left, and that part's hash, read back
+/// now: an old digest would not show damage since (§3.2). `hashed` hears how far
+/// that is.
+pub(crate) async fn kept(
+    destination: &dyn Destination,
+    item: &Item,
+    hashed: Count<'_>,
+) -> (u64, blake3::Hasher) {
+    let afresh = (0, blake3::Hasher::new());
+    let Some(size) = item.size else {
+        return afresh;
+    };
+    let Some((len, mut reader)) = destination.partial(item).await else {
+        return afresh;
+    };
+    if len == 0 || len > size {
+        return afresh;
+    }
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0; 256 * 1024];
+    let mut read = 0;
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) if read == len => return (len, hasher),
+            Ok(0) | Err(_) => return afresh,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+                read += n as u64;
+                hashed(read);
+            }
+        }
     }
 }
 
@@ -378,6 +409,7 @@ async fn receive_file(
     transfer_id: &str,
     plans: &Mutex<HashMap<String, Plan>>,
     destination: &dyn Destination,
+    intents: &Arc<Intents>,
     stop: Cancel,
     meter: &Meter,
 ) -> Option<ItemResult> {
@@ -410,18 +442,20 @@ async fn receive_file(
     } else {
         blake3::Hasher::new()
     };
-    let body = Body {
-        writer: &mut *writer,
-        hasher,
-        expected: header.body_len,
-        written: 0,
-        tail: BytesMut::new(),
-        meter,
-    };
+    let moved = |len| meter.add(len);
+    let body = Body::new(&mut *writer, hasher, header.body_len, &moved);
     let read = tokio::select! {
         biased;
         () = stop.cancelled() => Err(Cut::Stopped),
         read = body.read(&mut stream, rest) => read,
+    };
+    // Streams have no order between them: a `cancel` can come after the reset it caused.
+    let read = match read {
+        Err(Cut::Short) => match n0_future::time::timeout(CROSSING, stop.cancelled()).await {
+            Ok(()) => Err(Cut::Stopped),
+            Err(_) => Err(Cut::Short),
+        },
+        read => read,
     };
     let resumable = plan.item.size.is_some();
     Some(match read {
@@ -431,7 +465,7 @@ async fn receive_file(
                 writer.discard().await;
                 return Some(ItemResult::failed(&id, FailReason::HashMismatch));
             }
-            let mut result = writer.commit().await;
+            let mut result = writer.commit(intents.of(&id, digest)).await;
             result.id = id;
             result
         }
@@ -473,7 +507,7 @@ async fn read_header(stream: &mut RecvStream) -> Option<(DataHeader, Bytes)> {
 }
 
 /// Why a file's bytes did not all arrive in order.
-enum Cut {
+pub(crate) enum Cut {
     Stopped,
     /// The stream was reset or ended early.
     Short,
@@ -484,20 +518,42 @@ enum Cut {
 }
 
 /// A file's bytes between the header and the stream's end.
-struct Body<'a> {
+pub(crate) struct Body<'a> {
     writer: &'a mut dyn ItemWriter,
     hasher: blake3::Hasher,
     expected: Option<u64>,
     written: u64,
     /// The last bytes read: the trailer, if the stream ends here (§3.3).
     tail: BytesMut,
-    meter: &'a Meter,
+    /// Hears the length of each part that was written.
+    moved: Count<'a>,
 }
 
-impl Body<'_> {
+impl<'a> Body<'a> {
+    /// `hasher` knows what the file already holds; `expected` more bytes come.
+    pub(crate) fn new(
+        writer: &'a mut dyn ItemWriter,
+        hasher: blake3::Hasher,
+        expected: Option<u64>,
+        moved: Count<'a>,
+    ) -> Self {
+        Self {
+            writer,
+            hasher,
+            expected,
+            written: 0,
+            tail: BytesMut::new(),
+            moved,
+        }
+    }
+
     /// Writes everything but the trailer, and returns the digest once it
     /// matches.
-    async fn read(mut self, stream: &mut RecvStream, first: Bytes) -> Result<blake3::Hash, Cut> {
+    pub(crate) async fn read(
+        mut self,
+        stream: &mut RecvStream,
+        first: Bytes,
+    ) -> Result<blake3::Hash, Cut> {
         self.take(&first).await?;
         // `read_chunk` gives one packet at a time, and a write can cost a call
         // into Java or JavaScript. This gives all that has arrived.
@@ -539,7 +595,7 @@ impl Body<'_> {
         }
         self.hasher.update(&bytes);
         self.writer.write(bytes).await.map_err(Cut::Storage)?;
-        self.meter.add(len);
+        (self.moved)(len);
         Ok(())
     }
 }

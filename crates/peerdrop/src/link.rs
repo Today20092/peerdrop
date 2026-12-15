@@ -7,7 +7,7 @@ use crate::token::Secret;
 
 /// The binding version a link names (§4.3).
 const VERSION: &str = "v1";
-const SCHEME: &str = "peerdrop://";
+pub(crate) const SCHEME: &str = "peerdrop://";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -26,6 +26,8 @@ pub struct Link {
     pub mode: Mode,
     pub relays: Vec<String>,
     pub addrs: Vec<SocketAddr>,
+    /// Names with a port, which only [v2 links](crate::v2::link) have.
+    pub hosts: Vec<String>,
     pub token: Option<Secret>,
 }
 
@@ -41,27 +43,7 @@ pub enum BadLink {
 
 impl Link {
     pub fn parse(text: &str) -> Result<Self, BadLink> {
-        let rest = text.trim().strip_prefix(SCHEME).ok_or(BadLink::NotALink)?;
-        let (rest, token) = match rest.split_once('#') {
-            Some((rest, token)) => (rest, Some(token)),
-            None => (rest, None),
-        };
-        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-        let (version, peer) = path.split_once('/').ok_or(BadLink::Damaged)?;
-        if version != VERSION {
-            return Err(BadLink::Version);
-        }
-        let id = peer.len() == 64 && peer.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
-        if !id {
-            return Err(BadLink::Damaged);
-        }
-        let mut link = Self {
-            peer: peer.to_owned(),
-            mode: Mode::Push,
-            relays: Vec::new(),
-            addrs: Vec::new(),
-            token: None,
-        };
+        let (mut link, query) = Self::without_hints(text, VERSION)?;
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').ok_or(BadLink::Damaged)?;
             let value = decode(value).ok_or(BadLink::Damaged)?;
@@ -80,10 +62,38 @@ impl Link {
                 _ => {}
             }
         }
-        if let Some(token) = token {
-            link.token = Some(Secret::parse(token).map_err(|_| BadLink::Damaged)?);
-        }
         Ok(link)
+    }
+
+    /// All of a link of this version but its query, which comes beside it.
+    pub(crate) fn without_hints<'a>(
+        text: &'a str,
+        wanted: &str,
+    ) -> Result<(Self, &'a str), BadLink> {
+        let rest = text.trim().strip_prefix(SCHEME).ok_or(BadLink::NotALink)?;
+        let (rest, token) = match rest.split_once('#') {
+            Some((rest, token)) => (rest, Some(token)),
+            None => (rest, None),
+        };
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let (version, peer) = path.split_once('/').ok_or(BadLink::Damaged)?;
+        if version != wanted {
+            return Err(BadLink::Version);
+        }
+        let id = peer.len() == 64 && peer.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        if !id {
+            return Err(BadLink::Damaged);
+        }
+        let token = token.map(|token| Secret::parse(token).map_err(|_| BadLink::Damaged));
+        let link = Self {
+            peer: peer.to_owned(),
+            mode: Mode::Push,
+            relays: Vec::new(),
+            addrs: Vec::new(),
+            hosts: Vec::new(),
+            token: token.transpose()?,
+        };
+        Ok((link, query))
     }
 
     /// The whole link, secret included.
@@ -108,9 +118,14 @@ impl Link {
 }
 
 fn encode(text: &str) -> String {
+    encode_but(text, b"")
+}
+
+/// Percent-encodes all but the unreserved characters and those in `plain`.
+pub(crate) fn encode_but(text: &str, plain: &[u8]) -> String {
     text.bytes()
         .map(|b| {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || plain.contains(&b) {
                 char::from(b).to_string()
             } else {
                 format!("%{b:02X}")
@@ -119,7 +134,7 @@ fn encode(text: &str) -> String {
         .collect()
 }
 
-fn decode(text: &str) -> Option<String> {
+pub(crate) fn decode(text: &str) -> Option<String> {
     let mut bytes = text.bytes();
     let mut out = Vec::new();
     while let Some(byte) = bytes.next() {

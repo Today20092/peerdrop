@@ -1,6 +1,10 @@
 # Test your PeerDrop implementation
 
-The files in [`fixtures/`](fixtures/) say, in JSON, what [the specification](peerdrop-v1.md) demands. They need no Waft code and no Rust. Pass them all, then exchange real files with the `peerdrop` program.
+The files in [`fixtures/`](fixtures/) say, in JSON, what the specification demands. They need no Waft code and no Rust. Pass them all, then exchange real files with the `peerdrop` program.
+
+**A new peer speaks [version 2](peerdrop-v2.md).** One command checks it: go to [Check a version 2 peer](#check-a-version-2-peer). [§12 of its specification](peerdrop-v2.md#12-vectors) lists its files, and [`scenarios-v2.json`](fixtures/scenarios-v2.json) has its conversations.
+
+In this guide, § is a section of version 2, and "v1 §" one of [version 1](peerdrop-v1.md). The files of version 1 are:
 
 | File                                                                     | What it holds                                                      | Needs a network |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------ | --------------- |
@@ -10,7 +14,7 @@ The files in [`fixtures/`](fixtures/) say, in JSON, what [the specification](pee
 | [`links.json`](fixtures/links.json), [`paths.json`](fixtures/paths.json) | Links and paths to take and to refuse                              | No              |
 | [`scenarios.json`](fixtures/scenarios.json)                              | Whole conversations, step by step. The script plays the other peer | Loopback only   |
 
-Everything above is deterministic: the same result each time, with no internet. A **live** test is a transfer between two programs on a real network. Its result also depends on that network, so it is run apart from these.
+The files of both versions are deterministic: the same result each time, with no internet. A **live** test is a transfer between two programs on a real network. Its result also depends on that network, so it is run apart from these.
 
 ## Run them on this repository
 
@@ -19,13 +23,14 @@ cargo test -p peerdrop          # the fixtures and scenarios against the Rust SD
 SCENARIO=a_wrong_trailer cargo test -p peerdrop --test scenarios    # one scenario
 uv run --project interop/python pytest interop/python    # the same files against the Python implementation
 uv run --project interop/python python interop/python/live.py --peer target/debug/peerdrop    # live: Python and the Rust program, both ways
+uv run --project interop/python python interop/python/live_v2.py --peer target/debug/peerdrop    # the same for version 2
 ```
 
-CI runs all of them on every change to the protocol.
+`python scripts/check.py` runs all of them except the version 1 `live.py`, and CI runs that command on every pull request.
 
 ## Write a runner for the scenarios
 
-Each scenario has a `role`, which is what **your** implementation plays, a `setup` and `steps`. The script is the other side: it writes its own frames and streams, so that it can also break the rules. Ours are [`scenarios.rs`](../../crates/peerdrop/tests/scenarios.rs) and [`test_scenarios.py`](../../interop/python/tests/test_scenarios.py), with about 400 lines of Python.
+Each scenario has a `role`, which is what **your** implementation plays, a `setup` and `steps`. The script is the other side: it writes its own frames and streams, so that it can also break the rules. Ours are [`scenarios.rs`](../../crates/peerdrop/tests/scenarios.rs) and [`script.py`](../../interop/python/peerdrop_kit/script.py), with about 400 lines of Python.
 
 **Setup.** Everything is optional.
 
@@ -40,7 +45,7 @@ Each scenario has a `role`, which is what **your** implementation plays, a `setu
 
 Contents are `{"text": "..."}` or `{"pattern": n}`: `n` bytes, of which byte `i` is `(i * 7 + i / 251) mod 256`, with whole-number division.
 
-**Steps.** `on` names the script's connection. Its first letter is the peer, so `a` and `a2` are two connections of one peer, and `b` is another peer.
+**Steps.** `on` names the script's connection. Its first letter is the peer, so `a` and `a2` are two connections of one peer, and `b` is another peer. In version 2, `a/1` is another control stream of the connection `a`: every step works on it as on the first one.
 
 | Step                | The script                                                                                                                                                                                                                                                               |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -60,19 +65,152 @@ Contents are `{"text": "..."}` or `{"pattern": n}`: `n` bytes, of which byte `i`
 | `unfinished`        | Waits until your receiver wrote at least this many bytes of unfinished files; with `0`, until it has none                                                                                                                                                                |
 | `person`            | Your person answers `yes`, or `cancels`                                                                                                                                                                                                                                  |
 | `revoke`, `forget`  | You revoke that token; you forget every delivery                                                                                                                                                                                                                         |
-| `restart`           | Your process dies and starts again, with the same key and stored state                                                                                                                                                                                                   |
+| `restart`           | Your process dies and starts again, with the same key and stored state. It dies only after it stored the result of every file in the inbox: a crash just before that may forget the item (§9.3, v1 §3.7)                                                                          |
+| `parts_kept`        | After a restart, a receiver that announces `pause` or `bao_ranges` still has unfinished bytes (§4.3)                                                                                                                                                                     |
 | `silence`           | Sends nothing for this many seconds                                                                                                                                                                                                                                      |
-| `report`            | What your initiator tells its user: for each path an end from §3.2 (`failed:` with the reason), and `declined` and `cancelled`                                                                                                                                           |
+| `report`            | What your initiator tells its user: for each path an end from §6.8 or v1 §3.2 (`failed:` with the reason), and `declined` and `cancelled`. Version 2 also has `other_delivery`: a fetch asked for one delivery, was offered another and took nothing                                                                                                                                           |
+
+**`"active"`.** Your receiver may still write down an attempt after its connection ended, and then `delivery_status` is rightly `"active"`. If a `hear` wants another `state`, and that peer made an offer before, the script waits half a second and sends the `delivery_check` again, for up to 20 seconds. A peer that made no offer must never hear `"active"`.
 
 **Values.** `"*"` is anything that is there. `null` is absent. `"$name"` takes the first value it meets and must equal it from then on; in `say` it stands for that value. `{"$digest_of": content, "length": n}` is the BLAKE3 digest of the first `n` bytes. `{"$prove": ...}` is an `auth` for that token and operation, on the latest `challenge` of that connection or the one it names; `swapped` swaps the two peer ids, and `holder` names another peer. `{"$proof": ...}` is an `auth` that must be right. Items have no order: find one by its `id`, or by its `path` or `text` while the `id` is a name without a value.
 
-In every message, check also that no local path of yours is in it (§3.2).
+In every message, check also that no local path of yours is in it (§6.8, v1 §3.2).
 
-## Which test proves which rule
+**Version 2** (`scenarios-v2.json`) uses the same setup and steps over `/peerdrop/2`, and these:
 
-The numbers are those of §6. Names without a file are scenarios. What a script cannot arrange from outside is a test of the Rust SDK, and is described here so that you can write your own.
+| Setup or step | Meaning                                                                                                                                                                            |
+| ------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `takes`       | Setup: the paths your person wants. The rest is left out of `accept`                                                                                                                 |
+| `start`       | Also `pipe`: files by name whose length your initiator does not know. `token: true`: the link has a token, which no baseline peer can check. A name: the link has that token. `labels: false`: your initiator meets a peer by code, so it names neither itself nor its device                                          |
+| `$prove`, `$proof` | As above, with the fields of §8.3: `transfer_id`, `stream` (the number of the control stream that `on` names, if left out, §2.1) and `direction` (`initiator_to_acceptor` if left out) |
+| `connect`     | Your peer uses no relay in these scripts, so it can keep every policy. Use only local network addresses (§9.1), here and in the link of `start`: a script that says `local_only` is on no other, such as that of a VPN |
+| `closed`      | With a number: the connection closes with this code (§3.5), and no message comes before that                                                                                        |
+| `raw`         | Sends these bytes, in hex, on the control stream                                                                                                                                     |
+| `operation`   | `opens`: the script opens the control stream that `on` names. Nothing is sent yet. `comes`: your peer opens it |
+| `broken`      | Your peer reset this control stream with this code, and said nothing on it before. The connection stays |
+| `second`      | Opens another control stream and sends a byte. Your peer must stop it with this code                                                                                                |
+| `stream`      | Also `hex`: the whole stream, as it is. `mode` replaces the mode byte                                                                                                              |
+| `send_ranges` | Sends every range of `item` that your receiver asked for, in its last `accept` and in each `range_request` from now on, until your receiver says something else. `change` breaks the stream that holds `group`, for `times` streams: `flip` (its last byte), `cut` (bytes at its end), `add_hex`, `hold` (it stays open, and the step ends there) |
+| `receive`     | Also `range`: the stream must be exactly that range in mode 1 |
+| `start`       | Also `digests`: your sender gives the `blake3` of each file in its offer |
+| `stopped`     | Your receiver stopped the stream that was left `open` last, with this code                                                                                                          |
+| `stop`        | Takes the next data stream and stops it with this code                                                                                                                              |
+| `receive`     | Also `body_len: "unknown"`. `or_whole`: the whole file from `0` is right too. `short`: the header, then a normal end before the file is complete                                    |
+| `person`      | Also `pauses`: your person pauses the whole transfer. `{"pauses": [ids]}` and `{"cancels": [ids]}` stop only these items |
+| `hear`        | Passes over every `progress`, unless it wants one: your peer may send it at any time. `closed` does the same |
+| `silence`     | 40 s is less than the 60 s after which a receiver gives up (§3.4), and twice 40 s is more |
+| `change`      | Writes other content into a file that was offered                                                                                                                                    |
 
-| §6                         | Deterministic tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+`content` may also be `{"hex": "..."}`. `asked` counts the offers that reached your person.
+
+## Check a version 2 peer
+
+The **verification kit** runs one command against your program, with no internet, and prints one JSON report. It plays the other peer over loopback: the conversations, the malformed frames, the limits and the paths of `fixtures/*-v2.json`, and it checks every message of your peer against the [schema](schema/peerdrop-v2.schema.json). It needs [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv run --project interop/python python interop/python/kit.py --role minimal-receiver -- YOUR_ADAPTER
+```
+
+| To check | Adapter |
+| --- | --- |
+| The `peerdrop` program | `python interop/python/adapters/peerdrop_cli.py target/debug/peerdrop` |
+| The Python implementation | `python interop/python/adapters/python_peer.py` |
+| [The web page](../../interop/web/peer), in Chromium | `python interop/python/adapters/browser_peer.py SITE`, with `--relay URL --jobs 2` for the kit. `--downloads` after `SITE` takes its storage away |
+
+The Python implementation asks for ranges (§7.4) only for a file of at most 4 MiB, and goes on from the end of its part for a larger one: its hashing is pure Python and slow. The checks use small files, so this does not change its results.
+
+[The published reports](compatibility/README.md) have the results of three peers.
+
+`--only TEST_ID` runs one check, or those of a pattern such as `'limits.*'`. `--report FILE` writes the report there and prints only its summary and failures. `--list` prints the checks of a role.
+
+### Roles
+
+| Role | What your peer claims |
+| --- | --- |
+| `minimal-sender` | It connects and sends. No capability is needed |
+| `minimal-receiver` | It is connected to and receives. No capability is needed |
+| `full-peer` | It sends and receives, with all seven capabilities |
+| `browser-peer` | A web page that sends and receives |
+| `agent-cli` | A program that works without a person: `token`, `fetch` and `delivery` are needed |
+
+[The table of rules](conformance/rules-v2.md) says for each rule and role whether it is **mandatory**, **optional** or **inapplicable**. Programs read [`rules-v2.json`](conformance/rules-v2.json). An optional capability that your peer announces binds it like a mandatory one: it has to work.
+
+**Recovery follows from what your peer does, not from its role.** The kit kills your peer and opens it again. `recovery.eligible` in the report is true only if a file that was called `saved` is still there, and a retry went on from the part that was kept. A browser that keeps its files in OPFS can show this like any other peer. A peer that hands its files off says so in `describe`: it has to answer `received`, and shows no recovery.
+
+### The report
+
+[`conformance-report-v1.schema.json`](schema/conformance-report-v1.schema.json) has every field.
+
+| Verdict | Exit | Meaning |
+| --- | --- | --- |
+| `pass` | 0 | Every rule that binds your peer was shown to hold. `by_hand`, beside the verdict, lists the rules that only a person can check, and how: check them, or name them as open |
+| `fail` | 1 | A check failed |
+| – | 2 | The kit could not run: the role, the check or the adapter is wrong |
+| `incomplete` | 3 | Nothing failed, but your peer, its adapter or the kit does not show a rule yet. `reason` says which |
+| `partial` | 0 or 3 | You used `--only`. 3 if a check was unsupported. It says nothing about the role |
+
+Every failed check says what to do next:
+
+```json
+{
+  "test_id": "scenario.a_file_is_sent",
+  "status": "fail",
+  "spec_section": "§1.1",
+  "reason": "the data stream (step 6: {\"on\": \"a\", \"receive\": ...})",
+  "expected": "100 bytes: 50444432...",
+  "actual": "100 bytes: 50444432...",
+  "next_command": "uv run --project ... kit.py --role minimal-sender --only scenario.a_file_is_sent -- ..."
+}
+```
+
+A rule with `later` in the matrix waits for the ticket that builds it, and is `unsupported` until the kit can check it.
+
+### Write an adapter
+
+An adapter is a program that drives your peer. The kit starts it once for each check, writes one JSON object per line on its stdin, and reads one per line from its stdout. Its stderr is shown if a check fails. [`python_peer.py`](../../interop/python/adapters/python_peer.py) is an example for a library, and [`peerdrop_cli.py`](../../interop/python/adapters/peerdrop_cli.py) one for a command.
+
+A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one of `{"result": {...}}`, `{"unsupported": "why"}` or `{"error": "what broke"}`. Say `unsupported` for what your peer cannot do: never make up a result.
+
+| `op` | Fields | What it does, and its result |
+| --- | --- | --- |
+| `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads. Of such a peer the kit asks for no unfinished parts, lets it leave out empty folders and drop the folders of a path, and says `unsupported` where a check needs what it knew before a restart |
+| `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox` (unfinished ones may be there only under a folder `.peerdrop-partial`), and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
+| `answer` | `question`, `accept`, `paths` | The person answers an `asked` event. With `paths`, they take only those |
+| `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels`, `digests` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token: a peer without `token` refuses it and reports each file as `not_delivered`, so it is not `unsupported`. `labels: false`: a meeting by code. `digests`: offer each file with its `blake3`. Fields that do not apply are null |
+| `fetch` | `peer_id`, `addresses`, `token`, `delivery_id` | Starts one attempt to fetch what that peer shares into the folder `inbox`, and answers before it ends. With a `delivery_id`, it goes on with that delivery. Nobody is there to agree to another one |
+| `cancel` | `delivery_id`, `item_ids` | The person stops the transfer, or only these items if `item_ids` is not null |
+| `pause` | `delivery_id`, `item_ids` | The same, but what arrived is kept |
+| `unfinished` | – | `files` and `bytes` of unfinished files on the disk now |
+| `grant` | `grant`, `target`, `expired`, `max_uses`, `max_total_bytes`, `peer`, `first_peer`, `text` | Issues a token, and returns its secret as `token` (`pdt_...`). `grant` is `push` into the folder `target`, or `pull` of the file `target`, and of `text` as a small file if it is not null. The person is still asked about each push. `expired`: its time is over when you answer. The limits are null or false if there are none: uses, bytes, the one peer id, or only the first peer that uses it. Say `unsupported` for a limit that your peer does not have |
+| `revoke` | `token` | Ends that token at once |
+| `forget` | – | Your peer forgets every delivery, as it may do with old ones (§9.3), and keeps its unfinished files |
+| `vector` | `kind`, `input` | Computes one thing: `link`, `link_hints`, `fingerprint`, `labels`, `route`, `snapshot`, `token` or `proof`. [`checks.py`](../../interop/python/peerdrop_kit/checks.py) has the fields. `{"invalid": true}` refuses the input |
+| `crash` | – | Ends your peer and the adapter at once, as a crash would. No answer. The end of stdin means the same |
+
+Two lines come by themselves, `asked` and `ended`:
+
+| Event | Meaning |
+| --- | --- |
+| `{"event": "asked", "question": "..."}` | Your person is asked about an offer. `question` is a name of yours |
+| `{"event": "ended", "items": {"a.txt": "saved"}, "declined": null, "cancelled": false}` | What `send` or `fetch` tells its user. `items` has an end from §6.8 for each path, and `failed:` with the reason. `other_delivery`: `true` if a fetch asked for one delivery and was offered another. `declined` is the reason also if your own side refused, such as `too_large` for a file over the other peer's cap. Leave `declined`, `cancelled` or `other_delivery` out if your peer does not tell it |
+
+The kit reaches a peer by a direct local address. **A peer in a browser is only reached by a relay.** With `--relay URL`, the kit also waits at that relay. `open` and `send` then have `relay` with this URL, your peer has to use the same one, and it leaves `addresses` out. `cargo run -p peerdrop-web --example web -- relay` runs one for this device alone, and prints its URL. It has no encryption of its own, so a link leaves it out: use the field.
+
+### Add a check
+
+1. **A conversation:** add it to `scenarios_v2.py`. It is a check named `scenario.NAME` by itself. **A vector:** a new case in a fixture file that the kit reads is a check too. Anything else goes into `checks.py`.
+2. Name the check at the rule it shows, in `checks` of `rules-v2.json`. A test fails until you do.
+3. When a rule is fully covered, delete its `later`. Then run `uv run --project interop/python python interop/python/kit.py --write-docs`.
+4. If the peer has to do something new, such as pause, add an `op` to `remote.py`, to both adapters and to the table above. Until then the check is `unsupported`.
+5. `adapters/python_peer.py` says `unsupported` for every vector that has no v2 code. Add yours to its `vector`.
+
+The kit keeps out of the peer what it should find by itself: capabilities come from the peer's `hello`. `tests/broken_peer.py` breaks a peer on purpose, and `tests/test_kit.py` proves that the kit notices.
+
+## Which test proves which rule of version 1
+
+For version 2, [the table of rules](conformance/rules-v2.md) says it. The numbers are those of v1 §6. Names without a file are scenarios. What a script cannot arrange from outside is a test of the Rust SDK, and is described here so that you can write your own.
+
+| v1 §6                      | Deterministic tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1. Control framing         | `control.json`. `a_send_that_is_confirmed`, `a_fetch`, `an_accept_of_an_item_never_offered`, `an_accept_past_the_end`, `an_accept_with_no_digest`, `an_accept_of_nothing`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 2. Data streams and resume | `data.json`. `a_cut_file_goes_on_where_it_stopped`, `a_sender_may_start_over_instead_of_resuming`, `a_sender_goes_on_from_a_good_part`, `a_sender_starts_over_on_a_damaged_part`, `a_wrong_trailer`, `a_digest_the_offer_gave_is_checked`, `flags_that_are_not_zero`, `a_length_nobody_knew`. SDK: `a_damaged_part_starts_again_from_the_beginning` changes a byte in the middle of the receiver's part on disk                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -99,4 +237,22 @@ Install the program (see [its README](../../crates/peerdrop-cli/README.md)), the
 
 Test once on one machine with `--local`, once between two machines on one network, and once over the internet. Those are three results: one does not stand for another.
 
-Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder with waft.exe and peerdrop.exe>` (the real desktop app against the command and the Python implementation) by `e2e/peerdrop.spec.ts` (the browser against the command), and by `node scripts/peerdrop-android-check.mjs <path to peerdrop>` (a debug build on a phone or emulator against the command). One recommendation it doesn't follow yet: its endpoint, shared with Waft's own protocol, lets one stream run 16 MiB ahead (8 MiB on phones) where §4.1 recommends 2 MiB, so a burst of loss on a fast, lossy network may end a connection. The transfer then carries on from where it stopped when it is tried again.
+Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder with waft.exe and peerdrop.exe>` (the real desktop app against the command and the Python implementation) by `e2e/peerdrop.spec.ts` (the browser against the command), and by `node scripts/peerdrop-android-check.mjs <path to peerdrop>` (a debug build on a phone or emulator against the command). One recommendation it doesn't follow yet: its endpoint, shared with Waft's own protocol, lets one stream run 16 MiB ahead (8 MiB on phones) where §2.2 recommends 2 MiB, so a burst of loss on a fast, lossy network may end a connection. The transfer then carries on from where it stopped when it is tried again.
+
+## Play the pairing scenarios
+
+[`pairing-v2.json`](fixtures/pairing-v2.json) is about the experiment of [§11.3](peerdrop-v2.md#113-pairing-x-pake-pair), so the kit does not run it. Every device in it runs the implementation under test. `names` are the devices, and what each one calls itself. All of them listen, hide from strangers, and take nothing from them. Each scenario starts with new devices that trust nobody.
+
+| Step | What happens |
+| --- | --- |
+| `pair` | `who` starts a pairing with `with`, `by` `code` or `qr`, while `with` has that way open. `says` is what a person answers: `yes` (if left out), `no`, or `replace` after the warning about a changed key. `label` is the name a person gives the other device. `ends` is how it ended for `who`: `paired`, `declined`, or `key_changed` when `who` itself refused the new key. `warned` lists the device `with` if its question had the warning; otherwise it had none |
+| `probe` | `who` probes `of`, and `hears` `profile` or `refused`. If `who` trusts `of`, it dials the id and the addresses that it kept |
+| `offer` | `who` offers a file `to` a device, whose person `says` `yes` or `no`, or `waits` and says nothing. `asked` is whether that person was asked at all. `during` is a step that happens while the file arrives, or while the person thinks: use a file that does not end. `ends` is how it ended for `who`; `not_paired` means that it does not trust `to` and did not connect |
+| `trusts` | Whom each device has as `paired`, or with `count` only how many |
+| `unpair` | The person at `who` unpairs `of` |
+| `new_key` | `who` is set up anew: another key, the same name, and no records. `old b` is its earlier key |
+| `restart` | The process of `who` starts again, with its records |
+| `files` | How many finished files a device has received |
+| `at_once` | All `steps` run at the same time. `wins` says how many of them end as `paired`, if not all. `one_code`: they use the same code |
+
+In a pairing by code, check too that both people see the same number.

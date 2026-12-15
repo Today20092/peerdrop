@@ -6,12 +6,23 @@ requires-python = ">=3.12"
 dependencies = [
     "blake3>=1.0.12",
     "iroh==1.2.0",
+    "pynacl>=1.6.2",
+    "zeroconf>=0.151",
 ]
 
 [dependency-groups]
 dev = [
+    "jsonschema>=4.23",
+    "playwright==1.65.2",
     "pytest>=9.2.0",
+    "pytest-xdist>=3.9.0",
+    "ruff>=0.17.7",
 ]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+testpaths = ["tests"]  # `browser` needs the built web page
+
+[tool.ruff.lint]
+# Errors only. Import order and style rules would touch every open branch.
+select = ["E4", "E7", "E9", "F"]

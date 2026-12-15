@@ -1,0 +1,457 @@
+{
+ "about": "Route policies (\u00a75). `policies` is what each allows, `pairs` the session of every two. `control_on` says whether the connection may stay on such a path, `payload_on` whether data streams may use it.",
+ "policies": {
+  "auto": {
+   "public_lookup": [
+    "public",
+    "private"
+   ],
+   "signaling_relay": [
+    "public",
+    "private"
+   ],
+   "direct_paths": "any",
+   "payload_relay": [
+    "public",
+    "private"
+   ]
+  },
+  "direct_only": {
+   "public_lookup": [
+    "public",
+    "private"
+   ],
+   "signaling_relay": [
+    "public",
+    "private"
+   ],
+   "direct_paths": "any",
+   "payload_relay": []
+  },
+  "local_only": {
+   "public_lookup": [],
+   "signaling_relay": [],
+   "direct_paths": "lan",
+   "payload_relay": []
+  },
+  "private_only": {
+   "public_lookup": [
+    "private"
+   ],
+   "signaling_relay": [
+    "private"
+   ],
+   "direct_paths": "any",
+   "payload_relay": [
+    "private"
+   ]
+  }
+ },
+ "pairs": [
+  {
+   "one": "auto",
+   "other": "auto",
+   "permissions": {
+    "public_lookup": [
+     "public",
+     "private"
+    ],
+    "signaling_relay": [
+     "public",
+     "private"
+    ],
+    "direct_paths": "any",
+    "payload_relay": [
+     "public",
+     "private"
+    ]
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": true
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": true
+   }
+  },
+  {
+   "one": "auto",
+   "other": "direct_only",
+   "permissions": {
+    "public_lookup": [
+     "public",
+     "private"
+    ],
+    "signaling_relay": [
+     "public",
+     "private"
+    ],
+    "direct_paths": "any",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": true
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "auto",
+   "other": "local_only",
+   "permissions": {
+    "public_lookup": [],
+    "signaling_relay": [],
+    "direct_paths": "lan",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "auto",
+   "other": "private_only",
+   "permissions": {
+    "public_lookup": [
+     "private"
+    ],
+    "signaling_relay": [
+     "private"
+    ],
+    "direct_paths": "any",
+    "payload_relay": [
+     "private"
+    ]
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "direct_only",
+   "other": "auto",
+   "permissions": {
+    "public_lookup": [
+     "public",
+     "private"
+    ],
+    "signaling_relay": [
+     "public",
+     "private"
+    ],
+    "direct_paths": "any",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": true
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "direct_only",
+   "other": "direct_only",
+   "permissions": {
+    "public_lookup": [
+     "public",
+     "private"
+    ],
+    "signaling_relay": [
+     "public",
+     "private"
+    ],
+    "direct_paths": "any",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": true
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "direct_only",
+   "other": "local_only",
+   "permissions": {
+    "public_lookup": [],
+    "signaling_relay": [],
+    "direct_paths": "lan",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "direct_only",
+   "other": "private_only",
+   "permissions": {
+    "public_lookup": [
+     "private"
+    ],
+    "signaling_relay": [
+     "private"
+    ],
+    "direct_paths": "any",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "local_only",
+   "other": "auto",
+   "permissions": {
+    "public_lookup": [],
+    "signaling_relay": [],
+    "direct_paths": "lan",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "local_only",
+   "other": "direct_only",
+   "permissions": {
+    "public_lookup": [],
+    "signaling_relay": [],
+    "direct_paths": "lan",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "local_only",
+   "other": "local_only",
+   "permissions": {
+    "public_lookup": [],
+    "signaling_relay": [],
+    "direct_paths": "lan",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "local_only",
+   "other": "private_only",
+   "permissions": {
+    "public_lookup": [],
+    "signaling_relay": [],
+    "direct_paths": "lan",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "private_only",
+   "other": "auto",
+   "permissions": {
+    "public_lookup": [
+     "private"
+    ],
+    "signaling_relay": [
+     "private"
+    ],
+    "direct_paths": "any",
+    "payload_relay": [
+     "private"
+    ]
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "private_only",
+   "other": "direct_only",
+   "permissions": {
+    "public_lookup": [
+     "private"
+    ],
+    "signaling_relay": [
+     "private"
+    ],
+    "direct_paths": "any",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "private_only",
+   "other": "local_only",
+   "permissions": {
+    "public_lookup": [],
+    "signaling_relay": [],
+    "direct_paths": "lan",
+    "payload_relay": []
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": false,
+    "private_relay": false,
+    "public_relay": false
+   }
+  },
+  {
+   "one": "private_only",
+   "other": "private_only",
+   "permissions": {
+    "public_lookup": [
+     "private"
+    ],
+    "signaling_relay": [
+     "private"
+    ],
+    "direct_paths": "any",
+    "payload_relay": [
+     "private"
+    ]
+   },
+   "control_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": false
+   },
+   "payload_on": {
+    "lan_direct": true,
+    "other_direct": true,
+    "private_relay": true,
+    "public_relay": false
+   }
+  }
+ ]
+}

@@ -1,0 +1,35 @@
+name: Report a bug
+description: A transfer fails, or the command or library does the wrong thing
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Never paste a link, a token, a spoken code or a file from `~/.peerdrop`.
+        For a security problem, read [SECURITY.md](https://github.com/Today20092/peerdrop/blob/main/SECURITY.md) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Which commit did you build?
+      description: There is no release yet, so the version does not say it.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Output of `peerdrop doctor`
+      description: "It holds counts and fixed words, and no name, address or secret. What it holds: docs/report-a-bug.md"
+      render: json
+  - type: textarea
+    id: trace
+    attributes:
+      label: Trace of the transfer
+      description: Run it again with `--trace-out trace.jsonl`, and paste the file here.
+      render: json

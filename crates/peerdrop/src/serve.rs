@@ -1,20 +1,27 @@
 //! The side that was connected to (spec §2.3, §3.2, §3.4, §3.7): greets,
 //! checks proofs, and runs whichever transfer the other peer starts.
 
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, PathEvent};
+use iroh::{EndpointId, TransportAddr};
 use n0_future::boxed::BoxFuture;
+use n0_future::time::Instant;
+use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
-use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT};
-use crate::delivery::{Key, Record, Side};
+use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT, follow};
+use crate::counted::Counted;
+use crate::delivery::{Key, Record, Reservation, Side};
 use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
 use crate::state::{State, lock};
 use crate::token::{Operation, Token, new_id, random};
+use crate::v2;
 use crate::wire::{
     Auth, DeclineReason, Hello, Item, ItemKind, ItemResult, MAX_CONTROL_MESSAGE, MAX_LIST_MESSAGE,
     Message, Offer, PROTOCOL, Profile, Status, capability,
@@ -46,46 +53,70 @@ pub struct Incoming {
     /// The token it came with. `None`: an unknown peer, whom a host refuses
     /// over the internet (§3.5).
     pub token: Option<Token>,
+    /// The number that both people can compare, if the sender proved that it
+    /// knows a code this peer opened (v2 §11.2). It may then come from any
+    /// network. Always `None` unless [`Host::short_code`] turned that on.
+    pub met_by_code: Option<String>,
+    /// What this peer keeps of the sender, if the two are paired (v2 §11.3). It
+    /// may then come from any network, and gives no access: ask the person.
+    /// Always `None` over v1.
+    pub paired: Option<v2::PairedPeer>,
+    /// A paired peer that has the sender's name with another key. Warn the
+    /// person. Always `None` over v1.
+    pub key_changed: Option<v2::PairedPeer>,
     /// The connection, for where the peer is.
     pub conn: Connection,
+    pub(crate) nearby: bool,
 }
 
 impl Incoming {
-    /// Whether the sender is on this network: one of its paths is a direct one
-    /// to a private, link-local or loopback address. A relay never counts.
+    /// Whether the sender is on this network: one of its paths is or was a
+    /// direct one to an address on a network that this device is attached to,
+    /// or one of an earlier connection was some seconds ago. A relay or a VPN
+    /// never counts. An app whose person trusts a VPN goes by `conn` and `peer`
+    /// instead.
+    ///
+    /// Over v2 only a stranger's offer waits until such a path is found. For one
+    /// that is paired, met by code or holds a token, `false` may only mean "not
+    /// yet".
     #[must_use]
     pub fn is_nearby(&self) -> bool {
-        is_nearby(&self.conn)
+        self.nearby
     }
 }
 
-/// [`Incoming::is_nearby`] for a bare connection, as [`Host::profile`] gets.
-#[must_use]
-pub fn is_nearby(conn: &Connection) -> bool {
-    conn.paths().iter().any(|path| is_local(path.remote_addr()))
-}
-
-/// Whether `addr` is a private, link-local or loopback one.
-pub(crate) fn is_local(addr: &iroh::TransportAddr) -> bool {
-    use std::net::IpAddr;
-    let iroh::TransportAddr::Ip(addr) = addr else {
-        return false;
-    };
-    match addr.ip().to_canonical() {
-        IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
-        IpAddr::V6(ip) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
-    }
-}
-
-/// Waits a moment for [`is_nearby`] to become true: a connection opens on the
-/// first path that answers, such as a VPN's, and finds the others after.
-async fn find_local_path(conn: &Connection) {
+/// Waits until `conn` has a local path. `false`: it ended without one. It has to
+/// run from the start: iroh may keep another path, such as a VPN's, and close
+/// the local one within a millisecond.
+async fn had_local_path(conn: &Connection) -> bool {
     use n0_future::StreamExt;
-    let found = async {
-        let mut events = conn.path_events();
-        while !is_nearby(conn) && events.next().await.is_some() {}
-    };
-    let _ = n0_future::time::timeout(LOCAL_PATH, found).await;
+    use v2::route::is_local;
+    let mut events = conn.path_events();
+    let open = || conn.paths().iter().any(|path| is_local(path.remote_addr()));
+    let mut found = open();
+    while !found {
+        found = match events.next().await {
+            Some(
+                PathEvent::Opened { remote_addr, .. }
+                | PathEvent::Closed { remote_addr, .. }
+                | PathEvent::Selected { remote_addr, .. },
+            ) => is_local(&remote_addr),
+            Some(_) => open(), // some events were missed
+            None => break,
+        };
+    }
+    found
+}
+
+/// Whether the peer is on this network. Waits a moment for a local path: a
+/// connection opens on the first path that answers, such as a VPN's, and finds
+/// the others after. A browser never has one.
+pub(crate) async fn find_local_path(nearby: &mut watch::Receiver<bool>) -> bool {
+    if cfg!(target_family = "wasm") {
+        return false;
+    }
+    let found = n0_future::time::timeout(LOCAL_PATH, nearby.wait_for(|found| *found));
+    matches!(found.await, Ok(Ok(_)))
 }
 
 /// A host's yes to an offer.
@@ -103,12 +134,65 @@ pub trait Host: Send + Sync + 'static {
     /// The tokens issued and the deliveries remembered.
     fn state(&self) -> &Arc<State>;
 
-    /// How this peer shows itself to `peer`; `None` hides it (§3.2).
-    fn profile(&self, peer: &str, conn: &Connection) -> Option<Profile>;
+    /// How this peer shows itself to `peer`; `None` hides it (§3.2). `nearby`
+    /// is as in [`Incoming::is_nearby`]. A host that hides from strangers still
+    /// shows itself to a peer of [`State::paired`] (v2 §10.2).
+    fn profile(&self, peer: &str, nearby: bool) -> Option<Profile>;
 
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
     /// whose policy is `Ask` still needs a person's yes.
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
+
+    /// Whether what an attempt left of a file is still here for the next one,
+    /// also after this peer was started again. Say `false` where files are only
+    /// handed on, such as to a browser's downloads: then the peer does not say
+    /// that it can pause or go on (v2 §4.3), and takes whole files.
+    fn keeps_parts(&self) -> bool {
+        true
+    }
+
+    /// A v2 peer connected, with which both sides may start any number of
+    /// transfers over this one connection (v2 §4.2). Keep `session` to start
+    /// some from here: that peer said no more than its
+    /// [`Negotiated::peer`](v2::Negotiated::peer) proves, and may be a stranger.
+    fn connected(&self, session: v2::Persistent) {
+        let _ = session;
+    }
+
+    /// Whether peers may prove with a spoken code that they were invited:
+    /// [`State::open_code`] for `x-short-code` makes one. An experiment whose
+    /// cryptography has had no outside review, so only a person turns it on.
+    fn short_code(&self) -> bool {
+        false
+    }
+
+    /// Whether peers may pair with this one now, and how (v2 §11.3). Only a
+    /// person turns it on, for a few minutes: the cryptography of the codes has
+    /// had no outside review.
+    fn pairing(&self) -> Option<v2::PairBy> {
+        None
+    }
+
+    /// `peer` knows the code, and its person sees this `number`. Show it here
+    /// too. [`pair`](Self::pair) asks once that person said yes.
+    fn pairing_number(&self, peer: &str, number: &str) {
+        let _ = (peer, number);
+    }
+
+    /// Asks the person whether to pair. The answer holds how this peer shows
+    /// itself to the other one. Dropped when the other peer gives up meanwhile.
+    fn pair(
+        &self,
+        request: v2::PairRequest,
+    ) -> BoxFuture<Result<(Profile, v2::PairAs), DeclineReason>> {
+        let _ = request;
+        Box::pin(async { Err(DeclineReason::Unauthorized) })
+    }
+
+    /// The peer is paired now.
+    fn paired(&self, peer: v2::PairedPeer) {
+        let _ = peer;
+    }
 
     /// An offer the host took could not start: its destination had no room.
     fn refused(&self, reason: DeclineReason) {
@@ -129,6 +213,13 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(DeclineReason::Unauthorized) })
     }
 
+    /// Gives the files of a share their `blake3`, for the next attempt at a
+    /// delivery that did not bring everything (v2 §7.4): the receiver then asks
+    /// only for what it lacks. Without it, they go whole.
+    fn digest(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
+        Box::pin(async { items })
+    }
+
     /// A share was fetched, or not.
     fn shared(&self, peer: String, report: SendReport) {
         let _ = (peer, report);
@@ -138,11 +229,62 @@ pub trait Host: Send + Sync + 'static {
 /// Connections served at once, in all and for one peer.
 const CONNECTIONS: usize = 64;
 const PER_PEER: usize = 8;
+/// The questions of strangers that are open at once. One can wait for minutes.
+const QUESTIONS: usize = 8;
 
-/// Serves the connections an endpoint accepts on [`ALPN`](crate::ALPN), held
-/// to the caps of §3.5. Clones share them.
-#[derive(Clone, Default)]
-pub struct Server(Arc<Mutex<Vec<Served>>>);
+/// Serves the connections an endpoint accepts on [`ALPN`](crate::ALPN) or
+/// [`v2::ALPN`], held to the caps of §3.5. Clones share them.
+#[derive(Clone)]
+pub struct Server {
+    served: Arc<Mutex<Vec<Served>>>,
+    questions: Questions,
+    /// When each peer was last found on this network. iroh looks for the paths
+    /// to a peer only every 5 s, so the next connection may not show it in time.
+    nearby: Arc<Mutex<HashMap<EndpointId, Instant>>>,
+    route: v2::route::Ours,
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Self {
+            served: Arc::default(),
+            questions: Questions(Arc::new(Semaphore::new(QUESTIONS))),
+            nearby: Arc::default(),
+            route: v2::route::Ours::default(),
+        }
+    }
+}
+
+/// Bounds what strangers ask of a person, all together.
+#[derive(Clone)]
+pub(crate) struct Questions(Arc<Semaphore>);
+
+impl Questions {
+    /// Holds a place while the person is asked. One who holds a token, or whose
+    /// offer was taken before, always has one.
+    pub(crate) fn ask(&self, stranger: bool) -> Result<Option<SemaphorePermit<'_>>, DeclineReason> {
+        let place = stranger.then(|| self.0.try_acquire());
+        place.transpose().map_err(|_| DeclineReason::Busy)
+    }
+}
+
+/// Where a connection or an attempt at one comes from, or `None` for a relay.
+/// One device can have every address of an IPv6 network.
+pub(crate) fn came_from(ip: Option<IpAddr>) -> Option<IpAddr> {
+    Some(match ip?.to_canonical() {
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into(),
+        ip => ip,
+    })
+}
+
+/// Who leaves when there are too many, of `all` in the order they came: the
+/// first of those who share an address with the most others. So a flood from
+/// one device pushes out its own.
+pub(crate) fn surplus(all: &[Option<IpAddr>]) -> Option<usize> {
+    let alike = |from| all.iter().filter(|other| *other == from).count();
+    let most = all.iter().map(alike).max()?;
+    all.iter().position(|from| alike(from) == most)
+}
 
 impl std::fmt::Debug for Server {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -152,40 +294,86 @@ impl std::fmt::Debug for Server {
 
 struct Served {
     conn: Connection,
-    since: n0_future::time::Instant,
+    from: Option<IpAddr>,
     /// Whether the host let it do something. The others are strangers.
     known: Arc<AtomicBool>,
 }
 
 impl Server {
+    /// For an endpoint that keeps to `route`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn on(route: v2::route::Ours) -> Self {
+        Self {
+            route,
+            ..Self::default()
+        }
+    }
+
     /// Serves one connection to its end. `me` is this endpoint's own id.
     pub async fn serve(&self, conn: Connection, me: &str, host: &dyn Host) -> Result<(), Error> {
         let Some(slot) = self.take(&conn) else {
-            conn.close(1u32.into(), b"busy");
+            turn_away(&conn);
             return Ok(());
         };
-        serve_known(conn, me, host, &slot.known).await
+        let peer = conn.remote_id();
+        let (found, nearby) = watch::channel(self.was_nearby(&peer));
+        let watching = async {
+            if had_local_path(&conn).await {
+                lock(&self.nearby).insert(peer, Instant::now());
+                found.send_replace(true);
+            }
+            std::future::pending::<()>().await;
+        };
+        let serving = async {
+            if conn.alpn() == v2::ALPN {
+                return v2::serve::serve(conn.clone(), me, host, &slot, nearby, &self.route).await;
+            }
+            serve_known(conn.clone(), me, host, &slot, nearby).await
+        };
+        tokio::select! {
+            biased;
+            () = watching => unreachable!("it never ends"),
+            served = serving => served,
+        }
     }
 
-    /// A place for `conn`, or `None`. When every place is taken, the stranger
-    /// that has been here longest leaves: idle ones must not lock others out.
+    /// Whether `peer` was on this network a moment ago, and forgets who was there
+    /// before that.
+    fn was_nearby(&self, peer: &EndpointId) -> bool {
+        let mut nearby = lock(&self.nearby);
+        nearby.retain(|_, found| found.elapsed() < LOCAL_PATH);
+        nearby.contains_key(peer)
+    }
+
+    /// A place for `conn`, or `None`. When every place is taken, a stranger
+    /// leaves: idle ones must not lock others out.
     fn take(&self, conn: &Connection) -> Option<Slot> {
-        let mut served = lock(&self.0);
+        let mut served = lock(&self.served);
         let peer = conn.remote_id();
         if served.iter().filter(|s| s.conn.remote_id() == peer).count() >= PER_PEER {
             return None;
         }
         if served.len() >= CONNECTIONS {
             let stranger = |s: &&Served| !s.known.load(Ordering::Relaxed);
-            let oldest = served.iter().filter(stranger).min_by_key(|s| s.since)?;
-            let id = oldest.conn.stable_id();
-            oldest.conn.close(1u32.into(), b"busy");
+            let strangers: Vec<_> = served.iter().filter(stranger).collect();
+            let from: Vec<_> = strangers.iter().map(|s| s.from).collect();
+            let leaves = strangers[surplus(&from)?];
+            let id = leaves.conn.stable_id();
+            turn_away(&leaves.conn);
             served.retain(|s| s.conn.stable_id() != id);
         }
+        // The first one, before iroh finds better ones.
+        let first = conn
+            .paths()
+            .iter()
+            .find_map(|path| match path.remote_addr() {
+                TransportAddr::Ip(addr) => Some(addr.ip()),
+                _ => None,
+            });
         let known = Arc::new(AtomicBool::new(false));
         served.push(Served {
             conn: conn.clone(),
-            since: n0_future::time::Instant::now(),
+            from: came_from(first),
             known: known.clone(),
         });
         Some(Slot {
@@ -196,25 +384,65 @@ impl Server {
     }
 }
 
-struct Slot {
+/// In v2 code 1 would say that the peer broke the protocol (v2 §3.5).
+fn turn_away(conn: &Connection) {
+    let code = u32::from(conn.alpn() != v2::ALPN);
+    conn.close(code.into(), b"busy");
+}
+
+pub(crate) struct Slot {
     server: Server,
     id: usize,
     known: Arc<AtomicBool>,
 }
 
-impl Drop for Slot {
-    fn drop(&mut self) {
-        lock(&self.server.0).retain(|s| s.conn.stable_id() != self.id);
+impl Slot {
+    /// For a connection of this peer's own, which takes nobody's place.
+    pub(crate) fn alone() -> Self {
+        Self {
+            server: Server::default(),
+            id: 0,
+            known: Arc::default(),
+        }
+    }
+
+    /// For whoever may outlive the connection. The place itself goes with
+    /// `self`.
+    pub(crate) fn share(&self) -> Self {
+        let mut shared = Self::alone();
+        shared.server.questions = self.server.questions.clone();
+        shared.known = self.known.clone();
+        shared
+    }
+
+    /// This peer is no stranger: none of them can push it out from here on.
+    pub(crate) fn keep(&self) {
+        self.known.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn kept(&self) -> bool {
+        self.known.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn questions(&self) -> &Questions {
+        &self.server.questions
     }
 }
 
-/// Serves `conn`, and sets `known` once the host took an offer or a share from
-/// this peer. Until then it is a stranger, who may have to make room.
+impl Drop for Slot {
+    fn drop(&mut self) {
+        lock(&self.server.served).retain(|s| s.conn.stable_id() != self.id);
+    }
+}
+
+/// Serves `conn`, and keeps its slot once the host took an offer or a share
+/// from this peer. Until then it is a stranger, who may have to make room.
 async fn serve_known(
     conn: Connection,
     me: &str,
     host: &dyn Host,
-    known: &AtomicBool,
+    slot: &Slot,
+    nearby: watch::Receiver<bool>,
 ) -> Result<(), Error> {
     let peer = conn.remote_id().to_string();
     let opened = n0_future::time::timeout(REPLY_TIMEOUT, Control::accept(&conn));
@@ -226,7 +454,8 @@ async fn serve_known(
         host,
         theirs: None,
         challenge: None,
-        known,
+        slot,
+        nearby,
     };
     let served = serving.run().await;
     if let Err(Error::Unexpected | Error::Protocol(_)) = &served {
@@ -250,7 +479,9 @@ struct Serving<'a> {
     theirs: Option<Vec<String>>,
     /// Good for one proof (§3.4).
     challenge: Option<[u8; 32]>,
-    known: &'a AtomicBool,
+    slot: &'a Slot,
+    /// Whether a local path was found yet.
+    nearby: watch::Receiver<bool>,
 }
 
 /// What became of an offer or a fetch: run to its end, or declined.
@@ -285,7 +516,10 @@ impl Serving<'_> {
                     Err(reason) => self.decline(None, reason).await?,
                 },
                 Message::DeliveryCheck { delivery_id } if self.theirs.is_some() => {
-                    let (state, items) = self.host.state().status(&self.peer, &delivery_id)?;
+                    let state = self.host.state().clone();
+                    let key = Key::new(Side::Receiver, &self.peer, &delivery_id);
+                    state.recover_one(&key).await;
+                    let (state, items) = state.status(&self.peer, &delivery_id)?;
                     let status = Message::DeliveryStatus {
                         delivery_id,
                         state,
@@ -324,8 +558,12 @@ impl Serving<'_> {
     }
 
     async fn probe(&mut self) -> Result<(), Error> {
-        find_local_path(self.conn).await;
-        let answer = match self.host.profile(&self.peer, self.conn) {
+        let nearby = find_local_path(&mut self.nearby).await;
+        let shown = match self.unpaired()? {
+            true => None,
+            false => self.host.profile(&self.peer, nearby),
+        };
+        let answer = match shown {
             Some(profile) => Message::Profile {
                 protocol: PROTOCOL,
                 profile,
@@ -338,11 +576,24 @@ impl Serving<'_> {
         self.control.say(&answer).await
     }
 
+    /// Whether the person ended the trust in this peer over v2 (v2 §11.3).
+    fn unpaired(&self) -> Result<bool, Error> {
+        let known = self.host.state().peer(&self.peer)?;
+        Ok(known.is_some_and(|p| p.trust == v2::Trust::Revoked))
+    }
+
+    fn profile(&self) -> Option<Profile> {
+        if self.unpaired().unwrap_or(true) {
+            return None;
+        }
+        self.host.profile(&self.peer, *self.nearby.borrow())
+    }
+
     async fn greet(&mut self, hello: Hello) -> Result<(), Error> {
         self.theirs = Some(hello.capabilities);
         let challenge = random::<32>();
         self.challenge = Some(challenge);
-        let profile = self.host.profile(&self.peer, self.conn);
+        let profile = self.profile();
         let challenge = Some(HEXLOWER.encode(&challenge));
         let hello = Hello::new(profile, &capability::ALL, challenge);
         self.control.say(&Message::Hello(hello)).await
@@ -361,7 +612,7 @@ impl Serving<'_> {
         let state = self.host.state();
         let token = state.check_proof(auth, challenge, self.me, &self.peer, operation)?;
         // Strangers can't push out one who waits for a person's answer.
-        self.known.store(true, Ordering::Relaxed);
+        self.slot.keep();
         Ok(Some(token))
     }
 
@@ -373,11 +624,33 @@ impl Serving<'_> {
         }
     }
 
+    /// How far this device trusts the peer over v2. `Err`: its person unpaired
+    /// it, and no token lets it in.
+    fn trust(
+        &self,
+        token: Option<&Token>,
+    ) -> Result<Result<Option<v2::PairedPeer>, DeclineReason>, Error> {
+        let known = self.host.state().peer(&self.peer)?;
+        let revoked = |p: &v2::PairedPeer| p.trust == v2::Trust::Revoked;
+        if token.is_none() && known.as_ref().is_some_and(revoked) {
+            return Ok(Err(DeclineReason::Unauthorized));
+        }
+        Ok(Ok(known.filter(|p| !revoked(p))))
+    }
+
     /// Receives what `offer` holds.
     async fn offer(&mut self, offer: &Offer) -> Handled {
         let token = match self.prove(offer.auth.as_ref(), Operation::Offer) {
             Ok(token) => token,
             Err(reason) => return Ok(Err(reason)),
+        };
+        let paired = match self.trust(token.as_ref())? {
+            Ok(paired) => paired,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let ways = v2::serve::Ways {
+            token: token.as_ref(),
+            paired: paired.as_ref(),
         };
         let state = self.host.state().clone();
         let delivery = offer.delivery();
@@ -388,7 +661,9 @@ impl Serving<'_> {
         if self.revoked(token.as_ref())? {
             return Ok(Err(DeclineReason::TokenInvalid));
         }
-        let reserved = token.as_ref().map(|token| state.reserve(token, &key));
+        let mut take = offer.items.clone();
+        take.retain(receive::acceptable);
+        let reserved = token.as_ref().map(|t| state.reserve(t, &key, &take));
         let mut reserved = match reserved.transpose() {
             Ok(reserved) => reserved,
             Err(reason) => return Ok(Err(reason)),
@@ -406,12 +681,7 @@ impl Serving<'_> {
             result.filter(|r| r.arrived()).cloned()
         };
         let arrived: Vec<_> = offer.items.iter().filter_map(here).collect();
-        let mut take: Vec<Item> = offer
-            .items
-            .iter()
-            .filter(|i| receive::acceptable(i) && here(i).is_none())
-            .cloned()
-            .collect();
+        take.retain(|item| here(item).is_none());
         if take.is_empty() {
             if arrived.is_empty() {
                 return Ok(Err(DeclineReason::Unsupported));
@@ -424,9 +694,10 @@ impl Serving<'_> {
             receive::tell(self.conn, &mut self.control, offer, results, None).await?;
             return Ok(Ok(()));
         }
-        if token.is_none() {
-            find_local_path(self.conn).await;
-        }
+        let nearby = match token {
+            None => find_local_path(&mut self.nearby).await,
+            Some(_) => *self.nearby.borrow(),
+        };
         let incoming = Incoming {
             peer: self.peer.clone(),
             sender: offer.sender.clone().unwrap_or_default().cleaned(),
@@ -434,13 +705,23 @@ impl Serving<'_> {
             items: take.clone(),
             already_here: arrived.len(),
             token: token.clone(),
+            met_by_code: None,
+            paired: None,
+            key_changed: None,
             conn: self.conn.clone(),
+            nearby,
         };
-        let accepted = match self.ask(self.host.incoming(incoming), token.as_ref()).await {
+        let questions = self.slot.questions();
+        let question = match questions.ask(token.is_none() && known.is_none()) {
+            Ok(question) => question,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let accepted = match self.ask(self.host.incoming(incoming), ways).await {
             Asked::Yes(accepted) => accepted,
             Asked::No(reason) => return Ok(Err(reason)),
             Asked::Withdrawn => return Ok(Ok(())),
         };
+        drop(question);
         if let Some(wanted) = &accepted.items {
             take.retain(|i| wanted.contains(&i.id));
         }
@@ -453,40 +734,50 @@ impl Serving<'_> {
         }
         // All on disk before `accept` leaves, so a crash keeps the use spent
         // and the retry matching (§3.4, §3.7).
-        let token_id = token.as_ref().map(Token::id);
         let mut journal = state.journal(&key, &self.peer, delivery, &offer.items, scope)?;
         if let Some(reserved) = &mut reserved {
-            reserved.spend()?;
+            reserved.spend(&take)?;
         }
-        self.known.store(true, Ordering::Relaxed);
+        let counted = Counted {
+            inner: &*accepted.destination,
+            allowance: reserved.as_ref().and_then(Reservation::allowance),
+        };
+        self.slot.keep();
         let canceller = Canceller::default();
         let resume = self.can(capability::RESUME);
-        let outcome = {
+        let events = accepted.events.clone();
+        let (outcome, path) = {
             let running = receive::Run {
                 conn: self.conn,
                 control: &mut self.control,
                 offer,
                 take: &take,
-                destination: &*accepted.destination,
+                destination: &counted,
                 journal: &mut journal,
                 resume,
                 cancel: canceller.token(),
                 events: accepted.events,
             }
             .go();
+            let running = follow(self.conn, &events, running);
             tokio::pin!(running);
             tokio::select! {
                 outcome = &mut running => outcome,
-                () = stopped(&state, token_id.as_deref(), &accepted.cancel) => {
+                () = stopped(&state, ways, &accepted.cancel) => {
                     canceller.cancel();
                     running.await
                 }
             }
         };
-        // Saved, remembered, then told (§3.7).
-        journal.write()?;
+        // Saved, remembered, then told (§3.7). On an error, files may still be
+        // on their way.
+        match &outcome {
+            Ok(_) => journal.finish()?,
+            Err(_) => journal.write()?,
+        }
         let results = receive::results(offer, &journal, &take);
         let mut report = ReceiveReport::new(&self.peer, offer, &results);
+        report.path = path;
         match outcome {
             Ok(outcome) => (report.cancelled, report.error) = (outcome.cancelled, outcome.lost),
             Err(error) => report.error = Some(error),
@@ -500,21 +791,17 @@ impl Serving<'_> {
         Ok(Ok(()))
     }
 
-    /// Waits for the host's answer, unless the peer gives up first or the
-    /// token is revoked.
+    /// Waits for the host's answer, unless the peer gives up first or a way in
+    /// is closed.
     async fn ask<T>(
         &mut self,
         asking: BoxFuture<Result<T, DeclineReason>>,
-        token: Option<&Token>,
+        ways: v2::serve::Ways<'_>,
     ) -> Asked<T> {
         let state = self.host.state().clone();
-        let token = token.map(Token::id);
-        let never = Cancel::never();
         tokio::select! {
             biased;
-            () = stopped(&state, token.as_deref(), &never) => {
-                Asked::No(DeclineReason::TokenInvalid)
-            }
+            reason = ways.over(&state) => Asked::No(reason),
             answer = asking => match answer {
                 Ok(yes) => Asked::Yes(yes),
                 Err(reason) => Asked::No(reason),
@@ -532,14 +819,27 @@ impl Serving<'_> {
             Ok(token) => token,
             Err(reason) => return Ok(Err(reason)),
         };
+        let paired = match self.trust(token.as_ref())? {
+            Ok(paired) => paired,
+            Err(reason) => return Ok(Err(reason)),
+        };
+        let ways = v2::serve::Ways {
+            token: token.as_ref(),
+            paired: paired.as_ref(),
+        };
         let state = self.host.state().clone();
+        let question = match self.slot.questions().ask(token.is_none()) {
+            Ok(question) => question,
+            Err(reason) => return Ok(Err(reason)),
+        };
         let sharing = self.host.share(self.peer.clone(), token.clone());
-        let outgoing = match self.ask(sharing, token.as_ref()).await {
+        let outgoing = match self.ask(sharing, ways).await {
             Asked::Yes(outgoing) => outgoing,
             Asked::No(reason) => return Ok(Err(reason)),
             Asked::Withdrawn => return Ok(Ok(())),
         };
-        self.known.store(true, Ordering::Relaxed);
+        drop(question);
+        self.slot.keep();
         let items: Vec<Item> = outgoing.iter().map(|o| o.item.clone()).collect();
         let token_id = token.as_ref().map(Token::id);
         let has_text = items.iter().any(|i| i.kind == ItemKind::Text);
@@ -560,7 +860,7 @@ impl Serving<'_> {
         if self.revoked(token.as_ref())? {
             return Ok(Err(DeclineReason::TokenInvalid));
         }
-        let reserved = token.as_ref().map(|token| state.reserve(token, &key));
+        let reserved = token.as_ref().map(|t| state.reserve(t, &key, &items));
         let mut reserved = match reserved.transpose() {
             Ok(reserved) => reserved,
             Err(reason) => return Ok(Err(reason)),
@@ -571,7 +871,9 @@ impl Serving<'_> {
                 let token = token_id.clone();
                 journal = Some(state.journal(&key, &self.peer, &delivery, &items, token)?);
                 if let Some(reserved) = &mut reserved {
-                    reserved.spend()?;
+                    // shortcut: all of the share, also if the receiver leaves
+                    // items out; count its `accept` once that choice matters.
+                    reserved.spend(&items)?;
                 }
             }
             Ok(())
@@ -580,7 +882,7 @@ impl Serving<'_> {
             protocol: PROTOCOL,
             transfer_id: new_id(),
             delivery_id: Some(delivery.clone()),
-            sender: self.host.profile(&self.peer, self.conn),
+            sender: self.profile(),
             auth: None,
             items: items.clone(),
         };
@@ -594,7 +896,8 @@ impl Serving<'_> {
         let canceller = Canceller::default();
         let never = Cancel::never();
         let resume = self.can(capability::RESUME);
-        let report = {
+        let events = Events::default();
+        let (report, path) = {
             let running = send::Run {
                 conn: self.conn,
                 control: &mut self.control,
@@ -604,18 +907,20 @@ impl Serving<'_> {
                 retry,
                 answer_within: PROMPT,
                 cancel: canceller.token(),
-                events: Events::default(),
+                events: events.clone(),
             }
             .go(begin);
+            let running = follow(self.conn, &events, running);
             tokio::pin!(running);
             tokio::select! {
-                report = &mut running => report?,
-                () = stopped(&state, token_id.as_deref(), &never) => {
+                report = &mut running => report,
+                () = stopped(&state, ways, &never) => {
                     canceller.cancel();
-                    running.await?
+                    running.await
                 }
             }
         };
+        let report = SendReport { path, ..report? };
         if let Some(journal) = &mut journal {
             journal.record.answered |= report.error.is_none();
             journal.write()?;
@@ -634,21 +939,23 @@ enum Asked<T> {
     Withdrawn,
 }
 
-/// Resolves when this side cancels, or when the token is revoked, which also
-/// stops what it started (§3.4).
-async fn stopped(state: &State, token: Option<&str>, cancel: &Cancel) {
-    let revoked = async {
-        let Some(token) = token else {
-            return std::future::pending().await;
-        };
-        // shortcut: asks the store once a second, as another process may have
-        // revoked it; watch the store if that ever costs too much.
-        while !matches!(state.token(token), Ok(None)) {
-            n0_future::time::sleep(Duration::from_secs(1)).await;
-        }
-    };
+/// Resolves when this side cancels, or when a way in is closed, which also
+/// stops what it let in (§3.4, v2 §11.3).
+async fn stopped(state: &State, ways: v2::serve::Ways<'_>, cancel: &Cancel) {
     tokio::select! {
-        () = revoked => {}
+        _ = ways.over(state) => {}
         () = cancel.cancelled() => {}
+    }
+}
+
+/// Resolves once the token is revoked; never without one.
+pub(crate) async fn revoked(state: &State, token: Option<&str>) {
+    let Some(token) = token else {
+        return std::future::pending().await;
+    };
+    // shortcut: asks the store once a second, as another process may have
+    // revoked it; watch the store if that ever costs too much.
+    while !matches!(state.token(token), Ok(None)) {
+        n0_future::time::sleep(Duration::from_secs(1)).await;
     }
 }

@@ -1,16 +1,18 @@
 //! What a peer remembers of deliveries (spec §3.7) and of the token uses they
 //! spent (§3.4): one attempt at a time, saved once, and no names kept.
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use n0_future::time::Instant;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OwnedMutexGuard;
 
-use crate::state::{Result, State, lock};
+use crate::state::{Result, State, StateError, lock};
 use crate::token::Token;
-use crate::wire::{DeclineReason, DeliveryState, Item, ItemResult};
+use crate::wire::{DeclineReason, DeliveryState, Item, ItemKind, ItemResult, Status};
 
 /// How many ended deliveries are kept, and for how long. One that spent a
 /// limited token's use is kept as long as the token (§3.4).
@@ -18,6 +20,8 @@ const KEEP: usize = 500;
 const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 /// With more items than this, results are written at most once a second.
 const WRITE_EACH: usize = 200;
+/// How much a file of unknown length books ahead of what arrived.
+const STEP: u64 = 16 << 20;
 
 /// Which end of the delivery this peer is: it may be both with one other peer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +48,20 @@ impl Key {
         Self(format!("{side}-{hash}"))
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.0
+    }
+
+    /// Of the pages of an offer (v2 §6.5).
+    pub(crate) fn pages(name: &str) -> Self {
+        Self(name.to_owned())
+    }
+
+    /// Where [`Intent`]s of this delivery are.
+    fn intents(&self) -> String {
+        format!("will-{}", self.0)
+    }
+
     fn use_of(&self, token: &str) -> String {
         format!("use-{token}-{}", self.0)
     }
@@ -58,6 +76,24 @@ struct Kept {
     id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     result: Option<ItemResult>,
+    /// Cancelled by name (v2 §6.7): no later attempt takes it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dropped: bool,
+    /// Where it was saved ([`place`]), so that no later file of the delivery
+    /// replaces it. Records of earlier versions have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
+}
+
+/// What a path is remembered by. Two that some system takes for one have the
+/// same.
+fn place(path: &Path) -> String {
+    #[cfg(not(target_family = "wasm"))]
+    let path = crate::path::fold(&path.to_string_lossy());
+    // A page gives its files names of its own, which never meet.
+    #[cfg(target_family = "wasm")]
+    let path = path.to_string_lossy();
+    data_encoding::HEXLOWER.encode(&blake3::hash(path.as_bytes()).as_bytes()[..16])
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -72,16 +108,38 @@ pub(crate) struct Record {
     /// Whether the receiver ever answered this offer (§3.4, inline text).
     #[serde(default)]
     pub(crate) answered: bool,
+    /// The digest of the items, of a delivery that came in pages (v2 §6.5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) snapshot: Option<String>,
+    /// In the order of their ids, so that each one is found at once.
     items: Vec<Kept>,
+}
+
+/// What changed in a [`Record`] since its last write: a line behind it.
+#[derive(Serialize, Deserialize)]
+struct Change {
+    touched_ms: u64,
+    answered: bool,
+    items: Vec<Noted>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Noted {
+    id: String,
+    result: Option<ItemResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    dropped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
 }
 
 impl Record {
     /// Whether every offered item is one of this delivery's, unchanged (§3.7).
     pub(crate) fn matches(&self, items: &[Item]) -> bool {
-        let known: std::collections::HashMap<_, _> =
-            self.items.iter().map(|k| (k.id.as_str(), k)).collect();
         items.iter().all(|item| {
-            known.get(item.id.as_str()).is_some_and(|kept| {
+            self.kept(&item.id).is_some_and(|kept| {
                 let same_bytes = match (&kept.blake3, &item.blake3) {
                     (Some(before), Some(now)) => before == now,
                     _ => true,
@@ -91,19 +149,79 @@ impl Record {
         })
     }
 
-    pub(crate) fn result(&self, id: &str) -> Option<&ItemResult> {
-        self.items
-            .iter()
-            .find(|k| k.id == id)
-            .and_then(|k| k.result.as_ref())
+    /// Whether an offer with the digest `snapshot`, or without one, can be a
+    /// retry. One in pages offers every item, as it did before (v2 §9.4).
+    pub(crate) fn is_of(&self, snapshot: Option<&str>, items: usize) -> bool {
+        match (self.snapshot.as_deref(), snapshot) {
+            (_, None) => true,
+            (None, Some(_)) => self.items.len() == items,
+            (before, now) => before == now,
+        }
     }
 
+    fn kept(&self, id: &str) -> Option<&Kept> {
+        let at = self.items.binary_search_by(|k| k.id.as_str().cmp(id));
+        at.ok().map(|at| &self.items[at])
+    }
+
+    fn kept_mut(&mut self, id: &str) -> Option<&mut Kept> {
+        let at = self.items.binary_search_by(|k| k.id.as_str().cmp(id));
+        at.ok().map(|at| &mut self.items[at])
+    }
+
+    /// Every item's id and result, in the order of the ids.
+    pub(crate) fn ends(&self) -> impl Iterator<Item = (&str, Option<&ItemResult>)> {
+        self.items
+            .iter()
+            .map(|k| (k.id.as_str(), k.result.as_ref()))
+    }
+
+    /// Reads what [`Journal`] wrote.
+    fn read(text: &str) -> Result<Self> {
+        let mut lines = text.split('\n');
+        let first = lines.next().unwrap_or_default();
+        let mut record: Self = serde_json::from_str(first).map_err(StateError::new)?;
+        // Those of an earlier version are in the order of the offer.
+        record.items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        // A line that a crash cut short is passed over.
+        for change in lines.flat_map(serde_json::from_str::<Change>) {
+            record.touched_ms = change.touched_ms;
+            record.answered |= change.answered;
+            for noted in change.items {
+                if let Some(kept) = record.kept_mut(&noted.id) {
+                    kept.result = noted.result;
+                    kept.blake3 = noted.blake3.or(kept.blake3.take());
+                    kept.dropped |= noted.dropped;
+                    kept.place = noted.place;
+                }
+            }
+        }
+        Ok(record)
+    }
+
+    pub(crate) fn result(&self, id: &str) -> Option<&ItemResult> {
+        self.kept(id)?.result.as_ref()
+    }
+
+    /// The digest an item was offered with, or was saved with over v2.
+    pub(crate) fn digest(&self, id: &str) -> Option<&str> {
+        self.kept(id)?.blake3.as_deref()
+    }
+
+    /// Whether the item was cancelled for good.
+    pub(crate) fn dropped(&self, id: &str) -> bool {
+        self.kept(id).is_some_and(|kept| kept.dropped)
+    }
+
+    /// For version 1, which has no word for a pause.
     fn results(&self) -> Vec<ItemResult> {
-        self.items.iter().filter_map(|k| k.result.clone()).collect()
+        let results = self.items.iter().filter_map(|k| k.result.clone());
+        results.filter(|r| r.status != Status::Paused).collect()
     }
 }
 
-/// The one running attempt at a delivery; the next one waits for its end.
+/// The one running attempt at a delivery; the next one waits for its end, and
+/// for each of its files to get its name.
 pub(crate) struct Attempt {
     state: Arc<State>,
     key: Key,
@@ -112,6 +230,9 @@ pub(crate) struct Attempt {
 
 impl Drop for Attempt {
     fn drop(&mut self) {
+        if self.guard.is_some() {
+            lock(&self.state.attempts).remove(&self.key.0);
+        }
         self.guard.take();
         let mut running = lock(&self.state.running);
         // Nobody else waits for it: forget the lock.
@@ -124,103 +245,489 @@ impl Drop for Attempt {
     }
 }
 
+/// The name that a file is about to get. It is not in the [`Record`], as that
+/// stays for a month and holds no names.
+#[derive(Serialize, Deserialize)]
+struct Intended {
+    id: String,
+    blake3: String,
+    path: String,
+}
+
+impl Intended {
+    /// Whether the file is there, whole.
+    #[cfg(not(target_family = "wasm"))]
+    async fn done(self) -> bool {
+        let check = move || {
+            let path = Path::new(&self.path);
+            let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+                return false;
+            };
+            let mut hasher = blake3::Hasher::new();
+            // A link, or a pipe that could keep it waiting, in the file's place is no file.
+            let file = crate::dir::Dir::open(folder).and_then(|dir| {
+                let name = name.to_str().ok_or(std::io::ErrorKind::InvalidInput)?;
+                dir.read(name)
+            });
+            let read = file.and_then(|file| hasher.update_reader(file).map(drop));
+            read.is_ok() && hasher.finalize().to_hex().as_str() == self.blake3
+        };
+        tokio::task::spawn_blocking(check).await.unwrap_or(false)
+    }
+
+    #[cfg(target_family = "wasm")]
+    async fn done(self) -> bool {
+        false
+    }
+}
+
+/// The intentions of one attempt on their way to the disk. Files end at the
+/// same time, so one write takes all that wait for it.
+pub(crate) struct Intents {
+    state: Arc<State>,
+    key: String,
+    /// Those not written yet, and how many there ever were.
+    waiting: Mutex<(Vec<String>, u64)>,
+    /// How many are on disk. Held while writing.
+    written: Mutex<u64>,
+    /// The [`place`]s of what earlier attempts saved, and the last one that each
+    /// item of this attempt was about to get.
+    before: HashSet<String>,
+    now: Mutex<HashMap<String, String>>,
+    /// A file on its way can get its name after its attempt broke off: until
+    /// then, what it did can't be found out.
+    _turn: Option<Arc<Attempt>>,
+}
+
+impl Intents {
+    /// For the item `id`, whose bytes were checked and have this digest.
+    pub(crate) fn of(self: &Arc<Self>, id: &str, digest: blake3::Hash) -> Intent {
+        Intent(Some((self.clone(), id.to_owned(), digest)))
+    }
+
+    fn add(&self, line: String) -> Result<()> {
+        let mine = {
+            let mut waiting = lock(&self.waiting);
+            waiting.0.push(line);
+            waiting.1 += 1;
+            waiting.1
+        };
+        let mut written = lock(&self.written);
+        if *written >= mine {
+            return Ok(());
+        }
+        let (lines, count) = {
+            let mut waiting = lock(&self.waiting);
+            (std::mem::take(&mut waiting.0), waiting.1)
+        };
+        let text = lines.join("\n");
+        let storage = self.state.storage();
+        let done = storage.append(&self.key, &text).or_else(|error| {
+            // The first ones make the value. Never over others.
+            match storage.load(&self.key)? {
+                None => storage.save(&self.key, &text),
+                Some(_) => Err(error),
+            }
+        });
+        match done {
+            Ok(()) => *written = count,
+            Err(_) => drop(lock(&self.waiting).0.splice(0..0, lines)),
+        }
+        done
+    }
+}
+
+/// Lets a destination store which name a finished file is about to get (v2
+/// §9.3). Only this tells, after a crash, whether the file was saved.
+///
+/// The default one stores nothing, for files that belong to no delivery.
+#[derive(Default)]
+pub struct Intent(Option<(Arc<Intents>, String, blake3::Hash)>);
+
+impl std::fmt::Debug for Intent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Intent")
+    }
+}
+
+impl Intent {
+    /// On disk when it returns: give the file this name only then. A second
+    /// name may follow, if the first one turns out to be taken.
+    ///
+    /// shortcut: a path that is no Unicode is not found again, so such a file
+    /// is `unknown` after a crash; store its bytes if that ever matters.
+    pub fn publish_as(&self, path: &Path) -> Result<()> {
+        let Some((intents, id, digest)) = &self.0 else {
+            return Ok(());
+        };
+        let line = serde_json::to_string(&Intended {
+            id: id.clone(),
+            blake3: digest.to_hex().to_string(),
+            path: path.to_string_lossy().into_owned(),
+        });
+        lock(&intents.now).insert(id.clone(), place(path));
+        intents.add(line.map_err(StateError::new)?)
+    }
+
+    /// Whether an earlier attempt at this delivery saved another of its files
+    /// under this name. Then it must not be replaced (v2 §6.3).
+    #[must_use]
+    pub fn saved_before(&self, path: &Path) -> bool {
+        let before = self.0.as_ref().map(|(intents, ..)| &intents.before);
+        before.is_some_and(|before| !before.is_empty() && before.contains(&place(path)))
+    }
+}
+
 /// A delivery being received or sent: what is remembered of it on disk
 /// follows what happens.
 pub(crate) struct Journal {
     state: Arc<State>,
     key: Key,
+    pub(crate) intents: Arc<Intents>,
     pub(crate) record: Record,
-    written: Option<Instant>,
+    /// What is not on disk yet.
+    unwritten: Vec<Noted>,
+    written: Instant,
 }
 
 impl Journal {
+    fn new(state: &Arc<State>, key: &Key, record: Record) -> Self {
+        let places = record.items.iter().filter_map(|kept| kept.place.clone());
+        Self {
+            state: state.clone(),
+            key: key.clone(),
+            intents: Arc::new(Intents {
+                state: state.clone(),
+                key: key.intents(),
+                waiting: Mutex::default(),
+                written: Mutex::default(),
+                before: places.collect(),
+                now: Mutex::default(),
+                _turn: lock(&state.attempts).get(&key.0).and_then(Weak::upgrade),
+            }),
+            record,
+            unwritten: Vec::new(),
+            written: Instant::now(),
+        }
+    }
+
     /// Remembers how an item ended. One that arrived keeps that end.
     pub(crate) fn note(&mut self, result: &ItemResult) -> Result<()> {
-        let Some(kept) = self.record.items.iter_mut().find(|k| k.id == result.id) else {
-            return Ok(());
-        };
-        if kept.result.as_ref().is_some_and(ItemResult::arrived) {
+        if !self.keep(result) {
             return Ok(());
         }
-        kept.result = Some(result.clone());
-        let recent = |at: Instant| at.elapsed() < Duration::from_secs(1);
-        if self.record.items.len() > WRITE_EACH && self.written.is_some_and(recent) {
+        let recent = self.written.elapsed() < Duration::from_secs(1);
+        if self.record.items.len() > WRITE_EACH && recent {
             return Ok(());
         }
         self.write()
     }
 
+    /// [`note`](Self::note), and the next write brings it to the disk. Whether
+    /// there is something to write.
+    fn keep(&mut self, result: &ItemResult) -> bool {
+        let Some(kept) = self.record.kept_mut(&result.id) else {
+            return false;
+        };
+        if kept.result.as_ref().is_some_and(ItemResult::arrived) {
+            return false;
+        }
+        kept.result = Some(result.clone());
+        kept.place = lock(&self.intents.now)
+            .remove(&result.id)
+            .filter(|_| result.arrived());
+        self.unwritten.push(Noted {
+            place: kept.place.clone(),
+            id: result.id.clone(),
+            result: kept.result.clone(),
+            blake3: kept.blake3.clone(),
+            dropped: kept.dropped,
+        });
+        true
+    }
+
+    /// [`note`](Self::note) for a file that arrived with this digest. A later
+    /// offer of other content then does not match (v2 §9.4).
+    pub(crate) fn note_file(&mut self, result: &ItemResult, digest: &blake3::Hash) -> Result<()> {
+        let kept = self.record.kept_mut(&result.id);
+        if let Some(kept) = kept.filter(|_| result.arrived()) {
+            kept.blake3 = Some(digest.to_hex().to_string());
+        }
+        self.note(result)
+    }
+
+    /// Remembers that an item was cancelled for good.
+    pub(crate) fn drop_item(&mut self, id: &str) -> Result<()> {
+        if let Some(kept) = self.record.kept_mut(id) {
+            kept.dropped = true;
+        }
+        self.note(&ItemResult::new(id, Status::Cancelled))
+    }
+
     /// Takes back an item's arrival: its destination never handed it over.
     pub(crate) fn withdraw(&mut self, result: &ItemResult) -> Result<()> {
-        if let Some(kept) = self.record.items.iter_mut().find(|k| k.id == result.id) {
+        if let Some(kept) = self.record.kept_mut(&result.id) {
             kept.result = None;
         }
         self.note(result)
     }
 
+    /// [Finishes](Self::finish) an attempt, with how all of it ended: the sender
+    /// may ask about what did not arrive too (v2 §9.5).
+    pub(crate) fn close(&mut self, results: &[ItemResult]) -> Result<()> {
+        for result in results {
+            if self.record.result(&result.id) != Some(result) {
+                self.keep(result);
+            }
+        }
+        self.finish()
+    }
+
+    /// The last [`write`](Self::write) of an attempt, once none of its files is
+    /// on its way any more: nothing is left to find out after a crash.
+    pub(crate) fn finish(&mut self) -> Result<()> {
+        self.write()?;
+        self.state.storage().remove(&self.key.intents())
+    }
+
     pub(crate) fn write(&mut self) -> Result<()> {
         self.record.touched_ms = crate::now_ms();
-        self.state.put(&self.key.0, &self.record)?;
-        self.written = Some(Instant::now());
-        Ok(())
-    }
-}
-
-/// A token use held for one delivery until it is accepted (§3.4). Dropped
-/// before that, it is given back.
-pub(crate) struct Reservation {
-    state: Arc<State>,
-    /// `None`: the token has no limit, or this delivery spent its use before.
-    held: Option<(String, Key)>,
-}
-
-impl Reservation {
-    /// The use is gone for good. On disk before the peer hears of it.
-    pub(crate) fn spend(&mut self) -> Result<()> {
-        if let Some((token, key)) = &self.held {
-            self.state.storage().save(&key.use_of(token), "true")?;
+        let change = Change {
+            touched_ms: self.record.touched_ms,
+            answered: self.record.answered,
+            items: std::mem::take(&mut self.unwritten),
+        };
+        let line = serde_json::to_string(&change).map_err(StateError::new)?;
+        // Where the record is gone meanwhile, all of it is written again.
+        if self.state.storage().append(&self.key.0, &line).is_err() {
+            self.state.put(&self.key.0, &self.record)?;
         }
-        self.release();
+        self.written = Instant::now();
         Ok(())
     }
+}
 
-    fn release(&mut self) {
-        if let Some((token, key)) = self.held.take() {
-            let mut reserved = lock(&self.state.reserved);
-            if let Some(held) = reserved.get_mut(&token) {
-                held.retain(|k| *k != key.0);
-                if held.is_empty() {
-                    reserved.remove(&token);
-                }
+/// What a delivery is promised of a token until it is accepted (§3.4).
+#[derive(Debug)]
+pub(crate) struct Held {
+    delivery: Key,
+    /// Whether it needs a use that it did not spend before.
+    new_use: bool,
+    bytes: u64,
+}
+
+/// The bytes that a delivery spent, by item.
+type Spent = BTreeMap<String, u64>;
+
+/// The limits of one token, for one delivery.
+#[derive(Debug, Clone)]
+struct Limit {
+    token: String,
+    delivery: Key,
+    max_bytes: Option<u64>,
+}
+
+impl Limit {
+    fn use_key(&self) -> String {
+        self.delivery.use_of(&self.token)
+    }
+
+    fn release(&self, held: &mut HashMap<String, Vec<Held>>) {
+        if let Some(all) = held.get_mut(&self.token) {
+            all.retain(|h| h.delivery != self.delivery);
+            if all.is_empty() {
+                held.remove(&self.token);
             }
         }
     }
 }
 
+/// A token use and its bytes, held for one delivery until it is accepted
+/// (§3.4). Dropped before that, they are given back.
+pub(crate) struct Reservation {
+    state: Arc<State>,
+    /// `None`: the token has no limit.
+    limit: Option<Limit>,
+}
+
+impl Reservation {
+    /// The use and the bytes of `items` are gone for good. On disk before the
+    /// peer hears of it, in one write: a crash leaves all of it or nothing.
+    pub(crate) fn spend(&mut self, items: &[Item]) -> Result<()> {
+        let Some(limit) = &self.limit else {
+            return Ok(());
+        };
+        // Until it counts as spent, so that nobody counts it twice.
+        let mut held = lock(&self.state.reserved);
+        let key = limit.use_key();
+        if limit.max_bytes.is_some() {
+            let mut spent = self.state.spent(&key)?;
+            for item in items {
+                let bytes = spent.entry(item.id.clone()).or_default();
+                *bytes = size(item).unwrap_or(0).max(*bytes);
+            }
+            self.state.put(&key, &spent)?;
+        } else {
+            self.state.storage().save(&key, "true")?;
+        }
+        limit.release(&mut held);
+        Ok(())
+    }
+
+    /// Counts the files whose length nobody knew when they were accepted.
+    pub(crate) fn allowance(&self) -> Option<Allowance> {
+        let limit = self.limit.clone()?;
+        Some(Allowance {
+            state: self.state.clone(),
+            max: limit.max_bytes?,
+            limit,
+        })
+    }
+}
+
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.release();
+        if let Some(limit) = &self.limit {
+            limit.release(&mut lock(&self.state.reserved));
+        }
+    }
+}
+
+/// What an accepted delivery may still spend, as it arrives (v2 §8.4).
+#[derive(Clone)]
+pub(crate) struct Allowance {
+    state: Arc<State>,
+    limit: Limit,
+    max: u64,
+}
+
+impl Allowance {
+    /// Books the first `bytes` of an item, and some ahead, on disk before they
+    /// are kept. Returns how many it may bring by now: fewer than `bytes` if
+    /// the token has no more.
+    pub(crate) fn book(&self, item: &str, bytes: u64) -> Result<u64> {
+        let held = lock(&self.state.reserved);
+        let key = self.limit.use_key();
+        let mut spent = self.state.spent(&key)?;
+        let booked = spent.get(item).copied().unwrap_or(0);
+        let more = bytes.saturating_sub(booked);
+        if more == 0 {
+            return Ok(booked);
+        }
+        let others = held.get(&self.limit.token).into_iter().flatten();
+        let others = others.map(|h| h.bytes).fold(0, u64::saturating_add);
+        let all = self.state.bytes_used(&self.limit.token)?;
+        let left = self.max.saturating_sub(all.saturating_add(others));
+        if more > left {
+            return Ok(booked);
+        }
+        let booked = booked + more.max(STEP.min(left));
+        spent.insert(item.to_owned(), booked);
+        self.state.put(&key, &spent)?;
+        Ok(booked)
+    }
+
+    /// Gives back what was booked and did not come. `before` is what an
+    /// earlier attempt spent on the item.
+    pub(crate) fn settle(&self, item: &str, before: u64, came: u64) -> Result<()> {
+        let _held = lock(&self.state.reserved);
+        let key = self.limit.use_key();
+        let mut spent = self.state.spent(&key)?;
+        spent.insert(item.to_owned(), came.max(before));
+        self.state.put(&key, &spent)
+    }
+}
+
+/// What an item counts for; `None` if nobody knows yet.
+fn size(item: &Item) -> Option<u64> {
+    match item.kind {
+        ItemKind::File => item.size,
+        ItemKind::Text => Some(item.text.as_ref().map_or(0, |text| text.len() as u64)),
+        ItemKind::Dir | ItemKind::Unknown => Some(0),
     }
 }
 
 impl State {
     /// Takes the delivery's turn, waiting up to `wait` for a running attempt
-    /// to end. `None`: still running.
-    pub(crate) async fn attempt(self: &Arc<Self>, key: &Key, wait: Duration) -> Option<Attempt> {
+    /// to end. `None`: still running, or what it did can't be found out.
+    pub(crate) async fn attempt(
+        self: &Arc<Self>,
+        key: &Key,
+        wait: Duration,
+    ) -> Option<Arc<Attempt>> {
         let turn = lock(&self.running)
             .entry(key.0.clone())
             .or_default()
             .clone();
-        let guard = n0_future::time::timeout(wait, turn.lock_owned()).await;
-        Some(Attempt {
+        // Made first: also one that gives up may be the last to want the lock.
+        let mut attempt = Attempt {
             state: self.clone(),
             key: key.clone(),
-            guard: Some(guard.ok()?),
-        })
+            guard: None,
+        };
+        let guard = n0_future::time::timeout(wait, turn.lock_owned()).await;
+        attempt.guard = Some(guard.ok()?);
+        let attempt = Arc::new(attempt);
+        lock(&self.attempts).insert(key.0.clone(), Arc::downgrade(&attempt));
+        self.reconcile(key).await.ok()?;
+        Some(attempt)
+    }
+
+    /// Finds out which files an attempt that broke off did save (v2 §9.3).
+    /// What the disk does not prove stays without a result, so it is unknown.
+    async fn reconcile(self: &Arc<Self>, key: &Key) -> Result<()> {
+        let Some(text) = self.storage().load(&key.intents())? else {
+            return Ok(());
+        };
+        let Some(record) = self.record(key)? else {
+            return self.storage().remove(&key.intents());
+        };
+        let mut journal = Journal::new(self, key, record);
+        // A line that a crash cut short is passed over: nothing followed it.
+        for intended in text.lines().flat_map(serde_json::from_str::<Intended>) {
+            let record = &journal.record;
+            let known = record.result(&intended.id).is_some_and(ItemResult::arrived);
+            let Ok(digest) = blake3::Hash::from_hex(&intended.blake3) else {
+                continue;
+            };
+            if known || record.dropped(&intended.id) {
+                continue;
+            }
+            let saved = ItemResult::new(&intended.id, Status::Saved);
+            let place = place(Path::new(&intended.path));
+            if intended.done().await {
+                lock(&journal.intents.now).insert(saved.id.clone(), place);
+                journal.note_file(&saved, &digest)?;
+            }
+        }
+        journal.finish()
+    }
+
+    /// [Reconciles](Self::reconcile) every delivery that needs it. Soon after a
+    /// start, as a person may move or change a file later.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn recover(self: Arc<Self>) {
+        for intents in self.storage().list("will-").unwrap_or_default() {
+            if let Some(key) = intents.strip_prefix("will-") {
+                self.recover_one(&Key(key.to_owned())).await;
+            }
+        }
+    }
+
+    /// Before a delivery is asked about. One that runs needs nothing.
+    pub(crate) async fn recover_one(self: &Arc<Self>, key: &Key) {
+        if let Ok(Some(_)) = self.storage().load(&key.intents()) {
+            drop(self.attempt(key, Duration::ZERO).await);
+        }
     }
 
     pub(crate) fn record(&self, key: &Key) -> Result<Option<Record>> {
-        self.get(&key.0)
+        self.read_record(&key.0)
+    }
+
+    fn read_record(&self, key: &str) -> Result<Option<Record>> {
+        let text = self.storage().load(key)?;
+        text.map(|text| Record::read(&text)).transpose()
     }
 
     /// Starts or carries on the record of a delivery with these items, and
@@ -233,14 +740,34 @@ impl State {
         items: &[Item],
         scope: Option<String>,
     ) -> Result<Journal> {
-        let record = match self.record(key)? {
+        self.journal_of(key, peer, delivery, items, scope, None)
+    }
+
+    /// [`journal`](Self::journal), with the digest of items that came in pages.
+    pub(crate) fn journal_of(
+        self: &Arc<Self>,
+        key: &Key,
+        peer: &str,
+        delivery: &str,
+        items: &[Item],
+        scope: Option<String>,
+        snapshot: Option<String>,
+    ) -> Result<Journal> {
+        let mut record = match self.record(key)? {
             Some(mut known) => {
                 // How the last attempt failed says nothing about this one. If
                 // it crashes after a save, the item is unknown, not failed.
+                let offered: HashSet<_> = items.iter().map(|item| &item.id).collect();
                 for kept in &mut known.items {
-                    kept.result.take_if(|result| !result.arrived());
+                    let again = offered.contains(&kept.id);
+                    kept.result.take_if(|result| again && !result.arrived());
                 }
-                Record { scope, ..known }
+                let snapshot = snapshot.or(known.snapshot.take());
+                Record {
+                    scope,
+                    snapshot,
+                    ..known
+                }
             }
             None => {
                 self.prune()?;
@@ -250,6 +777,7 @@ impl State {
                     touched_ms: 0,
                     scope,
                     answered: false,
+                    snapshot,
                     items: items
                         .iter()
                         .map(|item| Kept {
@@ -257,60 +785,109 @@ impl State {
                             blake3: item.blake3.clone(),
                             id: item.id.clone(),
                             result: None,
+                            dropped: false,
+                            place: None,
                         })
                         .collect(),
                 }
             }
         };
-        let mut journal = Journal {
-            state: self.clone(),
-            key: key.clone(),
-            record,
-            written: None,
-        };
-        journal.write()?;
-        Ok(journal)
+        record.items.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        record.touched_ms = crate::now_ms();
+        self.put(&key.0, &record)?;
+        Ok(Journal::new(self, key, record))
     }
 
-    /// Holds a use of `token` for this delivery (§3.4).
+    /// Holds a use of `token`, and the bytes of `items`, for this delivery
+    /// (§3.4).
     pub(crate) fn reserve(
         self: &Arc<Self>,
         token: &Token,
         key: &Key,
+        items: &[Item],
     ) -> std::result::Result<Reservation, DeclineReason> {
         let internal = |_| DeclineReason::Internal;
-        let id = token.id();
-        let mut reservation = Reservation {
-            state: self.clone(),
-            held: None,
-        };
-        let Some(max) = token.max_uses else {
-            return Ok(reservation);
+        let state = self.clone();
+        if token.max_uses.is_none() && token.max_total_bytes.is_none() {
+            return Ok(Reservation { state, limit: None });
+        }
+        let limit = Limit {
+            token: token.id(),
+            delivery: key.clone(),
+            max_bytes: token.max_total_bytes,
         };
         // Held while counting, so two deliveries can't both see the last use.
         let mut reserved = lock(&self.reserved);
-        let spent = self
-            .storage()
-            .list(&format!("use-{id}-"))
-            .map_err(internal)?;
-        if spent.contains(&key.use_of(&id)) {
-            return Ok(reservation);
+        let held = reserved.get(&limit.token).map_or(&[][..], Vec::as_slice);
+        let uses = self.use_keys(&limit.token).map_err(internal)?;
+        let new_use = !uses.contains(&limit.use_key());
+        if let Some(max) = token.max_uses.filter(|_| new_use) {
+            if uses.len() >= max as usize {
+                return Err(DeclineReason::TokenUsedUp);
+            }
+            let waiting = held.iter().filter(|h| h.new_use).count();
+            if uses.len() + waiting >= max as usize {
+                return Err(DeclineReason::Busy);
+            }
         }
-        let held = reserved.entry(id.clone()).or_default();
-        if spent.len() >= max as usize {
-            return Err(DeclineReason::TokenUsedUp);
+        let mut bytes = 0u64;
+        if let Some(max) = token.max_total_bytes {
+            let spent = self.spent(&limit.use_key()).map_err(internal)?;
+            // A length nobody knows needs something left to start with.
+            let mut open = false;
+            for item in items {
+                let before = spent.get(&item.id).copied().unwrap_or(0);
+                match size(item) {
+                    Some(size) => bytes = bytes.saturating_add(size.saturating_sub(before)),
+                    None => open |= before == 0,
+                }
+            }
+            let short = |left: u64| bytes > left || (open && left == 0);
+            let left = max.saturating_sub(self.bytes_used(&limit.token).map_err(internal)?);
+            if short(left) {
+                return Err(DeclineReason::TokenUsedUp);
+            }
+            let waiting = held.iter().map(|h| h.bytes);
+            if short(left.saturating_sub(waiting.fold(0, u64::saturating_add))) {
+                return Err(DeclineReason::Busy);
+            }
         }
-        if spent.len() + held.len() >= max as usize {
-            return Err(DeclineReason::Busy);
-        }
-        held.push(key.0.clone());
-        reservation.held = Some((id, key.clone()));
-        Ok(reservation)
+        reserved.entry(limit.token.clone()).or_default().push(Held {
+            delivery: key.clone(),
+            new_use,
+            bytes,
+        });
+        Ok(Reservation {
+            state,
+            limit: Some(limit),
+        })
     }
 
-    /// How many uses of a token are gone.
+    fn use_keys(&self, token_id: &str) -> Result<Vec<String>> {
+        self.storage().list(&format!("use-{token_id}-"))
+    }
+
+    fn spent(&self, use_key: &str) -> Result<Spent> {
+        Ok(self.get(use_key)?.unwrap_or_default())
+    }
+
+    /// How many uses of a limited token are gone.
     pub fn uses(&self, token_id: &str) -> Result<usize> {
-        Ok(self.storage().list(&format!("use-{token_id}-"))?.len())
+        Ok(self.use_keys(token_id)?.len())
+    }
+
+    /// How many bytes of a token with a `max_total_bytes` are gone.
+    ///
+    /// shortcut: reads every delivery of the token, so that one write spends
+    /// and no total can be wrong after a crash; keep a total beside them once
+    /// tokens have thousands of deliveries.
+    pub fn bytes_used(&self, token_id: &str) -> Result<u64> {
+        let mut all = 0u64;
+        for key in self.use_keys(token_id)? {
+            let spent = self.spent(&key)?;
+            all = spent.values().copied().fold(all, u64::saturating_add);
+        }
+        Ok(all)
     }
 
     /// The delivery offered to `peer` on this token that it never answered: it
@@ -318,7 +895,7 @@ impl State {
     pub(crate) fn unanswered(&self, token: &str, peer: &str) -> Result<Option<Record>> {
         let mut last: Option<Record> = None;
         for key in self.storage().list("gave-")? {
-            let Some(record) = self.get::<Record>(&key)? else {
+            let Some(record) = self.read_record(&key)? else {
                 continue;
             };
             let ours = record.scope.as_deref() == Some(token) && record.peer == peer;
@@ -349,7 +926,8 @@ impl State {
         })
     }
 
-    /// Forgets the oldest deliveries, but for those a live token needs.
+    /// Forgets the oldest deliveries, but for those that run or that a live
+    /// token needs.
     fn prune(&self) -> Result<()> {
         for side in ["got-", "gave-"] {
             let keys = self.storage().list(side)?;
@@ -357,7 +935,8 @@ impl State {
             if keys.len() < KEEP + 50 {
                 continue;
             }
-            let mut pinned = std::collections::HashSet::new();
+            // A person may still be asked about one.
+            let mut pinned: HashSet<_> = lock(&self.running).keys().cloned().collect();
             for spent in self.storage().list("use-")? {
                 // "use-<16 hex>-<key>"
                 let (token, key) = (spent.get(4..20), spent.get(21..));
@@ -372,7 +951,7 @@ impl State {
             let mut old: Vec<(u64, String)> = Vec::new();
             for key in keys {
                 if !pinned.contains(&key) {
-                    let touched = self.get::<Record>(&key).ok().flatten();
+                    let touched = self.read_record(&key).ok().flatten();
                     old.push((touched.map_or(0, |r| r.touched_ms), key));
                 }
             }
@@ -380,6 +959,7 @@ impl State {
             let limit = crate::now_ms().saturating_sub(KEEP_MS);
             for (n, (touched, key)) in old.into_iter().enumerate() {
                 if n >= KEEP || touched < limit {
+                    self.storage().remove(&Key(key.clone()).intents())?;
                     self.storage().remove(&key)?;
                 }
             }
@@ -420,14 +1000,20 @@ mod tests {
             Key::new(Side::Receiver, "p", "a"),
             Key::new(Side::Receiver, "p", "b"),
         );
-        let mut first = state.reserve(&token, &a).ok().unwrap();
-        assert_eq!(state.reserve(&token, &b).err(), Some(DeclineReason::Busy));
-        first.spend().unwrap();
+        let mut first = state.reserve(&token, &a, &[]).ok().unwrap();
         assert_eq!(
-            state.reserve(&token, &b).err(),
+            state.reserve(&token, &b, &[]).err(),
+            Some(DeclineReason::Busy)
+        );
+        first.spend(&[]).unwrap();
+        assert_eq!(
+            state.reserve(&token, &b, &[]).err(),
             Some(DeclineReason::TokenUsedUp)
         );
-        assert!(state.reserve(&token, &a).is_ok(), "the same delivery again");
+        assert!(
+            state.reserve(&token, &a, &[]).is_ok(),
+            "the same delivery again"
+        );
         assert_eq!(state.uses(&token.id()).unwrap(), 1);
     }
 
@@ -439,8 +1025,129 @@ mod tests {
             Key::new(Side::Receiver, "p", "a"),
             Key::new(Side::Receiver, "p", "b"),
         );
-        drop(state.reserve(&token, &a));
-        assert!(state.reserve(&token, &b).is_ok());
+        drop(state.reserve(&token, &a, &[]));
+        assert!(state.reserve(&token, &b, &[]).is_ok());
+    }
+
+    const MB: u64 = 1_000_000;
+
+    fn sized(id: &str, size: impl Into<Option<u64>>) -> Item {
+        Item {
+            size: size.into(),
+            ..file(id, id)
+        }
+    }
+
+    fn one_gigabyte(state: &State) -> Token {
+        let mut token = Token::new(Grant::Push("inbox".into()), Policy::AutoAccept);
+        token.max_total_bytes = Some(1000 * MB);
+        state.issue(&token).unwrap();
+        token
+    }
+
+    fn got(delivery: &str) -> Key {
+        Key::new(Side::Receiver, "p", delivery)
+    }
+
+    #[test]
+    fn two_large_deliveries_cannot_both_have_the_last_bytes() {
+        let state = Arc::new(State::new(Memory::default()));
+        let token = one_gigabyte(&state);
+        let large = [sized("1", 700 * MB)];
+        let start = std::sync::Barrier::new(2);
+        let race = |delivery| {
+            start.wait();
+            let reserved = state.reserve(&token, &got(delivery), &large);
+            // Both have their answer before one spends.
+            start.wait();
+            reserved.map(|mut r| r.spend(&large).unwrap())
+        };
+        let ends = std::thread::scope(|scope| {
+            let race = &race;
+            let both = ["a", "b"].map(|delivery| scope.spawn(move || race(delivery)));
+            both.map(|t| t.join().unwrap())
+        });
+        assert!(ends.contains(&Ok(())), "{ends:?}");
+        assert!(ends.contains(&Err(DeclineReason::Busy)), "{ends:?}");
+        assert_eq!(state.bytes_used(&token.id()).unwrap(), 700 * MB);
+        // Exactly the rest fits, and one byte more never will.
+        let more = |size| state.reserve(&token, &got("c"), &[sized("1", size)]).err();
+        assert_eq!(more(300 * MB + 1), Some(DeclineReason::TokenUsedUp));
+        assert_eq!(more(300 * MB), None);
+        assert_eq!(more(300 * MB), None, "dropped, so given back");
+    }
+
+    #[test]
+    fn a_delivery_pays_for_each_item_once() {
+        let state = Arc::new(State::new(Memory::default()));
+        let token = one_gigabyte(&state);
+        let all = [sized("1", 600 * MB), sized("2", 400 * MB)];
+        let used = || state.bytes_used(&token.id()).unwrap();
+        let mut first = state.reserve(&token, &got("a"), &all).ok().unwrap();
+        // Only what was accepted counts.
+        first.spend(&all[..1]).unwrap();
+        drop(first);
+        assert_eq!(used(), 600 * MB);
+        let mut retry = state.reserve(&token, &got("a"), &all).ok().unwrap();
+        retry.spend(&all).unwrap();
+        assert_eq!(used(), 1000 * MB);
+        assert!(state.reserve(&token, &got("a"), &all).is_ok());
+        let more = |item| state.reserve(&token, &got("b"), &[item]).err();
+        assert_eq!(more(sized("1", 1)), Some(DeclineReason::TokenUsedUp));
+        assert_eq!(more(sized("1", None)), Some(DeclineReason::TokenUsedUp));
+        assert_eq!(more(sized("1", 0)), None, "an empty file");
+    }
+
+    #[test]
+    fn an_unknown_length_counts_as_it_arrives() {
+        let state = Arc::new(State::new(Memory::default()));
+        let token = one_gigabyte(&state);
+        let pipe = [sized("1", None)];
+        let used = || state.bytes_used(&token.id()).unwrap();
+        let mut one = state.reserve(&token, &got("a"), &pipe).ok().unwrap();
+        one.spend(&pipe).unwrap();
+        let one = one.allowance().unwrap();
+        assert_eq!(one.book("1", 1).unwrap(), STEP);
+        assert_eq!(used(), STEP, "ahead, so that a crash can't undercount");
+        let large = [sized("1", 900 * MB)];
+        let other = state.reserve(&token, &got("b"), &large);
+        assert_eq!(one.book("1", 200 * MB).unwrap(), STEP, "the other has it");
+        drop(other);
+        assert_eq!(one.book("1", 1000 * MB).unwrap(), 1000 * MB);
+        assert_eq!(one.book("1", 1000 * MB + 1).unwrap(), 1000 * MB);
+        one.settle("1", 0, 250 * MB).unwrap();
+        assert_eq!(used(), 250 * MB);
+        // A shorter second attempt does not give back what the first one took.
+        assert_eq!(one.book("1", 5).unwrap(), 250 * MB);
+        one.settle("1", 250 * MB, 5).unwrap();
+        assert_eq!(used(), 250 * MB);
+    }
+
+    #[test]
+    fn a_crash_around_the_spending_keeps_the_count_right() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || {
+            let files = crate::state::Files::open(dir.path().join("state")).unwrap();
+            Arc::new(State::new(files))
+        };
+        let state = start();
+        let mut token = one_gigabyte(&state);
+        token.max_uses = Some(2);
+        state.issue(&token).unwrap();
+        let items = [sized("1", 700 * MB)];
+        // A process that dies drops nothing.
+        std::mem::forget(state.reserve(&token, &got("a"), &items).ok().unwrap());
+        let state = start();
+        assert_eq!(state.uses(&token.id()).unwrap(), 0, "only reserved");
+        let mut spent = state.reserve(&token, &got("a"), &items).ok().unwrap();
+        spent.spend(&items).unwrap();
+        std::mem::forget(spent);
+        let state = start();
+        assert_eq!(state.uses(&token.id()).unwrap(), 1);
+        assert_eq!(state.bytes_used(&token.id()).unwrap(), 700 * MB);
+        let other = state.reserve(&token, &got("b"), &items).err();
+        assert_eq!(other, Some(DeclineReason::TokenUsedUp));
+        assert!(state.reserve(&token, &got("a"), &items).is_ok(), "goes on");
     }
 
     #[test]
@@ -500,6 +1207,120 @@ mod tests {
         let (_, known) = state.status("p", "d").unwrap();
         let known: Vec<_> = known.unwrap().into_iter().map(|r| r.id).collect();
         assert_eq!(known, ["1"]);
+        // What was cancelled by name stays so, in every later attempt.
+        let mut third = state.journal(&key, "p", "d", &items, None).unwrap();
+        third.drop_item("2").unwrap();
+        for _ in 0..2 {
+            let record = state.record(&key).unwrap().unwrap();
+            assert!(record.dropped("2") && !record.dropped("1"));
+            drop(state.journal(&key, "p", "d", &items, None).unwrap());
+        }
+    }
+
+    /// What earlier versions wrote still loads.
+    #[test]
+    fn a_record_of_an_earlier_version_still_counts() {
+        let state = Arc::new(State::new(Memory::default()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = ["1", "2", "3"].map(|id| file(id, id));
+        let [one, two, three] = items.each_ref().map(Item::identity);
+        let first = format!(
+            r#"{{"peer":"p","delivery":"d","touched_ms":1,"answered":false,"items":[{{"identity":"{one}","id":"1"}},{{"identity":"{two}","id":"2"}},{{"identity":"{three}","id":"3"}}]}}"#
+        );
+        state.storage().save(&key.0, &first).unwrap();
+        let next = r#"{"touched_ms":2,"answered":true,"items":[{"id":"1","result":{"id":"1","status":"saved"}}]}"#;
+        state.storage().append(&key.0, next).unwrap();
+        let record = state.record(&key).unwrap().unwrap();
+        assert!(record.matches(&items) && record.answered);
+        let mut journal = state.journal(&key, "p", "d", &items, None).unwrap();
+        let ends = [Status::Saved, Status::Paused, Status::Skipped];
+        let ends = [0, 1, 2].map(|n| ItemResult::new(&items[n].id, ends[n]));
+        journal.close(&ends).unwrap();
+        let record = state.record(&key).unwrap().unwrap();
+        assert!(record.ends().map(|(_, end)| end.unwrap()).eq(&ends));
+        // Version 1 has no word for a pause.
+        let (_, told) = state.status("p", "d").unwrap();
+        assert_eq!(told.unwrap(), [ends[0].clone(), ends[2].clone()]);
+    }
+
+    /// What a crash left is judged by the disk alone (v2 §9.3).
+    #[tokio::test]
+    async fn a_file_is_saved_if_the_disk_proves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(State::new(Memory::default()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = ["1", "2", "3", "4"].map(|id| file(id, id));
+        let mut journal = state.journal(&key, "p", "d", &items, None).unwrap();
+        for id in ["1", "2", "3", "4"] {
+            let intent = journal.intents.of(id, blake3::hash(b"new"));
+            intent.publish_as(&dir.path().join(id)).unwrap();
+        }
+        let intents = state.storage().load(&key.intents()).unwrap().unwrap();
+        assert_eq!(intents.matches("blake3").count(), 4);
+        state.storage().append(&key.intents(), "{\"id\":").unwrap();
+        std::fs::write(dir.path().join("1"), "new").unwrap();
+        std::fs::write(dir.path().join("2"), "old").unwrap();
+        // A cancel by name is final, whatever is there.
+        journal.drop_item("4").unwrap();
+        std::fs::write(dir.path().join("4"), "new").unwrap();
+        drop(journal);
+        drop(state.attempt(&key, Duration::ZERO).await.unwrap());
+        let record = state.record(&key).unwrap().unwrap();
+        assert_eq!(record.result("1").unwrap().status, Status::Saved);
+        let digest = blake3::hash(b"new").to_hex();
+        assert_eq!(record.digest("1"), Some(digest.as_str()));
+        assert!(record.result("2").is_none() && record.result("3").is_none());
+        assert_eq!(record.result("4").unwrap().status, Status::Cancelled);
+        assert!(record.dropped("4") && !record.dropped("1"));
+        assert!(state.storage().load(&key.intents()).unwrap().is_none());
+    }
+
+    /// A file whose attempt was dropped can still get its name: the next
+    /// attempt waits for that, or it would call the file unknown.
+    #[tokio::test]
+    async fn a_file_on_its_way_holds_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(State::new(Memory::default()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = [file("1", "1")];
+        let turn = state.attempt(&key, Duration::ZERO).await.unwrap();
+        let journal = state.journal(&key, "p", "d", &items, None).unwrap();
+        let intent = journal.intents.of("1", blake3::hash(b"new"));
+        intent.publish_as(&dir.path().join("1")).unwrap();
+        drop((journal, turn));
+        assert!(state.attempt(&key, Duration::ZERO).await.is_none());
+        std::fs::write(dir.path().join("1"), "new").unwrap();
+        drop(intent);
+        drop(state.attempt(&key, Duration::ZERO).await.unwrap());
+        let record = state.record(&key).unwrap().unwrap();
+        assert_eq!(record.result("1").unwrap().status, Status::Saved);
+    }
+
+    /// A person may take minutes to answer a retry, and many other deliveries
+    /// can come meanwhile.
+    #[tokio::test]
+    async fn a_delivery_that_runs_is_not_forgotten() {
+        let state = Arc::new(State::new(Memory::default()));
+        let items = [file("1", "a")];
+        let key = Key::new(Side::Receiver, "p", "asked about");
+        let mut first = state
+            .journal(&key, "p", "asked about", &items, None)
+            .unwrap();
+        first.note(&ItemResult::new("1", Status::Saved)).unwrap();
+        let turn = state.attempt(&key, Duration::ZERO).await.unwrap();
+        for n in 0..KEEP + 60 {
+            let id = format!("d{n}");
+            let key = Key::new(Side::Receiver, "p", &id);
+            let mut other = state.journal(&key, "p", &id, &items, None).unwrap();
+            // Newer, whatever the clock says.
+            other.record.touched_ms += 1000;
+            state.put(&key.0, &other.record).unwrap();
+        }
+        let retried = state
+            .journal(&key, "p", "asked about", &items, None)
+            .unwrap();
+        assert_eq!(retried.record.result("1").unwrap().status, Status::Saved);
+        drop(turn);
     }
 
     #[test]
@@ -508,10 +1329,10 @@ mod tests {
         let token = one_use(&state);
         let pinned = Key::new(Side::Receiver, "p", "pinned");
         state
-            .reserve(&token, &pinned)
+            .reserve(&token, &pinned, &[])
             .ok()
             .unwrap()
-            .spend()
+            .spend(&[])
             .unwrap();
         let items = [file("1", "a")];
         state.journal(&pinned, "p", "pinned", &items, None).unwrap();
