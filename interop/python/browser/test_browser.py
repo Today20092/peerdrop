@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from iroh import iroh_ffi as iroh
-from peerdrop_kit.browser import WebPeer
+from peerdrop_kit.browser import TEST_MODE, WebPeer, serve
 from peerdrop_kit.checks import CAPABILITIES, TRANSFER, file, hear, meet, offer, say, stream
 from peerdrop_kit.script import Connection, Run, content
 from peerdrop_py import rules
@@ -471,6 +471,49 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
                 say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}]),
             )  # fmt: skip
             await page.get_by_text("Sending 1 file: 1 file delivered.").wait_for()
+
+    asyncio.run(go())
+
+
+# --- Test settings ---
+
+# A worker that only remembers how the page started it.
+STARTED_WITH = """window.Worker = class {
+  constructor() {
+    window.started = new Promise((resolve) => (this.postMessage = ({ do: what, ...more }) => what === "start" && resolve(more)));
+  }
+};"""
+
+
+@browsers()
+def test_settings_in_the_address_work_only_in_test_mode(kind, site, tmp_path):
+    """A page on `localhost` is normal use too (interop/web/README.md)."""
+    query = "?relay=http://127.0.0.1:9/&storage=downloads&receive=no&max=5"
+
+    async def go():
+        async with async_playwright() as playwright:
+            browser = getattr(playwright, kind)
+            if kind != "chromium" and not Path(browser.executable_path).exists():
+                pytest.skip(f"Playwright has no {kind} here")
+            server = serve(site)
+            launched = await browser.launch()
+            try:
+                started = {}
+                for test_mode in (False, True):
+                    context = await launched.new_context()
+                    await context.add_init_script(STARTED_WITH + (TEST_MODE if test_mode else ""))
+                    page = await context.new_page()
+                    for host in ("127.0.0.1", "localhost"):
+                        await page.goto(f"http://{host}:{server.server_port}/{query}")
+                        said = await page.evaluate("window.started")
+                        started[test_mode, host] = {k: said.get(k) for k in ("relay", "downloads", "open", "maxBytes")}
+                    await context.close()
+            finally:
+                await launched.close()
+                server.shutdown()
+            normal = {"relay": None, "downloads": False, "open": True, "maxBytes": None}
+            tested = {"relay": "http://127.0.0.1:9/", "downloads": True, "open": False, "maxBytes": 5}
+            assert started == {(False, "127.0.0.1"): normal, (False, "localhost"): normal, (True, "127.0.0.1"): tested, (True, "localhost"): tested}
 
     asyncio.run(go())
 

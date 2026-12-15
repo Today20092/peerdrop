@@ -1,11 +1,12 @@
 // What the person sees and does. The peer itself runs in `worker.js`.
 //
-// Parameters of the address, all for tests: `relay`, `storage=downloads` to
+// Parameters of the address, only for tests: `relay`, `storage=downloads` to
 // use no storage, `receive=no` to take nothing, and `max`, a limit in bytes.
+// The page reads them only when a test harness set `peerdropTest` before it
+// loaded: no address can switch them on, also not one on `localhost`.
 
 const $ = (id) => document.getElementById(id);
-const local = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
-const asked = new URLSearchParams(local ? location.search : "");
+const asked = new URLSearchParams(globalThis.peerdropTest === true ? location.search : "");
 const KEY = "peerdrop-key";
 const AWAKE_MS = 10_000;
 /** A longer list does not help to decide. */
