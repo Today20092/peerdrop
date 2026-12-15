@@ -76,3 +76,22 @@ def test_a_missing_report_is_listed_apart_and_raises_the_alert(tmp_path):
     # One alert for the report, not one for each of its checks.
     assert evidence["alerts"] == [{"report": "browser-durable", "role": "browser-peer", "missing": "head"}]
     assert "### Missing reports" in summary
+
+
+def test_a_skipped_check_is_never_a_pass_and_every_change_is_tied_to_commit_contract_and_role(tmp_path):
+    base = {"py": report(checks={"a.one": "pass", "a.two": "unsupported"}, rules={"r.one": "pass", "r.two": "unsupported"})}
+    head = {"py": report(checks={"a.one": "unsupported", "a.two": "pass"}, rules={"r.one": "unsupported", "r.two": "pass"}, commit="b" * 40)}
+    code, evidence, summary = run(tmp_path, base, head)
+    assert code == 1
+    assert evidence["alerts"] == [
+        {"report": "py", "role": "full-peer", "rule": "r.one", "base": "pass", "head": "unsupported"},
+        {"report": "py", "role": "full-peer", "check": "a.one", "base": "pass", "head": "unsupported"},
+    ]
+    [one] = evidence["reports"]
+    assert (one["report"], one["role"]) == ("py", "full-peer")
+    assert one["base"] == {"commit": "a" * 40, "contract_blake3": CONTRACT, "verdict": "pass"}
+    assert one["head"] == {"commit": "b" * 40, "contract_blake3": CONTRACT, "verdict": "pass"}
+    # What got better is listed too, without an alert.
+    assert one["changed_rules"] == [{"rule": "r.one", "base": "pass", "head": "unsupported"}, {"rule": "r.two", "base": "unsupported", "head": "pass"}]
+    assert {"check": "a.two", "base": "unsupported", "head": "pass"} in one["changed_checks"]
+    assert "### Changed rules" in summary and "`r.two`" in summary

@@ -27,7 +27,7 @@ def worse(b, h) -> bool:
 
 
 def compare(base, head) -> dict:
-    alerts, missing = [], []
+    alerts, missing, reports = [], [], []
     for key in sorted(base.keys() | head.keys()):
         name, role = key
         if key not in head:
@@ -37,24 +37,49 @@ def compare(base, head) -> dict:
         if key not in base:
             missing.append({"report": name, "role": role, "in": "base"})
         was, now = base.get(key, {"checks": [], "rules": []}), head[key]
+        entry = {"report": name, "role": role, "base": about(base.get(key)), "head": about(now)}
         for kind, field, id_of in (("rule", "rules", "id"), ("check", "checks", "test_id")):
             before = {x[id_of]: x["status"] for x in was[field]}
             after = {x[id_of]: x["status"] for x in now[field]}
+            entry[f"changed_{field}"] = changed = []
             for id in sorted(before.keys() | after.keys()):
                 b, h = before.get(id, "missing"), after.get(id, "missing")
+                if b != h:
+                    changed.append({kind: id, "base": b, "head": h})
                 if worse(b, h):
                     alerts.append({"report": name, "role": role, kind: id, "base": b, "head": h})
-    return {"evidence_version": 1, "alert": bool(alerts), "alerts": alerts, "missing": missing}
+        reports.append(entry)
+    return {"evidence_version": 1, "alert": bool(alerts), "alerts": alerts, "missing": missing, "reports": reports}
+
+
+def about(report):
+    """What a report is about. Nothing else of it leaves: no adapter, no reason, no environment."""
+    if report:
+        return {"commit": report["peer"].get("commit", ""), "contract_blake3": report["kit"]["contract_blake3"], "verdict": report["verdict"]}
+
+
+def side(s) -> str:
+    return f"`{s['commit'][:12]}` `{s['contract_blake3'][:12]}` {s['verdict']}" if s else "none"
 
 
 def summary(evidence) -> str:
     out = ["## Compatibility against the base revision", ""]
+    out.append("**Alert: something got worse.**" if evidence["alert"] else "Nothing got worse.")
+    out.append("A pass is only a pass: a check that is skipped, unsupported, missing or left to a person is not one.")
+    out += ["", "| Report | Role | Base: commit, contract, verdict | Change: commit, contract, verdict |", "| --- | --- | --- | --- |"]
+    out += [f"| `{r['report']}` | `{r['role']}` | {side(r['base'])} | {side(r['head'])} |" for r in evidence["reports"]]
+    if evidence["alerts"]:
+        out += ["", "### Alerts", ""]
     for a in evidence["alerts"]:
         what = f"the whole report is missing in {a['missing']}" if "missing" in a else f"`{a.get('rule') or a['check']}` {a['base']} → {a['head']}"
         out.append(f"- `{a['report']}` ({a['role']}): {what}")
     if evidence["missing"]:
         out += ["", "### Missing reports", ""]
         out += [f"- `{m['report']}` ({m['role']}): none in {m['in']}" for m in evidence["missing"]]
+    for kind, field in (("rule", "changed_rules"), ("check", "changed_checks")):
+        rows = [f"| `{r['report']}` | `{c[kind]}` | {c['base']} | {c['head']} |" for r in evidence["reports"] for c in r[field]]
+        if rows:
+            out += ["", f"### Changed {kind}s", "", f"| Report | {kind.title()} | Base | Change |", "| --- | --- | --- | --- |", *rows]
     return "\n".join(out) + "\n"
 
 
