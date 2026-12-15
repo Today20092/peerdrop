@@ -13,8 +13,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use common::*;
+use peerdrop::link::{Link, Mode};
 use peerdrop::wire::{DeclineReason, FailReason};
-use peerdrop::{Canceller, Outgoing, SendEnd, SendOptions, Source, SourceReader};
+use peerdrop::{
+    Canceller, Error, Node, Outgoing, SendEnd, SendOptions, SendReport, Source, SourceReader,
+};
 use tokio::io::{AsyncWriteExt, DuplexStream};
 
 /// Bytes allocated now, by this test's process.
@@ -174,3 +177,163 @@ async fn a_full_drive_takes_a_whole_transfer_again_once_its_room_is_free() {
     assert_eq!(drive.receiver.names(), saved);
 }
 
+
+/// The questions that strangers may have open at once (§8.5).
+const QUESTIONS: usize = 8;
+
+/// A peer this receiver does not know, whose offer of one small file waits for
+/// the person here.
+struct Stranger {
+    node: Node,
+    name: String,
+    canceller: Canceller,
+    sent: tokio::task::JoinHandle<Result<SendReport, Error>>,
+}
+
+impl Stranger {
+    async fn offer(link: &Link, name: &str) -> Self {
+        let node = node(None).await;
+        let canceller = Canceller::default();
+        let options = SendOptions {
+            cancel: canceller.token(),
+            delivery_id: Some(name.into()),
+            ..SendOptions::default()
+        };
+        let sent = tokio::spawn({
+            let (node, link, items) = (node.clone(), link.clone(), vec![known(name, 1000)]);
+            async move {
+                let session = node.connect_v2(&link, SOON, Some(&profile())).await?;
+                session.send(items, None, options).await
+            }
+        });
+        Self {
+            node,
+            name: name.into(),
+            canceller,
+            sent,
+        }
+    }
+
+    /// Offers once a place is free: until then each try is told `busy`.
+    async fn when_asked(link: &Link, name: &str, receiver: &Receiver) -> Self {
+        let asked = || receiver.host.offers.lock().unwrap().len();
+        let start = std::time::Instant::now();
+        loop {
+            let before = asked();
+            let stranger = Self::offer(link, name).await;
+            until("asked, or told to wait", || {
+                asked() > before || stranger.sent.is_finished()
+            })
+            .await;
+            if asked() > before {
+                return stranger;
+            }
+            let report = stranger.report().await;
+            assert_eq!(report.unwrap().declined, Some(DeclineReason::Busy));
+            assert!(start.elapsed() < SOON, "no place came free");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn report(self) -> Result<SendReport, Error> {
+        let report = tokio::time::timeout(SOON, self.sent).await.unwrap().unwrap();
+        self.node.close().await;
+        report
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let host = receiver.host.clone();
+    let asked = || host.offers.lock().unwrap().len();
+
+    // A transfer that was taken before the person got busy goes on.
+    let (item, mut writer) = held("admitted", LIMIT);
+    let admitted = node(None).await;
+    let taken = tokio::spawn({
+        let (admitted, link) = (admitted.clone(), link.clone());
+        async move {
+            let session = admitted.connect_v2(&link, SOON, Some(&profile())).await;
+            session.unwrap().send(vec![item], None, SendOptions::default()).await
+        }
+    });
+    let bytes = noise(LIMIT);
+    writer.write_all(&bytes[..LIMIT / 2]).await.unwrap();
+    let inbox = host.inbox.clone();
+    until("a part of it is on the drive", || !partials(&inbox).is_empty()).await;
+
+    host.answer.send_replace(None);
+    let mut strangers = Vec::new();
+    for n in 0..QUESTIONS {
+        strangers.push(Stranger::offer(&link, &format!("s{n}")).await);
+    }
+    until("every place is taken", || asked() == 1 + QUESTIONS).await;
+    let knocker = node(None).await;
+    refusals_hold_nothing(async || {
+        host.sessions.lock().unwrap().clear();
+        let session = knocker.connect_v2(&link, SOON, Some(&profile())).await;
+        let items = vec![known("late", 1)];
+        let report = session.unwrap().send(items, None, SendOptions::default()).await;
+        assert_eq!(report.unwrap().declined, Some(DeclineReason::Busy));
+    })
+    .await;
+    assert_eq!(asked(), 1 + QUESTIONS, "nobody else was asked");
+    writer.write_all(&bytes[LIMIT / 2..]).await.unwrap();
+    drop(writer);
+    let taken = tokio::time::timeout(SOON, taken).await.unwrap().unwrap();
+    assert!(taken.unwrap().arrived());
+
+    // Given up: its place is free.
+    let mut given_up = Vec::new();
+    let cancelled = strangers.remove(0);
+    cancelled.canceller.cancel();
+    given_up.push(cancelled.name.clone());
+    assert!(cancelled.report().await.unwrap().cancelled);
+    strangers.push(Stranger::when_asked(&link, "after-cancel", &receiver).await);
+    // Gone: so is its place.
+    let lost = strangers.remove(0);
+    lost.node.close().await;
+    given_up.push(lost.name.clone());
+    let _ = lost.report().await;
+    strangers.push(Stranger::when_asked(&link, "after-disconnect", &receiver).await);
+
+    // Answered: every place is free, and no more than before.
+    let mut saved = vec!["admitted".to_owned()];
+    host.answer.send_replace(Some(Ok(())));
+    for stranger in strangers.drain(..) {
+        saved.push(stranger.name.clone());
+        assert!(stranger.report().await.unwrap().arrived());
+    }
+    host.answer.send_replace(None);
+    let before = asked();
+    for n in 0..QUESTIONS {
+        strangers.push(Stranger::offer(&link, &format!("again{n}")).await);
+    }
+    until("every place is taken again", || asked() == before + QUESTIONS).await;
+    let late = Stranger::offer(&link, "late").await;
+    assert_eq!(late.report().await.unwrap().declined, Some(DeclineReason::Busy));
+    host.answer.send_replace(Some(Ok(())));
+    for stranger in strangers.drain(..) {
+        saved.push(stranger.name.clone());
+        assert!(stranger.report().await.unwrap().arrived());
+    }
+
+    // A fresh one goes straight through, whole.
+    let fresh = Stranger::offer(&link, "fresh").await;
+    let report = tokio::time::timeout(DEADLINE, fresh.sent).await.unwrap().unwrap();
+    assert!(report.unwrap().arrived());
+    fresh.node.close().await;
+    saved.push("fresh".into());
+    let files = receiver.files();
+    let (_, got) = files.iter().find(|(name, _)| name == "fresh").unwrap();
+    assert_eq!(blake3::hash(got), blake3::hash(&noise(1000)));
+    // Nothing given up has a name.
+    saved.sort();
+    assert_eq!(receiver.names(), saved);
+    assert!(given_up.iter().all(|name| !saved.contains(name)));
+    for node in [admitted, knocker] {
+        node.close().await;
+    }
+}
