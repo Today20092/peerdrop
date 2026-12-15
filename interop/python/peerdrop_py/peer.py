@@ -33,6 +33,7 @@ CAPS = ["text", "resume", "fetch", "token", "delivery"]
 ABOUT = {"app": "peerdrop-py/0.1", "device_name": "peerdrop-py", "device_kind": "cli"}
 FIRST_MESSAGE = 30  # seconds
 ANSWER = 300
+KEPT_USES = 64  # uses of a token kept by name; a retry of one is free
 LINGER = 15
 LOCAL_PATH = 6  # seconds a peer without a token has to show that it is on this network
 KEPT_PARTIALS, KEPT_DAYS = 32, 7
@@ -229,6 +230,13 @@ class Store:
 
     def read(self, kind, key) -> list:
         return self._lines(self.file(kind, key))
+
+    def rewrite(self, kind, key, values):
+        """Replaces the record whole: a crash leaves the old one or the new one."""
+        file = self.file(kind, key)
+        part = file.with_suffix(".part")
+        part.write_text("".join("\n" + json.dumps(v) for v in values), "utf-8")
+        os.replace(part, file)
 
     def remove(self, kind, key):
         self.file(kind, key).unlink(missing_ok=True)
@@ -593,23 +601,30 @@ class Peer:
         limit, key = record and record["max_uses"], (peer, delivery)
         budget = record and record.get("max_total_bytes")
 
-        def spent() -> set:
-            return {tuple(line["use"]) for line in self.store.read("tokens", token)[1:] if "use" in line}
+        def spent() -> tuple[dict, dict]:
+            """The uses and bytes folded away, and the sizes paid by each recent use."""
+            folded, uses = {"uses": 0, "bytes": 0}, {}
+            for line in self.store.read("tokens", token)[1:]:
+                if "folded" in line:
+                    folded = line["folded"]
+                elif "use" in line:
+                    uses.setdefault(tuple(line["use"]), {}).update(line.get("sizes", {}))
+            return folded, uses
 
         if limit is None and budget is None:
             yield lambda accepted=None: None
             return
         held = self._uses_held.setdefault(token, Counter())
-        if limit is not None and key not in spent() | held.keys():
-            if len(spent()) >= limit:
+        folded, uses = spent()
+        if limit is not None and key not in uses.keys() | held.keys():
+            if folded["uses"] + len(uses) >= limit:
                 raise Declined("token_used_up")
-            if len(spent() | held.keys()) >= limit:
+            if folded["uses"] + len(uses.keys() | held.keys()) >= limit:
                 raise Declined("busy")
         sizes = {}
         if budget is not None:
-            charges = [line for line in self.store.read("tokens", token)[1:] if "use" in line]
-            total = sum(sum(line.get("sizes", {}).values()) for line in charges)
-            paid = {i for line in charges if tuple(line["use"]) == key for i in line.get("sizes", {})}
+            total = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
+            paid = uses.get(key, {})
             for item in items:
                 if item["id"] in paid:
                     continue
@@ -629,8 +644,9 @@ class Peer:
             if not self.store.read("tokens", token):
                 raise Declined("token_invalid")  # revoked meanwhile
             selected = sizes if accepted is None else {i: sizes[i] for i in accepted if i in sizes}
-            if key not in spent() or selected:
+            if key not in spent()[1] or selected:
                 self.store.append("tokens", token, {"use": key, "sizes": selected})
+                self._fold(token, spent)
             self._bytes_held[token] -= reserved
             reserved = 0
 
@@ -644,6 +660,20 @@ class Peer:
                 del held[key]
             if not held:
                 del self._bytes_held[token]
+
+    def _fold(self, token, spent):
+        """Keeps the token's file small (§8): past KEPT_USES lines, the oldest uses become counts.
+        A retry of a folded use is charged again, which errs on the safe side."""
+        lines = self.store.read("tokens", token)
+        if sum("use" in line for line in lines) <= 2 * KEPT_USES:
+            return
+        folded, uses = spent()
+        old = list(uses)[:-KEPT_USES]
+        folded = {"uses": folded["uses"] + len(old),
+                  "bytes": folded["bytes"] + sum(sum(uses.pop(k).values()) for k in old)}  # fmt: skip
+        kept = [line for line in lines if "use" not in line and "folded" not in line]
+        recent = [{"use": list(k), "sizes": sizes} for k, sizes in uses.items()]
+        self.store.rewrite("tokens", token, [*kept, {"folded": folded}, *recent])
 
     def _delivery_status(self, peer, delivery) -> dict:
         out = {"type": "delivery_status", "delivery_id": delivery}
