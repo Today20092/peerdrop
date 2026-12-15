@@ -131,6 +131,8 @@ peerdrop discover
 
 The reply holds an `id` for each device. Use it as the address: `peerdrop send ./report.pdf --to ID`.
 
+When many PeerDrop devices share a network, each one answers the search only every few seconds, to keep the traffic low. `discover` can then miss a device: give it more time with `--time 10s`. `send --to ID` waits up to 30 seconds to see the device, and then connects where it saw it.
+
 Some networks block this search, and some systems don't permit it. A link works there too: the person copies it or shows its QR code. Both devices can also join the hotspot of one phone. Neither needs the internet.
 
 ## Get files from Waft
