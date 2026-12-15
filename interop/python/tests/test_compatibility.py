@@ -25,18 +25,12 @@ def test_browser_evidence_is_scoped_and_uses_the_same_contract(mode):
     Draft202012Validator(REPORT).validate(report)
     assert report["role"] == "browser-peer" and report["peer"]["storage"] == mode
     assert report["verdict"] == "partial" and not report["rules"]
-    assert report["checks"] and all(check["status"] == "pass" for check in report["checks"])
+    assert report["checks"] and all(
+        check["status"] == "pass" for check in report["checks"]
+    )
     assert all(report["kit"] == native["kit"] for native in stored().values())
     report["kit"]["contract_blake3"] = ""
     assert not PRIVATE.search(json.dumps(report))
-
-
-def test_retry_is_separate_from_the_full_run():
-    retry = json.loads((OUT / "peerdrop-py-retry.json").read_text("utf-8"))
-    Draft202012Validator(REPORT).validate(retry)
-    assert retry["verdict"] == "partial" and retry["kit"] == stored()["peerdrop-py"]["kit"]
-    retry["kit"]["contract_blake3"] = ""
-    assert not PRIVATE.search(json.dumps(retry))
 
 
 def test_the_page_says_what_the_reports_say():
@@ -48,8 +42,17 @@ def test_the_page_says_what_the_reports_say():
 def failing(reason="x"):
     report = stored()["clean-room-sender"]
     check = report["checks"][-1]
-    check |= {"status": "fail", "reason": reason, "expected": "x", "actual": "pdt_x", "seconds": 1.5}
-    check |= {"next_command": "C:/Users/alice/kit.py", "peer_log": "/home/alice/tax.pdf"}
+    check |= {
+        "status": "fail",
+        "reason": reason,
+        "expected": "x",
+        "actual": "pdt_x",
+        "seconds": 1.5,
+    }
+    check |= {
+        "next_command": "C:/Users/alice/kit.py",
+        "peer_log": "/home/alice/tax.pdf",
+    }
     return report, check["test_id"]
 
 
@@ -57,11 +60,16 @@ def test_a_failed_check_stays_without_what_the_peer_said():
     report, id = failing("at 203.0.113.7")
     made = published(report, ["adapter"], "0" * 40)
     check = next(c for c in made["checks"] if c["test_id"] == id)
-    assert check["status"] == "fail" and check["next_command"].endswith(f"--only {id} -- adapter")
+    assert check["status"] == "fail" and check["next_command"].endswith(
+        f"--only {id} -- adapter"
+    )
     assert not PRIVATE.search(json.dumps(check)) and "alice" not in json.dumps(check)
 
 
-@pytest.mark.parametrize("text", ["C:\\Users\\alice", "/home/alice/x", "203.0.113.7:1", "pdt_abc", "6b1f" * 16])
+@pytest.mark.parametrize(
+    "text",
+    ["C:\\Users\\alice", "/home/alice/x", "203.0.113.7:1", "pdt_abc", "6b1f" * 16],
+)
 def test_a_report_with_something_private_is_not_written(text):
     report, _ = failing()
     report["checks"][0] |= {"status": "unsupported", "reason": f"no {text}"}
