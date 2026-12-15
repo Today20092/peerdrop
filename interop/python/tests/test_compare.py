@@ -1,0 +1,55 @@
+"""The comparison that CI makes between the reports of the base revision and those of a change."""
+
+import json
+
+import compare
+from jsonschema import Draft202012Validator
+from kit import REPORT
+
+CONTRACT = "c" * 64
+
+
+def report(role="full-peer", checks=None, rules=None, commit="a" * 40, verdict=None):
+    """A small report of the kit's format. `checks` and `rules`: status by id."""
+    checks, rules = checks or {}, rules or {}
+    made = {
+        "report_version": 1,
+        "verdict": verdict or ("fail" if "fail" in checks.values() else "pass" if rules else "partial"),
+        "by_hand": [],
+        "role": role,
+        "summary": {s: sum(v == s for v in checks.values()) for s in ("pass", "fail", "unsupported")},
+        "peer": {"name": "p", "version": "0", "storage": "durable", "capabilities": [], "adapter": ["python", "a.py"], "commit": commit},
+        "kit": {"version": "1.1.0", "matrix": "2.0-draft.1", "contract_blake3": CONTRACT},
+        "environment": {"system": "Linux", "release": "6", "machine": "x86_64", "started": "2026-12-15T00:00:00Z"},
+        "tools": {"python": "3", "iroh": "1", "blake3": "1", "jsonschema": "4"},
+        "recovery": {"eligible": False, "saved_survives_a_crash": "not_run", "partial_survives_a_crash": "not_run"},
+        "rules": [{"id": id, "spec_section": "§1", "level": "mandatory", "status": s} for id, s in rules.items()],
+        "checks": [{"test_id": id, "status": s, "spec_section": "§1"} for id, s in checks.items()],
+    }  # fmt: skip
+    for check in made["checks"]:
+        if check["status"] == "unsupported":
+            check["reason"] = "no"
+        if check["status"] == "fail":
+            check |= {"reason": "x", "expected": "x", "actual": "x", "next_command": "x"}
+    Draft202012Validator(REPORT).validate(made)
+    return made
+
+
+def run(tmp_path, base, head):
+    """Writes both sides as report folders and compares them as CI does. Returns the exit code, the
+    evidence and the summary."""
+    for side, reports in (("base", base), ("head", head)):
+        (tmp_path / side).mkdir()
+        for name, r in reports.items():
+            (tmp_path / side / f"{name}.json").write_text(json.dumps(r), "utf-8")
+    code = compare.main([str(tmp_path / "base"), str(tmp_path / "head"), "--evidence", str(tmp_path / "e.json"), "--summary", str(tmp_path / "s.md")])
+    return code, json.loads((tmp_path / "e.json").read_text("utf-8")), (tmp_path / "s.md").read_text("utf-8")
+
+
+def test_a_removed_passing_check_raises_the_alert(tmp_path):
+    base = {"py": report(checks={"a.one": "pass", "a.two": "pass"})}
+    head = {"py": report(checks={"a.one": "pass"})}
+    code, evidence, summary = run(tmp_path, base, head)
+    assert code == 1 and evidence["alert"]
+    assert {"report": "py", "role": "full-peer", "check": "a.two", "base": "pass", "head": "missing"} in evidence["alerts"]
+    assert "a.two" in summary
