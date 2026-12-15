@@ -52,14 +52,14 @@ Each JSON file has the [format of the kit's report](../schema/conformance-report
 
 ## Results
 
-Kit 1.0.0, rules 2.0-draft.1, contract `9a8325318ef2`. Commit `228cc7566c6d`, Windows 11, 2026-12-14.
+Kit 1.1.0, rules 2.0-draft.1, contract `d85f66b5d089`. Commit `e8afe7ebc6b0`, Windows 11, 2026-12-15.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 603 | 0 | 122 | 76 | 0 | 15 | 10 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **incomplete** | 722 | 0 | 3 | 90 | 0 | 1 | 10 |
-| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **pass** | 257 | 0 | 78 | 40 | 0 | 12 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **pass** | 362 | 0 | 129 | 56 | 0 | 17 | 9 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 605 | 0 | 122 | 76 | 0 | 15 | 10 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **incomplete** | 724 | 0 | 3 | 90 | 0 | 1 | 10 |
+| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **pass** | 257 | 0 | 79 | 40 | 0 | 12 | 5 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **pass** | 362 | 0 | 130 | 56 | 0 | 17 | 9 |
 
 ### What peerdrop-cli did not show
 
@@ -70,8 +70,8 @@ Kit 1.0.0, rules 2.0-draft.1, contract `9a8325318ef2`. Commit `228cc7566c6d`, Wi
 | `route.pairs` | A session allows what both policies allow, for all 16 pairs | mandatory | **unsupported** | 0 of 16 | the `peerdrop` command does not show how it computes a `route` |
 | `answer.some_items` | The person can take some items and leave others | optional | **unsupported** | 0 of 1 | `peerdrop approve` takes an offer as a whole |
 | `manifest.digest` | snapshot_blake3 is the digest of the items in canonical order | optional, announced | **unsupported** | 0 of 2 | the `peerdrop` command does not show how it computes a `snapshot` |
-| `pause.items` | pause stops items and keeps what arrived. cancel can name items | optional, announced | **unsupported** | 26 of 27 | `peerdrop send` gives a digest only to a file that it sent before |
-| `ranges.bao` | Ranges of a file are checked against its digest before a byte is written | optional, announced | **unsupported** | 3 of 16 | `peerdrop send` gives a digest only to a file that it sent before |
+| `pause.items` | pause stops items and keeps what arrived. cancel can name items | optional, announced | **unsupported** | 27 of 28 | `peerdrop send` gives a digest only to a file that it sent before |
+| `ranges.bao` | Ranges of a file are checked against its digest before a byte is written | optional, announced | **unsupported** | 4 of 17 | `peerdrop send` gives a digest only to a file that it sent before |
 | `ranges.payload` | A range has the pre-order encoding with 16 KiB chunk groups, and ends where the range ends | optional, announced | **unsupported** | 9 of 11 | `peerdrop send` gives a digest only to a file that it sent before |
 | `identity.fingerprint` | A fingerprint that is shown is the one this document computes | mandatory | **unsupported** | 0 of 5 | the `peerdrop` command does not show how it computes a `fingerprint` |
 | `token.form` | A token is read exactly, and token_id comes from its secret | mandatory | **unsupported** | 0 of 9 | the `peerdrop` command does not show how it computes a `token` |
