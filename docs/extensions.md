@@ -30,6 +30,7 @@ A maintainer decides, and writes the reason in the pull request. "Not now" is a 
 | Experiment | State | What is missing |
 | --- | --- | --- |
 | `x-short-code`, `x-pake-pair` | Built in Rust and Python, off by default | An outside review of the cryptography |
-| `x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse` | Only the names are reserved | Everything |
+| `x-content-reuse` | Not needed on the wire: [§9.6](protocol/peerdrop-v2.md#96-reusing-what-a-peer-sent-before) reuses a copy with the messages that exist. Built in the Rust library, off by default. [Results](benchmarks/content-reuse.md) | A measurement on real networks (#34) that a hint on the wire would pay |
+| `x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-compress-zstd` | Only the names are reserved | Everything |
 
 Nothing has been promoted yet. An experiment does not hold up version 2.0.

@@ -709,7 +709,7 @@ The sender opens exactly one stream for each file that was accepted without `ran
 
 - `offset` is at most `size`. It may equal `size` if only the final check is missing. An `offset` above `0` is malformed for a `dir`, for a file without `size`, and with `"seekable": false`.
 - The receiver computes `prefix_blake3` from the bytes on its disk at that moment. A digest saved earlier does not show later damage. The one exception is a file it has saved, where it asks for a proof and not for bytes (§9.4).
-- It asks only with a partial file that came from this `peer_id`, `delivery_id` and item `id`, for the same target. Another peer's file would tell this one about it. It checks this with what it remembers of the delivery (§9.3). A partial file of a delivery that it forgot is not used.
+- It asks only with a partial file that came from this `peer_id`, `delivery_id` and item `id`, for the same target, or with a copy that §9.6 allows. Another peer's file would tell this one about it. It checks this with what it remembers of the delivery (§9.3). A partial file of a delivery that it forgot is not used.
 - The sender hashes the first `offset` bytes of its file. If the digests match, it sends from `offset`. If not, or if it does not support this, it sends from `0`. The receiver goes by the `offset` in the header: the one it asked for, or `0`, which means that it throws its partial file away.
 
 ### 7.3 Checking mode 0
@@ -1016,6 +1016,18 @@ Needs `delivery`. The file sender asks what became of a delivery. Asking changes
 
 `"unknown"` does not mean "never arrived". It is also the answer for a delivery that the asking peer did not send. If the delivery had a manifest, the answer comes in pages (§6.5).
 
+### 9.6 Reusing what a peer sent before
+
+A receiver MAY start a file with a copy of one that the **same** peer sent before, so that only what changed crosses the network. It needs no capability and no message: the receiver asks as it would for a partial file (§7.2, §7.4), and the sender cannot tell the copy from one. It is off unless the receiver's user turns it on. The name `x-content-reuse` stays reserved in case a measurement shows that a hint on the wire is needed (§11.1).
+
+What may be a copy is narrow, because each request shows the sender which parts the receiver holds:
+
+- A file that this `peer_id` sent into this same folder, at the path of the new item, and that got that path as its name. The receiver notes the digest of each such file when it saves it.
+- Only while the file still has the digest it noted. The receiver hashes the whole file, as it copies it to where the new item's partial file goes, before it asks for anything. A file that its person changed since, or that another peer or program wrote, is not used: the sender would learn what is in it.
+- Nothing else. The receiver opens no other file to look for one, so another peer's offer causes no work that it could time.
+
+The copy is checked like any partial file. With `bao_ranges` and an offered `blake3`, a part of the tree whose pair the receiver does not have counts if its bytes hash to what the pair above it says. A part that differs is asked for in ranges, or first by its last group, whose proof brings the pairs below. Without `blake3`, the copy is a partial file of mode 0: the sender sends from its end if the start is the same, or from `0`. Every byte that counts was checked against the new item's root. A copy that differs only costs what a whole file would.
+
 ## 10. Finding a peer
 
 ### 10.1 Links
@@ -1133,7 +1145,7 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.1 Reserved experiments
 
-`x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse`. They have no wire format yet. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse`. They have no wire format yet. `x-content-reuse` needs none for what §9.6 allows. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
