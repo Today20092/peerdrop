@@ -689,6 +689,14 @@ for name, message in [
     ("of_more_than_there_is", acked(0, 3)),
 ]:
     initiator(f"an_acknowledgement_{name}", "§6.5", TWO, page_of_two(0), message, BROKEN, NEITHER)
+# Only the ack of page 0 may jump (§6.5): a later one names the end of its page.
+THREE_PAGES = start(hello(PAGED, limits={"max_items_per_page": 1}), send=["a.txt", "big", "empty"])
+initiator(
+    "an_acknowledgement_of_a_later_page_that_jumps", "§6.5", THREE_PAGES,
+    hear("offer", transfer_id="$t", page_index=0, first_item=0, items="*"), acked(0, 1),
+    hear("offer", transfer_id="$t", page_index=1, first_item=1, items="*"), acked(1, 3),
+    BROKEN, {"report": {"items": {"a.txt": "not_delivered", "big": "not_delivered", "empty": "not_delivered"}}},
+)  # fmt: skip
 for name, message in [
     ("without_pages", yes()),
     ("of_other_items", part("accept", 0, 1, {"id": "$i"}, snapshot_blake3="00" * 32)),

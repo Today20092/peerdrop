@@ -512,7 +512,7 @@ opt(n) = 0x00 if the field is left out or null, else 0x01 || u64(n)
 }
 ```
 
-- `next_item` is how many items, from the first one, it holds now. Usually that is the end of this page.
+- `next_item` is how many items, from the first one, it holds now. For a later page it MUST be the end of this page. For page 0 it is the end of the page, or more when the receiver resumes a manifest (below). Any other `next_item`, or an ack that names another page, is malformed: the sender closes with code `1`.
 - The sender waits for each `manifest_ack`. Then it sends the page that holds item `next_item`, and skips any before it. At `next_item` = `total_items` there are no more pages, and the state is **Offered**.
 - `page_index` names the page in this attempt. After an ack that jumps ahead, the next page is not `page_index` + 1. Only the ack of page 0 may jump.
 - **Resuming a manifest:** a receiver that holds items of the same `peer_id`, `delivery_id`, `snapshot_blake3` and `total_items` from an attempt that broke off MAY answer page 0 with a larger `next_item`. A page may then start before `next_item`, also because the page size changed; the receiver passes over the items it has. The manifest is still checked against the digest as a whole.

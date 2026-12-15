@@ -2625,6 +2625,16 @@
    {"on": "a", "say": {"type": "manifest_ack", "transfer_id": "$t", "page_index": 0, "next_item": 3}},
    {"on": "a", "closed": 1},
    {"report": {"items": {"a.txt": "not_delivered", "big": "not_delivered"}}}]},
+  {"name": "an_acknowledgement_of_a_later_page_that_jumps", "role": "initiator", "rule": "§6.5", "setup": {"files": {"a.txt": {"text": "hello"}, "big": {"pattern": 300000}, "empty": {"text": ""}}}, "steps": [
+   {"start": {"send": ["a.txt", "big", "empty"]}},
+   {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto"}},
+   {"on": "a", "say": {"type": "hello", "protocol": 2, "capabilities": ["paged_manifest"], "limits": {"max_control_bytes": 65536, "max_list_bytes": 2097152, "max_items_per_page": 1, "max_total_items": 10000, "max_concurrent_streams": 4, "max_path_bytes": 1024}, "route_policy": "auto"}},
+   {"on": "a", "hear": {"type": "offer", "transfer_id": "$t", "page_index": 0, "first_item": 0, "items": "*"}},
+   {"on": "a", "say": {"type": "manifest_ack", "transfer_id": "$t", "page_index": 0, "next_item": 1}},
+   {"on": "a", "hear": {"type": "offer", "transfer_id": "$t", "page_index": 1, "first_item": 1, "items": "*"}},
+   {"on": "a", "say": {"type": "manifest_ack", "transfer_id": "$t", "page_index": 1, "next_item": 3}},
+   {"on": "a", "closed": 1},
+   {"report": {"items": {"a.txt": "not_delivered", "big": "not_delivered", "empty": "not_delivered"}}}]},
   {"name": "an_accept_without_pages", "role": "initiator", "rule": "§6.5", "setup": {"files": {"a.txt": {"text": "hello"}, "big": {"pattern": 300000}, "empty": {"text": ""}}}, "steps": [
    {"start": {"send": ["a.txt", "big"]}},
    {"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto"}},
