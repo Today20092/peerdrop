@@ -1,5 +1,9 @@
 {
-  "loopback": null,
+  "loopback": {
+    "startup_p95_us": 1.1,
+    "bytes_per_s_median": 0.2,
+    "controls": 4
+  },
   "lan": null,
   "wan": null
 }
