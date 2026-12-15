@@ -314,21 +314,21 @@ def test_strangers_from_elsewhere_stay_out(tmp_path, monkeypatch):
         host.peer.contacts_only = False
         host.peer.trust.pin(paired.peer.id, [], "paired")
         secret = host.peer.issue("push", host.home / "in" / "by-token")
-        monkeypatch.setattr(route, "kind", lambda *_: "other_direct")
-        monkeypatch.setattr(peer_module, "LOCAL_PATH", 0.5)
 
         async def ends(who, link):
             out = await push(who.peer, link, text="hi")
             return out.get("declined") or out["items"][0]["status"]
 
-        assert await ends(paired, host.link) == "saved"
-        assert await ends(holder, secret) == "saved"
-        asked = len(host.asked)
-        assert await ends(stranger, host.link) == "unauthorized"
-        assert (await stranger.peer.push(host.link, [], text="hi"))["declined"] == "unauthorized"
-        assert await probe(stranger.peer, host.link) is None
-        assert len(host.asked) == asked
-        monkeypatch.undo()
+        with monkeypatch.context() as away:  # `undo` would also undo what conftest.py patches
+            away.setattr(route, "kind", lambda *_: "other_direct")
+            away.setattr(peer_module, "LOCAL_PATH", 0.5)
+            assert await ends(paired, host.link) == "saved"
+            assert await ends(holder, secret) == "saved"
+            asked = len(host.asked)
+            assert await ends(stranger, host.link) == "unauthorized"
+            assert (await stranger.peer.push(host.link, [], text="hi"))["declined"] == "unauthorized"
+            assert await probe(stranger.peer, host.link) is None
+            assert len(host.asked) == asked
         assert await ends(stranger, host.link) == "saved"
         for device in (host, paired, holder, stranger):
             await device.stop()

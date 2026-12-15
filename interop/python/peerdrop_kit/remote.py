@@ -120,6 +120,7 @@ class AdapterRun(Run):
         self.questions, self.answering, self.refused = [], set(), False
         self.deliveries, self.retry = set(), False  # what was offered, and whether it is offered again
         self.folders, self.restarted, self.flat = set(), False, False
+        self.here = None  # this PC's addresses
         self.trouble = asyncio.get_running_loop().create_future()
         self.log = folder.parent / f"{folder.name}.log"
 
@@ -200,15 +201,21 @@ class AdapterRun(Run):
             if message["type"] == "hello":
                 self.hello = message
             told = json.dumps(message)
-            if any(ip in told for ip in self.addresses()):
+            if any(ip in told for ip in await self.addresses()):
                 raise Mismatch("what a message tells", "no address of the transport", message)
         self.last = message
         return message
 
-    def addresses(self) -> set[str]:
+    async def addresses(self) -> set[str]:
         """The addresses of this PC, where the peer runs too, but for loopback. An initiator's `open`
-        names none, so the kit's own say where it is."""
-        found = {*self.where.get("addresses", ())}
+        names none, and the kit's own endpoints listen on loopback alone, so one on every address
+        says where this PC is."""
+        if self.here is None:
+            options = iroh.EndpointOptions(preset=iroh.preset_minimal(), relay_mode=iroh.RelayMode.disabled(), bind_addr="0.0.0.0:0")
+            everywhere = await iroh.Endpoint.bind(options)
+            self.here = everywhere.addr().direct_addresses()
+            await everywhere.close()
+        found = {*self.where.get("addresses", ()), *self.here}
         found |= {a for e in self.endpoints.values() for a in e.addr().direct_addresses()}
         ips = {a.rpartition(":")[0].strip("[]") for a in found}
         return {ip for ip in ips if not ip.startswith("127.") and ip not in ("", "::1")}
