@@ -70,14 +70,14 @@ Each JSON file has the [format of the kit's report](../schema/conformance-report
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `508756039b08`. Commit `b9af21e00074`, Windows 11, 2026-12-15.
+Kit 1.1.0, rules 2.0-draft.1, contract `fa1a55a8a8ba`. Commit `0eafef9555a2`, Windows 11, 2026-12-15.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 713 | 0 | 19 | 84 | 0 | 7 | 10 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **fail** | 731 | 1 | 0 | 90 | 1 | 0 | 10 |
-| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 258 | 1 | 79 | 39 | 1 | 12 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 364 | 1 | 130 | 55 | 1 | 17 | 9 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 717 | 0 | 22 | 84 | 0 | 7 | 10 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 739 | 0 | 0 | 91 | 0 | 0 | 10 |
+| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 259 | 1 | 83 | 39 | 1 | 12 | 5 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 130 | 55 | 1 | 17 | 9 |
 
 ### What peerdrop-cli did not show
 
@@ -87,21 +87,19 @@ Kit 1.1.0, rules 2.0-draft.1, contract `508756039b08`. Commit `b9af21e00074`, Wi
 | `answer.some_items` | The person can take some items and leave others | optional | **unsupported** | 0 of 1 | `peerdrop approve` takes an offer as a whole |
 | `pause.items` | pause stops items and keeps what arrived. cancel can name items | optional, announced | **unsupported** | 27 of 28 | `peerdrop send` gives a digest only to a file that it sent before |
 | `ranges.bao` | Ranges of a file are checked against its digest before a byte is written | optional, announced | **unsupported** | 4 of 17 | `peerdrop send` gives a digest only to a file that it sent before |
-| `ranges.payload` | A range has the pre-order encoding with 16 KiB chunk groups, and ends where the range ends | optional, announced | **unsupported** | 9 of 11 | `peerdrop send` gives a digest only to a file that it sent before |
+| `ranges.payload` | A range has the pre-order encoding with 16 KiB chunk groups, and ends where the range ends | optional, announced | **unsupported** | 9 of 14 | `peerdrop send` gives a digest only to a file that it sent before |
 | `recovery.forgotten` | A kept part is not used once its delivery is forgotten | optional | **unsupported** | 0 of 1 | the `peerdrop` command forgets a delivery only with time |
 | `delivery.check` | delivery_check is answered with the stored results, only for the peer that sent them | mandatory | **unsupported** | 5 of 6 | the `peerdrop` command forgets a delivery only with time |
 
 ### What peerdrop-py did not show
 
-| Rule | What it says | Level | Result | Checks passed | Why |
-| --- | --- | --- | --- | --- | --- |
-| `delivery.no_second_copy` | A retry of a delivery saves no second copy, a saved file is proved again, and a changed item is a conflict | mandatory | **fail** | 6 of 7 | `scenario.an_edited_file_never_gets_the_old_receipt` |
+Nothing, but for the rules below.
 
 ### What clean-room-sender did not show
 
 | Rule | What it says | Level | Result | Checks passed | Why |
 | --- | --- | --- | --- | --- | --- |
-| `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 40 of 41 | `malformed.initiator.progress_with_both_forms` |
+| `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 41 of 42 | `malformed.initiator.progress_with_both_forms` |
 
 It has no support for these optional capabilities, so their rules were not checked:
 
@@ -116,7 +114,7 @@ It has no support for these optional capabilities, so their rules were not check
 
 | Rule | What it says | Level | Result | Checks passed | Why |
 | --- | --- | --- | --- | --- | --- |
-| `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 46 of 47 | `malformed.acceptor.progress_with_both_forms` |
+| `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 47 of 48 | `malformed.acceptor.progress_with_both_forms` |
 
 It has no support for these optional capabilities, so their rules were not checked:
 

@@ -55,7 +55,7 @@
  ],
  "role": "minimal-receiver",
  "summary": {
-  "pass": 364,
+  "pass": 366,
   "fail": 1,
   "unsupported": 130
  },
@@ -73,18 +73,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "b9af21e000748023c03b0c617384aaad9f54a623"
+  "commit": "0eafef9555a2f9f61a4b39cf1da4ac895115b20e"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "508756039b081a496ecfa6185d706d189ef0886a92e7a7af94babb3313c0809a"
+  "contract_blake3": "fa1a55a8a8ba0039c8dd8d07c1035905f44b3823be3090d6d89ca89b0143b141"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T01:35:41Z"
+  "started": "2026-12-15T04:31:37Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -2071,6 +2071,11 @@
    "spec_section": "§4.1"
   },
   {
+   "test_id": "malformed.acceptor.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
    "test_id": "malformed.acceptor.an_offer_of_nothing",
    "status": "pass",
    "spec_section": "§3.3"
@@ -2287,6 +2292,11 @@
   },
   {
    "test_id": "hello.acceptor.an_unknown_device_kind_reads_as_other",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "hello.acceptor.labels_at_their_longest_and_an_unknown_device_kind",
    "status": "pass",
    "spec_section": "§4.1"
   },

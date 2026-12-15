@@ -30,9 +30,9 @@
  ],
  "role": "minimal-sender",
  "summary": {
-  "pass": 258,
+  "pass": 259,
   "fail": 1,
-  "unsupported": 79
+  "unsupported": 83
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -48,18 +48,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "b9af21e000748023c03b0c617384aaad9f54a623"
+  "commit": "0eafef9555a2f9f61a4b39cf1da4ac895115b20e"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "508756039b081a496ecfa6185d706d189ef0886a92e7a7af94babb3313c0809a"
+  "contract_blake3": "fa1a55a8a8ba0039c8dd8d07c1035905f44b3823be3090d6d89ca89b0143b141"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T01:34:47Z"
+  "started": "2026-12-15T04:30:45Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -799,6 +799,24 @@
    "reason": "the peer does not announce the capability that this is about"
   },
   {
+   "test_id": "scenario.a_range_file_that_went_out_in_another_order",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_file_with_a_range_that_failed",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_file_goes_on_in_a_retry",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
    "test_id": "scenario.the_receiver_pauses_one",
    "status": "unsupported",
    "spec_section": "§6.6",
@@ -896,6 +914,12 @@
   },
   {
    "test_id": "scenario.an_acknowledgement_of_more_than_there_is",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.an_acknowledgement_of_a_later_page_that_jumps",
    "status": "unsupported",
    "spec_section": "§6.5",
    "reason": "the peer does not announce the capability that this is about"
@@ -1494,6 +1518,11 @@
   },
   {
    "test_id": "malformed.initiator.a_label_over_256_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.initiator.a_device_kind_over_64_characters",
    "status": "pass",
    "spec_section": "§4.1"
   },

@@ -65,9 +65,9 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 713,
+  "pass": 717,
   "fail": 0,
-  "unsupported": 19
+  "unsupported": 22
  },
  "peer": {
   "name": "peerdrop",
@@ -88,18 +88,18 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "b9af21e000748023c03b0c617384aaad9f54a623"
+  "commit": "0eafef9555a2f9f61a4b39cf1da4ac895115b20e"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "508756039b081a496ecfa6185d706d189ef0886a92e7a7af94babb3313c0809a"
+  "contract_blake3": "fa1a55a8a8ba0039c8dd8d07c1035905f44b3823be3090d6d89ca89b0143b141"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T01:27:40Z"
+  "started": "2026-12-15T04:24:39Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -842,6 +842,24 @@
    "test_id": "scenario.a_range_request_before_the_answer",
    "status": "unsupported",
    "spec_section": "§7.4",
+   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
+  },
+  {
+   "test_id": "scenario.a_range_file_that_went_out_in_another_order",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
+  },
+  {
+   "test_id": "scenario.a_range_file_with_a_range_that_failed",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
+  },
+  {
+   "test_id": "scenario.a_range_file_goes_on_in_a_retry",
+   "status": "unsupported",
+   "spec_section": "§6.8",
    "reason": "`peerdrop send` gives a digest only to a file that it sent before"
   },
   {
@@ -1977,6 +1995,11 @@
    "spec_section": "§6.5"
   },
   {
+   "test_id": "scenario.an_acknowledgement_of_a_later_page_that_jumps",
+   "status": "pass",
+   "spec_section": "§6.5"
+  },
+  {
    "test_id": "scenario.an_accept_without_pages",
    "status": "pass",
    "spec_section": "§6.5"
@@ -2492,6 +2515,16 @@
    "spec_section": "§4.1"
   },
   {
+   "test_id": "malformed.acceptor.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.initiator.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
    "test_id": "malformed.acceptor.an_offer_of_nothing",
    "status": "pass",
    "spec_section": "§3.3"
@@ -2893,6 +2926,11 @@
   },
   {
    "test_id": "hello.acceptor.an_unknown_device_kind_reads_as_other",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "hello.acceptor.labels_at_their_longest_and_an_unknown_device_kind",
    "status": "pass",
    "spec_section": "§4.1"
   },

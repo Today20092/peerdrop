@@ -1,6 +1,6 @@
 {
  "report_version": 1,
- "verdict": "fail",
+ "verdict": "pass",
  "by_hand": [
   {
    "id": "route.fail_closed",
@@ -65,8 +65,8 @@
  ],
  "role": "full-peer",
  "summary": {
-  "pass": 731,
-  "fail": 1,
+  "pass": 739,
+  "fail": 0,
   "unsupported": 0
  },
  "peer": {
@@ -86,18 +86,18 @@
    "python",
    "interop/python/adapters/python_peer.py"
   ],
-  "commit": "b9af21e000748023c03b0c617384aaad9f54a623"
+  "commit": "0eafef9555a2f9f61a4b39cf1da4ac895115b20e"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "508756039b081a496ecfa6185d706d189ef0886a92e7a7af94babb3313c0809a"
+  "contract_blake3": "fa1a55a8a8ba0039c8dd8d07c1035905f44b3823be3090d6d89ca89b0143b141"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T01:31:03Z"
+  "started": "2026-12-15T04:27:47Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -685,7 +685,7 @@
    "id": "delivery.no_second_copy",
    "spec_section": "§9.4",
    "level": "mandatory",
-   "status": "fail"
+   "status": "pass"
   },
   {
    "id": "delivery.one_at_a_time",
@@ -733,15 +733,6 @@
   }
  ],
  "checks": [
-  {
-   "test_id": "scenario.an_edited_file_never_gets_the_old_receipt",
-   "status": "fail",
-   "spec_section": "§9.4",
-   "reason": "the peer did not do what the check expects",
-   "expected": "run next_command to see it",
-   "actual": "run next_command to see it",
-   "next_command": "uv run --frozen --project interop/python python interop/python/kit.py --role full-peer --only scenario.an_edited_file_never_gets_the_old_receipt -- python interop/python/adapters/python_peer.py"
-  },
   {
    "test_id": "scenario.a_file_arrives",
    "status": "pass",
@@ -1009,6 +1000,11 @@
   },
   {
    "test_id": "scenario.a_saved_file_is_proved_by_sending_it_all",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.an_edited_file_never_gets_the_old_receipt",
    "status": "pass",
    "spec_section": "§9.4"
   },
@@ -1563,6 +1559,21 @@
    "spec_section": "§7.4"
   },
   {
+   "test_id": "scenario.a_range_file_that_went_out_in_another_order",
+   "status": "pass",
+   "spec_section": "§6.8"
+  },
+  {
+   "test_id": "scenario.a_range_file_with_a_range_that_failed",
+   "status": "pass",
+   "spec_section": "§6.8"
+  },
+  {
+   "test_id": "scenario.a_range_file_goes_on_in_a_retry",
+   "status": "pass",
+   "spec_section": "§6.8"
+  },
+  {
    "test_id": "scenario.one_is_paused_one_cancelled_and_one_saved",
    "status": "pass",
    "spec_section": "§6.7"
@@ -1944,6 +1955,11 @@
   },
   {
    "test_id": "scenario.an_acknowledgement_of_more_than_there_is",
+   "status": "pass",
+   "spec_section": "§6.5"
+  },
+  {
+   "test_id": "scenario.an_acknowledgement_of_a_later_page_that_jumps",
    "status": "pass",
    "spec_section": "§6.5"
   },
@@ -2468,6 +2484,16 @@
    "spec_section": "§4.1"
   },
   {
+   "test_id": "malformed.acceptor.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.initiator.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
    "test_id": "malformed.acceptor.an_offer_of_nothing",
    "status": "pass",
    "spec_section": "§3.3"
@@ -2869,6 +2895,11 @@
   },
   {
    "test_id": "hello.acceptor.an_unknown_device_kind_reads_as_other",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "hello.acceptor.labels_at_their_longest_and_an_unknown_device_kind",
    "status": "pass",
    "spec_section": "§4.1"
   },
