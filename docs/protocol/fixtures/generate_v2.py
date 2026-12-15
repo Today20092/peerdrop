@@ -1375,6 +1375,8 @@ loud = b"hello" + b"!" * 200
 good_frame = zstd(raw(b"hello"), rle(b"!", 200, last=True), size=len(loud))
 # 256 MiB of zeros in 2,048 RLE blocks: 8 KiB on the wire.
 BOMB_BLOCKS = 2048
+# A frame that holds nothing for the file (RFC 8878 §3.1.2), with 4 bytes of its own.
+skippable = b"\x50\x2a\x4d\x18" + struct.pack("<I", 4) + b"skip"
 bomb = zstd(*(rle(b"\0", 128 * KIB, last=n == BOMB_BLOCKS - 1) for n in range(BOMB_BLOCKS)), window_log=17)
 FILES["compress-v2.json"] = {
     "about": "Compression (§11.4), an experiment that is off unless a person turns it on. Streams with mode 0 and flag 1, from the first byte to FIN, for item 1 of `transfer_id`, between peers that both list `x-compress-zstd`. The receiver asked for `accepted_offset`, and the file is `whole_hex`. The frames are written by hand with raw and RLE blocks: a receiver must take any valid frame within the rules, whoever made it. `bomb_bytes` is how much the zip bomb would make: a receiver fails it at once and never holds that much. `bad_headers` are a protocol error even with the capability: the connection closes with code 1.",
@@ -1395,6 +1397,9 @@ FILES["compress-v2.json"] = {
         packed("one byte less than offered", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 199, last=True), size=204)),
         packed("a frame that says it holds a terabyte", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), size=2**40)),
         packed("a window over 8 MiB", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=24)),
+        packed("the magic of a legacy frame (v0.7)", loud, "not_received", frame=b"\x27\xb5\x2f\xfd" + good_frame[4:]),
+        packed("a skippable frame alone", b"", "not_received", frame=skippable),
+        packed("a skippable frame before the frame", loud, "not_received", frame=skippable + good_frame),
         packed("a frame that needs a dictionary", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), size=len(loud), dictionary=7)),
         packed("a second frame after the first", loud, "not_received", frame=good_frame + zstd(raw(b"", last=True), size=0)),
         packed("a reserved block type", loud, "not_received", frame=good_frame[:-4] + struct.pack("<I", 200 << 3 | 3 << 1 | 1)[:3] + b"!"),

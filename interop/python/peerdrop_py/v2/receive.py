@@ -883,6 +883,9 @@ class Serving:
         finally:
             if reason is None:  # cancelled
                 await stop(stream)
+            if header.zstd:  # a few bytes of it can make most of the file (§11.4); once saved it is gone
+                with suppress(OSError):
+                    partial.unlink(missing_ok=True)
         await stop(stream)
         if reason == "not_received":
             # The reset of a stream can overtake the word that says why, which ends this work.

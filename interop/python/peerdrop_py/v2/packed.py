@@ -15,6 +15,9 @@ WINDOW_LOG = 23  # at most 8 MiB
 PIECE = 128 * 1024  # the most one step unpacks
 SAMPLE = 256 * 1024  # how much of a file's start shows whether it shrinks
 LEVEL = 3
+# The first bytes of a Zstandard frame. Others, such as a legacy or a skippable frame, never reach
+# the decoder: an old frame skips the window limit.
+MAGIC = b"\x28\xb5\x2f\xfd"
 # Names of files that are packed already.
 PACKED = {
     "7z", "apk", "avif", "br", "bz2", "dmg", "docx", "epub", "flac", "gif", "gz", "heic", "jar",
@@ -52,9 +55,14 @@ async def unpack(read, body_len: int, hasher, write) -> bytes:
     `body_len` fails at the first byte over, not at its end."""
     unpacker = zstd.ZstdDecompressor(options={zstd.DecompressionParameter.window_log_max: WINDOW_LOG})
     left = body_len
+    head = b""
+    while len(head) < len(MAGIC) and (data := await read(CHUNK)):
+        head += data
+    if not head.startswith(MAGIC):
+        raise ItemFailed("not_received")
     try:
         while not unpacker.eof:
-            data = await read(CHUNK)
+            data, head = head or await read(CHUNK), b""
             if not data:
                 raise ItemFailed("not_received")  # the stream ends inside the frame
             while True:

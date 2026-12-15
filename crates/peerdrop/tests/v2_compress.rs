@@ -11,7 +11,7 @@ mod process;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
-use common::{Receiver, SOON, node, noise};
+use common::{Receiver, SOON, node, noise, partials};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::Mode;
 use peerdrop::v2::capability::X_COMPRESS_ZSTD;
@@ -47,7 +47,7 @@ async fn packing(on: bool) -> Receiver {
 
 /// A v2 peer that writes its own messages and streams.
 struct Raw {
-    _node: Node,
+    node: Node,
     conn: Connection,
     send: SendStream,
     recv: RecvStream,
@@ -56,8 +56,12 @@ struct Raw {
 
 impl Raw {
     async fn dial(receiver: &Receiver, capabilities: &[&str]) -> Self {
+        Self::from(node(None).await, receiver, capabilities).await
+    }
+
+    /// From `node`, which a receiver may know from an earlier attempt.
+    async fn from(node: Node, receiver: &Receiver, capabilities: &[&str]) -> Self {
         let link = receiver.link(Mode::Push, None).await;
-        let node = node(None).await;
         let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
         for ip in &link.addrs {
             addr = addr.with_ip_addr(*ip);
@@ -65,7 +69,7 @@ impl Raw {
         let conn = node.endpoint().connect(addr, v2::ALPN).await.unwrap();
         let (send, recv) = conn.open_bi().await.unwrap();
         let mut raw = Self {
-            _node: node,
+            node,
             conn,
             send,
             recv,
@@ -98,7 +102,8 @@ impl Raw {
     }
 
     /// Offers item `1` of `size` bytes, and sends `stream` once it is taken.
-    async fn offer_and_stream(&mut self, transfer: &str, size: u64, stream: &[u8]) {
+    /// Returns the offset the receiver asked for.
+    async fn offer_and_stream(&mut self, transfer: &str, size: u64, stream: &[u8]) -> u64 {
         let item = v2::Item {
             id: "1".into(),
             kind: v2::ItemKind::File,
@@ -111,11 +116,19 @@ impl Raw {
         };
         let offer = Offer::new(transfer.into(), Some("d".into()), vec![item]);
         self.say(&Message::Offer(offer)).await;
-        assert!(matches!(self.hear().await, Some(Message::Accept(_))));
+        // A receiver that hashes what it holds tells how far it is first.
+        let accept = loop {
+            match self.hear().await {
+                Some(Message::Accept(accept)) => break accept,
+                Some(Message::Progress(_)) => {}
+                other => panic!("not accepted: {other:?}"),
+            }
+        };
         let mut out = self.conn.open_uni().await.unwrap();
         // The receiver may stop it before all of it is there.
         let _ = out.write_all(stream).await;
         let _ = out.finish();
+        accept.items[0].offset.unwrap_or(0)
     }
 
     async fn complete(&mut self) -> Complete {
@@ -154,15 +167,36 @@ async fn the_packed_streams_of_the_vectors() {
     let transfer = all["transfer_id"].as_str().unwrap();
     let receiver = packing(true).await;
     for case in all["cases"].as_array().unwrap() {
-        // Only for a receiver that asks for the rest of a file.
-        if case["accepted_offset"].as_u64().unwrap() > 0 {
-            continue;
-        }
         let name = case["name"].as_str().unwrap();
-        let mut raw = Raw::dial(&receiver, &[X_COMPRESS_ZSTD]).await;
         let size = case["offered_size"].as_u64().unwrap();
-        raw.offer_and_stream(transfer, size, &hex(&case["stream_hex"]))
+        let asked = case["accepted_offset"].as_u64().unwrap();
+        let mut sender = node(None).await;
+        if asked > 0 {
+            // A plain first attempt that ends short leaves the part this case
+            // goes on from, less the 32 bytes held back as a trailer.
+            let mut first = Raw::from(sender, &receiver, &[X_COMPRESS_ZSTD]).await;
+            let header = v2::DataHeader {
+                mode: v2::Mode::Whole,
+                zstd: false,
+                transfer_id: "first".into(),
+                item_id: "1".into(),
+                offset: 0,
+                body_len: Some(size),
+            };
+            let part = &hex(&case["whole_hex"])[..asked as usize + 32];
+            let stream = [&header.encode()[..], part].concat();
+            first
+                .offer_and_stream(&header.transfer_id, size, &stream)
+                .await;
+            assert_eq!(result_of(&first.complete().await), "not_received");
+            first.conn.close(0u32.into(), b"");
+            sender = first.node;
+        }
+        let mut raw = Raw::from(sender, &receiver, &[X_COMPRESS_ZSTD]).await;
+        let offset = raw
+            .offer_and_stream(transfer, size, &hex(&case["stream_hex"]))
             .await;
+        assert_eq!(offset, asked, "{name}");
         let complete = raw.complete().await;
         assert_eq!(result_of(&complete), case["result"], "{name}");
         if case["result"] == "saved" {
@@ -199,6 +233,33 @@ async fn a_packed_stream_needs_both_peers_to_list_it() {
             .await;
         assert_eq!(raw.closed().await, 1, "receiver on: {on}");
     }
+}
+
+#[tokio::test]
+async fn a_packed_stream_cut_short_leaves_nothing_on_disk() {
+    let receiver = packing(true).await;
+    let mut raw = Raw::dial(&receiver, &[X_COMPRESS_ZSTD]).await;
+    let size = 8 << 20;
+    let header = v2::DataHeader {
+        mode: v2::Mode::Whole,
+        zstd: true,
+        transfer_id: "t".into(),
+        item_id: "1".into(),
+        offset: 0,
+        body_len: Some(size),
+    };
+    // 8 MiB of zeros from 262 bytes, and the frame never ends.
+    let mut stream = header.encode();
+    let frame = bomb(64);
+    stream.extend_from_slice(&frame[..frame.len() - 4]);
+    raw.offer_and_stream("t", size, &stream).await;
+    assert_eq!(result_of(&raw.complete().await), "not_received");
+    let left = partials(&receiver.home().join("inbox"));
+    assert!(left.is_empty(), "{left:?}");
+    // The next attempt starts from 0.
+    raw.conn.close(0u32.into(), b"");
+    let mut again = Raw::from(raw.node, &receiver, &[X_COMPRESS_ZSTD]).await;
+    assert_eq!(again.offer_and_stream("t2", size, &[]).await, 0);
 }
 
 /// A frame of RLE blocks that would make `blocks` times 128 KiB of zeros.

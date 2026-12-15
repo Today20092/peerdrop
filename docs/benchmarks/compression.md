@@ -6,21 +6,22 @@
 
 - **One file, one frame.** A packed stream is a mode 0 stream with `flags` `1`. `body_len` is the exact number of file bytes, and the BLAKE3 digest is of the file's own bytes. Packing never spans two files, and ranges are never packed.
 - **The sender decides.** It packs at level 3 and only when both peers list the capability. It sends a file as it is when the file has a known packed type (`.zip`, `.jpg`, `.mp4`, `.zst` and others), or when its first 256 KiB do not shrink by an eighth at level 1.
-- **The receiver is bounded.** It refuses a window over 8 MiB or a dictionary. It unpacks 128 KiB at most per step and counts each piece before it writes it. The first byte over `body_len` stops the stream and the result is `not_received`.
+- **The receiver is bounded.** It refuses a body that does not start with the magic of a Zstandard frame, before its decoder sees a byte, so a legacy frame never skips the window limit. It refuses a window over 8 MiB or a dictionary. It unpacks 128 KiB at most per step and counts each piece before it writes it. The first byte over `body_len` stops the stream and the result is `not_received`. It keeps nothing of a packed stream that did not end whole, so a few bytes cannot leave a large part on disk.
 - **Both peers.** Rust uses the `zstd` crate without its legacy formats, and not in the browser build. Python uses `compression.zstd`, which came with Python 3.14. An older Python does not list the capability, because the experiment does not justify a new dependency.
 
 ## Security tests
 
-[`compress-v2.json`](../protocol/fixtures/compress-v2.json) has packed streams and the results that a receiver must give. Its frames are written by hand from RFC 8878 with raw and RLE blocks, so no zstd version can change them. The Rust receiver gets each stream over loopback (`crates/peerdrop/tests/v2_compress.rs`). The Python one reads it through its body reader (`interop/python/tests/test_v2_compress.py`). Both give every result in the file:
+[`compress-v2.json`](../protocol/fixtures/compress-v2.json) has packed streams and the results that a receiver must give. Its frames are written by hand from RFC 8878 with raw and RLE blocks, so no zstd version can change them. The Rust receiver gets each stream over loopback (`crates/peerdrop/tests/v2_compress.rs`). The Python one reads it through its body reader, and a test sends packed streams through its real receiver (`interop/python/tests/test_v2_compress.py`). Both give every result in the file:
 
 | Case | Result |
 | --- | --- |
 | A zip bomb: 256 MiB from 8 KiB, offered as 205 bytes | `not_received` |
 | One byte more, or one byte less, than offered | `not_received` |
 | A frame that claims 1 TiB, a window of 16 MiB, a dictionary | `not_received`, before anything is reserved |
+| A frame of zstd 0.7, a skippable frame alone or before the frame | `not_received`, before the decoder sees a byte |
 | A second frame, a reserved block type, no frame, a frame cut short, a byte after the digest | `not_received` |
 | A changed byte, or the digest of the packed bytes in place of the file's | `hash_mismatch` |
-| A window of exactly 8 MiB, no size in the frame, an empty file, the rest of a file | `saved` |
+| A window of exactly 8 MiB, no size in the frame, an empty file, the rest of a file | `saved`; the rest of a file over loopback too |
 | Flag 1 with an unknown length or in mode 1, flags 2 and 3, flag 1 without both peers listing it | Protocol error, code 1 |
 
 A test in each implementation builds a 4 GiB bomb (128 KiB on the wire) offered as 5 bytes:

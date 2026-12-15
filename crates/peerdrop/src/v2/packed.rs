@@ -11,6 +11,9 @@ const WINDOW_LOG: u32 = 23;
 /// this many bytes of the end of the file.
 const PIECE: usize = 128 * 1024;
 const LEVEL: i32 = 3;
+/// The first bytes of a Zstandard frame. Others, such as a legacy or a
+/// skippable frame, never reach the decoder: an old frame skips the window limit.
+const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 /// How much of a file's start is packed to see whether the file shrinks.
 pub(crate) const SAMPLE: usize = 256 * 1024;
 /// Names of files that are packed already.
@@ -61,6 +64,8 @@ pub(crate) struct Bad;
 pub(crate) struct Unpack {
     decoder: Decoder<'static>,
     done: bool,
+    /// How many bytes of `MAGIC` arrived.
+    magic: usize,
 }
 
 impl Unpack {
@@ -72,6 +77,7 @@ impl Unpack {
         Ok(Self {
             decoder,
             done: false,
+            magic: 0,
         })
     }
 
@@ -80,6 +86,11 @@ impl Unpack {
     /// of the frame are `Bad`.
     pub(crate) fn next(&mut self, input: &[u8], used: &mut usize) -> Result<Option<Vec<u8>>, Bad> {
         let rest = &input[*used..];
+        let seen = rest.len().min(MAGIC.len() - self.magic);
+        if rest[..seen] != MAGIC[self.magic..self.magic + seen] {
+            return Err(Bad);
+        }
+        self.magic += seen;
         if self.done {
             return if rest.is_empty() { Ok(None) } else { Err(Bad) };
         }
@@ -151,5 +162,21 @@ mod tests {
         let mut two = zstd::bulk::compress(b"one", 1).unwrap();
         two.extend(zstd::bulk::compress(b"two", 1).unwrap());
         assert!(unpack(&two).is_err());
+    }
+
+    #[test]
+    fn the_magic_is_checked_when_it_comes_a_byte_at_a_time() {
+        let frame = zstd::bulk::compress(b"one", 1).unwrap();
+        let mut legacy = frame.clone();
+        legacy[0] = 0x27;
+        for (frame, good) in [(frame, true), (legacy, false)] {
+            let mut unpack = Unpack::new().unwrap();
+            let byte_at_a_time = (1..=frame.len()).try_for_each(|end| {
+                let mut used = end - 1;
+                while unpack.next(&frame[..end], &mut used)?.is_some() {}
+                Ok::<_, Bad>(())
+            });
+            assert_eq!(byte_at_a_time.is_ok() && unpack.done(), good);
+        }
     }
 }

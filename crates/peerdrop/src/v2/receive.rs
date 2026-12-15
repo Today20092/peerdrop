@@ -616,6 +616,7 @@ async fn receive_file(
         meter.add(len);
         board.moved(&item.id, here.fetch_add(len, Relaxed) + len);
     };
+    let packed = unpack.is_some();
     let mut body = Body::new(&mut *writer, hasher, body_len, &moved);
     if let Some(unpack) = unpack {
         body = body.unpacked(unpack);
@@ -639,7 +640,8 @@ async fn receive_file(
         }
         // A pipe can't be read again from inside.
         Err(cut @ (Cut::Stopped | Cut::Short)) => {
-            if item.size.is_some() {
+            // A few bytes of a packed stream can make most of the file (§11.4).
+            if item.size.is_some() && !packed {
                 writer.keep().await;
             } else {
                 writer.discard().await;

@@ -1275,20 +1275,24 @@ header | one Zstandard frame | BLAKE3 of the whole file, 32 bytes | end of strea
 - The digest is of the file's own bytes, as in §7.2, never of the packed ones. A receiver checks it as §7.3 says.
 - One stream holds one frame, and a frame holds the bytes of one file. Nothing is packed across files, and ranges (mode 1) are never packed.
 - The frame needs no dictionary, and its window is at most 8 MiB (`window_log` 23 or less). A checksum in the frame is allowed and adds nothing.
+- The body starts with the 4 bytes of a Zstandard frame, `28 B5 2F FD`. A receiver checks them before it gives a byte to its decoder. Skippable frames and the formats of zstd before 1.0 are never sent: some libraries still read the old formats, and those skip the window limit.
 - `flags` `1` in mode 1, with an unknown `body_len`, or between peers that did not both list `x-compress-zstd`, and any other value of `flags`, are a bad header (§7.1).
 
 **Unpacking with bounded memory.** A receiver unpacks as the bytes arrive, never more than a fixed amount at a time, and counts what it unpacked before it writes it. It never holds a whole file or a whole frame. It MUST refuse a window over 8 MiB before it reserves one. Its memory is then the window, its buffers and nothing that depends on the file. The item is `"not_received"`, and the receiver stops the stream with code `0` at once, when:
 
 - the frame unpacks to one byte more than `body_len`: a small frame can claim to make far more, and the receiver stops at that byte, not at the end;
+- the body does not start with `28 B5 2F FD`;
 - the frame asks for a dictionary or a larger window, or is not valid Zstandard;
 - the frame ends with fewer than `body_len` bytes, or the stream ends inside it;
 - anything but the 32 bytes of the digest follows the frame, also a second frame.
 
-Partial bytes of a packed stream count as any other (§7.2): the next attempt may ask for the rest with `offset`.
+A receiver keeps no part of a packed stream that did not end whole, however it ended: a few bytes of RLE can make most of a large file, so a stream cut short would fill the disk for nothing. It deletes what that stream wrote, and the next attempt of the file starts from `0`. A part kept from a plain stream may still be finished by a packed rest, with `offset` as in §7.2.
 
 **What to pack.** The sender decides per file. It SHOULD send files that do not shrink as plain mode 0 streams: files whose name says they are packed already (such as `.zip`, `.jpg`, `.mp4`, `.zst`), and files whose first bytes do not shrink by an eighth. The Rust peer packs the first 256 KiB at level 1 to see. A peer MAY never pack and still list `x-compress-zstd`, to unpack what it receives.
 
-**Vectors.** [`compress-v2.json`](fixtures/compress-v2.json) holds packed streams and their results, built by hand with raw and RLE blocks: a zip bomb of 256 MiB in 8 KiB, the window at and over 8 MiB, a dictionary, a second frame, a frame that is cut, and bad headers.
+**What the size tells.** As with any compression, how small a file packs says something of its content. Each frame holds one file only, and no token, code or control message is ever packed. The risk that is left is a secret and text that an attacker wrote in the same file, where the packed size can tell whether a guess matches the secret.
+
+**Vectors.** [`compress-v2.json`](fixtures/compress-v2.json) holds packed streams and their results, built by hand with raw and RLE blocks: a zip bomb of 256 MiB in 8 KiB, the window at and over 8 MiB, a dictionary, a second frame, a frame that is cut, a frame of zstd 0.7, skippable frames, and bad headers.
 
 ## 12. Vectors
 

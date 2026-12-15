@@ -5,12 +5,13 @@ import json
 import os
 import struct
 import tracemalloc
+from types import SimpleNamespace
 
 import pytest
 from blake3 import blake3
 from peerdrop_py import rules
 from peerdrop_py.rules import ItemFailed, Malformed
-from peerdrop_py.v2 import capability, hello, packed
+from peerdrop_py.v2 import capability, hello, packed, send
 from peerdrop_py.v2.data import read_header
 from test_fixtures import FOLDER, cases
 from test_peer import run
@@ -108,3 +109,47 @@ def test_files_arrive_whole(tmp_path, monkeypatch, on):
 
     run(go())
     assert packs == ([3 << 20] if all(on) else [])
+
+
+@needs_zstd
+def test_packed_streams_through_the_receiver(tmp_path, monkeypatch):
+    """The receiver goes on from a part with a packed rest, keeps nothing of a packed stream cut
+    short, and refuses one without `x-compress-zstd`."""
+    data = text(1 << 20)
+    inbox = tmp_path / "in"
+
+    async def go():
+        async with Devices(tmp_path) as d:
+            path = tmp_path / "src" / "log.txt"
+            path.write_bytes(data)
+            d.a.compress = True
+
+            async def short(self, stream, *_):
+                await stream.write_all(data[:100_000])
+                raise OSError("cut")
+
+            with monkeypatch.context() as m:
+                m.setattr(send.Sending, "_send_body", short)  # a plain first attempt, cut short
+                out = await send.push(d.b, d.link, [path], delivery="rest")
+            assert out["items"][0]["status"] != "saved"
+            d.b.compress = True
+            out = await send.push(d.b, d.link, [path], delivery="rest")
+            assert out["items"][0]["status"] == "saved" and out["resumed"] == {"1": 100_000}
+            assert (inbox / "log.txt").read_bytes() == data
+            (inbox / "log.txt").unlink()
+
+            with monkeypatch.context() as m:
+                m.setattr(packed.Pack, "end", lambda self: b"")  # the frame never ends
+                out = await send.push(d.b, d.link, [path], delivery="cut")
+            assert out["items"][0]["status"] != "saved"
+            assert not [p for p in inbox.rglob("*") if p.is_file()]
+
+            d.a.compress = False
+            with monkeypatch.context() as m:
+                # The sender packs as if both had listed it.
+                m.setattr(send, "capability", SimpleNamespace(X_COMPRESS_ZSTD=capability.ours()[0]))
+                out = await send.push(d.b, d.link, [path], delivery="unlisted")
+            assert out["items"][0]["status"] != "saved"
+            assert not (inbox / "log.txt").exists()
+
+    run(go())
