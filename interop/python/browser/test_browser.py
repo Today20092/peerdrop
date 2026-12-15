@@ -10,6 +10,7 @@ but for Chromium.
 import asyncio
 import json
 import os
+import shutil
 import subprocess
 import sys
 from contextlib import asynccontextmanager
@@ -180,6 +181,66 @@ def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, 
 
             await reload(peer)
             assert await peer.files() == {"folder/big.bin": content(BIG)}
+            assert await peer.call("unfinished") == {"files": 0, "bytes": 0}
+
+    asyncio.run(go())
+
+
+KEEP = "  async keep(name, about) {\n"
+KEPT = "      this.#log.change({ file: exact, to: file });\n"
+# The worker says so, and goes no further: as a page that is closed there.
+STOP = '    postMessage({ event: "boundary" });\n    await new Promise(() => {});\n'
+
+
+def stopping(site, to, at):
+    """The same page, but its store stops at `at` the first time a file gets its name."""
+    shutil.copytree(site, to)
+    opfs = (to / "opfs.js").read_text(encoding="utf-8")
+    assert opfs.count(at) == 1
+    (to / "opfs.js").write_text(opfs.replace(at, at + STOP if at == KEEP else at + STOP.replace("    ", "      ")), encoding="utf-8")
+    return to
+
+
+@browsers()
+@pytest.mark.parametrize("boundary", ("before_the_name", "after_the_name", "after_the_result"))
+def test_a_save_that_was_interrupted_is_not_saved_twice(kind, boundary, site, relay, tmp_path):
+    """A reload at each step of giving a file its name, then the sender tries again."""
+    at = {"before_the_name": KEEP, "after_the_name": KEPT}.get(boundary)
+    page = stopping(site, tmp_path / "site", at) if at else site
+    item = file() | {"blake3": rules.blake3(b"hello").hexdigest()}
+
+    async def go():
+        async with opened(kind, page, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            await sender.hello()
+            await sender.asks(item, delivery_id="d1")
+            await sender.play(stream())
+            if at:
+                await peer.until(lambda e: e["event"] == "boundary")
+                (tmp_path / "site" / "opfs.js").write_bytes((site / "opfs.js").read_bytes())
+            else:
+                await sender.play(hear("complete", items=[{"id": "1", "status": "saved"}]))
+            await reload(peer)
+
+            await sender.hello("a2")
+            await sender.play(offer(item, on="a2", t="t2", delivery_id="d1"))
+            heard = asyncio.ensure_future(sender.hear("a2"))
+            asked = asyncio.ensure_future(peer.until(lambda e: e["event"] == "asked"))
+            await asyncio.wait({heard, asked}, return_when=asyncio.FIRST_COMPLETED)
+            was_asked = asked.done()
+            if was_asked:
+                await peer.answer(asked.result()["question"])
+            asked.cancel()
+            said = await heard
+            if said["type"] == "accept":
+                await sender.play(stream(on="a2", t="t2", offset=said["items"][0].get("offset", 0)))
+                said = await sender.hear("a2", "complete")
+            assert said["items"] == [{"id": "1", "status": "saved"}], said
+            # Only a name that was not given yet makes the person decide again.
+            assert was_asked == (boundary == "before_the_name")
+            assert await peer.files() == {"a.txt": b"hello"}
+            await reload(peer)
+            assert await peer.files() == {"a.txt": b"hello"}
             assert await peer.call("unfinished") == {"files": 0, "bytes": 0}
 
     asyncio.run(go())
