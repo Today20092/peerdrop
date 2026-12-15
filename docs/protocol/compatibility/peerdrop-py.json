@@ -91,18 +91,18 @@
    "python",
    "interop/python/adapters/python_peer.py"
   ],
-  "commit": "bf48128122efc66d3f74fba4fe4bd00d36f628aa"
+  "commit": "811ce57e511edea3bf5c5a73260c3f7c5a3ee373"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "fd979388fc2c86842a7ae7cbf45bf4ef974eb714378879d2100f572b0515f970"
+  "contract_blake3": "8bfdbc235397d10f2c458f47c2e154fafdd1a0aa0ddb62294d0fef43600466da"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T13:00:42Z"
+  "started": "2026-12-15T15:34:24Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -721,6 +721,13 @@
    "spec_section": "§9.5",
    "level": "mandatory",
    "status": "pass"
+  },
+  {
+   "id": "delivery.reuse",
+   "spec_section": "§9.6",
+   "level": "optional",
+   "by_hand": "Have peer A send a file, then peer B send the same file to the same path, and a third send after the person changed the saved file. Both later ones must ask for every range. The wire cannot show where a copy came from",
+   "status": "by_hand"
   },
   {
    "id": "link.read",

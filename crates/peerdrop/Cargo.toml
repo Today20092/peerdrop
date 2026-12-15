@@ -98,5 +98,11 @@ harness = false
 # `cargo test` runs 200 files, which checks they arrive and not the time.
 test = true
 
+[[bench]]
+name = "reuse"
+harness = false
+# `cargo test` runs 4 MiB, which checks the files arrive and not the bytes.
+test = true
+
 [lints]
 workspace = true
