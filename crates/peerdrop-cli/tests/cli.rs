@@ -1361,6 +1361,80 @@ fn a_peer_nearby_says_its_version_and_is_sent_to_by_its_id() {
     assert_eq!((code, &sent["protocol"]), (0, &2.into()), "{sent}");
 }
 
+/// Peers that show themselves and never answer cost `discover` the time of
+/// one probe, however many there are.
+#[test]
+fn peers_that_never_answer_keep_discover_waiting_once() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let b = Machine::new();
+    let start = std::time::Instant::now();
+    let discover = b
+        .command(&["discover"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    // They show themselves while it looks, and nobody accepts their connections.
+    let silent: Vec<_> = (0..4)
+        .map(|_| {
+            runtime.block_on(async {
+                let node = Node::start(NodeOptions::default()).await.unwrap();
+                let shown = node.nearby(true).unwrap();
+                (node, shown)
+            })
+        })
+        .collect();
+    let (_, found) = ended(&discover.wait_with_output().unwrap());
+    let took = start.elapsed();
+    for (node, _) in &silent {
+        let id = node.id();
+        let peers = found["peers"].as_array().unwrap();
+        let peer = peers.iter().find(|p| p["id"] == id.as_str());
+        assert!(peer.is_some_and(|p| p.get("claims").is_none()), "{found}");
+    }
+    // Looking takes 3 s, a probe 3 s, and closing after one up to 3 s.
+    assert!(took < Duration::from_secs(12), "{took:?}");
+    for (node, _) in silent {
+        runtime.block_on(node.close());
+    }
+}
+
+/// Among many peers, mDNS lets each answer only now and then. One that was
+/// seen once is dialled where it was seen, without waiting to be seen again.
+#[test]
+fn a_peer_nearby_is_dialled_where_it_was_seen() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let host = Arc::new(Slow {
+        state: Arc::new(State::new(Files::open(a.path("state")).unwrap())),
+        inbox: Folder::open(a.path("inbox"), FolderOptions::default()).unwrap(),
+        go: watch::channel(true).0,
+    });
+    let node = runtime
+        .block_on(Node::start(NodeOptions::default()))
+        .unwrap();
+    let shown = runtime.block_on(async { node.nearby(true) }).unwrap();
+    runtime.spawn({
+        let node = node.clone();
+        async move { node.serve(host).await }
+    });
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    let id = node.id();
+    let send = ["send", "a.txt", "--to", &id, "--local", "--attempts", "1"];
+    let sending = b.command(&[&send[..], &["--id", "s"]].concat());
+    let sending = { sending }.stdout(Stdio::piped()).spawn().unwrap();
+    // Seen once: it stops showing itself as soon as the sender knows its version.
+    while !b.path("home/transfers/t-s.lock").exists() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(shown);
+    node.endpoint().address_lookup().unwrap().clear();
+    let (code, sent) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!((code, &sent["protocol"]), (0, &2.into()), "{sent}");
+    assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+    runtime.block_on(node.close());
+}
+
 /// Pairs `b` with `a`, and gives their ids.
 fn pair(a: &Machine, b: &Machine) -> (String, String) {
     let mut open = a.stream(&["pair", "open", "--experimental-code", "--local"]);
