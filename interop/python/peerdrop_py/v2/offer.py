@@ -36,6 +36,7 @@ _manifest = fields({
 _item = fields({
     "id": valid_id, "kind": _kind, "path": _str, "size?": _int,
     "seekable?": _bool, "modified_ms?": _int, "mime?": short(256), "blake3?": _hex64,
+    "x-exec?": _bool, "x-target?": short(4096),  # §11.4
 })  # fmt: skip
 _auth = fields({"token_id": _str, "mac": _str})
 _offer = fields({
@@ -48,6 +49,11 @@ def offer(v):
     out = _offer(v)
     if len({i["id"] for i in out["items"]}) != len(out["items"]):
         raise Malformed("two items with one id")
+    for item in out["items"]:
+        link = item["kind"] == "x-symlink"
+        exec_elsewhere = "x-exec" in item and item["kind"] != "file"
+        if exec_elsewhere or link != ("x-target" in item) or item.get("x-target") == "":
+            raise Malformed("a field of §11.4 on the wrong kind")
     # Not paged, page 0, or a later page.
     index, first = out.get("page_index"), out.get("first_item")
     if "manifest" in out:
@@ -75,7 +81,7 @@ def contradicts_itself(items: list[dict]) -> bool:
     # In this order all that is in a folder comes right behind the folder.
     parts = sorted((i["path"].split("/"), i["kind"]) for i in items)
     return any(
-        after[: len(path)] == path and (len(after) == len(path) or kind == "file")
+        after[: len(path)] == path and (len(after) == len(path) or kind in ("file", "x-symlink"))
         for (path, kind), (after, _) in pairwise(parts)
     )
 
@@ -92,7 +98,8 @@ def over_a_cap(items: list[dict], limits: dict) -> bool:
 
 def acceptable(item: dict, limits: dict) -> bool:
     """Whether this peer can take it: a kind it knows, at a path it may write."""
-    path = item["path"]
-    if item["kind"] not in ("file", "dir") or len(path.encode()) > limits["max_path_bytes"]:
+    path, most = item["path"], limits["max_path_bytes"]
+    if item["kind"] not in ("file", "dir", "x-symlink") or len(path.encode()) > most:
         return False
-    return rules.path_ok(path)
+    link = item["kind"] != "x-symlink" or rules.link_target(path, item["x-target"], most)
+    return rules.path_ok(path) and link

@@ -248,8 +248,12 @@ impl<'a> Run<'a> {
         let Some(destination) = self.destination else {
             return Ok(());
         };
-        for item in self.take.iter().filter(|i| i.kind == ItemKind::Dir) {
-            let mut made = destination.dir(item).await;
+        for item in self.take {
+            let mut made = match item.kind {
+                ItemKind::Dir => destination.dir(item).await,
+                ItemKind::Link => destination.link(item).await,
+                _ => continue,
+            };
             made.id.clone_from(&item.id);
             self.journal.note(&made)?;
             results.insert(item.id.clone(), made);
