@@ -98,7 +98,7 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `6a1d59438558`. Commit `b7e7cd580578`, Windows 11, 2026-12-15.
+Kit 1.1.0, rules 2.0-draft.1, contract `199ebfa77114`. Commit `4f9cd3da40d3`, Windows 11, 2026-12-15.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
