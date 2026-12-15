@@ -44,17 +44,31 @@ def judge(rule, role, announced, results) -> dict:
     return {**out, "status": "pass" if found else "by_hand"}
 
 
+NEEDS = {r["id"]: r.get("capability") for r in RULES}
+
+
+def _binds(rule, announced) -> bool:
+    """What a peer announces binds it, whatever its role."""
+    level = rule["level"]
+    return level == "mandatory" or level == "optional" and NEEDS[rule["id"]] in announced
+
+
 def verdict(rules, announced) -> str:
     """`pass` only if every rule that binds this peer was shown to hold, but for those that only a
-    person can check. What a peer announces binds it, whatever its role."""
+    person can check: `by_hand` names them."""
     if any(r["status"] == "fail" for r in rules):
         return "fail"
-    needs = {r["id"]: r.get("capability") for r in RULES}
+    open_ = any(_binds(r, announced) and r["status"] == "unsupported" for r in rules)
+    return "incomplete" if open_ else "pass"
 
-    def binds(r):
-        return r["level"] == "mandatory" or r["level"] == "optional" and needs[r["id"]] in announced
 
-    return "incomplete" if any(binds(r) and r["status"] == "unsupported" for r in rules) else "pass"
+def by_hand(rules, announced) -> list:
+    """The rules that bind this peer and that a person still has to check, with how."""
+    return [
+        {"id": r["id"], "spec_section": r["spec_section"], "how": r["by_hand"]}
+        for r in rules
+        if "by_hand" in r and r["status"] != "fail" and _binds(r, announced)
+    ]
 
 
 def table() -> str:

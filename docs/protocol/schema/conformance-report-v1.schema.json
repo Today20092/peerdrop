@@ -76,6 +76,16 @@
         }
       }
     },
+    "by_hand": {
+      "type": "array",
+      "description": "The rules that bind the peer and that a person still has to check, beside any verdict. Reports of kits before 1.1.0 do not have it",
+      "items": {
+        "type": "object",
+        "required": ["id", "spec_section", "how"],
+        "additionalProperties": false,
+        "properties": { "id": { "type": "string" }, "spec_section": { "$ref": "#/$defs/section" }, "how": { "type": "string" } }
+      }
+    },
     "checks": {
       "type": "array",
       "items": {

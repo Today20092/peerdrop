@@ -8,6 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "adapters"))
 
+import python_peer
 from python_peer import Adapter, event, serve
 from peerdrop_py import peer
 from peerdrop_py.v2 import send
@@ -87,10 +88,40 @@ def refuses_a_token():
     Adapter.send = send
 
 
+def drops_parts():
+    """It announces `pause` and `bao_ranges`, and throws its parts away when it starts (§4.3)."""
+    opened = Adapter.open
+
+    async def open(self, side, home, inbox, **more):
+        shutil.rmtree(Path(inbox) / ".peerdrop-partial", ignore_errors=True)
+        return await opened(self, side, home, inbox, **more)
+
+    Adapter.open = open
+
+
+def tells_where():
+    """It names its address in what it calls itself, and its `open` names none (§2.1)."""
+    right = python_peer.push
+
+    async def push(peer, link, *args, about=None, **more):
+        where = peer.endpoint.addr().direct_addresses()[0]
+        return await right(peer, link, *args, about={"device_name": where}, **more)
+
+    python_peer.push = push
+    opened = Adapter.open
+
+    async def open(self, side, home, **more):
+        found = await opened(self, side, home, **more)
+        return found if side == "acceptor" else {}  # as the guide says an initiator does
+
+    Adapter.open = open
+
+
 def no_adapter():
     sys.exit("it broke")
 
 
 if __name__ == "__main__":
-    {f.__name__: f for f in (wrong_trailer, downgrade, false_saved, writes_over, forgetful, moves, claims_a_download, refuses_a_token, no_adapter)}[sys.argv[1]]()
+    every = (wrong_trailer, downgrade, false_saved, writes_over, forgetful, moves, claims_a_download, refuses_a_token, drops_parts, tells_where, no_adapter)
+    {f.__name__: f for f in every}[sys.argv[1]]()
     asyncio.run(serve(Adapter()))

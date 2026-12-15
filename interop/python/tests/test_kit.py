@@ -33,6 +33,8 @@ def broken(how, role, *only):
     "how, role, test_id, section, expected, actual",
     [
         ("wrong_trailer", "minimal-sender", "scenario.a_file_is_sent", "§1.1", "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f", "0" * 64),
+        ("drops_parts", "minimal-receiver", "recovery.a_partial_file_is_used_after_a_crash", "§7.2", "a kept part", "0"),
+        ("tells_where", "minimal-sender", "scenario.a_file_is_sent", "§1.1", "no address of the transport", "device_name"),
         ("downgrade", "minimal-sender", "scenario.a_token_is_not_dropped_for_a_minimal_peer", "§4.4", "code 0", "offer"),
         ("false_saved", "minimal-receiver", "scenario.a_file_arrives", "§1.1", "a.txt", "{}"),
         ("writes_over", "minimal-receiver", "paths.same_place_1", "§6.3", "6f74686572", "5 bytes"),
@@ -72,7 +74,7 @@ def test_a_good_peer_passes_what_it_has_and_the_rest_is_unsupported():
     assert by_id["scenario.a_file_arrives"]["status"] == "pass"
     assert by_id["recovery.a_saved_file_is_there_after_a_crash"]["status"] == "pass"
     assert not report["recovery"]["eligible"]  # only one of the two was run
-    assert report["verdict"] == "partial"
+    assert (report["verdict"], report["by_hand"]) == ("partial", [])
 
 
 def test_a_peer_that_remembers_nothing_is_no_broken_one():
@@ -192,6 +194,18 @@ def test_what_binds_a_peer():
     # An optional capability binds once it is announced.
     assert judged(needed, manifest_digest="unsupported") == "pass"
     assert judged(needed | {"paged_manifest"}, manifest_digest="unsupported") == "incomplete"
+
+
+def test_a_pass_names_what_only_a_person_can_check():
+    results = dict.fromkeys((c.id for c in checks.ALL), "pass")
+    rules = [matrix.judge(r, "minimal-receiver", set(), results) for r in matrix.RULES]
+    assert matrix.verdict(rules, set()) == "pass"
+    named = {r["id"]: r for r in matrix.by_hand(rules, set())}
+    assert {"receive.remote_strangers", "progress.rate", "result.saved"} <= named.keys()
+    assert "token.storage" not in named  # without `token` it binds nobody
+    assert named["receive.remote_strangers"]["how"].startswith("Offer over a relay")
+    rules = [matrix.judge(r, "minimal-receiver", {"token"}, results) for r in matrix.RULES]
+    assert {r["id"] for r in matrix.by_hand(rules, {"token"})} >= {"token.storage"}
 
 
 def test_a_capability_that_the_kit_cannot_check_yet_is_never_a_pass():

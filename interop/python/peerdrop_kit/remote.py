@@ -10,10 +10,9 @@ from contextlib import suppress
 from iroh import iroh_ffi as iroh
 from jsonschema import Draft202012Validator
 from peerdrop_py import rules
-from peerdrop_py.v2 import route
 
 from .adapter import Unsupported
-from .script import FOLDER, PATIENCE, Connection, Mismatch, Run, content, on_the_lan, same, wait_for
+from .script import FOLDER, PATIENCE, Connection, Mismatch, Run, content, loopback, on_the_lan, same, wait_for
 
 SCHEMA = json.loads((FOLDER / "../schema/peerdrop-v2.schema.json").read_text("utf-8"))
 MESSAGE = Draft202012Validator(SCHEMA)
@@ -200,11 +199,19 @@ class AdapterRun(Run):
                 )  # fmt: skip
             if message["type"] == "hello":
                 self.hello = message
-            for address in self.where.get("addresses", ()):
-                if address in json.dumps(message):
-                    raise Mismatch("what a message tells", "no address of the transport", message)
+            told = json.dumps(message)
+            if any(ip in told for ip in self.addresses()):
+                raise Mismatch("what a message tells", "no address of the transport", message)
         self.last = message
         return message
+
+    def addresses(self) -> set[str]:
+        """The addresses of this PC, where the peer runs too, but for loopback. An initiator's `open`
+        names none, so the kit's own say where it is."""
+        found = {*self.where.get("addresses", ())}
+        found |= {a for e in self.endpoints.values() for a in e.addr().direct_addresses()}
+        ips = {a.rpartition(":")[0].strip("[]") for a in found}
+        return {ip for ip in ips if not ip.startswith("127.") and ip not in ("", "::1")}
 
     async def start(self, on, s):
         if more := s.keys() - START:
@@ -261,7 +268,7 @@ class AdapterRun(Run):
         match kind:
             case "connect":
                 peer, lan = self.where["peer_id"], self.where.get("addresses", ())
-                lan = [a for a in lan if route.kind(a, True) == "lan_direct"]
+                lan = loopback(lan)
                 addr = iroh.EndpointAddr(iroh.EndpointId.from_string(peer), self.relay, lan)
                 async with asyncio.timeout(PATIENCE):
                     conn = await (await self.endpoint(on[0])).connect(addr, self.alpn())
@@ -284,7 +291,13 @@ class AdapterRun(Run):
                 found = [c for c in self.hello["capabilities"] if c in ("pause", "bao_ranges")]
                 same("capabilities that need parts of files to be kept", [], found)
             case "fits_storage":
-                pass  # what a peer with storage announces, its other checks show
+                pass  # what a peer with storage announces, `parts_kept` shows
+            case "parts_kept":
+                promised = sorted({"pause", "bao_ranges"} & {*self.hello["capabilities"]})
+                if self.storage == "durable" and promised:
+                    got = (await self.adapter.ask("unfinished"))["bytes"]
+                    if not got:
+                        raise Mismatch(f"what {promised} promise (§4.3)", "a kept part", got)
             case "settled":
                 while self.last and self.last["type"] not in ("complete", "decline"):
                     await self.hear(on)

@@ -199,7 +199,7 @@ def own_conversations():
         "recovery.a_partial_file_is_used_after_a_crash", "§7.2", *meet(),
         offer(file("big", 300_000), delivery_id="d1"), hear("accept"),
         stream(BIG, send=200_000, end="open"), {"unfinished": 100_000}, {"restart": True},
-        *meet(on="a2"), offer(file("big", 300_000), on="a2", t="again", delivery_id="d1"),
+        {"parts_kept": True}, *meet(on="a2"), offer(file("big", 300_000), on="a2", t="again", delivery_id="d1"),
         {"on": "a2", "goes_on": {"transfer_id": "again", "content": BIG}},
         hear("complete", on="a2", items=[{"id": "1", "status": "saved"}]),
         {"files": {"big": BIG}}, durable=True,
