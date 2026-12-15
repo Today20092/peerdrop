@@ -1078,13 +1078,15 @@ class Peer:
                 continue
             # The name, and that of each new folder on the way, must outlast a power cut before
             # the caller says `saved`. Windows cannot sync a folder.
+            # The file has its name now: an error would fail it, and a retry would save it twice.
             if os.name == "posix":
-                for at in [folder, *(root / up for up in folder.relative_to(root).parents)]:
-                    fd = os.open(at, os.O_RDONLY)
-                    try:
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
+                with suppress(OSError):
+                    for at in [folder, *(root / up for up in folder.relative_to(root).parents)]:
+                        fd = os.open(at, os.O_RDONLY)
+                        try:
+                            os.fsync(fd)
+                        finally:
+                            os.close(fd)
             return
 
     def _save_inline(self, root, item, name) -> tuple:

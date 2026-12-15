@@ -241,9 +241,11 @@ struct Waiting {
     /// For the test that the steps are in order.
     #[cfg_attr(not(test), allow(dead_code))]
     id: String,
-    /// Its folder, below the root.
+    /// Its folder, below the root, and that folder open: `None` is the root.
     #[cfg_attr(windows, allow(dead_code))]
     below: PathBuf,
+    #[cfg_attr(windows, allow(dead_code))]
+    folder: Option<Dir>,
     #[cfg_attr(unix, allow(dead_code))]
     file: fs::File,
 }
@@ -367,8 +369,8 @@ impl Delivery {
     ) -> io::Result<u64> {
         let mut parts = self.names(path, true)?;
         let name = parts.pop().ok_or_else(|| io::Error::other("no name"))?;
-        let (folder, below) = self.folders(&parts)?;
-        let folder = folder.as_ref().unwrap_or(&self.dir);
+        let (opened, below) = self.folders(&parts)?;
+        let folder = opened.as_ref().unwrap_or(&self.dir);
         // A `~` can be the short name of some other file on Windows.
         let replace = self.replace && !name.contains('~');
         for n in 1..10_000 {
@@ -403,6 +405,7 @@ impl Delivery {
                 ticket,
                 id: item.id.clone(),
                 below,
+                folder: opened,
                 file,
             });
             drop(named);
@@ -429,29 +432,25 @@ impl Delivery {
         // The file has its name now: an error would make the next attempt
         // save it a second time. Without the sync, only a power cut may undo it.
         #[cfg(windows)]
-        if let Some(last) = waiting.last() {
-            // NTFS writes its log in order: flushing it up to the last rename
-            // keeps every earlier one too.
-            let _ = last.file.sync_all();
+        match waiting.last() {
+            // NTFS and ReFS write their log in order: flushing it up to the
+            // last rename keeps every earlier one too. An assumption from how
+            // they work; Microsoft promises it for one file only.
+            Some(last) if logged(&last.file) => drop(last.file.sync_all()),
+            // FAT and exFAT keep no log: each name is kept on its own.
+            _ => waiting.iter().for_each(|one| drop(one.file.sync_all())),
         }
         #[cfg(unix)]
         {
-            // Every folder on the way: one may be new, and its name is in the one above.
-            let mut folders = std::collections::BTreeSet::new();
+            // Each folder once, through the handle it was named in. A new one
+            // was synced into the one above as it was made.
+            let mut folders = std::collections::BTreeMap::new();
             for one in &waiting {
-                folders.extend(one.below.ancestors().map(Path::to_path_buf));
+                let folder = one.folder.as_ref().unwrap_or(&self.dir);
+                folders.entry(&one.below).or_insert(folder);
             }
-            for below in folders {
-                let entered = below.iter().try_fold(None::<Dir>, |at, name| {
-                    let name = name.to_str().ok_or_else(|| io::Error::other("name"))?;
-                    at.as_ref()
-                        .unwrap_or(&self.dir)
-                        .enter(name, false)
-                        .map(Some)
-                });
-                if let Ok(at) = entered {
-                    let _ = at.as_ref().unwrap_or(&self.dir).sync();
-                }
+            for folder in folders.into_values() {
+                let _ = folder.sync();
             }
         }
         *synced = waiting.last().map_or(ticket, |w| w.ticket);
@@ -1028,6 +1027,35 @@ pub(crate) fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
+/// Whether `file` is on a volume that logs its changes in order, as NTFS and
+/// ReFS do. `false` if that cannot be told.
+#[cfg(windows)]
+fn logged(file: &fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    let mut kind = [0u16; 64];
+    let none = std::ptr::null_mut();
+    // SAFETY: the handle is open, and the one buffer is as long as it says.
+    let told = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            none,
+            0,
+            none.cast(),
+            none.cast(),
+            none.cast(),
+            kind.as_mut_ptr(),
+            kind.len() as u32,
+        )
+    };
+    let len = kind.iter().position(|&c| c == 0).unwrap_or(kind.len());
+    told != 0
+        && matches!(
+            String::from_utf16_lossy(&kind[..len]).as_str(),
+            "NTFS" | "ReFS"
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1167,6 +1195,18 @@ mod tests {
             log.iter().filter(|s| s.starts_with("names")).count(),
             1,
             "{log:?}"
+        );
+    }
+
+    /// Names sync together only where the volume logs them in order.
+    #[cfg(windows)]
+    #[test]
+    fn an_ntfs_folder_is_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = fs::File::create(dir.path().join("a")).unwrap();
+        assert!(
+            logged(&file),
+            "the temporary folder of CI and of this PC is on NTFS"
         );
     }
 
