@@ -717,9 +717,9 @@ impl Run<'_> {
     }
 }
 
-/// Files of at most this many bytes, and ranges, may take the last free
-/// stream ahead of larger files, so that a few large files never hold every
-/// stream of a transfer (§6.4).
+/// Files and ranges of at most this many bytes may take the last free stream
+/// ahead of larger ones, so that a few large files never hold every stream of
+/// a transfer (§7).
 const SMALL: u64 = 4 << 20;
 
 /// What waits for a stream, in the order of `accept`, in two lines.

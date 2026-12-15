@@ -10,7 +10,7 @@ The sender starts files in the order the receiver lists them in `accept` ([§6.4
 
 **Before:** a transfer has 4 streams. Four large files ahead of a small one held all of them, and the small one waited until a large one ended.
 
-**Now:** when large files would take the last free stream, a file of at most 4 MiB, or a range, takes it first ([§7](../protocol/peerdrop-v2.md#7-data-streams) allows this). Otherwise the order of `accept` holds. With one stream there is no exception. Nothing changes on the wire.
+**Now:** when large files would take the last free stream, a file or a range of at most 4 MiB takes it first ([§7](../protocol/peerdrop-v2.md#7-data-streams) allows this). Otherwise the order of `accept` holds. With one stream there is no exception. Nothing changes on the wire.
 
 The test `v2_schedule::a_small_file_does_not_wait_behind_four_large_ones` holds the large files' bytes back until the small file is saved. It fails without the change.
 

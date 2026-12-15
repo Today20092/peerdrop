@@ -474,7 +474,7 @@
     },
     {
       "id": "answer.order",
-      "section": "§6.4",
+      "section": "§7",
       "rule": "The sender starts the accepted files in the order of accept",
       "levels": {"minimal-sender": "optional", "minimal-receiver": "inapplicable", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
       "checks": [

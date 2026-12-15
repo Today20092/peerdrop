@@ -72,8 +72,9 @@ enum Command {
         /// save a second copy, so ask the user first
         #[arg(long)]
         accept_copy: bool,
-        /// Send no faster than this many bytes per second, as `send
-        /// --max-rate`. A retry does not remember the first one's
+        /// Send no faster than RATE, as `send --max-rate`: for example 500K,
+        /// 2M or 1G (K is 1024). A retry does not remember the first one's,
+        /// and a retry of a fetch has nothing to send
         #[arg(long, value_parser = rate, value_name = "RATE")]
         max_rate: Option<std::num::NonZeroU64>,
         #[command(flatten)]
