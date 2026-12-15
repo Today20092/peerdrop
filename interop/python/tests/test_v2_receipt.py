@@ -357,3 +357,34 @@ def test_a_lost_path_pauses_or_closes_and_the_file_goes_on(tmp_path, monkeypatch
         run(go())
     finally:
         release.set()
+
+
+def cut_manifest(token: bool) -> dict:
+    """`a_cut_manifest_goes_on_after_a_restart` of scenarios-v2.json without the restart: the
+    sender hangs up after three of four pages, and comes again. With `token` it proves one on
+    page 0 of each attempt; without, it is a stranger on this network."""
+    import copy
+
+    from peerdrop_kit.script import SCENARIOS_V2
+
+    base = next(s for s in SCENARIOS_V2 if s["name"] == "a_cut_manifest_goes_on_after_a_restart")
+    steps = copy.deepcopy(base["steps"][:10] + base["steps"][11:16])
+    scenario = {"name": f"cut, token: {token}", "role": "acceptor", "setup": {}, "steps": steps}
+    if token:
+        scenario["setup"] = {"tokens": {"token": {"grant": "push", "target": "in"}}}
+        for n in (1, 11):
+            steps[n]["say"]["capabilities"].append("token")
+            steps[n]["say"]["challenge"] = "5f" * 32
+        for n in (3, 13):
+            t = steps[n]["say"]["transfer_id"]
+            steps[n]["say"]["auth"] = {"$prove": {"token": "token", "operation": "offer", "transfer_id": t}}
+    else:
+        steps[-1]["hear"]["next_item"] = 1  # nothing was kept
+    return scenario
+
+
+@pytest.mark.parametrize("token", [True, False])
+def test_a_cut_manifest_is_kept_only_for_a_peer_that_may_send(tmp_path, token):
+    """#60: a peer with a token goes on from the pages it sent; a stranger's pages are gone once
+    its connection is, so declined or broken-off work leaves nothing behind."""
+    play(cut_manifest(token), tmp_path, v2=True)

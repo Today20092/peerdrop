@@ -85,6 +85,51 @@ async fn a_lost_payload_path_pauses_everything() {
     play(paused_it_all("direct_only", steps), true).await;
 }
 
+/// `a_cut_manifest_goes_on_after_a_restart` without the restart: the sender
+/// hangs up after three of four pages, and comes again. With `token` it proves
+/// one on page 0 of each attempt; without, it is a stranger on this network.
+fn cut_manifest(token: bool) -> Value {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/protocol/fixtures/");
+    let text = std::fs::read_to_string(format!("{dir}scenarios-v2.json")).unwrap();
+    let all: Value = serde_json::from_str(&text).unwrap();
+    let scenarios = all["scenarios"].as_array().unwrap();
+    let name = |s: &&Value| s["name"] == "a_cut_manifest_goes_on_after_a_restart";
+    let base = scenarios.iter().find(name).unwrap()["steps"]
+        .as_array()
+        .unwrap();
+    let mut steps: Vec<Value> = [&base[..10], &base[11..16]].concat();
+    let mut setup = json!({});
+    if token {
+        setup = json!({"tokens": {"token": {"grant": "push", "target": "in"}}});
+        for n in [1, 11] {
+            let hello = &mut steps[n]["say"];
+            hello["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push("token".into());
+            hello["challenge"] = "5f".repeat(32).into();
+        }
+        for n in [3, 13] {
+            let t = steps[n]["say"]["transfer_id"].clone();
+            let prove = json!({"token": "token", "operation": "offer", "transfer_id": t});
+            steps[n]["say"]["auth"] = json!({ "$prove": prove });
+        }
+    } else {
+        // Nothing was kept.
+        steps[14]["hear"]["next_item"] = 1.into();
+    }
+    json!({"name": format!("cut, token: {token}"), "role": "acceptor", "setup": setup, "steps": steps})
+}
+
+/// #60: a peer with a token goes on from the pages it sent; a stranger's
+/// pages are gone with its connection, so nothing of it stays behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_manifest_is_kept_only_for_a_peer_that_may_send() {
+    for token in [true, false] {
+        play(cut_manifest(token), true).await;
+    }
+}
+
 async fn play_all(file: &str, v2: bool) {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/protocol/fixtures/");
     let file = format!("{dir}{file}");
