@@ -333,7 +333,9 @@ impl Pages {
         }
         let shared = &self.state.pages_of_strangers;
         // Nothing is kept while the sum is over: it may only refuse one more.
-        let held = shared.fetch_add(bytes, Ordering::SeqCst).saturating_add(bytes);
+        let held = shared
+            .fetch_add(bytes, Ordering::SeqCst)
+            .saturating_add(bytes);
         if held > self.state.most_pages_of_strangers {
             shared.fetch_sub(bytes, Ordering::SeqCst);
             // What it held so far is given back as it is dropped.
