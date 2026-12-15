@@ -3,7 +3,7 @@
     python scripts/perf.py                    # base: where this branch left main
     python scripts/perf.py --base REV         # any commit; CI gives the pull request's base
     python scripts/perf.py --slowdown 20      # the candidate waits 20 ms before the first byte and after each MiB
-    python scripts/perf.py --calibrate DIR... # tolerances from the reports of control runs (base = this checkout)
+    python scripts/perf.py --calibrate docs/benchmarks/perf/control-*.json  # tolerances from control runs
 
 It runs base, candidate, base again, each with the same fixed warmups and repetitions
 (`ttfb --perf`), and compares small-file p95 startup and median useful bytes per second.
@@ -70,8 +70,8 @@ def judge(runs, tolerance):
         return "incomplete", numbers, [f"no tolerance for the network {sorted(map(str, networks)) or network}"]
     limits = tolerance[network]
     base, candidate, again = numbers
-    if noisy := [m for m in METRICS if spread([base[m], again[m]]) > limits[m]]:
-        return "noisy", numbers, [f"the two base runs differ by more than {limits[m]:.0%} in {METRICS[m]}" for m in noisy]
+    noisy = [f"the two base runs differ by more than {limits[m]:.0%} in {METRICS[m]}" for m in METRICS if spread([base[m], again[m]]) > limits[m]]
+    # Measured against the worse base run, a slowdown stands even when the bases disagree.
     slower = []
     worst_startup = max(base["startup_p95_us"], again["startup_p95_us"])
     if candidate["startup_p95_us"] > worst_startup * (1 + limits["startup_p95_us"]):
@@ -79,7 +79,9 @@ def judge(runs, tolerance):
     worst_speed = min(base["bytes_per_s_median"], again["bytes_per_s_median"])
     if candidate["bytes_per_s_median"] * (1 + limits["bytes_per_s_median"]) < worst_speed:
         slower.append(f"{METRICS['bytes_per_s_median']}: {candidate['bytes_per_s_median']} against at least {worst_speed}")
-    return ("slower", numbers, slower) if slower else ("quiet", numbers, [])
+    if slower:
+        return "slower", numbers, slower + noisy
+    return ("noisy", numbers, noisy) if noisy else ("quiet", numbers, [])
 
 
 def calibrate(controls):
@@ -148,15 +150,15 @@ def main():
     parser.add_argument("--base", help="the commit to compare with (default: the merge base with main)")
     parser.add_argument("--slowdown", type=int, default=0, help="make the candidate wait MS: proves the alert")
     parser.add_argument("--out", type=pathlib.Path, help="folder for report.md and report.json")
-    parser.add_argument("--calibrate", nargs="+", type=pathlib.Path, help="control reports: write the tolerances")
+    parser.add_argument("--calibrate", nargs="+", type=pathlib.Path, help="report.json of control runs: write the tolerances")
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
 
     if args.calibrate:
-        controls = [json.loads((d / "report.json").read_text())["runs"] for d in args.calibrate]
+        controls = [json.loads(path.read_text())["runs"] for path in args.calibrate]
         tolerance = json.loads(TOLERANCE.read_text())
         tolerance["loopback"] = calibrate(controls) | {"controls": len(controls)}
-        TOLERANCE.write_text(json.dumps(tolerance, indent=2) + "\n")
+        TOLERANCE.write_text(json.dumps(tolerance, indent=2) + "\n", newline="\n")
         print(json.dumps(tolerance["loopback"]))
         return 0
 
@@ -192,8 +194,9 @@ def main():
     tolerance = json.loads(TOLERANCE.read_text())
     verdict, numbers, why = judge(runs, tolerance)
     text = report(verdict, numbers, why, runs, base, args.slowdown)
-    (out / "report.md").write_text(text, encoding="utf-8")
-    (out / "report.json").write_text(json.dumps({"verdict": verdict, "base": base, "slowdown_ms": args.slowdown, "runs": runs}, indent=1) + "\n")
+    (out / "report.md").write_text(text, encoding="utf-8", newline="\n")
+    recorded = {"verdict": verdict, "base": base, "slowdown_ms": args.slowdown, "runs": runs}
+    (out / "report.json").write_text(json.dumps(recorded, indent=1) + "\n", newline="\n")
     print(text, f"\nreport and samples: {out}", sep="")
     if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as file:
