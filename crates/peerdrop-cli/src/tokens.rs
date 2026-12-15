@@ -7,7 +7,8 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::token::{Grant, Policy, Token};
 use serde_json::{Value, json};
 
-use crate::home::{Home, now_ms, write_link, write_new};
+use crate::home::{Home, now_ms, write_new};
+use crate::links::write_link;
 use crate::reply::{Exit, Reply, Result};
 
 #[derive(Debug, clap::Subcommand)]

@@ -16,7 +16,9 @@ use peerdrop::{Accepted, Error, Host, Incoming, ReceiveReport};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::home::{Home, Network, POLL, now_ms, read_code, read_link, write_link};
+use crate::home::{Home, POLL, now_ms};
+use crate::links::{read_code, read_link, write_link};
+use crate::network::Network;
 use crate::reply::{Exit, Reply, Result};
 use crate::serve::{CODE, already_serving, question, say};
 use crate::transfer::{CONNECT, Protocol, WRONG_CODE, find_code, profile};

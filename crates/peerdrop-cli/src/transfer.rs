@@ -21,10 +21,9 @@ use peerdrop::{
 };
 use serde_json::json;
 
-use crate::home::{
-    self, Home, Items, Kind, Network, Record, Stamp, Stop, Stopped, now_ms, parse_link, read_code,
-    read_link, write_link,
-};
+use crate::home::{self, Home, Items, Kind, Record, Stamp, Stop, Stopped, now_ms};
+use crate::links::{parse_link, read_code, read_link, write_link};
+use crate::network::{self, Network};
 use crate::reply::{self, Exit, Reply, Result, send_end, wire_name};
 use crate::serve::by_name;
 use crate::trace::Trace;
@@ -276,7 +275,7 @@ async fn looker(network: &Network) -> Result<Node> {
         route: network.route,
         ..Network::default()
     };
-    home::start(home::parse_key(&home::new_key())?, &here, None).await
+    network::start(home::parse_key(&home::new_key())?, &here, None).await
 }
 
 /// The version that transfer `id` began with: each has deliveries of its own.
@@ -600,7 +599,7 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
         local: true,
         ..Network::default()
     };
-    let node = home::start(home.key()?, &on_this_network, None).await?;
+    let node = network::start(home.key()?, &on_this_network, None).await?;
     let nearby = node.nearby(false)?;
     let mut found = std::collections::BTreeMap::new();
     let watch = async {
@@ -692,7 +691,7 @@ impl Peer {
     }
 
     async fn on(key: [u8; 32], network: &Network, link: &Link) -> Result<(Node, Option<Nearby>)> {
-        let node = home::start(key, network, None).await?;
+        let node = network::start(key, network, None).await?;
         // A bare id, as `discover` gives it, is looked up on this network.
         let nearby = if link.addrs.is_empty() {
             Some(node.nearby(false)?)

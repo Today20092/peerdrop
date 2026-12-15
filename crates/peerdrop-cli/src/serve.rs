@@ -21,7 +21,9 @@ use peerdrop::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::home::{Home, Items, Network, POLL, Pending, Serving, write_link};
+use crate::home::{Home, Items, POLL, Pending, Serving};
+use crate::links::write_link;
+use crate::network::Network;
 use crate::reply::{Exit, Reply, Result};
 use crate::trace::Trace;
 use crate::transfer::{Protocol, lock, profile, received_reply, saved, sent_reply};
