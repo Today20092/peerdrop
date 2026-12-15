@@ -125,6 +125,10 @@ pub enum ItemKind {
     File,
     Dir,
     Text,
+    /// A link of v2's `x-symlink` (§11.4). A v1 message carries it as a kind
+    /// that v1 leaves out, and never reads one.
+    #[serde(rename = "x-symlink", skip_deserializing)]
+    Link,
     /// A kind this version does not know: left out of `accept` (§2.3).
     #[default]
     #[serde(other)]
@@ -147,6 +151,14 @@ pub struct Item {
     pub blake3: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Give the file execute bits: v2's `x-exec-mode`, where the receiver
+    /// allows it (§11.4). Never in a v1 message.
+    #[serde(skip)]
+    pub exec: bool,
+    /// The target of a [`ItemKind::Link`], checked (§11.4). Never in a v1
+    /// message.
+    #[serde(skip)]
+    pub link: Option<String>,
 }
 
 impl Item {
@@ -160,6 +172,7 @@ impl Item {
             ItemKind::File => "file",
             ItemKind::Dir => "dir",
             ItemKind::Text => "text",
+            ItemKind::Link => "x-symlink",
             ItemKind::Unknown => "unknown",
         };
         let number = |n: Option<u64>| n.map(|n| n.to_string());
@@ -215,7 +228,7 @@ impl Offer {
                 && match item.kind {
                     ItemKind::File | ItemKind::Dir => item.path.is_some(),
                     ItemKind::Text => item.text.as_ref().is_some_and(|t| t.len() <= MAX_TEXT),
-                    ItemKind::Unknown => true,
+                    ItemKind::Link | ItemKind::Unknown => true,
                 }
         };
         let valid = valid_id(&self.transfer_id)
@@ -608,6 +621,21 @@ impl DataHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_is_written_as_a_kind_v1_leaves_out_and_never_read() {
+        let link = Item {
+            id: "1".into(),
+            kind: ItemKind::Link,
+            path: Some("l".into()),
+            link: Some("a".into()),
+            ..Item::default()
+        };
+        let text = serde_json::to_string(&link).unwrap();
+        assert!(text.contains(r#""kind":"x-symlink""#), "{text}");
+        let read: Item = serde_json::from_str(&text).unwrap();
+        assert_eq!((read.kind, read.link), (ItemKind::Unknown, None));
+    }
 
     fn offer(items: Vec<Item>) -> Offer {
         Offer {

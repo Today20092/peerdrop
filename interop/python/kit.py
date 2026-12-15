@@ -131,6 +131,8 @@ class Kit:
         out = {"test_id": check.id, "status": "pass", "spec_section": check.section}
         started = time.monotonic()
         try:
+            if check.experiment and check.experiment not in self.about.get("experiments", ()):
+                raise Unsupported(f"the peer does not implement {check.experiment}")
             try:
                 await (self.compute(check) if check.vector else self.play(check))
             except Unheard:  # a lost close proves nothing; twice is a failure
