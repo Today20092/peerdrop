@@ -12,7 +12,6 @@ mod process;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use process::{allocated, handles};
 use common::*;
 use peerdrop::link::{Link, Mode};
 use peerdrop::v2::Persistent;
@@ -20,6 +19,7 @@ use peerdrop::wire::{DeclineReason, FailReason};
 use peerdrop::{
     Canceller, Error, Node, Outgoing, SendEnd, SendOptions, SendReport, Source, SourceReader,
 };
+use process::{allocated, handles};
 use tokio::io::{AsyncWriteExt, DuplexStream};
 
 #[global_allocator]

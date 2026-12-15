@@ -11,6 +11,8 @@
 //! cargo bench -p peerdrop --bench soak -- --seed 7 --cycles 42   # replays the first 42 cycles
 //! ```
 //!
+//! `docs/benchmarks/soak.md` explains the run, its limits and its results.
+//!
 //! The log holds only numbers and fixed words, never an id, a path, a link or
 //! a key, so it can be shared as it is.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
@@ -121,13 +123,13 @@ struct Cycle {
 impl Cycle {
     /// Drawn from `rng`, or the `nth` of every kind in turn.
     fn plan(rng: &mut Rng, nth: Option<u64>) -> Self {
-        let mut a_sends = rng.next() % 2 == 0;
+        let mut a_sends = rng.next().is_multiple_of(2);
         let size = rng.within(2, 4) * PART + rng.within(0, PART - 1);
         let mut fault = [Fault::None, Fault::Midway, Fault::Saved][rng.within(0, 2) as usize];
         let mut how = [How::Drop, How::Restart][rng.within(0, 1) as usize];
         if let Some(n) = nth {
             let n = n % KINDS;
-            a_sends = n % 2 == 0;
+            a_sends = n.is_multiple_of(2);
             (fault, how) = match n / 2 {
                 0 => (Fault::None, How::Drop),
                 1 => (Fault::Midway, How::Drop),
@@ -217,9 +219,14 @@ fn run(args: &[String]) {
         let at = args.iter().position(|a| a == name)?;
         Some(args[at + 1].parse::<u64>().unwrap())
     };
-    let named = args.iter().find(|a| !a.starts_with('-'));
+    const VALUED: [&str; 5] = ["--minutes", "--cycles", "--seed", "--storage", "--log"];
+    let named = args.iter().enumerate().find_map(|(n, a)| {
+        let value = n > 0 && VALUED.contains(&args[n - 1].as_str());
+        (!a.starts_with('-') && !value).then_some(a)
+    });
     // `cargo test` may name one test, and lists them.
-    if named.is_some_and(|name| !"soak".contains(name.as_str())) || args.iter().any(|a| a == "--list")
+    if named.is_some_and(|name| !"soak".contains(name.as_str()))
+        || args.iter().any(|a| a == "--list")
     {
         return;
     }
@@ -227,20 +234,30 @@ fn run(args: &[String]) {
     let long = minutes.is_some() || value("--cycles").is_some();
     let seed = value("--seed").unwrap_or_else(|| {
         if long {
-            std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap().as_secs()
+            std::time::SystemTime::UNIX_EPOCH
+                .elapsed()
+                .unwrap()
+                .as_secs()
         } else {
             1
         }
     });
     let run = Run {
         seed,
-        cycles: value("--cycles").unwrap_or(if minutes.is_some() { u64::MAX } else { KINDS + 4 }),
+        cycles: value("--cycles").unwrap_or(if minutes.is_some() {
+            u64::MAX
+        } else {
+            KINDS + 4
+        }),
         until: minutes.map(|m| Instant::now() + Duration::from_secs(m * 60)),
         warmup: if long { 20 } else { 4 },
         in_turn: !long,
         storage: value("--storage").unwrap_or(256 << 20),
     };
-    let log = args.iter().position(|a| a == "--log").map(|at| &args[at + 1]);
+    let log = args
+        .iter()
+        .position(|a| a == "--log")
+        .map(|at| &args[at + 1]);
     let mut log = Log(log.map(|path| std::fs::File::create(path).unwrap()));
     log.line(
         "soak",
@@ -248,7 +265,10 @@ fn run(args: &[String]) {
             Fact::Number("seed", run.seed),
             Fact::Number("part", PART),
             Fact::Word("os", std::env::consts::OS),
-            Fact::Word("optimised", if cfg!(debug_assertions) { "no" } else { "yes" }),
+            Fact::Word(
+                "optimised",
+                if cfg!(debug_assertions) { "no" } else { "yes" },
+            ),
         ],
     );
     let began = Instant::now();
@@ -269,7 +289,11 @@ fn run(args: &[String]) {
                     Fact::Number("seed", run.seed),
                 ],
             );
-            panic!("the soak failed at cycle {cycle}: {why}; replay with --seed {} --cycles {}", run.seed, cycle + 1);
+            panic!(
+                "the soak failed at cycle {cycle}: {why}; replay with --seed {} --cycles {}",
+                run.seed,
+                cycle + 1
+            );
         }
     }
 }
@@ -342,7 +366,8 @@ fn soak(run: &Run, log: &mut Log) -> Result<u64, (u64, Stop)> {
     while cycle < run.cycles && run.until.is_none_or(|until| Instant::now() < until) {
         let plan = Cycle::plan(&mut rng, run.in_turn.then_some(cycle));
         let began = Instant::now();
-        let attempts = deliver(&mut peers, &outbox, cycle, run.seed, &plan).map_err(|why| (cycle, why))?;
+        let attempts =
+            deliver(&mut peers, &outbox, cycle, run.seed, &plan).map_err(|why| (cycle, why))?;
         log.line(
             "cycle",
             &[
@@ -363,9 +388,15 @@ fn soak(run: &Run, log: &mut Log) -> Result<u64, (u64, Stop)> {
         }
         if cycle == run.warmup {
             warm = Some(sample(&mut peers, log, "warm").map_err(|why| (cycle, why))?);
+        } else if cycle.is_multiple_of(100) {
+            // For the trend only: transfers that just ended may still hold some.
+            sample(&mut peers, log, "every").map_err(|why| (cycle, why))?;
         }
     }
-    let warm = warm.ok_or((cycle, "short"))?;
+    // A replay that stops before warmup has nothing to compare.
+    let Some(warm) = warm else {
+        return Ok(cycle);
+    };
     // Connections that just closed may still be ending: give them a moment.
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
@@ -413,7 +444,10 @@ impl Sample {
 fn sample(peers: &mut Peers, log: &mut Log, when: &'static str) -> Result<Sample, Stop> {
     peers.a.say("stats");
     let line = peers.a.wait("stats")?;
-    let numbers: Vec<u64> = line.split_whitespace().map(|n| n.parse().unwrap()).collect();
+    let numbers: Vec<u64> = line
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect();
     let [memory, handles, tasks] = numbers[..] else {
         return Err("stats");
     };
@@ -444,12 +478,20 @@ fn sample(peers: &mut Peers, log: &mut Log, when: &'static str) -> Result<Sample
 
 /// One file, interrupted as planned and sent again until it arrives. Returns
 /// how many attempts the sender made.
-fn deliver(peers: &mut Peers, outbox: &Path, cycle: u64, seed: u64, plan: &Cycle) -> Result<u64, Stop> {
+fn deliver(
+    peers: &mut Peers,
+    outbox: &Path,
+    cycle: u64,
+    seed: u64,
+    plan: &Cycle,
+) -> Result<u64, Stop> {
     let name = format!("f{cycle}.bin");
     let input = outbox.join(&name);
     let mut bytes = vec![0; plan.size as usize];
     let mut hasher = blake3::Hasher::new();
-    hasher.update(&seed.to_le_bytes()).update(&cycle.to_le_bytes());
+    hasher
+        .update(&seed.to_le_bytes())
+        .update(&cycle.to_le_bytes());
     hasher.finalize_xof().fill(&mut bytes);
     std::fs::write(&input, &bytes).unwrap();
     let digest = blake3::hash(&bytes);
@@ -689,7 +731,9 @@ async fn peer(args: &[String]) {
                 }));
             }
             ["stats"] => {
-                let tasks = tokio::runtime::Handle::current().metrics().num_alive_tasks();
+                let tasks = tokio::runtime::Handle::current()
+                    .metrics()
+                    .num_alive_tasks();
                 println!(
                     "stats {} {} {tasks}",
                     process::allocated(),
@@ -734,9 +778,8 @@ fn gated(path: &Path, gate: u64) -> Source {
         let path = path.clone();
         Box::pin(async move {
             let file = tokio::fs::File::open(path).await?;
-            let reader: SourceReader = Box::pin(Gated(Box::pin(
-                tokio::io::AsyncReadExt::take(file, gate),
-            )));
+            let reader: SourceReader =
+                Box::pin(Gated(Box::pin(tokio::io::AsyncReadExt::take(file, gate))));
             Ok(reader)
         })
     })
