@@ -1361,12 +1361,14 @@ FILES["metadata-v2.json"] = {
             ["a/l", "b/../c", 4], ["a/l", "../b/../c", 4], ["a/l", "b/..", 4],
             ["l", "..", 5], ["a/l", "../..", 5], ["a/b/l", "../../../x", 5],
             ["l", ".peerdrop-partial", 6], ["l", ".peerdrop-partial/k/f", 6], ["a/l", "../.PeerDrop-Partial/x", 6],
+            ["l", "a/.peerdrop-partial/k", 6], ["a/b/l", "../c/.PEERDROP-PARTIAL", 6],
         ],
     },
     "chains": [
         {"links": [["a/s", ".."], ["a/t", "s/../x"]], "refused": ["a/t"]},
         {"links": [["a/s", "../b"], ["a/t", "s/c"]], "refused": []},
         {"links": [["s", "a"], ["t", "s/../../x"]], "refused": ["t"]},
+        {"links": [["a/s", ".."], ["t", "a/s/.peerdrop-partial/k"]], "refused": ["t"]},
     ],
     "malformed_items": [
         {"name": "x-exec on a folder", "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": True}},

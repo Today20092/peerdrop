@@ -43,12 +43,13 @@ pub fn link_target(path: &str, target: &str, max_path_bytes: u64) -> bool {
     if up > above || names.iter().any(|part| matches!(*part, "" | "." | "..")) {
         return false;
     }
-    // Where it lands, from the destination.
+    // Where it lands, from the destination. Any name counts, since a link of
+    // the offer may lead back to the top.
     let mut whole: Vec<&str> = path.split('/').take(above - up).collect();
     whole.extend(names);
     whole
-        .first()
-        .is_none_or(|first| fold(first) != fold(crate::folder::PARTIALS))
+        .iter()
+        .all(|name| fold(name) != fold(crate::folder::PARTIALS))
 }
 
 /// The parts of a checked path as names this and every other common system can

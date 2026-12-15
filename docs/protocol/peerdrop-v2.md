@@ -1302,9 +1302,11 @@ Otherwise a link is left out of `accept` and its result is `"skipped"`, and a fi
 3. ends with `/`, or has an empty or `.` part
 4. has a `..` part after a name. `..` may only come first, as in `../../a`
 5. has more `..` parts than folders above the link's `path`, so that it leads out of the destination
-6. leads into the receiver's place of partial files, compared folded (§6.3)
+6. has any name, folded as item paths are (§6.3), equal to the name of the receiver's place of partial files, wherever that name stands. A link of the same offer may lead back to the top of the destination, as `a/s` → `..` does, so `a/s/.peerdrop-partial/k` would reach it
 
 Rule 4 stops **chains**: a link in the middle of a target may point anywhere inside the destination, so a `..` after it would climb from there, not from where the text says. With `..` only at the start, the climb goes through the real folders above the link, which a receiver made through no link (§9.2). Every link a receiver makes then stays inside the destination, and so do targets that pass through other links of the offer.
+
+**Known limit.** The receiver checks a target as text. A link or junction that its person already had inside the destination is not seen: a target that passes through one leads wherever that one leads. The receiver never writes or reads through a link it makes, so this matters only to programs that later open the link. Send links only into a destination that holds no links of its own.
 
 The receiver makes the link in the folder of its `path`, which it holds as in §9.2, and never writes or reads through it. It never replaces anything: where the name is taken, the link gets another name as a file would. A link that the system refuses to make is `"not_saved"`. A target that does not exist is fine.
 

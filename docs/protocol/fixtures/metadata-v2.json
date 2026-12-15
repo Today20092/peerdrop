@@ -167,6 +167,16 @@
     "a/l",
     "../.PeerDrop-Partial/x",
     6
+   ],
+   [
+    "l",
+    "a/.peerdrop-partial/k",
+    6
+   ],
+   [
+    "a/b/l",
+    "../c/.PEERDROP-PARTIAL",
+    6
    ]
   ]
  },
@@ -208,6 +218,21 @@
     [
      "t",
      "s/../../x"
+    ]
+   ],
+   "refused": [
+    "t"
+   ]
+  },
+  {
+   "links": [
+    [
+     "a/s",
+     ".."
+    ],
+    [
+     "t",
+     "a/s/.peerdrop-partial/k"
     ]
    ],
    "refused": [

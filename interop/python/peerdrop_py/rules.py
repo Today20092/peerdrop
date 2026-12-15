@@ -263,7 +263,8 @@ def link_target(path: str, target: str, max_path_bytes: int) -> bool:
     if up > len(folders):
         return False  # rule 5: out of the destination
     lands = folders[: len(folders) - up] + rest
-    return not lands or fold(lands[0]) != fold(PARTIALS)  # rule 6
+    # Rule 6: any name, since a link of the offer may lead back to the top.
+    return all(fold(p) != fold(PARTIALS) for p in lands)
 
 
 def executable(mode: int) -> int:
