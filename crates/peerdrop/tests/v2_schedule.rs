@@ -80,7 +80,10 @@ async fn a_capped_rate_holds_over_every_stream_and_times_nothing_out() {
     let mut receiver = Receiver::start(true).await;
     let sender = node(None).await;
     let link = on_the_lan(receiver.link(Mode::Push, None).await);
-    let session = sender.connect_v2(&link, SOON, Some(&profile())).await.unwrap();
+    let session = sender
+        .connect_v2(&link, SOON, Some(&profile()))
+        .await
+        .unwrap();
     let items: Vec<_> = (0..2).map(|n| known(&format!("f{n}"), 128 << 10)).collect();
     let options = SendOptions {
         max_rate: std::num::NonZeroU64::new(RATE),
@@ -89,7 +92,10 @@ async fn a_capped_rate_holds_over_every_stream_and_times_nothing_out() {
     let start = std::time::Instant::now();
     let report = session.send(items, None, options).await.unwrap();
     let took = start.elapsed().as_secs_f64();
-    assert!(report.items.iter().all(|i| i.end == SendEnd::Saved), "{report:?}");
+    assert!(
+        report.items.iter().all(|i| i.end == SendEnd::Saved),
+        "{report:?}"
+    );
     assert!(report.error.is_none(), "{report:?}");
     // 256 KiB is 8 s at the rate. The first piece of 8 KiB goes at once.
     let rate = f64::from(256 << 10) / took;
