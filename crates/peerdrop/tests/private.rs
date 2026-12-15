@@ -196,14 +196,19 @@ async fn a_name_is_asked_of_the_private_dns_server_only() {
         lookup: vec![format!("dns://{}", servers.dns).parse().unwrap()],
         ..Private::default()
     };
-    send(&node(dns).await, &link).await.unwrap();
-    assert!(
+    let asked = || {
         servers
             .asked
             .lock()
             .unwrap()
             .contains(&"nas.example".into())
-    );
+    };
+    // The probe looks the name up by itself (#67), and so does the transfer.
+    node(dns.clone()).await.probe_v2(&link, SOON).await.unwrap();
+    assert!(asked(), "the probe");
+    servers.asked.lock().unwrap().clear();
+    send(&node(dns).await, &link).await.unwrap();
+    assert!(asked(), "the transfer");
     // Without such a server nobody is asked, as the system's DNS is public.
     let sender = node(Private::default()).await;
     let failed = sender.connect_v2(&link, SOON, None).await.err().unwrap();
@@ -252,4 +257,54 @@ async fn a_list_that_would_not_be_kept_to_is_refused() {
         ..private
     }))
     .await;
+}
+
+/// #67: a probe of a name, which finds a peer that never answers, ends when
+/// its time does, with the lookup and the connection in that time.
+#[tokio::test]
+async fn a_probe_of_a_name_keeps_to_its_time() {
+    let servers = servers().await;
+    let alpns = vec![peerdrop::v2::ALPN.to_vec()];
+    let presets = iroh::endpoint::presets::Minimal;
+    let silent = iroh::Endpoint::builder(presets)
+        .alpns(alpns)
+        .bind()
+        .await
+        .unwrap();
+    let holds = silent.clone();
+    tokio::spawn(async move {
+        let conn = holds.accept().await.unwrap().await.unwrap();
+        conn.closed().await
+    });
+    let sockets = silent.bound_sockets();
+    let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+    let mut link = bare(&silent.id().to_string());
+    link.hosts = vec![format!("quiet.example:{port}")];
+    let found = Answer::Address([127, 0, 0, 1]);
+    servers
+        .names
+        .lock()
+        .unwrap()
+        .insert("quiet.example".into(), found);
+    let dns = Private {
+        lookup: vec![format!("dns://{}", servers.dns).parse().unwrap()],
+        ..Private::default()
+    };
+    let prober = node(dns).await;
+    let within = Duration::from_secs(2);
+    let start = std::time::Instant::now();
+    let probed = prober.probe_v2(&link, within).await;
+    assert!(matches!(probed, Err(Error::Timeout)), "{probed:?}");
+    assert!(
+        start.elapsed() < within + Duration::from_secs(1),
+        "{:?}",
+        start.elapsed()
+    );
+    assert!(
+        servers
+            .asked
+            .lock()
+            .unwrap()
+            .contains(&"quiet.example".into())
+    );
 }

@@ -149,6 +149,7 @@ valid = [
     ("hello with every capability", full),
     ("hello with an experiment and an unknown capability", change(minimal, "capabilities", ["x-preview", "later"])),
     ("an unknown device kind reads as other", {**minimal, "device_kind": "fridge"}),
+    ("labels at their longest, and an unknown device kind", {**minimal, "app": "x" * 256, "device_name": "\u00e9" * 256, "device_kind": "k" * 64}),
     ("offer", offer),
     ("offer with a token and a delivery", {**offer, "delivery_id": D, "auth": auth}),
     ("null is the same as leaving out", {**offer, **nothing, "items": [{"id": "1", "kind": "file", "path": "a", "size": None, "blake3": None}]}),
@@ -224,6 +225,7 @@ malformed = [
     ("capabilities that are not a list", {**minimal, "capabilities": "fetch"}),
     ("too many capabilities", {**minimal, "capabilities": [f"c{i}" for i in range(65)]}),
     ("a label over 256 characters", {**minimal, "app": "x" * 257}),
+    ("a device kind over 64 characters", {**minimal, "device_kind": "k" * 65}),
     ("an offer of nothing", {**offer, "items": []}),
     ("an offer without items", change(offer, "items", ...)),
     ("a bad transfer id", {**offer, "transfer_id": "a b"}),
@@ -242,6 +244,8 @@ malformed = [
     ("a manifest without page_index", change(page0, "page_index", ...)),
     ("a manifest on page 1", {**page1, "manifest": manifest}),
     ("auth on page 1", {**page1, "auth": auth}),
+    ("delivery on page 1", {**page1, "delivery_id": D}),
+    ("progress with both forms", {**progress, "phase": "waiting_consent"}),
     ("a page without first_item", change(page1, "first_item", ...)),
     ("a manifest of no pages", change(page0, "manifest.pages", 0)),
     ("a manifest over 250000 items", change(page0, "manifest.total_items", 250001)),
@@ -344,6 +348,7 @@ raw = [
     ("half a surrogate pair", text.replace(b"a/b.txt", b"\\ud800")),
     ("a field given twice", text.replace(b"{", b'{"transfer_id":"t",', 1)),
     ("an integer written with a fraction", text.replace(b'"size":5', b'"size":5.0')),
+    ("negative zero", text.replace(b'"size":5', b'"size":-0')),
     ("an integer written with an exponent", text.replace(b'"size":5', b'"size":5e0')),
 ]
 too_long = [

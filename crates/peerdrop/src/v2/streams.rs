@@ -103,6 +103,8 @@ impl Inboxes {
 pub(crate) struct Reader {
     conn: Connection,
     headers: FuturesUnordered<BoxFuture<Result<Option<Arrived>, WireError>>>,
+    /// How long a stream may take to its first message (§3.4).
+    patience: std::time::Duration,
 }
 
 impl Reader {
@@ -110,6 +112,7 @@ impl Reader {
         Self {
             conn: conn.clone(),
             headers: FuturesUnordered::new(),
+            patience: crate::control::REPLY_TIMEOUT,
         }
     }
 
@@ -120,7 +123,8 @@ impl Reader {
             tokio::select! {
                 stream = self.conn.accept_uni(), if self.headers.len() < UNFINISHED => {
                     let stream = stream.map_err(Error::connection)?;
-                    self.headers.push(Box::pin(read_header(stream)));
+                    let read = n0_future::time::timeout(self.patience, read_header(stream));
+                    self.headers.push(Box::pin(async move { read.await.unwrap_or(Ok(None)) }));
                 }
                 Some(read) = self.headers.next() => {
                     if let Some(arrived) = read? {
@@ -150,5 +154,71 @@ async fn read_header(mut stream: RecvStream) -> Result<Option<Arrived>, WireErro
             Ok(None) => return Err(WireError::BadHeader),
             Err(_) => return Ok(None),
         }
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::v2::Mode;
+    use crate::v2::route::tests::pair;
+
+    /// #58: streams that never finish their header hold every place, which
+    /// QUIC also allows no more streams than, until their first-message
+    /// deadline stops them (§3.4). Then a data stream with a good header goes
+    /// through.
+    #[tokio::test]
+    async fn places_held_by_unfinished_headers_come_back() {
+        let (dialled, accepted, _nodes) = pair().await;
+        let patience = Duration::from_millis(500);
+        let mut reader = Reader {
+            patience,
+            ..Reader::new(&accepted)
+        };
+        let header = DataHeader {
+            mode: Mode::Whole,
+            transfer_id: "t1".into(),
+            item_id: "1".into(),
+            offset: 0,
+            body_len: Some(5),
+        };
+        let sent = header.clone();
+        let sending = tokio::spawn(async move {
+            let mut stuck = Vec::new();
+            for _ in 0..UNFINISHED {
+                let mut out = dialled.open_uni().await.unwrap();
+                out.write_all(&[0x50]).await.unwrap();
+                stuck.push(out);
+            }
+            // Each is stopped at its deadline, and goes, as a write to it fails.
+            // QUIC lets no new stream in while the sender holds them.
+            for stream in &mut stuck {
+                assert!(stream.stopped().await.unwrap().is_some());
+            }
+            drop(stuck);
+            let mut good = dialled.open_uni().await.unwrap();
+            good.write_all(&sent.encode()).await.unwrap();
+            good.write_all(b"hello").await.unwrap();
+            good.finish().unwrap();
+            (good, dialled)
+        });
+        let early = n0_future::time::timeout(patience / 2, reader.next()).await;
+        assert!(early.is_err(), "every place was taken");
+        let arrived = n0_future::time::timeout(patience * 6, reader.next()).await;
+        let mut arrived = arrived.expect("a place came back").unwrap();
+        assert_eq!(arrived.header, header);
+        let mut body = arrived.first.to_vec();
+        let rest = arrived.stream.read_to_end(64);
+        body.extend(
+            n0_future::time::timeout(patience, rest)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        assert_eq!(body, b"hello");
+        drop(sending.await.unwrap());
     }
 }

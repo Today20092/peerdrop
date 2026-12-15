@@ -1,7 +1,7 @@
 //! The file sender's side of a transfer (§6.2, §7.2, §7.6), whoever
 //! connected.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -112,6 +112,32 @@ enum Word {
     /// It stopped items, or all, and their results follow.
     Stop(Stop),
     Ranges(RangeRequest),
+}
+
+/// Successful group intervals, by start. A later retry can fill a hole.
+/// Nothing is dropped: a hole stays apart only around a group that was sent,
+/// so this holds at most one entry per group (16 KiB) that went out.
+#[derive(Default)]
+struct Coverage(BTreeMap<u64, u64>);
+
+impl Coverage {
+    fn record(&mut self, (mut start, mut end): ranges::GroupRange) {
+        // The one before may touch it; every other that does starts within it.
+        let before = self.0.range(..start).next_back().map(|(&a, &b)| (a, b));
+        if let Some((a, b)) = before.filter(|&(_, b)| b >= start) {
+            self.0.remove(&a);
+            (start, end) = (a, end.max(b));
+        }
+        while let Some((&a, &b)) = self.0.range(start..=end).next() {
+            self.0.remove(&a);
+            end = end.max(b);
+        }
+        self.0.insert(start, end);
+    }
+
+    fn whole(&self, size: u64) -> bool {
+        self.0.len() == 1 && self.0.get(&0) == Some(&ranges::groups(size))
+    }
 }
 
 /// What became of the items so far.
@@ -229,6 +255,7 @@ impl Run<'_> {
                 Message::ManifestAck(ack)
                     if ack.transfer_id == self.offer.transfer_id
                         && ack.page_index == index as u64
+                        && (index == 0 || ack.next_item == end)
                         && (end..=self.offer.items.len() as u64).contains(&ack.next_item) =>
                 {
                     ack.next_item
@@ -441,7 +468,7 @@ impl Run<'_> {
         let transfer_id = self.offer.transfer_id.clone();
         // Files that go in ranges: how many are to be sent yet, and whether
         // all of those before were.
-        let mut ranged: HashMap<String, (usize, usize, bool)> = HashMap::new();
+        let mut ranged: HashMap<String, (usize, usize, Coverage)> = HashMap::new();
         // Each file, or range of one, starts only when its turn comes: there
         // can be very many.
         let mut turns = VecDeque::new();
@@ -451,7 +478,7 @@ impl Run<'_> {
                 continue;
             };
             turns.extend(ranges.iter().map(|range| (at, None, Some(*range))));
-            ranged.insert(want.id.clone(), (at, ranges.len(), true));
+            ranged.insert(want.id.clone(), (at, ranges.len(), Coverage::default()));
         }
         let mut jobs = FuturesUnordered::new();
         let (mut sending, mut all_sent) = (true, false);
@@ -463,8 +490,14 @@ impl Run<'_> {
         tokio::pin!(deadline);
         let cancel = self.cancel.clone();
         let routes = self.routes;
-        let lost = lost(self.conn, self.ours, |path| routes.payload_on(path));
+        let lost = lost(
+            self.conn,
+            self.ours,
+            |path| routes.payload_on(path),
+            can_pause.then_some(routes),
+        );
         tokio::pin!(lost);
+        let mut route_gone = false;
         let error = loop {
             let stopping = stops.halt();
             while stopping.is_none() && jobs.len() < slots {
@@ -491,12 +524,29 @@ impl Run<'_> {
                         (None, None) => Err(NotSent),
                     };
                     way.board.ended(&item.id);
-                    (item.id, range.is_some(), sent.is_ok())
+                    (item.id, range, sent.is_ok())
                 });
             }
             tokio::select! {
                 biased;
-                error = &mut lost => break Some(error),
+                // Also while a stop waits for its results: losing control
+                // then closes at once (§5.2 step 3).
+                error = &mut lost, if !route_gone => {
+                    route_gone = true;
+                    if !matches!(error, Error::Paused) {
+                        break Some(error);
+                    }
+                    // Its bytes have stopped already.
+                    if stopping.is_some() {
+                        continue;
+                    }
+                    let stop = Stop { halt: Halt::Pause(super::PauseReason::RoutePolicy), items: None };
+                    stops.stop(stop.clone());
+                    deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                    if !matches!(timeout(LAST_WORD, self.control.say_stop(&transfer_id, &stop)).await, Ok(Ok(_))) {
+                        break Some(Error::Paused);
+                    }
+                }
                 heard = self.word(&mut told, &offered) => match heard {
                     Ok(Word::Ended(results)) => {
                         ledger.results = results;
@@ -533,11 +583,12 @@ impl Run<'_> {
                 done = jobs.next(), if sending => match done {
                     Some((id, part, mut sent)) => {
                         ended += 1;
-                        if let Some((_, left, good)) = ranged.get_mut(&id).filter(|_| part) {
+                        if let (Some(range), Some((at, left, coverage))) = (part, ranged.get_mut(&id)) {
                             *left -= 1;
-                            // The receiver asks again for a range that failed.
-                            *good = sent || *left > 0;
-                            sent = *left == 0 && *good;
+                            if sent {
+                                coverage.record(range);
+                            }
+                            sent = *left == 0 && self.offer.items[*at].size.is_some_and(|size| coverage.whole(size));
                         }
                         ledger.whole.insert(id, sent);
                     }
@@ -580,7 +631,7 @@ impl Run<'_> {
                     if matches!(self.control.advise(&board).await, Err(Error::Timeout)) {
                         break Some(Error::Timeout);
                     }
-                    let changes = meter.done() + ended + board.changes() + told.total();
+                    let changes = meter.done() + ended + board.changes();
                     if quiet.at(changes) >= NO_CHANGE {
                         break Some(Error::Timeout);
                     }
@@ -819,4 +870,29 @@ async fn send_body(
     }
     let digest = Bytes::copy_from_slice(hasher.finalize().as_bytes());
     out.write_chunk(digest).await.map_err(|_| NotSent)
+}
+
+#[test]
+fn a_last_group_and_repeated_groups_do_not_cover_a_gap() {
+    let mut coverage = Coverage::default();
+    let size = 4 * ranges::GROUP;
+    for range in [(3, 4), (0, 2), (1, 2)] {
+        coverage.record(range);
+        assert!(!coverage.whole(size));
+    }
+    coverage.record((2, 3));
+    assert!(coverage.whole(size));
+}
+
+#[test]
+fn many_isolated_groups_still_add_up_to_a_whole_file() {
+    let mut coverage = Coverage::default();
+    let groups = 4 * MAX_RANGES as u64 + 2;
+    let size = groups * ranges::GROUP;
+    let (even, odd) = (0..groups).partition::<Vec<_>, _>(|g| g % 2 == 0);
+    for g in even.into_iter().chain(odd) {
+        assert!(!coverage.whole(size));
+        coverage.record((g, g + 1));
+    }
+    assert!(coverage.whole(size));
 }

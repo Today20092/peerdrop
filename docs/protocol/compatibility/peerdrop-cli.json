@@ -56,13 +56,18 @@
    "id": "receive.quarantine",
    "spec_section": "§9.2.1",
    "how": "Read Zone.Identifier on Windows and com.apple.quarantine on macOS"
+  },
+  {
+   "id": "link.policy",
+   "spec_section": "§10.1",
+   "how": "Capture the traffic for a link with r, a and h hints"
   }
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 605,
+  "pass": 717,
   "fail": 0,
-  "unsupported": 122
+  "unsupported": 22
  },
  "peer": {
   "name": "peerdrop",
@@ -80,20 +85,21 @@
   "adapter": [
    "python",
    "interop/python/adapters/peerdrop_cli.py",
-   "target/debug/peerdrop"
+   "target/debug/peerdrop",
+   "target/debug/examples/kit_vectors"
   ],
-  "commit": "e8afe7ebc6b02a0c300ccbacffdbe2909827ac69"
+  "commit": "1bedf93a6bf61de64d997567e03b6d6a74b2d5dd"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "d85f66b5d0899994618776f9e59d0da5e7f6b113907ecab3a0c944c8064f9f70"
+  "contract_blake3": "12bc9665f533e75919cd3b611821ad038f95f7ac9d125d14e0493ca427c9da2a"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T03:29:57Z"
+  "started": "2026-12-15T06:12:16Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -209,8 +215,7 @@
    "id": "hello.labels_shown",
    "spec_section": "§4.1",
    "level": "optional",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "session.single",
@@ -294,8 +299,7 @@
    "id": "route.pairs",
    "spec_section": "§5.2",
    "level": "mandatory",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "route.fail_closed",
@@ -407,8 +411,7 @@
    "id": "manifest.digest",
    "spec_section": "§6.5",
    "level": "optional",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "manifest.pages",
@@ -570,22 +573,19 @@
    "id": "identity.fingerprint",
    "spec_section": "§8.1",
    "level": "mandatory",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "token.form",
    "spec_section": "§8.2",
    "level": "mandatory",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "token.proof",
    "spec_section": "§8.3",
    "level": "mandatory",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "token.limits",
@@ -712,15 +712,14 @@
    "id": "link.read",
    "spec_section": "§10.1",
    "level": "mandatory",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "link.policy",
    "spec_section": "§10.1",
    "level": "mandatory",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "by_hand": "Capture the traffic for a link with r, a and h hints",
+   "status": "pass"
   },
   {
    "id": "nearby.private",
@@ -846,6 +845,24 @@
    "reason": "`peerdrop send` gives a digest only to a file that it sent before"
   },
   {
+   "test_id": "scenario.a_range_file_that_went_out_in_another_order",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
+  },
+  {
+   "test_id": "scenario.a_range_file_with_a_range_that_failed",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
+  },
+  {
+   "test_id": "scenario.a_range_file_goes_on_in_a_retry",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
+  },
+  {
    "test_id": "scenario.ranges_asked_for_after_a_pause_are_not_sent",
    "status": "unsupported",
    "spec_section": "§6.6",
@@ -856,624 +873,6 @@
    "status": "unsupported",
    "spec_section": "§9.5",
    "reason": "the `peerdrop` command forgets a delivery only with time"
-  },
-  {
-   "test_id": "vector.link.valid_1",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.valid_2",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.valid_3",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.valid_4",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.valid_5",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.valid_6",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.valid_7",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.valid_8",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.valid_9",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.valid_10",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.another_scheme",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.version_1",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.no_peer",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_short_peer",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.uppercase_peer",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.an_unknown_mode",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.two_modes",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_broken_token",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.an_address_without_a_port",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_name_in_the_place_of_an_address",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_host_without_a_port",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.port_0",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_broken_escape",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_relay_that_is_not_https",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.no_version",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.version_3",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.version_20",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.two_modes_that_disagree",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_mode_without_a_value",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_name_with_an_escape_which_some_readers_take_for_a_second_mode",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.an_escape_that_is_not_hex",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.an_escape_with_a_sign",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_value_that_is_not_utf_8",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.an_empty_token",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.port_65536",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_port_with_a_sign",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_port_with_a_leading_zero",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.an_ipv6_address_without_brackets",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.an_ipv6_address_with_a_zone",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_relay_without_a_host",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_relay_with_a_user_name",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_relay_with_a_line_break",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_host_with_port_0",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_host_with_port_65536",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.no_host",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.an_address_in_the_place_of_a_host",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.an_ipv6_address_in_the_place_of_a_host",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_number_that_some_systems_read_as_an_address",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_host_with_a_space",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_host_with_a_zero_byte",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_host_that_is_a_path",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_host_that_is_not_in_ascii",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_host_with_an_empty_label",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_label_that_starts_with_a_hyphen",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_label_of_64_characters",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link.a_host_of_254_characters",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link`"
-  },
-  {
-   "test_id": "vector.link_hints.1_auto",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link_hints`"
-  },
-  {
-   "test_id": "vector.link_hints.2_direct_only",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link_hints`"
-  },
-  {
-   "test_id": "vector.link_hints.3_local_only",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link_hints`"
-  },
-  {
-   "test_id": "vector.link_hints.4_private_only",
-   "status": "unsupported",
-   "spec_section": "§10.1",
-   "reason": "the `peerdrop` command does not show how it computes a `link_hints`"
-  },
-  {
-   "test_id": "vector.fingerprint.ae58ff88",
-   "status": "unsupported",
-   "spec_section": "§8.1",
-   "reason": "the `peerdrop` command does not show how it computes a `fingerprint`"
-  },
-  {
-   "test_id": "vector.fingerprint.d75a9801",
-   "status": "unsupported",
-   "spec_section": "§8.1",
-   "reason": "the `peerdrop` command does not show how it computes a `fingerprint`"
-  },
-  {
-   "test_id": "vector.fingerprint.da8d911d",
-   "status": "unsupported",
-   "spec_section": "§8.1",
-   "reason": "the `peerdrop` command does not show how it computes a `fingerprint`"
-  },
-  {
-   "test_id": "vector.fingerprint.b5ab3cb1",
-   "status": "unsupported",
-   "spec_section": "§8.1",
-   "reason": "the `peerdrop` command does not show how it computes a `fingerprint`"
-  },
-  {
-   "test_id": "vector.fingerprint.0bd10c43",
-   "status": "unsupported",
-   "spec_section": "§8.1",
-   "reason": "the `peerdrop` command does not show how it computes a `fingerprint`"
-  },
-  {
-   "test_id": "vector.route.auto_auto",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.auto_direct_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.auto_local_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.auto_private_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.direct_only_auto",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.direct_only_direct_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.direct_only_local_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.direct_only_private_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.local_only_auto",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.local_only_direct_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.local_only_local_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.local_only_private_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.private_only_auto",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.private_only_direct_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.private_only_local_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.route.private_only_private_only",
-   "status": "unsupported",
-   "spec_section": "§5.2",
-   "reason": "the `peerdrop` command does not show how it computes a `route`"
-  },
-  {
-   "test_id": "vector.labels.none",
-   "status": "unsupported",
-   "spec_section": "§4.1",
-   "reason": "the `peerdrop` command does not show how it computes a `labels`"
-  },
-  {
-   "test_id": "vector.labels.all_four",
-   "status": "unsupported",
-   "spec_section": "§4.1",
-   "reason": "the `peerdrop` command does not show how it computes a `labels`"
-  },
-  {
-   "test_id": "vector.labels.control_characters",
-   "status": "unsupported",
-   "spec_section": "§4.1",
-   "reason": "the `peerdrop` command does not show how it computes a `labels`"
-  },
-  {
-   "test_id": "vector.labels.a_kind_nobody_knows",
-   "status": "unsupported",
-   "spec_section": "§4.1",
-   "reason": "the `peerdrop` command does not show how it computes a `labels`"
-  },
-  {
-   "test_id": "vector.labels.nothing_is_left",
-   "status": "unsupported",
-   "spec_section": "§4.1",
-   "reason": "the `peerdrop` command does not show how it computes a `labels`"
-  },
-  {
-   "test_id": "vector.snapshot.a_file_a_directory_and_an_empty_file",
-   "status": "unsupported",
-   "spec_section": "§6.5",
-   "reason": "the `peerdrop` command does not show how it computes a `snapshot`"
-  },
-  {
-   "test_id": "vector.snapshot.ids_sort_as_bytes_digits_capitals_small_letters",
-   "status": "unsupported",
-   "spec_section": "§6.5",
-   "reason": "the `peerdrop` command does not show how it computes a `snapshot`"
-  },
-  {
-   "test_id": "vector.token.id",
-   "status": "unsupported",
-   "spec_section": "§8.2",
-   "reason": "the `peerdrop` command does not show how it computes a `token`"
-  },
-  {
-   "test_id": "vector.token.not_1",
-   "status": "unsupported",
-   "spec_section": "§8.2",
-   "reason": "the `peerdrop` command does not show how it computes a `token`"
-  },
-  {
-   "test_id": "vector.token.not_2",
-   "status": "unsupported",
-   "spec_section": "§8.2",
-   "reason": "the `peerdrop` command does not show how it computes a `token`"
-  },
-  {
-   "test_id": "vector.token.not_3",
-   "status": "unsupported",
-   "spec_section": "§8.2",
-   "reason": "the `peerdrop` command does not show how it computes a `token`"
-  },
-  {
-   "test_id": "vector.token.not_4",
-   "status": "unsupported",
-   "spec_section": "§8.2",
-   "reason": "the `peerdrop` command does not show how it computes a `token`"
-  },
-  {
-   "test_id": "vector.token.not_5",
-   "status": "unsupported",
-   "spec_section": "§8.2",
-   "reason": "the `peerdrop` command does not show how it computes a `token`"
-  },
-  {
-   "test_id": "vector.token.not_6",
-   "status": "unsupported",
-   "spec_section": "§8.2",
-   "reason": "the `peerdrop` command does not show how it computes a `token`"
-  },
-  {
-   "test_id": "vector.token.not_7",
-   "status": "unsupported",
-   "spec_section": "§8.2",
-   "reason": "the `peerdrop` command does not show how it computes a `token`"
-  },
-  {
-   "test_id": "vector.token.not_8",
-   "status": "unsupported",
-   "spec_section": "§8.2",
-   "reason": "the `peerdrop` command does not show how it computes a `token`"
-  },
-  {
-   "test_id": "vector.proof.1",
-   "status": "unsupported",
-   "spec_section": "§8.3",
-   "reason": "the `peerdrop` command does not show how it computes a `proof`"
-  },
-  {
-   "test_id": "vector.proof.2",
-   "status": "unsupported",
-   "spec_section": "§8.3",
-   "reason": "the `peerdrop` command does not show how it computes a `proof`"
-  },
-  {
-   "test_id": "vector.proof.3",
-   "status": "unsupported",
-   "spec_section": "§8.3",
-   "reason": "the `peerdrop` command does not show how it computes a `proof`"
-  },
-  {
-   "test_id": "vector.proof.4",
-   "status": "unsupported",
-   "spec_section": "§8.3",
-   "reason": "the `peerdrop` command does not show how it computes a `proof`"
-  },
-  {
-   "test_id": "vector.proof.5",
-   "status": "unsupported",
-   "spec_section": "§8.3",
-   "reason": "the `peerdrop` command does not show how it computes a `proof`"
-  },
-  {
-   "test_id": "vector.proof.6",
-   "status": "unsupported",
-   "spec_section": "§8.3",
-   "reason": "the `peerdrop` command does not show how it computes a `proof`"
   },
   {
    "test_id": "scenario.a_file_arrives",
@@ -2596,6 +1995,11 @@
    "spec_section": "§6.5"
   },
   {
+   "test_id": "scenario.an_acknowledgement_of_a_later_page_that_jumps",
+   "status": "pass",
+   "spec_section": "§6.5"
+  },
+  {
    "test_id": "scenario.an_accept_without_pages",
    "status": "pass",
    "spec_section": "§6.5"
@@ -3111,6 +2515,16 @@
    "spec_section": "§4.1"
   },
   {
+   "test_id": "malformed.acceptor.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.initiator.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
    "test_id": "malformed.acceptor.an_offer_of_nothing",
    "status": "pass",
    "spec_section": "§3.3"
@@ -3197,6 +2611,21 @@
   },
   {
    "test_id": "malformed.acceptor.auth_on_page_1",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.delivery_on_page_1",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.progress_with_both_forms",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.initiator.progress_with_both_forms",
    "status": "pass",
    "spec_section": "§3.3"
   },
@@ -3466,6 +2895,16 @@
    "spec_section": "§3.2"
   },
   {
+   "test_id": "raw.acceptor.negative_zero",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.initiator.negative_zero",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
    "test_id": "raw.acceptor.an_integer_written_with_an_exponent",
    "status": "pass",
    "spec_section": "§3.2"
@@ -3487,6 +2926,11 @@
   },
   {
    "test_id": "hello.acceptor.an_unknown_device_kind_reads_as_other",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "hello.acceptor.labels_at_their_longest_and_an_unknown_device_kind",
    "status": "pass",
    "spec_section": "§4.1"
   },
@@ -4499,6 +3943,521 @@
    "test_id": "tokens.bytes",
    "status": "pass",
    "spec_section": "§8.4"
+  },
+  {
+   "test_id": "vector.link.valid_1",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_2",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_3",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_4",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_5",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_6",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_7",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_8",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_9",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.valid_10",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.another_scheme",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.version_1",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.no_peer",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_short_peer",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.uppercase_peer",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_unknown_mode",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.two_modes",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_broken_token",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_address_without_a_port",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_name_in_the_place_of_an_address",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_without_a_port",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.port_0",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_broken_escape",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_relay_that_is_not_https",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.no_version",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.version_3",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.version_20",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.two_modes_that_disagree",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_mode_without_a_value",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_name_with_an_escape_which_some_readers_take_for_a_second_mode",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_escape_that_is_not_hex",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_escape_with_a_sign",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_value_that_is_not_utf_8",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_empty_token",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.port_65536",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_port_with_a_sign",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_port_with_a_leading_zero",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_ipv6_address_without_brackets",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_ipv6_address_with_a_zone",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_relay_without_a_host",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_relay_with_a_user_name",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_relay_with_a_line_break",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_port_0",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_port_65536",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.no_host",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_address_in_the_place_of_a_host",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.an_ipv6_address_in_the_place_of_a_host",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_number_that_some_systems_read_as_an_address",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_a_space",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_a_zero_byte",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_that_is_a_path",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_that_is_not_in_ascii",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_with_an_empty_label",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_label_that_starts_with_a_hyphen",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_label_of_64_characters",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link.a_host_of_254_characters",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link_hints.1_auto",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link_hints.2_direct_only",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link_hints.3_local_only",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.link_hints.4_private_only",
+   "status": "pass",
+   "spec_section": "§10.1"
+  },
+  {
+   "test_id": "vector.fingerprint.ae58ff88",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.fingerprint.d75a9801",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.fingerprint.da8d911d",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.fingerprint.b5ab3cb1",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.fingerprint.0bd10c43",
+   "status": "pass",
+   "spec_section": "§8.1"
+  },
+  {
+   "test_id": "vector.route.auto_auto",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.auto_direct_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.auto_local_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.auto_private_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.direct_only_auto",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.direct_only_direct_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.direct_only_local_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.direct_only_private_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.local_only_auto",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.local_only_direct_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.local_only_local_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.local_only_private_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.private_only_auto",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.private_only_direct_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.private_only_local_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.route.private_only_private_only",
+   "status": "pass",
+   "spec_section": "§5.2"
+  },
+  {
+   "test_id": "vector.labels.none",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "vector.labels.all_four",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "vector.labels.control_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "vector.labels.a_kind_nobody_knows",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "vector.labels.nothing_is_left",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "vector.snapshot.a_file_a_directory_and_an_empty_file",
+   "status": "pass",
+   "spec_section": "§6.5"
+  },
+  {
+   "test_id": "vector.snapshot.ids_sort_as_bytes_digits_capitals_small_letters",
+   "status": "pass",
+   "spec_section": "§6.5"
+  },
+  {
+   "test_id": "vector.token.id",
+   "status": "pass",
+   "spec_section": "§8.2"
+  },
+  {
+   "test_id": "vector.token.not_1",
+   "status": "pass",
+   "spec_section": "§8.2"
+  },
+  {
+   "test_id": "vector.token.not_2",
+   "status": "pass",
+   "spec_section": "§8.2"
+  },
+  {
+   "test_id": "vector.token.not_3",
+   "status": "pass",
+   "spec_section": "§8.2"
+  },
+  {
+   "test_id": "vector.token.not_4",
+   "status": "pass",
+   "spec_section": "§8.2"
+  },
+  {
+   "test_id": "vector.token.not_5",
+   "status": "pass",
+   "spec_section": "§8.2"
+  },
+  {
+   "test_id": "vector.token.not_6",
+   "status": "pass",
+   "spec_section": "§8.2"
+  },
+  {
+   "test_id": "vector.token.not_7",
+   "status": "pass",
+   "spec_section": "§8.2"
+  },
+  {
+   "test_id": "vector.token.not_8",
+   "status": "pass",
+   "spec_section": "§8.2"
+  },
+  {
+   "test_id": "vector.proof.1",
+   "status": "pass",
+   "spec_section": "§8.3"
+  },
+  {
+   "test_id": "vector.proof.2",
+   "status": "pass",
+   "spec_section": "§8.3"
+  },
+  {
+   "test_id": "vector.proof.3",
+   "status": "pass",
+   "spec_section": "§8.3"
+  },
+  {
+   "test_id": "vector.proof.4",
+   "status": "pass",
+   "spec_section": "§8.3"
+  },
+  {
+   "test_id": "vector.proof.5",
+   "status": "pass",
+   "spec_section": "§8.3"
+  },
+  {
+   "test_id": "vector.proof.6",
+   "status": "pass",
+   "spec_section": "§8.3"
   }
  ]
 }

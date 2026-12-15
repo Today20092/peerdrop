@@ -282,3 +282,109 @@ def test_good_pages_count_though_a_later_one_is_broken():
             await send.statuses(Says(page(1)), "d")
 
     run(go())
+
+
+class Stuck:
+    """A file that gives its first `part` bytes, and then waits until `go` is set."""
+
+    def __init__(self, file, part, go):
+        self.file, self.left, self.go = file, part, go
+
+    def read(self, n=-1):
+        if self.left <= 0:
+            self.go.wait(30)
+            return b""
+        data = self.file.read(min(n, self.left) if n >= 0 else self.left)
+        self.left -= len(data)
+        return data
+
+    def __getattr__(self, name):
+        return getattr(self.file, name)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.file.close()
+
+
+@pytest.mark.parametrize("policy, ends", [("direct_only", "paused"), ("private_only", "not_delivered")])
+def test_a_lost_path_pauses_or_closes_and_the_file_goes_on(tmp_path, monkeypatch, policy, ends):
+    """§5.2 step 3. The sender sees its paths as relays. Under `direct_only` control may stay
+    there, so it pauses with `route_policy`; under `private_only` it may not, so it closes. Both
+    have `pause`. The partial file stays, and a retry on a path that both allow finishes it."""
+    import threading
+
+    part, size = 1 << 20, 3 << 20
+    lost_to, release = [None], threading.Event()  # the receiver, once its paths look lost
+    kinds, offering = route._kinds, send.offering
+
+    async def stuck(*args, **kw):
+        sending = await offering(*args, **kw)
+        for id, opener in list(sending.sources.items()):
+            sending.sources[id] = lambda opener=opener: Stuck(opener(), part, release)
+        return sending
+
+    def seen(conn):
+        if lost_to[0] and conn.remote_id().to_bytes().hex() == lost_to[0]:
+            return ["public_relay"] * len(conn.paths())
+        return kinds(conn)
+
+    monkeypatch.setattr(route, "_kinds", seen)
+
+    async def lose_the_path(receiver):
+        while not any(f.stat().st_size >= part for f in (tmp_path / "in").rglob("*") if f.is_file()):
+            await asyncio.sleep(0.01)
+        lost_to[0] = receiver.id
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            await both.b.endpoint.close()
+            both.b = await Peer.open(tmp_path / "b", route_policy=policy)
+            data = os.urandom(size)
+            (tmp_path / "src" / "big").write_bytes(data)
+            monkeypatch.setattr(send, "offering", stuck)
+            first, _ = await asyncio.gather(both.push("big"), lose_the_path(both.a))
+            assert first == {"big": ends}
+            assert any((tmp_path / "in").rglob("*")), "what arrived is kept"
+            release.set()
+            lost_to[0] = None
+            monkeypatch.setattr(send, "offering", offering)
+            assert await both.push("big") == {"big": "saved"}
+            assert (tmp_path / "in" / "big").read_bytes() == data
+
+    try:
+        run(go())
+    finally:
+        release.set()
+
+
+def cut_manifest(token: bool) -> dict:
+    """`a_cut_manifest_goes_on_after_a_restart` of scenarios-v2.json without the restart: the
+    sender hangs up after three of four pages, and comes again. With `token` it proves one on
+    page 0 of each attempt; without, it is a stranger on this network."""
+    import copy
+
+    from peerdrop_kit.script import SCENARIOS_V2
+
+    base = next(s for s in SCENARIOS_V2 if s["name"] == "a_cut_manifest_goes_on_after_a_restart")
+    steps = copy.deepcopy(base["steps"][:10] + base["steps"][11:16])
+    scenario = {"name": f"cut, token: {token}", "role": "acceptor", "setup": {}, "steps": steps}
+    if token:
+        scenario["setup"] = {"tokens": {"token": {"grant": "push", "target": "in"}}}
+        for n in (1, 11):
+            steps[n]["say"]["capabilities"].append("token")
+            steps[n]["say"]["challenge"] = "5f" * 32
+        for n in (3, 13):
+            t = steps[n]["say"]["transfer_id"]
+            steps[n]["say"]["auth"] = {"$prove": {"token": "token", "operation": "offer", "transfer_id": t}}
+    else:
+        steps[-1]["hear"]["next_item"] = 1  # nothing was kept
+    return scenario
+
+
+@pytest.mark.parametrize("token", [True, False])
+def test_a_cut_manifest_is_kept_only_for_a_peer_that_may_send(tmp_path, token):
+    """#60: a peer with a token goes on from the pages it sent; a stranger's pages are gone once
+    its connection is, so declined or broken-off work leaves nothing behind."""
+    play(cut_manifest(token), tmp_path, v2=True)

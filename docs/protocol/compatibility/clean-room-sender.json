@@ -1,6 +1,6 @@
 {
  "report_version": 1,
- "verdict": "pass",
+ "verdict": "fail",
  "by_hand": [
   {
    "id": "route.fail_closed",
@@ -30,9 +30,9 @@
  ],
  "role": "minimal-sender",
  "summary": {
-  "pass": 257,
-  "fail": 0,
-  "unsupported": 79
+  "pass": 259,
+  "fail": 1,
+  "unsupported": 83
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -48,18 +48,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "e8afe7ebc6b02a0c300ccbacffdbe2909827ac69"
+  "commit": "1bedf93a6bf61de64d997567e03b6d6a74b2d5dd"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "d85f66b5d0899994618776f9e59d0da5e7f6b113907ecab3a0c944c8064f9f70"
+  "contract_blake3": "12bc9665f533e75919cd3b611821ad038f95f7ac9d125d14e0493ca427c9da2a"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T03:36:49Z"
+  "started": "2026-12-15T06:18:30Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -120,7 +120,7 @@
    "id": "control.malformed",
    "spec_section": "§3.3",
    "level": "mandatory",
-   "status": "pass"
+   "status": "fail"
   },
   {
    "id": "control.sent_well",
@@ -700,6 +700,15 @@
  ],
  "checks": [
   {
+   "test_id": "malformed.initiator.progress_with_both_forms",
+   "status": "fail",
+   "spec_section": "§3.3",
+   "reason": "the peer did not do what the check expects",
+   "expected": "run next_command to see it",
+   "actual": "run next_command to see it",
+   "next_command": "uv run --frozen --project interop/python python interop/python/kit.py --role minimal-sender --only malformed.initiator.progress_with_both_forms -- uv run --frozen --project interop/clean-room/app python interop/clean-room/app/adapter.py"
+  },
+  {
    "test_id": "scenario.a_token_is_not_dropped_for_a_richer_peer",
    "status": "unsupported",
    "spec_section": "§4.4",
@@ -787,6 +796,24 @@
    "test_id": "scenario.a_range_request_before_the_answer",
    "status": "unsupported",
    "spec_section": "§7.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_file_that_went_out_in_another_order",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_file_with_a_range_that_failed",
+   "status": "unsupported",
+   "spec_section": "§6.8",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.a_range_file_goes_on_in_a_retry",
+   "status": "unsupported",
+   "spec_section": "§6.8",
    "reason": "the peer does not announce the capability that this is about"
   },
   {
@@ -887,6 +914,12 @@
   },
   {
    "test_id": "scenario.an_acknowledgement_of_more_than_there_is",
+   "status": "unsupported",
+   "spec_section": "§6.5",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "scenario.an_acknowledgement_of_a_later_page_that_jumps",
    "status": "unsupported",
    "spec_section": "§6.5",
    "reason": "the peer does not announce the capability that this is about"
@@ -1489,6 +1522,11 @@
    "spec_section": "§4.1"
   },
   {
+   "test_id": "malformed.initiator.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
    "test_id": "malformed.initiator.manifest_ack_that_holds_nothing",
    "status": "pass",
    "spec_section": "§3.3"
@@ -1650,6 +1688,11 @@
   },
   {
    "test_id": "raw.initiator.an_integer_written_with_a_fraction",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.initiator.negative_zero",
    "status": "pass",
    "spec_section": "§3.2"
   },

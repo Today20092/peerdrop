@@ -556,6 +556,13 @@ impl Serving<'_> {
         // As for the questions: one whose offer was taken before is no stranger.
         let before = state.record(&Key::new(Side::Receiver, &peer, first.delivery()))?;
         let stranger = before.is_none() && self.stranger(token.as_ref(), paired.as_ref());
+        if stranger
+            && !self
+                .host
+                .allow_paged_stranger(find_local_path(&mut self.nearby).await)
+        {
+            return Ok(Handled::Declined(DeclineReason::Unauthorized));
+        }
         let place = stranger.then(|| state.manifests_of_strangers.try_acquire());
         let Ok(_place) = place.transpose() else {
             return Ok(Handled::Declined(DeclineReason::Busy));
@@ -569,13 +576,17 @@ impl Serving<'_> {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
         let (mut pages, mut intake) = Pages::open(&state, &name, &manifest)?;
+        if stranger && let Err(reason) = pages.of_a_stranger() {
+            pages.forget();
+            return Ok(Handled::Declined(reason));
+        }
         let handled = match self.list(first, &manifest, &mut pages, &mut intake).await {
             Ok(Listed::Whole(offer)) => self.offer(&offer, negotiated, token).await,
             Ok(Listed::Ended(handled)) => Ok(handled),
             Err(error) => Err(error),
         };
         // Once it has an answer, nobody comes back for it.
-        if !matches!(handled, Ok(Handled::Lost)) {
+        if stranger || !matches!(handled, Ok(Handled::Lost)) {
             pages.forget();
         }
         handled

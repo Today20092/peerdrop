@@ -43,8 +43,13 @@ extern "C" {
 
     #[wasm_bindgen(method, catch)]
     async fn room(this: &Store) -> Result<JsValue, JsValue>;
+    /// The length of an unfinished file, if there is one.
     #[wasm_bindgen(method, catch)]
     async fn size(this: &Store, name: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    fn exact(this: &Store, name: &str) -> Result<String, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn published(this: &Store, name: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn open(this: &Store, name: &str, make: bool) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -135,6 +140,30 @@ impl Shared {
 }
 
 impl Storage for Shared {
+    #[cfg(target_family = "wasm")]
+    fn published_digest(&self, name: String) -> BoxFuture<Option<blake3::Hash>> {
+        let store = self.store.clone();
+        Box::pin(async move {
+            let value = store.published(&name).await.ok()?;
+            if value.is_undefined() {
+                return None;
+            }
+            let part = Lease(SendWrapper::new(value.unchecked_into()));
+            let size = part.size().ok()? as u64;
+            let mut hash = blake3::Hasher::new();
+            let mut at = 0;
+            while at < size {
+                let bytes = part.read(at as f64, 256 * 1024).ok()?;
+                if bytes.is_empty() {
+                    return None;
+                }
+                hash.update(&bytes);
+                at += bytes.len() as u64;
+            }
+            Some(hash.finalize())
+        })
+    }
+
     fn load(&self, key: &str) -> state::Result<Option<String>> {
         if !self.durable() {
             return self.memory.load(key);
@@ -242,23 +271,29 @@ impl Delivery {
         part.ok_or_else(|| JsValue::from_str("it was not made"))
     }
 
-    /// These bytes are written, so they are no longer only promised.
+    /// The files grew by these bytes, so they are no longer only promised.
     fn wrote(&self, bytes: u64) {
         let mine = self.promised.load(Relaxed).min(bytes);
         self.promised.fetch_sub(mine, Relaxed);
         self.shared.promised.fetch_sub(mine, Relaxed);
     }
 
+    /// Browsers count a file's length as used, holes too (Chromium and Firefox
+    /// were measured), so what is already there needs no more room, verified
+    /// or not: bytes that are missing or damaged are written into its holes.
+    /// A part that is thrown away gives its room back first.
     async fn has_room(&self, items: &[Item]) -> Result<bool, JsValue> {
         let store = &self.shared.store;
+        let there = |name: String| async move {
+            let len = store.size(&name).await?;
+            Ok::<_, JsValue>(len.as_f64().unwrap_or(0.0) as u64)
+        };
         let mut needed = 0u64;
         for item in items.iter().filter(|item| item.kind == ItemKind::File) {
-            let size = item.size.unwrap_or(0);
-            let there = store.size(&self.name(item)).await?;
-            let there = there.as_f64().unwrap_or(0.0) as u64;
-            needed = needed
-                .saturating_add(size.saturating_sub(there))
-                .saturating_add(outboard_len(size));
+            let (size, name) = (item.size.unwrap_or(0), self.name(item));
+            let tree = outboard_len(size).saturating_sub(there(format!("{name}.tree")).await?);
+            let file = size.saturating_sub(there(name).await?);
+            needed = needed.saturating_add(file).saturating_add(tree);
         }
         // A browser that can't tell is no reason to decline (v2 §9.2).
         let free = store.room().await?.as_f64().map_or(u64::MAX, |n| n as u64);
@@ -294,7 +329,16 @@ impl Delivery {
     }
 
     /// Saves a file, or forgets it.
-    async fn finish(&self, item: &Item, part: &Part) -> ItemResult {
+    async fn finish(&self, item: &Item, part: &Part, intent: Intent) -> ItemResult {
+        let exact = self.shared.store.exact(&self.name(item));
+        let recorded = exact.and_then(|name| {
+            intent
+                .publish_as(std::path::Path::new(&name))
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        });
+        if let Err(error) = recorded {
+            return result(item, Err(error));
+        }
         let result = result(item, self.save(item, Some(part)).await);
         if !result.arrived() {
             self.forget(item).await;
@@ -451,8 +495,8 @@ impl ItemWriter for Writing {
         })
     }
 
-    fn commit(self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
-        Box::pin(async move { self.to.finish(&self.item, &self.part).await })
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        Box::pin(async move { self.to.finish(&self.item, &self.part, intent).await })
     }
 
     fn keep(self: Box<Self>) -> BoxFuture<()> {
@@ -475,10 +519,17 @@ struct PartsOf {
     to: Arc<Delivery>,
 }
 
+/// Writes `bytes` at `at`, and says how much longer `part` got: a write into
+/// one of its holes takes no more room.
+fn grow(part: &Part, at: u64, bytes: &[u8]) -> Result<u64, JsValue> {
+    let before = part.size()? as u64;
+    part.write(at as f64, bytes)?;
+    Ok((at + bytes.len() as u64).saturating_sub(before))
+}
+
 impl PartsOf {
     async fn write(&self, at: u64, bytes: &[u8], pairs: &[Pair]) -> Result<(), JsValue> {
-        self.file.write(at as f64, bytes)?;
-        self.to.wrote(bytes.len() as u64);
+        self.to.wrote(grow(&self.file, at, bytes)?);
         if pairs.is_empty() {
             return Ok(());
         }
@@ -491,8 +542,7 @@ impl PartsOf {
         // Neighbours together: each write is a call into the browser.
         for run in pairs.chunk_by(|one, other| one.0 + one.1.len() as u64 == other.0) {
             let bytes: Vec<u8> = run.iter().flat_map(|(_, pair)| *pair).collect();
-            tree.write(run[0].0 as f64, &bytes)?;
-            self.to.wrote(bytes.len() as u64);
+            self.to.wrote(grow(tree, run[0].0, &bytes)?);
         }
         Ok(())
     }
@@ -524,9 +574,9 @@ impl PartWriter for Parts {
         })
     }
 
-    fn commit(self: Arc<Self>, _: Intent) -> BoxFuture<ItemResult> {
+    fn commit(self: Arc<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         let this = self.0.clone();
-        Box::pin(async move { this.to.finish(&this.item, &this.file).await })
+        Box::pin(async move { this.to.finish(&this.item, &this.file, intent).await })
     }
 
     fn discard(self: Arc<Self>) -> BoxFuture<()> {

@@ -381,10 +381,27 @@ for name, request in [
     ("for_an_item_never_offered", more([0, 1], item_id="nope")),
     ("for_another_transfer", more([0, 1], transfer_id="t9")),
 ]:
-    initiator(f"a_range_request_{name}", "§7.4", offer_ranges(), LAST, get(BIG, range=[18, 19]), request, BROKEN, report("unconfirmed", "big"))
+    # Only the last group left the sender before the interruption (§6.8).
+    initiator(f"a_range_request_{name}", "§7.4", offer_ranges(), LAST, get(BIG, range=[18, 19]), request, BROKEN, BIG_NO)
 initiator("a_range_request_for_a_file_that_goes_whole", "§7.4", offer_ranges(), yes(), get(BIG), more([0, 1]), BROKEN, report("unconfirmed", "big"))
 initiator("a_range_request_nobody_agreed_on", "§4.3", start(hello(["x-preview"])), offered(), yes(), get(), more([0, 1]), BROKEN, report("unconfirmed"))
 initiator("a_range_request_before_the_answer", "§7.4", offer_ranges(), more([0, 1]), BROKEN, BIG_NO)
+# What a sender claims of a file in ranges that has no result (§6.8): each group has to go out, in
+# whatever order. A range that failed leaves its hole, though one before it went out; and a retry of
+# the same delivery sends only what is missing.
+SENT_LAST, GROWN = [LAST, get(BIG, range=[18, 19])], {"change": {"big": {"pattern": 300_001}}}
+initiator("a_range_file_that_went_out_in_another_order", "§6.8", offer_ranges(), SENT_LAST, more([0, 11]), get(BIG, range=[0, 11]), more([11, 18]), get(BIG, range=[11, 18]), hang_up(), report("unconfirmed", "big"))
+initiator(
+    "a_range_file_with_a_range_that_failed", "§6.8", offer_ranges(), SENT_LAST, GROWN, more([0, 11]), get(BIG, short=True, range=[0, 11]),
+    more([11, 18]), get(BIG, short=True, range=[11, 18]), hang_up(), BIG_NO,
+)  # fmt: skip
+AGAIN_IN_RANGES = [*start(hello(BAO), send=["big"], digests=True, delivery="d1"), *offer_ranges()[3:]]
+initiator(
+    "a_range_file_goes_on_in_a_retry", "§6.8", AGAIN_IN_RANGES, SENT_LAST, more([0, 11]), get(BIG, range=[0, 11]), hang_up(), BIG_NO,
+    *(json.loads(json.dumps(step).replace("$t", "$u")) for step in [
+        *AGAIN_IN_RANGES, yes({"id": "$i", "ranges": [[11, 18]]}), get(BIG, range=[11, 18]), told("saved"), DONE, report("saved", "big"),
+    ]),
+)  # fmt: skip
 
 # Pause, and cancel of some items (§6.6, §6.7).
 P = ["pause"]
@@ -688,6 +705,14 @@ for name, message in [
     ("of_more_than_there_is", acked(0, 3)),
 ]:
     initiator(f"an_acknowledgement_{name}", "§6.5", TWO, page_of_two(0), message, BROKEN, NEITHER)
+# Only the ack of page 0 may jump (§6.5): a later one names the end of its page.
+THREE_PAGES = start(hello(PAGED, limits={"max_items_per_page": 1}), send=["a.txt", "big", "empty"])
+initiator(
+    "an_acknowledgement_of_a_later_page_that_jumps", "§6.5", THREE_PAGES,
+    hear("offer", transfer_id="$t", page_index=0, first_item=0, items="*"), acked(0, 1),
+    hear("offer", transfer_id="$t", page_index=1, first_item=1, items="*"), acked(1, 3),
+    BROKEN, {"report": {"items": {"a.txt": "not_delivered", "big": "not_delivered", "empty": "not_delivered"}}},
+)  # fmt: skip
 for name, message in [
     ("without_pages", yes()),
     ("of_other_items", part("accept", 0, 1, {"id": "$i"}, snapshot_blake3="00" * 32)),

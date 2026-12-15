@@ -20,7 +20,7 @@ use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
-use peerdrop::v2::{Direction, PauseReason, Proof};
+use peerdrop::v2::{Direction, PathKind, PauseReason, Proof};
 use peerdrop::wire::{DeclineReason, Profile, Status};
 use peerdrop::{
     Canceller, Error, FetchOptions, FolderOptions, Node, ReceiveReport, SendEnd, SendOptions,
@@ -36,6 +36,98 @@ async fn every_scenario_goes_as_written() {
 #[tokio::test(flavor = "multi_thread")]
 async fn every_v2_scenario_goes_as_written() {
     play_all("scenarios-v2.json", true).await;
+}
+
+/// `a_sender_pauses_it_all` of `scenarios-v2.json`, where the script answers
+/// with `policy`, and `instead` replaces the steps from the person's pause on.
+fn paused_it_all(policy: &str, instead: Value) -> Value {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/protocol/fixtures/");
+    let text = std::fs::read_to_string(format!("{dir}scenarios-v2.json")).unwrap();
+    let all: Value = serde_json::from_str(&text).unwrap();
+    let scenarios = all["scenarios"].as_array().unwrap();
+    let name = |s: &&Value| s["name"] == "a_sender_pauses_it_all";
+    let mut scenario = scenarios.iter().find(name).unwrap().clone();
+    let steps = scenario["steps"].as_array_mut().unwrap();
+    steps[2]["say"]["route_policy"] = policy.into();
+    steps.truncate(5);
+    steps.extend(instead.as_array().unwrap().iter().cloned());
+    scenario
+}
+
+/// §5.2 step 3 also holds while a pause waits for its results: the last path
+/// that may carry control is gone, so the sender closes at once, and does not
+/// wait for the 15 s of its last word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_path_lost_during_a_pause_closes_at_once() {
+    let steps = json!([
+        {"on": "a", "person": "pauses"},
+        {"on": "a", "hear": {"type": "pause", "transfer_id": "$t", "reason": "user_paused", "item_ids": null}},
+        {"on": "a", "paths": "other_direct"},
+        {"on": "a", "closed": 0},
+        {"report": {"items": {"huge": "paused"}, "error": Error::NoRoute("the last one was lost").to_string()}},
+        {"on": "a", "paths": null},
+    ]);
+    play(paused_it_all("local_only", steps), true).await;
+}
+
+/// §5.2 step 3: file bytes may no longer go, but control may, and `pause` is
+/// agreed: the sender pauses everything with `route_policy`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_payload_path_pauses_everything() {
+    let steps = json!([
+        {"on": "a", "paths": "public_relay"},
+        {"on": "a", "hear": {"type": "pause", "transfer_id": "$t", "reason": "route_policy", "item_ids": null}},
+        {"on": "a", "paths": null},
+        {"on": "a", "say": {"type": "complete", "transfer_id": "$t", "items": [{"id": "$i", "status": "paused"}]}},
+        {"on": "a", "closed": 0},
+        {"report": {"items": {"huge": "paused"}, "error": null}},
+    ]);
+    play(paused_it_all("direct_only", steps), true).await;
+}
+
+/// `a_cut_manifest_goes_on_after_a_restart` without the restart: the sender
+/// hangs up after three of four pages, and comes again. With `token` it proves
+/// one on page 0 of each attempt; without, it is a stranger on this network.
+fn cut_manifest(token: bool) -> Value {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/protocol/fixtures/");
+    let text = std::fs::read_to_string(format!("{dir}scenarios-v2.json")).unwrap();
+    let all: Value = serde_json::from_str(&text).unwrap();
+    let scenarios = all["scenarios"].as_array().unwrap();
+    let name = |s: &&Value| s["name"] == "a_cut_manifest_goes_on_after_a_restart";
+    let base = scenarios.iter().find(name).unwrap()["steps"]
+        .as_array()
+        .unwrap();
+    let mut steps: Vec<Value> = [&base[..10], &base[11..16]].concat();
+    let mut setup = json!({});
+    if token {
+        setup = json!({"tokens": {"token": {"grant": "push", "target": "in"}}});
+        for n in [1, 11] {
+            let hello = &mut steps[n]["say"];
+            hello["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push("token".into());
+            hello["challenge"] = "5f".repeat(32).into();
+        }
+        for n in [3, 13] {
+            let t = steps[n]["say"]["transfer_id"].clone();
+            let prove = json!({"token": "token", "operation": "offer", "transfer_id": t});
+            steps[n]["say"]["auth"] = json!({ "$prove": prove });
+        }
+    } else {
+        // Nothing was kept.
+        steps[14]["hear"]["next_item"] = 1.into();
+    }
+    json!({"name": format!("cut, token: {token}"), "role": "acceptor", "setup": setup, "steps": steps})
+}
+
+/// #60: a peer with a token goes on from the pages it sent; a stranger's
+/// pages are gone with its connection, so nothing of it stays behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_manifest_is_kept_only_for_a_peer_that_may_send() {
+    for token in [true, false] {
+        play(cut_manifest(token), true).await;
+    }
 }
 
 async fn play_all(file: &str, v2: bool) {
@@ -490,6 +582,17 @@ impl Script {
                 tokio::time::sleep(Duration::from_secs_f64(secs)).await;
             }
             "report" => self.report(with).await,
+            // Not in the fixtures: the implementation sees its paths to the
+            // script as another kind (§5.2), or as they are with `null`.
+            "paths" => {
+                let script = self.initiator.as_ref().unwrap().script.id();
+                let kind = match with.as_str() {
+                    Some("other_direct") => Some(PathKind::OtherDirect),
+                    Some("public_relay") => Some(PathKind::PublicRelay),
+                    _ => None,
+                };
+                peerdrop::v2::see_paths_as(script.parse().unwrap(), kind);
+            }
             other => panic!("unknown step {other}"),
         }
     }

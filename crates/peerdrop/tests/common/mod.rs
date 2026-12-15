@@ -4,7 +4,7 @@
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,9 +19,9 @@ use peerdrop::wire::{
     Profile,
 };
 use peerdrop::{
-    Accepted, Canceller, Destination, Error, Events, FetchOptions, Folder, FolderOptions, Host,
-    Incoming, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Session,
-    from_paths,
+    Accepted, Budget, Canceller, Destination, Error, Events, FetchOptions, Folder, FolderOptions,
+    Host, Incoming, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Session,
+    Source, SourceReader, from_paths, v2,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -41,6 +41,8 @@ pub struct TestHost {
     pub state: Arc<State>,
     /// Its process was killed: the state takes no more writes.
     pub dead: Arc<AtomicBool>,
+    /// The most bytes that kept pages of paged offers took at once.
+    pub pages_peak: Arc<AtomicUsize>,
     pub inbox: PathBuf,
     pub options: FolderOptions,
     /// Takes offers that come without a token.
@@ -188,6 +190,7 @@ struct Dying {
     seen: Mutex<usize>,
     /// Set when the process is killed from outside.
     dead: Arc<AtomicBool>,
+    pages_peak: Arc<AtomicUsize>,
 }
 
 impl Dying {
@@ -229,7 +232,14 @@ impl Storage for Dying {
         if self.files.load(key)?.is_none() {
             return Err(StateError::new("nothing to append to"));
         }
-        self.write(key, || self.files.append(key, line))
+        self.write(key, || self.files.append(key, line))?;
+        if key.starts_with("page-") {
+            let pages = self.files.list("page-")?.into_iter();
+            let held = pages.flat_map(|key| self.files.load(&key)).flatten();
+            let held = held.map(|text| text.len()).sum();
+            self.pages_peak.fetch_max(held, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     fn remove(&self, key: &str) -> state::Result<()> {
@@ -247,15 +257,16 @@ pub fn state_in(dir: &Path, fault: Option<Fault>) -> State {
 }
 
 /// [`state_in`], and the switch that kills it.
-fn mortal_state_in(dir: &Path, fault: Option<Fault>) -> (State, Arc<AtomicBool>) {
-    let dead = Arc::new(AtomicBool::new(false));
+fn mortal_state_in(dir: &Path, fault: Option<Fault>) -> (State, Arc<AtomicBool>, Arc<AtomicUsize>) {
+    let (dead, pages_peak) = (Arc::default(), Arc::default());
     let state = State::new(Dying {
         files: Files::open(dir).unwrap(),
         fault,
         seen: Mutex::default(),
-        dead: dead.clone(),
+        dead: Arc::clone(&dead),
+        pages_peak: Arc::clone(&pages_peak),
     });
-    (state, dead)
+    (state, dead, pages_peak)
 }
 
 impl Receiver {
@@ -290,10 +301,11 @@ impl Receiver {
         fault: Option<Fault>,
     ) -> Self {
         let (tx, reports) = mpsc::unbounded_channel();
-        let (state, dead) = mortal_state_in(&home.path().join("state"), fault);
+        let (state, dead, pages_peak) = mortal_state_in(&home.path().join("state"), fault);
         let host = Arc::new(TestHost {
             state: Arc::new(state),
             dead,
+            pages_peak,
             inbox: home.path().join("inbox"),
             options,
             open,
@@ -637,4 +649,73 @@ pub fn offer(transfer: &str, delivery: &str, items: Vec<Item>) -> Offer {
         auth: None,
         items,
     }
+}
+
+/// A receiver on a drive whose free space is made up, so no drive is filled.
+pub struct Drive {
+    pub receiver: Receiver,
+    pub link: Link,
+    pub sender: Node,
+    pub free: Arc<AtomicU64>,
+}
+
+impl Drive {
+    pub async fn with(free: u64, max_bytes: Option<u64>) -> Self {
+        let free = Arc::new(AtomicU64::new(free));
+        let left = free.clone();
+        // Unfinished files take from it. Finished ones do not, so that each
+        // case finds the same drive.
+        let budget = Budget::with_free_space(move |inbox| {
+            let parts = partials(inbox).into_iter().map(std::fs::metadata);
+            let used: u64 = parts.flatten().map(|m| m.len()).sum();
+            Some(left.load(Relaxed).saturating_sub(used))
+        });
+        let options = FolderOptions {
+            max_bytes,
+            budget: Some(Arc::new(budget)),
+            ..FolderOptions::default()
+        };
+        let receiver = Receiver::with(true, options).await;
+        // Over a VPN, the receiver would first look for a local path.
+        let link = on_the_lan(receiver.link(Mode::Push, None).await);
+        Self {
+            receiver,
+            link,
+            sender: node(None).await,
+            free,
+        }
+    }
+
+    pub async fn offer(&self, items: Vec<Outgoing>, options: SendOptions) -> SendReport {
+        let me = profile();
+        let session = self.sender.connect_v2(&self.link, SOON, Some(&me));
+        let session = session.await.unwrap();
+        session.send(items, None, options).await.unwrap()
+    }
+
+    pub async fn send(&self, items: Vec<Outgoing>) -> SendReport {
+        self.offer(items, SendOptions::default()).await
+    }
+}
+
+pub fn known(name: &str, size: usize) -> Outgoing {
+    let item = Item {
+        id: name.into(),
+        kind: ItemKind::File,
+        path: Some(name.into()),
+        size: Some(size as u64),
+        ..Item::default()
+    };
+    let source = Source::new(move || {
+        let reader: SourceReader = Box::pin(std::io::Cursor::new(noise(size)));
+        Box::pin(async { Ok(reader) })
+    });
+    Outgoing {
+        item,
+        source: Some(source),
+    }
+}
+
+pub fn pipe(name: &str, size: usize) -> Outgoing {
+    v2::from_reader(name, Box::pin(std::io::Cursor::new(noise(size))))
 }

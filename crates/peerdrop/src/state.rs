@@ -25,6 +25,11 @@ pub type Result<T> = std::result::Result<T, StateError>;
 /// protocol answers peers on the strength of it. Keys are letters, digits and
 /// `-`. Values hold token secrets, so keep them where only their user can read.
 pub trait Storage: Send + Sync + 'static {
+    /// Recheck the contents of an already published browser file after restart.
+    #[cfg(target_family = "wasm")]
+    fn published_digest(&self, _name: String) -> n0_future::boxed::BoxFuture<Option<blake3::Hash>> {
+        Box::pin(async { None })
+    }
     fn load(&self, key: &str) -> Result<Option<String>>;
     fn save(&self, key: &str, value: &str) -> Result<()>;
     /// Adds a line break and `line` to a value, on disk like a `save`. A crash
@@ -194,6 +199,10 @@ pub struct State {
     pub(crate) manifests: Arc<tokio::sync::Semaphore>,
     /// Held as well by those of strangers, so that some places stay free.
     pub(crate) manifests_of_strangers: tokio::sync::Semaphore,
+    /// Bytes of pages that strangers' offers keep together, and the most they
+    /// may.
+    pub(crate) pages_of_strangers: std::sync::atomic::AtomicUsize,
+    pub(crate) most_pages_of_strangers: usize,
     /// Held while a guess at a spoken code is counted (v2 §11.2).
     pub(crate) codes: Mutex<()>,
     /// Held while it changes who is paired (v2 §11.3).
@@ -203,6 +212,19 @@ pub struct State {
 /// How many paged offers may run at once, and how many of them for strangers.
 const MANIFESTS: usize = 8;
 const MANIFESTS_OF_STRANGERS: usize = 4;
+/// The largest offer of one stranger fits, but not those of several.
+const PAGES_OF_STRANGERS: usize = 128 << 20;
+
+fn most_pages_of_strangers() -> usize {
+    // Only debug builds listen, so that a test needs no such offers.
+    #[cfg(debug_assertions)]
+    if let Ok(bytes) = std::env::var("PEERDROP_TEST_STRANGER_PAGES") {
+        return bytes
+            .parse()
+            .expect("PEERDROP_TEST_STRANGER_PAGES is in bytes");
+    }
+    PAGES_OF_STRANGERS
+}
 
 impl std::fmt::Debug for State {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -219,6 +241,8 @@ impl State {
             reserved: Mutex::default(),
             manifests: Arc::new(tokio::sync::Semaphore::new(MANIFESTS)),
             manifests_of_strangers: tokio::sync::Semaphore::new(MANIFESTS_OF_STRANGERS),
+            pages_of_strangers: std::sync::atomic::AtomicUsize::default(),
+            most_pages_of_strangers: most_pages_of_strangers(),
             codes: Mutex::default(),
             peers: Mutex::default(),
         };

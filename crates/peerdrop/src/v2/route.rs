@@ -183,7 +183,38 @@ pub(crate) fn runs_on(conn: &Connection, ours: &Ours, allowed: impl Fn(PathKind)
 
 fn kinds(conn: &Connection, ours: &Ours) -> Vec<PathKind> {
     let paths = conn.paths();
+    #[cfg(debug_assertions)]
+    if let Some(kind) = seen_as(conn.remote_id()) {
+        return paths.iter().map(|_| kind).collect();
+    }
     paths.iter().map(|p| ours.kind(p.remote_addr())).collect()
+}
+
+/// Debug builds only: a test makes every path to `peer` look like `kind`, or
+/// as it is again with `None`, as if it had moved. A test cannot move a path
+/// of its own, nor run a relay.
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub fn see_paths_as(peer: iroh::EndpointId, kind: Option<PathKind>) {
+    let mut all = SEEN_AS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.retain(|(id, _)| *id != peer);
+    all.extend(kind.map(|kind| (peer, kind)));
+}
+
+#[cfg(debug_assertions)]
+static SEEN_AS: std::sync::Mutex<Vec<(iroh::EndpointId, PathKind)>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(debug_assertions)]
+fn seen_as(peer: iroh::EndpointId) -> Option<PathKind> {
+    let all = SEEN_AS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    all.iter()
+        .find(|(id, _)| *id == peer)
+        .map(|(_, kind)| *kind)
 }
 
 /// Whether a connection with the paths `now` lost the last one it may use. With
@@ -194,21 +225,27 @@ fn strayed(now: Vec<PathKind>, allowed: impl Fn(PathKind) -> bool) -> bool {
     !now.is_empty() && !now.into_iter().any(allowed)
 }
 
-/// Resolves once `conn` has lost its last path that `allowed` takes, with the
-/// reason. By then the connection is closed, so nothing more is sent or sent
-/// again, on any path (§5.2, step 3).
+/// Request a negotiated pause while control is allowed. Otherwise close.
 pub(crate) async fn lost(
     conn: &Connection,
     ours: &Ours,
     allowed: impl Fn(PathKind) -> bool,
+    pause: Option<Permissions>,
 ) -> Error {
     let mut events = conn.path_events();
     // The same path may lead elsewhere once this device is on another network,
     // and iroh tells nothing of that.
     let near_only = !allowed(PathKind::OtherDirect);
+    // Debug builds look anyway, as a test may change how paths look (`see_paths_as`).
+    let look = near_only || cfg!(debug_assertions);
     // A connection that ends says so itself.
     while conn.close_reason().is_none() {
-        if strayed(kinds(conn, ours), &allowed) && conn.close_reason().is_none() {
+        let now = kinds(conn, ours);
+        let control = pause.is_some_and(|routes| now.iter().any(|p| routes.control_on(*p)));
+        if strayed(now, &allowed) && conn.close_reason().is_none() {
+            if control {
+                return Error::Paused;
+            }
             conn.close(Close::Done.into(), b"");
             return Error::NoRoute("the last one was lost");
         }
@@ -216,7 +253,7 @@ pub(crate) async fn lost(
             event = events.next() => if event.is_none() {
                 break;
             },
-            () = n0_future::time::sleep(LOOK), if near_only => {}
+            () = n0_future::time::sleep(LOOK), if look => {}
         }
     }
     std::future::pending().await
@@ -248,13 +285,13 @@ pub(crate) async fn reached(
 
 #[cfg(all(test, not(target_family = "wasm")))]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::link::Mode;
     use crate::{Node, NodeOptions, v2};
 
     /// Both ends of one connection, and what keeps it alive.
-    async fn pair() -> (Connection, Connection, [Node; 2]) {
+    pub(crate) async fn pair() -> (Connection, Connection, [Node; 2]) {
         let one = Node::start(NodeOptions::default()).await.unwrap();
         let other = Node::start(NodeOptions::default()).await.unwrap();
         let mut to = iroh::EndpointAddr::new(one.endpoint().id());
@@ -331,14 +368,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_control_path_can_carry_a_pause_after_payload_loss() {
+        let (_dialled, accepted, _nodes) = pair().await;
+        let ours = Ours::default();
+        let routes = RoutePolicy::Auto.permissions();
+        let result = lost(&accepted, &ours, |_| false, Some(routes)).await;
+        assert!(matches!(result, Error::Paused));
+        assert!(accepted.close_reason().is_none());
+    }
+
+    #[tokio::test]
     async fn a_connection_without_an_allowed_path_is_closed_at_once() {
         let (dialled, accepted, _nodes) = pair().await;
         let ours = Ours::default();
-        let gone = lost(&accepted, &ours, |path| path == PathKind::PrivateRelay);
+        let gone = lost(
+            &accepted,
+            &ours,
+            |path| path == PathKind::PrivateRelay,
+            None,
+        );
         assert!(matches!(gone.await, Error::NoRoute(_)));
         assert!(accepted.open_uni().await.is_err());
         dialled.closed().await;
-        let over = lost(&dialled, &ours, |_| false);
+        let over = lost(&dialled, &ours, |_| false, None);
         let over = n0_future::time::timeout(Duration::from_millis(100), over).await;
         assert!(over.is_err(), "it ended for another reason");
     }

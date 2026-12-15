@@ -23,10 +23,11 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "docs/protocol/compatibility"
 MARK = "<!-- The rest is made by interop/python/compatibility.py. -->\n"
 PROGRAM = "target/debug/peerdrop"
+VECTORS = "target/debug/examples/kit_vectors"
 APP = "interop/clean-room/app"
 CLEAN_ROOM = ["uv", "run", "--frozen", "--project", APP, "python", f"{APP}/adapter.py"]
 REPORTS = {
-    "peerdrop-cli": ("agent-cli", ["python", "interop/python/adapters/peerdrop_cli.py", PROGRAM]),
+    "peerdrop-cli": ("agent-cli", ["python", "interop/python/adapters/peerdrop_cli.py", PROGRAM, VECTORS]),
     "peerdrop-py": ("full-peer", ["python", "interop/python/adapters/python_peer.py"]),
     "clean-room-sender": ("minimal-sender", CLEAN_ROOM),
     "clean-room-receiver": ("minimal-receiver", CLEAN_ROOM),
@@ -138,7 +139,7 @@ def make():
     if changed := git("status", "--porcelain", "--", ".", ":!docs/protocol/compatibility"):
         sys.exit(f"commit first, so that the reports can name what they are about:\n{changed}")
     commit = git("rev-parse", "HEAD")
-    subprocess.run(["cargo", "build", "--locked", "-p", "peerdrop-cli"], cwd=ROOT, check=True)
+    subprocess.run(["cargo", "build", "--locked", "-p", "peerdrop-cli", "--bins", "--example", "kit_vectors"], cwd=ROOT, check=True)
     program = Path(ROOT, os.environ.get("CARGO_TARGET_DIR", "target"), "debug", Path(PROGRAM).name)
     program = program.with_suffix(".exe" if os.name == "nt" else "")
     made = {}
@@ -146,7 +147,8 @@ def make():
         for name, (role, adapter) in REPORTS.items():
             print(f"{name}, {role}", file=sys.stderr, flush=True)
             file = Path(work, name)
-            command = [str(program) if part == PROGRAM else part for part in adapter]
+            paths = {PROGRAM: program, VECTORS: program.parent / "examples" / ("kit_vectors" + program.suffix)}
+            command = [str(paths.get(part, part)) for part in adapter]
             # Half of the kit's own number, so that a busy computer does not look like a slow peer.
             kit = [sys.executable, "interop/python/kit.py", "--role", role, "--jobs", "4", "--report", str(file)]
             done = subprocess.run([*kit, "--", *command], cwd=ROOT, stdout=subprocess.PIPE, text=True)

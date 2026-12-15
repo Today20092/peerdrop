@@ -487,6 +487,7 @@
         {
           "title": "later page",
           "allOf": [
+            {"not": {"required": ["delivery_id"], "properties": {"delivery_id": {"not": {"type": "null"}}}}},
             {"not": {"required": ["manifest"], "properties": {"manifest": {"not": {"type": "null"}}}}},
             {"not": {"required": ["auth"], "properties": {"auth": {"not": {"type": "null"}}}}},
             {"required": ["page_index"], "properties": {"page_index": {"not": {"type": "null"}}}},
@@ -591,7 +592,7 @@
           ]
         }
       },
-      "anyOf": [
+      "oneOf": [
         {"required": ["phase"], "properties": {"phase": {"not": {"type": "null"}}}},
         {"required": ["items"], "properties": {"items": {"not": {"type": "null"}}}}
       ]

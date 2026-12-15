@@ -95,7 +95,7 @@ After parsing, a message that is not one of those four and is longer than effect
 2. `type` names the message. Field names use `snake_case`.
 3. **Unknown fields are ignored.** A field that this document defines MUST NOT appear twice in one object.
 4. **Optional fields:** `null` means the same as leaving the field out, everywhere. `null` in a required field is malformed.
-5. **Integers** are from `0` to `9007199254740991` (2^53 - 1), written with digits only: `5.0` and `5e0` are malformed. Only the binary header of §7.1 uses wider numbers.
+5. **Integers** are from `0` to `9007199254740991` (2^53 - 1), written with digits only: `5.0`, `5e0` and `-0` are malformed. Only the binary header of §7.1 uses wider numbers.
 6. **Ids** (`transfer_id`, `delivery_id`, item ids) are 1 to 64 characters of `A-Z a-z 0-9 _ -`.
 7. **Digests** are 64 lowercase hex characters.
 8. **Codes** (`reason`, `status`, `state`, `phase`) are 1 to 64 characters of `a-z 0-9 _ -`. A sender uses only the codes listed here. A receiver that meets an unknown code reads it as the fallback that its table names.
@@ -172,7 +172,7 @@ The first message on control stream 0, once from each side. The initiator sends 
 | `limits` | Yes | §4.5 |
 | `route_policy` | Yes | §5 |
 | `challenge` | With `token` | 32 fresh random bytes as hex. Made new for every session (§8.3) |
-| `app`, `app_version`, `device_name`, `device_kind` | No | Labels for people, at most 256 characters each. Untrusted: show them apart from the fingerprint (§8.1), without control characters, and cut to fit |
+| `app`, `app_version`, `device_name`, `device_kind` | No | Labels for people, at most 64 characters for `device_kind` and 256 each for the others. Untrusted: show them apart from the fingerprint (§8.1), without control characters, and cut to fit |
 
 `device_kind` is `desktop`, `phone`, `tablet`, `web`, `cli`, `service` or `other`. Anything else reads as `other`.
 
@@ -512,7 +512,7 @@ opt(n) = 0x00 if the field is left out or null, else 0x01 || u64(n)
 }
 ```
 
-- `next_item` is how many items, from the first one, it holds now. Usually that is the end of this page.
+- `next_item` is how many items, from the first one, it holds now. For a later page it MUST be the end of this page. For page 0 it is the end of the page, or more when the receiver resumes a manifest (below). Any other `next_item`, or an ack that names another page, is malformed: the sender closes with code `1`.
 - The sender waits for each `manifest_ack`. Then it sends the page that holds item `next_item`, and skips any before it. At `next_item` = `total_items` there are no more pages, and the state is **Offered**.
 - `page_index` names the page in this attempt. After an ack that jumps ahead, the next page is not `page_index` + 1. Only the ack of page 0 may jump.
 - **Resuming a manifest:** a receiver that holds items of the same `peer_id`, `delivery_id`, `snapshot_blake3` and `total_items` from an attempt that broke off MAY answer page 0 with a larger `next_item`. A page may then start before `next_item`, also because the page size changed; the receiver passes over the items it has. The manifest is still checked against the digest as a whole.
@@ -638,6 +638,8 @@ It names every offered item exactly once. A missing, repeated or foreign item is
 | It did not send the whole item, and has no result | Not delivered |
 
 `unconfirmed` is the sender's own conclusion from missing proof. It is never a `status` on the wire; there it is malformed. A `dir` counts as sent in full once `accept` arrives.
+
+A file accepted with `ranges` (§7.4) counts as sent in full once this attempt sent every one of its groups, each in a range that went out whole. The receiver asks for ranges a few at a time, so the groups that it never asked for tell nothing: it may hold them, or it may not have asked yet. So a file that resumes in ranges, and has no result, is **not delivered**, even if the receiver held the rest. Its retry carries the same `delivery_id`, and the receiver answers it from its record (§9.4). Only an item that is `"unknown"` after a crash of the receiver (§9.3) may then arrive twice, as rule 5 of §9.4 says.
 
 ### 6.9 `fetch`
 
@@ -919,10 +921,10 @@ A receiver bounds the work that strangers can cause, before they prove anything:
 
 - **Handshakes:** nobody has proved a key yet, so no peer is known. Keep a fixed number, and when there are more, end the oldest one of the address that has the most. Refusing new ones instead lets a few that never end lock everyone out. Connections of strangers make room in the same way. Count an IPv6 address by its first 64 bits.
 - **Prompts:** strangers share a fixed number, and the next one gets `"busy"`. One that holds a token, or that goes on with a delivery that was accepted before, does not count.
-- **Offers in pages** (§6.5): strangers get only a part of the places, until their offer has an answer.
+- **Offers in pages** (§6.5): strangers get only a part of the places, and the pages that they keep share one budget of bytes, until their offer has an answer. A page that does not fit beside the others gets `"busy"` in place of its `manifest_ack`. The budget holds the largest offer of one stranger, not those of all.
 - **Headers:** bound the data streams that the other peer may have open.
 
-The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts, 8 streams, and 8 offers in pages, 4 of them for strangers. A peer that it knows gets 4 streams for each transfer that may run (§4.2).
+The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts, 8 streams, and 8 offers in pages, 4 of them for strangers, whose pages keep at most 128 MiB together. A peer that it knows gets 4 streams for each transfer that may run (§4.2).
 
 ### 9.2 Writing files
 
@@ -1280,4 +1282,4 @@ The other device is not told. It finds out when it is refused.
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 
-The schema cannot compare two fields or two messages. The `semantic` list of `control-v2.json` holds messages that pass the schema and are malformed all the same, and `not_negotiated` those that need a capability. Regenerate everything with `uv run docs/protocol/fixtures/generate_v2.py`, then the conversations with `uv run docs/protocol/fixtures/scenarios_v2.py`, and the Bao file with `PEERDROP_WRITE_VECTORS=1 cargo test -p peerdrop --test v2_bao`.
+The schema cannot compare two fields or two messages. The `semantic` list of `control-v2.json` holds messages that pass the schema and are malformed all the same, and `not_negotiated` those that need a capability. Some rules are **lexical**: they are about the text of a frame, which is gone once it is parsed, so no schema can check them. They are a field given twice, a lone surrogate, a byte order mark, bytes that are not UTF-8, and an integer written `5.0`, `5e0` or `-0`. The `raw` list of `control-v2.json` holds them, and a peer checks them in its JSON reader. Rules between messages, such as the `next_item` of a later page (§6.5), are in the conversations of `scenarios-v2.json`. Regenerate everything with `uv run docs/protocol/fixtures/generate_v2.py`, then the conversations with `uv run docs/protocol/fixtures/scenarios_v2.py`, and the Bao file with `PEERDROP_WRITE_VECTORS=1 cargo test -p peerdrop --test v2_bao`.

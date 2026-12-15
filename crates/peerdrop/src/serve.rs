@@ -12,7 +12,7 @@ use iroh::endpoint::{Connection, PathEvent};
 use iroh::{EndpointId, TransportAddr};
 use n0_future::boxed::BoxFuture;
 use n0_future::time::Instant;
-use tokio::sync::{Semaphore, SemaphorePermit, watch};
+use tokio::sync::{Semaphore, SemaphorePermit, oneshot, watch};
 
 use crate::control::{Cancel, Canceller, Control, Error, Events, REPLY_TIMEOUT, follow};
 use crate::counted::Counted;
@@ -138,6 +138,12 @@ pub trait Host: Send + Sync + 'static {
     /// is as in [`Incoming::is_nearby`]. A host that hides from strangers still
     /// shows itself to a peer of [`State::paired`] (v2 §10.2).
     fn profile(&self, peer: &str, nearby: bool) -> Option<Profile>;
+
+    /// Whether to read a new stranger's paged offer before asking for consent.
+    /// Hosts with a more restrictive inbox policy should apply it here too.
+    fn allow_paged_stranger(&self, nearby: bool) -> bool {
+        nearby
+    }
 
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
     /// whose policy is `Ask` still needs a person's yes.
@@ -277,11 +283,44 @@ pub(crate) fn came_from(ip: Option<IpAddr>) -> Option<IpAddr> {
     })
 }
 
+/// How many connections may be in their handshake at once.
+pub(crate) const HANDSHAKES: usize = 64;
+
+/// The handshakes that run, oldest first, by where they come from. Nobody has
+/// proved a key yet, so no peer is known here: when there are too many, one
+/// of the busiest source makes room. An honest one ends within a few round
+/// trips, and nobody is turned away.
+pub(crate) struct Handshakes<K>(Mutex<Vec<(K, oneshot::Sender<()>)>>);
+
+impl<K> Default for Handshakes<K> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<K: PartialEq + Clone> Handshakes<K> {
+    /// The handshake has to drop the receiver when it is over, and to end when
+    /// that resolves.
+    pub(crate) fn begin(&self, from: K) -> oneshot::Receiver<()> {
+        let mut running = lock(&self.0);
+        running.retain(|(_, push_out)| !push_out.is_closed());
+        if running.len() >= HANDSHAKES {
+            let all: Vec<_> = running.iter().map(|(from, _)| from.clone()).collect();
+            if let Some(at) = surplus(&all) {
+                running.remove(at);
+            }
+        }
+        let (push_out, pushed_out) = oneshot::channel();
+        running.push((from, push_out));
+        pushed_out
+    }
+}
+
 /// Who leaves when there are too many, of `all` in the order they came: the
 /// first of those who share an address with the most others. So a flood from
 /// one device pushes out its own.
-pub(crate) fn surplus(all: &[Option<IpAddr>]) -> Option<usize> {
-    let alike = |from| all.iter().filter(|other| *other == from).count();
+pub(crate) fn surplus<T: PartialEq>(all: &[T]) -> Option<usize> {
+    let alike = |from: &T| all.iter().filter(|other| *other == from).count();
     let most = all.iter().map(alike).max()?;
     all.iter().position(|from| alike(from) == most)
 }
@@ -300,6 +339,39 @@ struct Served {
 }
 
 impl Server {
+    /// Answers peers on `endpoint` until it closes, as [`Node::serve`] does,
+    /// for a peer that has no [`Node`], such as a web page. It finds out first
+    /// what an attempt that a crash broke off did save (v2 §9.3).
+    ///
+    /// [`Node`]: crate::Node
+    /// [`Node::serve`]: crate::Node::serve
+    pub async fn accept(&self, endpoint: &iroh::Endpoint, host: Arc<dyn Host>) {
+        host.state().clone().recover().await;
+        let me = endpoint.id().to_string();
+        // A relay says whose key sent the attempt. That key proves nothing
+        // yet, but one that tries again and again pushes out its own.
+        let handshakes = Handshakes::default();
+        while let Some(incoming) = endpoint.accept().await {
+            let from = match incoming.remote_addr() {
+                iroh::endpoint::IncomingAddr::Ip(addr) => Ok(came_from(Some(addr.ip()))),
+                iroh::endpoint::IncomingAddr::Relay { endpoint_id, .. } => Err(Some(endpoint_id)),
+                _ => Err(None),
+            };
+            let pushed_out = handshakes.begin(from);
+            let (server, me, host) = (self.clone(), me.clone(), host.clone());
+            n0_future::task::spawn(async move {
+                let conn = tokio::select! {
+                    conn = n0_future::time::timeout(Duration::from_secs(20), incoming) => conn,
+                    _ = pushed_out => return,
+                };
+                if let Ok(Ok(conn)) = conn {
+                    // A peer that breaks the rules only loses its connection.
+                    let _ = server.serve(conn, &me, &*host).await;
+                }
+            });
+        }
+    }
+
     /// For an endpoint that keeps to `route`.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn on(route: v2::route::Ours) -> Self {

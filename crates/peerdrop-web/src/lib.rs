@@ -89,7 +89,8 @@ impl Peer {
         let max_bytes = max_bytes.map(|most| most as u64);
         let host = WebHost::new(state, store, name, open, max_bytes, tell.clone());
         let host = Arc::new(host);
-        n0_future::task::spawn(serve(endpoint.clone(), host.clone()));
+        let (answering, serving) = (endpoint.clone(), host.clone());
+        n0_future::task::spawn(async move { Server::default().accept(&answering, serving).await });
         Ok(Self {
             endpoint,
             host,
@@ -217,19 +218,6 @@ impl Peer {
                 None => canceller.pause(PauseReason::UserPaused),
             }
         }
-    }
-}
-
-async fn serve(endpoint: Endpoint, host: Arc<WebHost>) {
-    let (server, me) = (Server::default(), endpoint.id().to_string());
-    while let Some(incoming) = endpoint.accept().await {
-        let (server, me, host) = (server.clone(), me.clone(), host.clone());
-        n0_future::task::spawn(async move {
-            if let Ok(Ok(conn)) = timeout(Duration::from_secs(20), incoming).await {
-                // A peer that breaks the rules only loses its connection.
-                let _ = server.serve(conn, &me, &*host).await;
-            }
-        });
     }
 }
 

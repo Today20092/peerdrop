@@ -132,6 +132,9 @@ pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use pull::{Chosen, Fetch};
 pub use ranges::RangeRequest;
+#[cfg(debug_assertions)]
+#[doc(hidden)]
+pub use route::see_paths_as;
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 pub use source::from_text;
 #[cfg(not(target_family = "wasm"))]

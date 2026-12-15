@@ -33,6 +33,7 @@ CAPS = ["text", "resume", "fetch", "token", "delivery"]
 ABOUT = {"app": "peerdrop-py/0.1", "device_name": "peerdrop-py", "device_kind": "cli"}
 FIRST_MESSAGE = 30  # seconds
 ANSWER = 300
+KEPT_USES = 64  # uses of a token kept by name; a retry of one is free
 LINGER = 15
 LOCAL_PATH = 6  # seconds a peer without a token has to show that it is on this network
 KEPT_PARTIALS, KEPT_DAYS = 32, 7
@@ -230,6 +231,13 @@ class Store:
     def read(self, kind, key) -> list:
         return self._lines(self.file(kind, key))
 
+    def rewrite(self, kind, key, values):
+        """Replaces the record whole: a crash leaves the old one or the new one."""
+        file = self.file(kind, key)
+        part = file.with_suffix(".part")
+        part.write_text("".join("\n" + json.dumps(v) for v in values), "utf-8")
+        os.replace(part, file)
+
     def remove(self, kind, key):
         self.file(kind, key).unlink(missing_ok=True)
 
@@ -339,6 +347,7 @@ class Peer:
         self._room_held = {}  # transfer -> its drive, and `held` of `Incoming`
         self._nearby = {}  # peer -> when it was last on a local path
         self._uses_held = {}  # token id -> how many attempts rely on each reserved use
+        self._bytes_held = {}
         self._manifests = asyncio.Semaphore(4)  # paged offers that may be read at once
         self._locks = weakref.WeakValueDictionary()
 
@@ -443,13 +452,20 @@ class Peer:
 
     # --- The issuer: tokens and incoming connections ---
 
-    def issue(self, grant: str, target: Path, text=None, max_uses=None, expires_at=None):
+    def issue(self, grant: str, target: Path, text=None, max_uses=None, expires_at=None, *,
+              max_total_bytes=None, peer=None, first_peer=False):
         """A link with a token. One without limits stays the same over a restart."""
+        if peer is not None and first_peer:
+            raise ValueError("choose a named peer or the first peer")
+        if max_total_bytes is not None and (type(max_total_bytes) is not int or max_total_bytes < 0):
+            raise ValueError("the byte budget must be a nonnegative integer")
         token = {"grant": grant, "target": str(Path(target).resolve()), "text": text,
                  "max_uses": max_uses, "expires_at": expires_at}  # fmt: skip
+        if max_total_bytes is not None or peer is not None or first_peer:
+            token.update(max_total_bytes=max_total_bytes, peer=peer, first_peer=first_peer)
         old = [t[0] for t in self.store.all("tokens") if t]
         same = [t for t in old if {**t, "token": None} == {**token, "token": None}]
-        if same and max_uses is None and expires_at is None:
+        if same and max_uses is None and expires_at is None and "first_peer" not in token:
             token = same[0]
         else:
             token["token"] = rules.new_token()
@@ -567,6 +583,8 @@ class Peer:
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
         self._admit(record, operation)
+        if "first_peer" in record:  # restricted grants require v2 proofs
+            raise Declined("token_invalid")
         return auth["token_id"], record
 
     @staticmethod
@@ -578,36 +596,84 @@ class Peer:
             raise Declined("token_expired")
 
     @contextmanager
-    def _use(self, token, record, peer, delivery):
+    def _use(self, token, record, peer, delivery, items=()):
         """Reserves a use of the token for a delivery (§3.4). Yields what spends it."""
         limit, key = record and record["max_uses"], (peer, delivery)
+        budget = record and record.get("max_total_bytes")
 
-        def spent() -> set:
-            return {tuple(line["use"]) for line in self.store.read("tokens", token)[1:]}
+        def spent() -> tuple[dict, dict]:
+            """The uses and bytes folded away, and the sizes paid by each recent use."""
+            folded, uses = {"uses": 0, "bytes": 0}, {}
+            for line in self.store.read("tokens", token)[1:]:
+                if "folded" in line:
+                    folded = line["folded"]
+                elif "use" in line:
+                    uses.setdefault(tuple(line["use"]), {}).update(line.get("sizes", {}))
+            return folded, uses
 
-        if limit is None:
-            yield lambda: None
+        if limit is None and budget is None:
+            yield lambda accepted=None: None
             return
         held = self._uses_held.setdefault(token, Counter())
-        if key not in spent() | held.keys():
-            if len(spent()) >= limit:
+        folded, uses = spent()
+        if limit is not None and key not in uses.keys() | held.keys():
+            if folded["uses"] + len(uses) >= limit:
                 raise Declined("token_used_up")
-            if len(spent() | held.keys()) >= limit:
+            if folded["uses"] + len(uses.keys() | held.keys()) >= limit:
                 raise Declined("busy")
+        sizes = {}
+        if budget is not None:
+            total = folded["bytes"] + sum(sum(paid.values()) for paid in uses.values())
+            paid = uses.get(key, {})
+            for item in items:
+                if item["id"] in paid:
+                    continue
+                if item["kind"] == "file" and "size" not in item:
+                    raise Declined("too_large")
+                sizes[item["id"]] = item.get("size", 0)
+            if total + sum(sizes.values()) > budget:
+                raise Declined("token_used_up")
+            if total + sum(sizes.values()) + self._bytes_held.get(token, 0) > budget:
+                raise Declined("busy")
+        reserved = sum(sizes.values())
+        self._bytes_held[token] = self._bytes_held.get(token, 0) + reserved
         held[key] += 1
 
-        def spend():
+        def spend(accepted=None):
+            nonlocal reserved
             if not self.store.read("tokens", token):
                 raise Declined("token_invalid")  # revoked meanwhile
-            if key not in spent():
-                self.store.append("tokens", token, {"use": key})
+            selected = sizes if accepted is None else {i: sizes[i] for i in accepted if i in sizes}
+            if key not in spent()[1] or selected:
+                self.store.append("tokens", token, {"use": key, "sizes": selected})
+                self._fold(token, spent)
+            self._bytes_held[token] -= reserved
+            reserved = 0
 
         try:
             yield spend
         finally:
+            if reserved:
+                self._bytes_held[token] -= reserved
             held[key] -= 1
             if not held[key]:
                 del held[key]
+            if not held:
+                del self._bytes_held[token]
+
+    def _fold(self, token, spent):
+        """Keeps the token's file small (§8): past KEPT_USES lines, the oldest uses become counts.
+        A retry of a folded use is charged again, which errs on the safe side."""
+        lines = self.store.read("tokens", token)
+        if sum("use" in line for line in lines) <= 2 * KEPT_USES:
+            return
+        folded, uses = spent()
+        old = list(uses)[:-KEPT_USES]
+        folded = {"uses": folded["uses"] + len(old),
+                  "bytes": folded["bytes"] + sum(sum(uses.pop(k).values()) for k in old)}  # fmt: skip
+        kept = [line for line in lines if "use" not in line and "folded" not in line]
+        recent = [{"use": list(k), "sizes": sizes} for k, sizes in uses.items()]
+        self.store.rewrite("tokens", token, [*kept, {"folded": folded}, *recent])
 
     def _delivery_status(self, peer, delivery) -> dict:
         out = {"type": "delivery_status", "delivery_id": delivery}
@@ -654,7 +720,7 @@ class Peer:
         # A person may still be asked about one that runs. A spent use needs its delivery for as
         # long as the token exists.
         runs = [key for key, lock in self._locks.items() if lock.locked()]
-        uses = [line["use"] for token in self.store.all("tokens") for line in token[1:]]
+        uses = [line["use"] for token in self.store.all("tokens") for line in token[1:] if "use" in line]
         self.store.prune("deliveries", 500, {self.store.file("deliveries", k) for k in uses + runs})
 
     def _intend(self, inc: "Incoming", id, digest):

@@ -6,6 +6,7 @@ import os
 import secrets
 import threading
 import time
+from bisect import bisect_left
 from contextlib import suppress
 
 from blake3 import blake3
@@ -211,7 +212,7 @@ class Sending:
         self.code = self.w = self.number = None
         self.paired = None  # what is kept of the other peer; unpairing it stops this
         self.token = None  # the id of the token that pays for this; revoking it stops this too
-        self.spend = lambda: None  # spends a use of it, before the first byte leaves
+        self.spend = lambda accepted: None  # before the first byte leaves
         self.whole = {}  # each accepted item, and whether it was sent to its end
         self.results = {}
         self.wishes, self.seen = peer._wishes(), 0  # what this side's person stops
@@ -224,6 +225,7 @@ class Sending:
         self.moved = 0  # changes whenever something leaves
         self.resumed = {}
         self.ranged = {}  # each item that goes in ranges, and how many are asked for and not sent
+        self.coverage = {}
         self.trees = {}  # the outboard of each of these
         self.turns = asyncio.Queue()  # what is to be sent: an item, and its want or one range
         self.pages = None  # of an offer that does not fit one frame
@@ -321,7 +323,7 @@ class Sending:
             await self._withdraw(who)
         elif answer["type"] == "accept":
             try:
-                self.spend()
+                self.spend(i["id"] for i in answer["items"])
             except Declined as e:
                 self.error = e.reason  # the token went meanwhile
                 return
@@ -493,10 +495,13 @@ class Sending:
             await asyncio.gather(*tasks, return_exceptions=True)
 
         no_route = asyncio.create_task(
-            route.lost(self.conn, self.negotiated.routes.payload_on)
+            route.lost(
+                self.conn, self.negotiated.routes.payload_on,
+                (self.negotiated.routes, self.wishes) if self.control.has("pause") else None,
+            )
         )
         quiet = asyncio.create_task(stands_still(
-            lambda: (self.moved, self.board.changes, self.told.total), lambda: frames.NO_CHANGE
+            lambda: (self.moved, self.board.changes), lambda: frames.NO_CHANGE
         ))  # fmt: skip
         over = asyncio.create_task(self._cancel_when_over())
         deadline = None
@@ -569,6 +574,23 @@ class Sending:
             self.trees[item["id"]] = in_thread(build)
         return await asyncio.shield(self.trees[item["id"]])
 
+    def _sent_groups(self, item, range_):
+        """Only successful writes count. A retry may fill an earlier gap. Nothing is dropped:
+        sorted spans hold at most one entry per group that went out."""
+        spans = self.coverage.setdefault(item["id"], [])
+        start, end = range_
+        # The spans that touch it are together, from the one before it.
+        lo = max(0, bisect_left(spans, (start,)) - 1)
+        hi = lo
+        while hi < len(spans) and spans[hi][0] <= end:
+            if spans[hi][1] >= start:
+                start, end = min(start, spans[hi][0]), max(end, spans[hi][1])
+            else:
+                lo += 1
+            hi += 1
+        spans[lo:hi] = [(start, end)]
+        self.whole[item["id"]] = spans == [(0, bao.groups(item["size"]))]
+
     async def _send_range(self, item, range_):
         """One range, with the hash pairs that prove it (§7.5)."""
         stream = None
@@ -591,11 +613,9 @@ class Sending:
                             data = f.read(length)
                         if not await in_thread(walk.take, data):
                             raise OSError("the file changed")
-                        if not walk.next():
-                            # The receiver may have had the rest already.
-                            self.whole[item["id"]] = True
                         await stream.write_all(data)
                         self.moved += 1
+                    self._sent_groups(item, range_)
             except OSError as e:
                 self.peer.report({"event": "not_sent", "path": item["path"], "what": str(e)})
             await stream.finish()

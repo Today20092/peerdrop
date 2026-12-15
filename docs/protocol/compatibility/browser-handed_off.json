@@ -1,0 +1,95 @@
+{
+ "report_version": 1,
+ "verdict": "partial",
+ "by_hand": [],
+ "role": "browser-peer",
+ "summary": {
+  "pass": 8,
+  "fail": 0,
+  "unsupported": 0
+ },
+ "peer": {
+  "name": "peerdrop-web",
+  "version": "0.1.0",
+  "storage": "handed_off",
+  "capabilities": [
+   "delivery",
+   "fetch",
+   "multi_transfer",
+   "paged_manifest",
+   "token"
+  ],
+  "adapter": [
+   "python",
+   "interop/python/adapters/browser_peer.py",
+   "target/web",
+   "--downloads"
+  ],
+  "commit": "8de6e5b7f1875324e83ac37e211c0bdca7657492"
+ },
+ "kit": {
+  "version": "1.1.0",
+  "matrix": "2.0-draft.1",
+  "contract_blake3": "12bc9665f533e75919cd3b611821ad038f95f7ac9d125d14e0493ca427c9da2a"
+ },
+ "environment": {
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "started": "2026-12-15T05:25:02Z"
+ },
+ "tools": {
+  "python": "3.14.0",
+  "iroh": "1.2.0",
+  "blake3": "1.0.12",
+  "jsonschema": "4.26.0"
+ },
+ "recovery": {
+  "eligible": false,
+  "saved_survives_a_crash": "not_run",
+  "partial_survives_a_crash": "not_run"
+ },
+ "rules": [],
+ "checks": [
+  {
+   "test_id": "scenario.a_file_arrives",
+   "status": "pass",
+   "spec_section": "§1.1"
+  },
+  {
+   "test_id": "scenario.empty_files_and_folders_arrive",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.a_file_is_sent",
+   "status": "pass",
+   "spec_section": "§1.1"
+  },
+  {
+   "test_id": "scenario.received_is_not_called_saved",
+   "status": "pass",
+   "spec_section": "§6.8"
+  },
+  {
+   "test_id": "scenario.a_declined_hello",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "scenario.transfers_run_side_by_side",
+   "status": "pass",
+   "spec_section": "§4.2"
+  },
+  {
+   "test_id": "storage.acceptor",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "storage.initiator",
+   "status": "pass",
+   "spec_section": "§4.3"
+  }
+ ]
+}

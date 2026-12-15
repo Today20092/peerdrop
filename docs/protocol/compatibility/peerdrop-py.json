@@ -1,6 +1,6 @@
 {
  "report_version": 1,
- "verdict": "incomplete",
+ "verdict": "pass",
  "by_hand": [
   {
    "id": "route.fail_closed",
@@ -65,9 +65,9 @@
  ],
  "role": "full-peer",
  "summary": {
-  "pass": 724,
+  "pass": 739,
   "fail": 0,
-  "unsupported": 3
+  "unsupported": 0
  },
  "peer": {
   "name": "peerdrop_py",
@@ -86,18 +86,18 @@
    "python",
    "interop/python/adapters/python_peer.py"
   ],
-  "commit": "e8afe7ebc6b02a0c300ccbacffdbe2909827ac69"
+  "commit": "1bedf93a6bf61de64d997567e03b6d6a74b2d5dd"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "d85f66b5d0899994618776f9e59d0da5e7f6b113907ecab3a0c944c8064f9f70"
+  "contract_blake3": "12bc9665f533e75919cd3b611821ad038f95f7ac9d125d14e0493ca427c9da2a"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T03:33:13Z"
+  "started": "2026-12-15T06:15:31Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -584,8 +584,7 @@
    "id": "token.limits",
    "spec_section": "§8.4",
    "level": "mandatory",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "token.storage",
@@ -734,24 +733,6 @@
   }
  ],
  "checks": [
-  {
-   "test_id": "tokens.only_its_peer",
-   "status": "unsupported",
-   "spec_section": "§8.4",
-   "reason": "peerdrop_py limits a token only by its uses and its time"
-  },
-  {
-   "test_id": "tokens.only_the_first_peer",
-   "status": "unsupported",
-   "spec_section": "§8.4",
-   "reason": "peerdrop_py limits a token only by its uses and its time"
-  },
-  {
-   "test_id": "tokens.bytes",
-   "status": "unsupported",
-   "spec_section": "§8.4",
-   "reason": "peerdrop_py limits a token only by its uses and its time"
-  },
   {
    "test_id": "scenario.a_file_arrives",
    "status": "pass",
@@ -1578,6 +1559,21 @@
    "spec_section": "§7.4"
   },
   {
+   "test_id": "scenario.a_range_file_that_went_out_in_another_order",
+   "status": "pass",
+   "spec_section": "§6.8"
+  },
+  {
+   "test_id": "scenario.a_range_file_with_a_range_that_failed",
+   "status": "pass",
+   "spec_section": "§6.8"
+  },
+  {
+   "test_id": "scenario.a_range_file_goes_on_in_a_retry",
+   "status": "pass",
+   "spec_section": "§6.8"
+  },
+  {
    "test_id": "scenario.one_is_paused_one_cancelled_and_one_saved",
    "status": "pass",
    "spec_section": "§6.7"
@@ -1959,6 +1955,11 @@
   },
   {
    "test_id": "scenario.an_acknowledgement_of_more_than_there_is",
+   "status": "pass",
+   "spec_section": "§6.5"
+  },
+  {
+   "test_id": "scenario.an_acknowledgement_of_a_later_page_that_jumps",
    "status": "pass",
    "spec_section": "§6.5"
   },
@@ -2483,6 +2484,16 @@
    "spec_section": "§4.1"
   },
   {
+   "test_id": "malformed.acceptor.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "malformed.initiator.a_device_kind_over_64_characters",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
    "test_id": "malformed.acceptor.an_offer_of_nothing",
    "status": "pass",
    "spec_section": "§3.3"
@@ -2569,6 +2580,21 @@
   },
   {
    "test_id": "malformed.acceptor.auth_on_page_1",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.delivery_on_page_1",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.acceptor.progress_with_both_forms",
+   "status": "pass",
+   "spec_section": "§3.3"
+  },
+  {
+   "test_id": "malformed.initiator.progress_with_both_forms",
    "status": "pass",
    "spec_section": "§3.3"
   },
@@ -2838,6 +2864,16 @@
    "spec_section": "§3.2"
   },
   {
+   "test_id": "raw.acceptor.negative_zero",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
+   "test_id": "raw.initiator.negative_zero",
+   "status": "pass",
+   "spec_section": "§3.2"
+  },
+  {
    "test_id": "raw.acceptor.an_integer_written_with_an_exponent",
    "status": "pass",
    "spec_section": "§3.2"
@@ -2859,6 +2895,11 @@
   },
   {
    "test_id": "hello.acceptor.an_unknown_device_kind_reads_as_other",
+   "status": "pass",
+   "spec_section": "§4.1"
+  },
+  {
+   "test_id": "hello.acceptor.labels_at_their_longest_and_an_unknown_device_kind",
    "status": "pass",
    "spec_section": "§4.1"
   },
@@ -3856,6 +3897,21 @@
    "test_id": "recovery.a_partial_file_is_used_after_a_crash",
    "status": "pass",
    "spec_section": "§7.2"
+  },
+  {
+   "test_id": "tokens.only_its_peer",
+   "status": "pass",
+   "spec_section": "§8.4"
+  },
+  {
+   "test_id": "tokens.only_the_first_peer",
+   "status": "pass",
+   "spec_section": "§8.4"
+  },
+  {
+   "test_id": "tokens.bytes",
+   "status": "pass",
+   "spec_section": "§8.4"
   },
   {
    "test_id": "vector.link.valid_1",

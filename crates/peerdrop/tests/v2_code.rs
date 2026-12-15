@@ -90,6 +90,28 @@ async fn a_spoken_code_lets_one_peer_send() {
 }
 
 /// The code lets the other device send once, also over a session that stays.
+/// §11.2 rule 2 (#57): of two peers that know the code, one gets in; and a
+/// code that let a peer in is used, though nothing came of it.
+#[tokio::test]
+async fn a_code_works_once_for_one_of_two_and_also_if_nothing_follows() {
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    let (one, other) = tokio::join!(join(&link, &code), join(&link, &code));
+    let joined = [&one, &other].map(|j| j.is_ok());
+    assert_eq!(joined.iter().filter(|ok| **ok).count(), 1, "{joined:?}");
+    assert!(refused(if joined[0] { &other } else { &one }));
+    drop((one, other));
+
+    let code = open_code(&receiver, MINUTE);
+    drop(join(&link, &code).await.unwrap());
+    assert!(
+        refused(&join(&link, &code).await),
+        "used, though no offer came"
+    );
+    assert!(receiver.names().is_empty());
+}
+
 #[tokio::test]
 async fn a_kept_session_sends_once_by_its_code() {
     let mut receiver = listening().await;

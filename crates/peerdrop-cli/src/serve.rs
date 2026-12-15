@@ -287,6 +287,10 @@ impl CliHost {
 }
 
 impl Host for CliHost {
+    fn allow_paged_stranger(&self, nearby: bool) -> bool {
+        nearby && self.inbox.is_some() && !self.by_code
+    }
+
     fn state(&self) -> &Arc<State> {
         &self.state
     }

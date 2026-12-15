@@ -135,7 +135,9 @@ impl Offer {
         let paged = match (&self.manifest, self.page_index, self.first_item) {
             (None, None, None) => true,
             (Some(manifest), Some(0), Some(0)) => manifest.valid(),
-            (None, Some(1..=MAX_INTEGER), Some(1..=MAX_INTEGER)) => self.auth.is_none(),
+            (None, Some(1..=MAX_INTEGER), Some(1..=MAX_INTEGER)) => {
+                self.auth.is_none() && self.delivery_id.is_none()
+            }
             _ => false,
         };
         paged
