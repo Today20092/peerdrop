@@ -119,7 +119,7 @@ impl Cycle {
     fn plan(rng: &mut Rng) -> Self {
         let a_sends = rng.next() % 2 == 0;
         let size = rng.within(2, 4) * PART + rng.within(0, PART - 1);
-        let fault = [Fault::None, Fault::Midway, Fault::Saved][rng.within(0, 1) as usize];
+        let fault = [Fault::None, Fault::Midway, Fault::Saved][rng.within(0, 2) as usize];
         let how = [How::Drop, How::Restart][rng.within(0, 1) as usize];
         let gate = rng.within(1, size / PART - 1) * PART;
         Self {
