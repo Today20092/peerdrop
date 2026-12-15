@@ -96,6 +96,18 @@ def judge(runs, tolerance):
     return ("noisy", numbers, noisy) if noisy else ("quiet", numbers, [])
 
 
+def confirmed(judged, measure_again, tolerance):
+    """A slow stretch of a shared runner can cover one whole run, so a slowdown counts only if a
+    second measurement shows it too."""
+    verdict, numbers, why = judged
+    if verdict != "slower":
+        return judged
+    second, _, second_why = judge(measure_again(), tolerance)
+    if second == "slower":
+        return verdict, numbers, [*why, f"measured again, still slower: {'; '.join(second_why)}"]
+    return "noisy", numbers, [*why, f"measured again, it was {second}, so the first run is noise"]
+
+
 def calibrate(controls):
     """Each metric's tolerance: half again the largest spread among the runs of one control, in steps of 5 %."""
     largest = {m: max(spread([stats(run)[m] for run in runs]) for runs in controls) for m in METRICS}
@@ -204,7 +216,12 @@ def main():
         run(baseline, out / "base-again.json"),
     ]
     tolerance = json.loads(TOLERANCE.read_text())
-    verdict, numbers, why = judge(runs, tolerance)
+    def measure_again():
+        print("slower: base, candidate, base again once more…", flush=True)
+        names = ("base-2", "candidate-2", "base-again-2")
+        return [run(program, out / f"{name}.json", wait) for name, program, wait in zip(names, (baseline, candidate, baseline), (0, args.slowdown, 0))]
+
+    verdict, numbers, why = confirmed(judge(runs, tolerance), measure_again, tolerance)
     text = report(verdict, numbers, why, runs, base, args.slowdown)
     (out / "report.md").write_text(text, encoding="utf-8", newline="\n")
     recorded = {"verdict": verdict, "base": base, "slowdown_ms": args.slowdown, "runs": runs}
