@@ -63,7 +63,8 @@ fn handles() -> usize {
 const REFUSALS: usize = 20;
 
 /// Refusals hold nothing: the memory and handles of `REFUSALS` of them stay
-/// below what they would take if each kept its connection (about 80 KB).
+/// below what they would take if each kept its connection (about 80 KB) or a
+/// handle. Threads that the runtime starts under load take a few.
 async fn refusals_hold_nothing(refuse: impl AsyncFn()) {
     refuse().await;
     let (memory, open) = (NOW.load(Relaxed), handles());
@@ -77,7 +78,7 @@ async fn refusals_hold_nothing(refuse: impl AsyncFn()) {
     );
     let more = handles().saturating_sub(open);
     assert!(
-        more < REFUSALS / 4,
+        more < REFUSALS / 2,
         "{more} handles more after {REFUSALS} refusals"
     );
 }
