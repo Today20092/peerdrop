@@ -57,7 +57,7 @@
  "summary": {
   "pass": 366,
   "fail": 1,
-  "unsupported": 132
+  "unsupported": 171
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -73,18 +73,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "4e809ed771d8f0c7284d6b21461276e9d09a4ca3"
+  "commit": "811ce57e511edea3bf5c5a73260c3f7c5a3ee373"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "3c91c441872bcde6da877ae6937d4386ca839ff1cef5af639b54d86972ebcef0"
+  "contract_blake3": "8bfdbc235397d10f2c458f47c2e154fafdd1a0aa0ddb62294d0fef43600466da"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T14:13:11Z"
+  "started": "2026-12-15T15:38:28Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -254,6 +254,13 @@
   {
    "id": "experiment.not_negotiated",
    "spec_section": "§4.3",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "see its checks"
+  },
+  {
+   "id": "experiment.preview",
+   "spec_section": "§11.5",
    "level": "optional",
    "status": "unsupported",
    "reason": "see its checks"
@@ -1556,6 +1563,240 @@
    "status": "unsupported",
    "spec_section": "§8.3",
    "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "experiment.preview.a_whole_png_of_one_pixel",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_of_the_most_pixels_8192_by_512",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_of_the_most_bytes",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_with_a_chunk_before_its_data",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_with_fill_bytes_before_a_marker",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_with_a_segment_before_its_frame",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_lossy_webp",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_lossless_webp",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.an_extended_webp_that_holds_one_picture",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.an_extended_webp_with_a_chunk_before_its_picture",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_header_of_100000_by_100000_pixels",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_header_of_65535_by_65535_pixels",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_webp_header_of_16384_by_16384_pixels",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_one_pixel_too_wide",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_of_one_pixel_too_many_4096_by_1025",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_one_byte_too_long",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.an_animated_png",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.an_animated_png_of_a_pixel_bomb",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.an_animated_webp_by_its_flag",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.an_animated_webp_by_its_frames_alone",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.svg",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.svg_behind_an_xml_declaration",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.html",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.html_after_the_first_bytes_of_a_png",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.gif",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.nothing",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_cut_inside_ihdr",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_without_data",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_of_width_0",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_png_whose_chunk_is_longer_than_the_file",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_with_its_scan_before_its_frame",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_of_height_0",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_whose_segment_is_longer_than_the_file",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_webp_whose_first_chunk_is_metadata",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_lossy_webp_without_its_start_code",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.an_extended_webp_whose_picture_is_larger_than_its_canvas",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.an_extended_webp_without_a_picture",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_whose_frame_segment_is_too_short_for_its_size",
+   "status": "unsupported",
+   "spec_section": "§11.5",
+   "reason": "the peer does not implement x-preview"
   },
   {
    "test_id": "scenario.a_file_arrives",
