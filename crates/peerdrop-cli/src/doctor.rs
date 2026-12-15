@@ -28,6 +28,11 @@ const NOT_READABLE: Problem = (
     "a file about an earlier transfer is damaged",
     None,
 );
+const STATE_NOT_READABLE: Problem = (
+    "state_not_readable",
+    "a file of tokens, paired devices or waiting offers is damaged",
+    None,
+);
 const NOT_SERVING: Problem = (
     "not_serving",
     "there are tokens, but nobody can use them until `serve` runs",
@@ -64,13 +69,20 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
     let records = home.records();
     find(records.is_err(), NOT_READABLE);
     let records = records.unwrap_or_default();
-    let state = home.state()?;
-    let tokens = state.tokens()?;
+    // Damage is something to find, not a reason to stop, and its text could
+    // hold anything.
+    let mut damaged = false;
+    let state = sound(home.state(), &mut damaged);
+    let tokens = state.as_ref().and_then(|s| sound(s.tokens(), &mut damaged));
+    let tokens = tokens.unwrap_or_default();
     let works = |expires: Option<u64>| expires.is_none_or(|at| at > now_ms());
     let usable = tokens.iter().filter(|t| works(t.expires_ms)).count();
-    let paired = state.peers()?;
+    let paired = state.as_ref().and_then(|s| sound(s.peers(), &mut damaged));
+    let paired = paired.unwrap_or_default();
     let paired = paired.iter().filter(|p| p.trust == Trust::Paired).count();
-    let serving = home.serving()?.is_some();
+    let serving = sound(home.serving(), &mut damaged).flatten().is_some();
+    let waiting = sound(home.pending(), &mut damaged).map_or(0, |p| p.len());
+    find(damaged, STATE_NOT_READABLE);
     let secrets = home.secrets();
     let private = (secrets.iter()).all(|p| owner_only::is_private(p).unwrap_or(false));
     find(!private, NOT_PRIVATE);
@@ -78,7 +90,7 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
     let at_home = Facts::from([
         ("private", private.into()),
         ("serving", serving.into()),
-        ("waiting_offers", home.pending()?.len().into()),
+        ("waiting_offers", waiting.into()),
         ("tokens", tokens.len().into()),
         ("tokens_usable", usable.into()),
         ("paired_devices", paired.into()),
@@ -161,6 +173,12 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
         "transfers": transfers,
         "problems": problems,
     })))
+}
+
+/// What could be read; `damaged` if something could not.
+fn sound<T, E>(read: std::result::Result<T, E>, damaged: &mut bool) -> Option<T> {
+    *damaged |= read.is_err();
+    read.ok()
 }
 
 fn addresses(kind: &str) -> &'static str {

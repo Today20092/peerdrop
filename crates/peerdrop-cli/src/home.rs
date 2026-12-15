@@ -181,7 +181,14 @@ impl Home {
 
     /// The files and folders that hold secrets.
     pub fn secrets(&self) -> Vec<PathBuf> {
-        let all = ["key", "state", "transfers", "say", "serving.json"];
+        let all = [
+            "key",
+            "state",
+            "transfers",
+            "say",
+            "serving.json",
+            "outboards",
+        ];
         let all = all.iter().map(|name| self.0.join(name));
         all.filter(|path| path.exists()).collect()
     }
@@ -385,6 +392,12 @@ impl Home {
             return false;
         };
         let items = lock(items);
+        // A fetch learns its items from the offer: a wish about some of them
+        // waits for it.
+        if !stop.items.is_empty() && items.as_ref().is_some_and(HashMap::is_empty) {
+            let _ = self.say_this("stop", id, &stop);
+            return false;
+        }
         let mut said = Stopped {
             cannot: items.is_none(),
             ..Stopped::default()

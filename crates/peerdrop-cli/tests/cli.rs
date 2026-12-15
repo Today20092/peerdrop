@@ -1002,6 +1002,23 @@ fn a_file_that_was_sent_before_is_offered_with_its_digest() {
 }
 
 #[test]
+fn a_share_fetched_again_is_offered_with_its_digest() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(a.path("big"), noise(100_000)).unwrap();
+    link(&a, &b, &["--share", "big"]);
+    let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
+    let (code, got) = b.run(&[&fetch[..], &["--id", "job"]].concat());
+    assert_eq!(code, 0, "{got}");
+    assert!(names(&a.path("home/outboards")).is_empty());
+    // The next attempt at the same delivery.
+    let (code, again) = b.run(&["retry", "job"]);
+    assert_eq!(code, 0, "{again}");
+    assert_eq!(names(&a.path("home/outboards")).len(), 1);
+    assert!(std::fs::read(b.path("got/big")).unwrap() == noise(100_000));
+}
+
+#[test]
 fn a_token_can_be_for_one_peer_and_so_many_bytes() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&[]);
@@ -1273,6 +1290,29 @@ fn doctor_says_what_is_wrong_and_what_helps() {
 }
 
 #[test]
+fn doctor_names_damaged_state_and_shows_none_of_it() {
+    let a = Machine::new();
+    assert_eq!(a.run(&["token", "list"]).0, 0);
+    std::fs::create_dir_all(a.path("home/say")).unwrap();
+    let planted = "pdt_plantedsecret";
+    for file in [
+        "state/token-x.json",
+        "state/paired-y.json",
+        "say/pending-z.json",
+    ] {
+        std::fs::write(a.path("home").join(file), format!("{{\"{planted}")).unwrap();
+    }
+    let (code, reply) = a.run(&["doctor", "--local"]);
+    assert_eq!(code, 0, "{reply}");
+    let problems = reply["problems"].as_array().unwrap();
+    assert!(
+        problems.iter().any(|p| p["reason"] == "state_not_readable"),
+        "{reply}"
+    );
+    assert!(!reply.to_string().contains("planted"), "{reply}");
+}
+
+#[test]
 fn a_fetched_file_replaces_one_only_if_told() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&[]);
@@ -1449,6 +1489,108 @@ async fn paired_devices_know_each_other_until_one_is_unpaired() {
     let (code, reply) = b.run(&["send", "a.txt", "--to", &a_id, "--local", "--attempts", "1"]);
     assert_eq!((code, &reply["reason"]), (3, &"unauthorized".into()));
     assert_eq!(a.run(&["unpair", "nobody"]).1["reason"], "not_found");
+}
+
+/// Unpairing stops what goes to the device, also over a link (v2 §11.3).
+#[test]
+fn unpairing_stops_what_is_sent_over_a_link() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let (a_id, _) = pair(&a, &b);
+    let mut serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox", "--ask"]);
+    let send = ["send", "--stdin", "pipe", "--to", "peer.link", "--local"];
+    let mut sending = b.command(&send);
+    let sending = sending.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut sending = sending.spawn().unwrap();
+    // It never ends by itself.
+    let mut stdin = sending.stdin.take().unwrap();
+    stdin.write_all(&noise(5000)).unwrap();
+    let asked = serve.until("asked");
+    a.run(&["approve", asked["id"].as_str().unwrap()]);
+    let (_, reply) = b.run(&["unpair", &a_id]);
+    assert_eq!(reply["unpaired"], true, "{reply}");
+    // Its reply comes before it can exit: a read of stdin holds it until then.
+    let (done, said) = mpsc::channel();
+    let mut stdout = std::io::BufReader::new(sending.stdout.take().unwrap());
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = std::io::BufRead::read_line(&mut stdout, &mut line);
+        done.send(line)
+    });
+    let line = said.recv_timeout(SOON).expect("it stopped");
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["reason"], "cancelled", "{reply}");
+    drop(stdin);
+    assert_eq!(sending.wait().unwrap().code(), Some(7));
+}
+
+/// `b` starts to pair with `a`, with these flags on each side, and says yes.
+/// Gives both, and what `a` printed next: its question, or how it ended.
+fn pair_with_flags(a: &Machine, b: &Machine, open: &[&str], join: &[&str]) -> [Value; 3] {
+    let start = ["pair", "open", "--experimental-code", "--local"];
+    let mut opened = a.stream(&[&start[..], open].concat());
+    let there = opened.until("ready")["link"].clone();
+    std::fs::write(b.path("there.link"), there.as_str().unwrap()).unwrap();
+    let code = opened.until("code")["code"].clone();
+    std::fs::write(b.path("code"), code.as_str().unwrap()).unwrap();
+    let start = ["pair", "join", "--experimental-code", "code", "--local"];
+    let to = ["--to", "there.link"];
+    let mut joined = b.stream(&[&start[..], &to, join].concat());
+    let asked = joined.until("asked");
+    assert_eq!(b.run(&["approve", asked["id"].as_str().unwrap()]).0, 0);
+    let next = loop {
+        let line = opened
+            .lines
+            .recv_timeout(SOON)
+            .expect("a question or the end");
+        if line["event"] == "asked" || line["event"] == "ended" {
+            break line;
+        }
+    };
+    let end = if next["event"] == "asked" {
+        assert_eq!(a.run(&["approve", next["id"].as_str().unwrap()]).0, 0);
+        opened.until("ended")
+    } else {
+        next.clone()
+    };
+    [next, end, joined.until("ended")]
+}
+
+#[test]
+fn a_new_key_takes_the_place_of_the_named_device_alone() {
+    let (a, b, c) = (Machine::new(), Machine::new(), Machine::new());
+    let (_, b_id) = pair(&a, &b);
+    let laptop = ["--name", "laptop"];
+    // It has the name of `b`: nobody is asked, and the reply says which one.
+    let [next, _, ours] = pair_with_flags(&a, &c, &[], &laptop);
+    assert_eq!(next["reason"], "key_changed", "{next}");
+    assert_eq!(next["device"]["peer"], b_id.as_str());
+    assert_eq!(ours["reason"], "unauthorized", "{ours}");
+    // Another name does not unpair `b`.
+    let phone = ["--label", "phone"];
+    let [next, theirs, _] = pair_with_flags(&a, &c, &phone, &laptop);
+    assert_eq!(next["key_changed"]["peer"], b_id.as_str(), "{next}");
+    assert!(next["replaces"].is_null());
+    assert_eq!(theirs["label"], "phone", "{theirs}");
+    let (_, reply) = a.run(&["unpair", "phone"]);
+    assert_eq!(reply["unpaired"], true);
+    let (_, reply) = a.run(&["pair", "open", "--experimental-code", "--replace", "nobody"]);
+    assert_eq!(reply["reason"], "not_found");
+    // The question names the device that goes, and only that one goes.
+    let replace = ["--replace", "laptop"];
+    let [next, theirs, ours] = pair_with_flags(&a, &c, &replace, &laptop);
+    assert_eq!(next["replaces"]["peer"], b_id.as_str(), "{next}");
+    assert_eq!(
+        (&theirs["label"], &ours["ok"]),
+        (&"laptop".into(), &true.into())
+    );
+    let (_, listed) = a.run(&["pair", "list"]);
+    let peers = listed["peers"].as_array().unwrap().iter();
+    let paired: Vec<_> = peers
+        .filter(|p| p["paired"] == true)
+        .map(|p| &p["peer"])
+        .collect();
+    assert_eq!(paired, [&theirs["peer"]]);
 }
 
 #[test]

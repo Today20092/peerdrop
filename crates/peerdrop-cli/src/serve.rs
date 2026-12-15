@@ -405,6 +405,21 @@ impl Host for CliHost {
         })
     }
 
+    fn digest(&self, mut items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
+        let outboards = self.home.outboards().ok();
+        Box::pin(async move {
+            // The fetch waits for the offer at most 5 minutes (v2 §3.4): what
+            // is not hashed by then goes whole.
+            let until = tokio::time::Instant::now() + Duration::from_secs(60);
+            if let Some(outboards) = &outboards {
+                for item in &mut items {
+                    let _ = tokio::time::timeout_at(until, outboards.digest(item)).await;
+                }
+            }
+            items
+        })
+    }
+
     fn shared(&self, peer: String, report: SendReport) {
         let id = report.delivery_id.clone();
         self.tell(
