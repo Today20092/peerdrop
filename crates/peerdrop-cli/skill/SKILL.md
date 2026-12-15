@@ -46,7 +46,7 @@ Every transfer has an `id`. Go on with that id and do not start a new transfer: 
 | `token_invalid`, `token_expired`, `token_used_up` | The permission is over. Ask its owner for a new link, then start a new transfer with it; trying again cannot help |
 | `user_declined` | A person said no. Stop and report it |
 | `cancelled` | Somebody stopped it for good. With `state` `partial` the other items arrived. Report it |
-| `key_changed` | The device has another identity than when it was paired: it may be somebody else. Tell the user, and name the device in `device`. Only if the user says it is the same one, pair again with `--replace DEVICE` |
+| `key_changed` | The device has another identity than when it was paired: it may be somebody else. Tell the user, and name the device: `pair open` gives it in `device`, `pair join` in `message`. Only if the user says it is the same one, pair again with `--replace DEVICE` |
 | `unauthorized` | That device takes nothing from you without a link. Without a token, this also comes after a change of network |
 | The id is lost | `peerdrop list`: what each transfer holds, whether it is `local`, and its `next` |
 

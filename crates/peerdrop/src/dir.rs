@@ -721,6 +721,11 @@ mod tests {
         let parts = Dir::open(folder.path()).unwrap();
         let file = parts.write("a.part", true).unwrap();
         std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o300)).unwrap();
+        // Root may list it anyway, and then this shows nothing.
+        if std::fs::read_dir(&inbox).is_ok() {
+            std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
         let published = file.publish(&to, "a.txt", false);
         std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o700)).unwrap();
         published.unwrap();
