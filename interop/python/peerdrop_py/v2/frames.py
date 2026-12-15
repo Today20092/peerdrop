@@ -30,7 +30,7 @@ class FrameLimits(NamedTuple):
 
 
 GREETING = FrameLimits(4096, 4096)  # until both hellos are over
-LIST_TYPES = {"offer", "accept", "complete", "delivery_status"}
+LIST_TYPES = {"offer", "accept", "complete", "delivery_status", "x-preview_data"}
 
 
 class _Object(dict):

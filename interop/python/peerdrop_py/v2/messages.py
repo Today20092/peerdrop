@@ -3,7 +3,7 @@ malformed as an unknown one (§4.3), so it is not here. One that only the other 
 by `session`."""
 
 from ..rules import Malformed, _str
-from . import answers, frames, meet
+from . import answers, frames, meet, preview
 from .hello import hello, pair, profile
 from .offer import fetch, manifest_ack, offer
 
@@ -28,6 +28,9 @@ CHECKS = {
     "x-pake-share": meet.share,
     "x-pake-confirm": meet.confirm,
     "x-pair": pair,  # §11.3
+    # Only in a fetch with x-preview (§11.5).
+    "x-preview_request": preview.request,
+    "x-preview_data": preview.data,
 }
 
 
@@ -41,7 +44,7 @@ def needs(message: dict) -> list[str]:
     pause = kind == "pause" or kind == "cancel" and "item_ids" in message
     needs = {
         "fetch": kind == "fetch", "paged_manifest": paged, "delivery": delivery,
-        "bao_ranges": ranges, "pause": pause,
+        "bao_ranges": ranges, "pause": pause, "x-preview": kind.startswith("x-preview_"),
     }  # fmt: skip
     return [name for name, needed in needs.items() if needed]
 

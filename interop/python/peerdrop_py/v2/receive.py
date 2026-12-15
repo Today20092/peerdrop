@@ -12,7 +12,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import UNKNOWN_LENGTH, Declined, ItemFailed, Lost, Malformed
-from . import capability, frames, hello, meet, pair, route, share
+from . import capability, frames, hello, meet, pair, preview, route, share
 from . import token as proofs
 from .fetch import Fetch, outboard_of
 from .manifest import Intake, Invalid, answer
@@ -127,6 +127,9 @@ class Serving:
         # Where to, and async (offer) -> the person's answer, for what this side fetched (§6.9).
         self.into, self.ask = None, peer.ask
         self.stops, self.results = Stops(), None  # how the items ended, once the sender hears it
+        self.previews = preview.Budget()  # what this connection may still see of pictures (§11.5)
+        # (items) -> the ids to see previews of before `ask`, in a fetch with x-preview (§11.5)
+        self.previews_of = None
 
     def agreed(self, negotiated):
         """Both hellos are over, and made this."""
@@ -151,6 +154,8 @@ class Serving:
             ours = meet.greeting(ours)
         if self.peer.pairing:
             ours = meet.greeting(ours, capability.X_PAKE_PAIR)
+        if self.peer.previews:
+            ours["capabilities"] = [*ours["capabilities"], capability.X_PREVIEW]
         negotiated = Negotiated(self.from_id, ours, first)
         if not await route.reached(self.conn, route.CONTROL_PATH, negotiated.routes.control_on):
             return await self.control.say(no_route)
@@ -444,10 +449,17 @@ class Serving:
                 await self._tell(offer, settled)
                 return None
             return await self._receive(offer, [], root, delivery, None, settled, prove, spend, stop)
+        shown = offer
+        if self.previews_of and self.negotiated.has(capability.X_PREVIEW):
+            try:
+                seen = await preview.ask(self.control, offer["transfer_id"], self.previews_of(take))
+            except preview.Cancelled:
+                return None  # dropped, and not answered (§6.7, rule 4)
+            shown = {**offer, "previews": seen}
         who, answer = await race(
             cancelled=self._cancelled(offer),
             unpaired=peer.trust.unpaired(self.paired),
-            answer=self.ask(offer) if self.ask else asyncio.sleep(0, True),
+            answer=self.ask(shown) if self.ask else asyncio.sleep(0, True),
             never=self._refuse_streams(),
             stopped=stop.wait(),
         )

@@ -23,6 +23,7 @@ REGISTRY = {
 # lists it.
 X_SHORT_CODE = "x-short-code"
 X_PAKE_PAIR = "x-pake-pair"
+X_PREVIEW = "x-preview"  # §11.5, off unless a person turns it on
 
 
 def ours() -> list[str]:

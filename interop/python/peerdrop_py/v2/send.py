@@ -213,6 +213,7 @@ class Sending:
         self.paired = None  # what is kept of the other peer; unpairing it stops this
         self.token = None  # the id of the token that pays for this; revoking it stops this too
         self.spend = lambda accepted: None  # before the first byte leaves
+        self.previews = None  # in a fetch with x-preview, what the receiver may still see (§11.5)
         self.whole = {}  # each accepted item, and whether it was sent to its end
         self.results = {}
         self.wishes, self.seen = peer._wishes(), 0  # what this side's person stops
@@ -383,6 +384,11 @@ class Sending:
             message = await self._next()
             if message["type"] == "manifest_ack" and self.stops.halt() and not kind:
                 continue  # it crossed the cancel
+            if message["type"] == "x-preview_request" and self.previews and not kind:
+                for id in message["items"]:
+                    opener = self.sources.get(id)  # only files of this offer have one
+                    await self.control.say(await self.previews.answer(self.transfer, id, opener))
+                continue
             if kind not in (None, message["type"]):
                 raise Malformed("half an answer, and then another")
             kind = message["type"]

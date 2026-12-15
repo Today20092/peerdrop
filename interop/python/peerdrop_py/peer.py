@@ -333,6 +333,9 @@ class Peer:
         # Whether peers may pair with this one now: None, "code" with a code of `codes`, or "qr"
         # with the link that it shows. As much of an experiment.
         self.pairing = None
+        # Whether a peer that fetches may see previews of the pictures it is offered (v2 §11.5). An
+        # experiment: only a person turns it on.
+        self.previews = False
         # async (request) -> None for a no, or what `Trust.pin` takes: `label`, and as `replace` the
         # id of the device in `key_changed`, if the person checked that this one takes its place
         self.confirm = None
