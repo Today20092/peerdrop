@@ -95,7 +95,7 @@ After parsing, a message that is not one of those four and is longer than effect
 2. `type` names the message. Field names use `snake_case`.
 3. **Unknown fields are ignored.** A field that this document defines MUST NOT appear twice in one object.
 4. **Optional fields:** `null` means the same as leaving the field out, everywhere. `null` in a required field is malformed.
-5. **Integers** are from `0` to `9007199254740991` (2^53 - 1), written with digits only: `5.0` and `5e0` are malformed. Only the binary header of §7.1 uses wider numbers.
+5. **Integers** are from `0` to `9007199254740991` (2^53 - 1), written with digits only: `5.0`, `5e0` and `-0` are malformed. Only the binary header of §7.1 uses wider numbers.
 6. **Ids** (`transfer_id`, `delivery_id`, item ids) are 1 to 64 characters of `A-Z a-z 0-9 _ -`.
 7. **Digests** are 64 lowercase hex characters.
 8. **Codes** (`reason`, `status`, `state`, `phase`) are 1 to 64 characters of `a-z 0-9 _ -`. A sender uses only the codes listed here. A receiver that meets an unknown code reads it as the fallback that its table names.
@@ -1280,4 +1280,4 @@ The other device is not told. It finds out when it is refused.
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 
-The schema cannot compare two fields or two messages. The `semantic` list of `control-v2.json` holds messages that pass the schema and are malformed all the same, and `not_negotiated` those that need a capability. Regenerate everything with `uv run docs/protocol/fixtures/generate_v2.py`, then the conversations with `uv run docs/protocol/fixtures/scenarios_v2.py`, and the Bao file with `PEERDROP_WRITE_VECTORS=1 cargo test -p peerdrop --test v2_bao`.
+The schema cannot compare two fields or two messages. The `semantic` list of `control-v2.json` holds messages that pass the schema and are malformed all the same, and `not_negotiated` those that need a capability. Some rules are **lexical**: they are about the text of a frame, which is gone once it is parsed, so no schema can check them. They are a field given twice, a lone surrogate, a byte order mark, bytes that are not UTF-8, and an integer written `5.0`, `5e0` or `-0`. The `raw` list of `control-v2.json` holds them, and a peer checks them in its JSON reader. Rules between messages, such as the `next_item` of a later page (§6.5), are in the conversations of `scenarios-v2.json`. Regenerate everything with `uv run docs/protocol/fixtures/generate_v2.py`, then the conversations with `uv run docs/protocol/fixtures/scenarios_v2.py`, and the Bao file with `PEERDROP_WRITE_VECTORS=1 cargo test -p peerdrop --test v2_bao`.
