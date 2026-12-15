@@ -436,7 +436,7 @@ async fn a_session_starts_another_transfer_once_one_of_its_own_ends() {
     // task took about 56 KB on GitHub's Linux (1.1 MB for 20), and a kept
     // connection would add about 80 KB more to each.
     let queued = Mutex::new(Vec::new());
-    refusals_hold_nothing(REFUSALS * 100 << 10, async || {
+    refusals_hold_nothing((REFUSALS * 100) << 10, async || {
         queued.lock().unwrap().push(send_later(&session, "queued"));
     })
     .await;
