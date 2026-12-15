@@ -5,6 +5,12 @@
 It builds `peerdrop`, runs the kit against three peers and writes one JSON report for each role, and
 the results in the README beside them. It needs uv, Rust and a checkout without changes. A check that
 fails is written down like any other. `--write-docs` only makes the README from the reports again.
+
+    ... compatibility.py --out FOLDER [--browser]
+
+writes the reports to FOLDER instead, and leaves the README alone: compare.py compares two such
+folders. `--browser` also builds the web page and runs some of the kit's checks on it in Chromium,
+as BROWSER says. That needs what the web page needs in scripts/check.py.
 """
 
 import json
@@ -31,6 +37,15 @@ REPORTS = {
     "peerdrop-py": ("full-peer", ["python", "interop/python/adapters/python_peer.py"]),
     "clean-room-sender": ("minimal-sender", CLEAN_ROOM),
     "clean-room-receiver": ("minimal-receiver", CLEAN_ROOM),
+}
+WEB = "target/web"
+BROWSER_PEER = ["python", "interop/python/adapters/browser_peer.py", WEB]
+# A few checks of the browser peer: all of them take half an hour. The rest are not shown.
+SOME = ["storage.*", "scenario.a_file_arrives", "scenario.a_file_is_sent", "scenario.received_is_not_called_saved"]
+SOME += ["scenario.a_declined_hello", "scenario.empty_files_and_folders_arrive", "scenario.transfers_run_side_by_side"]
+BROWSER = {
+    "browser-durable": (BROWSER_PEER, [*SOME, "recovery.*", "scenario.a_sender_cancels", "scenario.each_transfer_has_its_own_receipt"]),
+    "browser-handed_off": ([*BROWSER_PEER, "--downloads"], SOME),
 }
 # What must never be published: a path of this computer, an address, a token, a peer id.
 PRIVATE = re.compile(
@@ -135,35 +150,67 @@ def git(*args) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def make():
+def page(target) -> Path:
+    """Builds the web page and its tool as scripts/check.py does. Returns the tool."""
+    sys.path.insert(0, str(ROOT / "scripts"))
+    from check import WASM, wasm_tools
+
+    env, missing = wasm_tools()
+    if missing:
+        sys.exit(missing)
+    cargo = ["cargo", "build", "--locked", "-p", "peerdrop-web"]
+    subprocess.run([*cargo, "--release", "--target", WASM], cwd=ROOT, env=os.environ | env, check=True)
+    subprocess.run([*cargo, "--example", "web"], cwd=ROOT, check=True)
+    tool = (target / "debug/examples/web").with_suffix(".exe" if os.name == "nt" else "")
+    subprocess.run([tool, "bundle", target / WASM / "release/peerdrop_web.wasm", target / "web"], check=True)
+    return tool
+
+
+def make(out=OUT, browser=False):
     if changed := git("status", "--porcelain", "--", ".", ":!docs/protocol/compatibility"):
         sys.exit(f"commit first, so that the reports can name what they are about:\n{changed}")
     commit = git("rev-parse", "HEAD")
     subprocess.run(["cargo", "build", "--locked", "-p", "peerdrop-cli", "--bins", "--example", "kit_vectors"], cwd=ROOT, check=True)
-    program = Path(ROOT, os.environ.get("CARGO_TARGET_DIR", "target"), "debug", Path(PROGRAM).name)
-    program = program.with_suffix(".exe" if os.name == "nt" else "")
+    target = Path(ROOT, os.environ.get("CARGO_TARGET_DIR", "target"))
+    program = (target / "debug" / Path(PROGRAM).name).with_suffix(".exe" if os.name == "nt" else "")
+    paths = {PROGRAM: program, VECTORS: program.parent / "examples" / ("kit_vectors" + program.suffix), WEB: target / "web"}
+    # Half of the kit's own number, so that a busy computer does not look like a slow peer.
+    runs = [(name, role, adapter, ["--jobs", "4"]) for name, (role, adapter) in REPORTS.items()]
+    relay = None
+    if browser:
+        relay = subprocess.Popen([page(target), "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        there = ["--relay", relay.stdout.readline().strip(), "--jobs", "1"]
+        runs += [(name, "browser-peer", adapter, [*there, *(x for id in only for x in ("--only", id))]) for name, (adapter, only) in BROWSER.items()]
     made = {}
-    with tempfile.TemporaryDirectory() as work:
-        for name, (role, adapter) in REPORTS.items():
-            print(f"{name}, {role}", file=sys.stderr, flush=True)
-            file = Path(work, name)
-            paths = {PROGRAM: program, VECTORS: program.parent / "examples" / ("kit_vectors" + program.suffix)}
-            command = [str(paths.get(part, part)) for part in adapter]
-            # Half of the kit's own number, so that a busy computer does not look like a slow peer.
-            kit = [sys.executable, "interop/python/kit.py", "--role", role, "--jobs", "4", "--report", str(file)]
-            done = subprocess.run([*kit, "--", *command], cwd=ROOT, stdout=subprocess.PIPE, text=True)
-            if not file.exists():
-                sys.exit(f"the kit could not run: {done.stdout}")
-            made[name] = published(json.loads(file.read_text("utf-8")), adapter, commit)
+    try:
+        with tempfile.TemporaryDirectory() as work:
+            for name, role, adapter, more in runs:
+                print(f"{name}, {role}", file=sys.stderr, flush=True)
+                file = Path(work, name)
+                command = [str(paths.get(part, part)) for part in adapter]
+                kit = [sys.executable, "interop/python/kit.py", "--role", role, *more, "--report", str(file)]
+                done = subprocess.run([*kit, "--", *command], cwd=ROOT, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+                if not file.exists():
+                    sys.exit(f"the kit could not run: {done.stdout}")
+                made[name] = published(json.loads(file.read_text("utf-8")), adapter, commit)
+    finally:
+        if relay:
+            relay.stdin.close()
+            relay.wait()
+    out.mkdir(parents=True, exist_ok=True)
     for name, report in made.items():
         text = json.dumps(report, indent=1, ensure_ascii=False) + "\n"
-        (OUT / f"{name}.json").write_text(text, "utf-8", newline="\n")
+        (out / f"{name}.json").write_text(text, "utf-8", newline="\n")
         print(name, report["verdict"], report["summary"])
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--write-docs"]):
+    args = sys.argv[1:]
+    if args[:1] == ["--out"] and args[2:] in ([], ["--browser"]):
+        make(Path(args[1]).resolve(), browser=bool(args[2:]))
+        sys.exit()
+    if args not in ([], ["--write-docs"]):
         sys.exit(__doc__)
-    if not sys.argv[1:]:
+    if not args:
         make()
     (OUT / "README.md").write_text(readme(stored()), "utf-8", newline="\n")
