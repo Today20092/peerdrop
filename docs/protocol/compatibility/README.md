@@ -15,9 +15,6 @@ To repeat them, build the page and relay as described in the [browser tests](../
 then run `uv run --frozen pytest browser -k test_the_kit_finds_nothing_wrong` from `interop/python`.
 The command below refreshes only the four native reports. Check the browser reports against the same contract before publishing.
 
-The Python peer failed the edited-file receipt check in the full run. It passed on a
-[serial retry](peerdrop-py-retry.json) with three other checks that had varied between runs.
-The cause remains unresolved. The full verdict includes the original failure.
 The archived clean-room peer accepts both forms of progress together in both roles.
 Its files remain as submitted for the build trial.
 
