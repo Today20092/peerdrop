@@ -48,18 +48,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "1bedf93a6bf61de64d997567e03b6d6a74b2d5dd"
+  "commit": "0204242c4dd6adc0985c86296a23e6777a5abc7b"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "12bc9665f533e75919cd3b611821ad038f95f7ac9d125d14e0493ca427c9da2a"
+  "contract_blake3": "d6814bddce585d4225e79b66d79f01bece7bd07fe6a50c400fcd6eb1ff31192e"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T06:18:30Z"
+  "started": "2026-12-15T10:09:41Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -224,6 +224,12 @@
    "spec_section": "§4.3",
    "level": "mandatory",
    "status": "pass"
+  },
+  {
+   "id": "experiment.preview",
+   "spec_section": "§11.5",
+   "level": "inapplicable",
+   "status": "inapplicable"
   },
   {
    "id": "capability.auth_not_ignored",
