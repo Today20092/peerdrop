@@ -635,6 +635,17 @@ ALL_FOUR = [
 acceptor("a_cut_manifest_goes_on_after_a_restart", "§6.5", CUT_LIST, {"restart": True}, meet("a2", caps=PAGED), again[0], ack(0, 3, "t2", "a2"), again[3], ack(3, 4, "t2", "a2"), ALL_FOUR)
 acceptor("a_cut_manifest_goes_on_in_other_pages", "§6.5", CUT_LIST, {"restart": True}, meet("a2", caps=PAGED), bigger[0], ack(0, 3, "t2", "a2"), bigger[1], ack(1, 4, "t2", "a2"), ALL_FOUR)
 acceptor("another_peer_never_hears_of_a_cut_manifest", "§6.5", CUT_LIST, meet("b", caps=PAGED), paged(*FOUR, t="t2", on="b")[0], ack(0, 1, "t2", "b"))
+STOPPED = [file("1", "big", 300_000), file("2", "big2", 300_000), file("3", "c.txt")]
+acceptor(
+    "items_of_an_offer_in_pages_are_paused_and_cancelled", "§6.7",
+    meet(caps=[*PAGED, "pause"], limits={"max_items_per_page": 1}),
+    *(step for n, page in enumerate(paged(*STOPPED)) for step in (page, ack(n, n + 1))),
+    in_pages("accept", STOPPED, [want("1"), want("2"), want("3")]),
+    stream("1", BIG, send=250_000, end="open"), stream("2", BIG, send=250_000, end="open"), {"unfinished": 250_001},
+    say("pause", transfer_id="t1", reason="user_paused", item_ids=["1"]), cancel(item_ids=["2"]), stopped(), stopped(), stream("3"),
+    in_pages("complete", STOPPED, [[{"id": "1", "status": "paused"}], [{"id": "2", "status": "cancelled"}], saved("3")]),
+    files(**{"c.txt": TEXT}),
+)  # fmt: skip
 acceptor("a_retry_in_pages_names_every_item", "§9.4", meet(caps=PAGED), paged(A, B, size=2), ack(0, 2), in_pages("accept", [A, B], [want("1", "2")]), stream("1"), stream("2"), in_pages("complete", [A, B], [saved("1", "2")]), hang_up(), meet("a2", caps=PAGED), paged(A, t="t2", on="a2"), ack(0, 1, "t2", "a2"), decline("delivery_conflict", "a2", transfer_id="t2"), {"file_count": 2})
 
 TWO = start(hello(PAGED, limits={"max_items_per_page": 1}), send=["a.txt", "big"])
@@ -819,6 +830,12 @@ puller(
     *(json.loads(json.dumps(step).replace("$t", "$u")) for step in [
         *fetches(*ASKS, delivery="d1"), fetched("d1"), offer(file("1", "a.txt", blake3=WHOLE), t="$t", **D), complete(t="$t", _1="saved"), hang_up(), IN_A, report("saved"),
     ]),
+)  # fmt: skip
+puller(
+    "a_fetched_file_comes_in_ranges", "§7.4",
+    fetches(*ASKS, *BAO), fetched(), offer(BIG_ITEM, t="$t", **D),
+    hear("accept", transfer_id="$t", items=[{"id": "1", "offset": None, "prefix_blake3": None, "ranges": "*"}]),
+    send_ranges(t="$t"), complete(t="$t", _1="saved"), hang_up(), IN_BIG, report("saved", "big"),
 )  # fmt: skip
 for name, answer in [
     ("for_another_request", offer(A, t="t9", **D)),

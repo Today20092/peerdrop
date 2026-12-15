@@ -198,6 +198,7 @@ A session runs in one of two ways. Both peers know which after the two `hello`s.
 3. Each peer has at most effective `max_concurrent_transfers` unfinished operations that **it** opened. More than that is a protocol error on the new stream. An operation is unfinished until its opener has read the end of the other side's stream. So the other side counts it as over **before** it finishes, and the opener waits for that end before it opens one in its place.
 4. A peer that wants to end the session starts nothing new, waits until the operations that it opened are over, and finishes its side of stream 0. The other does the same when it reads that end. A peer that is ending the session, or that takes nothing over it, answers an operation that still comes with `decline` and `"busy"`, and a `delivery_check` with what it knows, or `unknown`. When both sides are finished and no operation runs, the initiator closes with code `0`. It need not wait longer than 5 s for the other side's end once nothing runs.
 5. Losing one control stream ends only its transfer. Losing stream 0, or the connection, ends them all.
+6. What the session was let in for counts once, not per operation: after a spoken code (§11.2), only the first `offer` is invited by it.
 
 **More files while a transfer runs** go in another `offer`, on a control stream of their own. That is a transfer like any other: it needs its own answer and its own proof (§8.3), and has its own `delivery_id` and results. Nothing on the wire ties it to the first one. An app that shows them as one group does that by itself.
 
@@ -623,7 +624,7 @@ It names every offered item exactly once. A missing, repeated or foreign item is
 | `"too_large"` | Over a cap of the receiver | No |
 | `"not_saved"` | Any other reason. The fallback | No |
 
-**In a browser**, `"saved"` needs storage that the page controls: the origin private file system (OPFS), or a File System Access file that was closed without an error. A download that was handed to the browser is `"received"`, never `"saved"`.
+**In a browser**, `"saved"` needs storage that the page controls: the origin private file system (OPFS), or a File System Access file that was closed without an error. A download that was handed to the browser is `"received"`, never `"saved"`. A browser may still delete what a page stored, for example when a private window closes. A page that cannot tell this in advance MAY say `"saved"`, and SHOULD tell its person when the browser did not promise to keep the files.
 
 **What the results do not say.** No message holds a local path, the name an item was saved under, or a system error. A receiver MUST NOT tell the sender that an item was renamed, replaced a file, or was skipped because a file existed, unless its user turned that on: a token that may only send could otherwise find out which names exist. The wire shows plain `"saved"` or `"skipped"`.
 
@@ -1134,7 +1135,7 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
-Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the one device send to the other, once. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
+Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the one device send to the other, once: in a persistent session (§4.2) only its first `offer` counts as invited by the code, and the acceptor treats each later one as a stranger's. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
 
 **Nobody outside this project has reviewed this cryptography.** It stays off until an outside review clears it. An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
 
@@ -1226,7 +1227,7 @@ A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, 
 **By QR code.** The acceptor shows its own link (§10.1) as a QR code, and the initiator's person scans it from that screen. The link holds the full `peer_id`, and the transport proves it, so the initiator knows who answers. The exchange of §11.2 is left out, and `x-pair` comes right after the `hello`s. Steps 1 to 3 are the same, but there is no number: in step 2 the acceptor's person MUST compare the initiator's fingerprint with the one that the other device shows as its own.
 
 - A link that came in a message proves nobody. Pair by code then.
-- A fingerprint is 40 bits. Somebody can search for a key with the same one in advance. So the acceptor takes pairings by QR code only while its person has that screen open, for a few minutes, and SHOULD let its person scan the other device's link in turn where it has a camera: an app that did so compares the full `peer_id`.
+- A fingerprint is 40 bits. Somebody can search for a key with the same one in advance. So the acceptor MUST take pairings by QR code only while its person has that screen open, and for a few minutes at most. The library does not close this window by itself: the app MUST close it when the screen goes away. No access decision uses a fingerprint alone. The acceptor SHOULD let its person scan the other device's link in turn where it has a camera: an app that did so compares the full `peer_id`.
 - An acceptor that only opened pairing by code answers a bare `x-pair` with `decline` and `"unauthorized"`. Nobody gets around the code.
 
 **A no.** In place of `x-pair`, either side sends `decline` without `transfer_id`. `"user_declined"` is a person's no, also for numbers that differ. The side that hears it closes with code `0`, and nothing is stored. While a person thinks, their device keeps listening: a `decline` or a lost connection ends the question. Waiting for a person takes as long as for an answer to an offer (§3.4). Any other message is malformed.
@@ -1239,7 +1240,7 @@ A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, 
 
 - It is a stranger. It may not `probe` or `offer` more than any other.
 - Where it may ask, the question MUST warn that this name belongs to another key.
-- In a pairing, the device MUST NOT store it under that label on a plain yes. The person either gives it another label, or says that they checked the new key. Only the latter replaces the old key, which is `revoked` first. Without either, the acceptor answers `decline` with `"unauthorized"`, and the initiator stores nothing.
+- In a pairing, the device MUST NOT store it under that label on a plain yes. The person either gives it another label, or says that they checked the new key. Only the latter replaces the old key, which is `revoked` first, and only the one that the person was shown: if the label is another paired peer's by the time it is stored, nothing is. Without either, the acceptor answers `decline` with `"unauthorized"`, and the initiator stores nothing.
 
 **Unpairing** works at once and on one side alone, without the other device. From then on that side:
 
