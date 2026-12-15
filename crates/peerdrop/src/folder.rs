@@ -444,7 +444,10 @@ impl Delivery {
             for below in folders {
                 let entered = below.iter().try_fold(None::<Dir>, |at, name| {
                     let name = name.to_str().ok_or_else(|| io::Error::other("name"))?;
-                    at.as_ref().unwrap_or(&self.dir).enter(name, false).map(Some)
+                    at.as_ref()
+                        .unwrap_or(&self.dir)
+                        .enter(name, false)
+                        .map(Some)
                 });
                 if let Ok(at) = entered {
                     let _ = at.as_ref().unwrap_or(&self.dir).sync();
@@ -1087,10 +1090,19 @@ mod tests {
     /// `lead` waits until `wait` files have their names.
     fn watch(to: &FolderDelivery, fail: &[&str], wait: usize) -> Arc<Mutex<Vec<String>>> {
         let log = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (seen, fail) = (log.clone(), fail.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        let (seen, fail) = (
+            log.clone(),
+            fail.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+        );
         let hook = move |step: &str| {
             if step == "lead" {
-                let named = || seen.lock().unwrap().iter().filter(|s| s.starts_with("publish")).count();
+                let named = || {
+                    seen.lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|s| s.starts_with("publish"))
+                        .count()
+                };
                 let until = std::time::Instant::now() + Duration::from_secs(10);
                 while named() < wait && std::time::Instant::now() < until {
                     std::thread::sleep(Duration::from_millis(5));
@@ -1114,7 +1126,11 @@ mod tests {
             tokio::spawn(async move {
                 let item = file(&n.to_string(), &format!("sub/{n}"), Some(1));
                 let saved = save(&to, &item, b"x").await;
-                let word = if saved.status == Status::Saved { "saved" } else { "failed" };
+                let word = if saved.status == Status::Saved {
+                    "saved"
+                } else {
+                    "failed"
+                };
                 log.lock().unwrap().push(format!("{word} {n}"));
             })
         });
@@ -1147,7 +1163,11 @@ mod tests {
             assert!(dir.path().join(format!("sub/{n}")).is_file());
         }
         // The first file to lead waited for all names: one sync made them last.
-        assert_eq!(log.iter().filter(|s| s.starts_with("names")).count(), 1, "{log:?}");
+        assert_eq!(
+            log.iter().filter(|s| s.starts_with("names")).count(),
+            1,
+            "{log:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1164,7 +1184,11 @@ mod tests {
             if n == 3 || n == 5 {
                 at(&log, "failed", n);
                 assert!(!named, "{n}");
-                assert!(log.iter().all(|s| !(s.starts_with("names") && s.split(' ').any(|w| w == n.to_string()))));
+                assert!(
+                    log.iter()
+                        .all(|s| !(s.starts_with("names")
+                            && s.split(' ').any(|w| w == n.to_string())))
+                );
             } else {
                 assert!(at(&log, "names", n) < at(&log, "saved", n), "{n}: {log:?}");
                 assert!(named, "{n}");

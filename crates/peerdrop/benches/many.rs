@@ -130,7 +130,10 @@ async fn wire(home: &Path, files: usize) -> Duration {
         .await
         .unwrap();
     let start = Instant::now();
-    let report = session.send(items, None, SendOptions::default()).await.unwrap();
+    let report = session
+        .send(items, None, SendOptions::default())
+        .await
+        .unwrap();
     let took = start.elapsed();
     assert!(report.arrived());
     sender.close().await;
