@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
@@ -25,6 +25,11 @@ use crate::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status}
 
 /// Holds unfinished files until a retry: a folder per delivery.
 const PARTIALS: &str = ".peerdrop-partial";
+/// With [`FolderOptions::reuse`], what each peer saved here: a file for each
+/// peer and path, named by their hash, that holds the digest of that file.
+const REUSE: &str = ".peerdrop-reuse";
+/// How long such a note is kept after it was written.
+const REUSE_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How many deliveries' unfinished files are kept, and how long (§3.6).
 const KEEP: usize = 32;
 const KEEP_FOR: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -54,6 +59,11 @@ pub struct FolderOptions {
     /// person who chose it. Without it, the new file gets another name. Two
     /// files of one delivery never replace each other.
     pub replace: bool,
+    /// A file that a peer sent here before, and that is still as it was, is
+    /// the start of the next file that this peer sends to the same path: only
+    /// what changed crosses the network (v2 §9.6). No other file here is
+    /// read for it. Off unless a person turns it on.
+    pub reuse: bool,
 }
 
 impl Folder {
@@ -82,6 +92,7 @@ impl Folder {
         let shared = LazyLock::force(&SHARED).clone();
         let budget = self.options.budget.clone().unwrap_or(shared);
         let key = name.to_hex()[..32].to_owned();
+        let peer = self.options.reuse.then(|| peer.to_owned());
         *lock(&LIVE)
             .entry((self.root.clone(), key.clone()))
             .or_default() += 1;
@@ -98,6 +109,7 @@ impl Folder {
             saved: Mutex::default(),
             unmarked: AtomicBool::new(false),
             replace: self.options.replace,
+            peer,
             root: self.root.clone(),
             dir: self.dir.clone(),
             named: Mutex::default(),
@@ -211,6 +223,8 @@ struct Delivery {
     /// What is left of `max_bytes` for files of unknown length.
     allowance: Option<Mutex<u64>>,
     replace: bool,
+    /// The sender, when what it saved here may be reused.
+    peer: Option<String>,
     /// Final paths this delivery used, folded: two items that some system
     /// takes for one must not meet (§3.5).
     taken: Mutex<HashSet<String>>,
@@ -280,6 +294,11 @@ fn on_disk(file: &fs::File) -> io::Result<u64> {
     Ok(file.metadata()?.len().min(taken(file)?))
 }
 
+/// The name of the note of what `peer` saved at `path`.
+fn note_name(peer: &str, path: &str) -> String {
+    blake3::hash(format!("{peer}\0{path}").as_bytes()).to_hex()[..32].to_owned()
+}
+
 /// The name of its outboard, beside it.
 fn outboard_name(item: &Item) -> String {
     partial_name(item) + ".tree"
@@ -328,7 +347,7 @@ impl Delivery {
     /// The names of `path` on this system, short enough for this place.
     fn names(&self, path: &str, file: bool) -> io::Result<Vec<String>> {
         let parts = local_parts(path).map_err(io::Error::other)?;
-        if parts.first().is_some_and(|part| fold(part) == PARTIALS) {
+        if parts.first().is_some_and(|part| [PARTIALS, REUSE].contains(&&*fold(part))) {
             return Err(io::Error::other("the folder of unfinished files"));
         }
         fit(&self.root.to_string_lossy(), parts, file)
@@ -410,6 +429,9 @@ impl Delivery {
             });
             drop(named);
             lock(&self.saved).insert(item.id.clone(), target);
+            if n == 1 {
+                self.note_saved(path, intent);
+            }
             return Ok(ticket);
         }
         Err(io::ErrorKind::AlreadyExists.into())
@@ -530,6 +552,71 @@ impl Delivery {
         partial.file.set_len(offset)?;
         (&partial.file).seek(SeekFrom::Start(offset))?;
         Ok(partial)
+    }
+
+    /// Notes that this peer saved a file at `path`, which has its own name.
+    fn note_saved(&self, path: &str, intent: &Intent) {
+        let (Some(peer), Some(digest)) = (&self.peer, intent.digest()) else {
+            return;
+        };
+        let name = note_name(peer, path);
+        let note = self.dir.enter(REUSE, true).and_then(|dir| {
+            match dir.remove_file(&name) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            let note = dir.write(&name, true)?;
+            (&note.file).write_all(digest.to_hex().as_bytes())
+        });
+        // Without it, the next file is sent whole.
+        drop(note);
+    }
+
+    /// Puts the file that this peer saved at the path of `item` where the
+    /// item's unfinished file goes, if it is still what the peer saved. Only
+    /// a file with a note of this peer is opened: any other would tell this
+    /// peer what is here (§9.6).
+    fn reuse(&self, item: &Item) -> io::Result<bool> {
+        let (Some(peer), Some(size), Some(path)) = (&self.peer, item.size, item.path.as_deref())
+        else {
+            return Ok(false);
+        };
+        if item.kind != ItemKind::File || size == 0 {
+            return Ok(false);
+        }
+        let mut want = String::new();
+        let note = self.dir.enter(REUSE, false)?.read(&note_name(peer, path));
+        note?.read_to_string(&mut want)?;
+        let name = partial_name(item);
+        let partial = {
+            let _folders = lock(&FOLDERS);
+            let partials = self.partials(true)?;
+            // What an earlier attempt left is used as it is.
+            if partials.read(&name).is_ok() {
+                return Ok(false);
+            }
+            partials.write(&name, true)?
+        };
+        let below: PathBuf = self.names(path, true)?.into_iter().collect();
+        let copied = self.dir.read_below(&below).and_then(|mut base| {
+            let (mut buf, mut hasher, mut at) = (vec![0; 1 << 20], blake3::Hasher::new(), 0);
+            loop {
+                let len = base.read(&mut buf)?;
+                if len == 0 {
+                    break;
+                }
+                hasher.update(&buf[..len]);
+                let keep = (len as u64).min(size.saturating_sub(at)) as usize;
+                (&partial.file).write_all(&buf[..keep])?;
+                at += len as u64;
+            }
+            // Hashed as it was copied: a change meanwhile shows.
+            Ok(hasher.finalize().to_hex().as_str() == want.trim())
+        });
+        if !matches!(copied, Ok(true)) {
+            let _ = partial.remove();
+        }
+        copied
     }
 
     /// Removes the partial folders once they are empty.
@@ -660,6 +747,11 @@ impl Destination for FolderDelivery {
                 }))),
             })
         }))
+    }
+
+    fn reuse(&self, item: &Item) -> BoxFuture<bool> {
+        let (delivery, item) = (self.0.clone(), item.clone());
+        Box::pin(blocking(move || delivery.reuse(&item).unwrap_or(false)))
     }
 
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
@@ -913,6 +1005,17 @@ impl PartWriter for Parts {
 /// Deletes unfinished files nobody came back for.
 fn prune(dir: &Dir, root: &Path) {
     let _folders = lock(&FOLDERS);
+    let now = SystemTime::now();
+    if let Ok(notes) = dir.enter(REUSE, false) {
+        let names = fs::read_dir(root.join(REUSE)).into_iter().flatten().flatten();
+        for note in names {
+            let age = fs::metadata(note.path()).and_then(|m| m.modified()).ok();
+            let old = age.and_then(|at| now.duration_since(at).ok()) > Some(REUSE_FOR);
+            if let (true, Some(name)) = (old, note.file_name().to_str()) {
+                let _ = notes.remove_file(name);
+            }
+        }
+    }
     let live = lock(&LIVE);
     // Listed by path, and only for names: `clear` goes by handle.
     let Ok(entries) = fs::read_dir(root.join(PARTIALS)) else {
@@ -923,7 +1026,6 @@ fn prune(dir: &Dir, root: &Path) {
         .filter_map(|e| Some((newest_in(&e.path()), e.file_name().into_string().ok()?)))
         .collect();
     deliveries.sort_unstable_by(|a, b| b.cmp(a));
-    let now = SystemTime::now();
     for (n, (at, key)) in deliveries.into_iter().enumerate() {
         let old = now.duration_since(at).is_ok_and(|age| age > KEEP_FOR);
         let this = (root.to_owned(), key);

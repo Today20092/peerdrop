@@ -9,7 +9,7 @@ use n0_future::boxed::BoxFuture;
 
 use super::ranges::{GROUP, GroupRange};
 use super::streams::Arrived;
-use super::tree::{Builder, PAIR, Part, Walk, outboard_len};
+use super::tree::{Builder, PAIR, Part, Walk, finish, outboard_len, subtree};
 use crate::control::{Cancel, Meter};
 use crate::delivery::Intent;
 use crate::parts::{PartReader, PartWriter, Stored};
@@ -112,15 +112,30 @@ pub(super) async fn send(
     sent
 }
 
+/// Above this many groups, a part of the tree whose pair is not here, and
+/// whose bytes here differ, is not asked for whole: first one group of it,
+/// which brings the pairs that say which of its parts differ.
+const PROBE_ABOVE: u64 = 16;
+
 /// What of `range` the file does not hold as its digest says: never written,
 /// or damaged since. `hashed` hears how far it is.
+///
+/// With `reuse`, the bytes here may be those of an older file. Where a pair is
+/// missing, the bytes below it count if they hash to what the pair above says
+/// (§9.6). Parts that differ and are large are probed: the second list names
+/// them, to be looked at again once the last group of each has come.
 pub(super) async fn missing(
     file: &dyn PartReader,
     (root, size): Claim,
     range: GroupRange,
     hashed: &(dyn Fn(u64) + Sync),
-) -> Vec<GroupRange> {
-    let mut missing: Vec<GroupRange> = Vec::new();
+    reuse: bool,
+) -> (Vec<GroupRange>, Vec<GroupRange>) {
+    let (mut missing, mut probes): (Vec<GroupRange>, _) = (Vec::new(), Vec::new());
+    let mut add = |(start, end): GroupRange| match missing.last_mut() {
+        Some(before) if before.1 == start => before.1 = end,
+        _ => missing.push((start, end)),
+    };
     let mut walk = Walk::new(root, size, range);
     let mut stock = Stock::new(file, size, range);
     while let Some(part) = walk.next() {
@@ -131,15 +146,48 @@ pub(super) async fn missing(
         if walk.take(&bytes).is_ok() {
             continue;
         }
+        let node = walk.node().filter(|_| reuse && matches!(part, Part::Pair(_)));
         let Some((start, end)) = walk.skip() else {
             break;
         };
-        match missing.last_mut() {
-            Some(before) if before.1 == start => before.1 = end,
-            _ => missing.push((start, end)),
+        let Some((whole, hash, root)) = node.filter(|(whole, ..)| *whole == (start, end)) else {
+            add((start, end));
+            continue;
+        };
+        hashed(size.min(end * GROUP));
+        if holds(file, size, whole, hash, root).await {
+            continue;
+        }
+        if end - start > PROBE_ABOVE {
+            probes.push(whole);
+            add((end - 1, end));
+        } else {
+            add(whole);
         }
     }
-    missing
+    (missing, probes)
+}
+
+/// Whether the bytes here of a part of the tree have the hash that the pair
+/// above it gives.
+async fn holds(
+    file: &dyn PartReader,
+    size: u64,
+    (start, end): GroupRange,
+    hash: blake3::Hash,
+    root: bool,
+) -> bool {
+    let (mut at, end) = (start * GROUP, size.min(end * GROUP));
+    let mut hasher = subtree(start);
+    while at < end {
+        let len = (end - at).min(CHUNK as u64 * 4) as usize;
+        match file.read(Stored::File, at, len).await {
+            Ok(bytes) if bytes.len() == len => drop(hasher.update(&bytes)),
+            _ => return false,
+        }
+        at += len as u64;
+    }
+    finish(&hasher, root) == hash
 }
 
 /// Why a range did not arrive.
@@ -271,5 +319,141 @@ impl ItemWriter for Recorded {
 
     fn discard(self: Box<Self>) -> BoxFuture<()> {
         self.file.discard()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use std::sync::Mutex;
+
+    use super::*;
+    use crate::v2::ranges::groups;
+
+    /// A file here, and the pairs that came for it.
+    struct Here {
+        file: Mutex<Vec<u8>>,
+        pairs: Mutex<Vec<u8>>,
+    }
+
+    impl PartReader for Here {
+        fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<std::io::Result<Bytes>> {
+            let all = match from {
+                Stored::File => self.file.lock().unwrap().clone(),
+                Stored::Outboard => self.pairs.lock().unwrap().clone(),
+            };
+            let at = (at as usize).min(all.len());
+            let bytes = Bytes::copy_from_slice(&all[at..all.len().min(at + len)]);
+            Box::pin(async { Ok(bytes) })
+        }
+    }
+
+    fn noise(len: usize, seed: u8) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(len);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&[seed]);
+        let mut reader = hasher.finalize_xof();
+        bytes.resize(len, 0);
+        reader.fill(&mut bytes);
+        bytes
+    }
+
+    fn tree(bytes: &[u8]) -> (blake3::Hash, Vec<u8>) {
+        let (mut builder, mut pairs) = (Builder::new(bytes.len() as u64), Vec::new());
+        builder.push(bytes, &mut pairs).unwrap();
+        let mut outboard = vec![0; outboard_len(bytes.len() as u64) as usize];
+        for (at, pair) in pairs {
+            outboard[at as usize..][..PAIR].copy_from_slice(&pair);
+        }
+        (builder.finish().unwrap(), outboard)
+    }
+
+    /// Takes the ranges that `missing` asks for, as the sender would send
+    /// them, until nothing is missing. Returns how many groups came.
+    async fn reuse(new: &[u8], here: &Here) -> u64 {
+        let size = new.len() as u64;
+        let (root, outboard) = tree(new);
+        let mut look = vec![(0, groups(size))];
+        let mut came = 0;
+        for _ in 0..64 {
+            let (mut want, mut again) = (Vec::new(), Vec::new());
+            for range in look {
+                let (missing, probes) = missing(here, (root, size), range, &|_| {}, true).await;
+                want.extend(missing);
+                again.extend(probes);
+            }
+            for range in want {
+                let mut walk = Walk::new(root, size, range);
+                while let Some(part) = walk.next() {
+                    let (at, all) = match part {
+                        Part::Pair(at) => (at as usize, &mut *here.pairs.lock().unwrap()),
+                        Part::Group { offset, .. } => {
+                            came += 1;
+                            (offset as usize, &mut *here.file.lock().unwrap())
+                        }
+                    };
+                    let bytes = match part {
+                        Part::Pair(at) => &outboard[at as usize..][..PAIR],
+                        Part::Group { offset, len } => &new[offset as usize..][..len],
+                    };
+                    all[at..at + bytes.len()].copy_from_slice(bytes);
+                    walk.take(bytes).unwrap();
+                }
+            }
+            if again.is_empty() {
+                return came;
+            }
+            look = again;
+        }
+        panic!("it never ends");
+    }
+
+    fn base(old: Vec<u8>, size: usize) -> Here {
+        let mut file = old;
+        file.resize(size, 0);
+        Here {
+            file: Mutex::new(file),
+            pairs: Mutex::new(vec![0; outboard_len(size as u64) as usize]),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_what_changed_comes_and_the_rest_is_checked() {
+        let new = noise(1000 * GROUP as usize + 123, 1);
+        let mut old = new.clone();
+        // 64 groups, across two parts of the tree.
+        for byte in &mut old[480 * GROUP as usize..544 * GROUP as usize] {
+            *byte ^= 0x55;
+        }
+        let here = base(old, new.len());
+        let came = reuse(&new, &here).await;
+        assert!(*here.file.lock().unwrap() == new);
+        // The changed groups, and some to find them.
+        assert!((64..=64 + 40).contains(&came), "{came} groups");
+    }
+
+    #[tokio::test]
+    async fn the_same_file_needs_nothing() {
+        let new = noise(300 * GROUP as usize, 2);
+        let here = base(new.clone(), new.len());
+        assert_eq!(reuse(&new, &here).await, 0);
+    }
+
+    #[tokio::test]
+    async fn without_reuse_unknown_pairs_are_missing() {
+        let new = noise(300 * GROUP as usize, 3);
+        let here = base(new.clone(), new.len());
+        let (root, size) = (blake3::hash(&new), new.len() as u64);
+        let found = missing(&here, (root, size), (0, 300), &|_| {}, false).await;
+        assert_eq!(found, (vec![(0, 300)], vec![]));
+    }
+
+    #[tokio::test]
+    async fn an_unrelated_file_costs_little_more_than_the_whole() {
+        let new = noise(1000 * GROUP as usize, 4);
+        let here = base(noise(1000 * GROUP as usize, 5), new.len());
+        let came = reuse(&new, &here).await;
+        assert!(*here.file.lock().unwrap() == new);
+        assert!(came <= 1000 + 40, "{came} groups");
     }
 }

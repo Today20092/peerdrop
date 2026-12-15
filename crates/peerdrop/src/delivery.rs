@@ -364,6 +364,11 @@ impl Intent {
         intents.add(line.map_err(StateError::new)?)
     }
 
+    /// The digest of the file that is about to get its name.
+    pub(crate) fn digest(&self) -> Option<blake3::Hash> {
+        self.0.as_ref().map(|(.., digest)| *digest)
+    }
+
     /// Whether an earlier attempt at this delivery saved another of its files
     /// under this name. Then it must not be replaced (v2 §6.3).
     #[must_use]

@@ -50,6 +50,10 @@ impl Destination for Counted<'_> {
         self.inner.parts(item, keep)
     }
 
+    fn reuse(&self, item: &Item) -> BoxFuture<bool> {
+        self.inner.reuse(item)
+    }
+
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
         self.inner.dir(item)
     }

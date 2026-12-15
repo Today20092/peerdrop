@@ -436,7 +436,8 @@ pub fn files_in(folder: &Path) -> Vec<(String, Vec<u8>)> {
 fn collect(root: &Path, at: &Path, files: &mut Vec<(String, Vec<u8>)>) {
     for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
         let path = entry.path();
-        if path.is_dir() && entry.file_name() != ".peerdrop-partial" {
+        let ours = [".peerdrop-partial", ".peerdrop-reuse"];
+        if path.is_dir() && !ours.iter().any(|name| entry.file_name() == *name) {
             collect(root, &path, files);
         } else if path.is_file() {
             let name = path.strip_prefix(root).unwrap().to_string_lossy();

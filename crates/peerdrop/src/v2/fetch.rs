@@ -31,9 +31,12 @@ struct Fetch<'a> {
     /// Asked for, and no stream came yet.
     open: Vec<GroupRange>,
     running: usize,
-    /// The first groups, which an earlier attempt wrote in order. Their hashes
-    /// hang on those of the rest, so they are checked after it.
-    unchecked: u64,
+    /// To check once every range is here: the first groups, which an earlier
+    /// attempt wrote in order, as their hashes hang on those of the rest, or
+    /// the parts of an older file that a probe was asked for (§9.6).
+    check: Vec<GroupRange>,
+    /// The bytes here may be those of an older file.
+    reuse: bool,
     /// This side checks or saves the file, so the sender has nothing to send.
     busy: bool,
     /// Someone paused or cancelled the file: nothing new starts.
@@ -71,12 +74,13 @@ pub(super) struct Job<'a> {
     item: &'a Item,
     claim: Claim,
     file: Handle<'a>,
+    reuse: bool,
     what: Work,
 }
 
 enum Work {
     Take(Box<Arrived>, GroupRange, [Cancel; 2]),
-    Check(GroupRange),
+    Check(Vec<GroupRange>),
     Commit,
 }
 
@@ -87,7 +91,8 @@ pub(super) struct Done {
 
 enum How {
     Took(GroupRange, u64, Result<(), Torn>),
-    Missing(Vec<GroupRange>),
+    /// What to ask for, and what to check again once it is here.
+    Missing(Vec<GroupRange>, Vec<GroupRange>),
     Saved(ItemResult),
 }
 
@@ -107,11 +112,18 @@ pub(super) async fn work(
         (Work::Take(_, range, _), None) => {
             How::Took(range, range.0, Err(Torn::Storage(FailReason::NotSaved)))
         }
-        (Work::Check(range), Some(file)) => {
+        (Work::Check(ranges), Some(file)) => {
             let hashed = |n| board.hashed(&item.id, claim.1, n);
-            How::Missing(missing(&*file, claim, range, &hashed).await)
+            let (mut want, mut again) = (Vec::new(), Vec::new());
+            for range in ranges {
+                let (missing, probes) = missing(&*file, claim, range, &hashed, job.reuse).await;
+                want.extend(missing);
+                again.extend(probes);
+            }
+            want.sort_unstable();
+            How::Missing(want, again)
         }
-        (Work::Check(range), None) => How::Missing(vec![range]),
+        (Work::Check(ranges), None) => How::Missing(ranges, Vec::new()),
         (Work::Commit, Some(file)) => How::Saved(file.commit(intents.of(&item.id, claim.0)).await),
         (Work::Commit, None) => How::Saved(ItemResult::failed(&item.id, FailReason::NotSaved)),
     };
@@ -154,13 +166,13 @@ impl<'a> Fetches<'a> {
 
     /// Plans to take `item` in ranges and puts the first one in `want`, if
     /// that is the way to get what is missing. `resume` says whether what an
-    /// earlier attempt left may be used; `hashed` hears how much of it was
-    /// checked.
+    /// earlier attempt left may be used, and `reuse` that it is an older file
+    /// (§9.6); `hashed` hears how much of it was checked.
     pub(super) async fn plan(
         &mut self,
         to: &'a dyn Destination,
         item: &'a Item,
-        resume: bool,
+        (resume, reuse): (bool, bool),
         want: &mut AcceptItem,
         hashed: &(dyn Fn(u64) + Sync),
     ) -> bool {
@@ -176,19 +188,22 @@ impl<'a> Fetches<'a> {
         } else {
             None
         };
-        let (mut missing, unchecked) = match old {
+        let (mut missing, check) = match old {
+            Some(old) if reuse && old.len > 0 => {
+                missing(&*old.file, claim, (0, all), hashed, true).await
+            }
             Some(old) if old.outboard && old.len > 0 => {
                 if old.len >= size {
-                    (missing(&*old.file, claim, (0, all), hashed).await, 0)
+                    (missing(&*old.file, claim, (0, all), hashed, false).await.0, vec![])
                 } else {
                     let there = old.len / GROUP;
-                    (vec![(there, all)], there)
+                    (vec![(there, all)], vec![(0, there)])
                 }
             }
             // Only its whole start can be checked (§7.2).
             Some(old) if old.len > 0 => return false,
             _ if to.parts(item, false).await.is_none() => return false,
-            _ => (vec![(0, all)], 0),
+            _ => (vec![(0, all)], vec![]),
         };
         if missing.is_empty() {
             // All is here, and a request has to ask for something.
@@ -212,7 +227,8 @@ impl<'a> Fetches<'a> {
             want: pieces,
             open,
             running: 0,
-            unchecked,
+            check,
+            reuse,
             busy: false,
             halted: false,
             failed: HashMap::new(),
@@ -351,12 +367,13 @@ impl<'a> Fetches<'a> {
                 result.id = done.id;
                 return Next::Over(result, digest);
             }
-            How::Missing(missing) => {
+            How::Missing(missing, again) => {
                 let pieces = self.cut(&missing, u64::MAX);
                 let Some(fetch) = self.files.get_mut(&done.id) else {
                     return Next::Nothing;
                 };
                 fetch.want = pieces;
+                fetch.check = again;
                 fetch.busy = false;
                 return fetch.next();
             }
@@ -386,6 +403,7 @@ impl<'a> Fetch<'a> {
             item: self.item,
             claim: self.claim,
             file: self.file.clone(),
+            reuse: self.reuse,
             what,
         }
     }
@@ -413,9 +431,10 @@ impl<'a> Fetch<'a> {
             return Next::Nothing;
         }
         self.busy = true;
-        match std::mem::take(&mut self.unchecked) {
-            0 => Next::Work(self.job(Work::Commit)),
-            there => Next::Work(self.job(Work::Check((0, there)))),
+        let check = std::mem::take(&mut self.check);
+        match check.is_empty() {
+            true => Next::Work(self.job(Work::Commit)),
+            false => Next::Work(self.job(Work::Check(check))),
         }
     }
 }

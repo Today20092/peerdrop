@@ -20,7 +20,7 @@ use peerdrop::v2::tree::Builder;
 use peerdrop::v2::{self, Outboards};
 use peerdrop::wire::FailReason;
 use peerdrop::{
-    Canceller, Node, Outgoing, PartReader, SendEnd, SendOptions, SendReport, Source, SourceReader,
+    Canceller, FolderOptions, Node, Outgoing, PartReader, SendEnd, SendOptions, SendReport, Source, SourceReader,
     Stored,
 };
 
@@ -108,8 +108,12 @@ fn ranged(file: &Arc<Memory>) -> Outgoing {
 }
 
 async fn give(node: &Node, link: &Link, items: Vec<Outgoing>) -> SendReport {
+    give_as(node, link, items, "d").await
+}
+
+async fn give_as(node: &Node, link: &Link, items: Vec<Outgoing>, delivery: &str) -> SendReport {
     let options = SendOptions {
-        delivery_id: Some("d".into()),
+        delivery_id: Some(delivery.into()),
         ..SendOptions::default()
     };
     let session = node.connect_v2(link, SOON, Some(&profile())).await.unwrap();
@@ -390,4 +394,99 @@ async fn a_crash_around_the_final_name_makes_no_second_file() {
         assert_eq!(receiver.names(), ["big"]);
         assert_eq!(receiver.state_keys("will-"), 0, "names do not stay");
     }
+}
+
+/// A receiver that may reuse what a peer sent before (§9.6).
+async fn reusing() -> Receiver {
+    let options = FolderOptions {
+        reuse: true,
+        ..FolderOptions::default()
+    };
+    Receiver::with(true, options).await
+}
+
+/// Sends `file` as a new delivery, and returns the groups that were sent.
+async fn again(receiver: &Receiver, sender: &Node, file: &Arc<Memory>, delivery: &str) -> Vec<u64> {
+    let link = receiver.link(Mode::Push, None).await;
+    let report = give_as(sender, &link, vec![ranged(file)], delivery).await;
+    assert!(report.arrived(), "{report:?}");
+    file.read()
+}
+
+fn all(file: &Memory) -> Vec<u64> {
+    (0..(file.bytes.len() as u64).div_ceil(GROUP)).collect()
+}
+
+#[tokio::test]
+async fn the_same_file_again_costs_one_group() {
+    let file = Memory::new(noise(8 * MIB + 5));
+    let (receiver, sender) = (reusing().await, node(key()).await);
+    assert_eq!(again(&receiver, &sender, &file, "a").await, all(&file));
+    // The last group shows that the size is right (§7.5).
+    assert_eq!(again(&receiver, &sender, &file, "b").await, [8 * MIB as u64 / GROUP]);
+    let names = receiver.names();
+    assert_eq!(names.len(), 2, "{names:?}");
+    assert!(receiver.files().iter().all(|(_, bytes)| *bytes == file.bytes));
+}
+
+#[tokio::test]
+async fn an_edited_file_sends_what_changed() {
+    let old = Memory::new(noise(32 * MIB));
+    let mut bytes = old.bytes.clone();
+    let changed = 10 * MIB..11 * MIB;
+    bytes[changed.clone()].iter_mut().for_each(|byte| *byte ^= 0x5a);
+    let new = Memory::new(bytes);
+    let (receiver, sender) = (reusing().await, node(key()).await);
+    again(&receiver, &sender, &old, "a").await;
+    let sent = again(&receiver, &sender, &new, "b").await;
+    let groups = changed.start as u64 / GROUP..changed.end as u64 / GROUP;
+    assert!(groups.clone().all(|group| sent.contains(&group)));
+    // The rest found which parts changed.
+    assert!(sent.len() <= groups.count() + 24, "{} groups", sent.len());
+    let files = receiver.files();
+    assert!(files.iter().any(|(_, bytes)| *bytes == new.bytes));
+    assert!(files.iter().any(|(_, bytes)| *bytes == old.bytes));
+}
+
+#[tokio::test]
+async fn what_another_peer_sent_is_never_reused() {
+    let file = Memory::new(noise(4 * MIB));
+    let receiver = reusing().await;
+    again(&receiver, &node(key()).await, &file, "a").await;
+    let other = node(Some([8; 32])).await;
+    assert_eq!(again(&receiver, &other, &file, "a").await, all(&file));
+}
+
+#[tokio::test]
+async fn a_file_that_no_peer_sent_is_never_read() {
+    let file = Memory::new(noise(4 * MIB));
+    let receiver = reusing().await;
+    std::fs::create_dir_all(&receiver.host.inbox).unwrap();
+    std::fs::write(receiver.host.inbox.join("big"), &file.bytes).unwrap();
+    let sender = node(key()).await;
+    assert_eq!(again(&receiver, &sender, &file, "a").await, all(&file));
+    // Its own copy is no base for later either: the name was taken.
+    assert_eq!(again(&receiver, &sender, &file, "b").await, all(&file));
+}
+
+#[tokio::test]
+async fn a_file_changed_here_since_is_not_reused() {
+    let file = Memory::new(noise(4 * MIB));
+    let (receiver, sender) = (reusing().await, node(key()).await);
+    again(&receiver, &sender, &file, "a").await;
+    let saved = receiver.host.inbox.join("big");
+    let mut bytes = std::fs::read(&saved).unwrap();
+    bytes[MIB] ^= 1;
+    std::fs::write(&saved, &bytes).unwrap();
+    // What the person here changed would show in what is asked for.
+    assert_eq!(again(&receiver, &sender, &file, "b").await, all(&file));
+    assert!(receiver.files().iter().any(|(_, b)| *b == file.bytes));
+}
+
+#[tokio::test]
+async fn without_the_option_nothing_is_reused() {
+    let file = Memory::new(noise(4 * MIB));
+    let (receiver, sender) = (Receiver::start(true).await, node(key()).await);
+    again(&receiver, &sender, &file, "a").await;
+    assert_eq!(again(&receiver, &sender, &file, "b").await, all(&file));
 }
