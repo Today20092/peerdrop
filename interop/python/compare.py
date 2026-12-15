@@ -11,6 +11,8 @@ import json
 import sys
 from pathlib import Path
 
+from peerdrop_kit import matrix
+
 
 def load(folder) -> dict:
     """The reports of a folder by (name, role)."""
@@ -19,6 +21,27 @@ def load(folder) -> dict:
         r = json.loads(file.read_text("utf-8"))
         out[file.stem, r["role"]] = r
     return out
+
+
+def rules_of(report) -> list:
+    """The rules of a report. One that ran only some checks has none, so they are judged here from
+    what it ran: a rule with a check that did not run is `incomplete`, which is not a pass."""
+    if report["rules"]:
+        return report["rules"]
+    status = {c["test_id"]: c["status"] for c in report["checks"]}
+    out = []
+    for rule in matrix.RULES:
+        mine = {c.id for c in matrix.checks_of(rule, report["role"])}
+        if rule["levels"][report["role"]] != "inapplicable" and not mine <= status.keys() and "fail" not in {status.get(id) for id in mine}:
+            out.append({"id": rule["id"], "status": "incomplete"})
+        else:
+            out.append(matrix.judge(rule, report["role"], set(report["peer"]["capabilities"]), {id: status.get(id) for id in mine}))
+    return out
+
+
+def by_hand(report, rules) -> list:
+    """The rules that a person still has to check: listed apart, never counted as a pass."""
+    return sorted({r["id"] for r in report["by_hand"]} | {r["id"] for r in rules if "by_hand" in r and r["status"] != "fail"})
 
 
 def worse(b, h) -> bool:
@@ -36,11 +59,13 @@ def compare(base, head) -> dict:
             continue
         if key not in base:
             missing.append({"report": name, "role": role, "in": "base"})
-        was, now = base.get(key, {"checks": [], "rules": []}), head[key]
+        now, rules = head[key], rules_of(head[key])
+        was = {"checks": base[key]["checks"], "rules": rules_of(base[key])} if key in base else {"checks": [], "rules": []}
         entry = {"report": name, "role": role, "base": about(base.get(key)), "head": about(now)}
+        entry |= {"incomplete": sum(r["status"] == "incomplete" for r in rules), "by_hand": by_hand(now, rules)}
         for kind, field, id_of in (("rule", "rules", "id"), ("check", "checks", "test_id")):
             before = {x[id_of]: x["status"] for x in was[field]}
-            after = {x[id_of]: x["status"] for x in now[field]}
+            after = {x[id_of]: x["status"] for x in {"checks": now["checks"], "rules": rules}[field]}
             entry[f"changed_{field}"] = changed = []
             for id in sorted(before.keys() | after.keys()):
                 b, h = before.get(id, "missing"), after.get(id, "missing")
@@ -80,6 +105,14 @@ def summary(evidence) -> str:
         rows = [f"| `{r['report']}` | `{c[kind]}` | {c['base']} | {c['head']} |" for r in evidence["reports"] for c in r[field]]
         if rows:
             out += ["", f"### Changed {kind}s", "", f"| Report | {kind.title()} | Base | Change |", "| --- | --- | --- | --- |", *rows]
+    out += ["", "### Not shown by the change", ""]
+    out += ["Rules that the change's reports did not show to hold. None of them counts as a pass.", ""]
+    out += ["| Report | Incomplete: some checks did not run | Only a person can check |", "| --- | --- | --- |"]
+    out += [f"| `{r['report']}` | {r['incomplete']} | {len(r['by_hand'])} |" for r in evidence["reports"]]
+    hand = {id: [r["report"] for r in evidence["reports"] if id in r["by_hand"]] for r in evidence["reports"] for id in r["by_hand"]}
+    if hand:
+        out += ["", "### Only a person can check", ""]
+        out += [f"- `{id}`: {', '.join(f'`{n}`' for n in names)}" for id, names in sorted(hand.items())]
     return "\n".join(out) + "\n"
 
 

@@ -95,3 +95,18 @@ def test_a_skipped_check_is_never_a_pass_and_every_change_is_tied_to_commit_cont
     assert one["changed_rules"] == [{"rule": "r.one", "base": "pass", "head": "unsupported"}, {"rule": "r.two", "base": "unsupported", "head": "pass"}]
     assert {"check": "a.two", "base": "unsupported", "head": "pass"} in one["changed_checks"]
     assert "### Changed rules" in summary and "`r.two`" in summary
+
+
+def test_a_rule_that_a_partial_report_did_not_observe_is_incomplete(tmp_path):
+    seen = {"scenario.a_file_arrives": "pass", "scenario.stream_a_small_file": "pass", "scenario.a_bad_path_loses_only_that_item": "pass"}
+    base = {"browser-durable": report("browser-peer", checks=seen)}
+    head = {"browser-durable": report("browser-peer", checks=dict(list(seen.items())[:2]))}
+    code, evidence, summary = run(tmp_path, base, head)
+    assert code == 1
+    # result.every_item has a second check that neither run made, so it is incomplete in both and
+    # its passing check that went missing is the alert.
+    assert evidence["reports"][0]["changed_rules"] == []
+    assert evidence["alerts"] == [{"report": "browser-durable", "role": "browser-peer", "check": "scenario.a_bad_path_loses_only_that_item", "base": "pass", "head": "missing"}]
+    [one] = evidence["reports"]
+    assert one["incomplete"] >= 2 and "result.saved" in one["by_hand"]
+    assert "### Only a person can check" in summary and "`result.saved`" in summary
