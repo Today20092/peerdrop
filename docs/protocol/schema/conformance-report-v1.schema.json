@@ -29,7 +29,8 @@
         "version": { "type": "string" },
         "storage": { "enum": ["durable", "handed_off"] },
         "capabilities": { "type": "array", "items": { "type": "string" }, "description": "From the peer's own hello" },
-        "adapter": { "type": "array", "items": { "type": "string" } }
+        "adapter": { "type": "array", "items": { "type": "string" } },
+        "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$", "description": "Only in a published report: the commit of this repository that the peer is from" }
       }
     },
     "kit": {

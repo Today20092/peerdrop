@@ -427,7 +427,15 @@ impl Serving<'_> {
                 let (auth, id) = (offer.auth.as_ref(), &offer.transfer_id);
                 match self.prove(auth, Operation::Offer, id, negotiated) {
                     Err(reason) => Ok(Handled::Declined(reason)),
-                    Ok(token) => self.offered(offer, negotiated, token).await,
+                    Ok(token) => {
+                        // Before its items are looked at (§6.4). Once more later, as it may
+                        // be unpaired meanwhile.
+                        let peer = negotiated.peer().to_string();
+                        if let Err(reason) = self.trust(&peer, token.as_ref())? {
+                            return Ok(Handled::Declined(reason));
+                        }
+                        self.offered(offer, negotiated, token).await
+                    }
                 }
             }
             _ => Err(Error::Unexpected),

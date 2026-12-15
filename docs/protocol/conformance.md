@@ -1,6 +1,10 @@
 # Test your PeerDrop implementation
 
-The files in [`fixtures/`](fixtures/) say, in JSON, what [the specification](peerdrop-v1.md) demands. They need no Waft code and no Rust. Pass them all, then exchange real files with the `peerdrop` program.
+The files in [`fixtures/`](fixtures/) say, in JSON, what the specification demands. They need no Waft code and no Rust. Pass them all, then exchange real files with the `peerdrop` program.
+
+**A new peer speaks [version 2](peerdrop-v2.md).** One command checks it: go to [Check a version 2 peer](#check-a-version-2-peer). [§12 of its specification](peerdrop-v2.md#12-vectors) lists its files, and [`scenarios-v2.json`](fixtures/scenarios-v2.json) has its conversations.
+
+In this guide, § is a section of version 2, and "v1 §" one of [version 1](peerdrop-v1.md). The files of version 1 are:
 
 | File                                                                     | What it holds                                                      | Needs a network |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------ | --------------- |
@@ -10,9 +14,7 @@ The files in [`fixtures/`](fixtures/) say, in JSON, what [the specification](pee
 | [`links.json`](fixtures/links.json), [`paths.json`](fixtures/paths.json) | Links and paths to take and to refuse                              | No              |
 | [`scenarios.json`](fixtures/scenarios.json)                              | Whole conversations, step by step. The script plays the other peer | Loopback only   |
 
-To check a version 2 peer with one command, go to [Check a version 2 peer](#check-a-version-2-peer). Version 2 has its own files, listed in [§12 of its specification](peerdrop-v2.md#12-vectors). [`scenarios-v2.json`](fixtures/scenarios-v2.json) has its conversations.
-
-Everything above is deterministic: the same result each time, with no internet. A **live** test is a transfer between two programs on a real network. Its result also depends on that network, so it is run apart from these.
+The files of both versions are deterministic: the same result each time, with no internet. A **live** test is a transfer between two programs on a real network. Its result also depends on that network, so it is run apart from these.
 
 ## Run them on this repository
 
@@ -63,15 +65,15 @@ Contents are `{"text": "..."}` or `{"pattern": n}`: `n` bytes, of which byte `i`
 | `unfinished`        | Waits until your receiver wrote at least this many bytes of unfinished files; with `0`, until it has none                                                                                                                                                                |
 | `person`            | Your person answers `yes`, or `cancels`                                                                                                                                                                                                                                  |
 | `revoke`, `forget`  | You revoke that token; you forget every delivery                                                                                                                                                                                                                         |
-| `restart`           | Your process dies and starts again, with the same key and stored state. It dies only after it stored the result of every file in the inbox: a crash just before that may forget the item (§3.7)                                                                          |
+| `restart`           | Your process dies and starts again, with the same key and stored state. It dies only after it stored the result of every file in the inbox: a crash just before that may forget the item (§9.3, v1 §3.7)                                                                          |
 | `silence`           | Sends nothing for this many seconds                                                                                                                                                                                                                                      |
-| `report`            | What your initiator tells its user: for each path an end from §3.2 (`failed:` with the reason), and `declined` and `cancelled`. Version 2 also has `other_delivery`: a fetch asked for one delivery, was offered another and took nothing                                                                                                                                           |
+| `report`            | What your initiator tells its user: for each path an end from §6.8 or v1 §3.2 (`failed:` with the reason), and `declined` and `cancelled`. Version 2 also has `other_delivery`: a fetch asked for one delivery, was offered another and took nothing                                                                                                                                           |
 
 **`"active"`.** Your receiver may still write down an attempt after its connection ended, and then `delivery_status` is rightly `"active"`. If a `hear` wants another `state`, and that peer made an offer before, the script waits half a second and sends the `delivery_check` again, for up to 20 seconds. A peer that made no offer must never hear `"active"`.
 
 **Values.** `"*"` is anything that is there. `null` is absent. `"$name"` takes the first value it meets and must equal it from then on; in `say` it stands for that value. `{"$digest_of": content, "length": n}` is the BLAKE3 digest of the first `n` bytes. `{"$prove": ...}` is an `auth` for that token and operation, on the latest `challenge` of that connection or the one it names; `swapped` swaps the two peer ids, and `holder` names another peer. `{"$proof": ...}` is an `auth` that must be right. Items have no order: find one by its `id`, or by its `path` or `text` while the `id` is a name without a value.
 
-In every message, check also that no local path of yours is in it (§3.2).
+In every message, check also that no local path of yours is in it (§6.8, v1 §3.2).
 
 **Version 2** (`scenarios-v2.json`) uses the same setup and steps over `/peerdrop/2`, and these:
 
@@ -113,6 +115,8 @@ uv run --project interop/python python interop/python/kit.py --role minimal-rece
 | The `peerdrop` program | `python interop/python/adapters/peerdrop_cli.py target/debug/peerdrop` |
 | The Python implementation | `python interop/python/adapters/python_peer.py` |
 | [The web page](../../interop/web/peer), in Chromium | `python interop/python/adapters/browser_peer.py SITE`, with `--relay URL --jobs 2` for the kit. `--downloads` after `SITE` takes its storage away |
+
+[The published reports](compatibility/README.md) have the results of three peers.
 
 `--only TEST_ID` runs one check, or those of a pattern such as `'limits.*'`. `--report FILE` writes the report there and prints only its summary and failures. `--list` prints the checks of a role.
 
@@ -166,13 +170,8 @@ A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one o
 
 | `op` | Fields | What it does, and its result |
 | --- | --- | --- |
-<<<<<<< HEAD
 | `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads. Of such a peer the kit asks for no unfinished parts, lets it leave out empty folders and drop the folders of a path, and says `unsupported` where a check needs what it knew before a restart |
-| `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox`, and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
-=======
-| `describe` | – | `name`, `version`, and `storage`: `durable` if your peer knows that a file is saved, `handed_off` if it gives files to something else, such as a browser's downloads |
 | `open` | `side`, `home`, `inbox`, `strangers`, `max_bytes` | Starts your peer, with its key and state in the folder `home`. The same `home` again is the same peer. An `acceptor` listens, shows its finished files in the folder `inbox` (unfinished ones may be there only under a folder `.peerdrop-partial`), and returns `peer_id` and `addresses` (`ip:port`). `strangers`: `ask` the person, or `refuse` them. `max_bytes` is its cap for a transfer, or null. An `initiator` returns `{}` |
->>>>>>> feat/peerdrop-v2
 | `answer` | `question`, `accept`, `paths` | The person answers an `asked` event. With `paths`, they take only those |
 | `send` | `peer_id`, `addresses`, `token`, `paths`, `pipe`, `delivery_id`, `labels`, `digests` | Starts one attempt to send the files `paths`, and answers before it ends. `pipe` has a `name`, and a `file` to read as a source of unknown length. With a `token`, the link had that token: a peer without `token` refuses it and reports each file as `not_delivered`, so it is not `unsupported`. `labels: false`: a meeting by code. `digests`: offer each file with its `blake3`. Fields that do not apply are null |
 | `fetch` | `peer_id`, `addresses`, `token`, `delivery_id` | Starts one attempt to fetch what that peer shares into the folder `inbox`, and answers before it ends. With a `delivery_id`, it goes on with that delivery. Nobody is there to agree to another one |
@@ -204,11 +203,11 @@ The kit reaches a peer by a direct local address. **A peer in a browser is only 
 
 The kit keeps out of the peer what it should find by itself: capabilities come from the peer's `hello`. `tests/broken_peer.py` breaks a peer on purpose, and `tests/test_kit.py` proves that the kit notices.
 
-## Which test proves which rule
+## Which test proves which rule of version 1
 
-The numbers are those of §6. Names without a file are scenarios. What a script cannot arrange from outside is a test of the Rust SDK, and is described here so that you can write your own.
+For version 2, [the table of rules](conformance/rules-v2.md) says it. The numbers are those of v1 §6. Names without a file are scenarios. What a script cannot arrange from outside is a test of the Rust SDK, and is described here so that you can write your own.
 
-| §6                         | Deterministic tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| v1 §6                      | Deterministic tests                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 1. Control framing         | `control.json`. `a_send_that_is_confirmed`, `a_fetch`, `an_accept_of_an_item_never_offered`, `an_accept_past_the_end`, `an_accept_with_no_digest`, `an_accept_of_nothing`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | 2. Data streams and resume | `data.json`. `a_cut_file_goes_on_where_it_stopped`, `a_sender_may_start_over_instead_of_resuming`, `a_sender_goes_on_from_a_good_part`, `a_sender_starts_over_on_a_damaged_part`, `a_wrong_trailer`, `a_digest_the_offer_gave_is_checked`, `flags_that_are_not_zero`, `a_length_nobody_knew`. SDK: `a_damaged_part_starts_again_from_the_beginning` changes a byte in the middle of the receiver's part on disk                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -235,7 +234,7 @@ Install the program (see [its README](../../crates/peerdrop-cli/README.md)), the
 
 Test once on one machine with `--local`, once between two machines on one network, and once over the internet. Those are three results: one does not stand for another.
 
-Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder with waft.exe and peerdrop.exe>` (the real desktop app against the command and the Python implementation) by `e2e/peerdrop.spec.ts` (the browser against the command), and by `node scripts/peerdrop-android-check.mjs <path to peerdrop>` (a debug build on a phone or emulator against the command). One recommendation it doesn't follow yet: its endpoint, shared with Waft's own protocol, lets one stream run 16 MiB ahead (8 MiB on phones) where §4.1 recommends 2 MiB, so a burst of loss on a fast, lossy network may end a connection. The transfer then carries on from where it stopped when it is tried again.
+Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder with waft.exe and peerdrop.exe>` (the real desktop app against the command and the Python implementation) by `e2e/peerdrop.spec.ts` (the browser against the command), and by `node scripts/peerdrop-android-check.mjs <path to peerdrop>` (a debug build on a phone or emulator against the command). One recommendation it doesn't follow yet: its endpoint, shared with Waft's own protocol, lets one stream run 16 MiB ahead (8 MiB on phones) where §2.2 recommends 2 MiB, so a burst of loss on a fast, lossy network may end a connection. The transfer then carries on from where it stopped when it is tried again.
 
 ## Play the pairing scenarios
 

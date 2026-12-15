@@ -18,12 +18,12 @@ The first attempt does not count, but it found a fault in the kit that no peer w
 | The agent's own verdict, `minimal-sender` | `fail`: 1 check | `pass` |
 | The agent's own verdict, `minimal-receiver` | `fail`: 5 checks | `pass` |
 
-Judged afterwards, not by what the agent said, with the kit as it is now:
+Judged afterwards, not by what the agent said, with the kit of that day. [The newest reports](compatibility/README.md) are made again when the kit or the contract changes.
 
 | Trial 2's client | Result |
 | --- | --- |
 | Kit, `minimal-sender` | `pass`: 256 passed, 0 failed, 78 unsupported |
-| Kit, `minimal-receiver` | `pass`: 359 passed, 0 failed, 128 unsupported |
+| Kit, `minimal-receiver` | `pass`: 361 passed, 0 failed, 129 unsupported |
 | It sends to the Python peer, and to `peerdrop` | Every file whole |
 | The Python peer, and `peerdrop`, send to it | Every file whole |
 
@@ -50,13 +50,17 @@ The unsupported checks are about capabilities and extras that a baseline peer ma
 
 Nothing in the messages or the schema had to change. Trial 2 ran after the changes marked `1`. Those found in trial 2 are small and no third agent has tried them.
 
-**Still open**, where the agents guessed and it did no harm:
+**Settled after the trials.** In these five places the agents guessed, and it did no harm. Our two peers differed in the first three, and now do the same:
 
-- how long a session may stay idle between `hello` and the first offer, or after a decline (§3.4)
-- which answer wins when an offer breaks several rules at once
-- what a receiver without tokens calls the target of a delivery if its folder changes (§9.4)
-- what a retry gets for an item whose result is `unknown` after a crash (§9.3)
-- `conformance.md` covers both versions, and its first part cites sections of version 1
+| Guess | Now |
+| --- | --- |
+| How long a session may stay idle between `hello` and the first offer, or after a decline | §3.4: 30 s in a single session, no limit in a persistent one |
+| Which answer wins when an offer breaks several rules at once | §6.4: the proof, then who may offer, then items that contradict each other. The rest is open |
+| What the target of a delivery is without tokens, if the folder changes | §9.4: the folder is no part of it, so the delivery goes on in the new one |
+| What a retry gets for an item that is `unknown` after a crash | §9.4: it is taken like one that never came |
+| `conformance.md` cited sections of version 1 without saying so | A section of version 1 is now written "v1 §" |
+
+The client of trial 2 passes the checks that came with them, unchanged.
 
 **Slow binding.** The first agent measured 2 MB/s with the Python binding of iroh 1.2.0, which copies each buffer byte by byte in Python. It replaced that routine in memory and measured 68 MB/s. This is about iroh and not PeerDrop, and we did not measure it again.
 
