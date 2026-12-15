@@ -45,6 +45,14 @@ pub trait Destination: Send + Sync {
         let _ = (item, keep);
         Box::pin(async { None })
     }
+    /// Puts an older copy of `item` where an unfinished file of it would be,
+    /// when this peer sent that copy here before and it is still unchanged
+    /// (v2 §9.6). Says whether it did. Its bytes are checked like any others
+    /// before they count.
+    fn reuse(&self, item: &Item) -> BoxFuture<bool> {
+        let _ = item;
+        Box::pin(async { false })
+    }
     /// Makes an empty folder.
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult>;
     /// Makes a link whose target, in `item.link`, was checked (v2 §11.4).
