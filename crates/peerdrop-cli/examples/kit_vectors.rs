@@ -88,7 +88,9 @@ fn answer(kind: &str, v: &Value) -> Option<Value> {
                 "control_on":on(&|p| r.control_on(p)), "payload_on":on(&|p| r.payload_on(p))})
         }
         "preview" => {
-            let mut bytes = data_encoding::HEXLOWER.decode(text("hex")?.as_bytes()).ok()?;
+            let mut bytes = data_encoding::HEXLOWER
+                .decode(text("hex")?.as_bytes())
+                .ok()?;
             if let Some(len) = v["pad_to"].as_u64() {
                 bytes.resize(usize::try_from(len).ok()?, 0);
             }
