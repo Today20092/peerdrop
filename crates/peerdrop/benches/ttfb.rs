@@ -467,6 +467,53 @@ async fn perf(work: &Path, delay: Duration, out: Option<String>) {
     }
 }
 
+/// Four files of 64 MiB ahead of one of 1 MiB in one transfer, over a kept
+/// connection: when the small one is saved, and when all are
+/// (`docs/benchmarks/scheduling.md`).
+async fn mixed(work: &Path, trials: usize) {
+    let warm = Warm::open().await;
+    let inbox = warm.receiver.host.inbox.clone();
+    let mut n = 0;
+    println!("| Trial | Small file saved | All saved |");
+    println!("| --- | --- | --- |");
+    for trial in 1..=trials {
+        let mut items = Vec::new();
+        for _ in 0..4 {
+            n += 1;
+            items.extend(file(work, n, 64 * MIB, Duration::ZERO));
+        }
+        n += 1;
+        items.extend(file(work, n, MIB, Duration::ZERO));
+        let small = inbox.join(format!("{n}.bin"));
+        let start = Instant::now();
+        let sending = warm.ours.send(items, None, SendOptions::default());
+        let saved = async {
+            while !small.exists() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            start.elapsed()
+        };
+        let (report, saved) = tokio::time::timeout(TRIAL, async { tokio::join!(sending, saved) })
+            .await
+            .unwrap();
+        let all = start.elapsed();
+        assert!(report.unwrap().arrived());
+        println!(
+            "| {trial} | {} ms | {} ms |",
+            saved.as_millis(),
+            all.as_millis()
+        );
+        for folder in [work, inbox.as_path()] {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                if entry.path().is_file() {
+                    std::fs::remove_file(entry.path()).unwrap();
+                }
+            }
+        }
+    }
+    warm.close().await;
+}
+
 #[tokio::main]
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -490,6 +537,9 @@ async fn main() {
         return perf(work.path(), Duration::from_millis(ms), value("--out")).await;
     }
     let trials: usize = value("--trials").map_or(30, |n| n.parse().unwrap());
+    if args.iter().any(|a| a == "--mixed") {
+        return mixed(work.path(), trials).await;
+    }
     let mdns = !args.iter().any(|a| a == "--no-mdns");
 
     let mut samples = Vec::new();

@@ -173,6 +173,8 @@ pub(crate) struct Run<'a> {
     pub(crate) retry: bool,
     /// How long the receiver's person has to answer.
     pub(crate) answer_within: Duration,
+    /// The most bytes per second, over all streams.
+    pub(crate) max_rate: Option<std::num::NonZeroU64>,
     pub(crate) cancel: Cancel,
     pub(crate) events: Events,
 }
@@ -306,7 +308,8 @@ impl Run<'_> {
         let meter = Meter::new(
             self.events.clone(),
             total.sum::<Option<u64>>().filter(|t| *t > 0),
-        );
+        )
+        .paced(self.max_rate);
         let stop = Canceller::default();
         let slots = Semaphore::new(PARALLEL);
         let transfer_id = self.offer.transfer_id.clone();
@@ -506,9 +509,10 @@ async fn send_file(
                 return Err(NotSent);
             }
             hasher.update(&chunk);
-            let len = chunk.len() as u64;
-            out.write_chunk(chunk.freeze()).await.map_err(|_| NotSent)?;
-            meter.add(len);
+            meter
+                .write(out, chunk.freeze())
+                .await
+                .map_err(|_| NotSent)?;
         }
         if body.is_some_and(|body| sent != body) {
             return Err(NotSent);
