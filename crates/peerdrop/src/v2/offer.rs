@@ -206,7 +206,7 @@ impl Item {
             && self
                 .target
                 .as_ref()
-                .is_none_or(|t| (1..=4096).contains(&t.len()))
+                .is_none_or(|t| (1..=4096).contains(&t.chars().count()))
     }
 
     /// The experiments of §11.4 that it needs.

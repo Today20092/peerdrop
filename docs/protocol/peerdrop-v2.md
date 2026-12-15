@@ -1281,7 +1281,7 @@ Two experiments that carry more than the bytes of a file. Each is separate, and 
 }
 ```
 
-`x-target` is the text of the link, relative to the folder of `path`, with `/` between its parts, at most effective `max_path_bytes` long. An `x-symlink` item without `x-target`, or `x-target` on any other kind, is malformed. Fields of files mean nothing on a link. Within an offer a link is like a file: a path that is also a folder of another item is the sender's mistake (§6.3). Neither field is part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
+`x-target` is the text of the link, relative to the folder of `path`, with `/` between its parts. One longer than 4,096 characters (Unicode scalar values, as `maxLength` counts them) is malformed; one longer than effective `max_path_bytes` in UTF-8 bytes is refused (rule 1 below). An `x-symlink` item without `x-target`, or `x-target` on any other kind, is malformed. As everywhere, `null` in either field means the field is left out. Fields of files mean nothing on a link. Within an offer a link is like a file: a path that is also a folder of another item is the sender's mistake (§6.3). Neither field is part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
 
 Without the capability, these fields and this kind are malformed (§4.3).
 

@@ -612,6 +612,8 @@ def test_items_of_the_metadata_experiments():
     metadata = json.loads((FOLDER / "metadata-v2.json").read_text("utf-8"))
     for case in metadata["malformed_items"]:
         assert not extra.is_valid(case["item"]), case["name"]
+    for case in metadata["well_formed_items"]:
+        assert extra.is_valid(case["item"]), case["name"]
     for case in CONTROL["not_negotiated"]:
         if case["capability"].startswith("x-"):
             assert all(extra.is_valid(item) for item in case["message"]["items"])

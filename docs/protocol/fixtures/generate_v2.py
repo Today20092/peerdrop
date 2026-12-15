@@ -1346,8 +1346,8 @@ FILES["metadata-v2.json"] = {
     "[path, x-target] of a link: `fine` ones a receiver makes, `refused` ones it leaves out as `skipped`, each with the "
     "rule it breaks, with `max_path_bytes` 1024. `.peerdrop-partial` is the place of partial files of both reference "
     "peers. `chains` are offers of several links, with the paths that are refused. `malformed_items` are malformed "
-    "even with both capabilities negotiated. `exec` gives a file mode as sent, as octal, and the mode it gets with the "
-    "execute bit.",
+    "even with both capabilities negotiated, and `well_formed_items` are not. `exec` gives a file mode as sent, as "
+    "octal, and the mode it gets with the execute bit.",
     "targets": {
         "fine": [
             ["l", "b"], ["a/l", "b"], ["a/l", "../b"], ["a/b/l", "../../c/d"], ["l", "x/y/z"],
@@ -1376,6 +1376,13 @@ FILES["metadata-v2.json"] = {
         {"name": "a link without x-target", "item": {k: v for k, v in LINK.items() if k != "x-target"}},
         {"name": "x-target on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": "b"}},
         {"name": "x-target that is not text", "item": {**LINK, "x-target": 5}},
+        {"name": "a link whose x-target is null", "item": {**LINK, "x-target": None}},
+        {"name": "x-target of 4,097 characters", "item": {**LINK, "x-target": "b" * 4097}},
+    ],
+    "well_formed_items": [
+        {"name": "x-exec null on a folder, as if left out", "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": None}},
+        {"name": "x-target null on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": None}},
+        {"name": "x-target of 4,096 characters, 8,192 bytes", "item": {**LINK, "x-target": "\u00e9" * 4096}},
     ],
     "exec": [["644", "755"], ["600", "700"], ["640", "750"], ["604", "705"], ["200", "200"], ["755", "755"]],
 }

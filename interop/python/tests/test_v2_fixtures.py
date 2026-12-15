@@ -655,6 +655,11 @@ def test_malformed_metadata_items(case):
         parse({"type": "offer", "transfer_id": "t", "items": [case["item"]]})
 
 
+@cases(METADATA["well_formed_items"])
+def test_well_formed_metadata_items(case):
+    parse({"type": "offer", "transfer_id": "t", "items": [case["item"]]})
+
+
 def test_metadata_items_need_their_capability():
     link = {"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"}
     runs = {"id": "2", "kind": "file", "path": "a/f", "x-exec": True}
