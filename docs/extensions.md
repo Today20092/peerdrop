@@ -30,6 +30,7 @@ A maintainer decides, and writes the reason in the pull request. "Not now" is a 
 | Experiment | State | What is missing |
 | --- | --- | --- |
 | `x-short-code`, `x-pake-pair` | Built in Rust and Python, off by default | An outside review of the cryptography |
-| `x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse` | Only the names are reserved | Everything |
+| `x-preview` | Built in Rust and Python, off by default ([§11.5](protocol/peerdrop-v2.md#115-previews-x-preview)). A preview is the file itself, so only pictures up to 40 KiB have one | Measurements, an independent second implementation, the command line, and thumbnails of larger pictures |
+| `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse` | Only the names are reserved | Everything |
 
 Nothing has been promoted yet. An experiment does not hold up version 2.0.
