@@ -1402,10 +1402,11 @@ PICTURES = [
     picture("a lossy WebP", riff(vp8(64, 48)), **shown("webp", 64, 48)),
     picture("a lossless WebP", riff(vp8l(2, 3)), **shown("webp", 2, 3)),
     picture("an extended WebP that holds one picture", riff(vp8x(100, 50), vp8(100, 50)), **shown("webp", 100, 50)),
+    picture("an extended WebP with a chunk before its picture", riff(vp8x(4, 4), (b"ALPH", b"\x00" * 4), vp8l(4, 4)), **shown("webp", 4, 4)),
     # A pixel bomb: a few bytes that declare more pixels than any memory holds.
     picture("a PNG header of 100000 by 100000 pixels", png(100000, 100000), reason="too_large"),
     picture("a JPEG header of 65535 by 65535 pixels", jpeg(65535, 65535), reason="too_large"),
-    picture("a WebP header of 16384 by 16384 pixels", riff(vp8x(16384, 16384), vp8(16383, 16383)), reason="too_large"),
+    picture("a WebP header of 16384 by 16384 pixels", riff(vp8x(16384, 16384), vp8l(16384, 16384)), reason="too_large"),
     picture("a PNG one pixel too wide", png(8193, 1), reason="too_large"),
     picture("a PNG of one pixel too many, 4096 by 1025", png(4096, 1025), reason="too_large"),
     picture("a PNG one byte too long", png(2, 2), pad_to=PREVIEW_BYTES + 1, reason="too_large"),
@@ -1428,11 +1429,23 @@ PICTURES = [
     picture("a JPEG whose segment is longer than the file", b"\xff\xd8\xff\xe0\xff\xff\x00", reason="unsupported"),
     picture("a WebP whose first chunk is metadata", riff((b"EXIF", b"\x00" * 4), vp8(1, 1)), reason="unsupported"),
     picture("a lossy WebP without its start code", riff((b"VP8 ", b"\x00" * 14)), reason="unsupported"),
+    # The canvas alone does not decide: a decoder may go by the picture inside.
+    picture("an extended WebP whose picture is larger than its canvas", riff(vp8x(8, 8), vp8(8000, 8000)), reason="unsupported"),
+    picture("an extended WebP without a picture", riff(vp8x(8, 8)), reason="unsupported"),
+    picture("a JPEG whose frame segment is too short for its size", b"\xff\xd8\xff\xc0" + struct.pack(">HBHH", 7, 8, 16, 16) + b"\xff\xd9", reason="unsupported"),
 ]  # fmt: skip
 
 request = {"type": "x-preview_request", "transfer_id": ID, "items": ["000001", "000007"]}
 answer = {"type": "x-preview_data", "transfer_id": ID, "item_id": "000001", "format": "png", "width": 1, "height": 1, "data": base64.b64encode(png(1, 1, real=True)).decode()}
 refusal = {"type": "x-preview_data", "transfer_id": ID, "item_id": "000007", "reason": "too_large"}
+
+def stray_bits(text):
+    """`text` with a bit set where its padding leaves bits that must be 0."""
+    assert text.endswith("="), "no bits to set"
+    last = text.rstrip("=")
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    return last[:-1] + alphabet[alphabet.index(last[-1]) | 1] + text[len(last) :]
+
 
 FILES["preview-v2.json"] = {
     "about": "Previews (§11.5), an experiment that is off unless a person turns it on. `pictures` are files that a sender checks before it sends them as a preview, and a receiver before it shows one: `hex` is the file, then zero bytes up to `pad_to` where there is one. `expected` is the format, width and height that its header shows, or the `reason` of the refusal. `messages` are the two messages, well formed or malformed.",
@@ -1462,6 +1475,7 @@ FILES["preview-v2.json"] = {
             {"name": "a preview wider than 8192", "message": change(answer, "width", 8193)},
             {"name": "a preview said to be SVG", "message": change(answer, "format", "svg")},
             {"name": "a preview that is not base64", "message": change(answer, "data", "<svg/>")},
+            {"name": "a preview whose base64 has bits after its bytes", "message": change(answer, "data", stray_bits(answer["data"]))},
             {"name": "a preview of more than 40960 bytes", "message": change(answer, "data", "A" * 54620)},
         ],
     },

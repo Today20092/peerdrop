@@ -54,6 +54,48 @@ fn paused_it_all(policy: &str, instead: Value) -> Value {
     scenario
 }
 
+/// A preview that a cancel cuts off is not followed by the cancel (§3.1): the
+/// receiver reads slowly, so the sender is in the middle of a long frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_never_lands_inside_a_preview() {
+    let chunk = |kind: &[u8], data: &[u8]| {
+        let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+        chunk.extend(kind);
+        chunk.extend(data);
+        chunk.extend([0; 4]);
+        chunk
+    };
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(chunk(b"IHDR", &[0, 0, 0, 2, 0, 0, 0, 2, 8, 0, 0, 0, 0]));
+    png.extend(chunk(b"IDAT", &vec![0; 40_960 - png.len() - 12]));
+    let request = json!({"type": "x-preview_request", "transfer_id": "t1", "items": ["$i"]});
+    // More than the 2 MiB that the stream's window holds.
+    let requests = (0..64).map(|_| json!({"on": "a", "say": request}));
+    let mut steps = vec![
+        json!({"on": "a", "connect": true}),
+        json!({"on": "a", "say": {"type": "hello", "protocol": 2, "challenge": "5f".repeat(32), "capabilities": ["token", "fetch", "x-preview"], "limits": {"max_control_bytes": 65536, "max_list_bytes": 2097152, "max_items_per_page": 10000, "max_total_items": 10000, "max_concurrent_streams": 4, "max_path_bytes": 1024}, "route_policy": "auto"}}),
+        json!({"on": "a", "hear": {"type": "hello", "protocol": 2, "capabilities": "*", "limits": "*", "route_policy": "auto", "app": null, "app_version": null, "device_name": null, "device_kind": null}}),
+        json!({"on": "a", "say": {"type": "fetch", "transfer_id": "t1", "auth": {"$prove": {"token": "token", "operation": "fetch", "transfer_id": "t1"}}}}),
+        json!({"on": "a", "hear": {"type": "offer", "transfer_id": "t1", "delivery_id": "$d", "auth": null, "manifest": null, "items": [{"id": "$i", "kind": "file", "path": "p.png", "size": 40_960}]}}),
+    ];
+    steps.extend(requests);
+    steps.extend([
+        json!({"revoke": "token"}),
+        json!({"on": "a", "no_word_behind_half_a_frame": true}),
+    ]);
+    let scenario = json!({
+        "name": "a_cancel_never_lands_inside_a_preview",
+        "role": "acceptor",
+        "setup": {
+            "tokens": {"token": {"grant": "pull", "target": "album"}},
+            "share": {"album": {"files": {"p.png": {"hex": HEXLOWER.encode(&png)}}}},
+            "previews": true,
+        },
+        "steps": steps,
+    });
+    play(scenario, true).await;
+}
+
 /// §5.2 step 3 also holds while a pause waits for its results: the last path
 /// that may carry control is gone, so the sender closes at once, and does not
 /// wait for the 15 s of its last word.
@@ -343,6 +385,12 @@ impl Script {
             *receiver.host.share.lock().unwrap() = paths;
             *receiver.host.text.lock().unwrap() = share.1["text"].as_str().map(str::to_owned);
         }
+        // Not in the fixtures: the experiment of §11.5, turned on here.
+        let previews = setup["previews"] == true;
+        receiver
+            .host
+            .previews
+            .store(previews, std::sync::atomic::Ordering::Relaxed);
         *receiver.host.takes.lock().unwrap() = setup["takes"].as_array().map(|paths| {
             let paths = paths.iter().map(|path| path.as_str().unwrap().to_owned());
             paths.collect()
@@ -502,6 +550,36 @@ impl Script {
                         && (!all || have.len() == wanted.len())
                 })
                 .await;
+            }
+            // Not in the fixtures: what is left after the last whole message,
+            // once the stream ends, holds no other message behind it.
+            "no_word_behind_half_a_frame" => {
+                // Slowly, so that the sender waits in the middle of a frame.
+                let wire = self.wires.get_mut(on).unwrap();
+                let mut bytes = std::mem::take(&mut wire.heard);
+                while let Ok(Ok(Some(chunk))) =
+                    tokio::time::timeout(Duration::from_secs(3), wire.recv.read_chunk(16 * 1024))
+                        .await
+                {
+                    bytes.extend_from_slice(&chunk);
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                let mut rest = &bytes[..];
+                while let Some((len, after)) = rest.split_at_checked(4) {
+                    let len = u32::from_be_bytes(len.try_into().unwrap()) as usize;
+                    let Some((frame, after)) = after.split_at_checked(len) else {
+                        break;
+                    };
+                    let message = serde_json::from_slice::<Value>(frame);
+                    assert!(message.is_ok(), "a broken frame at {}", self.at);
+                    rest = after;
+                }
+                let rest = String::from_utf8_lossy(rest);
+                assert!(
+                    !rest.contains("\"cancel\""),
+                    "a cancel in half a frame at {}",
+                    self.at
+                );
             }
             "file_count" => assert_eq!(self.files().len() as u64, with.as_u64().unwrap()),
             "asked" => {

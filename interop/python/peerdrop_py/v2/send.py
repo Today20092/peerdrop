@@ -222,6 +222,7 @@ class Sending:
         self.stops, self.skips = Stops(), Stops()
         self.board = Board(self.transfer)
         self.offered = {i["id"] for i in offer["items"]}
+        self.items = {i["id"]: i for i in offer["items"]}
         self.told = Told({i["id"]: i.get("size") for i in offer["items"]})
         self.moved = 0  # changes whenever something leaves
         self.resumed = {}
@@ -231,7 +232,6 @@ class Sending:
         self.turns = asyncio.Queue()  # what is to be sent: an item, and its want or one range
         self.pages = None  # of an offer that does not fit one frame
         self.accepts = self.completes = None  # the pages of its answers
-        self.writing = False  # whether a frame of the offer is on its way out
 
     async def attempt(self, work) -> int:
         """Does `work`, and notes why it failed. Returns the code that ends its connection."""
@@ -312,7 +312,7 @@ class Sending:
         who, _ = await race(offered=self._propose(), user_cancelled=self._over())
         if who == "user_cancelled":
             self.stops.add(Stop("cancel"))
-            if not self.writing:  # no word fits behind half a frame
+            if not self.control.writing:  # no word fits behind half a frame
                 await self._withdraw(who)
             return
         who, answer = await race(
@@ -320,7 +320,12 @@ class Sending:
             user_cancelled=self._over(),
             timeout=self._no_answer(),
         )
-        if who != "answer":
+        if who != "answer" and self.control.writing:  # a preview is half out: no word fits behind it
+            if who == "user_cancelled":
+                self.stops.add(Stop("cancel"))
+            else:
+                self.error = who
+        elif who != "answer":
             await self._withdraw(who)
         elif answer["type"] == "accept":
             try:
@@ -346,9 +351,7 @@ class Sending:
         while index < len(messages):
             try:
                 async with asyncio.timeout(frames.DATA):
-                    self.writing = True
                     await self.control.say(messages[index])
-                    self.writing = False
                     if not self.pages:
                         return
                     heard = await self._next()
@@ -386,8 +389,11 @@ class Sending:
                 continue  # it crossed the cancel
             if message["type"] == "x-preview_request" and self.previews and not kind:
                 for id in message["items"]:
-                    opener = self.sources.get(id)  # only files of this offer have one
-                    await self.control.say(await self.previews.answer(self.transfer, id, opener))
+                    item = self.items.get(id, {})
+                    # Only a file of this offer, whatever is behind another kind.
+                    opener = self.sources.get(id) if item.get("kind") == "file" else None
+                    answer = await self.previews.answer(self.transfer, id, opener, item.get("size"))
+                    await self.control.say(answer)
                 continue
             if kind not in (None, message["type"]):
                 raise Malformed("half an answer, and then another")

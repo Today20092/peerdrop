@@ -1,6 +1,7 @@
 """Previews of a share that is fetched (§11.5): the vectors of preview-v2.json, and two peers."""
 
 import asyncio
+import io
 import json
 import struct
 import zlib
@@ -55,8 +56,8 @@ def png(width, height, *more):
     return preview.PNG + ihdr + b"".join(more) + chunk(b"IDAT", b"") + chunk(b"IEND", b"")
 
 
-def answers(budget, opener=lambda: __import__("io").BytesIO(png(2, 2))):
-    return asyncio.run(budget.answer("t", "1", opener)).get("reason")
+def answers(budget, opener=lambda: io.BytesIO(png(2, 2)), size=57):
+    return asyncio.run(budget.answer("t", "1", opener, size)).get("reason")
 
 
 def test_previews_are_refused_beyond_two_at_once_and_a_session_gets_so_many():
@@ -66,6 +67,20 @@ def test_previews_are_refused_beyond_two_at_once_and_a_session_gets_so_many():
     assert [answers(budget) for _ in range(preview.PER_SESSION)] == [None] * preview.PER_SESSION
     assert answers(budget) == "busy"
     assert answers(budget, None) == "unauthorized", "an item of no offer is no file to it"
+
+
+def test_every_read_counts_whatever_it_shows():
+    budget = preview.Budget(asyncio.Semaphore(preview.AT_ONCE))
+    gif = lambda: io.BytesIO(b"GIF89a")  # noqa: E731
+    assert [answers(budget, gif, 6) for _ in range(preview.PER_SESSION)] == ["unsupported"] * preview.PER_SESSION
+    assert answers(budget) == "busy"
+
+
+def test_an_item_without_a_size_is_not_read():
+    def stream():
+        raise AssertionError("a stream can be read only once")
+
+    assert answers(preview.Budget(asyncio.Semaphore(preview.AT_ONCE)), stream, None) == "unsupported"
 
 
 def test_a_preview_that_is_not_what_it_says_is_dropped():
@@ -134,3 +149,54 @@ def test_previews_need_both_peers_to_turn_them_on(tmp_path):
 
     run(go())
     assert "previews" not in offers[0]
+
+
+def sending(item, stuck=True) -> list:
+    """What a sender of `item`, a picture, says when it is asked for its preview once and its
+    person cancels soon after. With `stuck`, the preview never gets all the way out."""
+    from peerdrop_py.v2 import send
+    from peerdrop_py.v2.pause import Stops
+
+    class Stuck:
+        limits, writing, said, request = None, False, [], True
+
+        async def say(self, message):
+            self.said.append(message)
+            if message["type"] == "x-preview_data" and stuck:
+                self.writing = True  # as `session.Control` marks a frame that is half out
+                await asyncio.Event().wait()
+
+        async def hear(self):
+            if self.request:
+                self.request = False
+                return {"type": "x-preview_request", "transfer_id": "t", "items": ["1"]}
+            await asyncio.Event().wait()
+
+    class Peer:
+        def _wishes(self):
+            return Stops()
+
+    offer = {"type": "offer", "transfer_id": "t", "items": [item]}
+    out = send.Sending(Peer(), offer, {item["id"]: lambda: io.BytesIO(png(2, 2))}, False)
+    out.control, out.previews = Stuck(), preview.Budget(asyncio.Semaphore(preview.AT_ONCE))
+
+    async def over():
+        await asyncio.sleep(0.1)
+
+    out._over = over
+    asyncio.run(out.run())
+    return out.control.said
+
+
+def test_a_cancel_never_lands_inside_a_preview():
+    """A preview cut off by a cancel is not followed by the cancel (§3.1): the stream ends."""
+    item = {"id": "1", "kind": "file", "path": "a.png", "size": 57}
+    assert [m["type"] for m in sending(item)] == ["offer", "x-preview_data"]
+
+
+def test_only_a_file_has_a_preview():
+    """Whatever is behind another kind, such as a link (§11.5)."""
+    file = {"id": "1", "kind": "file", "path": "a.png", "size": 57}
+    assert sending(file, stuck=False)[1]["width"] == 2
+    link = {"id": "1", "kind": "symlink", "path": "a.png", "size": 57}
+    assert sending(link, stuck=False)[1]["reason"] == "unauthorized"

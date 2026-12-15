@@ -235,17 +235,22 @@ fn id_of(name: &str) -> String {
     blake3::hash(name.as_bytes()).to_hex()[..16].to_owned()
 }
 
-fn file(here: &Here, base: &Arc<Dir>, meta: &std::fs::Metadata) -> Outgoing {
+/// When a file last changed, as an item says it.
+pub(crate) fn modified_ms(meta: &std::fs::Metadata) -> Option<u64> {
     let modified = meta.modified().ok();
     let modified = modified.and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+    modified
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .filter(|ms| *ms <= MAX_INTEGER)
+}
+
+fn file(here: &Here, base: &Arc<Dir>, meta: &std::fs::Metadata) -> Outgoing {
     let item = Item {
         id: id_of(&here.name),
         kind: ItemKind::File,
         path: Some(here.name.clone()),
         size: Some(meta.len()),
-        modified_ms: modified
-            .and_then(|d| u64::try_from(d.as_millis()).ok())
-            .filter(|ms| *ms <= MAX_INTEGER),
+        modified_ms: modified_ms(meta),
         ..Item::default()
     };
     let (base, below) = (base.clone(), here.below.clone());

@@ -1283,33 +1283,33 @@ The sender answers every id with one `x-preview_data`, in the order of the reque
 { "type": "x-preview_data", "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc", "item_id": "000007", "reason": "too_large" }
 ```
 
-It has either `data` with `format`, `width` and `height`, or `reason` and none of these. `data` is the standard base64 of the picture, with padding. Its frame may be as long as effective `max_list_bytes` (§3.1). `format` is `"jpeg"`, `"png"` or `"webp"`. `reason` is one of:
+It has either `data` with `format`, `width` and `height`, or `reason` and none of these. `data` is the standard base64 of the picture, with padding, and with 0 in the bits that padding leaves over: one that decodes to the same bytes in another way is malformed. Its frame may be as long as effective `max_list_bytes` (§3.1). `format` is `"jpeg"`, `"png"` or `"webp"`. `reason` is one of:
 
 | Reason | When |
 | --- | --- |
-| `"unauthorized"` | The id is not an item of this offer, or not a `file` |
-| `"unsupported"` | Its first bytes are none of the three formats below: SVG, HTML, GIF and all else. Also a header that cannot be read |
+| `"unauthorized"` | The id is not an item of this offer, or not a `file`. A link is never previewed, even where it has bytes to read |
+| `"unsupported"` | Its first bytes are none of the three formats below: SVG, HTML, GIF and all else. Also a header that cannot be read, and an item that the sender does not read: one without a `size`, or one it can read only once, such as a stream |
 | `"too_large"` | Over a cap of the table below |
-| `"busy"` | No room now: the sender prepares 2 previews at once over all its sessions, and answers at most 64 with `data` in one session |
-| `"internal"` | Anything else, such as a file that cannot be read. The fallback for an unknown code |
+| `"busy"` | No room now: the sender prepares 2 previews at once over all its sessions, and reads at most 64 files for previews in one session, whatever they show |
+| `"internal"` | Anything else, such as a file that cannot be read, one whose size or modified time is no longer that of the offer, or a read that takes more than 10 s. The fallback for an unknown code |
 
-**The preview is the file itself.** A sender never decodes a picture, and never makes a smaller one. It reads at most the byte cap and one byte more, checks the header, and sends the bytes as they are, or refuses. A file larger than the cap has no preview; a sender MAY say `"too_large"` from its offered `size` alone.
+**The preview is the file itself.** A sender never decodes a picture, and never makes a smaller one. It reads the file again, apart from its transfer, at most the byte cap and one byte more, checks the header, and sends the bytes as they are, or refuses. A file larger than the cap has no preview; a sender MAY say `"too_large"` from its offered `size` alone.
 
 | Cap | Value |
 | --- | --- |
 | Bytes of the file | 40,960 |
 | Width and height | Each at most 8,192 pixels |
-| Pixels, width × height | 4,194,304. A decoder needs at most 16 MiB for them, at 4 bytes a pixel |
+| Pixels, width × height | 4,194,304. A decoder needs 16 MiB for them at 4 bytes a pixel, and 32 MiB for a PNG of 16-bit RGBA, at 8 |
 | Frames | 1: an animated picture is `"too_large"` |
 
 **The header** decides, before any byte is decoded, in this order: (1) the format, by its first bytes; (2) the header can be read within the bytes there are; (3) a second frame; (4) width, height and pixels; (5) the number of bytes. The first that fails gives the answer. Integers are unsigned. A width or height of 0 makes the header unreadable.
 
 - **PNG** starts with `89 50 4E 47 0D 0A 1A 0A`. The next chunk is `IHDR`, of length 13: width and height are its first two big-endian u32. Then chunks follow, each a big-endian u32 length, a 4-byte type, the data and a 4-byte CRC, until `IDAT` or `IEND`. An `acTL` chunk before that is animation. A chunk that does not fit in the bytes, or no `IDAT`, makes the header unreadable. CRCs are not checked.
-- **JPEG** starts with `FF D8 FF`. From byte 2 on, a marker is `FF` and a code; more `FF` bytes before the code are fill. Codes `01` and `D0` to `D7` stand alone. Every other code is followed by a big-endian u16 length of at least 2, which counts itself. The first marker with a code of `C0` to `CF`, except `C4`, `C8` and `CC`, gives the height in the two bytes after the length and one byte of precision, then the width. A height of 0, a segment that does not fit, or `DA` or the end before such a marker makes the header unreadable. JPEG has no second frame.
+- **JPEG** starts with `FF D8 FF`. From byte 2 on, a marker is `FF` and a code; more `FF` bytes before the code are fill. Codes `01` and `D0` to `D7` stand alone. Every other code is followed by a big-endian u16 length of at least 2, which counts itself. The first marker with a code of `C0` to `CF`, except `C4`, `C8` and `CC`, gives the height in the two bytes after the length and one byte of precision, then the width. Its length is at least 8, so that these and the number of components lie inside it. A height of 0, a shorter one, a segment that does not fit, or `DA` or the end before such a marker makes the header unreadable. JPEG has no second frame.
 - **WebP** starts with `RIFF`, 4 bytes, `WEBP`. Chunks follow, each a 4-byte type, a little-endian u32 length and the data, padded to an even length. The first chunk is one of:
   - `VP8 `: its bytes 3 to 5 are `9D 01 2A`; width and height are the low 14 bits of the little-endian u16 at bytes 6 and 8.
   - `VP8L`: its byte 0 is `2F`; in the little-endian u32 at byte 1, width is 1 + bits 0 to 13 and height 1 + bits 14 to 27.
-  - `VP8X`: bit `02` of its byte 0, or an `ANIM` or `ANMF` chunk anywhere in the bytes, is animation. Width is 1 + the little-endian u24 at byte 4, height 1 + that at byte 7.
+  - `VP8X`: bit `02` of its byte 0, or an `ANIM` or `ANMF` chunk anywhere in the bytes, is animation. Width is 1 + the little-endian u24 at byte 4, height 1 + that at byte 7. A decoder may go by the picture inside and not by this canvas, so a `VP8X` that is not animation needs a `VP8 ` or `VP8L` chunk after it: the first of them, read as above, has the same width and height. A different size, or none, makes the header unreadable.
 
   A first chunk of another type, or one that does not fit, makes the header unreadable.
 

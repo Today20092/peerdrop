@@ -11,9 +11,10 @@ from . import frames
 
 MAX_BYTES = 40960
 MAX_SIDE = 8192
-MAX_PIXELS = 4194304  # 16 MiB for a decoder, at 4 bytes a pixel
+MAX_PIXELS = 4194304  # 32 MiB for a decoder, at 8 bytes a pixel of 16-bit RGBA
 MAX_ITEMS = 8  # ids in one request
-PER_SESSION = 64  # previews that one session gets with data
+PER_SESSION = 64  # files that one session gets read for previews, whatever their answer
+READ_WITHIN = 10  # seconds that a read may hold one of the places to prepare a preview
 AT_ONCE = 2  # previews that a sender prepares at once, over all its sessions
 PNG = b"\x89PNG\r\n\x1a\n"
 FORMATS = ("jpeg", "png", "webp")
@@ -90,6 +91,8 @@ def _jpeg(data):
             raise ValueError("a short segment")
         _fits(data, at + length)
         if 0xC0 <= code <= 0xCF and code not in (0xC4, 0xC8, 0xCC):
+            if length < 8:
+                raise ValueError("a frame too short for its size")
             height, width = struct.unpack_from(">HH", data, at + 3)
             return width, height, False
         at += length
@@ -102,29 +105,41 @@ def _webp(data):
         return kind, data[at + 8 : at + 8 + length], at + 8 + length + length % 2
 
     kind, body, after = chunk(12)
-    if kind == b"VP8 ":
-        if body[3:6] != b"\x9d\x01\x2a":
-            raise ValueError("no start code")
-        width, height = struct.unpack_from("<HH", body, 6)
-        return width & 0x3FFF, height & 0x3FFF, False
-    if kind == b"VP8L":
-        if body[0] != 0x2F:
-            raise ValueError("no signature")
-        (bits,) = struct.unpack_from("<I", body, 1)
-        return 1 + (bits & 0x3FFF), 1 + (bits >> 14 & 0x3FFF), False
+    if kind in (b"VP8 ", b"VP8L"):
+        return *_frame(kind, body), False
     if kind == b"VP8X":
         animated = bool(body[0] & 0x02)
         width = 1 + int.from_bytes(body[4:7], "little")
         height = 1 + int.from_bytes(body[7:10], "little")
         if len(body) < 10:
             raise ValueError("a short VP8X")
+        inside = None  # the size of the first picture in it
         while True:  # a chunk that does not fit ends the walk
             try:
-                kind, _, after = chunk(after)
+                kind, body, after = chunk(after)
             except (struct.error, ValueError):
-                return width, height, animated
+                break
             animated |= kind in (b"ANIM", b"ANMF")
+            if inside is None and kind in (b"VP8 ", b"VP8L"):
+                inside = _frame(kind, body)
+        # A decoder may go by the picture, not by the canvas.
+        if not animated and inside != (width, height):
+            raise ValueError("a canvas that is not the size of its picture")
+        return width, height, animated
     raise ValueError("no picture first")
+
+
+def _frame(kind, body):
+    """Width and height of a `VP8 ` or `VP8L` chunk."""
+    if kind == b"VP8 ":
+        if body[3:6] != b"\x9d\x01\x2a":
+            raise ValueError("no start code")
+        width, height = struct.unpack_from("<HH", body, 6)
+        return width & 0x3FFF, height & 0x3FFF
+    if body[0] != 0x2F:
+        raise ValueError("no signature")
+    (bits,) = struct.unpack_from("<I", body, 1)
+    return 1 + (bits & 0x3FFF), 1 + (bits >> 14 & 0x3FFF)
 
 
 # --- messages -----------------------------------------------------------------
@@ -177,6 +192,8 @@ def decoded(text) -> bytes:
         data = base64.b64decode(text, validate=True)
     except (binascii.Error, ValueError):
         raise Malformed("not base64") from None
+    if base64.b64encode(data).decode() != text:  # bits after the bytes must be 0
+        raise Malformed("not base64")
     if not data or len(data) > MAX_BYTES:
         raise Malformed("no picture of a fitting size")
     return data
@@ -214,22 +231,28 @@ class Budget:
     def __init__(self, preparing=None):
         self.given, self.preparing = 0, preparing or _preparing
 
-    async def answer(self, transfer, id, opener) -> dict:
-        """`opener`: what opens the file, if it is a file of this offer."""
+    async def answer(self, transfer, id, opener, size) -> dict:
+        """`opener`: what opens the file, if it is a file of this offer. `size`: its size, if it
+        says one; a stream without one can be read only once, so it is not read here."""
         if opener is None:
             return answer_of(transfer, id, reason="unauthorized")
+        if size is None:
+            return answer_of(transfer, id, reason="unsupported")
         if self.given >= PER_SESSION or self.preparing.locked():
             return answer_of(transfer, id, reason="busy")
         async with self.preparing:
+            if size > MAX_BYTES:
+                return answer_of(transfer, id, reason="too_large")
+            self.given += 1  # every read counts, whatever it shows
             try:
-                content = await asyncio.to_thread(_read, opener, MAX_BYTES + 1)
-            except OSError:
+                async with asyncio.timeout(READ_WITHIN):
+                    content = await asyncio.to_thread(_read, opener, MAX_BYTES + 1)
+            except (OSError, TimeoutError):
                 return answer_of(transfer, id, reason="internal")
             try:
                 picture = check(content)
             except Refused as e:
                 return answer_of(transfer, id, reason=e.reason)
-        self.given += 1
         return answer_of(transfer, id, picture, content)
 
 

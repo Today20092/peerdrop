@@ -15,7 +15,9 @@ use peerdrop::token::{Grant, Policy, Token};
 use peerdrop::v2::preview::{Format, Picture, Shown, Wanted};
 use peerdrop::v2::{Chosen, capability};
 use peerdrop::wire::{DeclineReason, Item, ItemKind};
-use peerdrop::{FetchOptions, Folder, FolderOptions, Incoming, Outgoing, Source, SourceReader};
+use peerdrop::{
+    FetchOptions, Folder, FolderOptions, Incoming, Outgoing, Source, SourceReader, from_paths,
+};
 
 fn shared(id: &str, path: &str, bytes: Vec<u8>) -> Outgoing {
     let item = Item {
@@ -34,6 +36,16 @@ fn shared(id: &str, path: &str, bytes: Vec<u8>) -> Outgoing {
         item,
         source: Some(source),
     }
+}
+
+/// A file on the sharer's disk, offered as `id` at `path`.
+fn on_disk(dir: &std::path::Path, id: &str, path: &str, bytes: &[u8]) -> Outgoing {
+    let file = dir.join(id);
+    std::fs::write(&file, bytes).unwrap();
+    let mut one = from_paths(&[file]).unwrap().items.remove(0);
+    one.item.id = id.into();
+    one.item.path = Some(path.into());
+    one
 }
 
 fn chunk(kind: &[u8], data: &[u8]) -> Vec<u8> {
@@ -64,13 +76,18 @@ const NOTES: usize = 10_001;
 
 struct Share {
     sharer: Receiver,
+    /// What it shares from its disk.
+    files: tempfile::TempDir,
     to: tempfile::TempDir,
     state: Arc<State>,
     token: Token,
 }
 
 impl Share {
-    async fn new(previews: bool, more: Vec<Outgoing>) -> Self {
+    /// `more`: what it shares besides its notes, of files in `files`.
+    async fn new(previews: bool, more: impl FnOnce(&std::path::Path) -> Vec<Outgoing>) -> Self {
+        let files = tempfile::tempdir().unwrap();
+        let more = more(files.path());
         let sharer = Receiver::start(false).await;
         sharer.host.previews.store(previews, Ordering::Relaxed);
         let mut extra = more;
@@ -87,6 +104,7 @@ impl Share {
         sharer.host.state.issue(&token).unwrap();
         Self {
             sharer,
+            files,
             to: tempfile::tempdir().unwrap(),
             state: Arc::new(State::new(Memory::default())),
             token,
@@ -97,7 +115,7 @@ impl Share {
     /// takes the items that `takes` names by path.
     async fn fetch(
         &self,
-        wanted: Vec<String>,
+        wanted: impl Fn(&[Item]) -> Vec<String> + Send + Sync + 'static,
         takes: &'static [&'static str],
     ) -> (Vec<(String, Shown)>, usize) {
         let me = node(None).await;
@@ -117,7 +135,7 @@ impl Share {
             }
         };
         let options = FetchOptions {
-            previews: Some(Wanted(Arc::new(move |_: &[Item]| wanted.clone()))),
+            previews: Some(Wanted(Arc::new(wanted))),
             ..FetchOptions::default()
         };
         let secret = link.token.as_ref();
@@ -137,38 +155,41 @@ fn shown(previews: &[(String, Shown)]) -> Vec<(&str, Result<Picture, DeclineReas
 #[tokio::test]
 async fn a_receiver_sees_previews_and_takes_only_what_it_chose() {
     let cat = png(2, 2, false);
-    let pictures = vec![
-        shared("p1", "pics/cat.png", cat.clone()),
-        // A pixel bomb: a few bytes that declare 10 billion pixels.
-        shared("p2", "pics/bomb.png", png(100_000, 100_000, false)),
-        shared("p3", "pics/moving.png", png(8, 8, true)),
-        shared(
-            "p4",
-            "pics/a.svg",
-            b"<svg xmlns='http://www.w3.org/2000/svg'/>".into(),
-        ),
-        shared(
-            "p5",
-            "pics/page.html",
-            b"<!DOCTYPE html><script>1</script>".into(),
-        ),
-        shared(
-            "p6",
-            "pics/big.png",
-            [png(2, 2, false), vec![0; 50_000]].concat(),
-        ),
-    ];
+    let pictures = |dir: &std::path::Path| {
+        vec![
+            on_disk(dir, "p1", "pics/cat.png", &cat),
+            // A pixel bomb: a few bytes that declare 10 billion pixels.
+            on_disk(dir, "p2", "pics/bomb.png", &png(100_000, 100_000, false)),
+            on_disk(dir, "p3", "pics/moving.png", &png(8, 8, true)),
+            on_disk(
+                dir,
+                "p4",
+                "pics/a.svg",
+                b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+            ),
+            on_disk(
+                dir,
+                "p5",
+                "pics/page.html",
+                b"<!DOCTYPE html><script>1</script>",
+            ),
+            on_disk(
+                dir,
+                "p6",
+                "pics/big.png",
+                &[png(2, 2, false), vec![0; 50_000]].concat(),
+            ),
+            // Its bytes are only in memory.
+            shared("p7", "pics/kept.png", png(2, 2, false)),
+        ]
+    };
     let share = Share::new(true, pictures).await;
     // Ten, so in two requests; the last two the share does not hold.
-    let mut wanted: Vec<String> = (1..=6).map(|i| format!("p{i}")).collect();
-    wanted.extend([
-        "n00000".into(),
-        "p1".into(),
-        "elsewhere".into(),
-        "../x".into(),
-    ]);
+    let mut wanted: Vec<String> = (1..=7).map(|i| format!("p{i}")).collect();
+    wanted.extend(["p1".into(), "elsewhere".into(), "../x".into()]);
+    let wanted = move |_: &[Item]| wanted.clone();
     let (previews, offered) = share.fetch(wanted, &["pics/cat.png", "notes/7.txt"]).await;
-    assert_eq!(offered, NOTES + 6, "the whole share came, in pages");
+    assert_eq!(offered, NOTES + 7, "the whole share came, in pages");
     let picture = |width, height| {
         Ok(Picture {
             format: Format::Png,
@@ -185,7 +206,7 @@ async fn a_receiver_sees_previews_and_takes_only_what_it_chose() {
             ("p4", Err(DeclineReason::Unsupported)),
             ("p5", Err(DeclineReason::Unsupported)),
             ("p6", Err(DeclineReason::TooLarge)),
-            ("n00000", Err(DeclineReason::Unsupported)),
+            ("p7", Err(DeclineReason::Unsupported)),
             ("elsewhere", Err(DeclineReason::Unauthorized)),
         ],
         "an id twice is asked once, and one that is no id never"
@@ -198,8 +219,58 @@ async fn a_receiver_sees_previews_and_takes_only_what_it_chose() {
 
 #[tokio::test]
 async fn previews_need_both_peers_to_turn_them_on() {
-    let share = Share::new(false, vec![shared("p1", "pics/cat.png", png(2, 2, false))]).await;
-    let (previews, _) = share.fetch(vec!["p1".into()], &["pics/cat.png"]).await;
+    let cat = |dir: &std::path::Path| vec![on_disk(dir, "p1", "pics/cat.png", &png(2, 2, false))];
+    let share = Share::new(false, cat).await;
+    let (previews, _) = share.fetch(|_| vec!["p1".into()], &["pics/cat.png"]).await;
     assert!(previews.is_empty(), "{previews:?}");
     assert_eq!(files_in(share.to.path()).len(), 1);
+}
+
+/// A stream can be read once: a preview never takes it from the transfer, nor
+/// counts its bytes against the token (§11.5).
+#[tokio::test]
+async fn a_stream_is_never_read_for_a_preview() {
+    let cat = png(2, 2, false);
+    let mut share = Share::new(true, |_| Vec::new()).await;
+    // The stream alone, and room for it once.
+    share.sharer.host.extra.lock().unwrap().clear();
+    share.token.max_total_bytes = Some(cat.len() as u64);
+    share.sharer.host.state.issue(&share.token).unwrap();
+    *share.sharer.host.pipe.lock().unwrap() = Some(cat.clone());
+    let pipe = |items: &[Item]| {
+        let pipe = items.iter().find(|i| i.path.as_deref() == Some("pipe"));
+        vec![pipe.unwrap().id.clone()]
+    };
+    let (previews, _) = share.fetch(pipe, &["pipe"]).await;
+    assert_eq!(shown(&previews)[0].1, Err(DeclineReason::Unsupported));
+    assert_eq!(files_in(share.to.path()), [("pipe".to_owned(), cat)]);
+}
+
+/// The file is read again for its preview: one that is not what was offered
+/// has none.
+#[tokio::test]
+async fn a_file_that_changed_since_the_offer_has_no_preview() {
+    let cat = |dir: &std::path::Path| vec![on_disk(dir, "p1", "pics/cat.png", &png(2, 2, false))];
+    let share = Share::new(true, cat).await;
+    let file = share.files.path().join("p1");
+    let changed = move |_: &[Item]| {
+        std::fs::write(&file, [png(3, 3, false), vec![0; 8]].concat()).unwrap();
+        vec!["p1".into()]
+    };
+    let (previews, _) = share.fetch(changed, &["notes/7.txt"]).await;
+    assert_eq!(shown(&previews), [("p1", Err(DeclineReason::Internal))]);
+}
+
+/// Only a `file` has a preview, whatever is behind another kind.
+#[tokio::test]
+async fn an_item_that_is_no_file_has_no_preview() {
+    let folder = |dir: &std::path::Path| {
+        let mut folder = on_disk(dir, "d1", "pics", &png(2, 2, false));
+        folder.item.kind = ItemKind::Dir;
+        (folder.item.size, folder.item.modified_ms) = (None, None);
+        vec![folder]
+    };
+    let share = Share::new(true, folder).await;
+    let (previews, _) = share.fetch(|_| vec!["d1".into()], &["notes/7.txt"]).await;
+    assert_eq!(shown(&previews), [("d1", Err(DeclineReason::Unauthorized))]);
 }

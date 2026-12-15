@@ -15,12 +15,14 @@ use crate::wire::{DeclineReason, Item, valid_id};
 pub const MAX_BYTES: usize = 40_960;
 /// The most pixels of either side.
 pub const MAX_SIDE: u64 = 8_192;
-/// Width × height: 16 MiB for a decoder, at 4 bytes a pixel.
+/// Width × height: 32 MiB for a decoder, at 8 bytes a pixel of 16-bit RGBA.
 pub const MAX_PIXELS: u64 = 4_194_304;
 /// The most ids of one request.
 pub const MAX_ITEMS: usize = 8;
-/// Previews that one session gets with data.
+/// Files that one session gets read for previews, whatever their answer.
 pub const PER_SESSION: usize = 64;
+/// How long a read may hold one of the places to prepare a preview.
+const READ_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// Previews that a sender prepares at once, over all its sessions.
 const AT_ONCE: usize = 2;
 
@@ -288,6 +290,10 @@ fn jpeg(bytes: &[u8]) -> Option<Header> {
             return None;
         }
         if (0xC0..=0xCF).contains(&code) && ![0xC4, 0xC8, 0xCC].contains(&code) {
+            // Its size, and the number of components, lie inside the segment.
+            if len < 8 {
+                return None;
+            }
             let height = u64::from(u16::from_be_bytes(
                 bytes.get(at + 3..at + 5)?.try_into().ok()?,
             ));
@@ -312,44 +318,55 @@ fn webp(bytes: &[u8]) -> Option<Header> {
         Some((kind, data, at + 8 + len + len % 2))
     };
     let (kind, data, mut next) = chunk(12)?;
-    let header = match kind {
+    if kind != b"VP8X" {
+        let (width, height) = webp_frame(kind, data)?;
+        return Some(Header {
+            width,
+            height,
+            animated: false,
+        });
+    }
+    let mut animated = *data.first()? & 0x02 != 0;
+    let (width, height) = (1 + le(data, 4, 3)?, 1 + le(data, 7, 3)?);
+    // The size of the first picture in it.
+    let mut inside = None;
+    // A chunk that does not fit ends the walk: what came is checked.
+    while let Some((kind, data, after)) = chunk(next) {
+        animated |= kind == b"ANIM" || kind == b"ANMF";
+        if inside.is_none() && (kind == b"VP8 " || kind == b"VP8L") {
+            inside = Some(webp_frame(kind, data)?);
+        }
+        next = after;
+    }
+    // A decoder may go by the picture, not by the canvas.
+    if !animated && inside != Some((width, height)) {
+        return None;
+    }
+    Some(Header {
+        width,
+        height,
+        animated,
+    })
+}
+
+/// Width and height of a `VP8 ` or `VP8L` chunk.
+fn webp_frame(kind: &[u8], data: &[u8]) -> Option<(u64, u64)> {
+    match kind {
         b"VP8 " => {
             if data.get(3..6)? != [0x9D, 0x01, 0x2A] {
                 return None;
             }
-            Header {
-                width: le(data, 6, 2)? & 0x3FFF,
-                height: le(data, 8, 2)? & 0x3FFF,
-                animated: false,
-            }
+            Some((le(data, 6, 2)? & 0x3FFF, le(data, 8, 2)? & 0x3FFF))
         }
         b"VP8L" => {
             if *data.first()? != 0x2F {
                 return None;
             }
             let bits = le(data, 1, 4)?;
-            Header {
-                width: 1 + (bits & 0x3FFF),
-                height: 1 + (bits >> 14 & 0x3FFF),
-                animated: false,
-            }
+            Some((1 + (bits & 0x3FFF), 1 + (bits >> 14 & 0x3FFF)))
         }
-        b"VP8X" => {
-            let mut animated = *data.first()? & 0x02 != 0;
-            // A chunk that does not fit ends the walk: what came is checked.
-            while let Some((kind, _, after)) = chunk(next) {
-                animated |= kind == b"ANIM" || kind == b"ANMF";
-                next = after;
-            }
-            Header {
-                width: 1 + le(data, 4, 3)?,
-                height: 1 + le(data, 7, 3)?,
-                animated,
-            }
-        }
-        _ => return None,
-    };
-    Some(header)
+        _ => None,
+    }
 }
 
 /// What one session may still ask for.
@@ -370,8 +387,9 @@ impl Default for Budget {
 
 impl Budget {
     /// The answer to `id` of `transfer_id`, from `read`, which returns at most
-    /// as many bytes as it is asked for. `offered`: its size if it is a file of
-    /// this offer.
+    /// as many bytes as it is asked for. `offered`: `None` if it is not a file
+    /// of this offer; `Some(None)` if it can't be read apart from its transfer,
+    /// as a stream, or has no size; else its size.
     pub(crate) async fn answer<F, R>(
         &self,
         transfer_id: &str,
@@ -387,24 +405,27 @@ impl Budget {
         let Some(size) = offered else {
             return refuse(DeclineReason::Unauthorized);
         };
+        let Some(size) = size else {
+            return refuse(DeclineReason::Unsupported);
+        };
         if self.given.load(Ordering::Relaxed) >= PER_SESSION {
             return refuse(DeclineReason::Busy);
         }
         let Ok(_preparing) = self.preparing.try_acquire() else {
             return refuse(DeclineReason::Busy);
         };
-        // One byte more shows a file that is too long.
-        if size.is_some_and(|size| size > MAX_BYTES as u64) {
+        if size > MAX_BYTES as u64 {
             return refuse(DeclineReason::TooLarge);
         }
-        let Ok(bytes) = read(MAX_BYTES + 1).await else {
+        // Every read counts, whatever it shows.
+        self.given.fetch_add(1, Ordering::Relaxed);
+        // One byte more shows a file that is too long.
+        let read = n0_future::time::timeout(READ_WITHIN, read(MAX_BYTES + 1)).await;
+        let Ok(Ok(bytes)) = read else {
             return refuse(DeclineReason::Internal);
         };
         match check(&bytes) {
-            Ok(picture) => {
-                self.given.fetch_add(1, Ordering::Relaxed);
-                PreviewData::picture(transfer_id, id, picture, &bytes)
-            }
+            Ok(picture) => PreviewData::picture(transfer_id, id, picture, &bytes),
             Err(reason) => refuse(reason),
         }
     }
@@ -436,6 +457,7 @@ mod tests {
 
     async fn ask(budget: &Budget, offered: Option<Option<u64>>) -> PreviewData {
         let read = |_| async { Ok(one_pixel()) };
+        let offered = offered.map(|size| size.or(Some(one_pixel().len() as u64)));
         budget.answer("t", "1", offered, read).await
     }
 
@@ -448,6 +470,35 @@ mod tests {
         let budget = budget();
         assert_eq!(reason(&ask(&budget, None).await), Some("unauthorized"));
         assert_eq!(reason(&ask(&budget, Some(Some(50))).await), None);
+    }
+
+    #[tokio::test]
+    async fn an_item_without_a_size_is_not_read() {
+        let read = |_| async { panic!("read") };
+        let answer = budget().answer("t", "1", Some(None), read).await;
+        assert_eq!(reason(&answer), Some("unsupported"));
+    }
+
+    #[tokio::test]
+    async fn every_read_counts_whatever_it_shows() {
+        let budget = budget();
+        for _ in 0..PER_SESSION {
+            let read = |_| async { Ok(b"GIF89a".to_vec()) };
+            let answer = budget.answer("t", "1", Some(Some(6)), read).await;
+            assert_eq!(reason(&answer), Some("unsupported"));
+        }
+        assert_eq!(reason(&ask(&budget, Some(None)).await), Some("busy"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_hangs_gives_its_place_back() {
+        let budget = budget();
+        for _ in 0..AT_ONCE {
+            let read = |_| std::future::pending();
+            let answer = budget.answer("t", "1", Some(Some(6)), read).await;
+            assert_eq!(reason(&answer), Some("internal"));
+        }
+        assert_eq!(reason(&ask(&budget, Some(None)).await), None);
     }
 
     #[tokio::test]

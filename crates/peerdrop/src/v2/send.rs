@@ -357,18 +357,24 @@ impl Run<'_> {
             return Err(Error::Unexpected);
         };
         for id in ids {
-            // Only files of this offer have a source.
-            let source = self.sources.get(id);
+            // Only a file of this offer, whatever is behind another kind.
+            let mut items = self.offer.items.iter();
+            let item = items.find(|i| i.id == *id && i.kind == ItemKind::File);
+            let source = item.and_then(|_| self.sources.get(id));
+            // Read again, so that a stream stays whole for the transfer, and
+            // a token counts none of it.
+            let rereads = source.filter(|source| source.rereads());
+            let offered = item.map(|item| item.size.filter(|_| rereads.is_some()));
             let read = |most: usize| async move {
-                let mut bytes = Vec::new();
-                if let Some(source) = source {
-                    let reader = source.open().await?;
-                    reader.take(most as u64).read_to_end(&mut bytes).await?;
-                }
-                Ok(bytes)
+                let (Some(source), Some(item)) = (rereads, item) else {
+                    return Err(std::io::ErrorKind::Unsupported.into());
+                };
+                source
+                    .reread(item.size.unwrap_or(0), item.modified_ms, most)
+                    .await
             };
             let tid = &self.offer.transfer_id;
-            let answer = budget.answer(tid, id, source.map(|_| None), read).await;
+            let answer = budget.answer(tid, id, offered, read).await;
             self.control.say(&Message::PreviewData(answer)).await?;
         }
         Ok(())
@@ -382,6 +388,13 @@ impl Run<'_> {
 
     /// Takes the offer back before it was answered (§6.7, rule 4).
     async fn withdraw(mut self, why: Error) -> SendReport {
+        // A preview may be half out: the end of the stream tells enough.
+        if self.control.writing() {
+            return match why {
+                Error::Cancelled => self.cancelled(),
+                why => self.nothing_sent(SendEnd::NotDelivered, Some(why)),
+            };
+        }
         self.say_cancel(match why {
             Error::Timeout => CancelReason::Timeout,
             _ => CancelReason::UserCancelled,
