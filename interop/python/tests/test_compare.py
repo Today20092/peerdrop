@@ -62,3 +62,17 @@ def test_a_new_failure_raises_the_alert(tmp_path):
     assert code == 1
     assert {"report": "cli", "role": "agent-cli", "check": "a.new", "base": "missing", "head": "fail"} in evidence["alerts"]
     assert {"report": "cli", "role": "agent-cli", "rule": "r.one", "base": "pass", "head": "fail"} in evidence["alerts"]
+
+
+def test_a_missing_report_is_listed_apart_and_raises_the_alert(tmp_path):
+    base = {"py": report(checks={"a.one": "pass"}), "browser-durable": report("browser-peer", checks={"a.one": "pass"})}
+    head = {"py": report(checks={"a.one": "pass"}), "new": report(checks={"a.one": "pass"})}
+    code, evidence, summary = run(tmp_path, base, head)
+    assert code == 1
+    assert evidence["missing"] == [
+        {"report": "browser-durable", "role": "browser-peer", "in": "head"},
+        {"report": "new", "role": "full-peer", "in": "base"},
+    ]
+    # One alert for the report, not one for each of its checks.
+    assert evidence["alerts"] == [{"report": "browser-durable", "role": "browser-peer", "missing": "head"}]
+    assert "### Missing reports" in summary

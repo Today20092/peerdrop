@@ -27,10 +27,16 @@ def worse(b, h) -> bool:
 
 
 def compare(base, head) -> dict:
-    alerts = []
-    for key in base.keys() | head.keys():
+    alerts, missing = [], []
+    for key in sorted(base.keys() | head.keys()):
         name, role = key
-        was, now = base.get(key, {"checks": [], "rules": []}), head.get(key, {"checks": [], "rules": []})
+        if key not in head:
+            missing.append({"report": name, "role": role, "in": "head"})
+            alerts.append({"report": name, "role": role, "missing": "head"})
+            continue
+        if key not in base:
+            missing.append({"report": name, "role": role, "in": "base"})
+        was, now = base.get(key, {"checks": [], "rules": []}), head[key]
         for kind, field, id_of in (("rule", "rules", "id"), ("check", "checks", "test_id")):
             before = {x[id_of]: x["status"] for x in was[field]}
             after = {x[id_of]: x["status"] for x in now[field]}
@@ -38,12 +44,17 @@ def compare(base, head) -> dict:
                 b, h = before.get(id, "missing"), after.get(id, "missing")
                 if worse(b, h):
                     alerts.append({"report": name, "role": role, kind: id, "base": b, "head": h})
-    return {"evidence_version": 1, "alert": bool(alerts), "alerts": alerts}
+    return {"evidence_version": 1, "alert": bool(alerts), "alerts": alerts, "missing": missing}
 
 
 def summary(evidence) -> str:
     out = ["## Compatibility against the base revision", ""]
-    out += [f"- `{a['report']}` ({a['role']}): `{a.get('rule') or a['check']}` {a['base']} → {a['head']}" for a in evidence["alerts"]]
+    for a in evidence["alerts"]:
+        what = f"the whole report is missing in {a['missing']}" if "missing" in a else f"`{a.get('rule') or a['check']}` {a['base']} → {a['head']}"
+        out.append(f"- `{a['report']}` ({a['role']}): {what}")
+    if evidence["missing"]:
+        out += ["", "### Missing reports", ""]
+        out += [f"- `{m['report']}` ({m['role']}): none in {m['in']}" for m in evidence["missing"]]
     return "\n".join(out) + "\n"
 
 
