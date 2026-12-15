@@ -135,6 +135,7 @@ impl Serving<'_> {
             ours: self.route,
             retry,
             answer_within: PROMPT,
+            max_rate: None,
             cancel: canceller.token(),
             events: events.clone(),
             heard: send::Heard::default(),

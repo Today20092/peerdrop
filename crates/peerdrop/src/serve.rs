@@ -978,6 +978,7 @@ impl Serving<'_> {
                 resume,
                 retry,
                 answer_within: PROMPT,
+                max_rate: None,
                 cancel: canceller.token(),
                 events: events.clone(),
             }

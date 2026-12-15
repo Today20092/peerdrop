@@ -381,6 +381,14 @@ pub(crate) struct Meter {
     events: Events,
     total: Option<u64>,
     seen: std::sync::Mutex<(u64, Option<n0_future::time::Instant>)>,
+    pace: Option<Pace>,
+}
+
+/// The most bytes per second over every stream of a transfer, and when the
+/// next of them may go.
+struct Pace {
+    per_second: std::num::NonZeroU64,
+    next: std::sync::Mutex<n0_future::time::Instant>,
 }
 
 impl Meter {
@@ -389,7 +397,51 @@ impl Meter {
             events,
             total,
             seen: std::sync::Mutex::default(),
+            pace: None,
         }
+    }
+
+    /// Sends no faster than `per_second`, when there is one.
+    pub(crate) fn paced(mut self, per_second: Option<std::num::NonZeroU64>) -> Self {
+        self.pace = per_second.map(|per_second| Pace {
+            per_second,
+            next: std::sync::Mutex::new(n0_future::time::Instant::now()),
+        });
+        self
+    }
+
+    /// Writes `bytes` and counts them. When paced, in pieces of a quarter
+    /// second at most, so a slow rate never leaves a stream silent for long
+    /// (§3.4). Each piece waits its turn before it is written, so QUIC's flow
+    /// control never holds more than one piece of it.
+    pub(crate) async fn write(
+        &self,
+        out: &mut SendStream,
+        mut bytes: bytes::Bytes,
+    ) -> Result<(), iroh::endpoint::WriteError> {
+        let Some(pace) = &self.pace else {
+            let len = bytes.len() as u64;
+            out.write_chunk(bytes).await?;
+            self.add(len);
+            return Ok(());
+        };
+        let rate = pace.per_second.get();
+        let piece = (rate / 4).clamp(1, crate::send::CHUNK as u64) as usize;
+        while !bytes.is_empty() {
+            let part = bytes.split_to(piece.min(bytes.len()));
+            let at = {
+                let mut next = crate::state::lock(&pace.next);
+                let at = (*next).max(n0_future::time::Instant::now());
+                *next = at + Duration::from_secs_f64(part.len() as f64 / rate as f64);
+                at
+            };
+            n0_future::time::sleep(at.saturating_duration_since(n0_future::time::Instant::now()))
+                .await;
+            let len = part.len() as u64;
+            out.write_chunk(part).await?;
+            self.add(len);
+        }
+        Ok(())
     }
 
     pub(crate) fn resumed(&self, offset: u64) {

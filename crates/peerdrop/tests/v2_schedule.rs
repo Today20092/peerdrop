@@ -66,3 +66,36 @@ async fn a_small_file_does_not_wait_behind_four_large_ones() {
     sender.close().await;
     receiver.node.close().await;
 }
+
+/// Two streams share one rate, and a rate so slow that a whole chunk would
+/// take longer than the receiver's patience still arrives.
+#[tokio::test]
+async fn a_capped_rate_holds_over_every_stream_and_times_nothing_out() {
+    // The receiver gives up after 2 s without a byte. Each file is one chunk,
+    // which takes 4 s at this rate.
+    // SAFETY: nextest runs each test in its own process, and this one sets it
+    // before it starts a thread or reads it.
+    unsafe { std::env::set_var("PEERDROP_TEST_SILENCE", "2") };
+    const RATE: u64 = 32 << 10;
+    let mut receiver = Receiver::start(true).await;
+    let sender = node(None).await;
+    let link = on_the_lan(receiver.link(Mode::Push, None).await);
+    let session = sender.connect_v2(&link, SOON, Some(&profile())).await.unwrap();
+    let items: Vec<_> = (0..2).map(|n| known(&format!("f{n}"), 128 << 10)).collect();
+    let options = SendOptions {
+        max_rate: std::num::NonZeroU64::new(RATE),
+        ..SendOptions::default()
+    };
+    let start = std::time::Instant::now();
+    let report = session.send(items, None, options).await.unwrap();
+    let took = start.elapsed().as_secs_f64();
+    assert!(report.items.iter().all(|i| i.end == SendEnd::Saved), "{report:?}");
+    assert!(report.error.is_none(), "{report:?}");
+    // 256 KiB is 8 s at the rate. The first piece of 8 KiB goes at once.
+    let rate = f64::from(256 << 10) / took;
+    assert!(took >= 7.75, "{took} s");
+    assert!(rate >= 0.8 * RATE as f64, "{rate} bytes/s");
+    assert_eq!(receiver.report().await.items.len(), 2);
+    sender.close().await;
+    receiver.node.close().await;
+}

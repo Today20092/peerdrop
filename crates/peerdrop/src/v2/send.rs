@@ -50,6 +50,8 @@ pub(crate) struct Run<'a> {
     pub(crate) retry: bool,
     /// How long the receiver's person has to answer.
     pub(crate) answer_within: Duration,
+    /// The most bytes per second, over all streams.
+    pub(crate) max_rate: Option<std::num::NonZeroU64>,
     pub(crate) cancel: control::Cancel,
     pub(crate) events: Events,
     pub(crate) heard: Heard,
@@ -452,7 +454,7 @@ impl Run<'_> {
             size.map(|size| size.saturating_sub(there))
         });
         let total = total.sum::<Option<u64>>();
-        let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
+        let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0)).paced(self.max_rate);
         // The streams of `stops` are reset. Without `pause` no message says why,
         // so the items of `skips` end like a source that fails (§7.6).
         let stops = ledger.stops.clone();
@@ -924,8 +926,10 @@ async fn send_body(
             return Err(NotSent);
         }
         hasher.update(&chunk);
-        out.write_chunk(chunk.freeze()).await.map_err(|_| NotSent)?;
-        meter.add(len);
+        meter
+            .write(out, chunk.freeze())
+            .await
+            .map_err(|_| NotSent)?;
     }
     if size.is_some_and(|size| sent != size) {
         return Err(NotSent);
