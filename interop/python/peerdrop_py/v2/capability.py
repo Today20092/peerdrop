@@ -2,6 +2,8 @@
 
 import os
 
+from .packed import zstd
+
 # The whole registry of v2.0, and whether this peer implements each one, for either role. Say True
 # only once all of its section is kept.
 REGISTRY = {
@@ -26,6 +28,8 @@ REGISTRY = {
 X_SHORT_CODE = "x-short-code"
 X_PAKE_PAIR = "x-pake-pair"
 X_PREVIEW = "x-preview"  # §11.5, off unless a person turns it on
+# Packed data streams (§11.6), as much of an experiment, and only where Python has zstd.
+X_COMPRESS_ZSTD = "x-compress-zstd"
 
 # Metadata (§11.4): execute bits and links, each its own experiment.
 X_EXEC_MODE = "x-exec-mode"
@@ -42,5 +46,6 @@ def metadata(turned_on) -> list[str]:
     return [n for n in (X_EXEC_MODE, X_SYMLINK) if n in turned_on and n in can]
 
 
-def ours() -> list[str]:
-    return [name for name, implemented in REGISTRY.items() if implemented]
+def ours(compress=False) -> list[str]:
+    extra = [X_COMPRESS_ZSTD] if compress and zstd else []
+    return [name for name, implemented in REGISTRY.items() if implemented] + extra

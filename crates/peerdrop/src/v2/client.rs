@@ -379,6 +379,9 @@ pub(super) async fn greet(
 ) -> Result<(Control, Negotiated), Error> {
     let mut control = Control::open(conn).await?;
     hello.route_policy = ours.policy;
+    if ours.compress {
+        hello.capabilities.push(capability::X_COMPRESS_ZSTD.into());
+    }
     control.say(&Message::Hello(hello.clone())).await?;
     let theirs = match control.reply().await? {
         Message::Hello(theirs) => theirs,

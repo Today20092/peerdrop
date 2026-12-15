@@ -180,6 +180,7 @@ mod tests {
         };
         let header = DataHeader {
             mode: Mode::Whole,
+            zstd: false,
             transfer_id: "t1".into(),
             item_id: "1".into(),
             offset: 0,

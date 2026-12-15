@@ -25,18 +25,18 @@
    "target/web",
    "--downloads"
   ],
-  "commit": "811ce57e511edea3bf5c5a73260c3f7c5a3ee373"
+  "commit": "2d4d6efe6853c8967571ef24f464ba63cee9974d"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "8bfdbc235397d10f2c458f47c2e154fafdd1a0aa0ddb62294d0fef43600466da"
+  "contract_blake3": "20f3546b9499f08b6225c220e5718b8608e3486f18b9b25d51a367420e711ca5"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T15:40:22Z"
+  "started": "2026-12-15T17:47:25Z"
  },
  "tools": {
   "python": "3.14.0",

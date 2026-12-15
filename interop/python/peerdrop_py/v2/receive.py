@@ -12,7 +12,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import UNKNOWN_LENGTH, Declined, ItemFailed, Lost, Malformed
-from . import capability, frames, hello, meet, pair, preview, route, share
+from . import capability, frames, hello, meet, packed, pair, preview, route, share
 from . import token as proofs
 from .fetch import Fetch, outboard_of
 from .manifest import Intake, Invalid, answer
@@ -26,6 +26,11 @@ TURN = 40  # seconds that an attempt waits for an earlier one, whose end takes 3
 KEPT = 4  # paged offers that broke off
 MOST_BYTES = 128 * 1024 * 1024  # of one of them
 OFFERS = 64  # the most of one connection; each one can cost a question
+
+
+def unpacks(header):
+    """What reads the body of this stream, if it is packed (§11.6)."""
+    return packed.unpack if header.zstd else None
 
 
 async def serve(peer, conn):
@@ -149,7 +154,7 @@ class Serving:
             raise Malformed("no hello")
         no_route = {"type": "decline", "reason": "route_policy"}
         # Without labels: who wants them sends a probe (§4.1).
-        ours = hello.ours(route_policy=self.peer.route_policy)
+        ours = hello.ours(route_policy=self.peer.route_policy, compress=self.peer.compress)
         if self.peer.short_code:
             ours = meet.greeting(ours)
         if self.peer.pairing:
@@ -766,6 +771,8 @@ class Serving:
         """Hands each stream to the file it fits, and stops the others (§7.1)."""
         while True:
             header, stream = await self.streams.next()
+            if header.zstd and not self.negotiated.has(capability.X_COMPRESS_ZSTD):
+                raise Malformed("a packed stream without x-compress-zstd")
             if header.transfer == inc.transfer and header.mode == 1:
                 fetch = fetches.get(header.item)
                 range_ = fetch and fetch.arrived(header)
@@ -854,7 +861,7 @@ class Serving:
             elif header.offset or length is None:
                 raise ItemFailed("not_received")
             else:
-                await rules.read_file_body(stream.read, length, item, 0, hasher, write)
+                await rules.read_file_body(stream.read, length, item, 0, hasher, write, unpacks(header))
                 told = hasher.hexdigest()
             status = ["saved"] if told == digest else ["failed", "hash_mismatch"]
         except ItemFailed as e:
@@ -888,7 +895,7 @@ class Serving:
                     board.moved(id, f.tell())
 
                 length = UNKNOWN_LENGTH if header.body_len is None else header.body_len
-                await rules.read_file_body(stream.read, length, item, offset, hasher, write)
+                await rules.read_file_body(stream.read, length, item, offset, hasher, write, unpacks(header))
                 await asyncio.to_thread(os.fsync, f.fileno())
                 rules.may_run(f.fileno(), item)
             # Nothing from here to the return waits, so a cancel cannot come in between.
@@ -906,6 +913,9 @@ class Serving:
         finally:
             if reason is None:  # cancelled
                 await stop(stream)
+            if header.zstd:  # a few bytes of it can make most of the file (§11.6); once saved it is gone
+                with suppress(OSError):
+                    partial.unlink(missing_ok=True)
         await stop(stream)
         if reason == "not_received":
             # The reset of a stream can overtake the word that says why, which ends this work.

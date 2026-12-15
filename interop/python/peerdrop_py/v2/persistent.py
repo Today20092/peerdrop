@@ -29,7 +29,7 @@ async def connect(peer, link, about=None, takes=True) -> "Session":
     conn = await peer._connect(reachable, frames.ALPN)
     try:
         control = Control(await conn.open_bi())
-        ours = hello.ours(shared.ABOUT if about is None else about, peer.route_policy)
+        ours = hello.ours(shared.ABOUT if about is None else about, peer.route_policy, peer.compress)
         ours["capabilities"] += capability.metadata(peer.metadata)
         negotiated = await greet(conn, control, ours)
         negotiated.require("multi_transfer")
