@@ -662,7 +662,7 @@ The other peer checks `auth`, or finds what it shares openly, and answers with a
 
 ## 7. Data streams
 
-The file sender opens the data streams of a transfer, at most effective `max_concurrent_streams` at a time.
+The file sender opens the data streams of a transfer, at most effective `max_concurrent_streams` at a time. It starts them in the order of `accept` (§6.4), with one exception: when large files would take the last free stream, a sender MAY give it to the next small file or range instead, so that a few large files do not hold up the rest. The Rust peer calls a file small up to 4 MiB.
 
 ### 7.1 Header
 

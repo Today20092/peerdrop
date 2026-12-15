@@ -471,15 +471,22 @@ impl Run<'_> {
         let mut ranged: HashMap<String, (usize, usize, Coverage)> = HashMap::new();
         // Each file, or range of one, starts only when its turn comes: there
         // can be very many.
-        let mut turns = VecDeque::new();
+        let mut turns = Turns::default();
         for (at, want) in files {
             let Some(ranges) = &want.ranges else {
-                turns.push_back((at, Some(want), None));
+                let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
+                turns.push((at, Some(want), None), size);
                 continue;
             };
-            turns.extend(ranges.iter().map(|range| (at, None, Some(*range))));
+            for range in ranges {
+                turns.push(
+                    (at, None, Some(*range)),
+                    items[at].size.map(|size| span(*range, size).1),
+                );
+            }
             ranged.insert(want.id.clone(), (at, ranges.len(), Coverage::default()));
         }
+        let mut large = 0;
         let mut jobs = FuturesUnordered::new();
         let (mut sending, mut all_sent) = (true, false);
         let mut ended = 0;
@@ -501,9 +508,10 @@ impl Run<'_> {
         let error = loop {
             let stopping = stops.halt();
             while stopping.is_none() && jobs.len() < slots {
-                let Some((at, want, range)) = turns.pop_front() else {
+                let Some(((at, want, range), small)) = turns.next(large, slots) else {
                     break;
                 };
+                large += usize::from(!small);
                 let item = self.offer.items[at].clone();
                 let source = self.sources.get(&item.id).cloned();
                 let (conn, transfer_id) = (self.conn, &transfer_id);
@@ -524,7 +532,7 @@ impl Run<'_> {
                         (None, None) => Err(NotSent),
                     };
                     way.board.ended(&item.id);
-                    (item.id, range, sent.is_ok())
+                    (item.id, range, sent.is_ok(), small)
                 });
             }
             tokio::select! {
@@ -568,8 +576,10 @@ impl Run<'_> {
                         }
                         *left += more.ranges.len();
                         ledger.whole.insert(more.item_id, false);
-                        let more = more.ranges.into_iter();
-                        turns.extend(more.map(|range| (*at, None, Some(range))));
+                        let size = self.offer.items[*at].size;
+                        for range in more.ranges {
+                            turns.push((*at, None, Some(range)), size.map(|size| span(range, size).1));
+                        }
                         sending = true;
                     }
                     Ok(Word::Stop(stop)) => {
@@ -581,8 +591,9 @@ impl Run<'_> {
                     Err(error) => break Some(error),
                 },
                 done = jobs.next(), if sending => match done {
-                    Some((id, part, mut sent)) => {
+                    Some((id, part, mut sent, small)) => {
                         ended += 1;
+                        large -= usize::from(!small);
                         if let (Some(range), Some((at, left, coverage))) = (part, ranged.get_mut(&id)) {
                             *left -= 1;
                             if sent {
@@ -701,6 +712,57 @@ impl Run<'_> {
             error,
             path: None,
         }
+    }
+}
+
+/// Files of at most this many bytes, and ranges, may take the last free
+/// stream ahead of larger files, so that a few large files never hold every
+/// stream of a transfer (§6.4).
+const SMALL: u64 = 4 << 20;
+
+/// What waits for a stream, in the order of `accept`, in two lines.
+struct Turns<T> {
+    small: VecDeque<(u64, T)>,
+    large: VecDeque<(u64, T)>,
+    pushed: u64,
+}
+
+impl<T> Default for Turns<T> {
+    fn default() -> Self {
+        Self {
+            small: VecDeque::new(),
+            large: VecDeque::new(),
+            pushed: 0,
+        }
+    }
+}
+
+impl<T> Turns<T> {
+    /// `size` is `None` when nobody knows it.
+    fn push(&mut self, turn: T, size: Option<u64>) {
+        let line = match size {
+            Some(size) if size <= SMALL => &mut self.small,
+            _ => &mut self.large,
+        };
+        line.push_back((self.pushed, turn));
+        self.pushed += 1;
+    }
+
+    /// The next turn, and whether it is small, while `large` of `slots`
+    /// streams carry large files.
+    fn next(&mut self, large: usize, slots: usize) -> Option<(T, bool)> {
+        let last_free = slots > 1 && large + 1 >= slots;
+        let small_first = match (self.small.front(), self.large.front()) {
+            (Some(_), None) => true,
+            (Some(small), Some(larger)) => last_free || small.0 < larger.0,
+            _ => false,
+        };
+        let line = if small_first {
+            &mut self.small
+        } else {
+            &mut self.large
+        };
+        line.pop_front().map(|(_, turn)| (turn, small_first))
     }
 }
 
