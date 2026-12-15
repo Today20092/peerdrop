@@ -67,7 +67,10 @@ pub struct Keep {
     /// file says that it may be run.
     pub exec: bool,
     /// Links inside a chosen folder go as links (`x-symlink`), where their
-    /// target stays inside what is sent. Others are left out as before.
+    /// target, as text, passes the receiver's rules of §11.4: relative, `..`
+    /// only first and no higher than the receiver's destination, never into
+    /// its partial files. Such a target may still lead outside what is sent,
+    /// or to nothing. Others are left out as before.
     pub links: bool,
 }
 
