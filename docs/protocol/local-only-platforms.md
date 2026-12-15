@@ -2,8 +2,8 @@
 
 What [version 2](peerdrop-v2.md) promises for `local_only`, which tests check each promise, and where they run. Issue #68.
 
-**Tested revision:** `REVISION` (to be filled in after CI)
-**CI run:** `CI_RUN_URL` (to be filled in after CI)
+**Tested revision:** [`89dd609125fa`](https://github.com/Today20092/peerdrop/commit/89dd609125fa3fa64940ad134ebb10085c0d80a9)
+**CI run:** [https://github.com/Today20092/peerdrop/actions/runs/49558208386](https://github.com/Today20092/peerdrop/actions/runs/49558208386): [Linux](https://github.com/Today20092/peerdrop/actions/runs/49558208386/job/152590423724), [macOS](https://github.com/Today20092/peerdrop/actions/runs/49558208386/job/152590423769) and [Windows](https://github.com/Today20092/peerdrop/actions/runs/49558208386/job/152590423439) all passed
 
 `python scripts/check.py` runs every test below, and CI runs it on `ubuntu-latest`, `windows-latest` and `macos-latest` ([`check.yml`](../../.github/workflows/check.yml)). On macOS under CI, the mDNS tests run as root, because GitHub's runner does not let other programs use multicast (see `NEEDS_ROOT` in [`check.py`](../../scripts/check.py)). No test is limited to one platform.
 
