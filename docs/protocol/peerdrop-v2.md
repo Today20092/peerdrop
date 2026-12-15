@@ -921,10 +921,10 @@ A receiver bounds the work that strangers can cause, before they prove anything:
 
 - **Handshakes:** nobody has proved a key yet, so no peer is known. Keep a fixed number, and when there are more, end the oldest one of the address that has the most. Refusing new ones instead lets a few that never end lock everyone out. Connections of strangers make room in the same way. Count an IPv6 address by its first 64 bits.
 - **Prompts:** strangers share a fixed number, and the next one gets `"busy"`. One that holds a token, or that goes on with a delivery that was accepted before, does not count.
-- **Offers in pages** (§6.5): strangers get only a part of the places, until their offer has an answer.
+- **Offers in pages** (§6.5): strangers get only a part of the places, and the pages that they keep share one budget of bytes, until their offer has an answer. A page that does not fit beside the others gets `"busy"` in place of its `manifest_ack`. The budget holds the largest offer of one stranger, not those of all.
 - **Headers:** bound the data streams that the other peer may have open.
 
-The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts, 8 streams, and 8 offers in pages, 4 of them for strangers. A peer that it knows gets 4 streams for each transfer that may run (§4.2).
+The Rust SDK keeps 64 handshakes, 64 connections (8 for one peer), 8 prompts, 8 streams, and 8 offers in pages, 4 of them for strangers, whose pages keep at most 128 MiB together. A peer that it knows gets 4 streams for each transfer that may run (§4.2).
 
 ### 9.2 Writing files
 

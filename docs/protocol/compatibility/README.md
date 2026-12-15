@@ -61,13 +61,15 @@ Any other difference is a change in a peer, the kit or the contract, or a check 
 
 **Known:** `scenario.a_receiver_that_stays_on_the_local_network` failed once for the Python peer on 2026-12-14, before these reports. The kit ran 8 checks at once then, on a computer that was also busy. The check passed alone, and the published run has it as passed. The cause is not found yet.
 
+**Known:** `scenario.a_sender_that_tells_nothing_new_gets_none` failed for the command in two full runs on 2026-12-15, while another build ran on the same computer. It passed in each of four runs alone, and the published run has it as passed. The cause is not found yet.
+
 Each JSON file has the [format of the kit's report](../schema/conformance-report-v1.schema.json). Two things are different from what the kit prints. The time of each check is left out. A failed check does not repeat what the peer said, because that text can hold paths or ids, and `next_command` shows it to you.
 
 <!-- The rest is made by interop/python/compatibility.py. -->
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `fa1a55a8a8ba`. Commit `0eafef9555a2`, Windows 11, 2026-12-15.
+Kit 1.1.0, rules 2.0-draft.1, contract `12bc9665f533`. Commit `1bedf93a6bf6`, Windows 11, 2026-12-15.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |

@@ -228,17 +228,23 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     let mut serve = a.serve(&[]);
     std::fs::create_dir(a.path("album")).unwrap();
     std::fs::write(a.path("album/small"), "x").unwrap();
+    // Too large to be over before somebody stops it, also on a fast Mac, and
+    // small enough that the receiver has room for them on GitHub's Mac.
     for name in ["big", "other"] {
         let big = std::fs::File::create(a.path("album").join(name)).unwrap();
-        big.set_len(600_000_000).unwrap();
+        big.set_len(1_000_000_000).unwrap();
     }
     // One use: going on is not another one.
     link(&a, &b, &["--share", "album", "--uses", "1"]);
     let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
     let start = |args: &[&str], runs: &dyn Fn() -> bool| {
-        let running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
+        let mut running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
         let begun = std::time::Instant::now();
         while !runs() {
+            if running.try_wait().unwrap().is_some() {
+                let out = running.wait_with_output().unwrap();
+                panic!("it ended first: {}", String::from_utf8_lossy(&out.stdout));
+            }
             assert!(begun.elapsed() < SOON);
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -248,8 +254,14 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
         holds(&b.path("got/.peerdrop-partial"), 1)
     });
     let (code, reply) = b.run(&["pause", "album"]);
-    assert_eq!((code, &reply["paused"]), (0, &true.into()), "{reply}");
-    let (code, reply) = ended(&fetching.wait_with_output().unwrap());
+    let fetched = fetching.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&fetched.stdout);
+    assert_eq!(
+        (code, &reply["paused"]),
+        (0, &true.into()),
+        "{reply}; the fetch said {said}"
+    );
+    let (code, reply) = ended(&fetched);
     assert_eq!((code, &reply["reason"]), (5, &"paused".into()), "{reply}");
     assert_eq!(reply["next"][0], "peerdrop retry album");
     assert_eq!(serve.until("shared")["reason"], "paused");
