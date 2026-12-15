@@ -45,7 +45,7 @@ impl Session {
         me: impl Into<String>,
         profile: Option<&Profile>,
     ) -> Result<Self, Error> {
-        Self::open_on(conn, me, profile, Ours::default()).await
+        Self::open_on(conn, me, profile, Ours::default(), &[]).await
     }
 
     /// [`open`](Self::open) for a peer whose
@@ -65,8 +65,16 @@ impl Session {
         me: impl Into<String>,
         profile: Option<&Profile>,
         route: Ours,
+        experiments: &[&str],
     ) -> Result<Self, Error> {
-        Self::greeted(conn, me.into(), Hello::ours(profile), route).await
+        let mut hello = Hello::ours(profile);
+        // The others have conversations of their own.
+        let listed = [capability::X_PREVIEW];
+        let turned_on = experiments.iter().filter(|name| listed.contains(name));
+        hello
+            .capabilities
+            .extend(turned_on.map(|name| (*name).to_owned()));
+        Self::greeted(conn, me.into(), hello, route).await
     }
 
     async fn greeted(
@@ -258,6 +266,7 @@ impl Hub {
             events: options.events,
             heard: send::Heard::default(),
             accepted: None,
+            previews: None,
         }
         .go();
         let running = Box::pin(follow(&self.conn, &events, running));

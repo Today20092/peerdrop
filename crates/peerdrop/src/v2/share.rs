@@ -124,6 +124,8 @@ impl Serving<'_> {
         };
         let canceller = Canceller::default();
         let events = Events::default();
+        // Both said so, and its own person turned it on (§11.5).
+        let previews = negotiated.has(capability::X_PREVIEW) && self.host.previews();
         let running = Run {
             conn: self.conn,
             control: self.control,
@@ -139,6 +141,7 @@ impl Serving<'_> {
             events: events.clone(),
             heard: send::Heard::default(),
             accepted: Some(Box::new(spend)),
+            previews: previews.then_some(&self.slot.previews),
         }
         .go();
         let running = Box::pin(follow(self.conn, &events, running));

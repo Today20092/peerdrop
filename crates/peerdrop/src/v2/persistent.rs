@@ -233,6 +233,7 @@ impl Hub {
                     route: &self.ours,
                     fetching: false,
                     initiator: self.initiator,
+                    wanted: None,
                 };
                 serving.handle(message, &self.negotiated).await?
             }

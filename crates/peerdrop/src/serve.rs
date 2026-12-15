@@ -66,6 +66,10 @@ pub struct Incoming {
     pub key_changed: Option<v2::PairedPeer>,
     /// The connection, for where the peer is.
     pub conn: Connection,
+    /// Of a fetch with [`FetchOptions::previews`](crate::FetchOptions), the
+    /// previews by item id, in the order asked (v2 §11.5). Their bytes passed
+    /// the header rules; hand them only to a decoder of their format.
+    pub previews: Vec<(String, v2::preview::Shown)>,
     pub(crate) nearby: bool,
 }
 
@@ -155,6 +159,13 @@ pub trait Host: Send + Sync + 'static {
     /// that it can pause or go on (v2 §4.3), and takes whole files.
     fn keeps_parts(&self) -> bool {
         true
+    }
+
+    /// Whether a peer that fetches from this one may see previews of the
+    /// pictures it is offered (v2 §11.5). An experiment, so only a person
+    /// turns it on.
+    fn previews(&self) -> bool {
+        false
     }
 
     /// A v2 peer connected, with which both sides may start any number of
@@ -452,6 +463,7 @@ impl Server {
             server: self.clone(),
             id: conn.stable_id(),
             known,
+            previews: v2::preview::Budget::default(),
         })
     }
 }
@@ -466,6 +478,8 @@ pub(crate) struct Slot {
     server: Server,
     id: usize,
     known: Arc<AtomicBool>,
+    /// What the connection may still ask of previews (v2 §11.5).
+    pub(crate) previews: v2::preview::Budget,
 }
 
 impl Slot {
@@ -475,6 +489,7 @@ impl Slot {
             server: Server::default(),
             id: 0,
             known: Arc::default(),
+            previews: v2::preview::Budget::default(),
         }
     }
 
@@ -781,6 +796,7 @@ impl Serving<'_> {
             paired: None,
             key_changed: None,
             conn: self.conn.clone(),
+            previews: Vec::new(),
             nearby,
         };
         let questions = self.slot.questions();

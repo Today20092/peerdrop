@@ -221,8 +221,22 @@ impl Node {
         within: Duration,
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
+        self.connect_v2_with(link, within, profile, &[]).await
+    }
+
+    /// [`connect_v2`](Self::connect_v2), listing the experiments that this
+    /// peer's person turned on. Of those, only
+    /// [`X_PREVIEW`](v2::capability::X_PREVIEW) is listed this way: see
+    /// [`FetchOptions::previews`](crate::FetchOptions).
+    pub async fn connect_v2_with(
+        &self,
+        link: &Link,
+        within: Duration,
+        profile: Option<&Profile>,
+        experiments: &[&str],
+    ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
-        v2::Session::open_on(conn, self.id(), profile, self.route.clone()).await
+        v2::Session::open_on(conn, self.id(), profile, self.route.clone(), experiments).await
     }
 
     async fn dial_v2(&self, link: &Link, within: Duration) -> Result<Connection, Error> {

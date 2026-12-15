@@ -63,6 +63,10 @@ pub struct TestHost {
     pub pipe: Mutex<Option<Vec<u8>>>,
     /// Shares without a token too.
     pub shares_openly: AtomicBool,
+    /// Shared as well, as they are.
+    pub extra: Mutex<Vec<Outgoing>>,
+    /// Answers requests for previews (v2 §11.5).
+    pub previews: AtomicBool,
     pub shared: Mutex<Vec<SendReport>>,
     pub refused: Mutex<Vec<DeclineReason>>,
     /// Those that can carry several transfers.
@@ -125,6 +129,10 @@ impl Host for TestHost {
         !self.hands_on.load(Ordering::Relaxed)
     }
 
+    fn previews(&self) -> bool {
+        self.previews.load(Ordering::Relaxed)
+    }
+
     fn refused(&self, reason: DeclineReason) {
         self.refused.lock().unwrap().push(reason);
     }
@@ -141,13 +149,18 @@ impl Host for TestHost {
         let paths = self.share.lock().unwrap().clone();
         let text = self.text.lock().unwrap().clone();
         let pipe = self.pipe.lock().unwrap().clone();
+        let extra = self.extra.lock().unwrap().clone();
         let allowed = token.is_some() || self.shares_openly.load(Ordering::Relaxed);
         Box::pin(async move {
             allowed.then_some(()).ok_or(DeclineReason::Unauthorized)?;
-            let mut items = from_paths(&paths).unwrap().items;
+            let mut items = match paths.is_empty() {
+                true => Vec::new(),
+                false => from_paths(&paths).unwrap().items,
+            };
             items.extend(text.map(|t| peerdrop::from_text(&t).unwrap()));
             let pipe = pipe.map(|bytes| Box::pin(std::io::Cursor::new(bytes)));
             items.extend(pipe.map(|reader| peerdrop::v2::from_reader("pipe", reader)));
+            items.extend(extra);
             Ok(items)
         })
     }
@@ -319,6 +332,8 @@ impl Receiver {
             text: Mutex::default(),
             pipe: Mutex::default(),
             shares_openly: AtomicBool::default(),
+            extra: Mutex::default(),
+            previews: AtomicBool::default(),
             shared: Mutex::default(),
             refused: Mutex::default(),
             sessions: Mutex::default(),

@@ -17,6 +17,7 @@ use super::frame::{HASHING, NO_CHANGE, data_deadline};
 use super::manifest;
 use super::paging::Gathered;
 use super::pieces;
+use super::preview;
 use super::progress::{Board, Told};
 use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
 use super::route::{Ours, Permissions, lost};
@@ -56,6 +57,9 @@ pub(crate) struct Run<'a> {
     /// Told what the receiver takes, before any byte of it leaves. If it
     /// fails, nothing is sent.
     pub(crate) accepted: Option<OnAccept<'a>>,
+    /// What the receiver may still see of pictures before it answers, in a
+    /// fetch with `x-preview` (§11.5). `None`: a request is malformed.
+    pub(crate) previews: Option<&'a preview::Budget>,
 }
 
 pub(crate) type OnAccept<'a> = Box<dyn FnOnce(&[AcceptItem]) -> Result<(), Error> + Send + 'a>;
@@ -334,8 +338,40 @@ impl Run<'_> {
                 told.hear(&progress);
                 Ok(None)
             }
+            Message::PreviewRequest(request)
+                if self.previews.is_some()
+                    && self.heard.is_empty()
+                    && request.transfer_id == self.offer.transfer_id =>
+            {
+                self.preview(&request.items).await?;
+                Ok(None)
+            }
             _ => Err(Error::Unexpected),
         }
+    }
+
+    /// Answers each id with the file itself, if it is a small enough picture
+    /// of this offer (§11.5).
+    async fn preview(&mut self, ids: &[String]) -> Result<(), Error> {
+        let Some(budget) = self.previews else {
+            return Err(Error::Unexpected);
+        };
+        for id in ids {
+            // Only files of this offer have a source.
+            let source = self.sources.get(id);
+            let read = |most: usize| async move {
+                let mut bytes = Vec::new();
+                if let Some(source) = source {
+                    let reader = source.open().await?;
+                    reader.take(most as u64).read_to_end(&mut bytes).await?;
+                }
+                Ok(bytes)
+            };
+            let tid = &self.offer.transfer_id;
+            let answer = budget.answer(tid, id, source.map(|_| None), read).await;
+            self.control.say(&Message::PreviewData(answer)).await?;
+        }
+        Ok(())
     }
 
     async fn say_cancel(&mut self, reason: CancelReason) {

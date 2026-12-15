@@ -73,6 +73,10 @@ pub struct FetchOptions {
     pub carry_on: bool,
     pub cancel: Cancel,
     pub events: Events,
+    /// Which items to see previews of before `choose` is asked, where both
+    /// peers turned `x-preview` on (v2 §11.5). They are in
+    /// [`Incoming::previews`](crate::Incoming::previews).
+    pub previews: Option<crate::v2::preview::Wanted>,
 }
 
 impl Default for FetchOptions {
@@ -83,6 +87,7 @@ impl Default for FetchOptions {
             carry_on: false,
             cancel: Cancel::never(),
             events: Events::default(),
+            previews: None,
         }
     }
 }

@@ -1,13 +1,15 @@
 //! §11.5 previews, `x-preview`: the two messages, and the header rules that a
 //! picture passes before it is sent or shown. Nothing here decodes a picture.
 
+use std::fmt;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use serde::{Deserialize, Serialize};
 use serde::de::IntoDeserializer;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
-use crate::wire::{DeclineReason, valid_id};
+use crate::wire::{DeclineReason, Item, valid_id};
 
 /// The most bytes of a file that is sent as its own preview.
 pub const MAX_BYTES: usize = 40_960;
@@ -39,6 +41,24 @@ pub struct Picture {
     pub width: u64,
     pub height: u64,
 }
+
+/// Picks the items of a fetched offer to see previews of, before the app
+/// chooses what to take (§11.5). Ids that are not in the offer are refused.
+#[derive(Clone)]
+pub struct Wanted(pub Arc<Pick>);
+
+/// The ids to see, of the items that may be taken.
+pub type Pick = dyn Fn(&[Item]) -> Vec<String> + Send + Sync;
+
+impl fmt::Debug for Wanted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Wanted")
+    }
+}
+
+/// A preview as the receiver got it: the picture and its bytes, or why there
+/// is none. One that failed the receiver's own check is `Internal`.
+pub type Shown = Result<(Picture, Vec<u8>), DeclineReason>;
 
 /// Receiver to file sender: pictures of these items of the offer, please.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +97,12 @@ pub struct PreviewData {
 }
 
 impl PreviewData {
-    pub(crate) fn picture(transfer_id: &str, item_id: &str, picture: Picture, bytes: &[u8]) -> Self {
+    pub(crate) fn picture(
+        transfer_id: &str,
+        item_id: &str,
+        picture: Picture,
+        bytes: &[u8],
+    ) -> Self {
         Self {
             transfer_id: transfer_id.into(),
             item_id: item_id.into(),
@@ -129,7 +154,7 @@ impl PreviewData {
     /// The picture, if it is one that its header shows as the message says.
     /// Otherwise the reason, or `Internal` for a preview that fails: the
     /// receiver drops it.
-    pub fn shown(&self) -> Result<(Picture, Vec<u8>), DeclineReason> {
+    pub fn shown(&self) -> Shown {
         if let Some(code) = &self.reason {
             let code: serde::de::value::StrDeserializer<'_, serde::de::value::Error> =
                 code.as_str().into_deserializer();
@@ -140,7 +165,13 @@ impl PreviewData {
         let bytes = bytes.ok_or(DeclineReason::Internal)?;
         let picture = check(&bytes).map_err(|_| DeclineReason::Internal)?;
         let said = (self.format, self.width, self.height);
-        if said != (Some(picture.format), Some(picture.width), Some(picture.height)) {
+        if said
+            != (
+                Some(picture.format),
+                Some(picture.width),
+                Some(picture.height),
+            )
+        {
             return Err(DeclineReason::Internal);
         }
         Ok((picture, bytes))
@@ -157,7 +188,7 @@ fn is_code(code: &str) -> bool {
 /// Whether `bytes` may be a preview (§11.5): what its header shows, or why
 /// not. Reads only the header, and decodes nothing.
 pub fn check(bytes: &[u8]) -> Result<Picture, DeclineReason> {
-    let (format, read): (Format, fn(&[u8]) -> Option<Header>) = if bytes.starts_with(PNG) {
+    let (format, read): (Format, Reader) = if bytes.starts_with(PNG) {
         (Format::Png, png)
     } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
         (Format::Jpeg, jpeg)
@@ -184,6 +215,8 @@ pub fn check(bytes: &[u8]) -> Result<Picture, DeclineReason> {
         height: header.height,
     })
 }
+
+type Reader = fn(&[u8]) -> Option<Header>;
 
 struct Header {
     width: u64,
@@ -255,8 +288,12 @@ fn jpeg(bytes: &[u8]) -> Option<Header> {
             return None;
         }
         if (0xC0..=0xCF).contains(&code) && ![0xC4, 0xC8, 0xCC].contains(&code) {
-            let height = u64::from(u16::from_be_bytes(bytes.get(at + 3..at + 5)?.try_into().ok()?));
-            let width = u64::from(u16::from_be_bytes(bytes.get(at + 5..at + 7)?.try_into().ok()?));
+            let height = u64::from(u16::from_be_bytes(
+                bytes.get(at + 3..at + 5)?.try_into().ok()?,
+            ));
+            let width = u64::from(u16::from_be_bytes(
+                bytes.get(at + 5..at + 7)?.try_into().ok()?,
+            ));
             return Some(Header {
                 width,
                 height,
@@ -443,7 +480,11 @@ mod tests {
         }
         assert_eq!(reason(&ask(&budget, Some(None)).await), Some("busy"));
         let refused = ask(&budget, None).await;
-        assert_eq!(reason(&refused), Some("unauthorized"), "refusals are not counted");
+        assert_eq!(
+            reason(&refused),
+            Some("unauthorized"),
+            "refusals are not counted"
+        );
     }
 
     #[test]

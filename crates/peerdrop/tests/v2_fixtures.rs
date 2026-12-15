@@ -4,12 +4,12 @@
 
 use peerdrop::link::{Link, Mode as LinkMode};
 use peerdrop::token::{Operation, Secret};
+use peerdrop::v2;
 use peerdrop::v2::{
     BAO_CHUNK_LOG, DataHeader, Direct, Direction, FrameLimits, Frames, GREETING, Hello, Item,
     Limits, Message, Mode, Negotiated, PathKind, Proof, RoutePolicy, Services, capability,
     fingerprint, link, token_id,
 };
-use peerdrop::v2;
 use peerdrop::wire::{DeclineReason, WireError};
 use serde_json::{Value, json};
 
@@ -555,7 +555,12 @@ fn messages_of_previews() {
     let parse = |case: &Value| Message::parse(case["message"].to_string().as_bytes());
     for case in list(&preview["messages"], "valid") {
         let message = parse(case).unwrap_or_else(|e| panic!("{}: {e}", text(case, "name")));
-        assert_eq!(message.needs(), [capability::X_PREVIEW], "{}", text(case, "name"));
+        assert_eq!(
+            message.needs(),
+            [capability::X_PREVIEW],
+            "{}",
+            text(case, "name")
+        );
     }
     for case in list(&preview["messages"], "malformed") {
         assert!(parse(case).is_err(), "{}", text(case, "name"));

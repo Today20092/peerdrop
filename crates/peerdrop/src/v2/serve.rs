@@ -18,8 +18,8 @@ use super::session::{Control, alone, broken};
 use super::streams::{Reader, Streams};
 use super::{
     Auth, Close, Decline, DeliveryCheck, Direction, Hello, ItemKind, ManifestAck, Message,
-    Negotiated, Offer, PairBy, PairedPeer, Proof, Refused, RefusedReason, Trust, capability, meet,
-    pair,
+    Negotiated, Offer, PairBy, PairedPeer, PreviewRequest, Proof, Refused, RefusedReason, Trust,
+    capability, meet, pair, preview,
 };
 use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::counted::Counted;
@@ -57,6 +57,7 @@ pub(crate) async fn serve(
         route,
         fetching: false,
         initiator: false,
+        wanted: None,
     };
     let served = match serving.begin().await {
         Ok(Some((negotiated, first))) => {
@@ -106,6 +107,9 @@ pub(super) struct Serving<'a> {
     pub(super) fetching: bool,
     /// Whether this side connected, which a proof covers (§8.3).
     pub(super) initiator: bool,
+    /// Of a fetch, the items to see previews of before the host is asked
+    /// (§11.5).
+    pub(super) wanted: Option<&'a preview::Wanted>,
 }
 
 /// What comes after the `hello`s.
@@ -306,6 +310,9 @@ impl Serving<'_> {
         }
         if self.host.pairing().is_some() {
             ours.capabilities.push(capability::X_PAKE_PAIR.into());
+        }
+        if self.host.previews() {
+            ours.capabilities.push(capability::X_PREVIEW.into());
         }
         ours.route_policy = self.route.policy;
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
@@ -832,6 +839,56 @@ impl Serving<'_> {
         Ok(Handled::Over)
     }
 
+    /// The previews that the app wants of `take`, before it is asked, where
+    /// both peers have `x-preview` (§11.5). `Err`: the sender took its offer
+    /// back meanwhile, or the connection went.
+    async fn previews(
+        &mut self,
+        offer: &Offer,
+        negotiated: &Negotiated,
+        take: &[wire::Item],
+    ) -> Result<Result<Vec<(String, preview::Shown)>, Asked<Accepted>>, Error> {
+        let mut seen = Vec::new();
+        let wanted = self
+            .wanted
+            .filter(|_| negotiated.has(capability::X_PREVIEW));
+        let Some(wanted) = wanted else {
+            return Ok(Ok(seen));
+        };
+        let mut ids = (wanted.0)(take);
+        let mut once = HashSet::new();
+        ids.retain(|id| wire::valid_id(id) && once.insert(id.clone()));
+        let tid = &offer.transfer_id;
+        for ids in ids.chunks(preview::MAX_ITEMS) {
+            let request = PreviewRequest {
+                transfer_id: tid.clone(),
+                items: ids.to_vec(),
+            };
+            self.control.say(&Message::PreviewRequest(request)).await?;
+            for id in ids {
+                let answer = loop {
+                    let heard = n0_future::time::timeout(data_deadline(), self.control.hear());
+                    match heard.await.unwrap_or(Err(Error::Timeout)) {
+                        Ok(Message::PreviewData(d))
+                            if d.transfer_id == *tid && d.item_id == *id =>
+                        {
+                            break d;
+                        }
+                        Ok(Message::Progress(p)) if p.transfer_id == *tid => {}
+                        Ok(Message::Cancel(c)) if c.transfer_id == *tid && c.item_ids.is_none() => {
+                            return Ok(Err(Asked::Withdrawn));
+                        }
+                        Ok(_) => return Err(Error::Unexpected),
+                        Err(error) if broken(&error) => return Err(error),
+                        Err(_) => return Ok(Err(Asked::Lost)),
+                    }
+                };
+                seen.push((id.clone(), answer.shown()));
+            }
+        }
+        Ok(Ok(seen))
+    }
+
     /// Asks the host about the items in `take`, keeps those it wants, and has
     /// room made for them.
     async fn take(
@@ -843,6 +900,10 @@ impl Serving<'_> {
         take: &mut Vec<wire::Item>,
         here: &Here,
     ) -> Result<Asked<Accepted>, Error> {
+        let previews = match self.previews(offer, negotiated, take).await? {
+            Ok(previews) => previews,
+            Err(gone) => return Ok(gone),
+        };
         let peer = negotiated.peer().to_string();
         let name = negotiated.labels().device_name.unwrap_or_default();
         let incoming = Incoming {
@@ -856,6 +917,7 @@ impl Serving<'_> {
             token: ways.token.cloned(),
             met_by_code: self.number.clone(),
             conn: self.conn.clone(),
+            previews,
             nearby,
         };
         let asking = self.host.incoming(incoming);
