@@ -381,6 +381,28 @@ pub(crate) struct Meter {
     events: Events,
     total: Option<u64>,
     seen: std::sync::Mutex<(u64, Option<n0_future::time::Instant>)>,
+    pace: Option<Pace>,
+}
+
+/// The most bytes per second over every stream of a transfer, and when the
+/// next of them may go.
+struct Pace {
+    per_second: std::num::NonZeroU64,
+    next: std::sync::Mutex<n0_future::time::Instant>,
+}
+
+/// A late wake-up is made up for, up to this much: a sleep wakes 1 ms late or
+/// more, about 15 ms on Windows, which at a high rate is many pieces.
+const CATCH_UP: Duration = Duration::from_millis(100);
+
+impl Pace {
+    /// When a piece of `len` bytes may go, asked at `now`.
+    fn turn(&self, len: usize, now: n0_future::time::Instant) -> n0_future::time::Instant {
+        let mut next = crate::state::lock(&self.next);
+        let at = (*next).max(now.checked_sub(CATCH_UP).unwrap_or(now));
+        *next = at + Duration::from_secs_f64(len as f64 / self.per_second.get() as f64);
+        at
+    }
 }
 
 impl Meter {
@@ -389,7 +411,48 @@ impl Meter {
             events,
             total,
             seen: std::sync::Mutex::default(),
+            pace: None,
         }
+    }
+
+    /// Sends no faster than `per_second`, when there is one.
+    pub(crate) fn paced(mut self, per_second: Option<std::num::NonZeroU64>) -> Self {
+        self.pace = per_second.map(|per_second| Pace {
+            per_second,
+            next: std::sync::Mutex::new(n0_future::time::Instant::now()),
+        });
+        self
+    }
+
+    /// Writes `bytes` and counts them. When paced, in pieces of a quarter
+    /// second at most, so a slow rate never leaves a stream silent for long
+    /// (§3.4). Each piece waits its turn before it is written, so QUIC's flow
+    /// control never holds more than one piece of it.
+    pub(crate) async fn write(
+        &self,
+        out: &mut SendStream,
+        mut bytes: bytes::Bytes,
+    ) -> Result<(), iroh::endpoint::WriteError> {
+        let Some(pace) = &self.pace else {
+            let len = bytes.len() as u64;
+            out.write_chunk(bytes).await?;
+            self.add(len);
+            return Ok(());
+        };
+        let rate = pace.per_second.get();
+        let piece = (rate / 4).clamp(1, crate::send::CHUNK as u64) as usize;
+        while !bytes.is_empty() {
+            let part = bytes.split_to(piece.min(bytes.len()));
+            let now = n0_future::time::Instant::now();
+            let at = pace.turn(part.len(), now);
+            if at > now {
+                n0_future::time::sleep(at - now).await;
+            }
+            let len = part.len() as u64;
+            out.write_chunk(part).await?;
+            self.add(len);
+        }
+        Ok(())
     }
 
     pub(crate) fn resumed(&self, offset: u64) {
@@ -488,6 +551,30 @@ mod stop_tests {
 
     fn ids(ids: &[&str]) -> impl Iterator<Item = String> {
         ids.iter().map(|id| (*id).to_owned())
+    }
+
+    /// #36 review: a sleep that wakes 15 ms late, as on Windows, must not cut
+    /// a high rate to one piece for each wake-up.
+    #[test]
+    fn a_high_rate_is_kept_when_each_sleep_wakes_late() {
+        let (rate, piece) = (64u64 << 20, 256usize << 10);
+        let start = n0_future::time::Instant::now();
+        let pace = Pace {
+            per_second: std::num::NonZeroU64::new(rate).unwrap(),
+            next: std::sync::Mutex::new(start),
+        };
+        let mut now = start;
+        for _ in 0..64 {
+            let at = pace.turn(piece, now);
+            if at > now {
+                now = at + Duration::from_millis(15);
+            }
+        }
+        // 16 MiB at 64 MiB/s: 250 ms, and one late wake-up at the end.
+        let took = now - start;
+        assert!(took < Duration::from_millis(300), "{took:?}");
+        // Nor faster than the rate, beyond what it may catch up.
+        assert!(took >= Duration::from_millis(250) - CATCH_UP, "{took:?}");
     }
 
     /// The other peer may say the same for ever (§6.7).

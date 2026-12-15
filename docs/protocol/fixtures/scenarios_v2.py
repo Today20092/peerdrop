@@ -1019,4 +1019,11 @@ initiator("an_answer_that_breaks_the_rules_ends_its_stream", "§3.3", start(hell
 initiator("a_sender_that_takes_nothing", "§4.2", start(hello([*MANY, *CHECKS])), on_its_stream(offered()), {"on": "a/b", "operation": "opens"}, offer(A, t="t9", on="a/b"), decline("busy", "a/b", transfer_id="t9"), closed("a/b"), {"on": "a/b", "finish": True}, asks("c", "d1", "unknown"), {**yes(), "on": "a/1"}, {**get(), "on": "a/1"}, {**told("saved"), "on": "a/1"}, LEAVES, report("saved"))
 puller("a_share_is_fetched_on_a_stream_of_its_own", "§6.9", start(hello([*MANY, *ASKS]), fetch=True, token="token"), on_its_stream(fetched(), offer(A, t="$t", **D), accept("1", t="$t"), stream("1", t="$t"), complete(t="$t", _1="saved")), LEAVES, IN_A, report("saved"))
 
+# One stream at a time shows the order in which the sender starts the files.
+initiator(
+    "the_sender_keeps_the_order_of_accept", "§6.4", start(hello(limits={"max_concurrent_streams": 1}), send=["a.txt", "big"]),
+    hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "a.txt"}, {"id": "$j", "path": "big"}]), yes({"id": "$j"}, {"id": "$i"}),
+    get(BIG, item="$j"), get(), say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}, {"id": "$j", "status": "saved"}]), DONE, both("saved", "saved"),
+)  # fmt: skip
+
 write("scenarios-v2.json", scenarios, "Conversations with a peer over /peerdrop/2. docs/protocol/conformance.md explains the steps. Made by scenarios_v2.py.")

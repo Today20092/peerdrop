@@ -473,6 +473,15 @@
       ]
     },
     {
+      "id": "answer.order",
+      "section": "§7",
+      "rule": "The sender starts the accepted files in the order of accept",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "inapplicable", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "scenario.the_sender_keeps_the_order_of_accept"
+      ]
+    },
+    {
       "id": "answer.some_items",
       "section": "§6.4",
       "rule": "The person can take some items and leave others",
