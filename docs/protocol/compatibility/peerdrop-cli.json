@@ -65,7 +65,7 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 717,
+  "pass": 718,
   "fail": 0,
   "unsupported": 22
  },
@@ -88,18 +88,18 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "1bedf93a6bf61de64d997567e03b6d6a74b2d5dd"
+  "commit": "55cc4690bc48ade8b27efb76a5b738f9534919d5"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "12bc9665f533e75919cd3b611821ad038f95f7ac9d125d14e0493ca427c9da2a"
+  "contract_blake3": "f6af39cd4992fc1ed718f331fe6174ef5fda71527573ebf0d39abfd2e1473cdc"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T06:12:16Z"
+  "started": "2026-12-15T09:58:26Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -380,6 +380,12 @@
    "id": "answer.left_out",
    "spec_section": "§6.4",
    "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "answer.order",
+   "spec_section": "§6.4",
+   "level": "optional",
    "status": "pass"
   },
   {
@@ -2353,6 +2359,11 @@
    "test_id": "scenario.a_share_is_fetched_on_a_stream_of_its_own",
    "status": "pass",
    "spec_section": "§6.9"
+  },
+  {
+   "test_id": "scenario.the_sender_keeps_the_order_of_accept",
+   "status": "pass",
+   "spec_section": "§6.4"
   },
   {
    "test_id": "malformed.acceptor.no_type",

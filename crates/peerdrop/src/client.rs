@@ -38,6 +38,9 @@ pub struct SendOptions {
     pub delivery_id: Option<String>,
     /// How long the receiver's person has to answer.
     pub answer_within: Duration,
+    /// The most bytes per second this transfer sends, over all its streams;
+    /// `None` sends as fast as the connection takes them.
+    pub max_rate: Option<std::num::NonZeroU64>,
     pub cancel: Cancel,
     pub events: Events,
 }
@@ -47,6 +50,7 @@ impl Default for SendOptions {
         Self {
             delivery_id: None,
             answer_within: PROMPT,
+            max_rate: None,
             cancel: Cancel::never(),
             events: Events::default(),
         }
@@ -205,6 +209,7 @@ impl Session {
             offer,
             sources: send::sources(items),
             answer_within: options.answer_within,
+            max_rate: options.max_rate,
             cancel: options.cancel,
             events: options.events,
         }

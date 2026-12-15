@@ -13,7 +13,7 @@ This benchmark measures where a small transfer to a nearby peer spends its time,
 cargo bench -p peerdrop --bench ttfb -- --out ../../docs/benchmarks/NAME.json   # --trials N, --no-mdns
 ```
 
-It takes about a minute. `--out` starts from `crates/peerdrop`. `--no-mdns` gives the sender the receiver's link in place of mDNS.
+It takes about a minute. `--out` starts from `crates/peerdrop`. `--no-mdns` gives the sender the receiver's link in place of mDNS. `--mixed` times a small file behind four large ones instead: [scheduling.md](scheduling.md).
 
 `cargo test` runs a short version. It checks the percentiles against worked examples. It then makes the sender wait 500 ms before it opens the file, in one cold trial and one warm trial. The run fails unless the 500 ms shows up in the first-byte phase, and in no other phase.
 
