@@ -100,6 +100,10 @@ impl Folder {
             replace: self.options.replace,
             root: self.root.clone(),
             dir: self.dir.clone(),
+            named: Mutex::default(),
+            synced: Mutex::new(0),
+            #[cfg(test)]
+            watch: std::sync::OnceLock::new(),
         }))
     }
 }
@@ -212,6 +216,38 @@ struct Delivery {
     taken: Mutex<HashSet<String>>,
     saved: Mutex<HashMap<String, PathBuf>>,
     unmarked: AtomicBool,
+    /// Files with their final name, whose name may not be on disk yet.
+    named: Mutex<Named>,
+    /// Up to which ticket the names are on disk. Held while they are synced,
+    /// so files that finish together share one sync.
+    synced: Mutex<u64>,
+    /// Hears each step of a file, and can fail it.
+    #[cfg(test)]
+    watch: std::sync::OnceLock<Hook>,
+}
+
+#[cfg(test)]
+type Hook = Box<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
+
+/// Renames in the order they happened, each with a ticket.
+#[derive(Default)]
+struct Named {
+    last: u64,
+    waiting: Vec<Waiting>,
+}
+
+struct Waiting {
+    ticket: u64,
+    /// For the test that the steps are in order.
+    #[cfg_attr(not(test), allow(dead_code))]
+    id: String,
+    /// Its folder, below the root, and that folder open: `None` is the root.
+    #[cfg_attr(windows, allow(dead_code))]
+    below: PathBuf,
+    #[cfg_attr(windows, allow(dead_code))]
+    folder: Option<Dir>,
+    #[cfg_attr(unix, allow(dead_code))]
+    file: fs::File,
 }
 
 impl FolderDelivery {
@@ -322,18 +358,19 @@ impl Delivery {
         Ok((at, path))
     }
 
-    /// Gives a finished file its name, or "name (2)" when that is taken.
+    /// Gives a finished file its name, or "name (2)" when that is taken, and
+    /// returns its ticket for [`Self::names_on_disk`].
     fn publish(
         &self,
         from: &Unpublished,
         item: &Item,
         path: &str,
         intent: &Intent,
-    ) -> io::Result<()> {
+    ) -> io::Result<u64> {
         let mut parts = self.names(path, true)?;
         let name = parts.pop().ok_or_else(|| io::Error::other("no name"))?;
-        let (folder, below) = self.folders(&parts)?;
-        let folder = folder.as_ref().unwrap_or(&self.dir);
+        let (opened, below) = self.folders(&parts)?;
+        let folder = opened.as_ref().unwrap_or(&self.dir);
         // A `~` can be the short name of some other file on Windows.
         let replace = self.replace && !name.contains('~');
         for n in 1..10_000 {
@@ -349,6 +386,11 @@ impl Delivery {
                 continue;
             }
             intent.publish_as(&target).map_err(io::Error::other)?;
+            // Before the rename: an error after it would delete the named file.
+            let file = from.file.try_clone()?;
+            // Renames in ticket order, so the sync of the last covers the others.
+            let mut named = lock(&self.named);
+            self.step(|| format!("publish {}", item.id))?;
             // Fails where a folder has the name.
             let replaced = replace && from.publish(folder, &name, true).is_ok();
             if !replaced {
@@ -357,10 +399,73 @@ impl Delivery {
                     done => done?,
                 }
             }
+            named.last += 1;
+            let ticket = named.last;
+            named.waiting.push(Waiting {
+                ticket,
+                id: item.id.clone(),
+                below,
+                folder: opened,
+                file,
+            });
+            drop(named);
             lock(&self.saved).insert(item.id.clone(), target);
-            return Ok(());
+            return Ok(ticket);
         }
         Err(io::ErrorKind::AlreadyExists.into())
+    }
+
+    /// Returns once the name with `ticket` lasts through a power cut. The
+    /// first file to get here syncs every name that waits, so files that
+    /// finish together share it (#35).
+    fn names_on_disk(&self, ticket: u64) {
+        let mut synced = lock(&self.synced);
+        if *synced >= ticket {
+            return;
+        }
+        let _ = self.step(|| "lead".into());
+        let waiting = std::mem::take(&mut lock(&self.named).waiting);
+        let _ = self.step(|| {
+            let ids: Vec<&str> = waiting.iter().map(|w| w.id.as_str()).collect();
+            format!("names {}", ids.join(" "))
+        });
+        // The file has its name now: an error would make the next attempt
+        // save it a second time. Without the sync, only a power cut may undo it.
+        #[cfg(windows)]
+        match waiting.last() {
+            // NTFS and ReFS write their log in order: flushing it up to the
+            // last rename keeps every earlier one too. An assumption from how
+            // they work; Microsoft promises it for one file only.
+            Some(last) if logged(&last.file) => drop(last.file.sync_all()),
+            // FAT and exFAT keep no log: each name is kept on its own.
+            _ => waiting.iter().for_each(|one| drop(one.file.sync_all())),
+        }
+        #[cfg(unix)]
+        {
+            // Each folder once, through the handle it was named in. A new one
+            // was synced into the one above as it was made.
+            let mut folders = std::collections::BTreeMap::new();
+            for one in &waiting {
+                let folder = one.folder.as_ref().unwrap_or(&self.dir);
+                folders.entry(&one.below).or_insert(folder);
+            }
+            for folder in folders.into_values() {
+                let _ = folder.sync();
+            }
+        }
+        *synced = waiting.last().map_or(ticket, |w| w.ticket);
+    }
+
+    /// Tells the test hook of a step; its error stands in for the step's own.
+    #[cfg(test)]
+    fn step(&self, what: impl FnOnce() -> String) -> io::Result<()> {
+        self.watch.get().map_or(Ok(()), |hook| hook(&what()))
+    }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self, clippy::unnecessary_wraps)]
+    fn step(&self, _: impl FnOnce() -> String) -> io::Result<()> {
+        Ok(())
     }
 
     /// Everything from the last byte to the final name.
@@ -381,8 +486,11 @@ impl Delivery {
             let _ = file.file.set_modified(at);
         }
         // "Saved" lets the sender delete its copy: it must be on disk.
+        self.step(|| format!("data {}", item.id))?;
         file.file.sync_all()?;
-        self.publish(file, item, path, intent)
+        let ticket = self.publish(file, item, path, intent)?;
+        self.names_on_disk(ticket);
+        Ok(())
     }
 
     /// shortcut: a crash in here leaves the text unknown; give it an
@@ -919,6 +1027,35 @@ pub(crate) fn free_space(_: &Path) -> Option<u64> {
     None
 }
 
+/// Whether `file` is on a volume that logs its changes in order, as NTFS and
+/// ReFS do. `false` if that cannot be told.
+#[cfg(windows)]
+fn logged(file: &fs::File) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    let mut kind = [0u16; 64];
+    let none = std::ptr::null_mut();
+    // SAFETY: the handle is open, and the one buffer is as long as it says.
+    let told = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            none,
+            0,
+            none.cast(),
+            none.cast(),
+            none.cast(),
+            kind.as_mut_ptr(),
+            kind.len() as u32,
+        )
+    };
+    let len = kind.iter().position(|&c| c == 0).unwrap_or(kind.len());
+    told != 0
+        && matches!(
+            String::from_utf16_lossy(&kind[..len]).as_str(),
+            "NTFS" | "ReFS"
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -973,6 +1110,128 @@ mod tests {
             Err(reason) => {
                 writer.discard().await;
                 ItemResult::failed(&item.id, reason)
+            }
+        }
+    }
+
+    /// Logs every step of `to` that a file goes through, failing those in `fail`.
+    /// `lead` waits until `wait` files have their names.
+    fn watch(to: &FolderDelivery, fail: &[&str], wait: usize) -> Arc<Mutex<Vec<String>>> {
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (seen, fail) = (
+            log.clone(),
+            fail.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>(),
+        );
+        let hook = move |step: &str| {
+            if step == "lead" {
+                let named = || {
+                    seen.lock()
+                        .unwrap()
+                        .iter()
+                        .filter(|s| s.starts_with("publish"))
+                        .count()
+                };
+                let until = std::time::Instant::now() + Duration::from_secs(10);
+                while named() < wait && std::time::Instant::now() < until {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                return Ok(());
+            }
+            if fail.iter().any(|f| f == step) {
+                return Err(io::Error::other("injected"));
+            }
+            seen.lock().unwrap().push(step.to_owned());
+            Ok(())
+        };
+        assert!(to.0.watch.set(Box::new(hook)).is_ok());
+        log
+    }
+
+    /// Saves `ids` at once below `sub/`, logging each answer.
+    async fn save_all(to: &FolderDelivery, ids: &[usize], log: &Arc<Mutex<Vec<String>>>) {
+        let running = ids.iter().map(|&n| {
+            let (to, log) = (to.clone(), log.clone());
+            tokio::spawn(async move {
+                let item = file(&n.to_string(), &format!("sub/{n}"), Some(1));
+                let saved = save(&to, &item, b"x").await;
+                let word = if saved.status == Status::Saved {
+                    "saved"
+                } else {
+                    "failed"
+                };
+                log.lock().unwrap().push(format!("{word} {n}"));
+            })
+        });
+        for one in running.collect::<Vec<_>>() {
+            one.await.unwrap();
+        }
+    }
+
+    /// Where `step` of item `n` is in `log`; a `names` step lists many items.
+    fn at(log: &[String], step: &str, n: usize) -> usize {
+        log.iter()
+            .position(|s| {
+                let mut words = s.split(' ');
+                words.next() == Some(step) && words.any(|w| w == n.to_string())
+            })
+            .unwrap_or_else(|| panic!("no {step} {n} in {log:?}"))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn saved_comes_after_the_name_is_on_disk_and_names_sync_together() {
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let ids: Vec<usize> = (0..16).collect();
+        let log = watch(&to, &[], ids.len());
+        save_all(&to, &ids, &log).await;
+        let log = log.lock().unwrap().clone();
+        for &n in &ids {
+            let order = ["data", "publish", "names", "saved"].map(|step| at(&log, step, n));
+            assert!(order.is_sorted(), "{n}: {order:?} in {log:?}");
+            assert!(dir.path().join(format!("sub/{n}")).is_file());
+        }
+        // The first file to lead waited for all names: one sync made them last.
+        assert_eq!(
+            log.iter().filter(|s| s.starts_with("names")).count(),
+            1,
+            "{log:?}"
+        );
+    }
+
+    /// Names sync together only where the volume logs them in order.
+    #[cfg(windows)]
+    #[test]
+    fn an_ntfs_folder_is_told_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = fs::File::create(dir.path().join("a")).unwrap();
+        assert!(
+            logged(&file),
+            "the temporary folder of CI and of this PC is on NTFS"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failure_in_a_batch_fails_only_its_own_file() {
+        let (dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let ids: Vec<usize> = (0..8).collect();
+        // Two cannot fail before they are named; the others wait for six names.
+        let log = watch(&to, &["data 3", "publish 5"], ids.len() - 2);
+        save_all(&to, &ids, &log).await;
+        let log = log.lock().unwrap().clone();
+        for &n in &ids {
+            let named = dir.path().join(format!("sub/{n}")).is_file();
+            if n == 3 || n == 5 {
+                at(&log, "failed", n);
+                assert!(!named, "{n}");
+                assert!(
+                    log.iter()
+                        .all(|s| !(s.starts_with("names")
+                            && s.split(' ').any(|w| w == n.to_string())))
+                );
+            } else {
+                assert!(at(&log, "names", n) < at(&log, "saved", n), "{n}: {log:?}");
+                assert!(named, "{n}");
             }
         }
     }
