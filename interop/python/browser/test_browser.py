@@ -13,7 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -614,6 +614,35 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
                 say("complete", transfer_id="$t", items=[{"id": "$i", "status": "saved"}]),
             )  # fmt: skip
             await page.get_by_text("Sending 1 file: 1 file delivered.").wait_for()
+
+    asyncio.run(go())
+
+
+# --- Connections ---
+
+
+@browsers("chromium")
+def test_places_for_connections_come_back_however_the_connections_end(kind, site, relay, tmp_path):
+    """More attempts than the page lets into their handshake at once (64, as the native peer),
+    that end done or failed: afterwards an ordinary transfer still works. Pushing out is
+    checked in `crates/peerdrop/src/node.rs`, where the page's code is."""
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            there = iroh.EndpointAddr(iroh.EndpointId.from_string(peer.id), sender.relay, [])
+            endpoint = await sender.endpoint("z")
+
+            async def attempt(alpn):
+                with suppress(iroh.IrohError):
+                    conn = await endpoint.connect(there, alpn)
+                    conn.close(0, b"")
+
+            for alpn in (sender.alpn(), b"not-peerdrop"):
+                async with asyncio.timeout(60):
+                    await asyncio.gather(*(attempt(alpn) for _ in range(80)))
+            await sender.hello()
+            await sender.asks(file())
+            await sender.play(stream(), hear("complete", items=[{"id": "1", "status": "saved"}]))
 
     asyncio.run(go())
 
