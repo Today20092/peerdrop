@@ -1425,6 +1425,23 @@ fn a_peer_nearby_says_its_version_and_is_sent_to_by_its_id() {
     assert_eq!((code, &sent["protocol"]), (0, &2.into()), "{sent}");
 }
 
+/// mDNS is not lookup, so `local_only` finds and reaches a peer by it (v2 §5.1).
+#[test]
+fn a_local_only_peer_is_found_nearby_and_sent_to_by_its_id() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--inbox", "inbox", "--route-policy", "local_only"]);
+    let id = serve.ready["peer"].as_str().unwrap().to_owned();
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    let send = ["send", "a.txt", "--to", &id, "--local"];
+    let send = [&send[..], &["--route-policy", "local_only"]].concat();
+    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
+    let offer = serve.until("asked");
+    a.run(&["approve", offer["id"].as_str().unwrap()]);
+    let (code, sent) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!((code, &sent["protocol"]), (0, &2.into()), "{sent}");
+    assert_eq!(names(&a.path("inbox")), ["a.txt"]);
+}
+
 /// Peers that show themselves and never answer cost `discover` the time of
 /// one probe, however many there are.
 #[test]
