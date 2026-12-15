@@ -125,8 +125,9 @@ pub enum ItemKind {
     File,
     Dir,
     Text,
-    /// A link of v2's `x-symlink` (§11.4). Never in a v1 message.
-    #[serde(skip)]
+    /// A link of v2's `x-symlink` (§11.4). A v1 message carries it as a kind
+    /// that v1 leaves out, and never reads one.
+    #[serde(rename = "x-symlink", skip_deserializing)]
     Link,
     /// A kind this version does not know: left out of `accept` (§2.3).
     #[default]
@@ -620,6 +621,21 @@ impl DataHeader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_is_written_as_a_kind_v1_leaves_out_and_never_read() {
+        let link = Item {
+            id: "1".into(),
+            kind: ItemKind::Link,
+            path: Some("l".into()),
+            link: Some("a".into()),
+            ..Item::default()
+        };
+        let text = serde_json::to_string(&link).unwrap();
+        assert!(text.contains(r#""kind":"x-symlink""#), "{text}");
+        let read: Item = serde_json::from_str(&text).unwrap();
+        assert_eq!((read.kind, read.link), (ItemKind::Unknown, None));
+    }
 
     fn offer(items: Vec<Item>) -> Offer {
         Offer {
