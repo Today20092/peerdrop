@@ -1,4 +1,4 @@
-"""Compression (§11.4): the streams of compress-v2.json, which the Rust crate takes too, a zip bomb
+"""Compression (§11.5): the streams of compress-v2.json, which the Rust crate takes too, a zip bomb
 that fails at once in bounded memory, and transfers with it on and off."""
 
 import json
@@ -147,7 +147,7 @@ def test_packed_streams_through_the_receiver(tmp_path, monkeypatch):
             d.a.compress = False
             with monkeypatch.context() as m:
                 # The sender packs as if both had listed it.
-                m.setattr(send, "capability", SimpleNamespace(X_COMPRESS_ZSTD=capability.ours()[0]))
+                m.setattr(send, "capability", SimpleNamespace(**(vars(capability) | {"X_COMPRESS_ZSTD": capability.ours()[0]})))
                 out = await send.push(d.b, d.link, [path], delivery="unlisted")
             assert out["items"][0]["status"] != "saved"
             assert not (inbox / "log.txt").exists()

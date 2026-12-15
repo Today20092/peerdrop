@@ -21,7 +21,7 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataHeader {
     pub mode: Mode,
-    /// `flags` 1: the body is one zstd frame (§11.4).
+    /// `flags` 1: the body is one zstd frame (§11.5).
     pub zstd: bool,
     pub transfer_id: String,
     pub item_id: String,

@@ -1,4 +1,4 @@
-//! Compression (v2 §11.4), over loopback: the streams of `compress-v2.json`
+//! Compression (v2 §11.5), over loopback: the streams of `compress-v2.json`
 //! from a peer that writes its own, a zip bomb that must fail at once in
 //! bounded memory, and transfers between two nodes with it on and off.
 #![allow(clippy::unwrap_used)]
@@ -113,6 +113,8 @@ impl Raw {
             modified_ms: None,
             mime: None,
             blake3: None,
+            exec: None,
+            target: None,
         };
         let offer = Offer::new(transfer.into(), Some("d".into()), vec![item]);
         self.say(&Message::Offer(offer)).await;

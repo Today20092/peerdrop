@@ -65,7 +65,7 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 718,
+  "pass": 720,
   "fail": 0,
   "unsupported": 22
  },
@@ -73,6 +73,10 @@
   "name": "peerdrop",
   "version": "0.1.0",
   "storage": "durable",
+  "experiments": [
+   "x-exec-mode",
+   "x-symlink"
+  ],
   "capabilities": [
    "bao_ranges",
    "delivery",
@@ -88,18 +92,18 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "a5e19e8ba88ee0c1ba355bd63eb86e129767ba1a"
+  "commit": "4c6fdaf8011e1d35b10a1ee72446322fa3071a62"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "f6d0a2464f55e30bafd8b7f2a196d1f336ed9922de1cca38bea24105c32f10c5"
+  "contract_blake3": "f40fc8f0ab550b0cefac51e1eaeb5b7177fc17ea46f18d09de31e1dff12b03f6"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T13:36:36Z"
+  "started": "2026-12-15T11:40:26Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -263,6 +267,12 @@
    "id": "capability.not_negotiated",
    "spec_section": "§4.3",
    "level": "mandatory",
+   "status": "pass"
+  },
+  {
+   "id": "experiment.not_negotiated",
+   "spec_section": "§4.3",
+   "level": "optional",
    "status": "pass"
   },
   {
@@ -3027,6 +3037,16 @@
   },
   {
    "test_id": "unagreed.acceptor.11_delivery",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "experiment.unagreed.acceptor.12_x-exec-mode",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "experiment.unagreed.acceptor.13_x-symlink",
    "status": "pass",
    "spec_section": "§4.3"
   },

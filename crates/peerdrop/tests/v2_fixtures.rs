@@ -406,7 +406,7 @@ fn data_headers() {
         if name == "the stream ends inside the header" {
             assert_eq!(read, Ok(None), "{name}");
         } else if name == "a flag" {
-            // Bad unless both peers list `x-compress-zstd` (§11.4), which a
+            // Bad unless both peers list `x-compress-zstd` (§11.5), which a
             // receiver checks: `v2_compress.rs`.
             assert!(read.unwrap().unwrap().0.zstd, "{name}");
         } else {
@@ -535,4 +535,28 @@ fn a_link_leaves_out_what_no_reader_takes() {
     mine.hosts.push("192.0.2.7:4000".into());
     assert_eq!(link::expose(&mine), bare);
     assert_eq!(link::qr(&mine), Some(bare));
+}
+
+#[test]
+fn items_of_the_metadata_experiments() {
+    let all = load("metadata-v2");
+    let offer = |item: &Value| {
+        let offer = json!({"type": "offer", "transfer_id": "t", "items": [item]});
+        Message::parse(offer.to_string().as_bytes())
+    };
+    for case in list(&all, "malformed_items") {
+        let read = offer(&case["item"]);
+        assert_eq!(read, Err(WireError::Malformed), "{}", text(case, "name"));
+    }
+    for case in list(&all, "well_formed_items") {
+        assert!(offer(&case["item"]).is_ok(), "{}", text(case, "name"));
+    }
+    let link = json!({"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"});
+    let exec = json!({"id": "2", "kind": "file", "path": "a/f", "x-exec": true});
+    for (item, capability) in [
+        (link, capability::X_SYMLINK),
+        (exec, capability::X_EXEC_MODE),
+    ] {
+        assert_eq!(offer(&item).unwrap().needs(), [capability]);
+    }
 }

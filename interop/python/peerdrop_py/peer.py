@@ -7,6 +7,7 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import time
 import weakref
 from collections import Counter
@@ -96,21 +97,45 @@ def on_disk(file: Path) -> int:
     return min(stat.st_size, high.value << 32 | low)
 
 
-def collect(paths, text=None, most=rules.MAX_ITEMS) -> tuple[list[dict], dict[str, Path]]:
-    """The items to offer, and the file behind each id. Ids follow the order of the paths."""
-    found = []
+def collect(
+    paths, text=None, most=rules.MAX_ITEMS, keep=(), left_out=None
+) -> tuple[list[dict], dict[str, Path]]:
+    """The items to offer, and the file behind each id. Ids follow the order of the paths.
+
+    `keep` holds the experiments of §11.4 that a person chose: with "x-symlink" a link inside a
+    folder goes as a link if its target passes the receiver's rules, and with "x-exec-mode" a file
+    that may run says so. Other links, and FIFOs, sockets and devices, are never offered nor read:
+    they go to `left_out`, if given, to be shown to the person. A link is never followed inside a
+    folder, so one that loops cannot hold the walk."""
+    found, links, left_out = [], {}, [] if left_out is None else left_out
     roots = list(dict.fromkeys(Path(path).resolve(strict=True) for path in paths))
     for path, root in zip(roots, rules.distinct([(path.name, str(path)) for path in roots])):
         if path.is_file():
             found.append((root, path))
+        elif not path.is_dir():
+            left_out.append(path)
         for folder, dirs, files in os.walk(path):
-            dirs.sort()
             rel = (Path(root) / Path(folder).relative_to(path)).as_posix()
-            if not dirs and not files:
+            # Links to folders: os.walk lists them but does not go in.
+            linked = [name for name in dirs if is_link(Path(folder) / name)]
+            dirs[:] = sorted(name for name in dirs if name not in linked)
+            # Kept as an empty folder if nothing in it goes, as Rust keeps it.
+            empty, at = not dirs, len(found)
+            for name in sorted(files + linked):
+                file = Path(folder) / name
+                if is_link(file):
+                    target = os.readlink(file) if "x-symlink" in keep else None
+                    if target and rules.link_target(f"{rel}/{name}", target, 1024):
+                        links[f"{rel}/{name}"] = target
+                        found.append((f"{rel}/{name}", None))
+                    else:
+                        left_out.append(file)
+                elif regular(file):
+                    found.append((f"{rel}/{name}", file))
+                else:
+                    left_out.append(file)
+            if empty and len(found) == at:
                 found.append((rel, None))
-            for name in sorted(files):
-                if not (Path(folder) / name).is_symlink():
-                    found.append((f"{rel}/{name}", Path(folder) / name))
     items, sources = [], {}
     for number, (name, file) in enumerate(found, 1):
         try:
@@ -120,9 +145,13 @@ def collect(paths, text=None, most=rules.MAX_ITEMS) -> tuple[list[dict], dict[st
         if not rules.path_ok(name, windows=False):
             raise ValueError(f"PeerDrop cannot carry this name: {name!r}")
         item = {"id": str(number), "kind": "file" if file else "dir", "path": name}
+        if name in links:
+            item |= {"kind": "x-symlink", "x-target": links[name]}
         if file:
-            stat = file.stat()
-            item |= {"size": stat.st_size, "modified_ms": modified_ms(stat)}
+            got = file.stat()
+            item |= {"size": got.st_size, "modified_ms": modified_ms(got)}
+            if "x-exec-mode" in keep and got.st_mode & 0o111:
+                item["x-exec"] = True
             sources[item["id"]] = file
         items.append(item)
     if text is not None:
@@ -130,6 +159,15 @@ def collect(paths, text=None, most=rules.MAX_ITEMS) -> tuple[list[dict], dict[st
     if not 1 <= len(items) <= most:
         raise ValueError(f"a delivery holds 1 to {most:,} items")
     return items, sources
+
+
+def regular(file: Path) -> bool:
+    """Neither a FIFO, a socket nor a device. One that is gone since the walk saw it fails when it
+    is opened, as any file that goes away."""
+    try:
+        return stat.S_ISREG(file.lstat().st_mode)
+    except FileNotFoundError:
+        return True
 
 
 def still_there(file: Path):
@@ -164,6 +202,33 @@ def folder_below(root: Path, parts) -> Path:
         else:
             raise OSError("no name for a folder")
     return at
+
+
+def folder_held(root: Path, parts) -> int:
+    """`folder_below` by handle: opens each folder from the one before it, never through a link, and
+    returns the last one open. Unix only, as links are (§11.4)."""
+    at = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts:
+            for n in range(1, 100):
+                name = rules.numbered(part, n)
+                with suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=at)
+                try:
+                    inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+                except OSError as e:
+                    if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                        continue  # a link or a file has this name
+                    raise
+                os.close(at)
+                at = inner
+                break
+            else:
+                raise OSError("no name for a folder")
+        return at
+    except BaseException:
+        os.close(at)
+        raise
 
 
 def partials_in(root: Path) -> Path:
@@ -328,7 +393,7 @@ class Peer:
         # experiment without an outside review of its cryptography: only a person turns it on.
         self.short_code = False
         # Whether files that shrink go packed with zstd over v2, to a peer that wants that too
-        # (v2 §11.4). An experiment: only a person turns it on.
+        # (v2 §11.5). An experiment: only a person turns it on.
         self.compress = False
         self.codes = Codes(store.home)
         self.trust = Trust(store.home)  # who is paired (v2 §11.3)
@@ -336,6 +401,9 @@ class Peer:
         # Whether peers may pair with this one now: None, "code" with a code of `codes`, or "qr"
         # with the link that it shows. As much of an experiment.
         self.pairing = None
+        # The experiments of §11.4 that a person turned on: "x-exec-mode", "x-symlink". Both
+        # sending and receiving; an offer with a token applies only those its token names.
+        self.metadata = set()
         # async (request) -> None for a no, or what `Trust.pin` takes: `label`, and as `replace` the
         # id of the device in `key_changed`, if the person checked that this one takes its place
         self.confirm = None
@@ -456,7 +524,7 @@ class Peer:
     # --- The issuer: tokens and incoming connections ---
 
     def issue(self, grant: str, target: Path, text=None, max_uses=None, expires_at=None, *,
-              max_total_bytes=None, peer=None, first_peer=False):
+              max_total_bytes=None, peer=None, first_peer=False, experiments=()):
         """A link with a token. One without limits stays the same over a restart."""
         if peer is not None and first_peer:
             raise ValueError("choose a named peer or the first peer")
@@ -466,6 +534,8 @@ class Peer:
                  "max_uses": max_uses, "expires_at": expires_at}  # fmt: skip
         if max_total_bytes is not None or peer is not None or first_peer:
             token.update(max_total_bytes=max_total_bytes, peer=peer, first_peer=first_peer)
+        if experiments:  # §11.4: none unless named
+            token["experiments"] = sorted(experiments)
         old = [t[0] for t in self.store.all("tokens") if t]
         same = [t for t in old if {**t, "token": None} == {**token, "token": None}]
         if same and max_uses is None and expires_at is None and "first_peer" not in token:
@@ -1091,6 +1161,26 @@ class Peer:
                         finally:
                             os.close(fd)
             return
+
+    @staticmethod
+    def _save_link(root, item, name) -> tuple:
+        """Makes a link whose target was checked (§11.4), in a folder that it holds open, and
+        never in place of anything."""
+        *folders, name = name.split("/")
+        try:
+            folder = folder_held(root, folders)
+        except OSError:
+            return "failed", "not_saved"
+        try:
+            for n in range(1, 10_000):
+                with suppress(FileExistsError):
+                    os.symlink(item["x-target"], rules.numbered(name, n), dir_fd=folder)
+                    return ("saved",)
+            return "failed", "not_saved"
+        except OSError:
+            return "failed", "not_saved"
+        finally:
+            os.close(folder)
 
     def _save_inline(self, root, item, name) -> tuple:
         try:

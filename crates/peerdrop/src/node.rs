@@ -50,7 +50,7 @@ pub struct NodeOptions {
     pub private: Private,
     /// The UDP port to listen on; `None` takes any.
     pub port: Option<u16>,
-    /// Lists `x-compress-zstd` over v2 (§11.4): files that shrink go packed to
+    /// Lists `x-compress-zstd` over v2 (§11.5): files that shrink go packed to
     /// a peer that lists it too, and packed files from it are taken. An
     /// experiment, off unless a person turns it on.
     pub compress: bool,
@@ -227,8 +227,23 @@ impl Node {
         within: Duration,
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
+        self.connect_v2_with(link, within, profile, &[]).await
+    }
+
+    /// [`connect_v2`](Self::connect_v2), listing the experiments of v2 §11.4
+    /// that this peer's person turned on:
+    /// [`X_EXEC_MODE`](v2::capability::X_EXEC_MODE) and
+    /// [`X_SYMLINK`](v2::capability::X_SYMLINK). Items that need one, from
+    /// [`v2::from_paths_keeping`], go only to a peer that lists it too.
+    pub async fn connect_v2_with(
+        &self,
+        link: &Link,
+        within: Duration,
+        profile: Option<&Profile>,
+        experiments: &[&str],
+    ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
-        v2::Session::open_on(conn, self.id(), profile, self.route.clone()).await
+        v2::Session::open_on(conn, self.id(), profile, self.route.clone(), experiments).await
     }
 
     async fn dial_v2(&self, link: &Link, within: Duration) -> Result<Connection, Error> {

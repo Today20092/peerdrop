@@ -45,7 +45,7 @@ impl Session {
         me: impl Into<String>,
         profile: Option<&Profile>,
     ) -> Result<Self, Error> {
-        Self::open_on(conn, me, profile, Ours::default()).await
+        Self::open_on(conn, me, profile, Ours::default(), &[]).await
     }
 
     /// [`open`](Self::open) for a peer whose
@@ -65,8 +65,16 @@ impl Session {
         me: impl Into<String>,
         profile: Option<&Profile>,
         route: Ours,
+        experiments: &[&str],
     ) -> Result<Self, Error> {
-        Self::greeted(conn, me.into(), Hello::ours(profile), route).await
+        let mut hello = Hello::ours(profile);
+        // Only those of §11.4: the others have conversations of their own.
+        let metadata = [capability::X_EXEC_MODE, capability::X_SYMLINK];
+        let turned_on = experiments.iter().filter(|name| metadata.contains(name));
+        hello
+            .capabilities
+            .extend(turned_on.map(|name| (*name).to_owned()));
+        Self::greeted(conn, me.into(), hello, route).await
     }
 
     async fn greeted(
@@ -303,6 +311,10 @@ impl Hub {
         }
         if !offer.valid() || offer.contradicts_itself() {
             return Err(invalid());
+        }
+        // Never sent to a peer that would read it as malformed (§4.4).
+        for name in offer.items.iter().flat_map(Item::needs) {
+            self.negotiated.require(name)?;
         }
         let pages = send::pages(&mut offer, &self.negotiated)?;
         Ok((offer, pages))

@@ -97,3 +97,18 @@ def test_a_few_late_starts_of_the_candidate_alone_are_noise_not_slower():
             sample["startup_us"] = start
     verdict, _, why = perf.judge(runs, TOLERANCE)
     assert verdict == "noisy" and any("candidate" in line for line in why), why
+
+
+def test_a_slowdown_counts_only_if_a_second_measurement_shows_it_too():
+    """#80 on GitHub: the candidate's whole block ran at half speed, with no change to the program."""
+    slow, quiet = SLOWDOWN["runs"], CONTROLS[0]
+    asked = []
+
+    def again(runs):
+        return lambda: asked.append(1) or runs
+
+    verdict, _, why = perf.confirmed(perf.judge(slow, TOLERANCE), again(quiet), TOLERANCE)
+    assert verdict == "noisy" and "measured again" in why[-1]
+    assert perf.confirmed(perf.judge(slow, TOLERANCE), again(slow), TOLERANCE)[0] == "slower"
+    assert perf.confirmed(perf.judge(quiet, TOLERANCE), again(slow), TOLERANCE)[0] == "quiet"
+    assert len(asked) == 2  # only a slower verdict is measured again

@@ -249,8 +249,12 @@ impl<'a> Run<'a> {
         let Some(destination) = self.destination else {
             return Ok(());
         };
-        for item in self.take.iter().filter(|i| i.kind == ItemKind::Dir) {
-            let mut made = destination.dir(item).await;
+        for item in self.take {
+            let mut made = match item.kind {
+                ItemKind::Dir => destination.dir(item).await,
+                ItemKind::Link => destination.link(item).await,
+                _ => continue,
+            };
             made.id.clone_from(&item.id);
             self.journal.note(&made)?;
             results.insert(item.id.clone(), made);
@@ -640,7 +644,7 @@ async fn receive_file(
         }
         // A pipe can't be read again from inside.
         Err(cut @ (Cut::Stopped | Cut::Short)) => {
-            // A few bytes of a packed stream can make most of the file (§11.4).
+            // A few bytes of a packed stream can make most of the file (§11.5).
             if item.size.is_some() && !packed {
                 writer.keep().await;
             } else {

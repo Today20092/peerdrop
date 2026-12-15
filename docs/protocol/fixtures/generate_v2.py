@@ -335,6 +335,8 @@ not_negotiated = [
     ("pause", {**cancel, "item_ids": ["1"]}, "malformed"),
     ("fetch", {"type": "fetch", "transfer_id": ID}, "malformed"),
     ("delivery", {"type": "delivery_check", "delivery_id": D}, "malformed"),
+    ("x-exec-mode", {**offer, "items": [{**items[0], "x-exec": True}]}, "malformed"),
+    ("x-symlink", {**offer, "items": [{"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b.txt"}]}, "malformed"),
 ]
 
 text = compact(offer)
@@ -1336,7 +1338,58 @@ FILES["pairing-v2.json"] = {
 }
 
 
-# --- compression (§11.4) ------------------------------------------------------
+# --- metadata (§11.4) ---------------------------------------------------------
+
+LINK = {"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"}
+FILES["metadata-v2.json"] = {
+    "about": "The experiments x-exec-mode and x-symlink (§11.4), off unless a person turns them on. `targets` are "
+    "[path, x-target] of a link: `fine` ones a receiver makes, `refused` ones it leaves out as `skipped`, each with the "
+    "rule it breaks, with `max_path_bytes` 1024. `.peerdrop-partial` is the place of partial files of both reference "
+    "peers. `chains` are offers of several links, with the paths that are refused. `malformed_items` are malformed "
+    "even with both capabilities negotiated, and `well_formed_items` are not. `exec` gives a file mode as sent, as "
+    "octal, and the mode it gets with the execute bit.",
+    "targets": {
+        "fine": [
+            ["a/l", "b"], ["a/b/l", "../c"], ["a/b/c/l", "../../d/e"], ["a/l", "x/y/z"],
+            ["a/l", "\u65e5\u672c.txt"], ["a/l", "..."], ["a/l", "a..b"], ["a/b/l", "../.peerdrop-partialx"],
+            ["a/b/l", ".."], ["a/l", LONGEST],
+        ],
+        "refused": [
+            ["a/l", "", 1], ["a/l", LONGEST + "y", 1], ["a/l", "a\\b", 1], ["a/l", "a\nb", 1], ["a/l", "a\x7fb", 1],
+            ["a/l", "/etc/passwd", 2], ["a/l", "/a", 2], ["a/l", "C:/x", 2], ["a/l", "C:x", 2], ["a/l", "\\\\server\\x", 1],
+            ["a/l", "a/", 3], ["a/l", "a//b", 3], ["a/l", "./a", 3], ["a/l", "a/./b", 3], ["a/l", ".", 3],
+            ["a/l", "b/../c", 4], ["a/b/l", "../c/../d", 4], ["a/l", "b/..", 4],
+            ["l", "b", 5], ["l", "..", 5], ["a/l", "..", 5], ["a/l", "../b", 5], ["a/b/l", "../..", 5],
+            ["a/b/l", "../../../x", 5],
+            ["a/l", ".peerdrop-partial", 6], ["a/l", ".peerdrop-partial/k/f", 6], ["a/b/l", "../.PeerDrop-Partial/x", 6],
+            ["a/l", "b/.peerdrop-partial/k", 6], ["a/b/c/l", "../d/.PEERDROP-PARTIAL", 6],
+        ],
+    },
+    "chains": [
+        {"links": [["a/b/s", ".."], ["a/b/t", "s/../x"]], "refused": ["a/b/t"]},
+        {"links": [["a/b/s", "../c"], ["a/b/t", "s/d"]], "refused": []},
+        {"links": [["a/s", "b"], ["a/t", "s/../../x"]], "refused": ["a/t"]},
+        {"links": [["a/b/s", ".."], ["a/t", "b/s/.peerdrop-partial/k"]], "refused": ["a/t"]},
+    ],
+    "malformed_items": [
+        {"name": "x-exec on a folder", "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": True}},
+        {"name": "x-exec that is not true or false", "item": {"id": "1", "kind": "file", "path": "a", "x-exec": 1}},
+        {"name": "a link without x-target", "item": {k: v for k, v in LINK.items() if k != "x-target"}},
+        {"name": "x-target on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": "b"}},
+        {"name": "x-target that is not text", "item": {**LINK, "x-target": 5}},
+        {"name": "a link whose x-target is null", "item": {**LINK, "x-target": None}},
+        {"name": "x-target of 4,097 characters", "item": {**LINK, "x-target": "b" * 4097}},
+    ],
+    "well_formed_items": [
+        {"name": "x-exec null on a folder, as if left out", "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": None}},
+        {"name": "x-target null on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": None}},
+        {"name": "x-target of 4,096 characters, 8,192 bytes", "item": {**LINK, "x-target": "\u00e9" * 4096}},
+    ],
+    "exec": [["644", "755"], ["600", "700"], ["640", "750"], ["604", "705"], ["200", "200"], ["755", "755"]],
+}
+
+
+# --- compression (§11.5) ------------------------------------------------------
 # Zstandard frames written by hand from RFC 8878, with raw and RLE blocks only, so no zstd library
 # and no compressor version can change them.
 
@@ -1379,7 +1432,7 @@ BOMB_BLOCKS = 2048
 skippable = b"\x50\x2a\x4d\x18" + struct.pack("<I", 4) + b"skip"
 bomb = zstd(*(rle(b"\0", 128 * KIB, last=n == BOMB_BLOCKS - 1) for n in range(BOMB_BLOCKS)), window_log=17)
 FILES["compress-v2.json"] = {
-    "about": "Compression (§11.4), an experiment that is off unless a person turns it on. Streams with mode 0 and flag 1, from the first byte to FIN, for item 1 of `transfer_id`, between peers that both list `x-compress-zstd`. The receiver asked for `accepted_offset`, and the file is `whole_hex`. The frames are written by hand with raw and RLE blocks: a receiver must take any valid frame within the rules, whoever made it. `bomb_bytes` is how much the zip bomb would make: a receiver fails it at once and never holds that much. `bad_headers` are a protocol error even with the capability: the connection closes with code 1.",
+    "about": "Compression (§11.5), an experiment that is off unless a person turns it on. Streams with mode 0 and flag 1, from the first byte to FIN, for item 1 of `transfer_id`, between peers that both list `x-compress-zstd`. The receiver asked for `accepted_offset`, and the file is `whole_hex`. The frames are written by hand with raw and RLE blocks: a receiver must take any valid frame within the rules, whoever made it. `bomb_bytes` is how much the zip bomb would make: a receiver fails it at once and never holds that much. `bad_headers` are a protocol error even with the capability: the connection closes with code 1.",
     "transfer_id": ID,
     "item_id": "1",
     "max_window_bytes": 8 * KIB * KIB,

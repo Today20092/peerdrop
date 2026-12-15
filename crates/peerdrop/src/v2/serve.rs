@@ -307,6 +307,10 @@ impl Serving<'_> {
         if self.host.pairing().is_some() {
             ours.capabilities.push(capability::X_PAKE_PAIR.into());
         }
+        let metadata = [capability::X_EXEC_MODE, capability::X_SYMLINK];
+        let turned_on = self.host.metadata().into_iter();
+        let turned_on = turned_on.filter(|name| metadata.contains(name));
+        ours.capabilities.extend(turned_on.map(str::to_owned));
         ours.route_policy = self.route.policy;
         if self.route.compress {
             ours.capabilities.push(capability::X_COMPRESS_ZSTD.into());
@@ -674,11 +678,24 @@ impl Serving<'_> {
         if offer.over_a_cap(limits) {
             return Ok(Handled::Declined(DeclineReason::TooLarge));
         }
+        // Negotiated, so the person turned it on; listed by the host, which a
+        // kept session's opener may not have; and the token allows it (§11.4).
+        let listed = self.host.metadata();
+        let may = |name: &str| {
+            let granted = |t: &Token| t.experiments.iter().any(|e| e == name);
+            negotiated.has(name) && listed.contains(&name) && token.as_ref().is_none_or(granted)
+        };
+        let (links, exec) = (may(capability::X_SYMLINK), may(capability::X_EXEC_MODE));
         let mut take: Vec<wire::Item> = offer
             .items
             .iter()
             .filter(|item| item.acceptable(limits))
-            .map(wire::Item::from)
+            .filter(|item| links || item.kind != ItemKind::Symlink)
+            .map(|item| {
+                let mut taken = wire::Item::from(item);
+                taken.exec = exec && item.exec == Some(true);
+                taken
+            })
             .collect();
         if take.is_empty() {
             return Ok(Handled::Declined(DeclineReason::Unsupported));

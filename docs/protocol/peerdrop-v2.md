@@ -235,7 +235,7 @@ A minimal peer checks for these fields too. In `hello`, `challenge` and `max_con
 
 **A missing feature never weakens a request.** If an operation needs a token, a destination, confidentiality or a route policy and the peer cannot honour it, the caller MUST stop **before** it sends `offer` or `fetch`, and tell its user why. It MUST NOT send the operation without the requirement. A `decline` is no reason to try again without it either.
 
-**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person turns them on, and never change how a peer without them behaves. Message types of an experiment start with `x-` too, as does a field that it adds to a message of this document, and both need that capability to be negotiated. Fields inside an `x-` message need no such start. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know.
+**Experiments** use capability strings that start with `x-`. They are not part of v2.0, stay off unless a person turns them on, and never change how a peer without them behaves. Message types of an experiment start with `x-` too, as does a field that it adds to a message of this document, and both need that capability to be negotiated. Fields inside an `x-` message need no such start. The names in §11 are reserved. All other strings without `x-` are reserved for later versions of this document. A peer ignores strings it does not know. A peer that does not implement an experiment applies the core rules to what it adds: it ignores an unknown field (§3.2), leaves out an item of an unknown kind (§6.1), and reads an unknown message `type` as malformed (§3.3). Only a peer that implements the experiment reads its fields and kinds as malformed when the capability is not negotiated (§4.3).
 
 ### 4.5 Limits
 
@@ -672,7 +672,7 @@ Every data stream starts with this header. Numbers are big-endian.
 | --- | --- | --- | --- |
 | 0 | 4 | `magic` | ASCII `PDD2` (`50 44 44 32`) |
 | 4 | 1 | `mode` | `0` whole file or its rest, `1` Bao range |
-| 5 | 1 | `flags` | `0`. `1` is a zstd body, only with `x-compress-zstd` (§11.4) |
+| 5 | 1 | `flags` | `0`. `1` is a zstd body, only with `x-compress-zstd` (§11.5) |
 | 6 | 2 | `tid_len` | 1 to 64 |
 | 8 | `tid_len` = T | `transfer_id` | As in §3.2 |
 | 8 + T | 2 | `iid_len` | 1 to 64 |
@@ -897,6 +897,7 @@ The issuer checks in this order:
 | One peer | Bound to a `peer_id` at creation, or to the first peer whose proof passes. Two first uses at once: one wins, atomically |
 | `max_uses` | A use is one **delivery**: token, holder's `peer_id` and `delivery_id` |
 | `max_total_bytes` | Counts the `size` of each accepted item once per delivery. An unknown length is counted as it arrives |
+| Experiments | Which experiments of §11.4 an offer with this token may apply. None unless named |
 
 - **Reserve, then spend.** A use and its bytes are reserved, in one atomic step over all transfers, before a person is asked (`push`) or the `offer` goes out (`pull`). They are spent, and stored durably, just before `accept` is sent (`push`) or when it arrives (`pull`). No file byte moves before that. A decline, a cancel or a lost connection before that point gives them back.
 - A spent use is never given back. Another attempt at the same delivery needs a new proof, but no new use, and bytes that were counted are not counted again.
@@ -1133,7 +1134,7 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.1 Reserved experiments
 
-`x-preview`, `x-exec-mode`, `x-symlink`, `x-small-batch`, `x-content-reuse`. They have no wire format yet. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-preview`, `x-small-batch`, `x-content-reuse`. They have no wire format yet. `x-exec-mode` and `x-symlink` have one in §11.4, `x-compress-zstd` in §11.5. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1261,7 +1262,61 @@ The other device is not told. It finds out when it is refused.
 
 **Vectors.** [`pairing-v2.json`](fixtures/pairing-v2.json) holds the message and scenarios with two or three devices: both ways to pair, a no, a changed key, pairings at the same time, and unpairing. [The guide](conformance.md#play-the-pairing-scenarios) explains the steps.
 
-### 11.4 Compression: `x-compress-zstd`
+### 11.4 Metadata: `x-exec-mode` and `x-symlink`
+
+Two experiments that carry more than the bytes of a file. Each is separate, and each is off by default. A peer lists one only when its person turned it on, and only if it can do what it promises: a receiver that cannot keep execute bits, or cannot make a link through the destination it holds open (§9.2), does not list it.
+
+**`x-exec-mode`** adds one field to a `file` item: `"x-exec": true` means the file may be run on the sender's system. `false` means the same as leaving it out. On any other kind it is malformed.
+
+**`x-symlink`** adds an item kind, a link. An offer with both:
+
+```json
+{
+  "type": "offer",
+  "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc",
+  "items": [
+    { "id": "1", "kind": "file", "path": "tools/run.sh", "size": 120, "x-exec": true },
+    { "id": "2", "kind": "x-symlink", "path": "tools/latest", "x-target": "run.sh" }
+  ]
+}
+```
+
+`x-target` is the text of the link, relative to the folder of `path`, with `/` between its parts. One longer than 4,096 characters (Unicode scalar values, as `maxLength` counts them) is malformed; one longer than effective `max_path_bytes` in UTF-8 bytes is refused (rule 1 below). An `x-symlink` item without `x-target`, or `x-target` on any other kind, is malformed. As everywhere, `null` in either field means the field is left out. Fields of files mean nothing on a link. Within an offer a link is like a file: a path that is also a folder of another item is the sender's mistake (§6.3). Neither field is part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
+
+**Without the capability.** A peer that implements this experiment reads these fields and this kind as malformed when the capability is not negotiated (§4.3). A peer that does not implement it knows neither string, and the core rules decide: it ignores `x-exec` and `x-target` as unknown fields (§3.2 rule 3), and leaves an `x-symlink` item out as a kind it does not know (§6.1). It then saves the file without the bit and makes no link, which is why a sender sends neither to a peer that did not list the capability (§4.4).
+
+**When a receiver applies them.** Only when all three hold:
+
+1. The capability is negotiated, so its person turned it on. A peer that listed it only to send, and then takes offers on the same connection (§4.2), applies only what it would list as a receiver.
+2. The person said yes to this offer, or the offer is one that needs no question (a paired peer, a token with `auto_accept`). An app that asks shows that the offer holds links or programs.
+3. If the offer proved a token, the token permits this experiment. A token permits none unless its issuer named it at creation.
+
+Otherwise a link is left out of `accept` and its result is `"skipped"`, and a file with `x-exec` is saved without the bit.
+
+**An execute bit** is set before the file gets its final name, and only where the receiver may read it: owner, group and others each get execute if they have read. Nothing else of the mode travels.
+
+**A link target** is refused, and the item is `"skipped"`, if it:
+
+1. is empty, longer than effective `max_path_bytes`, or holds a control character (`0x00` to `0x1F`, `0x7F`) or `\`
+2. is absolute: starts with `/`, or with a drive such as `C:`
+3. ends with `/`, or has an empty or `.` part
+4. has a `..` part after a name. `..` may only come first, as in `../../a`
+5. has as many `..` parts as folders above the link's `path`, or more, so that it leads out of the item's top folder. A link at the top of the destination, with no folder above it, is refused whatever its target. Every target lands inside the top folder of its own item: `x/l` → `..` would name the whole destination, which held the receiver's files before, and a program that later follows links while it packs `x` would take them all
+6. has any name, folded as item paths are (§6.3), equal to the name of the receiver's place of partial files, wherever that name stands
+
+Rule 4 stops **chains**: a link in the middle of a target may point anywhere inside the destination, so a `..` after it would climb from there, not from where the text says. With `..` only at the start, the climb goes through the real folders above the link, which a receiver made through no link (§9.2). Every link a receiver makes then stays inside the top folder of its item, and so do targets that pass through other links of the offer.
+
+**Known limit.** The receiver checks a target as text. A link or junction that its person already had inside the destination is not seen: a target that passes through one leads wherever that one leads. The receiver never writes or reads through a link it makes, so this matters only to programs that later open the link. Send links only into a destination that holds no links of its own.
+
+The receiver makes the link in the folder of its `path`, which it holds as in §9.2, and never writes or reads through it. It never replaces anything: where the name is taken, the link gets another name as a file would. A link that the system refuses to make is `"not_saved"`. A target that does not exist is fine.
+
+**The sender** offers a link as `x-symlink` only when its person chose that, and only one whose target passes the rules above as it would arrive, so it never names what is outside the folder its person chose. Other links are reported to its person and not offered, as without the experiment. It never follows a link inside a chosen folder, so a link that loops cannot hold it. A file with any execute bit gets `"x-exec": true`, where `x-exec-mode` is on. If the other peer does not list the capability that an item needs, the sender stops before `offer` (§4.4).
+
+**Special files.** With or without these experiments, a sender never offers a FIFO, a socket or a device. It reports each to its person and leaves it out.
+
+**Schema and vectors.** [`x-metadata.schema.json`](schema/x-metadata.schema.json) holds the two fields; an item passes it beside the schema of v2.0. [`metadata-v2.json`](fixtures/metadata-v2.json) holds targets to take and to refuse, items that are malformed, and how the execute bit follows from a mode. `control-v2.json` holds offers with these fields that are malformed without the capability.
+
+### 11.5 Compression: `x-compress-zstd`
 
 The file sender packs a file's bytes with [Zstandard](https://www.rfc-editor.org/rfc/rfc8878), one file at a time. Text and logs take fewer bytes on the wire; files that are packed already do not change. A peer lists `x-compress-zstd` only when its person turned it on, and both lists MUST hold it before a packed stream is sent.
 
@@ -1312,7 +1367,8 @@ A receiver keeps no part of a packed stream that did not end whole, however it e
 | [`paths-v2.json`](fixtures/paths-v2.json) | Paths to take and to refuse (§6.3) |
 | [`spake2-v2.json`](fixtures/spake2-v2.json) | The experiment of §11.2: key schedule, points, codes, numbers and messages. Partly published, partly self-generated. Not part of v2.0 |
 | [`pairing-v2.json`](fixtures/pairing-v2.json) | The experiment of §11.3: its message, and scenarios of pairing, changed keys and unpairing. Not part of v2.0 |
-| [`compress-v2.json`](fixtures/compress-v2.json) | The experiment of §11.4: packed streams, a zip bomb and frames to refuse. Not part of v2.0 |
+| [`metadata-v2.json`](fixtures/metadata-v2.json) | The experiments of §11.4: link targets to take and refuse, malformed items, execute bits. Not part of v2.0 |
+| [`compress-v2.json`](fixtures/compress-v2.json) | The experiment of §11.5: packed streams, a zip bomb and frames to refuse. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

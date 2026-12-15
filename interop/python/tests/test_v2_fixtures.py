@@ -87,7 +87,9 @@ def test_not_negotiated(case):
     if case["result"] == "token_invalid":
         # Known, so that it can be answered: never as an offer without it.
         assert "auth" in parse(case["message"])
-    elif case["capability"] in ("fetch", "paged_manifest", "delivery", "bao_ranges", "pause"):
+    elif case["capability"] in (
+        "fetch", "paged_manifest", "delivery", "bao_ranges", "pause", "x-exec-mode", "x-symlink",
+    ):  # fmt: skip
         # This peer knows it, and `session` refuses it from a peer that does not.
         assert case["capability"] in messages.needs(parse(case["message"]))
     else:
@@ -280,7 +282,7 @@ def test_data_header():
 @cases(DATA["bad_headers"])
 def test_bad_data_header(case):
     if case["name"] == "a flag":
-        # Bad unless both peers list `x-compress-zstd` (§11.4), which the receiver of the
+        # Bad unless both peers list `x-compress-zstd` (§11.5), which the receiver of the
         # transfer checks: the scenario `header_a_flag`.
         assert header(bytes.fromhex(case["stream_hex"])).zstd
         return
@@ -542,7 +544,7 @@ def test_a_name_is_looked_up_only_if_the_policy_allows(policy, monkeypatch):
         dialled.extend(link.addrs)
         raise Lost
 
-    peer = SimpleNamespace(route_policy=policy, _connect=connect, _wishes=Stops)
+    peer = SimpleNamespace(route_policy=policy, _connect=connect, _wishes=Stops, metadata=set())
     asyncio.run(push(peer, link, [], text="hello"))
     assert asked == (["gone.example", "nas.example"] if looks else [])
     assert dialled == got.addrs
@@ -632,3 +634,97 @@ def test_progress_alone_does_not_keep_an_item_waiting(monkeypatch, moves):
     life = (lambda: 0) if moves else (lambda: int(clock[0] // 30))
     asyncio.run(session.stalled(items, life, lambda: 60))
     assert clock[0] == (30 * 59 + 60 if moves else 600)
+
+
+METADATA = json.loads((FOLDER / "metadata-v2.json").read_text("utf-8"))
+
+
+def test_link_targets():
+    for path, target in METADATA["targets"]["fine"]:
+        assert rules.link_target(path, target, 1024), (path, target)
+    for path, target, _ in METADATA["targets"]["refused"]:
+        assert not rules.link_target(path, target, 1024), (path, target)
+    for chain in METADATA["chains"]:
+        for path, target in chain["links"]:
+            assert rules.link_target(path, target, 1024) == (path not in chain["refused"]), path
+
+
+def test_execute_bits():
+    for sent, kept in METADATA["exec"]:
+        assert rules.executable(int(sent, 8)) == int(kept, 8)
+
+
+@cases(METADATA["malformed_items"])
+def test_malformed_metadata_items(case):
+    with pytest.raises(Malformed):
+        parse({"type": "offer", "transfer_id": "t", "items": [case["item"]]})
+
+
+@cases(METADATA["well_formed_items"])
+def test_well_formed_metadata_items(case):
+    parse({"type": "offer", "transfer_id": "t", "items": [case["item"]]})
+
+
+def test_metadata_items_need_their_capability():
+    link = {"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"}
+    runs = {"id": "2", "kind": "file", "path": "a/f", "x-exec": True}
+    for item, name in (link, "x-symlink"), (runs, "x-exec-mode"):
+        assert messages.needs(parse({"type": "offer", "transfer_id": "t", "items": [item]})) == [name]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="a junction is Windows'")
+def test_a_folder_that_leads_back_into_itself_is_left_out(tmp_path):
+    trip = tmp_path / "trip"
+    trip.mkdir()
+    (trip / "a").write_text("x")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(trip / "loop"), str(trip)], check=True, capture_output=True)
+    for keep in (), ("x-symlink", "x-exec-mode"):
+        left_out = []
+        items, _ = shared.collect([trip], keep=keep, left_out=left_out)
+        assert [i["path"] for i in items] == ["trip/a"]
+        assert left_out == [trip / "loop"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX links, pipes and modes")
+def test_what_a_sender_keeps_and_leaves_out(tmp_path, monkeypatch):
+    import socket
+
+    trip = tmp_path / "trip"
+    trip.mkdir()
+    (trip / "a").write_text("x")
+    (trip / "a").chmod(0o755)
+    for name, target in ("same", "a"), ("back", ".."), ("self", "."), ("up", "../../x"), ("abs", "/etc"), ("chain", "back/../x"):
+        os.symlink(target, trip / name)
+    os.mkfifo(trip / "fifo")
+    listener = socket.socket(socket.AF_UNIX)
+    # By a name relative to the folder: macOS takes no socket path over 104 bytes, and tmp_path is long there.
+    monkeypatch.chdir(trip)
+    listener.bind("socket")
+    try:
+        left_out = []
+        items, _ = shared.collect([trip], left_out=left_out)
+        assert [(i["path"], "x-exec" in i) for i in items] == [("trip/a", False)]
+        assert len(left_out) == 8
+        left_out = []
+        items, _ = shared.collect([trip], keep=("x-symlink", "x-exec-mode"), left_out=left_out)
+        assert {i["path"]: i.get("x-target", i.get("x-exec")) for i in items} == {
+            "trip/a": True, "trip/same": "a",
+        }  # fmt: skip
+        # `back` -> `..` would lead out of `trip`, to what the person did not choose.
+        assert sorted(p.name for p in left_out) == ["abs", "back", "chain", "fifo", "self", "socket", "up"]
+    finally:
+        listener.close()
+
+
+def test_a_folder_of_only_what_is_left_out_goes_as_an_empty_folder(tmp_path):
+    trip = tmp_path / "trip"
+    (trip / "only").mkdir(parents=True)
+    gone = trip / "only" / "gone"
+    if os.name == "nt":  # a junction: a link to a folder, not offered without x-symlink
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(gone), str(tmp_path)], check=True, capture_output=True)
+    else:
+        os.mkfifo(gone)
+    left_out = []
+    items, _ = shared.collect([trip], left_out=left_out)
+    assert [(i["path"], i["kind"]) for i in items] == [("trip/only", "dir")]
+    assert left_out == [gone]

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/x-metadata.schema.json",
+  "title": "PeerDrop v2 §11.4: the item fields of x-exec-mode and x-symlink",
+  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. An offer item must pass both. The rules of a link target compare it with the item's path: metadata-v2.json holds them.",
+  "type": "object",
+  "properties": {
+    "x-exec": {"description": "With x-exec-mode. Only on a file.", "anyOf": [{"type": "boolean"}, {"type": "null"}]},
+    "x-target": {
+      "description": "With x-symlink. The text of a link, only on an x-symlink item, which needs it.",
+      "anyOf": [{"type": "string", "minLength": 1, "maxLength": 4096}, {"type": "null"}]
+    }
+  },
+  "allOf": [
+    {
+      "if": {"required": ["x-exec"], "properties": {"x-exec": {"type": "boolean"}}},
+      "then": {"required": ["kind"], "properties": {"kind": {"const": "file"}}}
+    },
+    {
+      "if": {"required": ["kind"], "properties": {"kind": {"const": "x-symlink"}}},
+      "then": {"required": ["x-target"], "properties": {"x-target": {"type": "string"}}},
+      "else": {"not": {"required": ["x-target"], "properties": {"x-target": {"type": "string"}}}}
+    }
+  ]
+}

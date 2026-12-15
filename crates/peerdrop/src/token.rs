@@ -199,6 +199,10 @@ pub struct Token {
     /// Without an `allowed_peer`: it belongs to the first peer that proves it.
     #[serde(default)]
     pub lock_to_first_peer: bool,
+    /// The experiments of v2 §11.4, such as `x-symlink`, that an offer with
+    /// this token may apply. None unless named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub experiments: Vec<String>,
 }
 
 impl Token {
@@ -215,6 +219,7 @@ impl Token {
             max_total_bytes: None,
             allowed_peer: None,
             lock_to_first_peer: false,
+            experiments: Vec::new(),
         }
     }
 

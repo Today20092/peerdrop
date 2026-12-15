@@ -47,6 +47,11 @@ pub trait Destination: Send + Sync {
     }
     /// Makes an empty folder.
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult>;
+    /// Makes a link whose target, in `item.link`, was checked (v2 §11.4).
+    fn link(&self, item: &Item) -> BoxFuture<ItemResult> {
+        let failed = ItemResult::failed(&item.id, FailReason::NotSaved);
+        Box::pin(async { failed })
+    }
     /// Stores or shows a text.
     fn text(&self, item: &Item) -> BoxFuture<ItemResult>;
     /// Deletes what this delivery left unfinished.
@@ -399,7 +404,8 @@ pub(crate) fn acceptable(item: &Item) -> bool {
             .as_deref()
             .is_some_and(|path| path::check(path).is_ok()),
         ItemKind::Text => true,
-        ItemKind::Unknown => false,
+        // v1 has no links.
+        ItemKind::Link | ItemKind::Unknown => false,
     }
 }
 
@@ -527,7 +533,7 @@ pub(crate) struct Body<'a> {
     tail: BytesMut,
     /// Hears the length of each part that was written.
     moved: Count<'a>,
-    /// Of a packed stream (v2 §11.4).
+    /// Of a packed stream (v2 §11.5).
     unpack: Option<crate::v2::Unpack>,
 }
 
@@ -550,7 +556,7 @@ impl<'a> Body<'a> {
         }
     }
 
-    /// For a stream whose body is one zstd frame (v2 §11.4).
+    /// For a stream whose body is one zstd frame (v2 §11.5).
     pub(crate) fn unpacked(mut self, unpack: crate::v2::Unpack) -> Self {
         self.unpack = Some(unpack);
         self
@@ -591,7 +597,7 @@ impl<'a> Body<'a> {
             return self.write(held).await;
         };
         // A piece at a time, each counted before it is written: a frame that
-        // makes more than agreed stops at the first byte over (§11.4).
+        // makes more than agreed stops at the first byte over (§11.5).
         let mut used = 0;
         while let Some(piece) = unpack.next(&held, &mut used).map_err(|_| Cut::TooMuch)? {
             self.write(piece.into()).await?;

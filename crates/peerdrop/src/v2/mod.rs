@@ -47,7 +47,7 @@
 //! | `meet` | §11.2 the exchange over the control stream |
 //! | `pair` | §11.3 pairing, once both know who the other is |
 //! | `trust` | §11.3 the peers that are paired, and those that were |
-//! | `packed` | §11.4 files packed with zstd, and the limits of unpacking |
+//! | `packed` | §11.5 files packed with zstd, and the limits of unpacking |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -62,7 +62,7 @@
 //! `Node::connect_by_code` turns it on, or `Host::pairing` or `Node::pair` for
 //! pairing (§11.3). Its cryptography has had no outside review.
 //!
-//! Packed streams (§11.4) are an experiment too, off unless
+//! Packed streams (§11.5) are an experiment too, off unless
 //! `NodeOptions::compress` turns them on.
 
 mod accept;
@@ -145,7 +145,7 @@ pub use route::see_paths_as;
 pub use route::{Direct, PathKind, Permissions, RoutePolicy, Services};
 pub use source::from_text;
 #[cfg(not(target_family = "wasm"))]
-pub use source::{from_paths, from_reader};
+pub use source::{from_paths, from_paths_keeping, from_reader};
 pub use status::{DeliveryCheck, DeliveryStatus, StatusItem};
 pub use token::{Direction, Proof, token_id};
 pub use trust::{PairAs, PairedPeer, Trust};

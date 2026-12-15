@@ -791,7 +791,7 @@ struct Way<'a> {
     skip: control::Cancel,
     meter: &'a Meter,
     board: &'a Board,
-    /// Both peers listed `x-compress-zstd` (§11.4).
+    /// Both peers listed `x-compress-zstd` (§11.5).
     packs: bool,
 }
 
@@ -822,7 +822,7 @@ async fn send_file(
         };
         let offset = start.as_ref().map_or(0, |start| start.offset);
         let body_len = item.size.map(|size| size - offset);
-        // Its start tells whether it shrinks, and is sent first (§11.4).
+        // Its start tells whether it shrinks, and is sent first (§11.5).
         let mut first = bytes::BytesMut::new();
         let mut start = start;
         let mut pack = None;
@@ -937,7 +937,7 @@ async fn read_up_to(
 }
 
 /// `first` is the start of the file, read already. With `pack`, the stream
-/// carries one zstd frame of the file in place of its bytes (§11.4).
+/// carries one zstd frame of the file in place of its bytes (§11.5).
 async fn send_body(
     out: &mut SendStream,
     size: Option<u64>,
