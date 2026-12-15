@@ -3,7 +3,9 @@
 import asyncio
 import errno
 import os
+from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from blake3 import blake3
@@ -96,6 +98,21 @@ def what_is_here(items, known, before) -> tuple[dict, dict] | None:
         else:
             return None
     return settled, prove
+
+
+@dataclass(frozen=True)
+class Answering:
+    """What stays the same while one offer is answered. `prove`: the digests of files that an
+    earlier attempt saved and that the sender must show to be the same. `settled`: results that
+    stand. `spend` runs before `accept` leaves, and `over` ends it."""
+
+    offer: dict
+    root: Path
+    delivery: str
+    settled: dict
+    prove: dict
+    spend: Callable
+    over: asyncio.Event
 
 
 def delivery_status(peer, from_id, delivery, limits) -> list[dict]:
@@ -464,11 +481,12 @@ class Serving:
         settled, prove = here
         take = [i for i in take if i["id"] not in settled | prove]
         stop = peer._stop(token)
+        answering = Answering(offer, root, delivery, settled, prove, spend, stop)
         if not take:  # nobody is asked about a proof: it brings nothing
             if not prove:
                 await self._tell(offer, settled)
                 return None
-            return await self._receive(offer, [], root, delivery, None, settled, prove, spend, stop)
+            return await self._receive(answering, [], None)
         shown = offer
         if self.previews_of and self.negotiated.has(capability.X_PREVIEW):
             try:
@@ -496,7 +514,7 @@ class Serving:
             if not take:
                 return "user_declined"
         first = None if known else (place, marks, snapshot)
-        return await self._receive(offer, take, root, delivery, first, settled, prove, spend, stop)
+        return await self._receive(answering, take, first)
 
     async def _cancelled(self, offer):
         """Returns once the sender cancels the open offer."""
@@ -524,13 +542,11 @@ class Serving:
             _, stream = await self.streams.next()
             await stop(stream)
 
-    async def _receive(
-        self, offer, take, root, delivery, first, settled, prove, spend, over
-    ) -> str | None:
-        """Takes the items of `take`. `prove`: the digests of files that an earlier attempt saved
-        and that the sender must show to be the same. `settled`: results that stand. `first`: what to
-        remember of a delivery that is new.
-        `spend` runs before `accept` leaves, and `over` ends it."""
+    async def _receive(self, answering, take, first) -> str | None:
+        """Takes the items of `take`. `first`: what to remember of a delivery that is new."""
+        a = answering
+        offer, root, delivery, settled, prove = a.offer, a.root, a.delivery, a.settled, a.prove
+        spend, over = a.spend, a.over
         peer, transfer = self.peer, offer["transfer_id"]
         self.offered = {i["id"] for i in offer["items"]}
         wishes, seen, can_pause = self.wishes or peer._wishes(), 0, self.control.has("pause")

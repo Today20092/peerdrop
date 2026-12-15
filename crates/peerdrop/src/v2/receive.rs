@@ -279,9 +279,13 @@ impl<'a> Run<'a> {
         let total = total.sum::<Option<u64>>();
         let total = total.map(|total| total + fetches.missing());
         let meter = Meter::new(self.events.clone(), total.filter(|t| *t > 0));
-        let taken: HashMap<_, _> = self.take.iter().map(|i| (i.id.as_str(), i)).collect();
         let offered = super::pause::offered(self.offer);
         let stops = Canceller::default();
+        let mut settle = Settle {
+            taken: self.take.iter().map(|i| (i.id.as_str(), i)).collect(),
+            stops: &stops,
+            results,
+        };
         let can_pause = self.negotiated.has(capability::PAUSE);
         let hashed = waiting.values().filter(|plan| plan.offset > 0);
         let mut told = Told::of(hashed.map(|plan| (plan.item.id.clone(), Some(plan.offset))));
@@ -369,7 +373,7 @@ impl<'a> Run<'a> {
                 Some(ended) = jobs.next() => {
                     turns += 1;
                     board.ended(&ended.id);
-                    match self.note(ended, &taken, &stops, results).await {
+                    match self.note(ended, &mut settle).await {
                         Ok(()) => continue,
                         Err(error) => Stop::Lost(error),
                     }
@@ -391,7 +395,7 @@ impl<'a> Run<'a> {
                         },
                     };
                     board.ended(&ended.id);
-                    match self.note(ended, &taken, &stops, results).await {
+                    match self.note(ended, &mut settle).await {
                         Ok(()) => continue,
                         Err(error) => Stop::Lost(error),
                     }
@@ -402,7 +406,7 @@ impl<'a> Run<'a> {
                         continue;
                     }
                     Ok(stop) => match control::Stop::heard(stop, &self.offer.transfer_id, &offered) {
-                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches), &taken, &stops, results).await {
+                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches), &mut settle).await {
                             Ok(None) => continue,
                             Ok(Some(stop)) => stop,
                             Err(error) => Stop::Lost(error),
@@ -423,7 +427,7 @@ impl<'a> Run<'a> {
                         let saying = n0_future::time::timeout(LAST_WORD, saying).await;
                         said = saying.map(drop).map_err(|_| Error::Timeout);
                     }
-                    match self.halt(stop, (&mut waiting, &mut fetches), &taken, &stops, results).await {
+                    match self.halt(stop, (&mut waiting, &mut fetches), &mut settle).await {
                         Err(error) => Stop::Lost(error),
                         Ok(Some(Stop::Paused)) if !can_pause => Stop::Left,
                         Ok(Some(stop)) => stop,
@@ -465,21 +469,15 @@ impl<'a> Run<'a> {
 
     /// Remembers how a file ended. One that can't be remembered is not told
     /// either (§9.3).
-    async fn note(
-        &mut self,
-        ended: Ended,
-        taken: &HashMap<&str, &Item>,
-        stops: &Canceller,
-        results: &mut HashMap<String, ItemResult>,
-    ) -> Result<(), Error> {
+    async fn note(&mut self, ended: Ended, settle: &mut Settle<'_, 'a>) -> Result<(), Error> {
         let Some(result) = ended.result else {
-            return self.halted(&ended.id, taken, stops, results).await;
+            return self.halted(&ended.id, settle).await;
         };
         let noted = match &ended.digest {
             Some(digest) => self.journal.note_file(&result, digest),
             None => self.journal.note(&result),
         };
-        results.insert(ended.id, result);
+        settle.results.insert(ended.id, result);
         Ok(noted?)
     }
 
@@ -488,9 +486,7 @@ impl<'a> Run<'a> {
         &mut self,
         stop: control::Stop,
         (waiting, fetches): (&mut HashMap<String, Plan<'a>>, &mut Fetches<'a>),
-        taken: &HashMap<&str, &Item>,
-        stops: &Canceller,
-        results: &mut HashMap<String, ItemResult>,
+        settle: &mut Settle<'_, 'a>,
     ) -> Result<Option<Stop>, Error> {
         let Some(ids) = stop.items.clone() else {
             return Ok(Some(match stop.halt {
@@ -499,32 +495,29 @@ impl<'a> Run<'a> {
             }));
         };
         // A running one ends itself, unless it is being given its name.
-        stops.stop(stop);
+        settle.stops.stop(stop);
         for id in &ids {
-            let paused = results.get(id).is_some_and(|r| r.status == Status::Paused);
+            let paused = settle
+                .results
+                .get(id)
+                .is_some_and(|r| r.status == Status::Paused);
             if waiting.remove(id).is_some() || fetches.halt(id) || paused {
-                self.halted(id, taken, stops, results).await?;
+                self.halted(id, settle).await?;
             }
         }
         Ok(None)
     }
 
     /// Settles an item that was stopped by name, and runs no more.
-    async fn halted(
-        &mut self,
-        id: &str,
-        taken: &HashMap<&str, &Item>,
-        stops: &Canceller,
-        results: &mut HashMap<String, ItemResult>,
-    ) -> Result<(), Error> {
-        let status = match stops.halt_by_name(id) {
+    async fn halted(&mut self, id: &str, settle: &mut Settle<'_, 'a>) -> Result<(), Error> {
+        let status = match settle.stops.halt_by_name(id) {
             Some(Halt::Cancel) => Status::Cancelled,
             Some(Halt::Pause(_)) => Status::Paused,
             // All of it was stopped, and that decides.
             None => return Ok(()),
         };
         // A file that only has to be proved is saved, and stays.
-        let taken = taken.get(id);
+        let taken = settle.taken.get(id);
         if let (Status::Cancelled, Some(item), Some(to)) = (status, taken, self.destination) {
             // `open` from 0 throws away what is there.
             if to.partial(item).await.is_some()
@@ -534,9 +527,18 @@ impl<'a> Run<'a> {
             }
             self.journal.drop_item(id)?;
         }
-        results.insert(id.to_owned(), ItemResult::new(id, status));
+        settle
+            .results
+            .insert(id.to_owned(), ItemResult::new(id, status));
         Ok(())
     }
+}
+
+/// What `files` needs to settle an item that ended or was stopped.
+struct Settle<'s, 'a> {
+    taken: HashMap<&'a str, &'a Item>,
+    stops: &'s Canceller,
+    results: &'s mut HashMap<String, ItemResult>,
 }
 
 /// How one file's stream ended.
