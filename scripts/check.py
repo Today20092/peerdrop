@@ -118,7 +118,7 @@ def rust(args):
         runner = f"CARGO_TARGET_{platform.machine().replace('arm64', 'aarch64').upper()}_APPLE_DARWIN_RUNNER"
         ok &= cargo("rust multicast test", *nextest, "-E", MULTICAST, env=quick | {runner: "sudo -n -E"})
     # nextest cannot run the benchmarks, which have no test harness.
-    ok &= cargo("benchmarks", "test", "--locked", "-p", "peerdrop", "--bench", "recovery", "--bench", "paging", "--bench", "ttfb", "--bench", "soak", "--bench", "many")
+    ok &= cargo("benchmarks", "test", "--locked", "-p", "peerdrop", "--bench", "recovery", "--bench", "paging", "--bench", "ttfb", "--bench", "soak", "--bench", "many", "--bench", "compress")
     if not args.no_live and cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share"):
         target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
         peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")

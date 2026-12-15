@@ -563,6 +563,7 @@ impl Network {
                     .map_err(invalid)?,
                 authorities,
             },
+            compress: false,
         };
         options.check().map_err(invalid)?;
         Ok(options)

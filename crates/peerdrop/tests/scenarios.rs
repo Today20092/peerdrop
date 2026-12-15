@@ -482,10 +482,9 @@ impl Script {
             "closed" if with.is_number() => {
                 let closed = self.wires[on].conn.closed();
                 let closed = tokio::time::timeout(SOON * 2, closed).await;
-                let iroh::endpoint::ConnectionError::ApplicationClosed(closed) =
-                    closed.expect(&self.at)
-                else {
-                    panic!("the connection was lost at {}", self.at);
+                let closed = closed.expect(&self.at);
+                let iroh::endpoint::ConnectionError::ApplicationClosed(closed) = closed else {
+                    panic!("the connection was lost at {}: {closed:?}", self.at);
                 };
                 let code = closed.error_code.into_inner();
                 assert_eq!(code, with.as_u64().unwrap(), "{}", self.at);

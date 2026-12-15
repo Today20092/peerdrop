@@ -67,11 +67,11 @@ def stuck(monkeypatch):
     """The names of files of which only the first 60,000 bytes leave."""
     names, body = set(), send.Sending._send_body
 
-    async def some(self, stream, source, hasher, size):
+    async def some(self, stream, source, hasher, size, *packing):
         if getattr(source, "name", None) and Path(source.name).name in names:
             await stream.write_all(source.read(60_000))
             await asyncio.Event().wait()
-        return await body(self, stream, source, hasher, size)
+        return await body(self, stream, source, hasher, size, *packing)
 
     monkeypatch.setattr(send.Sending, "_send_body", some)
     return names

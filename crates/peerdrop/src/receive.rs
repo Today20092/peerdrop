@@ -541,6 +541,8 @@ pub(crate) struct Body<'a> {
     tail: BytesMut,
     /// Hears the length of each part that was written.
     moved: Count<'a>,
+    /// Of a packed stream (v2 §11.6).
+    unpack: Option<crate::v2::Unpack>,
 }
 
 impl<'a> Body<'a> {
@@ -558,7 +560,14 @@ impl<'a> Body<'a> {
             written: 0,
             tail: BytesMut::new(),
             moved,
+            unpack: None,
         }
+    }
+
+    /// For a stream whose body is one zstd frame (v2 §11.6).
+    pub(crate) fn unpacked(mut self, unpack: crate::v2::Unpack) -> Self {
+        self.unpack = Some(unpack);
+        self
     }
 
     /// Writes everything but the trailer, and returns the digest once it
@@ -576,7 +585,8 @@ impl<'a> Body<'a> {
             self.take(&buf[..len]).await?;
         }
         let whole = self.expected.is_none_or(|len| len == self.written);
-        if self.tail.len() != TRAILER || !whole {
+        let ended = self.unpack.as_ref().is_none_or(crate::v2::Unpack::done);
+        if self.tail.len() != TRAILER || !whole || !ended {
             return Err(Cut::Short);
         }
         let digest = self.hasher.finalize();
@@ -591,7 +601,17 @@ impl<'a> Body<'a> {
         self.tail.extend_from_slice(chunk);
         let over = self.tail.len().saturating_sub(TRAILER);
         let held = self.tail.split_to(over).freeze();
-        self.write(held).await
+        let Some(mut unpack) = self.unpack.take() else {
+            return self.write(held).await;
+        };
+        // A piece at a time, each counted before it is written: a frame that
+        // makes more than agreed stops at the first byte over (§11.6).
+        let mut used = 0;
+        while let Some(piece) = unpack.next(&held, &mut used).map_err(|_| Cut::TooMuch)? {
+            self.write(piece.into()).await?;
+        }
+        self.unpack = Some(unpack);
+        Ok(())
     }
 
     async fn write(&mut self, bytes: Bytes) -> Result<(), Cut> {
