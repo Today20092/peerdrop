@@ -37,7 +37,14 @@ async fn refusals_hold_nothing(most: usize, refuse: impl AsyncFn()) {
     for _ in 0..REFUSALS {
         refuse().await;
     }
-    let grown = allocated().saturating_sub(memory);
+    // A closed connection lingers a moment while it drains (on GitHub's Linux
+    // 20 refusals still held 1.8 MB right after): what leaks never goes.
+    let settled = std::time::Instant::now() + Duration::from_secs(5);
+    let mut grown = allocated().saturating_sub(memory);
+    while grown >= most && std::time::Instant::now() < settled {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        grown = allocated().saturating_sub(memory);
+    }
     assert!(grown < most, "{grown} bytes more after {REFUSALS} refusals");
     let more = handles().saturating_sub(open);
     assert!(
