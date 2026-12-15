@@ -314,6 +314,7 @@ def test_strangers_from_elsewhere_stay_out(tmp_path, monkeypatch):
         host.peer.contacts_only = False
         host.peer.trust.pin(paired.peer.id, [], "paired")
         secret = host.peer.issue("push", host.home / "in" / "by-token")
+        local_kind = route.kind
         monkeypatch.setattr(route, "kind", lambda *_: "other_direct")
         monkeypatch.setattr(peer_module, "LOCAL_PATH", 0.5)
 
@@ -328,7 +329,8 @@ def test_strangers_from_elsewhere_stay_out(tmp_path, monkeypatch):
         assert (await stranger.peer.push(host.link, [], text="hi"))["declined"] == "unauthorized"
         assert await probe(stranger.peer, host.link) is None
         assert len(host.asked) == asked
-        monkeypatch.undo()
+        # Keep the shared fixture that recognizes this computer's other interfaces.
+        monkeypatch.setattr(route, "kind", local_kind)
         assert await ends(stranger, host.link) == "saved"
         for device in (host, paired, holder, stranger):
             await device.stop()

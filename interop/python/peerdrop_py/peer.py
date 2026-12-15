@@ -447,6 +447,10 @@ class Peer:
     def issue(self, grant: str, target: Path, text=None, max_uses=None, expires_at=None, *,
               max_total_bytes=None, peer=None, first_peer=False):
         """A link with a token. One without limits stays the same over a restart."""
+        if peer is not None and first_peer:
+            raise ValueError("choose a named peer or the first peer")
+        if max_total_bytes is not None and (type(max_total_bytes) is not int or max_total_bytes < 0):
+            raise ValueError("the byte budget must be a nonnegative integer")
         token = {"grant": grant, "target": str(Path(target).resolve()), "text": text,
                  "max_uses": max_uses, "expires_at": expires_at}  # fmt: skip
         if max_total_bytes is not None or peer is not None or first_peer:

@@ -381,7 +381,8 @@ for name, request in [
     ("for_an_item_never_offered", more([0, 1], item_id="nope")),
     ("for_another_transfer", more([0, 1], transfer_id="t9")),
 ]:
-    initiator(f"a_range_request_{name}", "§7.4", offer_ranges(), LAST, get(BIG, range=[18, 19]), request, BROKEN, report("unconfirmed", "big"))
+    # Only the last group left the sender before the interruption (§6.8).
+    initiator(f"a_range_request_{name}", "§7.4", offer_ranges(), LAST, get(BIG, range=[18, 19]), request, BROKEN, BIG_NO)
 initiator("a_range_request_for_a_file_that_goes_whole", "§7.4", offer_ranges(), yes(), get(BIG), more([0, 1]), BROKEN, report("unconfirmed", "big"))
 initiator("a_range_request_nobody_agreed_on", "§4.3", start(hello(["x-preview"])), offered(), yes(), get(), more([0, 1]), BROKEN, report("unconfirmed"))
 initiator("a_range_request_before_the_answer", "§7.4", offer_ranges(), more([0, 1]), BROKEN, BIG_NO)

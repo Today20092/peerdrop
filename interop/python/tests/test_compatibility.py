@@ -19,6 +19,18 @@ def test_a_published_report_is_whole_and_holds_nothing_private(name):
     assert not PRIVATE.search(json.dumps(report))
 
 
+@pytest.mark.parametrize("mode", ["durable", "handed_off"])
+def test_browser_evidence_is_scoped_and_uses_the_same_contract(mode):
+    report = json.loads((OUT / f"browser-{mode}.json").read_text("utf-8"))
+    Draft202012Validator(REPORT).validate(report)
+    assert report["role"] == "browser-peer" and report["peer"]["storage"] == mode
+    assert report["verdict"] == "partial" and not report["rules"]
+    assert report["checks"] and all(check["status"] == "pass" for check in report["checks"])
+    assert all(report["kit"] == native["kit"] for native in stored().values())
+    report["kit"]["contract_blake3"] = ""
+    assert not PRIVATE.search(json.dumps(report))
+
+
 def test_the_page_says_what_the_reports_say():
     page = (OUT / "README.md").read_text("utf-8")
     assert page == readme(stored())
