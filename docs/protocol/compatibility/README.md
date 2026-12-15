@@ -11,8 +11,8 @@ These reports show what three version 2 peers of this repository do when the [ve
 The [web page](../../../interop/web/README.md) has two **partial** reports from Chromium 159.0.8154.6 on Windows.
 All 12 selected [durable storage checks](browser-durable.json) and all 8 [download checks](browser-handed_off.json) passed.
 Only the durable run covers recovery after a crash. Neither run establishes full browser conformance.
-To repeat them, build the page and relay as described in the [browser tests](../../../interop/python/browser/test_browser.py),
-then run `uv run --frozen pytest browser -k test_the_kit_finds_nothing_wrong` from `interop/python`.
+The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py), and the [browser tests](../../../interop/python/browser/test_browser.py) run the same ones.
+A rule that a partial report did not observe is **incomplete** in a [comparison](#compare-a-change-with-its-base), never a pass.
 The command below refreshes only the four native reports. Check the browser reports against the same contract before publishing.
 
 The archived clean-room peer accepts both forms of progress together in both roles.
@@ -64,6 +64,33 @@ Any other difference is a change in a peer, the kit or the contract, or a check 
 **Known:** `scenario.a_sender_that_tells_nothing_new_gets_none` failed for the command in two full runs on 2026-12-15, while another build ran on the same computer. It passed in each of four runs alone, and the published run has it as passed. The cause is not found yet.
 
 Each JSON file has the [format of the kit's report](../schema/conformance-report-v1.schema.json). Two things are different from what the kit prints. The time of each check is left out. A failed check does not repeat what the peer said, because that text can hold paths or ids, and `next_command` shows it to you.
+
+## Compare a change with its base
+
+Every pull request runs the `compatibility` job of [the check workflow](../../../.github/workflows/check.yml).
+It makes the reports of the change and of the base revision, both with Chromium, and compares them with [compare.py](../../../interop/python/compare.py).
+The job fails, which is the alert, when any of these happens:
+
+- A rule or a check passed in the base, and in the change it does not pass. Missing, `unsupported`, `incomplete` and by hand are not passes.
+- A rule or a check fails in the change and did not fail in the base, a new check included.
+- A report of the base has none in the change, by its name and role.
+
+The job's summary page lists, for each report, the commit, the contract digest and the verdict of both sides.
+Then it lists the alerts, the missing reports, every changed rule and check, and the rules that only a person can check.
+What got better is listed too, without an alert.
+The artifact `compatibility` holds the same as JSON (`compatibility.json`) and both sides' reports. They hold no paths, addresses, tokens or peer ids.
+If the base revision cannot make reports yet, the job compares the reports published in it, and warns. Each report still names its own commit.
+
+To make a comparison yourself, from clean checkouts of the base and of the change:
+
+```sh
+uv run --frozen --project interop/python python interop/python/compatibility.py --out ../reports-base --browser   # in the base
+uv run --frozen --project interop/python python interop/python/compatibility.py --out ../reports-change --browser # in the change
+uv run --frozen --project interop/python python interop/python/compare.py ../reports-base ../reports-change --evidence evidence.json --summary summary.md
+```
+
+`--browser` builds the web page, which needs what [scripts/check.py](../../../scripts/check.py) needs for it. Leave it out to compare the native reports only; browser reports in the base folder then count as missing.
+To compare a change with what is published, give `docs/protocol/compatibility` as the base folder. The exit code is 0 when nothing got worse, 1 for an alert and 2 when a report is not one.
 
 <!-- The rest is made by interop/python/compatibility.py. -->
 
