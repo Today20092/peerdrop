@@ -47,6 +47,7 @@
 //! | `meet` | §11.2 the exchange over the control stream |
 //! | `pair` | §11.3 pairing, once both know who the other is |
 //! | `trust` | §11.3 the peers that are paired, and those that were |
+//! | `preview` | §11.5 previews: messages and the header rules of a picture |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -87,6 +88,7 @@ mod pake;
 mod pause;
 mod persistent;
 mod pieces;
+pub mod preview;
 mod profile;
 mod progress;
 mod pull;
@@ -127,6 +129,7 @@ pub use outboards::Outboards;
 pub use paging::{Gathered, Paging};
 pub use pair::{Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
+pub use preview::{PreviewData, PreviewRequest};
 pub use persistent::{Persistent, transport};
 pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};

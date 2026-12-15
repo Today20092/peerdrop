@@ -34,6 +34,9 @@ pub const X_SHORT_CODE: &str = "x-short-code";
 /// Pairing (§11.3), as much of an experiment.
 pub const X_PAKE_PAIR: &str = "x-pake-pair";
 
+/// Previews (§11.5), off unless a person turns it on.
+pub const X_PREVIEW: &str = "x-preview";
+
 /// What this peer lists in its `hello`.
 pub(crate) fn ours() -> Vec<String> {
     let implemented = REGISTRY.iter().filter(|(_, implemented)| *implemented);

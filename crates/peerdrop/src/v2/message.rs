@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize};
 use super::frame::code;
 use super::{
     Accept, Cancel, Complete, Decline, DeliveryCheck, DeliveryStatus, Fetch, Hello, Offer, Pair,
-    PakeConfirm, PakeShare, Pause, Profile, Progress, RangeRequest, capability,
+    PakeConfirm, PakeShare, Pause, PreviewData, PreviewRequest, Profile, Progress, RangeRequest,
+    capability,
 };
 use crate::wire::{MAX_INTEGER, valid_id};
 
@@ -38,6 +39,11 @@ pub enum Message {
     /// Only in a pairing (§11.3).
     #[serde(rename = "x-pair")]
     Pair(Pair),
+    /// Only with `x-preview`, in a fetch (§11.5).
+    #[serde(rename = "x-preview_request")]
+    PreviewRequest(PreviewRequest),
+    #[serde(rename = "x-preview_data")]
+    PreviewData(PreviewData),
 }
 
 /// The receiver holds the first `next_item` items of a paged offer (§6.5).
@@ -77,7 +83,11 @@ impl Message {
     pub(crate) fn is_list(&self) -> bool {
         matches!(
             self,
-            Self::Offer(_) | Self::Accept(_) | Self::Complete(_) | Self::DeliveryStatus(_)
+            Self::Offer(_)
+                | Self::Accept(_)
+                | Self::Complete(_)
+                | Self::DeliveryStatus(_)
+                | Self::PreviewData(_)
         )
     }
 
@@ -121,6 +131,10 @@ impl Message {
             (capability::DELIVERY, delivery),
             (capability::BAO_RANGES, ranges),
             (capability::PAUSE, pause),
+            (
+                capability::X_PREVIEW,
+                matches!(self, Self::PreviewRequest(_) | Self::PreviewData(_)),
+            ),
         ];
         let needs = needs.iter().filter(|(_, needed)| *needed);
         needs.map(|(name, _)| *name).collect()
@@ -147,6 +161,8 @@ impl Message {
             Self::PakeShare(share) => share.valid(),
             Self::PakeConfirm(confirm) => confirm.valid(),
             Self::Pair(pair) => pair.valid(),
+            Self::PreviewRequest(request) => request.valid(),
+            Self::PreviewData(data) => data.valid(),
         }
     }
 }
