@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import pytest
+from compatibility import BROWSER
 from iroh import iroh_ffi as iroh
 from peerdrop_kit.browser import TEST_MODE, WebPeer, serve
 from peerdrop_kit.checks import CAPABILITIES, TRANSFER, file, hear, meet, offer, say, stream
@@ -744,9 +745,7 @@ def test_settings_in_the_address_work_only_in_test_mode(kind, site, tmp_path):
 @pytest.mark.parametrize("storage", ("durable", "handed_off"))
 def test_the_kit_finds_nothing_wrong(storage, site, relay):
     """A few of its checks. `kit.py --role browser-peer` runs them all, in half an hour."""
-    only = ["storage.*", "scenario.a_file_arrives", "scenario.a_file_is_sent", "scenario.received_is_not_called_saved"]
-    only += ["scenario.a_declined_hello", "scenario.empty_files_and_folders_arrive", "scenario.transfers_run_side_by_side"]
-    only += ["recovery.*", "scenario.a_sender_cancels", "scenario.each_transfer_has_its_own_receipt"] if storage == "durable" else []
+    only = BROWSER[f"browser-{storage}"][1]  # the same as the published reports
     here = Path(__file__).resolve().parents[1]
     adapter = ["python", here / "adapters/browser_peer.py", site, *(["--downloads"] if storage == "handed_off" else [])]
     command = [sys.executable, here / "kit.py", "--role", "browser-peer", "--relay", relay, "--jobs", "1"]
