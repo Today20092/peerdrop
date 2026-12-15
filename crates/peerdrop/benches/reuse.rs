@@ -150,7 +150,9 @@ fn noise(len: usize, seed: u8) -> Vec<u8> {
 fn edited(old: &[u8], len: usize) -> Vec<u8> {
     let mut new = old.to_vec();
     let from = (old.len() - len) / 2;
-    new[from..from + len].iter_mut().for_each(|byte| *byte ^= 0x5a);
+    new[from..from + len]
+        .iter_mut()
+        .for_each(|byte| *byte ^= 0x5a);
     new
 }
 
@@ -178,7 +180,12 @@ async fn round(work: &Path, round: usize, mib: usize) {
 
     // Without reuse, each one goes whole: the control.
     let control = receiver(&work.join("control"), false).await;
-    line(round, "full", mib, give(&a, &control, &v1, "v1", Some(&outboards)).await);
+    line(
+        round,
+        "full",
+        mib,
+        give(&a, &control, &v1, "v1", Some(&outboards)).await,
+    );
     for (name, len) in edits {
         let new = write(name, &edited(&old, len));
         let took = give(&a, &control, &new, name, Some(&outboards)).await;
@@ -189,17 +196,37 @@ async fn round(work: &Path, round: usize, mib: usize) {
     std::fs::remove_dir_all(work.join("control")).unwrap();
 
     let to = receiver(&work.join("reuse"), true).await;
-    line(round, "first", mib, give(&a, &to, &v1, "v1", Some(&outboards)).await);
+    line(
+        round,
+        "first",
+        mib,
+        give(&a, &to, &v1, "v1", Some(&outboards)).await,
+    );
     let same = give(&a, &to, &v1, "v1-again", Some(&outboards)).await;
     line(round, "same", mib, same);
     // Without its digest a file can only go whole, so the copy is proved in mode 0.
-    line(round, "same-mode0", mib, give(&a, &to, &v1, "v1-mode0", None).await);
+    line(
+        round,
+        "same-mode0",
+        mib,
+        give(&a, &to, &v1, "v1-mode0", None).await,
+    );
     for (name, _) in edits {
         let new = files.join(name);
-        line(round, &format!("edit-{name}"), mib, give(&a, &to, &new, name, Some(&outboards)).await);
+        line(
+            round,
+            &format!("edit-{name}"),
+            mib,
+            give(&a, &to, &new, name, Some(&outboards)).await,
+        );
     }
     // Another peer: the copy of `a` here is not its to reuse.
-    line(round, "other-peer", mib, give(&b, &to, &v1, "v1", Some(&outboards)).await);
+    line(
+        round,
+        "other-peer",
+        mib,
+        give(&b, &to, &v1, "v1", Some(&outboards)).await,
+    );
     to.serving.abort();
     to.node.close().await;
     a.close().await;

@@ -194,7 +194,10 @@ impl<'a> Fetches<'a> {
             }
             Some(old) if old.outboard && old.len > 0 => {
                 if old.len >= size {
-                    (missing(&*old.file, claim, (0, all), hashed, false).await.0, vec![])
+                    (
+                        missing(&*old.file, claim, (0, all), hashed, false).await.0,
+                        vec![],
+                    )
                 } else {
                     let there = old.len / GROUP;
                     (vec![(there, all)], vec![(0, there)])

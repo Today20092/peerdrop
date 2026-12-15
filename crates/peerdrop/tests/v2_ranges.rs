@@ -20,8 +20,8 @@ use peerdrop::v2::tree::Builder;
 use peerdrop::v2::{self, Outboards};
 use peerdrop::wire::FailReason;
 use peerdrop::{
-    Canceller, FolderOptions, Node, Outgoing, PartReader, SendEnd, SendOptions, SendReport, Source, SourceReader,
-    Stored,
+    Canceller, FolderOptions, Node, Outgoing, PartReader, SendEnd, SendOptions, SendReport, Source,
+    SourceReader, Stored,
 };
 
 const MIB: usize = 1 << 20;
@@ -423,10 +423,18 @@ async fn the_same_file_again_costs_one_group() {
     let (receiver, sender) = (reusing().await, node(key()).await);
     assert_eq!(again(&receiver, &sender, &file, "a").await, all(&file));
     // The last group shows that the size is right (§7.5).
-    assert_eq!(again(&receiver, &sender, &file, "b").await, [8 * MIB as u64 / GROUP]);
+    assert_eq!(
+        again(&receiver, &sender, &file, "b").await,
+        [8 * MIB as u64 / GROUP]
+    );
     let names = receiver.names();
     assert_eq!(names.len(), 2, "{names:?}");
-    assert!(receiver.files().iter().all(|(_, bytes)| *bytes == file.bytes));
+    assert!(
+        receiver
+            .files()
+            .iter()
+            .all(|(_, bytes)| *bytes == file.bytes)
+    );
 }
 
 #[tokio::test]
@@ -434,7 +442,9 @@ async fn an_edited_file_sends_what_changed() {
     let old = Memory::new(noise(32 * MIB));
     let mut bytes = old.bytes.clone();
     let changed = 10 * MIB..11 * MIB;
-    bytes[changed.clone()].iter_mut().for_each(|byte| *byte ^= 0x5a);
+    bytes[changed.clone()]
+        .iter_mut()
+        .for_each(|byte| *byte ^= 0x5a);
     let new = Memory::new(bytes);
     let (receiver, sender) = (reusing().await, node(key()).await);
     again(&receiver, &sender, &old, "a").await;

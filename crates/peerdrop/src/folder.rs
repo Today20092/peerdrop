@@ -347,7 +347,10 @@ impl Delivery {
     /// The names of `path` on this system, short enough for this place.
     fn names(&self, path: &str, file: bool) -> io::Result<Vec<String>> {
         let parts = local_parts(path).map_err(io::Error::other)?;
-        if parts.first().is_some_and(|part| [PARTIALS, REUSE].contains(&&*fold(part))) {
+        if parts
+            .first()
+            .is_some_and(|part| [PARTIALS, REUSE].contains(&&*fold(part)))
+        {
             return Err(io::Error::other("the folder of unfinished files"));
         }
         fit(&self.root.to_string_lossy(), parts, file)
@@ -1007,7 +1010,10 @@ fn prune(dir: &Dir, root: &Path) {
     let _folders = lock(&FOLDERS);
     let now = SystemTime::now();
     if let Ok(notes) = dir.enter(REUSE, false) {
-        let names = fs::read_dir(root.join(REUSE)).into_iter().flatten().flatten();
+        let names = fs::read_dir(root.join(REUSE))
+            .into_iter()
+            .flatten()
+            .flatten();
         for note in names {
             let age = fs::metadata(note.path()).and_then(|m| m.modified()).ok();
             let old = age.and_then(|at| now.duration_since(at).ok()) > Some(REUSE_FOR);

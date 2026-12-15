@@ -146,7 +146,9 @@ pub(super) async fn missing(
         if walk.take(&bytes).is_ok() {
             continue;
         }
-        let node = walk.node().filter(|_| reuse && matches!(part, Part::Pair(_)));
+        let node = walk
+            .node()
+            .filter(|_| reuse && matches!(part, Part::Pair(_)));
         let Some((start, end)) = walk.skip() else {
             break;
         };
