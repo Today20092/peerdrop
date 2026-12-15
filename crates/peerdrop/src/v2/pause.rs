@@ -48,17 +48,27 @@ const AROUND: usize = 256;
 /// Of one id in the list: 64, its quotes and a comma.
 const EACH: usize = 67;
 
+/// The ids of what `offer` has, made once for each transfer: the other peer
+/// may send a `pause` or `cancel` for ever.
+pub(super) fn offered(offer: &Offer) -> HashSet<String> {
+    offer.items.iter().map(|i| i.id.clone()).collect()
+}
+
 impl Stop {
-    /// What the other peer sent, if it names only what `offer` has.
-    pub(super) fn heard(message: Message, offer: &Offer) -> Result<Self, Error> {
+    /// What the other peer sent about transfer `transfer_id`, if it names only
+    /// what was `offered`.
+    pub(super) fn heard(
+        message: Message,
+        transfer_id: &str,
+        offered: &HashSet<String>,
+    ) -> Result<Self, Error> {
         let (id, halt, items) = match message {
             Message::Pause(p) => (p.transfer_id, Halt::Pause(p.reason), p.item_ids),
             Message::Cancel(c) => (c.transfer_id, Halt::Cancel, c.item_ids),
             _ => return Err(Error::Unexpected),
         };
-        let offered: HashSet<_> = offer.items.iter().map(|i| i.id.as_str()).collect();
-        let known = |ids: &Vec<String>| ids.iter().all(|id| offered.contains(id.as_str()));
-        if id != offer.transfer_id || !items.as_ref().is_none_or(known) {
+        let known = |ids: &Vec<String>| ids.iter().all(|id| offered.contains(id));
+        if id != transfer_id || !items.as_ref().is_none_or(known) {
             return Err(Error::Unexpected);
         }
         Ok(Self {
@@ -67,12 +77,11 @@ impl Stop {
         })
     }
 
-    /// Without the ids that `offer` does not have. `None` if none is left.
-    pub(super) fn within(&self, offer: &Offer) -> Option<Self> {
+    /// Without the ids that were not `offered`. `None` if none is left.
+    pub(super) fn within(&self, offered: &HashSet<String>) -> Option<Self> {
         let mut stop = self.clone();
         if let Some(ids) = &mut stop.items {
-            let offered: HashSet<_> = offer.items.iter().map(|i| i.id.as_str()).collect();
-            ids.retain(|id| offered.contains(id.as_str()));
+            ids.retain(|id| offered.contains(id));
             if ids.is_empty() {
                 return None;
             }

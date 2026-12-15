@@ -22,6 +22,8 @@ We made these reports ourselves, with our own kit. No outside party has checked 
 | `unsupported` | The peer does not have the feature, or the program that drives it has no way to show it. The check proves nothing |
 | by hand | Only a person can check it |
 
+**`peerdrop-cli` cannot get `pass`** as `agent-cli`. Its adapter answers no `vector` (§12), because the command does not show how it computes a link, a fingerprint or a proof. So the rules that only vectors show stay `unsupported`, and its verdict stays `incomplete` however well the command works.
+
 Checks are single tests. Rules are the [rules of the protocol by role](../conformance/rules-v2.md), and one rule may need many checks.
 
 ## Make them again

@@ -1,6 +1,7 @@
 //! A PeerDrop v2 peer for a web page. It runs in a worker, because only there
 //! a page can write files of its own in place. `interop/web/peer` has the
-//! JavaScript around it: `store.js` says how a store looks from this side.
+//! JavaScript around it: `opfs.js` and `downloads.js` are the two stores, as
+//! `store.rs` sees them.
 #![cfg(target_family = "wasm")]
 
 mod host;

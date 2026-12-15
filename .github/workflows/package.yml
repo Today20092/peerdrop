@@ -10,6 +10,11 @@ on:
       - .github/workflows/package.yml
       - scripts/package.py
       - scripts/peerdrop-clean-room.sh
+      # What goes in the archives.
+      - crates/**
+      - Cargo.lock
+      - Cargo.toml
+      - docs/commands.md
 
 permissions:
   contents: read

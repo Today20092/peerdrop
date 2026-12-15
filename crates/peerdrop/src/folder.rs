@@ -342,8 +342,8 @@ impl Delivery {
             if !lock(&self.taken).insert(fold(&to.to_string_lossy())) {
                 continue;
             }
-            let replace = n == 1 && replace;
             let target = self.root.join(to);
+            let replace = n == 1 && replace && !intent.saved_before(&target);
             // Only saves a write for each name that is taken: publishing tells.
             if !replace && fs::symlink_metadata(&target).is_ok() {
                 continue;
@@ -922,6 +922,8 @@ pub(crate) fn free_space(_: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::delivery::{Key, Side};
+    use crate::state::State;
 
     fn file(id: &str, path: &str, size: Option<u64>) -> Item {
         Item {
@@ -1296,6 +1298,34 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"1");
         assert_eq!(fs::read(dir.path().join("A (2)")).unwrap(), b"2");
         assert_eq!(fs::read(dir.path().join("b (2)")).unwrap(), b"3");
+    }
+
+    /// Also when an earlier attempt brought the first one, in a process that
+    /// ended since (§6.3).
+    #[tokio::test]
+    async fn a_replaced_file_is_never_one_of_the_same_delivery() {
+        let dir = tempfile::tempdir().unwrap();
+        let replace = FolderOptions {
+            replace: true,
+            ..FolderOptions::default()
+        };
+        let state = Arc::new(State::new(crate::state::Memory::default()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = [file("1", "a.txt", Some(3)), file("2", "A.TXT", Some(3))];
+        for (item, bytes) in items.iter().zip([b"one", b"two"]) {
+            let folder = Folder::open(dir.path(), replace.clone()).unwrap();
+            let mut journal = state.journal(&key, "p", "d", &items, None).unwrap();
+            let to = folder.delivery("p", "d");
+            let mut writer = to.open(item, 0).await.ok().unwrap();
+            writer.write(Bytes::from_static(bytes)).await.unwrap();
+            let digest = blake3::hash(bytes);
+            let saved = writer.commit(journal.intents.of(&item.id, digest)).await;
+            journal.note_file(&saved, &digest).unwrap();
+            journal.finish().unwrap();
+        }
+        let read = |name: &str| fs::read(dir.path().join(name)).unwrap();
+        assert_eq!(read("a.txt"), b"one");
+        assert_eq!(read("A (2).TXT"), b"two");
     }
 
     #[tokio::test]

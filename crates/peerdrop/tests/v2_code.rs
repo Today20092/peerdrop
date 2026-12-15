@@ -89,6 +89,28 @@ async fn a_spoken_code_lets_one_peer_send() {
     assert_eq!(receiver.names().len(), 1);
 }
 
+/// The code lets the other device send once, also over a session that stays.
+#[tokio::test]
+async fn a_kept_session_sends_once_by_its_code() {
+    let mut receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    let here = Receiver::start(false).await;
+    let joiner = node(None).await;
+    let state = State::new(Memory::default());
+    let session = joiner.connect_by_code(&link, SOON, &state, &code).await;
+    let kept = session.unwrap().keep(here.host.clone()).unwrap();
+    let mut arrived = Vec::new();
+    for _ in 0..2 {
+        let items = vec![v2::from_text("hello")];
+        let report = kept.send(items, None, SendOptions::default()).await;
+        arrived.push(report.is_ok_and(|report| report.arrived()));
+    }
+    assert_eq!(arrived, [true, false]);
+    assert!(receiver.report().await.arrived());
+    assert_eq!(receiver.names().len(), 1);
+}
+
 #[tokio::test]
 async fn it_is_off_until_the_host_turns_it_on() {
     let receiver = Receiver::start(true).await;

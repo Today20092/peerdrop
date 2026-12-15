@@ -355,6 +355,32 @@ async fn a_slow_disk_holds_up_its_own_transfer_alone() {
     two.part().await;
 }
 
+/// What ran comes to its own end, and the app hears of it.
+#[tokio::test]
+async fn a_lost_connection_is_the_end_of_its_transfers_too() {
+    let mut two = Two::meet().await;
+    let (mut writer, reader) = tokio::io::duplex(1 << 16);
+    let reader: SourceReader = Box::pin(reader);
+    let mut items = vec![from_reader("slow", reader)];
+    items[0].item.id = "slow".into();
+    let options = SendOptions {
+        delivery_id: Some("d".into()),
+        ..SendOptions::default()
+    };
+    let cut = async {
+        writer.write_all(b"it goes ").await.unwrap();
+        let inbox = two.there.host.inbox.clone();
+        until("the first bytes", || !common::partials(&inbox).is_empty()).await;
+        two.sender.close().await;
+    };
+    let (_, ()) = tokio::join!(two.ours.send(items, None, options), cut);
+    let report = two.there.report().await;
+    assert!(report.error.is_some(), "{report:?}");
+    let lost = ItemResult::failed("slow", FailReason::NotReceived);
+    assert_eq!(report.items[0].result, lost);
+    assert!(common::partials(&two.there.host.inbox).is_empty(), "a pipe");
+}
+
 /// The one that ends it waits for what runs, and the other side starts nothing
 /// more.
 #[tokio::test]

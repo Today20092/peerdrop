@@ -84,7 +84,8 @@ def results(reports) -> str:
         for rule in r["rules"]:
             if rule["status"] not in ("fail", "unsupported"):
                 continue
-            mine = [checks[c.id] for c in matrix.checks_of(rules[rule["id"]], r["role"])]
+            # A check added since the report was made is not in it.
+            mine = [checks[c.id] for c in matrix.checks_of(rules[rule["id"]], r["role"]) if c.id in checks]
             capability = rules[rule["id"]].get("capability")
             if rule["status"] == "unsupported" and capability and capability not in r["peer"]["capabilities"]:
                 absent.setdefault(capability, []).append(f"`{rule['id']}`")

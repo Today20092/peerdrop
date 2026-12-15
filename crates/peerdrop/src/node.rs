@@ -28,7 +28,7 @@ use crate::v2::route::{self, Ours};
 use crate::v2::{self, RoutePolicy};
 use crate::wire::Profile;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct NodeOptions {
     /// This peer's identity. Keep it to ask about or retry a delivery later.
     /// `None` makes a new one.
@@ -51,6 +51,18 @@ pub struct NodeOptions {
     pub private: Private,
     /// The UDP port to listen on; `None` takes any.
     pub port: Option<u16>,
+}
+
+/// Without the key, which is a secret.
+impl std::fmt::Debug for NodeOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeOptions")
+            .field("internet", &self.internet)
+            .field("route_policy", &self.route_policy)
+            .field("private", &self.private)
+            .field("port", &self.port)
+            .finish_non_exhaustive()
+    }
 }
 
 impl NodeOptions {
@@ -613,6 +625,16 @@ mod tests {
     use tokio::sync::oneshot::error::TryRecvError;
 
     use super::*;
+
+    #[test]
+    fn options_do_not_show_the_key() {
+        let options = NodeOptions {
+            key: Some([0xab; 32]),
+            ..NodeOptions::default()
+        };
+        let shown = format!("{options:?}");
+        assert!(!shown.contains("key") && !shown.contains("171"), "{shown}");
+    }
 
     #[test]
     fn handshakes_are_bounded_and_the_busiest_address_makes_room() {

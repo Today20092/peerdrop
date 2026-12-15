@@ -1105,10 +1105,17 @@ async fn bounded<T>(
     work: impl AsyncFnOnce(&AtomicBool) -> Result<T>,
 ) -> Result<(Option<T>, bool)> {
     let late = AtomicBool::new(false);
+    let state = home.state()?;
+    let paired = state.paired(&peer.link.peer)?;
     let work = work(&late);
     tokio::pin!(work);
     let watch = async {
-        home.watch_stops(id, items, canceller).await;
+        tokio::select! {
+            () = home.watch_stops(id, items, canceller) => {}
+            // Unpairing stops what runs with the peer, also over a link or v1
+            // (v2 §11.3).
+            () = state.unpaired(paired.as_ref()) => canceller.cancel(),
+        }
         // The transfer ends by itself then, and tells the other peer.
         std::future::pending::<()>().await;
     };

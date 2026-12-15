@@ -5,7 +5,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -54,6 +54,8 @@ fn list(value: &Value) -> &[Value] {
 struct Answer {
     says: String,
     label: Option<String>,
+    /// Another device than the one shown, as a person might pick by mistake.
+    replace: Option<String>,
 }
 
 impl Answer {
@@ -62,13 +64,18 @@ impl Answer {
         Self {
             says: says.into(),
             label: step["label"][device].as_str().map(str::to_owned),
+            replace: None,
         }
     }
 
-    fn how(&self) -> PairAs {
+    /// `shown` is the device that the question named, if any.
+    fn how(&self, shown: Option<&PairedPeer>) -> PairAs {
+        let shown = shown.map(|p| p.peer.clone());
         PairAs {
             label: self.label.clone(),
-            replace: self.says == "replace",
+            replace: (self.says == "replace")
+                .then(|| self.replace.clone().or(shown))
+                .flatten(),
         }
     }
 }
@@ -88,6 +95,8 @@ struct Person {
     /// What it says to the next offers: `yes`, `no` or `waits`.
     to_offers: Mutex<String>,
     asked: Mutex<Vec<Incoming>>,
+    sessions: Mutex<Vec<v2::Persistent>>,
+    share: Mutex<Vec<Outgoing>>,
 }
 
 impl Person {
@@ -133,7 +142,20 @@ impl Host for Person {
         })
     }
 
+    fn connected(&self, session: v2::Persistent) {
+        self.sessions.lock().unwrap().push(session);
+    }
+
     fn received(&self, _: ReceiveReport) {}
+
+    fn share(
+        &self,
+        _: String,
+        token: Option<Token>,
+    ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
+        let items = token.map(|_| self.share.lock().unwrap().clone());
+        Box::pin(async { items.ok_or(DeclineReason::Unauthorized) })
+    }
 
     fn pairing(&self) -> Option<PairBy> {
         *self.pairing.lock().unwrap()
@@ -141,13 +163,14 @@ impl Host for Person {
 
     fn pair(&self, request: PairRequest) -> BoxFuture<Result<(Profile, PairAs), DeclineReason>> {
         let answer = self.answers.lock().unwrap()[&request.peer].clone();
+        let how = answer.how(request.key_changed.as_ref());
         self.requests.lock().unwrap().push(request);
         let profile = Person::profile(self);
         Box::pin(async move {
             match answer.says.as_str() {
                 "no" => Err(DeclineReason::UserDeclined),
                 "waits" => std::future::pending().await,
-                _ => Ok((profile, answer.how())),
+                _ => Ok((profile, how)),
             }
         })
     }
@@ -200,6 +223,8 @@ impl Device {
             paired: Mutex::default(),
             to_offers: Mutex::default(),
             asked: Mutex::default(),
+            sessions: Mutex::default(),
+            share: Mutex::default(),
         });
         let task = tokio::spawn({
             let (node, person) = (node.clone(), person.clone());
@@ -219,6 +244,8 @@ impl Device {
         let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
         self.task.abort();
         let _ = self.task.await;
+        // Each holds its connection, and that the port.
+        self.person.sessions.lock().unwrap().clear();
         self.node.close().await;
         drop(self.node);
         let (name, home) = (&self.person.name, self.person.home.clone());
@@ -247,6 +274,49 @@ impl Device {
         let paired = peers.filter(|peer| peer.trust == Trust::Paired);
         paired.map(|peer| peer.peer).collect()
     }
+}
+
+/// Pairs both, whose people say yes.
+async fn befriend(guest: &Device, host: &Device) {
+    pair_as(guest, host, Answer::default()).await.unwrap();
+    let id = guest.node.id();
+    until("the host knows", || host.trusts().contains(&id)).await;
+}
+
+/// `guest` pairs with `host`, whose person answers `theirs`.
+async fn pair_as(guest: &Device, host: &Device, theirs: Answer) -> Result<PairedPeer, Error> {
+    host.open(PairBy::Qr);
+    let answers = &host.person.answers;
+    answers.lock().unwrap().insert(guest.node.id(), theirs);
+    let link = host.link().await;
+    let pairing = guest.node.pair(&link, SOON, guest.state(), None).await;
+    let (profile, how) = (guest.person.profile(), PairAs::default());
+    pairing?.confirm(guest.state(), &profile, how).await
+}
+
+#[tokio::test]
+async fn a_new_key_replaces_only_the_device_that_the_person_saw() {
+    let host = Device::new("desk").await;
+    let (old, other) = (Device::new("laptop").await, Device::new("phone").await);
+    befriend(&old, &host).await;
+    befriend(&other, &host).await;
+    let new = Device::new("laptop").await;
+    let replace = |device: Option<&Device>| Answer {
+        says: "replace".into(),
+        replace: device.map(|d| d.node.id()),
+        ..Answer::default()
+    };
+    // The person picked another device than the one the question named.
+    let ended = pair_as(&new, &host, replace(Some(&other))).await;
+    assert!(matches!(
+        ended,
+        Err(Error::Declined(DeclineReason::Unauthorized))
+    ));
+    let both = BTreeSet::from([old.node.id(), other.node.id()]);
+    assert_eq!(host.trusts(), both);
+    pair_as(&new, &host, replace(None)).await.unwrap();
+    let now = BTreeSet::from([new.node.id(), other.node.id()]);
+    until("the new key took the place", || host.trusts() == now).await;
 }
 
 fn fresh_key() -> [u8; 32] {
@@ -379,7 +449,9 @@ impl Play {
             return "declined";
         }
         let profile = from.person.profile();
-        let ended = pairing.confirm(from.state(), &profile, ours.how()).await;
+        let ended = pairing
+            .confirm(from.state(), &profile, ours.how(None))
+            .await;
         {
             let requests = to.person.requests.lock().unwrap();
             let id = from.node.id();
@@ -617,7 +689,7 @@ async fn strangers_open_only_so_many_pairing_questions() {
     let confirm = async |guest: Device| {
         let waits = Answer {
             says: "waits".into(),
-            label: None,
+            ..Answer::default()
         };
         let id = guest.node.id();
         host.person.answers.lock().unwrap().insert(id, waits);
@@ -741,6 +813,132 @@ async fn a_pairing_and_a_token_are_two_ways_in() {
     }
 }
 
+/// How the sender came to the connection makes no difference (§11.3).
+#[tokio::test]
+async fn unpairing_stops_what_this_side_sends() {
+    #[derive(Debug, Clone, Copy)]
+    enum Over {
+        /// One that the other peer opened.
+        Theirs,
+        Kept,
+        Link,
+    }
+    for over in [Over::Theirs, Over::Kept, Over::Link] {
+        let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+        befriend(&guest, &host).await;
+        for device in [&host, &guest] {
+            *device.person.to_offers.lock().unwrap() = "yes".into();
+        }
+        let (link, profile) = (host.link().await, guest.person.profile());
+        let session = async || {
+            let session = guest.node.connect_v2(&link, SOON, Some(&profile)).await;
+            session.unwrap()
+        };
+        let (from, to) = match over {
+            Over::Theirs => (&host, &guest),
+            _ => (&guest, &host),
+        };
+        // The writer stays: a file that never ends.
+        let (reader, _writer) = tokio::io::duplex(64);
+        let sending = async {
+            let items = vec![v2::from_reader("endless", Box::pin(reader))];
+            let options = SendOptions::default();
+            match over {
+                Over::Link => {
+                    let session = session().await.trusting(from.state()).unwrap();
+                    session.send(items, None, options).await
+                }
+                _ => {
+                    let kept = session().await.keep(guest.person.clone()).unwrap();
+                    let opened = || host.person.sessions.lock().unwrap().last().cloned();
+                    until("both have it", || opened().is_some()).await;
+                    let session = match over {
+                        Over::Theirs => &opened().unwrap(),
+                        _ => &kept,
+                    };
+                    assert!(
+                        session
+                            .send(vec![v2::from_text("hi")], None, SendOptions::default())
+                            .await
+                            .unwrap()
+                            .arrived()
+                    );
+                    session.send(items, None, options).await
+                }
+            }
+        };
+        let unpair = async {
+            let inbox = to.person.home.path().join("inbox");
+            until("it runs", || !common::partials(&inbox).is_empty()).await;
+            assert!(from.state().unpair(&to.node.id()).unwrap());
+        };
+        let both = async { tokio::join!(sending, unpair).0 };
+        let report = tokio::time::timeout(SOON, both).await;
+        let report = report.unwrap_or_else(|_| panic!("{over:?} went on"));
+        assert!(report.unwrap().cancelled, "{over:?}");
+    }
+}
+
+/// Also what a token let in (§11.3).
+#[tokio::test]
+async fn unpairing_stops_what_runs_over_v1() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    let id = guest.node.id();
+    let issue = |grant| {
+        let token = Token::new(grant, Policy::AutoAccept);
+        host.state().issue(&token).unwrap();
+        token.secret
+    };
+    let push = host
+        .node
+        .link(Mode::Push, Some(issue(Grant::Push("in".into()))));
+    let pull = host
+        .node
+        .link(Mode::Pull, Some(issue(Grant::Pull("it".into()))));
+    let (push, pull) = tokio::join!(push, pull);
+    for says in ["waits", "yes", "fetch"] {
+        befriend(&guest, &host).await;
+        // The writer stays: a file that never ends.
+        let (reader, _writer) = tokio::io::duplex(64);
+        let endless = peerdrop::from_reader("endless", Box::pin(reader)).unwrap();
+        *host.person.to_offers.lock().unwrap() = says.into();
+        *host.person.share.lock().unwrap() = vec![endless.clone()];
+        let (home, to) = (host.person.home.path(), guest.person.home.path());
+        let (to, inbox) = (to.join("fetched"), home.join("inbox"));
+        let asked = || host.person.asked.lock().unwrap().len();
+        let before = asked();
+        let running = async {
+            if says == "fetch" {
+                let options = peerdrop::FetchOptions::default();
+                let fetched = common::fetch(&guest.node, &pull, guest.state(), &to, options);
+                return (None, fetched.await.unwrap().cancelled);
+            }
+            let mut session = guest.node.connect(&push, SOON).await.unwrap();
+            session.greet(&guest.person.profile()).await.unwrap();
+            let options = SendOptions::default();
+            let sent = session.send(vec![endless], push.token.as_ref(), options);
+            let sent = sent.await.unwrap();
+            (sent.declined, sent.cancelled)
+        };
+        let unpair = async {
+            match says {
+                "waits" => until("the person is asked", || asked() > before).await,
+                "yes" => until("it runs", || !common::partials(&inbox).is_empty()).await,
+                _ => until("it runs", || !common::partials(&to).is_empty()).await,
+            }
+            assert!(host.state().unpair(&id).unwrap());
+        };
+        let both = async { tokio::join!(running, unpair).0 };
+        let ended = tokio::time::timeout(SOON, both).await;
+        let ended = ended.unwrap_or_else(|_| panic!("{says}: it went on"));
+        let expected = match says {
+            "waits" => (Some(DeclineReason::Unauthorized), false),
+            _ => (None, true),
+        };
+        assert_eq!(ended, expected, "{says}");
+    }
+}
+
 /// Faster than iroh looks for paths again.
 const PROMPTLY: Duration = Duration::from_secs(3);
 
@@ -827,6 +1025,51 @@ async fn the_person_is_asked_at_once_about_a_paired_peer_that_is_far_away() {
     tokio::time::timeout(PROMPTLY, hi).await.expect("no wait");
     assert!(!host.person.asked.lock().unwrap()[0].is_nearby());
     tokio::join!(near.close(), far.close());
+}
+
+/// Where a stranger is takes a while to find out. Until then nobody is asked,
+/// so the neighbours keep their places.
+#[tokio::test]
+async fn strangers_from_elsewhere_hold_up_no_neighbour() {
+    let receiver = Receiver::start(true).await;
+    let host = &receiver.host;
+    let (_relay, url) = relay().await;
+    let server = Server::default();
+    let (home, neighbour, home_far, far) = tokio::join!(
+        endpoint(fresh_key(), None),
+        endpoint(fresh_key(), None),
+        endpoint(fresh_key(), Some(&url)),
+        endpoint(fresh_key(), Some(&url)),
+    );
+    let greeted = AtomicUsize::new(0);
+    let offers = join_all((0..8).map(|_| async {
+        let [dialled, accepted] = join(&far, &home_far, Some(&url)).await;
+        let me = accepted.remote_id().to_string();
+        let sending = async {
+            let session = v2::Session::open(dialled, me, Some(&common::profile())).await;
+            let session = session.unwrap();
+            greeted.fetch_add(1, Ordering::Relaxed);
+            let items = vec![v2::from_text("hi")];
+            session.send(items, None, SendOptions::default()).await
+        };
+        let them = home_far.id().to_string();
+        tokio::join!(server.serve(accepted, &them, &**host), sending)
+    }));
+    let next_door = async {
+        until("all of them connected", || {
+            greeted.load(Ordering::Relaxed) == 8
+        })
+        .await;
+        // Nothing shows that an offer waits.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        say_hi(join(&neighbour, &home, None).await, &server, &**host).await;
+    };
+    tokio::select! {
+        _ = offers => panic!("they were told at once"),
+        () = next_door => {}
+    }
+    let offers = host.offers.lock().unwrap();
+    assert!(offers.len() == 1 && offers[0].is_nearby());
 }
 
 /// iroh looks for the local path only every 5 s, so a person who sends again

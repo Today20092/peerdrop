@@ -577,6 +577,7 @@
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
       "checks": [
         "scenario.one_is_paused_one_cancelled_and_one_saved",
+        "scenario.items_of_an_offer_in_pages_are_paused_and_cancelled",
         "scenario.a_pause_of_it_all_keeps_what_arrived",
         "scenario.a_cancel_wins_over_an_earlier_pause",
         "scenario.a_pause_never_brings_back_what_was_cancelled",
@@ -795,6 +796,7 @@
       "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "mandatory", "browser-peer": "optional", "agent-cli": "optional"},
       "checks": [
         "scenario.a_file_comes_in_ranges",
+        "scenario.a_fetched_file_comes_in_ranges",
         "scenario.what_came_in_ranges_stays_for_the_next_attempt",
         "scenario.streams_that_are_no_open_range_are_stopped",
         "scenario.a_file_is_sent_in_ranges",

@@ -95,7 +95,12 @@ impl Unpublished {
         sys::rename(&self.at.0.0, &self.at.1, &to.0, name, replace)?;
         #[cfg(windows)]
         sys::rename(&self.file, &to.0, name, replace)?;
-        to.sync()
+        // The file has its name now: an error would make the next attempt save
+        // it a second time. Without the sync, only a power cut may undo it.
+        #[cfg(windows)]
+        let _ = self.file.sync_all(); // NTFS logs the new name with the file
+        let _ = to.sync();
+        Ok(())
     }
 
     /// Writing far behind the end then costs no room for what is between, where
@@ -695,5 +700,30 @@ mod sys {
             )
         };
         known != 0 && flags & FILE_NAMED_STREAMS != 0
+    }
+}
+
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// A folder that this user may write to but not read, such as an inbox
+    /// that others drop files in, cannot be synced (v2 §9.2).
+    #[test]
+    fn a_file_with_its_name_is_saved_also_where_the_folder_cannot_be_synced() {
+        let folder = tempfile::tempdir().unwrap();
+        let inbox = folder.path().join("inbox");
+        std::fs::create_dir(&inbox).unwrap();
+        let to = Dir::open(&inbox).unwrap();
+        let parts = Dir::open(folder.path()).unwrap();
+        let file = parts.write("a.part", true).unwrap();
+        std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let published = file.publish(&to, "a.txt", false);
+        std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o700)).unwrap();
+        published.unwrap();
+        assert!(inbox.join("a.txt").exists());
     }
 }

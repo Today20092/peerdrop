@@ -77,6 +77,7 @@ class Session:
     def __init__(self, peer, conn, control, negotiated, initiator, number=None, takes=True):
         self.peer, self.conn, self.negotiated, self.number = peer, conn, negotiated, number
         self.takes, self.initiator, self._control = takes, initiator, control
+        self._invited = number  # a code lets the other peer offer once (§11.2)
         self.most = negotiated.limits["max_concurrent_transfers"]
         self._slots = asyncio.Semaphore(self.most)  # what this side may still open
         self._used = set()  # the transfer_id of every operation so far, from either side
@@ -261,7 +262,9 @@ class Session:
             async with self._inbox(transfer) as inbox:
                 serving = Serving(self.peer, self.conn, control, inbox)
                 serving.agreed(self.negotiated)
-                serving.number, serving.initiator = self.number, self.initiator
+                serving.number, serving.initiator = self._invited, self.initiator
+                if message["type"] == "offer":
+                    self._invited = None
                 over, reason = await serving.operate(message)
             if not reason:
                 return over

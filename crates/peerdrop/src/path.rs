@@ -169,8 +169,15 @@ fn shortened(mut name: String, most: usize, units: fn(&str) -> usize) -> Option<
 /// and at most 64 characters.
 #[must_use]
 pub fn clean_text(text: &str) -> String {
-    let visible: String = text.chars().filter(|c| !is_hidden(*c)).collect();
-    visible.trim().chars().take(64).collect()
+    visible(text).trim().chars().take(64).collect()
+}
+
+/// `text` without the characters that can disguise it, such as a direction
+/// override that shows `exe.pdf` for `fdp.exe`. For a path from another peer
+/// that a person reads.
+#[must_use]
+pub fn visible(text: &str) -> String {
+    text.chars().filter(|c| !is_hidden(*c)).collect()
 }
 
 /// Control characters, bidirectional overrides and zero-width characters:
@@ -187,6 +194,12 @@ fn is_hidden(c: char) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shown_path_keeps_its_length_and_loses_what_hides() {
+        let long = format!("{}/photo\u{202E}gpj.exe", "a".repeat(80));
+        assert_eq!(visible(&long), format!("{}/photogpj.exe", "a".repeat(80)));
+    }
 
     #[cfg(windows)]
     #[test]

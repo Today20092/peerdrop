@@ -31,7 +31,7 @@ from peerdrop_kit.adapter import Unsupported
 from peerdrop_kit.remote import Adapter, AdapterFailed, AdapterRun
 from peerdrop_kit.script import FOLDER, Mismatch, Unheard, shown
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 LIMIT = 150  # seconds for one check; one of them waits 60 s by itself
 REPORT = json.loads((FOLDER / "../schema/conformance-report-v1.schema.json").read_text("utf-8"))
 HERE = Path(__file__).resolve()
@@ -221,6 +221,8 @@ async def run(args, command) -> dict:
     return {
         "report_version": 1,
         "verdict": end,
+        # A pass holds for what a program can see. These need a person, and never go unsaid.
+        "by_hand": matrix.by_hand(rules, kit.announced),
         "role": args.role,
         "summary": {s: sum(r["status"] == s for r in results) for s in ("pass", "fail", "unsupported")},
         "peer": {**kit.about, "capabilities": sorted(kit.announced), "adapter": command},
@@ -271,7 +273,8 @@ def main() -> int:
     if args.report:
         args.report.write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", "utf-8")
         failed = [r for r in report["checks"] if r["status"] == "fail"]
-        report = {**{k: report[k] for k in ("verdict", "role", "summary")}, "failures": failed, "report": str(args.report)}
+        kept = ("verdict", "by_hand", "role", "summary")
+        report = {**{k: report[k] for k in kept}, "failures": failed, "report": str(args.report)}
     print(json.dumps(report, indent=1, ensure_ascii=False))
     if report["verdict"] == "partial":
         return 3 if report["summary"]["unsupported"] else 0

@@ -79,6 +79,21 @@ struct Kept {
     /// Cancelled by name (v2 §6.7): no later attempt takes it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dropped: bool,
+    /// Where it was saved ([`place`]), so that no later file of the delivery
+    /// replaces it. Records of earlier versions have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
+}
+
+/// What a path is remembered by. Two that some system takes for one have the
+/// same.
+fn place(path: &Path) -> String {
+    #[cfg(not(target_family = "wasm"))]
+    let path = crate::path::fold(&path.to_string_lossy());
+    // A page gives its files names of its own, which never meet.
+    #[cfg(target_family = "wasm")]
+    let path = path.to_string_lossy();
+    data_encoding::HEXLOWER.encode(&blake3::hash(path.as_bytes()).as_bytes()[..16])
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,6 +131,8 @@ struct Noted {
     blake3: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     dropped: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<String>,
 }
 
 impl Record {
@@ -175,6 +192,7 @@ impl Record {
                     kept.result = noted.result;
                     kept.blake3 = noted.blake3.or(kept.blake3.take());
                     kept.dropped |= noted.dropped;
+                    kept.place = noted.place;
                 }
             }
         }
@@ -195,8 +213,10 @@ impl Record {
         self.kept(id).is_some_and(|kept| kept.dropped)
     }
 
+    /// For version 1, which has no word for a pause.
     fn results(&self) -> Vec<ItemResult> {
-        self.items.iter().filter_map(|k| k.result.clone()).collect()
+        let results = self.items.iter().filter_map(|k| k.result.clone());
+        results.filter(|r| r.status != Status::Paused).collect()
     }
 }
 
@@ -236,11 +256,17 @@ impl Intended {
     async fn done(self) -> bool {
         let check = move || {
             let path = Path::new(&self.path);
-            // Opening anything else, such as a pipe, could wait for ever.
-            let file = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+            let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+                return false;
+            };
             let mut hasher = blake3::Hasher::new();
-            let mut read = || hasher.update_reader(std::fs::File::open(path)?).map(drop);
-            file && read().is_ok() && hasher.finalize().to_hex().as_str() == self.blake3
+            // A link, or a pipe that could keep it waiting, in the file's place is no file.
+            let file = crate::dir::Dir::open(folder).and_then(|dir| {
+                let name = name.to_str().ok_or(std::io::ErrorKind::InvalidInput)?;
+                dir.read(name)
+            });
+            let read = file.and_then(|file| hasher.update_reader(file).map(drop));
+            read.is_ok() && hasher.finalize().to_hex().as_str() == self.blake3
         };
         tokio::task::spawn_blocking(check).await.unwrap_or(false)
     }
@@ -260,6 +286,10 @@ pub(crate) struct Intents {
     waiting: Mutex<(Vec<String>, u64)>,
     /// How many are on disk. Held while writing.
     written: Mutex<u64>,
+    /// The [`place`]s of what earlier attempts saved, and the last one that each
+    /// item of this attempt was about to get.
+    before: HashSet<String>,
+    now: Mutex<HashMap<String, String>>,
 }
 
 impl Intents {
@@ -328,7 +358,16 @@ impl Intent {
             blake3: digest.to_hex().to_string(),
             path: path.to_string_lossy().into_owned(),
         });
+        lock(&intents.now).insert(id.clone(), place(path));
         intents.add(line.map_err(StateError::new)?)
+    }
+
+    /// Whether an earlier attempt at this delivery saved another of its files
+    /// under this name. Then it must not be replaced (v2 §6.3).
+    #[must_use]
+    pub fn saved_before(&self, path: &Path) -> bool {
+        let before = self.0.as_ref().map(|(intents, ..)| &intents.before);
+        before.is_some_and(|before| !before.is_empty() && before.contains(&place(path)))
     }
 }
 
@@ -346,6 +385,7 @@ pub(crate) struct Journal {
 
 impl Journal {
     fn new(state: &Arc<State>, key: &Key, record: Record) -> Self {
+        let places = record.items.iter().filter_map(|kept| kept.place.clone());
         Self {
             state: state.clone(),
             key: key.clone(),
@@ -354,6 +394,8 @@ impl Journal {
                 key: key.intents(),
                 waiting: Mutex::default(),
                 written: Mutex::default(),
+                before: places.collect(),
+                now: Mutex::default(),
             }),
             record,
             unwritten: Vec::new(),
@@ -363,24 +405,37 @@ impl Journal {
 
     /// Remembers how an item ended. One that arrived keeps that end.
     pub(crate) fn note(&mut self, result: &ItemResult) -> Result<()> {
-        let Some(kept) = self.record.kept_mut(&result.id) else {
-            return Ok(());
-        };
-        if kept.result.as_ref().is_some_and(ItemResult::arrived) {
+        if !self.keep(result) {
             return Ok(());
         }
-        kept.result = Some(result.clone());
-        self.unwritten.push(Noted {
-            id: result.id.clone(),
-            result: kept.result.clone(),
-            blake3: kept.blake3.clone(),
-            dropped: kept.dropped,
-        });
         let recent = self.written.elapsed() < Duration::from_secs(1);
         if self.record.items.len() > WRITE_EACH && recent {
             return Ok(());
         }
         self.write()
+    }
+
+    /// [`note`](Self::note), and the next write brings it to the disk. Whether
+    /// there is something to write.
+    fn keep(&mut self, result: &ItemResult) -> bool {
+        let Some(kept) = self.record.kept_mut(&result.id) else {
+            return false;
+        };
+        if kept.result.as_ref().is_some_and(ItemResult::arrived) {
+            return false;
+        }
+        kept.result = Some(result.clone());
+        kept.place = lock(&self.intents.now)
+            .remove(&result.id)
+            .filter(|_| result.arrived());
+        self.unwritten.push(Noted {
+            place: kept.place.clone(),
+            id: result.id.clone(),
+            result: kept.result.clone(),
+            blake3: kept.blake3.clone(),
+            dropped: kept.dropped,
+        });
+        true
     }
 
     /// [`note`](Self::note) for a file that arrived with this digest. A later
@@ -407,6 +462,17 @@ impl Journal {
             kept.result = None;
         }
         self.note(result)
+    }
+
+    /// [Finishes](Self::finish) an attempt, with how all of it ended: the sender
+    /// may ask about what did not arrive too (v2 §9.5).
+    pub(crate) fn close(&mut self, results: &[ItemResult]) -> Result<()> {
+        for result in results {
+            if self.record.result(&result.id) != Some(result) {
+                self.keep(result);
+            }
+        }
+        self.finish()
     }
 
     /// The last [`write`](Self::write) of an attempt, once none of its files is
@@ -618,7 +684,9 @@ impl State {
                 continue;
             }
             let saved = ItemResult::new(&intended.id, Status::Saved);
+            let place = place(Path::new(&intended.path));
             if intended.done().await {
+                lock(&journal.intents.now).insert(saved.id.clone(), place);
                 journal.note_file(&saved, &digest)?;
             }
         }
@@ -679,8 +747,10 @@ impl State {
             Some(mut known) => {
                 // How the last attempt failed says nothing about this one. If
                 // it crashes after a save, the item is unknown, not failed.
+                let offered: HashSet<_> = items.iter().map(|item| &item.id).collect();
                 for kept in &mut known.items {
-                    kept.result.take_if(|result| !result.arrived());
+                    let again = offered.contains(&kept.id);
+                    kept.result.take_if(|result| again && !result.arrived());
                 }
                 let snapshot = snapshot.or(known.snapshot.take());
                 Record {
@@ -706,6 +776,7 @@ impl State {
                             id: item.id.clone(),
                             result: None,
                             dropped: false,
+                            place: None,
                         })
                         .collect(),
                 }
@@ -1134,6 +1205,32 @@ mod tests {
             assert!(record.dropped("2") && !record.dropped("1"));
             drop(state.journal(&key, "p", "d", &items, None).unwrap());
         }
+    }
+
+    /// What earlier versions wrote still loads.
+    #[test]
+    fn a_record_of_an_earlier_version_still_counts() {
+        let state = Arc::new(State::new(Memory::default()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = ["1", "2", "3"].map(|id| file(id, id));
+        let [one, two, three] = items.each_ref().map(Item::identity);
+        let first = format!(
+            r#"{{"peer":"p","delivery":"d","touched_ms":1,"answered":false,"items":[{{"identity":"{one}","id":"1"}},{{"identity":"{two}","id":"2"}},{{"identity":"{three}","id":"3"}}]}}"#
+        );
+        state.storage().save(&key.0, &first).unwrap();
+        let next = r#"{"touched_ms":2,"answered":true,"items":[{"id":"1","result":{"id":"1","status":"saved"}}]}"#;
+        state.storage().append(&key.0, next).unwrap();
+        let record = state.record(&key).unwrap().unwrap();
+        assert!(record.matches(&items) && record.answered);
+        let mut journal = state.journal(&key, "p", "d", &items, None).unwrap();
+        let ends = [Status::Saved, Status::Paused, Status::Skipped];
+        let ends = [0, 1, 2].map(|n| ItemResult::new(&items[n].id, ends[n]));
+        journal.close(&ends).unwrap();
+        let record = state.record(&key).unwrap().unwrap();
+        assert!(record.ends().map(|(_, end)| end.unwrap()).eq(&ends));
+        // Version 1 has no word for a pause.
+        let (_, told) = state.status("p", "d").unwrap();
+        assert_eq!(told.unwrap(), [ends[0].clone(), ends[2].clone()]);
     }
 
     /// What a crash left is judged by the disk alone (v2 §9.3).

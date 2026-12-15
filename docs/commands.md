@@ -93,6 +93,8 @@ peerdrop pair join --experimental-code code.secret --name laptop
 
 Both show the same six-digit `number`. Compare it, then answer with `peerdrop approve ID` on both. `peerdrop pair list` shows the paired devices, and their ids work with `--to`.
 
+A device that was set up anew has another key. If a paired device has its name, `pair open` ends with `key_changed` and names that device in `device`, and `pair join` ends so once both said yes. Ask the user whether it is the same device. If so, pair again with `--replace DEVICE`, by its id or name from `pair list`: the question shows it in `replaces`, and only that one is unpaired. `--label` gives the new one another name instead.
+
 `peerdrop unpair ID` ends it on this device. A link that you gave the device is a permission of its own and still works. The reply names those links, and `--revoke-tokens` ends them too.
 
 ## Share files for a program to fetch

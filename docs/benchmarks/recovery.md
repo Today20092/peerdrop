@@ -56,6 +56,7 @@ The same file, both peers killed. "Control" is `v2-restart-from-zero`. It has no
 - **Damage is where ranges win.** One wrong byte costs its group of 16 KiB. The other 16 KiB here is the group that the cut left incomplete. Without ranges, the check of the whole part fails and all of it is sent again.
 - **A plain cut costs a little more:** one group in place of 32 bytes.
 - **The sender reads the whole file again**, because it builds the tree of hashes before it can prove a range. The harness gives it no place to keep that tree. A sender with `v2::Outboards` reads the file once, and after that only the ranges.
+- These numbers are the Rust library's. The Python implementation asks for ranges only for a file of at most 4 MiB, because it hashes in pure Python at less than 1 MB/s (`peerdrop_py/v2/bao.py`). For a larger file it goes on from the end of its part, like `v2-prefix-resume`. That is enough for a reference peer.
 - The tree of hashes itself is 0.39% of the file. `disk_reread_bytes` does not count reads of it. `udp_sent_bytes` does count the proofs.
 
 The bytes that the receiver reads again are its check of the part on its disk. They never cross the network.

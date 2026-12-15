@@ -68,7 +68,8 @@ async def pair(peer, link, confirm, code=None) -> dict:
 
     `confirm(number, fingerprint)` asks this side's person, who compares the number if there is one.
     It returns None for a no, or a dict with `label` and `replace` as in `Trust.pin`. It raises
-    `Declined` for a no from either side, and `KeyChanged` if another key has the peer's name.
+    `Declined` for a no from either side, and `KeyChanged` if another key has the peer's name: that
+    comes only now, so the person sees which device it is, and pairs again if this one replaces it.
 
     An experiment without an outside review of its cryptography: only a person turns it on.
     """

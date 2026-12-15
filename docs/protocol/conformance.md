@@ -66,6 +66,7 @@ Contents are `{"text": "..."}` or `{"pattern": n}`: `n` bytes, of which byte `i`
 | `person`            | Your person answers `yes`, or `cancels`                                                                                                                                                                                                                                  |
 | `revoke`, `forget`  | You revoke that token; you forget every delivery                                                                                                                                                                                                                         |
 | `restart`           | Your process dies and starts again, with the same key and stored state. It dies only after it stored the result of every file in the inbox: a crash just before that may forget the item (§9.3, v1 §3.7)                                                                          |
+| `parts_kept`        | After a restart, a receiver that announces `pause` or `bao_ranges` still has unfinished bytes (§4.3)                                                                                                                                                                     |
 | `silence`           | Sends nothing for this many seconds                                                                                                                                                                                                                                      |
 | `report`            | What your initiator tells its user: for each path an end from §6.8 or v1 §3.2 (`failed:` with the reason), and `declined` and `cancelled`. Version 2 also has `other_delivery`: a fetch asked for one delivery, was offered another and took nothing                                                                                                                                           |
 
@@ -116,6 +117,8 @@ uv run --project interop/python python interop/python/kit.py --role minimal-rece
 | The Python implementation | `python interop/python/adapters/python_peer.py` |
 | [The web page](../../interop/web/peer), in Chromium | `python interop/python/adapters/browser_peer.py SITE`, with `--relay URL --jobs 2` for the kit. `--downloads` after `SITE` takes its storage away |
 
+The Python implementation asks for ranges (§7.4) only for a file of at most 4 MiB, and goes on from the end of its part for a larger one: its hashing is pure Python and slow. The checks use small files, so this does not change its results.
+
 [The published reports](compatibility/README.md) have the results of three peers.
 
 `--only TEST_ID` runs one check, or those of a pattern such as `'limits.*'`. `--report FILE` writes the report there and prints only its summary and failures. `--list` prints the checks of a role.
@@ -140,7 +143,7 @@ uv run --project interop/python python interop/python/kit.py --role minimal-rece
 
 | Verdict | Exit | Meaning |
 | --- | --- | --- |
-| `pass` | 0 | Every rule that binds your peer was shown to hold. `by_hand` in `rules` lists what only a person can check |
+| `pass` | 0 | Every rule that binds your peer was shown to hold. `by_hand`, beside the verdict, lists the rules that only a person can check, and how: check them, or name them as open |
 | `fail` | 1 | A check failed |
 | – | 2 | The kit could not run: the role, the check or the adapter is wrong |
 | `incomplete` | 3 | Nothing failed, but your peer, its adapter or the kit does not show a rule yet. `reason` says which |

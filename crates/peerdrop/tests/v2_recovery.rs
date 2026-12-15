@@ -14,7 +14,8 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::token::Grant;
 use peerdrop::wire::{DeclineReason, FailReason, Status};
 use peerdrop::{
-    Answer, Event, Events, Node, SendEnd, SendOptions, SendReport, Source, SourceReader, v2,
+    Answer, Canceller, Event, Events, Node, SendEnd, SendOptions, SendReport, Source, SourceReader,
+    v2,
 };
 use tokio::io::AsyncReadExt;
 
@@ -80,11 +81,10 @@ impl Sender {
         }
     }
 
-    /// Sends a part of the file and no more, until `receiver` has it on disk
-    /// and dies.
-    async fn cut(&self, receiver: Receiver) -> Receiver {
+    /// The first bytes of the file, and no more.
+    fn stuck(&self) -> Source {
         let path = self.path();
-        let stuck = Source::new(move || {
+        Source::new(move || {
             let path = path.clone();
             Box::pin(async move {
                 let part = tokio::fs::File::open(path).await?.take(PART as u64);
@@ -94,7 +94,13 @@ impl Sender {
                 let reader: SourceReader = Box::pin(part.chain(never));
                 Ok(reader)
             })
-        });
+        })
+    }
+
+    /// Sends a part of the file and no more, until `receiver` has it on disk
+    /// and dies.
+    async fn cut(&self, receiver: Receiver) -> Receiver {
+        let stuck = self.stuck();
         let link = receiver.link(Mode::Push, None).await;
         let inbox = receiver.host.inbox.clone();
         let (report, receiver) = tokio::join!(self.send(&link, Some(stuck)), async {
@@ -234,6 +240,65 @@ async fn a_check_settles_what_the_sender_did_not_hear() {
     assert_eq!(receiver.names(), ["big"]);
     receiver.forget_deliveries();
     assert!(matches!(sender.check(&link).await, Answer::Unknown));
+}
+
+/// `unknown` is for what can't be proved. How an item ended that was not saved
+/// is known, so a sender that died can go on without asking anybody (§9.5).
+#[tokio::test]
+async fn a_check_tells_how_items_ended_that_were_not_saved() {
+    let sender = Sender::new().await;
+    std::fs::write(sender.path(), noise(1_000_000)).unwrap();
+    let mut receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    type Stop = fn(&Canceller);
+    let stops: [(Status, Stop); 3] = [
+        (Status::Paused, |c| c.pause(v2::PauseReason::UserPaused)),
+        (Status::Cancelled, Canceller::cancel),
+        (Status::Failed, |_| {}),
+    ];
+    for (status, stop) in stops {
+        let inbox = receiver.host.inbox.clone();
+        let canceller = Canceller::default();
+        *receiver.host.canceller.lock().unwrap() = canceller.clone();
+        let sending = sender.send(&link, Some(sender.stuck()));
+        tokio::select! {
+            _ = sending => {}
+            () = async {
+                until("a part is on disk", || !part(&inbox).1.is_empty()).await;
+                stop(&canceller);
+                if status != Status::Failed {
+                    std::future::pending::<()>().await;
+                }
+            } => {} // dropped, as if the process had died
+        }
+        receiver.report().await;
+        let Answer::Ended(known) = sender.check(&link).await else {
+            panic!("no answer");
+        };
+        let known: Vec<_> = known.iter().map(|r| r.status).collect();
+        assert_eq!(known, [status]);
+    }
+    assert!(sender.send(&link, None).await.arrived());
+}
+
+/// So is what a person left out.
+#[tokio::test]
+async fn a_check_tells_what_was_skipped() {
+    let sender = Sender::new().await;
+    std::fs::create_dir(sender.path()).unwrap();
+    for name in ["a", "b"] {
+        std::fs::write(sender.path().join(name), name).unwrap();
+    }
+    let receiver = Receiver::start(true).await;
+    *receiver.host.takes.lock().unwrap() = Some(vec!["big/a".into()]);
+    let link = receiver.link(Mode::Push, None).await;
+    sender.send(&link, None).await;
+    let Answer::Ended(known) = sender.check(&link).await else {
+        panic!("no answer");
+    };
+    let mut known: Vec<_> = known.iter().map(|r| r.status).collect();
+    known.sort_by_key(|status| format!("{status:?}"));
+    assert_eq!(known, [Status::Saved, Status::Skipped]);
 }
 
 #[tokio::test]

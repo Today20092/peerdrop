@@ -18,7 +18,7 @@ from blake3 import blake3
 from iroh import iroh_ffi as iroh
 from peerdrop_py import rules
 from peerdrop_py.peer import AskPerson, Declined, Lost, Peer
-from peerdrop_py.v2 import bao, pull, route
+from peerdrop_py.v2 import bao, pull
 from peerdrop_py.v2 import frames as v2
 from peerdrop_py.v2 import send as v2_send
 from peerdrop_py.v2 import token as v2_token
@@ -70,9 +70,14 @@ async def wait_for(what, want, now, enough=None):
 
 
 def on_the_lan(endpoint) -> list[str]:
-    """Where a `local_only` script is, and not its VPN address."""
-    addrs = endpoint.addr().direct_addresses()
-    return [a for a in addrs if route.kind(a, True) == "lan_direct"]
+    """Where a `local_only` script is: on this PC, so its loopback address. From one of its other
+    addresses, this PC may pick the address of its VPN as the source, which is not local (§9.1)."""
+    return loopback(endpoint.addr().direct_addresses())
+
+
+def loopback(addrs) -> list[str]:
+    """The same ports on this PC's loopback address."""
+    return [f"127.0.0.1:{port}" for port in sorted({a.rpartition(":")[2] for a in addrs})]
 
 
 def shown(stream: bytes) -> str:
@@ -621,6 +626,8 @@ class Run:
             case "restart":
                 await self.stop_peer()
                 await self.start_peer()
+            case "parts_kept":
+                same("unfinished bytes after a restart", True, self.unfinished() > 0)
             case "silence":
                 await asyncio.sleep(arg)
             case "report":

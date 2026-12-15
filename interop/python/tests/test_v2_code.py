@@ -8,10 +8,12 @@ import pytest
 from blake3 import blake3
 from peerdrop_py import nearby, rules
 from peerdrop_py.rules import Malformed
-from peerdrop_py.v2 import capability, frames, hello, meet, messages, pake
+from peerdrop_py.v2 import capability, frames, hello, meet, messages, pake, persistent
 from peerdrop_py.v2.code import WORDS, Code, Codes, parse
+from peerdrop_py.v2.negotiated import greet
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
+from peerdrop_kit.script import on_the_lan
 from test_fixtures import FOLDER, cases
 from test_peer import Pair, run
 
@@ -139,7 +141,8 @@ def test_a_joiner_stops(tmp_path):
 
 
 def without_a_token(peer):
-    return rules.Link(peer.id, "push", [], peer.endpoint.addr().direct_addresses(), None)
+    """A link that a stranger on this network might have."""
+    return rules.Link(peer.id, "push", [], on_the_lan(peer.endpoint), None)
 
 
 class Meeting(Pair):
@@ -188,6 +191,30 @@ def test_one_transfer_by_code(tmp_path):
             p.a.short_code = False
             off = await push(p.b, p.link, text="hi", code=code)
             assert FOR in off["error"]
+
+    run(go())
+
+
+def test_a_code_lets_a_kept_session_send_once(tmp_path):
+    """Only the first offer of a session that met by code was invited (§11.2)."""
+
+    async def go():
+        async with Meeting(tmp_path) as p:
+            code = p.a.codes.open(FOR, 60)
+            w = await asyncio.to_thread(pake.password, FOR, code.text)
+            conn = await p.b._connect(p.link, frames.ALPN)
+            control = Control(await conn.open_bi())
+            negotiated = await greet(conn, control, meet.greeting(hello.ours()))
+            await meet.join(control, p.b.codes, p.b.id, negotiated.peer_id, code, w)
+            control.greeted(negotiated)
+            session = persistent.Session(p.b, conn, control, negotiated, True, takes=False)
+            session.start()
+            ends = []
+            for _ in range(2):
+                out = await session.push(text="hi")
+                ends.append(out.get("declined") or out["items"][0]["status"])
+            await session.end()
+            assert ends == ["saved", "unauthorized"]
 
     run(go())
 

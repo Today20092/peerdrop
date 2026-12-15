@@ -13,6 +13,7 @@ from peerdrop_kit.script import play
 from peerdrop_py.v2 import hello, route, send
 from peerdrop_py.v2.pull import fetch
 from test_peer import run, tree
+from test_v2_code import without_a_token
 from test_v2_pair import until
 
 
@@ -56,7 +57,7 @@ class Devices:
 
     @property
     def link(self):
-        addrs = self.a.endpoint.addr().direct_addresses()
+        addrs = without_a_token(self.a).addrs
         return rules.Link(self.a.id, "push", [], addrs, None)
 
     async def push(self, *names, **how):

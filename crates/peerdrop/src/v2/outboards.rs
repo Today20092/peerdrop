@@ -51,7 +51,8 @@ impl Outboards {
         free: impl Fn(&Path) -> Option<u64> + Send + Sync + 'static,
     ) -> io::Result<Self> {
         let dir = dir.into();
-        fs::create_dir_all(&dir)?;
+        // They tell which files were sent (v2 §8.2).
+        crate::owner_only::create_dir(&dir)?;
         Ok(Self(Arc::new(Cache {
             dir,
             max_bytes,

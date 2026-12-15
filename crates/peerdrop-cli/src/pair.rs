@@ -64,10 +64,11 @@ pub struct How {
     /// itself
     #[arg(long)]
     label: Option<String>,
-    /// Pair also if another device has that name already, and unpair that one.
-    /// Only a person can tell that the device was set up anew, so ask them
-    #[arg(long)]
-    replace: bool,
+    /// Pair also if DEVICE, by its id or name in `pair list`, has the name that
+    /// the other device gets here, and unpair DEVICE. Only a person can tell
+    /// that it was set up anew, so ask them. No other device is unpaired
+    #[arg(long, value_name = "DEVICE")]
+    replace: Option<String>,
     /// Stop after this long
     #[arg(long, value_parser = crate::duration, default_value = "10m", value_name = "TIME")]
     timeout: Duration,
@@ -76,12 +77,29 @@ pub struct How {
 }
 
 impl How {
-    fn pair_as(&self) -> PairAs {
-        PairAs {
+    /// What the person said with the flags, and the device that `--replace`
+    /// names.
+    fn pair_as(&self, state: &State) -> Result<(PairAs, Option<PairedPeer>)> {
+        let replaces = match &self.replace {
+            Some(device) => Some(find(&state.peers()?, device)?.clone()),
+            None => None,
+        };
+        let how = PairAs {
             label: self.label.clone(),
-            replace: self.replace,
-        }
+            replace: replaces.as_ref().map(|p| p.peer.clone()),
+        };
+        Ok((how, replaces))
     }
+}
+
+/// A device by its id, or by its name if it is paired.
+fn find<'a>(peers: &'a [PairedPeer], peer: &str) -> Result<&'a PairedPeer> {
+    let by_id = peers.iter().find(|p| p.peer.eq_ignore_ascii_case(peer));
+    let named = |p: &&PairedPeer| p.trust == Trust::Paired && p.label == peer;
+    by_id.or_else(|| peers.iter().find(named)).ok_or_else(|| {
+        let none = format!("no paired device has the id or name {peer}");
+        Reply::fail(Exit::Failed, "not_found", none).next("peerdrop pair list")
+    })
 }
 
 pub async fn run(home: &Home, command: PairCommand) -> Result<Reply> {
@@ -108,10 +126,11 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
         return Err(already_serving());
     };
     home.forget_pending()?;
+    let state = home.state()?;
+    let (pair_as, _) = how.pair_as(&state)?;
     let node = home.start_as_me(&how.network, None).await?;
     let nearby = node.nearby(true)?;
     let link = node.link(Mode::Push, None).await;
-    let state = home.state()?;
     let taken = nearby.slots(Duration::from_secs(2)).await;
     // One of a run that crashed is over, though its time is not.
     state.close_codes(X_PAKE_PAIR)?;
@@ -123,7 +142,8 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
     let host = Arc::new(Opener {
         home: home.clone(),
         state: state.clone(),
-        how,
+        name: how.name,
+        pair_as,
         tell,
     });
     let ready = json!({ "peer": link.peer, "link": write_link(&link, 2) });
@@ -156,7 +176,8 @@ async fn open(home: &Home, how: How) -> Result<Reply> {
 struct Opener {
     home: Home,
     state: Arc<State>,
-    how: How,
+    name: String,
+    pair_as: PairAs,
     tell: mpsc::UnboundedSender<(&'static str, Reply)>,
 }
 
@@ -167,7 +188,7 @@ impl Host for Opener {
 
     fn profile(&self, peer: &str, _: bool) -> Option<Profile> {
         let paired = self.state.paired(peer).ok().flatten();
-        paired.map(|_| profile(&self.how.name))
+        paired.map(|_| profile(&self.name))
     }
 
     fn incoming(&self, _: Incoming) -> BoxFuture<std::result::Result<Accepted, DeclineReason>> {
@@ -189,22 +210,32 @@ impl Host for Opener {
         &self,
         request: PairRequest,
     ) -> BoxFuture<std::result::Result<(Profile, PairAs), DeclineReason>> {
-        let how = self.how.pair_as();
-        if let Some(other) = &request.key_changed
-            && how == PairAs::default()
+        let how = self.pair_as.clone();
+        let claims = request.claims.device_name.unwrap_or_default();
+        let label = how.label.as_deref();
+        let Ok(replaces) = self.state.clash(&request.peer, &claims, label) else {
+            return Box::pin(async { Err(DeclineReason::Unauthorized) });
+        };
+        // Only the device that the person named may make room.
+        if let Some(other) = &replaces
+            && how.replace.as_deref() != Some(other.peer.as_str())
         {
-            let changed = Error::KeyChanged(other.label.clone()).into();
-            let _ = self.tell.send(("ended", changed));
+            let changed = Reply::from(Error::KeyChanged(other.label.clone()));
+            let _ = self
+                .tell
+                .send(("ended", changed.with("device", describe(other))));
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let (home, tell) = (self.home.clone(), self.tell.clone());
-        let ours = profile(&self.how.name);
+        let ours = profile(&self.name);
         let asked = json!({
             "pairing": true,
             "peer": request.peer,
-            "claims": request.claims.device_name.unwrap_or_default(),
+            "claims": claims,
             "fingerprint": request.fingerprint,
             "number": request.number,
+            "key_changed": request.key_changed.as_ref().map(describe),
+            "replaces": replaces.as_ref().map(describe),
         });
         Box::pin(async move {
             let ask = |asked| drop(tell.send(("asked", asked)));
@@ -233,6 +264,7 @@ async fn join(home: &Home, code: &str, to: Option<&str>, how: How) -> Result<Rep
         None => find_code(&code, &how.network).await?,
     };
     let state = home.state()?;
+    let (pair_as, replaces) = how.pair_as(&state)?;
     // shortcut: a `serve` that runs here now has the same id, and a relay knows
     // only the last one to come; pair inside `serve` if that ever matters.
     let node = home.start_as_me(&how.network, None).await?;
@@ -250,11 +282,12 @@ async fn join(home: &Home, code: &str, to: Option<&str>, how: How) -> Result<Rep
         "peer": link.peer,
         "fingerprint": pairing.fingerprint(),
         "number": pairing.number(),
+        "replaces": replaces.as_ref().map(describe),
     });
     let ask = |asked: Reply| say("asked", &asked);
     let ended = if question(home, &new_id(), asked, ask).await.is_ok() {
         let ours = profile(&how.name);
-        let confirmed = pairing.confirm(&state, &ours, how.pair_as()).await;
+        let confirmed = pairing.confirm(&state, &ours, pair_as).await;
         confirmed.map_or_else(Reply::from, |peer| paired(&peer))
     } else {
         pairing.decline().await;
@@ -295,12 +328,7 @@ fn list(home: &Home) -> Result<Reply> {
 pub fn unpair(home: &Home, peer: &str, revoke_tokens: bool) -> Result<Reply> {
     let state = home.state()?;
     let peers = state.peers()?;
-    let by_id = peers.iter().find(|p| p.peer.eq_ignore_ascii_case(peer));
-    let named = |p: &&PairedPeer| p.trust == Trust::Paired && p.label == peer;
-    let Some(found) = by_id.or_else(|| peers.iter().find(named)) else {
-        let none = format!("no paired device has the id or name {peer}");
-        return Err(Reply::fail(Exit::Failed, "not_found", none).next("peerdrop pair list"));
-    };
+    let found = find(&peers, peer)?;
     let unpaired = state.unpair(&found.peer)?;
     let (mut its, mut open) = (Vec::new(), Vec::new());
     for token in state.tokens()? {

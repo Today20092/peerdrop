@@ -219,6 +219,7 @@ class Sending:
         # `pause`.
         self.stops, self.skips = Stops(), Stops()
         self.board = Board(self.transfer)
+        self.offered = {i["id"] for i in offer["items"]}
         self.told = Told({i["id"]: i.get("size") for i in offer["items"]})
         self.moved = 0  # changes whenever something leaves
         self.resumed = {}
@@ -420,7 +421,7 @@ class Sending:
                 self._more_ranges(message)
             elif self._completed(message):
                 return True
-        self.stops.add(heard(message, self.offer))
+        self.stops.add(heard(message, self.transfer, self.offered))
         return False
 
     def _more_ranges(self, message):
@@ -535,7 +536,7 @@ class Sending:
 
     async def _wish(self, stopping) -> bool:
         """Does what this side's person wants next. False if that ends the connection."""
-        stop = self.wishes.all[self.seen].within(self.offer)
+        stop = self.wishes.all[self.seen].within(self.offered)
         self.seen += 1
         if not stop or stopping and stop.halt == "pause":
             return True

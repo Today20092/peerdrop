@@ -1,7 +1,7 @@
 //! The control stream, and what every transfer shares: errors, cancelling and
 //! progress.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -90,23 +90,57 @@ pub(crate) struct Stop {
     pub(crate) items: Option<BTreeSet<String>>,
 }
 
-/// Every wish so far, in order.
-type Stops = Vec<Arc<Stop>>;
-
-fn cancels_all(stops: &Stops) -> bool {
-    let all = |s: &Arc<Stop>| s.halt == Halt::Cancel && s.items.is_none();
-    stops.iter().any(all)
+/// Every wish so far that changed something, in order, and what they make of
+/// the whole transfer and of each item. The other peer may say the same for
+/// ever: a wish that adds nothing is not kept, and none is read twice.
+#[derive(Debug, Default)]
+struct Stops {
+    all: Vec<Arc<Stop>>,
+    whole: Option<Halt>,
+    named: HashMap<String, Halt>,
 }
 
-fn halt_among<'a>(stops: impl Iterator<Item = &'a Arc<Stop>>) -> Option<Halt> {
-    stops
-        .map(|stop| stop.halt)
-        .reduce(|one, other| if one == Halt::Cancel { one } else { other })
+/// Of two, cancel wins; of two pauses, the first.
+fn both(one: Option<Halt>, other: Option<Halt>) -> Option<Halt> {
+    match (one, other) {
+        (Some(Halt::Cancel), _) | (_, Some(Halt::Cancel)) => Some(Halt::Cancel),
+        _ => one.or(other),
+    }
+}
+
+impl Stops {
+    /// Adds what `stop` changes. Whether it changed anything.
+    fn add(&mut self, mut stop: Stop) -> bool {
+        let halt = stop.halt;
+        let done = |now: Option<Halt>| now == both(now, Some(halt)) && now.is_some();
+        if done(self.whole) {
+            return false;
+        }
+        match &mut stop.items {
+            None => self.whole = both(self.whole, Some(halt)),
+            Some(ids) => {
+                ids.retain(|id| !done(self.named.get(id).copied()));
+                if ids.is_empty() {
+                    return false;
+                }
+                for id in ids.iter() {
+                    let now = self.named.get(id).copied();
+                    self.named
+                        .insert(id.clone(), both(now, Some(halt)).unwrap_or(halt));
+                }
+            }
+        }
+        self.all.push(Arc::new(stop));
+        true
+    }
+}
+
+fn cancels_all(stops: &Stops) -> bool {
+    stops.whole == Some(Halt::Cancel)
 }
 
 fn halt_of(stops: &Stops, id: &str) -> Option<Halt> {
-    let named = |s: &&Arc<Stop>| s.items.as_ref().is_none_or(|ids| ids.contains(id));
-    halt_among(stops.iter().filter(named))
+    both(stops.whole, stops.named.get(id).copied())
 }
 
 /// Stops transfers, or some of their items: give each transfer a [`Cancel`]
@@ -124,7 +158,7 @@ pub struct Cancel(watch::Receiver<Stops>);
 
 impl Default for Canceller {
     fn default() -> Self {
-        Self(Arc::new(watch::channel(Stops::new()).0))
+        Self(Arc::new(watch::channel(Stops::default()).0))
     }
 }
 
@@ -157,7 +191,7 @@ impl Canceller {
     }
 
     pub(crate) fn stop(&self, stop: Stop) {
-        self.0.send_modify(|stops| stops.push(Arc::new(stop)));
+        self.0.send_if_modified(|stops| stops.add(stop));
     }
 
     /// How this item was stopped, alone or with the whole transfer.
@@ -167,13 +201,12 @@ impl Canceller {
 
     /// How this item was stopped by its name.
     pub(crate) fn halt_by_name(&self, id: &str) -> Option<Halt> {
-        let named = |s: &&Arc<Stop>| s.items.as_ref().is_some_and(|ids| ids.contains(id));
-        halt_among(self.0.borrow().iter().filter(named))
+        self.0.borrow().named.get(id).copied()
     }
 
     /// How the whole transfer was stopped.
     pub(crate) fn halt(&self) -> Option<Halt> {
-        halt_among(self.0.borrow().iter().filter(|s| s.items.is_none()))
+        self.0.borrow().whole
     }
 
     #[must_use]
@@ -186,7 +219,7 @@ impl Cancel {
     /// For a transfer nobody cancels.
     #[must_use]
     pub fn never() -> Self {
-        Self(watch::channel(Stops::new()).1)
+        Self(watch::channel(Stops::default()).1)
     }
 
     #[must_use]
@@ -208,18 +241,21 @@ impl Cancel {
     /// The wish after the first `seen`, which it counts. Safe to drop and call
     /// again.
     pub(crate) async fn next(&self, seen: &mut usize) -> Arc<Stop> {
-        let stops = self.until(|stops| stops.len() > *seen).await;
-        let next = stops[*seen].clone();
+        let mut stops = self.0.clone();
+        let now = stops.wait_for(|stops| stops.all.len() > *seen).await;
+        let Some(next) = now.ok().map(|now| now.all[*seen].clone()) else {
+            return std::future::pending().await;
+        };
         *seen += 1;
         next
     }
 
-    async fn until(&self, ready: impl Fn(&Stops) -> bool) -> Stops {
+    async fn until(&self, ready: impl Fn(&Stops) -> bool) {
         let mut stops = self.0.clone();
-        if let Ok(now) = stops.wait_for(|stops| ready(stops)).await {
-            return now.clone();
+        let ready = stops.wait_for(|stops| ready(stops)).await.is_ok();
+        if !ready {
+            std::future::pending::<()>().await;
         }
-        std::future::pending().await
     }
 }
 
@@ -442,5 +478,42 @@ impl Control {
     /// No more messages from this end.
     pub(crate) fn finish(&mut self) {
         let _ = self.send.finish();
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod stop_tests {
+    use super::*;
+
+    fn ids(ids: &[&str]) -> impl Iterator<Item = String> {
+        ids.iter().map(|id| (*id).to_owned())
+    }
+
+    /// The other peer may say the same for ever (§6.7).
+    #[test]
+    fn a_wish_said_again_is_kept_once() {
+        let canceller = Canceller::default();
+        for _ in 0..1000 {
+            canceller.pause_items(ids(&["a", "b"]), PauseReason::UserPaused);
+            canceller.pause_items(ids(&["a"]), PauseReason::RoutePolicy);
+            canceller.pause(PauseReason::UserPaused);
+        }
+        canceller.cancel_items(ids(&["b"]));
+        canceller.cancel_items(ids(&["b"]));
+        assert_eq!(canceller.0.borrow().all.len(), 3);
+        assert_eq!(canceller.halt_of("b"), Some(Halt::Cancel));
+        assert_eq!(
+            canceller.halt_by_name("a"),
+            Some(Halt::Pause(PauseReason::UserPaused))
+        );
+        assert_eq!(
+            canceller.halt_of("c"),
+            Some(Halt::Pause(PauseReason::UserPaused))
+        );
+        canceller.cancel();
+        assert_eq!(canceller.halt_of("c"), Some(Halt::Cancel));
+        canceller.pause_items(ids(&["c"]), PauseReason::UserPaused);
+        assert_eq!(canceller.0.borrow().all.len(), 4);
     }
 }

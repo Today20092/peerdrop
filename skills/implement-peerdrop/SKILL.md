@@ -88,12 +88,12 @@ Work from the report: take the first failure, read its `spec_section`, change th
 
 | Verdict | Exit | What you do |
 | --- | --- | --- |
-| `pass` | 0 | Go on |
+| `pass` | 0 | Go on. `by_hand` lists the rules that the kit cannot see, such as refusing strangers from other networks: check each as its `how` says, or tell the user that it is open |
 | `fail` | 1 | Fix the peer. A check is wrong only if the specification says so: then report it |
 | – | 2 | The role, the check or the adapter is wrong: fix the command |
 | `incomplete` | 3 | `reason` says what is not shown yet. Add it to the adapter, or tell the user that it is open |
 
-Done when the whole role, without `--only`, gives `pass` with exit 0, or `incomplete` with every open rule named to the user. Keep that report beside the app.
+Done when the whole role, without `--only`, gives `pass` with exit 0, or `incomplete` with every open rule named to the user, and each rule in `by_hand` was checked or named to the user. Keep that report beside the app.
 
 ## 6. Add what the app needs
 

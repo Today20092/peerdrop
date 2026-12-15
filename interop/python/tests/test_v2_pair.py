@@ -2,23 +2,27 @@
 that breaks the rules gets."""
 
 import asyncio
+import dataclasses
 import gc
 import json
 import os
 
 import pytest
+from peerdrop_py import peer as peer_module
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.rules import Declined, Malformed
-from peerdrop_py.v2 import capability, frames, hello, meet, messages
+from peerdrop_py.v2 import capability, frames, hello, meet, messages, route
 from peerdrop_py.v2.identity import fingerprint
 from peerdrop_py.v2.negotiated import Unsupported
 from peerdrop_py.v2.pair import pair, probe
+from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
 from peerdrop_py.v2.trust import KeyChanged
 from test_fixtures import FOLDER, cases
 from test_peer import run
+from test_v2_code import without_a_token
 
 ALL = json.loads((FOLDER / "pairing-v2.json").read_text("utf-8"))
 FOR = capability.X_PAKE_PAIR
@@ -60,13 +64,14 @@ class Device:
 
     async def _confirm(self, request):
         self.requests.append(request)
-        return self.answers[request["peer"]]
+        said = self.answers[request["peer"]]
+        if said and said["replace"]:  # the person was shown the device that this one replaces
+            said = said | {"replace": request["key_changed"]["peer"]}
+        return said
 
     @property
     def link(self):
-        return rules.Link(
-            self.peer.id, "push", [], self.peer.endpoint.addr().direct_addresses(), None
-        )
+        return without_a_token(self.peer)
 
     def trusts(self):
         return {r["peer"] for r in self.peer.trust.peers() if r["trust"] == "paired"}
@@ -292,6 +297,63 @@ def test_an_unpaired_peer_stays_out_where_strangers_may_ask(tmp_path):
         await stranger.stop()
         known = host.peer.trust.peer(guest.peer.id)
         assert known["trust"] == "revoked" and known["revoked"] >= known["paired"]
+        await host.stop()
+        await guest.stop()
+
+    run(go())
+
+
+def test_strangers_from_elsewhere_stay_out(tmp_path, monkeypatch):
+    """Only a stranger on this network may ask (§9.1). A paired peer and a token holder may come
+    from anywhere."""
+
+    async def go():
+        host, paired, holder, stranger = [
+            await Device(n, tmp_path / n).start() for n in ("host", "paired", "holder", "stranger")
+        ]
+        host.peer.contacts_only = False
+        host.peer.trust.pin(paired.peer.id, [], "paired")
+        secret = host.peer.issue("push", host.home / "in" / "by-token")
+        monkeypatch.setattr(route, "kind", lambda *_: "other_direct")
+        monkeypatch.setattr(peer_module, "LOCAL_PATH", 0.5)
+
+        async def ends(who, link):
+            out = await push(who.peer, link, text="hi")
+            return out.get("declined") or out["items"][0]["status"]
+
+        assert await ends(paired, host.link) == "saved"
+        assert await ends(holder, secret) == "saved"
+        asked = len(host.asked)
+        assert await ends(stranger, host.link) == "unauthorized"
+        assert (await stranger.peer.push(host.link, [], text="hi"))["declined"] == "unauthorized"
+        assert await probe(stranger.peer, host.link) is None
+        assert len(host.asked) == asked
+        monkeypatch.undo()
+        assert await ends(stranger, host.link) == "saved"
+        for device in (host, paired, holder, stranger):
+            await device.stop()
+
+    run(go())
+
+
+def test_a_pairing_opens_no_share(tmp_path):
+    """Pairing gives access to no share (§11.3): a stranger on this network may fetch it, and a
+    paired peer may too, but only as one."""
+
+    async def go():
+        host, guest = [await Device(n, tmp_path / n).start() for n in ("host", "guest")]
+        (tmp_path / "a.txt").write_text("hello")
+        host.peer.shared = tmp_path / "a.txt"
+        host.peer.trust.pin(guest.peer.id, [], "guest")
+        link = dataclasses.replace(host.link, mode="pull")
+
+        async def ends():
+            out = await fetch(guest.peer, link, tmp_path / "got")
+            return out.get("declined") or out["items"][0]["status"]
+
+        assert await ends() == "unauthorized"  # contacts only
+        host.peer.contacts_only = False
+        assert await ends() == "saved"
         await host.stop()
         await guest.stop()
 

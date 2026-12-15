@@ -1,7 +1,7 @@
 //! The file sender's side of a transfer (§6.2, §7.2, §7.6), whoever
 //! connected.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -337,9 +337,11 @@ impl Run<'_> {
             Ok(Ok(Answer::Accept(accept))) => {
                 let mut ledger = self.ledger(&accept);
                 ledger.stops.cancel();
+                let offered = super::pause::offered(&self.offer);
                 let results = async {
                     loop {
-                        if let Word::Ended(results) = self.word(&mut Told::default()).await? {
+                        let word = self.word(&mut Told::default(), &offered).await?;
+                        if let Word::Ended(results) = word {
                             return Ok(results);
                         }
                     }
@@ -382,7 +384,7 @@ impl Run<'_> {
 
     /// The receiver's next word on an accepted transfer. Safe to drop and call
     /// again.
-    async fn word(&mut self, told: &mut Told) -> Result<Word, Error> {
+    async fn word(&mut self, told: &mut Told, offered: &HashSet<String>) -> Result<Word, Error> {
         loop {
             match self.control.hear().await? {
                 Message::Complete(complete) => {
@@ -396,7 +398,10 @@ impl Run<'_> {
                 Message::RangeRequest(more) if more.transfer_id == self.offer.transfer_id => {
                     return Ok(Word::Ranges(more));
                 }
-                stop => return Ok(Word::Stop(Stop::heard(stop, &self.offer)?)),
+                stop => {
+                    let stop = Stop::heard(stop, &self.offer.transfer_id, offered)?;
+                    return Ok(Word::Stop(stop));
+                }
             }
         }
     }
@@ -404,6 +409,7 @@ impl Run<'_> {
     /// Sends the accepted files until the receiver says how they ended.
     async fn stream(mut self, accept: &[AcceptItem]) -> SendReport {
         let mut ledger = self.ledger(accept);
+        let offered = super::pause::offered(&self.offer);
         let items = &self.offer.items;
         let files = items.iter().enumerate();
         let files = files.filter(|(_, item)| item.kind == ItemKind::File);
@@ -491,7 +497,7 @@ impl Run<'_> {
             tokio::select! {
                 biased;
                 error = &mut lost => break Some(error),
-                heard = self.word(&mut told) => match heard {
+                heard = self.word(&mut told, &offered) => match heard {
                     Ok(Word::Ended(results)) => {
                         ledger.results = results;
                         break None;
@@ -545,7 +551,7 @@ impl Run<'_> {
                 stop = cancel.next(&mut seen), if stopping != Some(Halt::Cancel) => {
                     // Only a cancel still goes behind a pause of it all.
                     let late = stopping.is_some() && stop.halt != Halt::Cancel;
-                    let Some(stop) = stop.within(&self.offer).filter(|_| !late) else {
+                    let Some(stop) = stop.within(&offered).filter(|_| !late) else {
                         continue;
                     };
                     let whole = stop.items.is_none();

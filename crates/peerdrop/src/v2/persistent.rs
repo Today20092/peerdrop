@@ -3,6 +3,7 @@
 //! stops leaves the others alone.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -72,8 +73,12 @@ pub(crate) struct Hub {
     pub(super) ours: Ours,
     /// What the people may compare, if they met by code.
     pub(super) number: Option<String>,
-    /// Unpairing this peer stops what this side sends.
-    pub(super) paired: Option<(Arc<State>, PairedPeer)>,
+    /// Whether the code still invites an offer: it lets the other device send
+    /// once (§11.2).
+    invited: AtomicBool,
+    /// Unpairing this peer stops what this side sends. With the pairing that the
+    /// session started with.
+    pub(super) trust: Option<(Arc<State>, Option<PairedPeer>)>,
     /// Whether this side connected.
     pub(super) initiator: bool,
     /// Kept once this side took, gave or started anything: then the other peer
@@ -103,13 +108,33 @@ impl Hub {
             negotiated,
             ours,
             number: None,
-            paired: None,
+            invited: AtomicBool::new(true),
+            trust: None,
             initiator,
             slot: Slot::alone(),
             used: Mutex::default(),
             inboxes: Inboxes::default(),
             ending: watch::channel(false).0,
         }
+    }
+
+    /// Goes by `state`, unless the trust is known already.
+    pub(super) fn trusting(&mut self, state: &Arc<State>) -> Result<(), Error> {
+        if self.trust.is_none() {
+            let paired = state.paired(&self.negotiated.peer().to_string())?;
+            self.trust = Some((state.clone(), paired));
+        }
+        Ok(())
+    }
+
+    /// The pairing that what this side sends now depends on. It may have come
+    /// after the session.
+    pub(super) fn paired(&self) -> Result<Option<PairedPeer>, Error> {
+        Ok(match &self.trust {
+            Some((state, None)) => state.paired(&self.negotiated.peer().to_string())?,
+            Some((_, paired)) => paired.clone(),
+            None => None,
+        })
     }
 
     pub(super) fn persistent(&self) -> bool {
@@ -200,7 +225,10 @@ impl Hub {
                     me: &self.me,
                     host,
                     slot: &self.slot,
-                    number: self.number.clone(),
+                    number: self.number.clone().filter(|_| match &message {
+                        Message::Offer(_) => self.invited.swap(false, Ordering::Relaxed),
+                        _ => self.invited.load(Ordering::Relaxed),
+                    }),
                     nearby: side.nearby.clone(),
                     route: &self.ours,
                     fetching: false,
@@ -281,63 +309,75 @@ impl Hub {
         tokio::pin!(done);
         let mut since = Instant::now();
         let mut roomy = false;
-        while ours || theirs || !serving.is_empty() {
-            let idle = serving.is_empty();
-            // One who started nothing yet may not stay for long, and one who
-            // has to say goodbye neither.
-            let stranger = idle && ours && !self.slot.kept();
-            let left = idle && !ours;
-            let patience = since + if ours { REPLY_TIMEOUT } else { FAREWELL };
-            tokio::select! {
-                // What is over counts as over before the next one is counted.
-                biased;
-                Some(good) = serving.next() => {
-                    since = Instant::now();
-                    refused += usize::from(!good);
-                    if refused >= OFFERS || started >= OPERATIONS {
+        let ran = async {
+            while ours || theirs || !serving.is_empty() {
+                let idle = serving.is_empty();
+                // One who started nothing yet may not stay for long, and one who
+                // has to say goodbye neither.
+                let stranger = idle && ours && !self.slot.kept();
+                let left = idle && !ours;
+                let patience = since + if ours { REPLY_TIMEOUT } else { FAREWELL };
+                tokio::select! {
+                    // What is over counts as over before the next one is counted.
+                    biased;
+                    Some(good) = serving.next() => {
+                        since = Instant::now();
+                        refused += usize::from(!good);
+                        if refused >= OFFERS || started >= OPERATIONS {
+                            self.end();
+                        }
+                    }
+                    () = &mut done, if ours => {
+                        since = Instant::now();
+                        control.finish();
+                        ours = false;
+                    }
+                    // Nothing more may come on it (§4.2, rule 1).
+                    ended = control.ended(), if theirs => {
+                        ended?;
+                        theirs = false;
                         self.end();
                     }
-                }
-                () = &mut done, if ours => {
-                    since = Instant::now();
-                    control.finish();
-                    ours = false;
-                }
-                // Nothing more may come on it (§4.2, rule 1).
-                ended = control.ended(), if theirs => {
-                    ended?;
-                    theirs = false;
-                    self.end();
-                }
-                opened = self.conn.accept_bi() => {
-                    let (send, recv) = opened.map_err(Error::connection)?;
-                    let mut control = Control::new(send, recv);
-                    if serving.len() >= most {
-                        control.refuse();
-                        continue;
+                    opened = self.conn.accept_bi() => {
+                        let (send, recv) = opened.map_err(Error::connection)?;
+                        let mut control = Control::new(send, recv);
+                        if serving.len() >= most {
+                            control.refuse();
+                            continue;
+                        }
+                        started += 1;
+                        serving.push(self.serve(control, side));
                     }
-                    started += 1;
-                    serving.push(self.serve(control, side));
-                }
-                // A header that breaks the rules could be for any of them.
-                arrived = reader.next() => {
-                    let arrived = arrived?;
-                    if !roomy && self.slot.kept() {
-                        roomy = true;
-                        self.make_room(most);
+                    // A header that breaks the rules could be for any of them.
+                    arrived = reader.next() => {
+                        let arrived = arrived?;
+                        if !roomy && self.slot.kept() {
+                            roomy = true;
+                            self.make_room(most);
+                        }
+                        self.inboxes.pass_on(arrived);
                     }
-                    self.inboxes.pass_on(arrived);
-                }
-                () = sleep_until(patience), if stranger || left => {
-                    if left {
-                        break;
+                    () = sleep_until(patience), if stranger || left => {
+                        if left {
+                            break;
+                        }
+                        self.end();
+                        since = Instant::now();
                     }
-                    self.end();
-                    since = Instant::now();
                 }
             }
+            Ok(())
         }
-        Ok(())
+        .await;
+        if let Err(error) = &ran {
+            // What runs hears that nothing more comes, and notes how it ended.
+            match broken(error) {
+                true => protocol_error(&self.conn),
+                false => self.conn.close(Close::Done.into(), b""),
+            }
+            while serving.next().await.is_some() {}
+        }
+        ran
     }
 }
 

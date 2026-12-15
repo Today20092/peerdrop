@@ -9,7 +9,7 @@ import re
 import secrets
 import struct
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import quote, unquote
 
 from blake3 import blake3
@@ -347,7 +347,7 @@ class Link:
     mode: str
     relays: list[str]
     addrs: list[str]
-    token: str | None
+    token: str | None = field(repr=False)
 
 
 def parse_link(link: str) -> Link:

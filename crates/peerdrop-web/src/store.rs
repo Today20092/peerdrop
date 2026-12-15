@@ -11,6 +11,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
+use peerdrop::path::visible;
 use peerdrop::state::{self, StateError, Storage};
 use peerdrop::v2::tree::{Pair, outboard_len};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
@@ -24,7 +25,7 @@ use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 extern "C" {
-    /// What `store.js` describes.
+    /// `Opfs` in `opfs.js`, or `Downloads` in `downloads.js`.
     pub type Store;
     #[wasm_bindgen(method, getter)]
     fn durable(this: &Store) -> bool;
@@ -277,7 +278,7 @@ impl Delivery {
             part.flush()?;
         }
         let about = json!({
-            "path": item.path,
+            "path": item.path.as_deref().map(visible),
             "size": item.size,
             "type": item.mime,
             "modified": item.modified_ms,
@@ -554,7 +555,7 @@ impl Destination for HandedOn {
     fn open(&self, item: &Item, _: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
         let (store, left, item) = (self.store.clone(), self.left.clone(), item.clone());
         Box::pin(async move {
-            let about = json!({ "path": item.path, "size": item.size, "type": item.mime });
+            let about = json!({ "path": item.path.as_deref().map(visible), "size": item.size, "type": item.mime });
             let download = store.download(&about.to_string()).await;
             let download = download.map_err(|e| reason(&e))?.unchecked_into();
             let writer: Box<dyn ItemWriter> = Box::new(HandingOn {

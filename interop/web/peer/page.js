@@ -73,8 +73,9 @@ function ask({ question, delivery, sender, items }) {
     const left = new Set(picks.filter((pick) => !pick.checked).map((pick) => pick.value));
     const ids = left.size ? items.map((item) => item.id).filter((id) => !left.has(id)) : undefined;
     const some = accept && ids?.length !== 0;
-    // Asks the browser not to delete files on its own. It may say no.
-    if (some && durable) navigator.storage.persist?.();
+    // Asks the browser not to delete files on its own. It may say no, and a
+    // private window deletes them when it closes whatever it said (v2 §6.8).
+    if (some && durable) navigator.storage.persist?.().then((kept) => ($("not-kept").hidden = kept));
     card.remove();
     if (some) transfer(delivery, name ? `From “${name}”` : "From someone without a name");
     say(some ? "Receiving…" : "Declined.");
