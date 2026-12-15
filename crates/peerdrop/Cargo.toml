@@ -92,5 +92,11 @@ harness = false
 # `cargo test` runs a short version: a delay put into one phase shows up there.
 test = true
 
+[[bench]]
+name = "many"
+harness = false
+# `cargo test` runs 200 files, which checks they arrive and not the time.
+test = true
+
 [lints]
 workspace = true
