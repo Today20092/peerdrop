@@ -138,8 +138,8 @@ def test_every_section_with_a_must_has_a_rule():
     others = {"3", "4", "5", "6", "8", "9", "10", "12", "1", "1.1", "2"}
     sections = set(re.findall(r"^#+ ([\d.]+?)\.? ", SPEC, re.M)) - others
     covered = {r["section"][1:] for r in matrix.RULES}
-    # §11.1 to §11.3 are outside v2.0: the rule of §11 is that they stay off.
-    assert covered == sections - {"11.1", "11.2", "11.3"}
+    # §11.1 to §11.4 are outside v2.0: the rule of §11 is that they stay off.
+    assert covered == sections - {"11.1", "11.2", "11.3", "11.4"}
 
 
 def test_every_check_shows_a_rule_and_every_pattern_finds_a_check():
@@ -220,3 +220,18 @@ def test_a_browser_is_judged_by_the_storage_it_shows():
     """No rule about recovery is closed to a browser (§6.8)."""
     levels = {r["id"]: r["levels"] for r in matrix.RULES if r["id"].startswith("recovery.")}
     assert "inapplicable" not in {v["browser-peer"] for v in levels.values()}
+
+
+def test_an_experiment_is_checked_only_of_a_peer_that_implements_it(tmp_path):
+    import asyncio
+
+    from kit import Kit
+
+    ours = [c for c in checks.ALL if c.experiment]
+    assert {c.experiment for c in ours} == {"x-exec-mode", "x-symlink"}
+    assert all(c.id.startswith("experiment.") for c in ours)
+    assert not [c for c in checks.ALL if c.id.startswith("unagreed.") and "_x-" in c.id]
+    kit = Kit(["nothing"], "full-peer", tmp_path)
+    kit.about = {"storage": "durable"}
+    got = asyncio.run(kit.check(ours[0]))
+    assert got["status"] == "unsupported", got

@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import identity, link, pull, route, token
+from peerdrop_py.v2 import capability, identity, link, pull, route, token
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
@@ -22,7 +22,8 @@ class Adapter:
         self.peer, self.inbox, self.questions, self.tasks = None, None, {}, []
 
     async def describe(self):
-        return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable"}
+        experiments = [capability.X_EXEC_MODE, capability.X_SYMLINK]
+        return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable", "experiments": experiments}
 
     async def open(self, side, home, inbox, strangers, max_bytes):
         self.inbox, self.home = Path(inbox), Path(home)

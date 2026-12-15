@@ -15,7 +15,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import answers, bao, capability, frames, hello, meet, pake, route, token
+from . import answers, bao, capability, frames, hello, meet, messages, pake, route, token
 from . import link as links
 from .data import Header
 from .manifest import Gathered, Paged
@@ -85,14 +85,18 @@ async def push(
 
 async def offering(peer, paths, text, pipe, delivery, digests) -> "Sending":
     """A new attempt to send these."""
-    items, sources = await asyncio.to_thread(gather, paths, text, pipe)
+    left_out = []
+    keep = capability.metadata(peer.metadata)
+    items, sources = await asyncio.to_thread(gather, paths, text, pipe, keep, left_out)
     if digests:
         await asyncio.to_thread(add_digests, items, sources)
     offer = {
         "type": "offer", "transfer_id": secrets.token_hex(16),
         "delivery_id": delivery or secrets.token_hex(16), "items": items,
     }  # fmt: skip
-    return Sending(peer, offer, sources, retry=delivery is not None)
+    sending = Sending(peer, offer, sources, retry=delivery is not None)
+    sending.left_out = [str(path) for path in left_out]
+    return sending
 
 
 async def check(peer, link, delivery, about=shared.ABOUT) -> dict:
@@ -157,10 +161,12 @@ async def statuses(control, delivery) -> list[dict]:
     return pages
 
 
-def gather(paths, text, pipe) -> tuple[list[dict], dict]:
-    """The items to offer, and behind each id what opens its content."""
+def gather(paths, text, pipe, keep=(), left_out=None) -> tuple[list[dict], dict]:
+    """The items to offer, and behind each id what opens its content. `keep` and `left_out` are
+    as in `collect`."""
     most = hello.OURS["max_total_items"]
-    items, files = shared.collect(paths, most=most) if paths else ([], {})
+    collect = shared.collect
+    items, files = collect(paths, most=most, keep=keep, left_out=left_out) if paths else ([], {})
     offered = {i["id"]: i for i in items}
 
     def opener(file, item):
@@ -231,6 +237,7 @@ class Sending:
         self.pages = None  # of an offer that does not fit one frame
         self.accepts = self.completes = None  # the pages of its answers
         self.writing = False  # whether a frame of the offer is on its way out
+        self.left_out = []  # links and special files that were not offered, for the person
 
     async def attempt(self, work) -> int:
         """Does `work`, and notes why it failed. Returns the code that ends its connection."""
@@ -249,6 +256,7 @@ class Sending:
 
     async def greet(self, conn, about):
         ours = hello.ours(about, self.peer.route_policy)
+        ours["capabilities"] += capability.metadata(self.peer.metadata)
         if self.code:
             ours = meet.greeting(ours)
         negotiated = await greet(conn, self.control, ours)
@@ -269,6 +277,9 @@ class Sending:
 
     async def prepare(self, link_token):
         """Makes the offer fit for `control`. Nothing was sent yet."""
+        # Never sent to a peer that would read it as malformed (§4.4, §11.4).
+        for name in messages.needs(self.offer):
+            self.negotiated.require(name)
         if link_token:
             # An offer without its proof would be another request (§4.4).
             self.negotiated.require("token")
@@ -712,6 +723,7 @@ class Sending:
         out = {"delivery_id": self.offer["delivery_id"], "items": items, "cancelled": cancelled}
         more = {"resumed": {k: v for k, v in self.resumed.items() if v}}
         more |= {"declined": self.declined, "error": self.error, "number": self.number}
+        more |= {"left_out": self.left_out}
         return out | {k: v for k, v in more.items() if v}
 
 
