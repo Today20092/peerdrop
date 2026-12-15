@@ -3,6 +3,7 @@
 import json
 
 import compare
+from compatibility import OUT, PRIVATE
 from jsonschema import Draft202012Validator
 from kit import REPORT
 
@@ -110,3 +111,22 @@ def test_a_rule_that_a_partial_report_did_not_observe_is_incomplete(tmp_path):
     [one] = evidence["reports"]
     assert one["incomplete"] >= 2 and "result.saved" in one["by_hand"]
     assert "### Only a person can check" in summary and "`result.saved`" in summary
+
+
+def test_the_evidence_holds_nothing_private(tmp_path):
+    base = {"py": report(checks={"a.one": "pass", "a.two": "pass"})}
+    head = {"py": report(checks={"a.one": "fail", "a.two": "unsupported"})}
+    head["py"]["peer"]["adapter"] = ["C:/Users/alice/adapter.py", "pdt_secret"]
+    head["py"]["checks"][0] |= {"reason": "at 203.0.113.7", "actual": "/home/alice/tax.pdf", "peer_log": "pdt_x", "next_command": "C:/Users/alice/kit.py"}
+    head["py"]["checks"][1]["reason"] = "no /home/alice"
+    _, evidence, summary = run(tmp_path, base, head)
+    text = json.dumps(evidence).replace(CONTRACT, "") + summary.replace(CONTRACT[:12], "")
+    assert not PRIVATE.search(text) and "alice" not in text
+
+
+def test_the_published_reports_compare_with_themselves_without_an_alert(tmp_path):
+    reports = {f.stem: json.loads(f.read_text("utf-8")) for f in OUT.glob("*.json")}
+    code, evidence, _ = run(tmp_path, reports, reports)
+    assert code == 0 and not evidence["missing"]
+    assert {r["role"] for r in evidence["reports"]} == {"agent-cli", "full-peer", "minimal-sender", "minimal-receiver", "browser-peer"}
+    assert all(r["incomplete"] for r in evidence["reports"] if r["role"] == "browser-peer")
