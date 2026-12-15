@@ -23,6 +23,7 @@ from peerdrop_kit.script import Connection, Run, content
 from peerdrop_py import rules
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
+from peerdrop_py.v2.identity import fingerprint
 from playwright.async_api import async_playwright
 
 GROUP = 16384
@@ -106,6 +107,9 @@ class Sender(Run):
         self.page.events[:] = [e for e in self.page.events if e["event"] != "asked"]
         await self.play(offer(*items, on=on, t=t, **more))
         asked = await self.page.until(lambda e: e["event"] == "asked")
+        expected = fingerprint(asked["peer"])
+        card = self.page.page.locator(f"#question-{asked['question']}")
+        await card.get_by_text(f"Sender fingerprint: {expected}", exact=True).wait_for(timeout=5000)
         await self.page.answer(asked["question"], yes)
         return await self.hear(on)
 
@@ -177,6 +181,31 @@ def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, 
             await reload(peer)
             assert await peer.files() == {"folder/big.bin": content(BIG)}
             assert await peer.call("unfinished") == {"files": 0, "bytes": 0}
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_browser_name_collisions(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, _):
+            cases = [
+                ("STRASSE.txt", "Straße.txt", "Straße (2).txt"),
+                ("σ", "ς", "ς (2)"),
+                ("é", "e\u0301", "e\u0301 (2)"),
+                ("a", "A/b", "A (2)/b"),
+                ("A/b", "a", "a (2)"),
+                ("A/b", "a/c", "a/c"),
+            ]
+            for old, incoming, expected in cases:
+                result = await peer.page.evaluate(
+                    """async ([old, incoming]) => {
+                        const {freePath} = await import("./opfs.js");
+                        return freePath(incoming, [{path: old}]);
+                    }""",
+                    [old, incoming],
+                )
+                assert result == expected
 
     asyncio.run(go())
 

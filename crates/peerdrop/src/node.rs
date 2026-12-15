@@ -256,7 +256,7 @@ impl Node {
     /// Asks who is behind `link`, over PeerDrop v2, without starting anything
     /// (v2 §10.2). `None`: it hides. What it says of itself proves nothing.
     pub async fn probe_v2(&self, link: &Link, within: Duration) -> Result<Option<Probed>, Error> {
-        v2::probe(&self.dial(link, within, v2::ALPN).await?).await
+        v2::probe(&self.dial_v2(link, within).await?).await
     }
 
     /// Starts to pair with the peer behind `link` (v2 §11.3): with the `code`

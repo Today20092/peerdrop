@@ -4,7 +4,8 @@
 // use no storage, `receive=no` to take nothing, and `max`, a limit in bytes.
 
 const $ = (id) => document.getElementById(id);
-const asked = new URLSearchParams(location.search);
+const local = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
+const asked = new URLSearchParams(local ? location.search : "");
 const KEY = "peerdrop-key";
 const AWAKE_MS = 10_000;
 /** A longer list does not help to decide. */
@@ -55,7 +56,7 @@ function report(detail) {
 
 // --- Offers ---
 
-function ask({ question, delivery, sender, items }) {
+function ask({ question, delivery, sender, fingerprint, items }) {
   const card = make("li", "", { id: `question-${question}` });
   const name = sender?.device_name;
   const title = make("h2", `${name ? `“${name}”` : "Someone"} wants to send you ${count(items.length)}`);
@@ -89,6 +90,7 @@ function ask({ question, delivery, sender, items }) {
     make("button", "Decline", { type: "button", onclick: () => decide(false) }),
   );
   card.append(title);
+  card.append(make("p", fingerprint ? `Sender fingerprint: ${fingerprint}` : "Sender fingerprint unavailable"));
   if (name) card.append(make("p", "The sender chose this name. Nobody checked it.", { className: "soft" }));
   card.append(list);
   if (items.length > MOST_SHOWN) card.append(make("p", `And ${count(items.length - MOST_SHOWN)} more.`));

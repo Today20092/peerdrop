@@ -25,6 +25,11 @@ pub type Result<T> = std::result::Result<T, StateError>;
 /// protocol answers peers on the strength of it. Keys are letters, digits and
 /// `-`. Values hold token secrets, so keep them where only their user can read.
 pub trait Storage: Send + Sync + 'static {
+    /// Recheck the contents of an already published browser file after restart.
+    #[cfg(target_family = "wasm")]
+    fn published_digest(&self, _name: String) -> n0_future::boxed::BoxFuture<Option<blake3::Hash>> {
+        Box::pin(async { None })
+    }
     fn load(&self, key: &str) -> Result<Option<String>>;
     fn save(&self, key: &str, value: &str) -> Result<()>;
     /// Adds a line break and `line` to a value, on disk like a `save`. A crash

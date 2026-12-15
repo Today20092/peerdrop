@@ -102,6 +102,10 @@ pub fn progress(tell: &Tell, delivery: &str) -> Events {
 }
 
 impl Host for WebHost {
+    fn allow_paged_stranger(&self, _: bool) -> bool {
+        self.open
+    }
+
     fn state(&self) -> &Arc<State> {
         &self.state
     }
@@ -131,6 +135,7 @@ impl Host for WebHost {
                 "question": question,
                 "delivery": delivery,
                 "peer": offer.peer,
+                "fingerprint": offer.peer.parse().ok().as_ref().map(peerdrop::v2::fingerprint),
                 "sender": offer.sender,
                 "items": items.collect::<Vec<_>>(),
             }),

@@ -44,7 +44,9 @@ extern "C" {
     #[wasm_bindgen(method, catch)]
     async fn room(this: &Store) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
-    async fn size(this: &Store, name: &str) -> Result<JsValue, JsValue>;
+    fn exact(this: &Store, name: &str) -> Result<String, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    async fn published(this: &Store, name: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
     async fn open(this: &Store, name: &str, make: bool) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, catch)]
@@ -135,6 +137,30 @@ impl Shared {
 }
 
 impl Storage for Shared {
+    #[cfg(target_family = "wasm")]
+    fn published_digest(&self, name: String) -> BoxFuture<Option<blake3::Hash>> {
+        let store = self.store.clone();
+        Box::pin(async move {
+            let value = store.published(&name).await.ok()?;
+            if value.is_undefined() {
+                return None;
+            }
+            let part = Lease(SendWrapper::new(value.unchecked_into()));
+            let size = part.size().ok()? as u64;
+            let mut hash = blake3::Hasher::new();
+            let mut at = 0;
+            while at < size {
+                let bytes = part.read(at as f64, 256 * 1024).ok()?;
+                if bytes.is_empty() {
+                    return None;
+                }
+                hash.update(&bytes);
+                at += bytes.len() as u64;
+            }
+            Some(hash.finalize())
+        })
+    }
+
     fn load(&self, key: &str) -> state::Result<Option<String>> {
         if !self.durable() {
             return self.memory.load(key);
@@ -254,10 +280,10 @@ impl Delivery {
         let mut needed = 0u64;
         for item in items.iter().filter(|item| item.kind == ItemKind::File) {
             let size = item.size.unwrap_or(0);
-            let there = store.size(&self.name(item)).await?;
-            let there = there.as_f64().unwrap_or(0.0) as u64;
+            // OPFS length includes sparse gaps. Until verified extents are
+            // available here, reserve the entire file.
             needed = needed
-                .saturating_add(size.saturating_sub(there))
+                .saturating_add(size)
                 .saturating_add(outboard_len(size));
         }
         // A browser that can't tell is no reason to decline (v2 §9.2).
@@ -294,7 +320,16 @@ impl Delivery {
     }
 
     /// Saves a file, or forgets it.
-    async fn finish(&self, item: &Item, part: &Part) -> ItemResult {
+    async fn finish(&self, item: &Item, part: &Part, intent: Intent) -> ItemResult {
+        let exact = self.shared.store.exact(&self.name(item));
+        let recorded = exact.and_then(|name| {
+            intent
+                .publish_as(std::path::Path::new(&name))
+                .map_err(|e| JsValue::from_str(&e.to_string()))
+        });
+        if let Err(error) = recorded {
+            return result(item, Err(error));
+        }
         let result = result(item, self.save(item, Some(part)).await);
         if !result.arrived() {
             self.forget(item).await;
@@ -451,8 +486,8 @@ impl ItemWriter for Writing {
         })
     }
 
-    fn commit(self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
-        Box::pin(async move { self.to.finish(&self.item, &self.part).await })
+    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
+        Box::pin(async move { self.to.finish(&self.item, &self.part, intent).await })
     }
 
     fn keep(self: Box<Self>) -> BoxFuture<()> {
@@ -524,9 +559,9 @@ impl PartWriter for Parts {
         })
     }
 
-    fn commit(self: Arc<Self>, _: Intent) -> BoxFuture<ItemResult> {
+    fn commit(self: Arc<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         let this = self.0.clone();
-        Box::pin(async move { this.to.finish(&this.item, &this.file).await })
+        Box::pin(async move { this.to.finish(&this.item, &this.file, intent).await })
     }
 
     fn discard(self: Arc<Self>) -> BoxFuture<()> {

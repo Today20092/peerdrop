@@ -120,7 +120,8 @@ impl Reader {
             tokio::select! {
                 stream = self.conn.accept_uni(), if self.headers.len() < UNFINISHED => {
                     let stream = stream.map_err(Error::connection)?;
-                    self.headers.push(Box::pin(read_header(stream)));
+                    let read = n0_future::time::timeout(crate::control::REPLY_TIMEOUT, read_header(stream));
+                    self.headers.push(Box::pin(async move { read.await.unwrap_or(Ok(None)) }));
                 }
                 Some(read) = self.headers.next() => {
                     if let Some(arrived) = read? {

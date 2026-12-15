@@ -71,7 +71,7 @@ async def answer(serving, fetch) -> bool:
             if not store.read("tokens", token):
                 raise Declined("token_invalid")
             peer._admit(record, "fetch")
-        with peer._use(token, record, holder, delivery) as sending.spend:
+        with peer._use(token, record, holder, delivery, items) as sending.spend:
             if not known:
                 # Already now, and not with the `accept`: that may get lost, and the receiver then
                 # comes back for this delivery.
@@ -105,5 +105,5 @@ def _remember(peer, holder, delivery, first):
     store = peer.store
     store.append("given", [holder, delivery], first)
     # A spent use needs its delivery for as long as the token exists.
-    uses = [line["use"] for token in store.all("tokens") for line in token[1:]]
+    uses = [line["use"] for token in store.all("tokens") for line in token[1:] if "use" in line]
     store.prune("given", KEPT, {store.file("given", use) for use in uses})

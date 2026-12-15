@@ -11,6 +11,33 @@ const PART_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const LOCK_WAIT_MS = 5000;
 const SLACK = 1 << 20;
 
+// Match the desktop peer's canonical comparison, including final sigma and ß.
+const fold = (name) => name.normalize("NFD").toUpperCase().toLowerCase().normalize("NFD");
+
+export function freePath(path, files) {
+  const leaves = new Set();
+  const taken = new Set();
+  for (const file of files) {
+    const key = fold(file.path);
+    if (!file.folder) leaves.add(key);
+    taken.add(key);
+    for (let i = key.indexOf("/"); i >= 0; i = key.indexOf("/", i + 1)) taken.add(key.slice(0, i));
+  }
+  const parts = path.split("/");
+  let prefix = "";
+  for (const [i, part] of parts.entries()) {
+    const last = i === parts.length - 1;
+    const busy = last ? taken : leaves;
+    const dot = last ? part.lastIndexOf(".") : -1;
+    const stem = dot > 0 ? part.slice(0, dot) : part;
+    const suffix = part.slice(stem.length);
+    let name = part;
+    for (let n = 2; busy.has(fold(prefix + name)); n += 1) name = `${stem} (${n})${suffix}`;
+    prefix += name + (last ? "" : "/");
+  }
+  return prefix;
+}
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -299,8 +326,15 @@ export class Opfs {
     return free;
   }
 
-  async size(name) {
-    return this.#size(this.#name(name));
+  exact(name) {
+    return this.#name(name);
+  }
+
+  async published(name) {
+    const file = this.#log.files.get(name);
+    if (!file || file.folder) return undefined;
+    const handle = await lock(await this.#folder.getFileHandle(name));
+    return new Part({ handle, count: 0, shut: () => handle.close() });
   }
 
   async #size(exact) {
@@ -368,12 +402,7 @@ export class Opfs {
   /** Two files are never shown under one name, also where a folder of
    * downloads does not tell `A` from `a`. */
   #freePath(path) {
-    const same = (one) => one.normalize("NFC").toLowerCase();
-    const taken = new Set([...this.#log.files.values()].map((file) => same(file.path)));
-    const [, start, end = ""] = /^(.*?[^/])(\.[^./]*)?$/s.exec(path);
-    let free = path;
-    for (let n = 2; taken.has(same(free)); n += 1) free = `${start} (${n})${end}`;
-    return free;
+    return freePath(path, this.#log.files.values());
   }
 
   /** Removes the unfinished files whose name starts so. */

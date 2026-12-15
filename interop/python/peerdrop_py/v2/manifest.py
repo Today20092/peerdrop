@@ -155,7 +155,7 @@ class Paged:
         """The page to send after page `index`, when this came for it."""
         next_item = ack.get("next_item", 0)
         right = ack["type"] == "manifest_ack" and ack["page_index"] == index
-        if not right or not self._ends[index] <= next_item <= self._ends[-1]:
+        if not right or not self._ends[index] <= next_item <= self._ends[-1] or (index and next_item != self._ends[index]):
             raise Malformed("not the acknowledgement of this page")
         return bisect_right(self._ends, next_item)
 

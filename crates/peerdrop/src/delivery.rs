@@ -270,11 +270,6 @@ impl Intended {
         };
         tokio::task::spawn_blocking(check).await.unwrap_or(false)
     }
-
-    #[cfg(target_family = "wasm")]
-    async fn done(self) -> bool {
-        false
-    }
 }
 
 /// The intentions of one attempt on their way to the disk. Files end at the
@@ -685,7 +680,11 @@ impl State {
             }
             let saved = ItemResult::new(&intended.id, Status::Saved);
             let place = place(Path::new(&intended.path));
-            if intended.done().await {
+            #[cfg(target_family = "wasm")]
+            let done = self.storage().published_digest(intended.path).await == Some(digest);
+            #[cfg(not(target_family = "wasm"))]
+            let done = intended.done().await;
+            if done {
                 lock(&journal.intents.now).insert(saved.id.clone(), place);
                 journal.note_file(&saved, &digest)?;
             }
@@ -695,8 +694,7 @@ impl State {
 
     /// [Reconciles](Self::reconcile) every delivery that needs it. Soon after a
     /// start, as a person may move or change a file later.
-    #[cfg(not(target_family = "wasm"))]
-    pub(crate) async fn recover(self: Arc<Self>) {
+    pub async fn recover(self: Arc<Self>) {
         for intents in self.storage().list("will-").unwrap_or_default() {
             if let Some(key) = intents.strip_prefix("will-") {
                 self.recover_one(&Key(key.to_owned())).await;

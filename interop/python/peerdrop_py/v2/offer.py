@@ -55,7 +55,7 @@ def offer(v):
     elif index is None and first is None:
         good = True
     else:
-        good = bool(index and first) and "auth" not in out
+        good = bool(index and first) and "auth" not in out and "delivery_id" not in out
     if not good:
         raise Malformed("not one form of an offer")
     return out

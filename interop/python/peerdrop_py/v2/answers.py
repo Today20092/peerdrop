@@ -116,8 +116,8 @@ def progress(v):
     out = _progress(v)
     if out.get("phase", "waiting_consent") != "waiting_consent":
         raise Malformed("a phase of the whole transfer that does not exist")
-    if "items" not in out and "phase" not in out:
-        raise Malformed("progress of nothing")
+    if ("items" in out) == ("phase" in out):
+        raise Malformed("progress needs exactly one of items or phase")
     return out
 
 

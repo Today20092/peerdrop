@@ -366,7 +366,7 @@ class Serving:
             return "busy"
         try:
             await peer._reconcile(self.from_id, delivery)
-            with peer._use(token, record, self.from_id, delivery) as spend:
+            with peer._use(token, record, self.from_id, delivery, take) as spend:
                 return await self._answer(offer, take, root, token, delivery, spend)
         except Declined as e:
             return e.reason
@@ -393,6 +393,17 @@ class Serving:
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
         peer._admit(record, message["type"])
+        holder = record.get("peer")
+        if record.get("first_peer"):
+            key = rules.token_id(secret)
+            lines = peer.store.read("tokens", key)
+            if not lines:
+                raise Declined("token_invalid")
+            holder = next((line["holder"] for line in lines[1:] if "holder" in line), None)
+            if holder is None:
+                peer.store.append("tokens", key, {"holder": self.from_id})
+        if holder is not None and holder != self.from_id:
+            raise Declined("token_invalid")
         return rules.token_id(secret), record
 
     async def _answer(self, offer, take, root, token, delivery, spend) -> str | None:
@@ -571,7 +582,7 @@ class Serving:
         try:
             if first:  # on disk before `accept` leaves, so that a retry matches after a crash
                 peer._remember(self.from_id, delivery, *first)
-            spend()
+            spend(i["id"] for i in take)
             wants = [{"id": i["id"]} for i in take]
             for want in wants:
                 if want["id"] in starts:
@@ -596,9 +607,13 @@ class Serving:
                 # shortcut: one clock for all files; give each its own if one that stalls beside
                 # others keeps anyone waiting.
                 works = {
-                    "no_route": route.lost(self.conn, self.negotiated.routes.payload_on),
+                    "no_route": route.lost(
+                        self.conn, self.negotiated.routes.payload_on,
+                        (self.negotiated.routes, wishes) if can_pause else None,
+                    ),
                     "never": self._take_streams(inc, waiting, prove, fetches, jobs, board),
                     "silent": stands_still(lambda: (self.moved, self.told.total), patience),
+                    "unchanged": stands_still(lambda: (self.moved, board.changes), lambda: frames.NO_CHANGE),
                 }
                 works = {name: asyncio.create_task(work) for name, work in works.items()}
                 tasks += [
@@ -614,6 +629,8 @@ class Serving:
                     **{name: asyncio.shield(work) for name, work in works.items()},
                     look=asyncio.sleep(EVERY),
                 )
+                if who == "unchanged":
+                    who = "silent"
                 if who == "look":
                     if await self.control.advise(board):
                         continue

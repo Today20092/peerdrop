@@ -242,6 +242,8 @@ malformed = [
     ("a manifest without page_index", change(page0, "page_index", ...)),
     ("a manifest on page 1", {**page1, "manifest": manifest}),
     ("auth on page 1", {**page1, "auth": auth}),
+    ("delivery on page 1", {**page1, "delivery_id": D}),
+    ("progress with both forms", {**progress, "phase": "waiting_consent"}),
     ("a page without first_item", change(page1, "first_item", ...)),
     ("a manifest of no pages", change(page0, "manifest.pages", 0)),
     ("a manifest over 250000 items", change(page0, "manifest.total_items", 250001)),
@@ -344,6 +346,7 @@ raw = [
     ("half a surrogate pair", text.replace(b"a/b.txt", b"\\ud800")),
     ("a field given twice", text.replace(b"{", b'{"transfer_id":"t",', 1)),
     ("an integer written with a fraction", text.replace(b'"size":5', b'"size":5.0')),
+    ("negative zero", text.replace(b'"size":5', b'"size":-0')),
     ("an integer written with an exponent", text.replace(b'"size":5', b'"size":5e0')),
 ]
 too_long = [

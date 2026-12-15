@@ -172,7 +172,7 @@ The first message on control stream 0, once from each side. The initiator sends 
 | `limits` | Yes | §4.5 |
 | `route_policy` | Yes | §5 |
 | `challenge` | With `token` | 32 fresh random bytes as hex. Made new for every session (§8.3) |
-| `app`, `app_version`, `device_name`, `device_kind` | No | Labels for people, at most 256 characters each. Untrusted: show them apart from the fingerprint (§8.1), without control characters, and cut to fit |
+| `app`, `app_version`, `device_name`, `device_kind` | No | Labels for people, at most 64 characters for `device_kind` and 256 each for the others. Untrusted: show them apart from the fingerprint (§8.1), without control characters, and cut to fit |
 
 `device_kind` is `desktop`, `phone`, `tablet`, `web`, `cli`, `service` or `other`. Anything else reads as `other`.
 

@@ -114,6 +114,31 @@ enum Word {
     Ranges(RangeRequest),
 }
 
+/// Successful group intervals. A later retry can fill a hole. Keep this
+/// bounded even if a peer asks for isolated groups indefinitely.
+#[derive(Default)]
+struct Coverage(Vec<ranges::GroupRange>);
+
+impl Coverage {
+    fn record(&mut self, (mut start, mut end): ranges::GroupRange) {
+        self.0.retain(|&(a, b)| {
+            if b < start || a > end {
+                return true;
+            }
+            start = start.min(a);
+            end = end.max(b);
+            false
+        });
+        if self.0.len() < 2 * MAX_RANGES {
+            self.0.push((start, end));
+        }
+    }
+
+    fn whole(&self, size: u64) -> bool {
+        self.0.as_slice() == [(0, ranges::groups(size))]
+    }
+}
+
 /// What became of the items so far.
 #[derive(Default)]
 struct Ledger {
@@ -229,6 +254,7 @@ impl Run<'_> {
                 Message::ManifestAck(ack)
                     if ack.transfer_id == self.offer.transfer_id
                         && ack.page_index == index as u64
+                        && (index == 0 || ack.next_item == end)
                         && (end..=self.offer.items.len() as u64).contains(&ack.next_item) =>
                 {
                     ack.next_item
@@ -441,7 +467,7 @@ impl Run<'_> {
         let transfer_id = self.offer.transfer_id.clone();
         // Files that go in ranges: how many are to be sent yet, and whether
         // all of those before were.
-        let mut ranged: HashMap<String, (usize, usize, bool)> = HashMap::new();
+        let mut ranged: HashMap<String, (usize, usize, Coverage)> = HashMap::new();
         // Each file, or range of one, starts only when its turn comes: there
         // can be very many.
         let mut turns = VecDeque::new();
@@ -451,7 +477,7 @@ impl Run<'_> {
                 continue;
             };
             turns.extend(ranges.iter().map(|range| (at, None, Some(*range))));
-            ranged.insert(want.id.clone(), (at, ranges.len(), true));
+            ranged.insert(want.id.clone(), (at, ranges.len(), Coverage::default()));
         }
         let mut jobs = FuturesUnordered::new();
         let (mut sending, mut all_sent) = (true, false);
@@ -463,7 +489,12 @@ impl Run<'_> {
         tokio::pin!(deadline);
         let cancel = self.cancel.clone();
         let routes = self.routes;
-        let lost = lost(self.conn, self.ours, |path| routes.payload_on(path));
+        let lost = lost(
+            self.conn,
+            self.ours,
+            |path| routes.payload_on(path),
+            can_pause.then_some(routes),
+        );
         tokio::pin!(lost);
         let error = loop {
             let stopping = stops.halt();
@@ -491,12 +522,22 @@ impl Run<'_> {
                         (None, None) => Err(NotSent),
                     };
                     way.board.ended(&item.id);
-                    (item.id, range.is_some(), sent.is_ok())
+                    (item.id, range, sent.is_ok())
                 });
             }
             tokio::select! {
                 biased;
-                error = &mut lost => break Some(error),
+                error = &mut lost, if stopping.is_none() => {
+                    if !matches!(error, Error::Paused) {
+                        break Some(error);
+                    }
+                    let stop = Stop { halt: Halt::Pause(super::PauseReason::RoutePolicy), items: None };
+                    stops.stop(stop.clone());
+                    deadline.as_mut().reset(Instant::now() + LAST_WORD);
+                    if !matches!(timeout(LAST_WORD, self.control.say_stop(&transfer_id, &stop)).await, Ok(Ok(_))) {
+                        break Some(Error::Paused);
+                    }
+                }
                 heard = self.word(&mut told, &offered) => match heard {
                     Ok(Word::Ended(results)) => {
                         ledger.results = results;
@@ -533,11 +574,12 @@ impl Run<'_> {
                 done = jobs.next(), if sending => match done {
                     Some((id, part, mut sent)) => {
                         ended += 1;
-                        if let Some((_, left, good)) = ranged.get_mut(&id).filter(|_| part) {
+                        if let (Some(range), Some((at, left, coverage))) = (part, ranged.get_mut(&id)) {
                             *left -= 1;
-                            // The receiver asks again for a range that failed.
-                            *good = sent || *left > 0;
-                            sent = *left == 0 && *good;
+                            if sent {
+                                coverage.record(range);
+                            }
+                            sent = *left == 0 && self.offer.items[*at].size.is_some_and(|size| coverage.whole(size));
                         }
                         ledger.whole.insert(id, sent);
                     }
@@ -580,7 +622,7 @@ impl Run<'_> {
                     if matches!(self.control.advise(&board).await, Err(Error::Timeout)) {
                         break Some(Error::Timeout);
                     }
-                    let changes = meter.done() + ended + board.changes() + told.total();
+                    let changes = meter.done() + ended + board.changes();
                     if quiet.at(changes) >= NO_CHANGE {
                         break Some(Error::Timeout);
                     }
@@ -819,4 +861,16 @@ async fn send_body(
     }
     let digest = Bytes::copy_from_slice(hasher.finalize().as_bytes());
     out.write_chunk(digest).await.map_err(|_| NotSent)
+}
+
+#[test]
+fn a_last_group_and_repeated_groups_do_not_cover_a_gap() {
+    let mut coverage = Coverage::default();
+    let size = 4 * ranges::GROUP;
+    for range in [(3, 4), (0, 2), (1, 2)] {
+        coverage.record(range);
+        assert!(!coverage.whole(size));
+    }
+    coverage.record((2, 3));
+    assert!(coverage.whole(size));
 }

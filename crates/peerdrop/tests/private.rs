@@ -196,6 +196,7 @@ async fn a_name_is_asked_of_the_private_dns_server_only() {
         lookup: vec![format!("dns://{}", servers.dns).parse().unwrap()],
         ..Private::default()
     };
+    node(dns.clone()).await.probe_v2(&link, SOON).await.unwrap();
     send(&node(dns).await, &link).await.unwrap();
     assert!(
         servers

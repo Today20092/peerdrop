@@ -438,6 +438,7 @@ mod tests {
         let pages = paged(&mut offer, &limits).unwrap();
         let page = |(index, range): (u64, Range<usize>)| Offer {
             manifest: offer.manifest.clone().filter(|_| index == 0),
+            delivery_id: offer.delivery_id.clone().filter(|_| index == 0),
             page_index: Some(index),
             first_item: Some(range.start as u64),
             items: offer.items[range].to_vec(),

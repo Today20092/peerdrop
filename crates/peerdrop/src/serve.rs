@@ -139,6 +139,12 @@ pub trait Host: Send + Sync + 'static {
     /// shows itself to a peer of [`State::paired`] (v2 §10.2).
     fn profile(&self, peer: &str, nearby: bool) -> Option<Profile>;
 
+    /// Whether to read a new stranger's paged offer before asking for consent.
+    /// Hosts with a more restrictive inbox policy should apply it here too.
+    fn allow_paged_stranger(&self, nearby: bool) -> bool {
+        nearby
+    }
+
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
     /// whose policy is `Ask` still needs a person's yes.
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;

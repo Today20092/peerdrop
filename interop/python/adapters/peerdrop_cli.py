@@ -1,6 +1,6 @@
 """The kit's adapter for the `peerdrop` command: python peerdrop_cli.py PATH_TO_PEERDROP
 
-It starts the program as a person or script would, and reads only what it prints.
+Transfers use the installed command. Public vectors optionally use a separate Rust library adapter.
 """
 
 import asyncio
@@ -170,7 +170,15 @@ class Adapter:
         raise Unsupported("the `peerdrop` command forgets a delivery only with time")
 
     async def vector(self, kind, input):
-        raise Unsupported(f"the `peerdrop` command does not show how it computes a `{kind}`")
+        if len(sys.argv) < 3:
+            raise Unsupported(f"the `peerdrop` command does not show how it computes a `{kind}`")
+        process = await asyncio.create_subprocess_exec(
+            sys.argv[2], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        )
+        output, _ = await process.communicate(json.dumps({"kind": kind, "input": input}).encode())
+        if process.returncode:
+            raise RuntimeError("the Rust vector adapter failed")
+        return json.loads(output)
 
     def crash(self):
         for process in self.running:

@@ -194,13 +194,12 @@ fn strayed(now: Vec<PathKind>, allowed: impl Fn(PathKind) -> bool) -> bool {
     !now.is_empty() && !now.into_iter().any(allowed)
 }
 
-/// Resolves once `conn` has lost its last path that `allowed` takes, with the
-/// reason. By then the connection is closed, so nothing more is sent or sent
-/// again, on any path (§5.2, step 3).
+/// Request a negotiated pause while control is allowed. Otherwise close.
 pub(crate) async fn lost(
     conn: &Connection,
     ours: &Ours,
     allowed: impl Fn(PathKind) -> bool,
+    pause: Option<Permissions>,
 ) -> Error {
     let mut events = conn.path_events();
     // The same path may lead elsewhere once this device is on another network,
@@ -208,7 +207,12 @@ pub(crate) async fn lost(
     let near_only = !allowed(PathKind::OtherDirect);
     // A connection that ends says so itself.
     while conn.close_reason().is_none() {
-        if strayed(kinds(conn, ours), &allowed) && conn.close_reason().is_none() {
+        let now = kinds(conn, ours);
+        let control = pause.is_some_and(|routes| now.iter().any(|p| routes.control_on(*p)));
+        if strayed(now, &allowed) && conn.close_reason().is_none() {
+            if control {
+                return Error::Paused;
+            }
             conn.close(Close::Done.into(), b"");
             return Error::NoRoute("the last one was lost");
         }
@@ -331,14 +335,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_control_path_can_carry_a_pause_after_payload_loss() {
+        let (_dialled, accepted, _nodes) = pair().await;
+        let ours = Ours::default();
+        let routes = RoutePolicy::Auto.permissions();
+        let result = lost(&accepted, &ours, |_| false, Some(routes)).await;
+        assert!(matches!(result, Error::Paused));
+        assert!(accepted.close_reason().is_none());
+    }
+
+    #[tokio::test]
     async fn a_connection_without_an_allowed_path_is_closed_at_once() {
         let (dialled, accepted, _nodes) = pair().await;
         let ours = Ours::default();
-        let gone = lost(&accepted, &ours, |path| path == PathKind::PrivateRelay);
+        let gone = lost(
+            &accepted,
+            &ours,
+            |path| path == PathKind::PrivateRelay,
+            None,
+        );
         assert!(matches!(gone.await, Error::NoRoute(_)));
         assert!(accepted.open_uni().await.is_err());
         dialled.closed().await;
-        let over = lost(&dialled, &ours, |_| false);
+        let over = lost(&dialled, &ours, |_| false, None);
         let over = n0_future::time::timeout(Duration::from_millis(100), over).await;
         assert!(over.is_err(), "it ended for another reason");
     }

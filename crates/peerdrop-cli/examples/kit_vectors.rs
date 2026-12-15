@@ -1,0 +1,100 @@
+//! Test-only adapter for the production library used by the command.
+//! Input is one public kit vector on stdin. Never pass a user's real link.
+use peerdrop::link::Mode;
+use peerdrop::token::{Operation, Secret};
+use peerdrop::v2::{
+    self, Direct, Direction, Hello, Manifest, PathKind, Proof, RoutePolicy, Services,
+};
+use serde_json::{Value, json};
+
+fn answer(kind: &str, v: &Value) -> Option<Value> {
+    let text = |k: &str| v[k].as_str();
+    let policy = |k: &str| {
+        serde_json::from_value::<RoutePolicy>(v[k].clone())
+            .ok()
+            .map(RoutePolicy::permissions)
+    };
+    Some(match kind {
+        "link" | "link_hints" => {
+            let mut link = v2::link::parse(text("link")?).ok()?;
+            if kind == "link_hints" {
+                link = v2::link::allowed(&link, policy("policy")?);
+            }
+            let addrs: Vec<_> = link.addrs.iter().map(ToString::to_string).collect();
+            let mut result = json!({"relays":link.relays,"addrs":addrs,"hosts":link.hosts});
+            if kind == "link" {
+                result["peer"] = json!(link.peer);
+                result["mode"] = json!(if link.mode == Mode::Pull {
+                    "pull"
+                } else {
+                    "push"
+                });
+                result["token"] = json!(link.token.as_ref().map(Secret::expose));
+            }
+            result
+        }
+        "fingerprint" => json!({"fingerprint":v2::fingerprint(&text("peer_id")?.parse().ok()?)}),
+        "labels" => {
+            let mut hello = Hello::ours(None);
+            let label = |key: &str| v["sent"][key].as_str().map(str::to_owned);
+            hello.app = label("app");
+            hello.app_version = label("app_version");
+            hello.device_name = label("device_name");
+            hello.device_kind = label("device_kind");
+            json!(hello.labels())
+        }
+        "snapshot" => {
+            let items: Vec<v2::Item> = serde_json::from_value(v["items"].clone()).ok()?;
+            json!({"snapshot_blake3":Manifest::of(&items, 1).snapshot_blake3})
+        }
+        "token" => json!({"token_id":v2::token_id(&Secret::parse(text("token")?).ok()?)}),
+        "proof" => {
+            let proof = Proof {
+                challenge: text("challenge")?,
+                issuer: text("issuer")?,
+                holder: text("holder")?,
+                direction: match text("direction")? {
+                    "initiator_to_acceptor" => Direction::InitiatorToAcceptor,
+                    "acceptor_to_initiator" => Direction::AcceptorToInitiator,
+                    _ => return None,
+                },
+                operation: match text("operation")? {
+                    "offer" => Operation::Offer,
+                    "fetch" => Operation::Fetch,
+                    _ => return None,
+                },
+                stream: v["stream_id"].as_u64()?,
+                transfer_id: text("transfer_id")?,
+            };
+            json!({"mac":proof.auth(&Secret::parse(text("token")?).ok()?)?.mac})
+        }
+        "route" => {
+            let r = policy("one")?.and(policy("other")?);
+            let services = |s| match s {
+                Services::None => json!([]),
+                Services::Private => json!(["private"]),
+                Services::All => json!(["public", "private"]),
+            };
+            let on = |allowed: &dyn Fn(PathKind) -> bool| {
+                json!({
+                    "lan_direct":allowed(PathKind::LanDirect), "other_direct":allowed(PathKind::OtherDirect),
+                    "private_relay":allowed(PathKind::PrivateRelay), "public_relay":allowed(PathKind::PublicRelay),
+                })
+            };
+            json!({"permissions":{
+                "public_lookup":services(r.public_lookup),"signaling_relay":services(r.signaling_relay),
+                "direct_paths":if r.direct_paths == Direct::Lan {"lan"} else {"any"},
+                "payload_relay":services(r.payload_relay)},
+                "control_on":on(&|p| r.control_on(p)), "payload_on":on(&|p| r.payload_on(p))})
+        }
+        _ => return None,
+    })
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let request: Value = serde_json::from_reader(std::io::stdin().lock())?;
+    let kind = request["kind"].as_str().ok_or("missing kind")?;
+    let output = answer(kind, &request["input"]).unwrap_or_else(|| json!({"invalid":true}));
+    serde_json::to_writer(std::io::stdout().lock(), &output)?;
+    Ok(())
+}

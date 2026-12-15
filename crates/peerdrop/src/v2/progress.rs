@@ -63,7 +63,7 @@ impl Progress {
         };
         let items = self.items.as_ref();
         valid_id(&self.transfer_id)
-            && (items.is_some() || self.phase.is_some())
+            && (items.is_some() != self.phase.is_some())
             && items.is_none_or(|all| (1..=64).contains(&all.len()) && all.iter().all(item))
     }
 }

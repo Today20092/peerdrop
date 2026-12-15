@@ -14,7 +14,7 @@ cargo run -p peerdrop-web --example web -- bundle target/wasm32-unknown-unknown/
 python -m http.server --directory target/web 8000
 ```
 
-Open `http://localhost:8000`. Elsewhere than on `localhost`, the page needs HTTPS. It uses n0's public relays, as every page needs a relay. `?relay=URL` sets another one.
+Open `http://localhost:8000`. Elsewhere than on `localhost`, the page needs HTTPS. It uses n0's public relays. Only loopback test pages accept query settings such as `?relay=URL`.
 
 ## What it keeps
 

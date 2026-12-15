@@ -9,7 +9,7 @@ use iroh::endpoint::Connection;
 use n0_future::{FuturesUnordered, StreamExt};
 
 use super::fetch::{Fetches, Next, work};
-use super::frame::{HASHING, data_deadline};
+use super::frame::{HASHING, NO_CHANGE, data_deadline};
 use super::pieces::Recorded;
 use super::progress::{Board, Told};
 use super::ranges::GROUP;
@@ -278,7 +278,12 @@ impl<'a> Run<'a> {
         let hashed = waiting.values().filter(|plan| plan.offset > 0);
         let mut told = Told::of(hashed.map(|plan| (plan.item.id.clone(), Some(plan.offset))));
         let (conn, routes) = (self.conn, self.negotiated.routes());
-        let lost = lost(conn, self.ours, |path| routes.payload_on(path));
+        let lost = lost(
+            conn,
+            self.ours,
+            |path| routes.payload_on(path),
+            can_pause.then_some(routes),
+        );
         tokio::pin!(lost);
         let mut stopped = None;
         let intents = self.journal.intents.clone();
@@ -289,6 +294,7 @@ impl<'a> Run<'a> {
         let mut turns = 0;
         let mut seen = 0;
         let mut quiet = Quiet::new();
+        let mut unchanged = Quiet::new();
         let mut look = n0_future::time::interval(Quiet::STEP);
         let cancel = self.cancel.clone();
         loop {
@@ -314,7 +320,17 @@ impl<'a> Run<'a> {
                 continue;
             }
             let now = tokio::select! {
-                error = &mut lost, if open => Stop::Lost(error),
+                error = &mut lost, if open => {
+                    if matches!(error, Error::Paused) {
+                        let stop = crate::control::Stop { halt: Halt::Pause(super::PauseReason::RoutePolicy), items: None };
+                        stops.stop(stop.clone());
+                        let saying = self.control.say_stop(&self.offer.transfer_id, &stop);
+                        let _ = n0_future::time::timeout(LAST_WORD, saying).await;
+                        Stop::Paused
+                    } else {
+                        Stop::Lost(error)
+                    }
+                },
                 arrived = self.streams.next(), if open => match arrived {
                     Ok(arrived) => {
                         turns += 1;
@@ -424,7 +440,8 @@ impl<'a> Run<'a> {
                     let patience = if mute { HASHING } else { data_deadline() };
                     let advised = self.control.advise(board).await;
                     let stuck = matches!(advised, Err(Error::Timeout));
-                    if !stuck && quiet.at(meter.done() + turns + told.total()) < patience {
+                    if !stuck && unchanged.at(meter.done() + board.changes()) < NO_CHANGE
+                        && quiet.at(meter.done() + turns + told.total()) < patience {
                         continue;
                     }
                     Stop::Silent

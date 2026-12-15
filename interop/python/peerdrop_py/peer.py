@@ -339,6 +339,7 @@ class Peer:
         self._room_held = {}  # transfer -> its drive, and `held` of `Incoming`
         self._nearby = {}  # peer -> when it was last on a local path
         self._uses_held = {}  # token id -> how many attempts rely on each reserved use
+        self._bytes_held = {}
         self._manifests = asyncio.Semaphore(4)  # paged offers that may be read at once
         self._locks = weakref.WeakValueDictionary()
 
@@ -443,13 +444,16 @@ class Peer:
 
     # --- The issuer: tokens and incoming connections ---
 
-    def issue(self, grant: str, target: Path, text=None, max_uses=None, expires_at=None):
+    def issue(self, grant: str, target: Path, text=None, max_uses=None, expires_at=None, *,
+              max_total_bytes=None, peer=None, first_peer=False):
         """A link with a token. One without limits stays the same over a restart."""
         token = {"grant": grant, "target": str(Path(target).resolve()), "text": text,
                  "max_uses": max_uses, "expires_at": expires_at}  # fmt: skip
+        if max_total_bytes is not None or peer is not None or first_peer:
+            token.update(max_total_bytes=max_total_bytes, peer=peer, first_peer=first_peer)
         old = [t[0] for t in self.store.all("tokens") if t]
         same = [t for t in old if {**t, "token": None} == {**token, "token": None}]
-        if same and max_uses is None and expires_at is None:
+        if same and max_uses is None and expires_at is None and "first_peer" not in token:
             token = same[0]
         else:
             token["token"] = rules.new_token()
@@ -567,6 +571,8 @@ class Peer:
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
         self._admit(record, operation)
+        if "first_peer" in record:  # restricted grants require v2 proofs
+            raise Declined("token_invalid")
         return auth["token_id"], record
 
     @staticmethod
@@ -578,36 +584,62 @@ class Peer:
             raise Declined("token_expired")
 
     @contextmanager
-    def _use(self, token, record, peer, delivery):
+    def _use(self, token, record, peer, delivery, items=()):
         """Reserves a use of the token for a delivery (§3.4). Yields what spends it."""
         limit, key = record and record["max_uses"], (peer, delivery)
+        budget = record and record.get("max_total_bytes")
 
         def spent() -> set:
-            return {tuple(line["use"]) for line in self.store.read("tokens", token)[1:]}
+            return {tuple(line["use"]) for line in self.store.read("tokens", token)[1:] if "use" in line}
 
-        if limit is None:
-            yield lambda: None
+        if limit is None and budget is None:
+            yield lambda accepted=None: None
             return
         held = self._uses_held.setdefault(token, Counter())
-        if key not in spent() | held.keys():
+        if limit is not None and key not in spent() | held.keys():
             if len(spent()) >= limit:
                 raise Declined("token_used_up")
             if len(spent() | held.keys()) >= limit:
                 raise Declined("busy")
+        sizes = {}
+        if budget is not None:
+            charges = [line for line in self.store.read("tokens", token)[1:] if "use" in line]
+            total = sum(sum(line.get("sizes", {}).values()) for line in charges)
+            paid = {i for line in charges if tuple(line["use"]) == key for i in line.get("sizes", {})}
+            for item in items:
+                if item["id"] in paid:
+                    continue
+                if item["kind"] == "file" and "size" not in item:
+                    raise Declined("too_large")
+                sizes[item["id"]] = item.get("size", 0)
+            if total + sum(sizes.values()) > budget:
+                raise Declined("token_used_up")
+            if total + sum(sizes.values()) + self._bytes_held.get(token, 0) > budget:
+                raise Declined("busy")
+        reserved = sum(sizes.values())
+        self._bytes_held[token] = self._bytes_held.get(token, 0) + reserved
         held[key] += 1
 
-        def spend():
+        def spend(accepted=None):
+            nonlocal reserved
             if not self.store.read("tokens", token):
                 raise Declined("token_invalid")  # revoked meanwhile
-            if key not in spent():
-                self.store.append("tokens", token, {"use": key})
+            selected = sizes if accepted is None else {i: sizes[i] for i in accepted if i in sizes}
+            if key not in spent() or selected:
+                self.store.append("tokens", token, {"use": key, "sizes": selected})
+            self._bytes_held[token] -= reserved
+            reserved = 0
 
         try:
             yield spend
         finally:
+            if reserved:
+                self._bytes_held[token] -= reserved
             held[key] -= 1
             if not held[key]:
                 del held[key]
+            if not held:
+                del self._bytes_held[token]
 
     def _delivery_status(self, peer, delivery) -> dict:
         out = {"type": "delivery_status", "delivery_id": delivery}
@@ -654,7 +686,7 @@ class Peer:
         # A person may still be asked about one that runs. A spent use needs its delivery for as
         # long as the token exists.
         runs = [key for key, lock in self._locks.items() if lock.locked()]
-        uses = [line["use"] for token in self.store.all("tokens") for line in token[1:]]
+        uses = [line["use"] for token in self.store.all("tokens") for line in token[1:] if "use" in line]
         self.store.prune("deliveries", 500, {self.store.file("deliveries", k) for k in uses + runs})
 
     def _intend(self, inc: "Incoming", id, digest):

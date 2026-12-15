@@ -88,7 +88,13 @@ def parse(payload: bytes):
         raise Malformed(f"not an integer: {text}")
 
     try:
-        message = json.loads(payload.decode("utf-8"), object_pairs_hook=once, parse_float=whole, parse_constant=whole)
+        message = json.loads(
+            payload.decode("utf-8"),
+            object_pairs_hook=once,
+            parse_float=whole,
+            parse_constant=whole,
+            parse_int=lambda text: whole(text) if text.startswith("-") else int(text),
+        )
         json.dumps(message, ensure_ascii=False).encode("utf-8")
     except ValueError as error:
         raise Malformed(str(error)) from error
