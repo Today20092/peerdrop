@@ -41,3 +41,50 @@ jobs:
       - run: uv run --frozen playwright install --with-deps chromium
         working-directory: interop/python
       - run: uv run --no-project python scripts/check.py --real-timeouts
+
+  # What the change does to each peer's results, rule by rule, against the base revision (#56).
+  # docs/protocol/compatibility/README.md says how to read it and how to run it yourself.
+  compatibility:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
+      - run: uv run --frozen playwright install --with-deps chromium
+        working-directory: interop/python
+      - name: Reports of the change
+        run: uv run --frozen --project interop/python python interop/python/compatibility.py --out "$RUNNER_TEMP/head" --browser
+      - name: Reports of the base revision
+        run: |
+          git worktree add "$RUNNER_TEMP/base-src" "$BASE"
+          cd "$RUNNER_TEMP/base-src"
+          if grep -q -- '--browser' interop/python/compatibility.py; then
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" uv run --frozen --project interop/python python interop/python/compatibility.py --out "$RUNNER_TEMP/base" --browser
+          else
+            echo "::warning::The base revision cannot make reports, so its published ones are compared. Each names its own commit."
+            mkdir "$RUNNER_TEMP/base" && cp docs/protocol/compatibility/*.json "$RUNNER_TEMP/base/"
+          fi
+      - name: Compare
+        run: uv run --frozen --project interop/python python interop/python/compare.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/head" --evidence "$RUNNER_TEMP/evidence/compatibility.json" --summary "$RUNNER_TEMP/evidence/summary.md"
+      - if: always()
+        run: cat "$RUNNER_TEMP/evidence/summary.md" >> "$GITHUB_STEP_SUMMARY" || echo "No comparison was made." >> "$GITHUB_STEP_SUMMARY"
+      # Reports and comparison only: published() refuses paths, addresses, tokens and peer ids.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compatibility
+          path: |
+            ${{ runner.temp }}/evidence
+            ${{ runner.temp }}/base/*.json
+            ${{ runner.temp }}/head/*.json
+          if-no-files-found: ignore
