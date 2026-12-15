@@ -211,15 +211,22 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
         }
         None => None,
     };
+    let key = match paired {
+        true => home::write_key(&home.key()?),
+        false => home::new_key(),
+    };
     let mut record = Record {
-        key: match paired {
-            true => home::write_key(&home.key()?),
-            false => home::new_key(),
-        },
         paired,
         paths: absolute(&args.paths)?,
         text: args.text,
-        ..Record::new(Kind::Send, args.id.clone(), &link, args.network, protocol)
+        ..Record::new(
+            Kind::Send,
+            args.id.clone(),
+            &link,
+            args.network,
+            protocol,
+            key,
+        )
     };
     let _claim = home.claim(&record.id)?;
     if let Some(earlier) = home.load(&record.id)? {
@@ -335,7 +342,14 @@ pub async fn fetch(home: &Home, args: FetchArgs) -> Result<Reply> {
     let mut record = Record {
         into: Some(std::path::absolute(&args.into)?),
         replace: args.replace,
-        ..Record::new(Kind::Fetch, args.id.clone(), &link, args.network, protocol)
+        ..Record::new(
+            Kind::Fetch,
+            args.id.clone(),
+            &link,
+            args.network,
+            protocol,
+            home::new_key(),
+        )
     };
     let _claim = home.claim(&record.id)?;
     if let Some(earlier) = home.load(&record.id)? {
@@ -483,6 +497,8 @@ pub async fn stop(home: &Home, id: &str, pause: bool, items: Vec<String>) -> Res
     home.take_word("stopped", id)?;
     let wish = Stop { pause, items };
     home.say_this("stop", id, &wish)?;
+    // Give the transfer a look's time to hear it, even when the wait above took it all.
+    tokio::time::sleep(home::POLL).await;
     let said = wait_for(deadline, || {
         home.take_this::<Stopped>("stopped", id).transpose()
     });
@@ -1421,13 +1437,14 @@ pub fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Record {
-    /// A new transfer, with its own key and nothing in it yet.
+    /// A new transfer, with `key` and nothing in it yet.
     fn new(
         kind: Kind,
         id: Option<String>,
         link: &Link,
         network: Network,
         protocol: Protocol,
+        key: String,
     ) -> Self {
         Self {
             id: id.unwrap_or_else(new_id),
@@ -1435,7 +1452,7 @@ impl Record {
             link: write_link(link, protocol),
             network,
             protocol,
-            key: home::new_key(),
+            key,
             paired: false,
             created_ms: now_ms(),
             once: false,
