@@ -47,7 +47,6 @@
 //! | `meet` | §11.2 the exchange over the control stream |
 //! | `pair` | §11.3 pairing, once both know who the other is |
 //! | `trust` | §11.3 the peers that are paired, and those that were |
-//! | `profile` | §10.2 the answer to a `probe` |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask

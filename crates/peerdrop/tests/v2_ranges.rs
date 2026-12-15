@@ -280,6 +280,8 @@ async fn outboards_that_were_dropped_are_made_again() {
     let limit = 6 * 64 * 64 + 32;
     let cache = path("cache");
     let outboards = Outboards::open(&cache, limit).unwrap();
+    // They tell which files were sent.
+    assert!(peerdrop::owner_only::is_private(&cache).unwrap());
     let mut items = v2::from_paths(&[path("one"), path("other")]).unwrap().items;
     for item in &mut items {
         assert!(outboards.digest(item).await.unwrap());

@@ -88,7 +88,11 @@ struct Kept {
 /// What a path is remembered by. Two that some system takes for one have the
 /// same.
 fn place(path: &Path) -> String {
+    #[cfg(not(target_family = "wasm"))]
     let path = crate::path::fold(&path.to_string_lossy());
+    // A page gives its files names of its own, which never meet.
+    #[cfg(target_family = "wasm")]
+    let path = path.to_string_lossy();
     data_encoding::HEXLOWER.encode(&blake3::hash(path.as_bytes()).as_bytes()[..16])
 }
 
@@ -252,11 +256,17 @@ impl Intended {
     async fn done(self) -> bool {
         let check = move || {
             let path = Path::new(&self.path);
-            // Opening anything else, such as a pipe, could wait for ever.
-            let file = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
+            let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+                return false;
+            };
             let mut hasher = blake3::Hasher::new();
-            let mut read = || hasher.update_reader(std::fs::File::open(path)?).map(drop);
-            file && read().is_ok() && hasher.finalize().to_hex().as_str() == self.blake3
+            // A link, or a pipe that could keep it waiting, in the file's place is no file.
+            let file = crate::dir::Dir::open(folder).and_then(|dir| {
+                let name = name.to_str().ok_or(std::io::ErrorKind::InvalidInput)?;
+                dir.read(name)
+            });
+            let read = file.and_then(|file| hasher.update_reader(file).map(drop));
+            read.is_ok() && hasher.finalize().to_hex().as_str() == self.blake3
         };
         tokio::task::spawn_blocking(check).await.unwrap_or(false)
     }
