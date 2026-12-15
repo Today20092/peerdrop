@@ -98,14 +98,14 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `65ffd27bae54`. Commit `170ccce4c260`, Windows 11, 2026-12-15.
+Kit 1.1.0, rules 2.0-draft.1, contract `6a1d59438558`. Commit `b7e7cd580578`, Windows 11, 2026-12-15.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 718 | 0 | 22 | 85 | 0 | 7 | 10 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 740 | 0 | 0 | 92 | 0 | 0 | 10 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 718 | 0 | 22 | 85 | 0 | 7 | 11 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 740 | 0 | 0 | 92 | 0 | 0 | 11 |
 | [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 1 | 83 | 40 | 1 | 12 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 130 | 55 | 1 | 17 | 9 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 130 | 55 | 1 | 17 | 10 |
 
 ### What peerdrop-cli did not show
 
@@ -172,5 +172,6 @@ The kit cannot check these rules, or only a part of them. **No report here says 
 | `receive.reserve` | Offer two transfers at once that fit only alone to a receiver on a small drive: the second is declined. The kit cannot set how much a drive has left | by hand | by hand | – | by hand |
 | `receive.contained` | Swap a folder for a link during a transfer | by hand | by hand | – | by hand |
 | `receive.quarantine` | Read Zone.Identifier on Windows and com.apple.quarantine on macOS | by hand | by hand | – | by hand |
+| `delivery.reuse` | Have peer A send a file, then peer B send the same file to the same path, and a third send after the person changed the saved file. Both later ones must ask for every range. The wire cannot show where a copy came from | by hand | by hand | – | by hand |
 | `link.policy` | Capture the traffic for a link with r, a and h hints | rest by hand | rest by hand | rest by hand | rest by hand |
 | `nearby.advertise` | Browse for `_peerdrop._udp.local.` and read its TXT record. `scripts/nearby-check.sh` finds `peerdrop` by it on a network without internet | rest by hand | rest by hand | – | rest by hand |
