@@ -23,6 +23,7 @@ def this_pc_is_local(monkeypatch):
         ip = is_ip and ipaddress.ip_address(
             address.rpartition(":")[0].strip("[]").partition("%")[0]
         )
+        ip = getattr(ip, "ipv4_mapped", None) or ip
         return "lan_direct" if ip in OWN else kind(address, is_ip)
 
     monkeypatch.setattr(route, "kind", here)
