@@ -1,0 +1,54 @@
+# The long soak: two peers send to each other for hours through dropped
+# connections, restarts and lost receipts (crates/peerdrop/benches/soak.rs).
+# The smoke run of the same harness is part of scripts/check.py.
+name: soak
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to run, in minutes
+        default: "180"
+      seed:
+        description: The seed of a run to replay; empty draws one
+        default: ""
+      cycles:
+        description: Stop after this many cycles, to replay up to a failure; empty runs for the minutes
+        default: ""
+  schedule:
+    - cron: "23 4 * * 0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: soak
+  cancel-in-progress: false
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      CARGO_INCREMENTAL: "0"
+      MINUTES: ${{ inputs.minutes || '180' }}
+      SEED: ${{ inputs.seed }}
+      CYCLES: ${{ inputs.cycles }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Storage is capped at 256 MiB: what both peers keep, and the log.
+      - run: >-
+          cargo bench --locked -p peerdrop --bench soak --
+          --minutes "$MINUTES" ${SEED:+--seed "$SEED"} ${CYCLES:+--cycles "$CYCLES"}
+          --storage 268435456 --log soak.log
+      # Numbers and fixed words only, so it is safe to keep.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soak-log
+          path: soak.log
+          retention-days: 30
