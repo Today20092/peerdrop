@@ -228,9 +228,10 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     let mut serve = a.serve(&[]);
     std::fs::create_dir(a.path("album")).unwrap();
     std::fs::write(a.path("album/small"), "x").unwrap();
+    // Too large to be over before somebody stops it, also on a fast Mac.
     for name in ["big", "other"] {
         let big = std::fs::File::create(a.path("album").join(name)).unwrap();
-        big.set_len(600_000_000).unwrap();
+        big.set_len(3_000_000_000).unwrap();
     }
     // One use: going on is not another one.
     link(&a, &b, &["--share", "album", "--uses", "1"]);
@@ -248,8 +249,14 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
         holds(&b.path("got/.peerdrop-partial"), 1)
     });
     let (code, reply) = b.run(&["pause", "album"]);
-    assert_eq!((code, &reply["paused"]), (0, &true.into()), "{reply}");
-    let (code, reply) = ended(&fetching.wait_with_output().unwrap());
+    let fetched = fetching.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&fetched.stdout);
+    assert_eq!(
+        (code, &reply["paused"]),
+        (0, &true.into()),
+        "{reply}; the fetch said {said}"
+    );
+    let (code, reply) = ended(&fetched);
     assert_eq!((code, &reply["reason"]), (5, &"paused".into()), "{reply}");
     assert_eq!(reply["next"][0], "peerdrop retry album");
     assert_eq!(serve.until("shared")["reason"], "paused");
