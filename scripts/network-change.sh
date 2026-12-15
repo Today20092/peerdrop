@@ -106,7 +106,8 @@ serve() { # log policy options...: b takes every offer into b-inbox
     (
         known=0
         while sleep 0.1; do
-            ids=($(grep '"asked"' "$1" | sed 's/.*"id":"\([^"]*\)".*/\1/'))
+            # Until b is asked, grep finds nothing, which must not end this loop.
+            ids=($(grep '"asked"' "$1" | sed 's/.*"id":"\([^"]*\)".*/\1/' || true))
             [ ${#ids[@]} -gt $known ] || continue
             b approve "${ids[$known]}" > /dev/null || true
             known=$((known + 1))

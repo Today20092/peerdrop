@@ -421,6 +421,8 @@ impl Script {
                     let ask = json!({ "type": "delivery_check", "delivery_id": id });
                     self.say(on, &ask).await;
                 };
+                // A mismatch deep inside says what came instead.
+                self.at = format!("{}, heard {heard}", self.at);
                 self.compare(with, &heard, on);
             }
             "raw" => {

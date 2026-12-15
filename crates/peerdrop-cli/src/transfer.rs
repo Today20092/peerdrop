@@ -587,14 +587,15 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
         async move {
             let mut peer = json!({ "id": id, "protocol": protocol });
             let within = Duration::from_secs(3);
-            let probed = match protocol {
-                1 => match node.connect(&link, within).await {
-                    Ok(session) => session.probe().await,
-                    Err(e) => Err(e),
-                },
-                _ => node.probe_v2(&link, within).await,
+            let probed = async {
+                match protocol {
+                    1 => node.connect(&link, within).await?.probe().await,
+                    _ => node.probe_v2(&link, within).await,
+                }
             };
-            if let Ok(Some(probed)) = probed {
+            // The dial has its time, and so has all of it: one that connects
+            // and never answers holds nobody up.
+            if let Ok(Ok(Some(probed))) = tokio::time::timeout(within, probed).await {
                 let profile = probed.profile.cleaned();
                 // Chosen by the peer, so anyone can claim any name.
                 peer["claims"] = json!({ "device_name": profile.device_name, "app": profile.app });
@@ -603,7 +604,9 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
         }
     });
     let peers = n0_future::join_all(probes).await;
-    node.close().await;
+    // A peer that never answered may keep its connection open until QUIC
+    // gives up on it, after 30 s. This process ends anyway.
+    let _ = tokio::time::timeout(Duration::from_secs(3), node.close()).await;
     Ok(Reply::ok(json!({ "peers": peers })))
 }
 
