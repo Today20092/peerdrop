@@ -4,7 +4,7 @@
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -41,6 +41,8 @@ pub struct TestHost {
     pub state: Arc<State>,
     /// Its process was killed: the state takes no more writes.
     pub dead: Arc<AtomicBool>,
+    /// The most bytes that kept pages of paged offers took at once.
+    pub pages_peak: Arc<AtomicUsize>,
     pub inbox: PathBuf,
     pub options: FolderOptions,
     /// Takes offers that come without a token.
@@ -188,6 +190,7 @@ struct Dying {
     seen: Mutex<usize>,
     /// Set when the process is killed from outside.
     dead: Arc<AtomicBool>,
+    pages_peak: Arc<AtomicUsize>,
 }
 
 impl Dying {
@@ -229,7 +232,14 @@ impl Storage for Dying {
         if self.files.load(key)?.is_none() {
             return Err(StateError::new("nothing to append to"));
         }
-        self.write(key, || self.files.append(key, line))
+        self.write(key, || self.files.append(key, line))?;
+        if key.starts_with("page-") {
+            let pages = self.files.list("page-")?.into_iter();
+            let held = pages.flat_map(|key| self.files.load(&key)).flatten();
+            let held = held.map(|text| text.len()).sum();
+            self.pages_peak.fetch_max(held, Ordering::SeqCst);
+        }
+        Ok(())
     }
 
     fn remove(&self, key: &str) -> state::Result<()> {
@@ -247,15 +257,16 @@ pub fn state_in(dir: &Path, fault: Option<Fault>) -> State {
 }
 
 /// [`state_in`], and the switch that kills it.
-fn mortal_state_in(dir: &Path, fault: Option<Fault>) -> (State, Arc<AtomicBool>) {
-    let dead = Arc::new(AtomicBool::new(false));
+fn mortal_state_in(dir: &Path, fault: Option<Fault>) -> (State, Arc<AtomicBool>, Arc<AtomicUsize>) {
+    let (dead, pages_peak) = (Arc::default(), Arc::default());
     let state = State::new(Dying {
         files: Files::open(dir).unwrap(),
         fault,
         seen: Mutex::default(),
-        dead: dead.clone(),
+        dead: Arc::clone(&dead),
+        pages_peak: Arc::clone(&pages_peak),
     });
-    (state, dead)
+    (state, dead, pages_peak)
 }
 
 impl Receiver {
@@ -290,10 +301,11 @@ impl Receiver {
         fault: Option<Fault>,
     ) -> Self {
         let (tx, reports) = mpsc::unbounded_channel();
-        let (state, dead) = mortal_state_in(&home.path().join("state"), fault);
+        let (state, dead, pages_peak) = mortal_state_in(&home.path().join("state"), fault);
         let host = Arc::new(TestHost {
             state: Arc::new(state),
             dead,
+            pages_peak,
             inbox: home.path().join("inbox"),
             options,
             open,

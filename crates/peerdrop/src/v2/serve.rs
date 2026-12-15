@@ -576,6 +576,10 @@ impl Serving<'_> {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
         let (mut pages, mut intake) = Pages::open(&state, &name, &manifest)?;
+        if stranger && let Err(reason) = pages.of_a_stranger() {
+            pages.forget();
+            return Ok(Handled::Declined(reason));
+        }
         let handled = match self.list(first, &manifest, &mut pages, &mut intake).await {
             Ok(Listed::Whole(offer)) => self.offer(&offer, negotiated, token).await,
             Ok(Listed::Ended(handled)) => Ok(handled),
