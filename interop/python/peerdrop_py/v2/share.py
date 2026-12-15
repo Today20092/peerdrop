@@ -6,7 +6,7 @@ import secrets
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import frames, route
+from . import capability, frames, route
 from .offer import contradicts_itself
 
 TURN = 40  # seconds that an attempt waits for an earlier one
@@ -55,6 +55,9 @@ async def answer(serving, fetch) -> bool:
     sending = send.Sending(peer, offer, sources, retry=bool(known))
     sending.conn, sending.control = serving.conn, serving.control
     sending.negotiated, sending.paired, sending.token = serving.negotiated, paired, token
+    # Both said so, and its own person turned it on (§11.5).
+    if serving.negotiated.has(capability.X_PREVIEW) and peer.previews:
+        sending.previews = serving.previews
     try:
         await sending.lay_out()
     except ValueError:

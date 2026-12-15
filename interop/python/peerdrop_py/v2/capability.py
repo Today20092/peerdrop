@@ -25,6 +25,7 @@ REGISTRY = {
 # lists it.
 X_SHORT_CODE = "x-short-code"
 X_PAKE_PAIR = "x-pake-pair"
+X_PREVIEW = "x-preview"  # §11.5, off unless a person turns it on
 
 # Metadata (§11.4): execute bits and links, each its own experiment.
 X_EXEC_MODE = "x-exec-mode"

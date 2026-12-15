@@ -219,6 +219,7 @@ class Sending:
         self.paired = None  # what is kept of the other peer; unpairing it stops this
         self.token = None  # the id of the token that pays for this; revoking it stops this too
         self.spend = lambda accepted: None  # before the first byte leaves
+        self.previews = None  # in a fetch with x-preview, what the receiver may still see (§11.5)
         self.whole = {}  # each accepted item, and whether it was sent to its end
         self.results = {}
         self.wishes, self.seen = peer._wishes(), 0  # what this side's person stops
@@ -227,6 +228,7 @@ class Sending:
         self.stops, self.skips = Stops(), Stops()
         self.board = Board(self.transfer)
         self.offered = {i["id"] for i in offer["items"]}
+        self.items = {i["id"]: i for i in offer["items"]}
         self.told = Told({i["id"]: i.get("size") for i in offer["items"]})
         self.moved = 0  # changes whenever something leaves
         self.resumed = {}
@@ -322,7 +324,7 @@ class Sending:
         who, _ = await race(offered=self._propose(), user_cancelled=self._over())
         if who == "user_cancelled":
             self.stops.add(Stop("cancel"))
-            if not self.writing:  # no word fits behind half a frame
+            if not self.control.writing:  # no word fits behind half a frame
                 await self._withdraw(who)
             return
         who, answer = await race(
@@ -330,7 +332,12 @@ class Sending:
             user_cancelled=self._over(),
             timeout=self._no_answer(),
         )
-        if who != "answer":
+        if who != "answer" and self.control.writing:  # a preview is half out: no word fits behind it
+            if who == "user_cancelled":
+                self.stops.add(Stop("cancel"))
+            else:
+                self.error = who
+        elif who != "answer":
             await self._withdraw(who)
         elif answer["type"] == "accept":
             try:
@@ -356,9 +363,7 @@ class Sending:
         while index < len(messages):
             try:
                 async with asyncio.timeout(frames.DATA):
-                    self.writing = True
                     await self.control.say(messages[index])
-                    self.writing = False
                     if not self.pages:
                         return
                     heard = await self._next()
@@ -394,6 +399,14 @@ class Sending:
             message = await self._next()
             if message["type"] == "manifest_ack" and self.stops.halt() and not kind:
                 continue  # it crossed the cancel
+            if message["type"] == "x-preview_request" and self.previews and not kind:
+                for id in message["items"]:
+                    item = self.items.get(id, {})
+                    # Only a file of this offer, whatever is behind another kind.
+                    opener = self.sources.get(id) if item.get("kind") == "file" else None
+                    answer = await self.previews.answer(self.transfer, id, opener, item.get("size"))
+                    await self.control.say(answer)
+                continue
             if kind not in (None, message["type"]):
                 raise Malformed("half an answer, and then another")
             kind = message["type"]

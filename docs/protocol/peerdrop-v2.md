@@ -84,10 +84,10 @@ The reader checks `length` **before** it allocates or reads the payload. A large
 | When | Largest `length` |
 | --- | --- |
 | `probe`, `profile`, `refused`, `hello`, and the `decline` of a `hello` | 4,096 bytes |
-| While one of `offer`, `accept`, `complete`, `delivery_status` is a legal next message | Effective `max_list_bytes` |
+| While one of `offer`, `accept`, `complete`, `delivery_status`, or `x-preview_data` (§11.5), is a legal next message | Effective `max_list_bytes` |
 | Otherwise | Effective `max_control_bytes` |
 
-After parsing, a message that is not one of those four and is longer than effective `max_control_bytes` is malformed.
+After parsing, a message that is not one of those five and is longer than effective `max_control_bytes` is malformed.
 
 ### 3.2 JSON rules
 
@@ -1152,7 +1152,7 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.1 Reserved experiments
 
-`x-preview`, `x-small-batch`, `x-compress-zstd`, `x-content-reuse`. They have no wire format yet. `x-exec-mode` and `x-symlink` have one in §11.4. `x-content-reuse` needs none for what §9.6 allows. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-small-batch`, `x-compress-zstd`, `x-content-reuse`. They have no wire format yet. `x-exec-mode` and `x-symlink` have one in §11.4, and `x-preview` in §11.5. `x-content-reuse` needs none for what §9.6 allows. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1334,6 +1334,62 @@ The receiver makes the link in the folder of its `path`, which it holds as in §
 
 **Schema and vectors.** [`x-metadata.schema.json`](schema/x-metadata.schema.json) holds the two fields; an item passes it beside the schema of v2.0. [`metadata-v2.json`](fixtures/metadata-v2.json) holds targets to take and to refuse, items that are malformed, and how the execute bit follows from a mode. `control-v2.json` holds offers with these fields that are malformed without the capability.
 
+### 11.5 Previews: `x-preview`
+
+A peer that fetches a share (§6.9) may ask for small pictures of some of its items before it chooses what to take. Off by default: a peer lists `x-preview` only when its person turned it on, the one that fetches to ask and the one that shares to answer.
+
+**When.** Only in a `fetch`: once the `offer` that answers it is whole, which for a paged offer is after the last `manifest_ack` (§6.5), and before the receiver's `accept`, `decline` or `complete`. Only items of that offer may be previewed, so a preview shows nothing that the share, and its token, does not let this receiver take already. A preview spends no use and counts no bytes of a token (§8.4). Outside that window either message is malformed, as both are without the capability.
+
+```json
+{ "type": "x-preview_request", "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc", "items": ["000001", "000007"] }
+```
+
+`items` names 1 to 8 ids, none twice. Anything else is malformed: a request for more is one too many at once. The receiver sends its next request only after the last answer to this one, and it starts the 60 s data clock of §3.4 for each answer.
+
+The sender answers every id with one `x-preview_data`, in the order of the request:
+
+```json
+{ "type": "x-preview_data", "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc", "item_id": "000001", "format": "png", "width": 64, "height": 48, "data": "iVBORw0KGgo=" }
+```
+
+```json
+{ "type": "x-preview_data", "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc", "item_id": "000007", "reason": "too_large" }
+```
+
+It has either `data` with `format`, `width` and `height`, or `reason` and none of these. `data` is the standard base64 of the picture, with padding, and with 0 in the bits that padding leaves over: one that decodes to the same bytes in another way is malformed. Its frame may be as long as effective `max_list_bytes` (§3.1). `format` is `"jpeg"`, `"png"` or `"webp"`. `reason` is one of:
+
+| Reason | When |
+| --- | --- |
+| `"unauthorized"` | The id is not an item of this offer, or not a `file`. A link is never previewed, even where it has bytes to read |
+| `"unsupported"` | Its first bytes are none of the three formats below: SVG, HTML, GIF and all else. Also a header that cannot be read, and an item that the sender does not read: one without a `size`, or one it can read only once, such as a stream |
+| `"too_large"` | Over a cap of the table below |
+| `"busy"` | No room now: the sender prepares 2 previews at once over all its sessions, and reads at most 64 files for previews in one session, whatever they show |
+| `"internal"` | Anything else, such as a file that cannot be read, one whose size or modified time is no longer that of the offer, or a read that takes more than 10 s. The fallback for an unknown code |
+
+**The preview is the file itself.** A sender never decodes a picture, and never makes a smaller one. It reads the file again, apart from its transfer, at most the byte cap and one byte more, checks the header, and sends the bytes as they are, or refuses. A file larger than the cap has no preview; a sender MAY say `"too_large"` from its offered `size` alone.
+
+| Cap | Value |
+| --- | --- |
+| Bytes of the file | 40,960 |
+| Width and height | Each at most 8,192 pixels |
+| Pixels, width × height | 4,194,304. A decoder needs 16 MiB for them at 4 bytes a pixel, and 32 MiB for a PNG of 16-bit RGBA, at 8 |
+| Frames | 1: an animated picture is `"too_large"` |
+
+**The header** decides, before any byte is decoded, in this order: (1) the format, by its first bytes; (2) the header can be read within the bytes there are; (3) a second frame; (4) width, height and pixels; (5) the number of bytes. The first that fails gives the answer. Integers are unsigned. A width or height of 0 makes the header unreadable.
+
+- **PNG** starts with `89 50 4E 47 0D 0A 1A 0A`. The next chunk is `IHDR`, of length 13: width and height are its first two big-endian u32. Then chunks follow, each a big-endian u32 length, a 4-byte type, the data and a 4-byte CRC, until `IDAT` or `IEND`. An `acTL` chunk before that is animation. A chunk that does not fit in the bytes, or no `IDAT`, makes the header unreadable. CRCs are not checked.
+- **JPEG** starts with `FF D8 FF`. From byte 2 on, a marker is `FF` and a code; more `FF` bytes before the code are fill. Codes `01` and `D0` to `D7` stand alone. Every other code is followed by a big-endian u16 length of at least 2, which counts itself. The first marker with a code of `C0` to `CF`, except `C4`, `C8` and `CC`, gives the height in the two bytes after the length and one byte of precision, then the width. Its length is at least 8, so that these and the number of components lie inside it. A height of 0, a shorter one, a segment that does not fit, or `DA` or the end before such a marker makes the header unreadable. JPEG has no second frame.
+- **WebP** starts with `RIFF`, 4 bytes, `WEBP`. Chunks follow, each a 4-byte type, a little-endian u32 length and the data, padded to an even length. The first chunk is one of:
+  - `VP8 `: its bytes 3 to 5 are `9D 01 2A`; width and height are the low 14 bits of the little-endian u16 at bytes 6 and 8.
+  - `VP8L`: its byte 0 is `2F`; in the little-endian u32 at byte 1, width is 1 + bits 0 to 13 and height 1 + bits 14 to 27.
+  - `VP8X`: bit `02` of its byte 0, or an `ANIM` or `ANMF` chunk anywhere in the bytes, is animation. Width is 1 + the little-endian u24 at byte 4, height 1 + that at byte 7. A decoder may go by the picture inside and not by this canvas, so a `VP8X` that is not animation needs a `VP8 ` or `VP8L` chunk after it: the first of them, read as above, has the same width and height. A different size, or none, makes the header unreadable.
+
+  A first chunk of another type, or one that does not fit, makes the header unreadable.
+
+**The receiver** checks `data` the same way before anything else sees it: it must pass, and its format, width and height must be those of the message. A preview that fails is dropped, and the item is shown without one. An `item_id` other than the next one of its request is malformed. A receiver hands a preview only to a decoder of that one format, never to one that guesses, and never shows it as a page or a document.
+
+**Schema and vectors.** [`x-preview.schema.json`](schema/x-preview.schema.json) holds the two messages. [`preview-v2.json`](fixtures/preview-v2.json) holds pictures to take and to refuse, among them headers of a few bytes that declare huge pictures, animations, SVG and HTML, and messages that are malformed.
+
 ## 12. Vectors
 
 | File | Proves |
@@ -1353,6 +1409,7 @@ The receiver makes the link in the folder of its `path`, which it holds as in §
 | [`spake2-v2.json`](fixtures/spake2-v2.json) | The experiment of §11.2: key schedule, points, codes, numbers and messages. Partly published, partly self-generated. Not part of v2.0 |
 | [`pairing-v2.json`](fixtures/pairing-v2.json) | The experiment of §11.3: its message, and scenarios of pairing, changed keys and unpairing. Not part of v2.0 |
 | [`metadata-v2.json`](fixtures/metadata-v2.json) | The experiments of §11.4: link targets to take and refuse, malformed items, execute bits. Not part of v2.0 |
+| [`preview-v2.json`](fixtures/preview-v2.json) | The experiment of §11.5: pictures to take and to refuse, and its messages. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 
