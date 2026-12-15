@@ -639,6 +639,8 @@ It names every offered item exactly once. A missing, repeated or foreign item is
 
 `unconfirmed` is the sender's own conclusion from missing proof. It is never a `status` on the wire; there it is malformed. A `dir` counts as sent in full once `accept` arrives.
 
+A file accepted with `ranges` (§7.4) counts as sent in full once this attempt sent every one of its groups, each in a range that went out whole. The receiver asks for ranges a few at a time, so the groups that it never asked for tell nothing: it may hold them, or it may not have asked yet. So a file that resumes in ranges, and has no result, is **not delivered**, even if the receiver held the rest. Its retry carries the same `delivery_id`, and the receiver answers it from its record (§9.4). Only an item that is `"unknown"` after a crash of the receiver (§9.3) may then arrive twice, as rule 5 of §9.4 says.
+
 ### 6.9 `fetch`
 
 Needs `fetch`. The file receiver starts the operation, for example from a link with `m=pull`.

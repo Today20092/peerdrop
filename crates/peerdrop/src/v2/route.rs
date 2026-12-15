@@ -285,13 +285,13 @@ pub(crate) async fn reached(
 
 #[cfg(all(test, not(target_family = "wasm")))]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::link::Mode;
     use crate::{Node, NodeOptions, v2};
 
     /// Both ends of one connection, and what keeps it alive.
-    async fn pair() -> (Connection, Connection, [Node; 2]) {
+    pub(crate) async fn pair() -> (Connection, Connection, [Node; 2]) {
         let one = Node::start(NodeOptions::default()).await.unwrap();
         let other = Node::start(NodeOptions::default()).await.unwrap();
         let mut to = iroh::EndpointAddr::new(one.endpoint().id());
