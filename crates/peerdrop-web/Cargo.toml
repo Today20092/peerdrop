@@ -26,7 +26,10 @@ wasm-bindgen-futures = "0.4"
 
 # For `examples/web.rs`. The same version as `wasm-bindgen`, or it refuses the file.
 [dev-dependencies]
+iroh = "1.6"
 iroh-relay = { version = "1.6", features = ["server"] }
+peerdrop = { path = "../peerdrop" }
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "io-std", "io-util"] }
 wasm-bindgen-cli-support = "0.2"
 
