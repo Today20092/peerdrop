@@ -36,15 +36,18 @@ def git(*args):
     return subprocess.run(["git", *args], cwd=ROOT, text=True, capture_output=True, check=True).stdout.strip()
 
 
-def step(name, *command, cwd=ROOT, env=None):
+def step(name, *command, cwd=ROOT, env=None, shown=0):
+    """Runs one step. `shown`: how many of its last lines to print when it passes too."""
     start = time.monotonic()
     done = subprocess.run(command, cwd=cwd, env=os.environ | (env or {}), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     log = pathlib.Path(tempfile.gettempdir()) / f"peerdrop-check-{os.getpid()}-{name.replace(' ', '-')}.log"
     log.write_bytes(done.stdout)
     ok = done.returncode == 0
     print(f"{'ok  ' if ok else 'FAIL'} {name} ({time.monotonic() - start:.0f}s)", flush=True)
+    lines = done.stdout.decode("utf-8", "replace").splitlines()
+    if ok and shown:
+        print("\n".join(lines[-shown:]), flush=True)
     if not ok:
-        lines = done.stdout.decode("utf-8", "replace").splitlines()
         # A panic is printed where it happened, often far above the end.
         panics = [n for n, line in enumerate(lines) if "panicked at" in line][:5]
         tail = [line for n in panics for line in lines[n : n + 8]] + lines[-60:]
@@ -91,9 +94,10 @@ def web():
     find = "from playwright.sync_api import sync_playwright as p\nwith p() as it: print(it.chromium.executable_path)"
     if not os.path.exists(output("uv", "run", "--frozen", "python", "-c", find, cwd=PYTHON)):
         return not os.environ.get("CI"), "the web page in a browser (no Chromium: uv run playwright install chromium, in interop/python)"
-    # Each one starts browsers, so only two at once.
+    # Each one starts browsers, so only two at once. Their times show where one system is slow.
     where = {"PEERDROP_WEB": str(target / "web"), "PEERDROP_WEB_TOOL": tool}
-    return step("browser tests", "uv", "run", "--frozen", "pytest", "browser", "-q", "-n", "2", cwd=PYTHON, env=where), None
+    tests = ("uv", "run", "--frozen", "pytest", "browser", "-q", "-n", "2", "--durations=8")
+    return step("browser tests", *tests, cwd=PYTHON, env=where, shown=10), None
 
 
 def rust(args):

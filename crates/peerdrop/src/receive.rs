@@ -23,6 +23,10 @@ use crate::wire::{
     MAX_CONTROL_MESSAGE, MAX_HEADER, MAX_LIST_MESSAGE, Message, Offer, Status, TRAILER,
 };
 
+/// How long a data stream's reset may run ahead of the `cancel` that caused it
+/// (cancel rule 7).
+const CROSSING: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Where one transfer's items go. The engine checks every byte; a destination
 /// stores them, keeps its room (§3.6) and gives finished files their names.
 pub trait Destination: Send + Sync {
@@ -444,6 +448,14 @@ async fn receive_file(
         biased;
         () = stop.cancelled() => Err(Cut::Stopped),
         read = body.read(&mut stream, rest) => read,
+    };
+    // Streams have no order between them: a `cancel` can come after the reset it caused.
+    let read = match read {
+        Err(Cut::Short) => match n0_future::time::timeout(CROSSING, stop.cancelled()).await {
+            Ok(()) => Err(Cut::Stopped),
+            Err(_) => Err(Cut::Short),
+        },
+        read => read,
     };
     let resumable = plan.item.size.is_some();
     Some(match read {
