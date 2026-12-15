@@ -87,6 +87,16 @@ fn answer(kind: &str, v: &Value) -> Option<Value> {
                 "payload_relay":services(r.payload_relay)},
                 "control_on":on(&|p| r.control_on(p)), "payload_on":on(&|p| r.payload_on(p))})
         }
+        "preview" => {
+            let mut bytes = data_encoding::HEXLOWER.decode(text("hex")?.as_bytes()).ok()?;
+            if let Some(len) = v["pad_to"].as_u64() {
+                bytes.resize(usize::try_from(len).ok()?, 0);
+            }
+            match v2::preview::check(&bytes) {
+                Ok(picture) => json!(picture),
+                Err(reason) => json!({"reason": reason}),
+            }
+        }
         _ => return None,
     })
 }

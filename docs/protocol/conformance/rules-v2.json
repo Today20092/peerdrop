@@ -285,6 +285,15 @@
       ]
     },
     {
+      "id": "experiment.preview",
+      "section": "§11.5",
+      "rule": "With x-preview, a picture is sent or shown only if its header passes: JPEG, PNG or WebP by its first bytes, at most 40,960 bytes, 8,192 pixels a side, 4,194,304 pixels and one frame. SVG, HTML and everything else are refused. Checked only of a peer whose describe lists the experiment",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "experiment.preview.*"
+      ]
+    },
+    {
       "id": "capability.auth_not_ignored",
       "section": "§4.3",
       "rule": "An offer with a proof is never read as one without it",

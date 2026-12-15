@@ -991,6 +991,8 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
                 carry_on: false,
                 cancel: canceller.token(),
                 events: Events::new(progress(trying.progress, &peer)),
+                // The command shows no pictures (v2 §11.5).
+                previews: None,
             };
             let (folder, offered_to, from) =
                 (folder.clone(), offered.clone(), peer.link.peer.clone());

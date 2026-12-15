@@ -15,6 +15,7 @@ class Check(NamedTuple):
     scenario: dict | None = None
     vector: dict | None = None  # kind, input, expected
     durable: bool = False  # it is about files that outlast the peer's process
+    experiment: str | None = None  # only for a peer whose `describe` lists it among `experiments`
 
 
 def load(name):
@@ -265,6 +266,10 @@ def vectors():
     for number, case in enumerate(proofs["proofs"], 1):
         input = {k: v for k, v in case.items() if k != "mac"}
         yield vector("proof", str(number), "§8.3", {"token": proofs["token"], **input}, {"mac": case["mac"]})
+    for case in load("preview")["pictures"]:
+        input = {k: v for k, v in case.items() if k in ("hex", "pad_to")}
+        vector = {"kind": "preview", "input": input, "expected": case["expected"]}
+        yield Check(f"experiment.preview.{slug(case['name'])}", None, "§11.5", vector=vector, experiment="x-preview")
 
 
 def scenarios():
