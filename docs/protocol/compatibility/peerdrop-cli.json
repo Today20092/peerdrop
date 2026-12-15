@@ -1,6 +1,6 @@
 {
  "report_version": 1,
- "verdict": "incomplete",
+ "verdict": "fail",
  "by_hand": [
   {
    "id": "route.fail_closed",
@@ -65,8 +65,8 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 717,
-  "fail": 0,
+  "pass": 716,
+  "fail": 1,
   "unsupported": 22
  },
  "peer": {
@@ -88,18 +88,18 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "0eafef9555a2f9f61a4b39cf1da4ac895115b20e"
+  "commit": "8de6e5b7f1875324e83ac37e211c0bdca7657492"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "fa1a55a8a8ba0039c8dd8d07c1035905f44b3823be3090d6d89ca89b0143b141"
+  "contract_blake3": "12bc9665f533e75919cd3b611821ad038f95f7ac9d125d14e0493ca427c9da2a"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T04:24:39Z"
+  "started": "2026-12-15T05:07:31Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -178,7 +178,7 @@
    "id": "control.told_hashing",
    "spec_section": "§3.4",
    "level": "mandatory",
-   "status": "pass"
+   "status": "fail"
   },
   {
    "id": "control.close_codes",
@@ -742,6 +742,15 @@
   }
  ],
  "checks": [
+  {
+   "test_id": "scenario.a_sender_that_tells_nothing_new_gets_none",
+   "status": "fail",
+   "spec_section": "§6.6",
+   "reason": "the peer did not do what the check expects",
+   "expected": "run next_command to see it",
+   "actual": "run next_command to see it",
+   "next_command": "uv run --frozen --project interop/python python interop/python/kit.py --role agent-cli --only scenario.a_sender_that_tells_nothing_new_gets_none -- python interop/python/adapters/peerdrop_cli.py target/debug/peerdrop target/debug/examples/kit_vectors"
+  },
   {
    "test_id": "scenario.only_some_items_are_taken",
    "status": "unsupported",
@@ -1698,11 +1707,6 @@
    "test_id": "scenario.a_sender_that_tells_how_far_it_is_gets_time",
    "status": "pass",
    "spec_section": "§3.4"
-  },
-  {
-   "test_id": "scenario.a_sender_that_tells_nothing_new_gets_none",
-   "status": "pass",
-   "spec_section": "§6.6"
   },
   {
    "test_id": "scenario.the_receiver_pauses_one",
