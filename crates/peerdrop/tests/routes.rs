@@ -127,7 +127,11 @@ async fn a_peer_without_relays_calls_none_that_a_link_names() {
 #[tokio::test]
 async fn local_only_is_on_the_local_network_and_nowhere_else() {
     let node = node(RoutePolicy::LocalOnly).await;
-    for at in node.endpoint().bound_sockets() {
+    let bound = node.endpoint().bound_sockets();
+    // Each system names its loopback interface in its own way; every one has it.
+    let loopback = std::net::IpAddr::from([127, 0, 0, 1]);
+    assert!(bound.iter().any(|at| at.ip() == loopback), "{bound:?}");
+    for at in bound {
         let private = match at.ip() {
             std::net::IpAddr::V4(ip) => ip.is_private() || ip.is_link_local() || ip.is_loopback(),
             std::net::IpAddr::V6(ip) => {
@@ -154,6 +158,60 @@ async fn local_only_is_on_the_local_network_and_nowhere_else() {
         start.elapsed() < Duration::from_secs(1),
         "before any dialling"
     );
+}
+
+/// §5.1: a `local_only` receiver ignores a call from outside its local
+/// networks, without an answer. Loopback stands in for the network it left: it
+/// stays bound there, but is no longer on it.
+#[tokio::test]
+async fn local_only_ignores_a_call_from_outside_and_answers_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let networks = dir.path().join("networks");
+    std::fs::write(&networks, "127.0.0.1/8").unwrap();
+    // SAFETY: nextest runs each test in its own process, and this one sets it
+    // before it starts a thread or reads it.
+    unsafe { std::env::set_var("PEERDROP_TEST_NETWORKS", &networks) };
+    let receiver = receiver(RoutePolicy::LocalOnly).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let calls = async |within| {
+        node(RoutePolicy::Auto)
+            .await
+            .connect_v2(&link, within, None)
+            .await
+    };
+
+    std::fs::write(&networks, "::1/128").unwrap();
+    let start = Instant::now();
+    let failed = calls(Duration::from_secs(3)).await.err().unwrap();
+    // A refusal, or a closed connection, would end it before the time is up.
+    assert!(matches!(failed, Error::Timeout), "{failed}");
+    assert!(start.elapsed() >= Duration::from_secs(3));
+
+    // The same call from the network that it is on gets through.
+    std::fs::write(&networks, "127.0.0.1/8").unwrap();
+    assert!(calls(SOON).await.is_ok());
+}
+
+/// §5.1: a `local_only` receiver closes a connection that has a path outside,
+/// at once, and does not wait the 10 s of §5.2 to decline it.
+#[tokio::test]
+async fn local_only_closes_a_connection_with_a_path_outside_at_once() {
+    let receiver = receiver(RoutePolicy::LocalOnly).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let sender = node(RoutePolicy::Auto).await;
+    let id = sender.endpoint().id();
+    peerdrop::v2::see_paths_as(id, Some(PathKind::OtherDirect));
+    let start = Instant::now();
+    let failed = sender.connect_v2(&link, SOON, None).await.err().unwrap();
+    assert!(!matches!(failed, Error::Declined(_)), "{failed}");
+    assert!(
+        start.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+
+    peerdrop::v2::see_paths_as(id, None);
+    assert!(sender.connect_v2(&link, SOON, None).await.is_ok());
 }
 
 #[tokio::test]

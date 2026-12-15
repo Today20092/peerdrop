@@ -48,18 +48,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "bcecf0f89ca1ddbb3ebb2ca5ba6ff921176a77f8"
+  "commit": "811ce57e511edea3bf5c5a73260c3f7c5a3ee373"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "015b625331224525feb71601e3c4c7da003f2f5c0122c629ef7cd3de591f916d"
+  "contract_blake3": "8bfdbc235397d10f2c458f47c2e154fafdd1a0aa0ddb62294d0fef43600466da"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T15:38:52Z"
+  "started": "2026-12-15T15:37:36Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -681,6 +681,12 @@
   {
    "id": "delivery.check",
    "spec_section": "§9.5",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "delivery.reuse",
+   "spec_section": "§9.6",
    "level": "inapplicable",
    "status": "inapplicable"
   },

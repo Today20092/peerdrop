@@ -40,12 +40,28 @@ fn merge(left: &Hash, right: &Hash, root: bool) -> Hash {
 
 /// The hash of chunk group `start`, `root` if the file has no other.
 fn hash_group(start: u64, bytes: &[u8], root: bool) -> Hash {
-    if root {
-        return blake3::hash(bytes);
-    }
+    let mut hasher = subtree(start);
+    hasher.update(bytes);
+    finish(&hasher, root)
+}
+
+/// Hashes the bytes of a part of the tree that starts at group `start`, as
+/// the pair above it sees them. [`finish`] gives the hash.
+#[must_use]
+pub fn subtree(start: u64) -> blake3::Hasher {
     let mut hasher = blake3::Hasher::new();
-    hasher.set_input_offset(start * GROUP).update(bytes);
-    hasher.finalize_non_root().into()
+    hasher.set_input_offset(start * GROUP);
+    hasher
+}
+
+/// The hash of what [`subtree`] took, `root` if it is the whole file.
+#[must_use]
+pub fn finish(hasher: &blake3::Hasher, root: bool) -> Hash {
+    if root {
+        hasher.finalize()
+    } else {
+        hasher.finalize_non_root().into()
+    }
 }
 
 /// A part of the tree: one chunk group, or a pair and what is below it.
@@ -170,6 +186,15 @@ impl Walk {
             }
         }
         Ok(())
+    }
+
+    /// The part of the tree that [`next`](Self::next) is in: its groups, the
+    /// hash it must have, and whether that is the root.
+    #[must_use]
+    pub fn node(&self) -> Option<(GroupRange, Hash, bool)> {
+        let node = self.stack.last()?;
+        let root = node.groups == groups(self.size);
+        Some(((node.start, node.start + node.groups), node.hash, root))
     }
 
     /// Goes on behind a part that can't be shown, and everything below it.

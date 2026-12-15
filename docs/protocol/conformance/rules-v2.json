@@ -1131,6 +1131,14 @@
       ]
     },
     {
+      "id": "delivery.reuse",
+      "section": "§9.6",
+      "rule": "A copy is reused only from a file that the same peer saved at that path in that folder, and only while it is unchanged",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [],
+      "by_hand": "Have peer A send a file, then peer B send the same file to the same path, and a third send after the person changed the saved file. Both later ones must ask for every range. The wire cannot show where a copy came from"
+    },
+    {
       "id": "link.read",
       "section": "§10.1",
       "rule": "A link is read exactly, and a broken one is refused",

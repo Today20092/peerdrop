@@ -195,13 +195,16 @@ impl<'a> Run<'a> {
                 continue;
             };
             let hashed = |n| board.hashed(&item.id, n, n);
+            // An older copy goes where an earlier attempt's part would (§9.6).
+            let reuse = self.telling(board, &item.id, to.reuse(item)).await;
+            let resume = self.resume || reuse;
             if record {
-                let planning = fetches.plan(to, item, self.resume, want, &hashed);
+                let planning = fetches.plan(to, item, (resume, reuse), want, &hashed);
                 if self.telling(board, &item.id, planning).await {
                     continue;
                 }
             }
-            let (offset, hasher) = if self.resume {
+            let (offset, hasher) = if resume {
                 let keeping = kept(to, item, &hashed);
                 let (offset, hasher) = self.telling(board, &item.id, keeping).await;
                 (offset, (offset > 0).then(|| Box::new(hasher)))
