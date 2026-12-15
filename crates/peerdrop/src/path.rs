@@ -5,7 +5,7 @@
 pub struct BadPath;
 
 /// The longest item path, in bytes.
-const MAX_PATH: usize = 1024;
+pub(crate) const MAX_PATH: usize = 1024;
 
 /// Whether `path` keeps the rules of §3.5, on any system.
 pub fn check(path: &str) -> Result<(), BadPath> {

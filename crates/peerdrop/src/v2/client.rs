@@ -51,7 +51,7 @@ impl Session {
     /// [`open`](Self::open), listing the experiments of §11.4 that this peer's
     /// person turned on: [`capability::X_EXEC_MODE`] and
     /// [`capability::X_SYMLINK`]. Items that need one go only to a peer that
-    /// lists it too; see [`from_paths_keeping`](crate::from_paths_keeping).
+    /// lists it too; see [`from_paths_keeping`](super::from_paths_keeping).
     pub async fn open_with(
         conn: Connection,
         me: impl Into<String>,
