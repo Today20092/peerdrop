@@ -250,7 +250,8 @@ async fn a_check_tells_how_items_ended_that_were_not_saved() {
     std::fs::write(sender.path(), noise(1_000_000)).unwrap();
     let mut receiver = Receiver::start(true).await;
     let link = receiver.link(Mode::Push, None).await;
-    let stops: [(Status, fn(&Canceller)); 3] = [
+    type Stop = fn(&Canceller);
+    let stops: [(Status, Stop); 3] = [
         (Status::Paused, |c| c.pause(v2::PauseReason::UserPaused)),
         (Status::Cancelled, Canceller::cancel),
         (Status::Failed, |_| {}),
