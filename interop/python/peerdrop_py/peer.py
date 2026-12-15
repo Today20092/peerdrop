@@ -119,8 +119,8 @@ def collect(
             # Links to folders: os.walk lists them but does not go in.
             linked = [name for name in dirs if is_link(Path(folder) / name)]
             dirs[:] = sorted(name for name in dirs if name not in linked)
-            if not dirs and not files and not linked:
-                found.append((rel, None))
+            # Kept as an empty folder if nothing in it goes, as Rust keeps it.
+            empty, at = not dirs, len(found)
             for name in sorted(files + linked):
                 file = Path(folder) / name
                 if is_link(file):
@@ -134,6 +134,8 @@ def collect(
                     found.append((f"{rel}/{name}", file))
                 else:
                     left_out.append(file)
+            if empty and len(found) == at:
+                found.append((rel, None))
     items, sources = [], {}
     for number, (name, file) in enumerate(found, 1):
         try:

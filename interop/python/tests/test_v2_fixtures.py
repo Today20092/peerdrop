@@ -706,3 +706,17 @@ def test_what_a_sender_keeps_and_leaves_out(tmp_path):
         assert sorted(p.name for p in left_out) == ["abs", "chain", "fifo", "self", "socket", "up"]
     finally:
         listener.close()
+
+
+def test_a_folder_of_only_what_is_left_out_goes_as_an_empty_folder(tmp_path):
+    trip = tmp_path / "trip"
+    (trip / "only").mkdir(parents=True)
+    gone = trip / "only" / "gone"
+    if os.name == "nt":  # a junction: a link to a folder, not offered without x-symlink
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(gone), str(tmp_path)], check=True, capture_output=True)
+    else:
+        os.mkfifo(gone)
+    left_out = []
+    items, _ = shared.collect([trip], left_out=left_out)
+    assert [(i["path"], i["kind"]) for i in items] == [("trip/only", "dir")]
+    assert left_out == [gone]
