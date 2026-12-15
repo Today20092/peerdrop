@@ -644,7 +644,7 @@ async fn receive_file(
         }
         // A pipe can't be read again from inside.
         Err(cut @ (Cut::Stopped | Cut::Short)) => {
-            // A few bytes of a packed stream can make most of the file (§11.5).
+            // A few bytes of a packed stream can make most of the file (§11.6).
             if item.size.is_some() && !packed {
                 writer.keep().await;
             } else {

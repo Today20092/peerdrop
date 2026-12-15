@@ -65,7 +65,7 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 720,
+  "pass": 759,
   "fail": 0,
   "unsupported": 22
  },
@@ -75,7 +75,8 @@
   "storage": "durable",
   "experiments": [
    "x-exec-mode",
-   "x-symlink"
+   "x-symlink",
+   "x-preview"
   ],
   "capabilities": [
    "bao_ranges",
@@ -92,18 +93,18 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "a3f3ecd2dfa8641afd624a775c77ce83a9bf19e7"
+  "commit": "bf48128122efc66d3f74fba4fe4bd00d36f628aa"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "32592e06fc07cca8849f0e6d4d934ae2021b0abaa25bdb378d779c324fe92455"
+  "contract_blake3": "fd979388fc2c86842a7ae7cbf45bf4ef974eb714378879d2100f572b0515f970"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T14:18:32Z"
+  "started": "2026-12-15T12:56:46Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -272,6 +273,12 @@
   {
    "id": "experiment.not_negotiated",
    "spec_section": "§4.3",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "experiment.preview",
+   "spec_section": "§11.5",
    "level": "optional",
    "status": "pass"
   },
@@ -4489,6 +4496,201 @@
    "test_id": "vector.proof.6",
    "status": "pass",
    "spec_section": "§8.3"
+  },
+  {
+   "test_id": "experiment.preview.a_whole_png_of_one_pixel",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_of_the_most_pixels_8192_by_512",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_of_the_most_bytes",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_with_a_chunk_before_its_data",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_with_fill_bytes_before_a_marker",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_with_a_segment_before_its_frame",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_lossy_webp",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_lossless_webp",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.an_extended_webp_that_holds_one_picture",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.an_extended_webp_with_a_chunk_before_its_picture",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_header_of_100000_by_100000_pixels",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_header_of_65535_by_65535_pixels",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_webp_header_of_16384_by_16384_pixels",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_one_pixel_too_wide",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_of_one_pixel_too_many_4096_by_1025",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_one_byte_too_long",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.an_animated_png",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.an_animated_png_of_a_pixel_bomb",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.an_animated_webp_by_its_flag",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.an_animated_webp_by_its_frames_alone",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.svg",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.svg_behind_an_xml_declaration",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.html",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.html_after_the_first_bytes_of_a_png",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.gif",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.nothing",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_cut_inside_ihdr",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_without_data",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_of_width_0",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_png_whose_chunk_is_longer_than_the_file",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_with_its_scan_before_its_frame",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_of_height_0",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_whose_segment_is_longer_than_the_file",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_webp_whose_first_chunk_is_metadata",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_lossy_webp_without_its_start_code",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.an_extended_webp_whose_picture_is_larger_than_its_canvas",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.an_extended_webp_without_a_picture",
+   "status": "pass",
+   "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.preview.a_jpeg_whose_frame_segment_is_too_short_for_its_size",
+   "status": "pass",
+   "spec_section": "§11.5"
   }
  ]
 }

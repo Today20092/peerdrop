@@ -47,7 +47,8 @@
 //! | `meet` | §11.2 the exchange over the control stream |
 //! | `pair` | §11.3 pairing, once both know who the other is |
 //! | `trust` | §11.3 the peers that are paired, and those that were |
-//! | `packed` | §11.5 files packed with zstd, and the limits of unpacking |
+//! | `preview` | §11.5 previews: messages and the header rules of a picture |
+//! | `packed` | §11.6 files packed with zstd, and the limits of unpacking |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -62,7 +63,7 @@
 //! `Node::connect_by_code` turns it on, or `Host::pairing` or `Node::pair` for
 //! pairing (§11.3). Its cryptography has had no outside review.
 //!
-//! Packed streams (§11.5) are an experiment too, off unless
+//! Packed streams (§11.6) are an experiment too, off unless
 //! `NodeOptions::compress` turns them on.
 
 mod accept;
@@ -93,6 +94,7 @@ mod pake;
 mod pause;
 mod persistent;
 mod pieces;
+pub mod preview;
 mod profile;
 mod progress;
 mod pull;
@@ -135,6 +137,7 @@ pub use paging::{Gathered, Paging};
 pub use pair::{Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
 pub use persistent::{Persistent, transport};
+pub use preview::{PreviewData, PreviewRequest};
 pub use profile::Profile;
 pub use progress::{Phase, Progress, ProgressItem, Waiting};
 pub use pull::{Chosen, Fetch};

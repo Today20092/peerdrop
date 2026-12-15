@@ -17,6 +17,7 @@ import itertools
 import json
 import pathlib
 import struct
+import zlib
 from urllib.parse import quote
 
 from blake3 import blake3
@@ -1338,6 +1339,151 @@ FILES["pairing-v2.json"] = {
 }
 
 
+# --- §11.5 x-preview ----------------------------------------------------------
+
+PREVIEW_BYTES = 40960
+
+
+def png_chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png(width, height, *before_idat, idat=True, real=False):
+    """A PNG header. `real`: a whole 1x1 grey picture that any decoder shows."""
+    ihdr = png_chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
+    body = zlib.compress(b"\x00\x80") if real else b""
+    tail = (png_chunk(b"IDAT", body) if idat else b"") + png_chunk(b"IEND", b"")
+    return b"\x89PNG\r\n\x1a\n" + ihdr + b"".join(before_idat) + tail
+
+
+def jpeg(width, height, *segments, fill=b""):
+    app0 = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    sof = b"\xff" + fill + b"\xc0" + struct.pack(">HBHHB", 17, 8, height, width, 3) + bytes([1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1])
+    sos = b"\xff\xda" + struct.pack(">H", 12) + bytes([3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])
+    return b"\xff\xd8" + app0 + b"".join(segments) + sof + sos + b"\xff\xd9"
+
+
+def riff(*chunks):
+    body = b"WEBP"
+    for kind, data in chunks:
+        body += kind + struct.pack("<I", len(data)) + data + b"\x00" * (len(data) % 2)
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def vp8(width, height):
+    return b"VP8 ", b"\x00\x00\x00\x9d\x01\x2a" + struct.pack("<HH", width, height) + b"\x00" * 8
+
+
+def vp8l(width, height):
+    return b"VP8L", b"\x2f" + struct.pack("<I", (width - 1) | (height - 1) << 14) + b"\x00" * 4
+
+
+def vp8x(width, height, flags=0):
+    return b"VP8X", bytes([flags, 0, 0, 0]) + (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
+
+
+def picture(name, data, pad_to=None, **expected):
+    case = {"name": name, "hex": data.hex()}
+    if pad_to:
+        case["pad_to"] = pad_to  # zero bytes after `hex`, up to this many in all
+    return case | {"expected": expected}
+
+
+def shown(format, width, height):
+    return {"format": format, "width": width, "height": height}
+
+
+PICTURES = [
+    picture("a whole PNG of one pixel", png(1, 1, real=True), **shown("png", 1, 1)),
+    picture("a PNG of the most pixels, 8192 by 512", png(8192, 512), **shown("png", 8192, 512)),
+    picture("a PNG of the most bytes", png(2, 2), pad_to=PREVIEW_BYTES, **shown("png", 2, 2)),
+    picture("a PNG with a chunk before its data", png(16, 16, png_chunk(b"tEXt", b"a\x00b")), **shown("png", 16, 16)),
+    picture("a JPEG", jpeg(64, 48), **shown("jpeg", 64, 48)),
+    picture("a JPEG with fill bytes before a marker", jpeg(640, 480, fill=b"\xff\xff"), **shown("jpeg", 640, 480)),
+    picture("a JPEG with a segment before its frame", jpeg(10, 20, b"\xff\xfe" + struct.pack(">H", 5) + b"abc"), **shown("jpeg", 10, 20)),
+    picture("a lossy WebP", riff(vp8(64, 48)), **shown("webp", 64, 48)),
+    picture("a lossless WebP", riff(vp8l(2, 3)), **shown("webp", 2, 3)),
+    picture("an extended WebP that holds one picture", riff(vp8x(100, 50), vp8(100, 50)), **shown("webp", 100, 50)),
+    picture("an extended WebP with a chunk before its picture", riff(vp8x(4, 4), (b"ALPH", b"\x00" * 4), vp8l(4, 4)), **shown("webp", 4, 4)),
+    # A pixel bomb: a few bytes that declare more pixels than any memory holds.
+    picture("a PNG header of 100000 by 100000 pixels", png(100000, 100000), reason="too_large"),
+    picture("a JPEG header of 65535 by 65535 pixels", jpeg(65535, 65535), reason="too_large"),
+    picture("a WebP header of 16384 by 16384 pixels", riff(vp8x(16384, 16384), vp8l(16384, 16384)), reason="too_large"),
+    picture("a PNG one pixel too wide", png(8193, 1), reason="too_large"),
+    picture("a PNG of one pixel too many, 4096 by 1025", png(4096, 1025), reason="too_large"),
+    picture("a PNG one byte too long", png(2, 2), pad_to=PREVIEW_BYTES + 1, reason="too_large"),
+    picture("an animated PNG", png(8, 8, png_chunk(b"acTL", struct.pack(">II", 1000, 0))), reason="too_large"),
+    picture("an animated PNG of a pixel bomb", png(100000, 100000, png_chunk(b"acTL", struct.pack(">II", 2, 0))), reason="too_large"),
+    picture("an animated WebP by its flag", riff(vp8x(8, 8, flags=0x02), (b"ANIM", b"\x00" * 6)), reason="too_large"),
+    picture("an animated WebP by its frames alone", riff(vp8x(8, 8), (b"ANMF", b"\x00" * 16)), reason="too_large"),
+    picture("SVG", b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>', reason="unsupported"),
+    picture("SVG behind an XML declaration", b'<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"/>', reason="unsupported"),
+    picture("HTML", b"<!DOCTYPE html><html><script>alert(1)</script></html>", reason="unsupported"),
+    picture("HTML after the first bytes of a PNG", b"\x89PNG<html></html>", reason="unsupported"),
+    picture("GIF", b"GIF89a\x01\x00\x01\x00\x00\x00\x00;", reason="unsupported"),
+    picture("nothing", b"", reason="unsupported"),
+    picture("a PNG cut inside IHDR", png(1, 1)[:20], reason="unsupported"),
+    picture("a PNG without data", png(1, 1, idat=False), reason="unsupported"),
+    picture("a PNG of width 0", png(0, 1), reason="unsupported"),
+    picture("a PNG whose chunk is longer than the file", png(1, 1)[:33] + struct.pack(">I", 2**31) + b"tEXt", reason="unsupported"),
+    picture("a JPEG with its scan before its frame", b"\xff\xd8\xff\xda\x00\x02", reason="unsupported"),
+    picture("a JPEG of height 0", jpeg(8, 0), reason="unsupported"),
+    picture("a JPEG whose segment is longer than the file", b"\xff\xd8\xff\xe0\xff\xff\x00", reason="unsupported"),
+    picture("a WebP whose first chunk is metadata", riff((b"EXIF", b"\x00" * 4), vp8(1, 1)), reason="unsupported"),
+    picture("a lossy WebP without its start code", riff((b"VP8 ", b"\x00" * 14)), reason="unsupported"),
+    # The canvas alone does not decide: a decoder may go by the picture inside.
+    picture("an extended WebP whose picture is larger than its canvas", riff(vp8x(8, 8), vp8(8000, 8000)), reason="unsupported"),
+    picture("an extended WebP without a picture", riff(vp8x(8, 8)), reason="unsupported"),
+    picture("a JPEG whose frame segment is too short for its size", b"\xff\xd8\xff\xc0" + struct.pack(">HBHH", 7, 8, 16, 16) + b"\xff\xd9", reason="unsupported"),
+]  # fmt: skip
+
+request = {"type": "x-preview_request", "transfer_id": ID, "items": ["000001", "000007"]}
+answer = {"type": "x-preview_data", "transfer_id": ID, "item_id": "000001", "format": "png", "width": 1, "height": 1, "data": base64.b64encode(png(1, 1, real=True)).decode()}
+refusal = {"type": "x-preview_data", "transfer_id": ID, "item_id": "000007", "reason": "too_large"}
+
+def stray_bits(text):
+    """`text` with a bit set where its padding leaves bits that must be 0."""
+    assert text.endswith("="), "no bits to set"
+    last = text.rstrip("=")
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    return last[:-1] + alphabet[alphabet.index(last[-1]) | 1] + text[len(last) :]
+
+
+FILES["preview-v2.json"] = {
+    "about": "Previews (§11.5), an experiment that is off unless a person turns it on. `pictures` are files that a sender checks before it sends them as a preview, and a receiver before it shows one: `hex` is the file, then zero bytes up to `pad_to` where there is one. `expected` is the format, width and height that its header shows, or the `reason` of the refusal. `messages` are the two messages, well formed or malformed.",
+    "max_bytes": PREVIEW_BYTES,
+    "max_side": 8192,
+    "max_pixels": 4194304,
+    "max_items": 8,
+    "pictures": PICTURES,
+    "messages": {
+        "valid": [
+            {"name": "a request", "message": request},
+            {"name": "a request of eight", "message": change(request, "items", [f"{i:06}" for i in range(8)])},
+            {"name": "a preview", "message": answer},
+            {"name": "a refusal", "message": refusal},
+            {"name": "a refusal of a later code", "message": change(refusal, "reason", "later")},
+            {"name": "a refusal with nulls for the picture", "message": refusal | {"data": None, "format": None, "width": None, "height": None}},
+        ],
+        "malformed": [
+            {"name": "a request of nine, too many at once", "message": change(request, "items", [f"{i:06}" for i in range(9)])},
+            {"name": "a request of none", "message": change(request, "items", [])},
+            {"name": "a request that names an item twice", "message": change(request, "items", ["000001", "000001"])},
+            {"name": "a request of a bad id", "message": change(request, "items", ["../a"])},
+            {"name": "a preview and a reason", "message": answer | {"reason": "busy"}},
+            {"name": "neither a preview nor a reason", "message": {k: v for k, v in refusal.items() if k != "reason"}},
+            {"name": "a preview without its width", "message": {k: v for k, v in answer.items() if k != "width"}},
+            {"name": "a preview of width 0", "message": change(answer, "width", 0)},
+            {"name": "a preview wider than 8192", "message": change(answer, "width", 8193)},
+            {"name": "a preview said to be SVG", "message": change(answer, "format", "svg")},
+            {"name": "a preview that is not base64", "message": change(answer, "data", "<svg/>")},
+            {"name": "a preview whose base64 has bits after its bytes", "message": change(answer, "data", stray_bits(answer["data"]))},
+            {"name": "a preview of more than 40960 bytes", "message": change(answer, "data", "A" * 54620)},
+        ],
+    },
+}  # fmt: skip
+
+
 # --- metadata (§11.4) ---------------------------------------------------------
 
 LINK = {"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"}
@@ -1389,7 +1535,7 @@ FILES["metadata-v2.json"] = {
 }
 
 
-# --- compression (§11.5) ------------------------------------------------------
+# --- compression (§11.6) ------------------------------------------------------
 # Zstandard frames written by hand from RFC 8878, with raw and RLE blocks only, so no zstd library
 # and no compressor version can change them.
 
@@ -1432,7 +1578,7 @@ BOMB_BLOCKS = 2048
 skippable = b"\x50\x2a\x4d\x18" + struct.pack("<I", 4) + b"skip"
 bomb = zstd(*(rle(b"\0", 128 * KIB, last=n == BOMB_BLOCKS - 1) for n in range(BOMB_BLOCKS)), window_log=17)
 FILES["compress-v2.json"] = {
-    "about": "Compression (§11.5), an experiment that is off unless a person turns it on. Streams with mode 0 and flag 1, from the first byte to FIN, for item 1 of `transfer_id`, between peers that both list `x-compress-zstd`. The receiver asked for `accepted_offset`, and the file is `whole_hex`. The frames are written by hand with raw and RLE blocks: a receiver must take any valid frame within the rules, whoever made it. `bomb_bytes` is how much the zip bomb would make: a receiver fails it at once and never holds that much. `bad_headers` are a protocol error even with the capability: the connection closes with code 1.",
+    "about": "Compression (§11.6), an experiment that is off unless a person turns it on. Streams with mode 0 and flag 1, from the first byte to FIN, for item 1 of `transfer_id`, between peers that both list `x-compress-zstd`. The receiver asked for `accepted_offset`, and the file is `whole_hex`. The frames are written by hand with raw and RLE blocks: a receiver must take any valid frame within the rules, whoever made it. `bomb_bytes` is how much the zip bomb would make: a receiver fails it at once and never holds that much. `bad_headers` are a protocol error even with the capability: the connection closes with code 1.",
     "transfer_id": ID,
     "item_id": "1",
     "max_window_bytes": 8 * KIB * KIB,

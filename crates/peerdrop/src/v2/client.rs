@@ -68,9 +68,14 @@ impl Session {
         experiments: &[&str],
     ) -> Result<Self, Error> {
         let mut hello = Hello::ours(profile);
-        // Only those of §11.4: the others have conversations of their own.
-        let metadata = [capability::X_EXEC_MODE, capability::X_SYMLINK];
-        let turned_on = experiments.iter().filter(|name| metadata.contains(name));
+        // Only those of §11.4 and §11.5: the others have conversations of
+        // their own.
+        let listed = [
+            capability::X_EXEC_MODE,
+            capability::X_SYMLINK,
+            capability::X_PREVIEW,
+        ];
+        let turned_on = experiments.iter().filter(|name| listed.contains(name));
         hello
             .capabilities
             .extend(turned_on.map(|name| (*name).to_owned()));
@@ -267,6 +272,7 @@ impl Hub {
             events: options.events,
             heard: send::Heard::default(),
             accepted: None,
+            previews: None,
         }
         .go();
         let running = Box::pin(follow(&self.conn, &events, running));

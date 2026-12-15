@@ -1,5 +1,5 @@
 {
- "about": "Compression (\u00a711.5), an experiment that is off unless a person turns it on. Streams with mode 0 and flag 1, from the first byte to FIN, for item 1 of `transfer_id`, between peers that both list `x-compress-zstd`. The receiver asked for `accepted_offset`, and the file is `whole_hex`. The frames are written by hand with raw and RLE blocks: a receiver must take any valid frame within the rules, whoever made it. `bomb_bytes` is how much the zip bomb would make: a receiver fails it at once and never holds that much. `bad_headers` are a protocol error even with the capability: the connection closes with code 1.",
+ "about": "Compression (\u00a711.6), an experiment that is off unless a person turns it on. Streams with mode 0 and flag 1, from the first byte to FIN, for item 1 of `transfer_id`, between peers that both list `x-compress-zstd`. The receiver asked for `accepted_offset`, and the file is `whole_hex`. The frames are written by hand with raw and RLE blocks: a receiver must take any valid frame within the rules, whoever made it. `bomb_bytes` is how much the zip bomb would make: a receiver fails it at once and never holds that much. `bad_headers` are a protocol error even with the capability: the connection closes with code 1.",
  "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc",
  "item_id": "1",
  "max_window_bytes": 8388608,

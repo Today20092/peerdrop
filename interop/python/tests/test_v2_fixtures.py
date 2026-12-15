@@ -282,7 +282,7 @@ def test_data_header():
 @cases(DATA["bad_headers"])
 def test_bad_data_header(case):
     if case["name"] == "a flag":
-        # Bad unless both peers list `x-compress-zstd` (§11.5), which the receiver of the
+        # Bad unless both peers list `x-compress-zstd` (§11.6), which the receiver of the
         # transfer checks: the scenario `header_a_flag`.
         assert header(bytes.fromhex(case["stream_hex"])).zstd
         return

@@ -1,4 +1,4 @@
-//! `x-compress-zstd` (§11.5): one file's bytes in one Zstandard frame, and the
+//! `x-compress-zstd` (§11.6): one file's bytes in one Zstandard frame, and the
 //! limits that keep a receiver safe from a frame that claims too much.
 
 use std::io::Write;
@@ -56,7 +56,7 @@ impl Pack {
     }
 }
 
-/// A frame that breaks a rule of §11.5, or is not Zstandard.
+/// A frame that breaks a rule of §11.6, or is not Zstandard.
 #[derive(Debug)]
 pub(crate) struct Bad;
 

@@ -533,7 +533,7 @@ pub(crate) struct Body<'a> {
     tail: BytesMut,
     /// Hears the length of each part that was written.
     moved: Count<'a>,
-    /// Of a packed stream (v2 §11.5).
+    /// Of a packed stream (v2 §11.6).
     unpack: Option<crate::v2::Unpack>,
 }
 
@@ -556,7 +556,7 @@ impl<'a> Body<'a> {
         }
     }
 
-    /// For a stream whose body is one zstd frame (v2 §11.5).
+    /// For a stream whose body is one zstd frame (v2 §11.6).
     pub(crate) fn unpacked(mut self, unpack: crate::v2::Unpack) -> Self {
         self.unpack = Some(unpack);
         self
@@ -597,7 +597,7 @@ impl<'a> Body<'a> {
             return self.write(held).await;
         };
         // A piece at a time, each counted before it is written: a frame that
-        // makes more than agreed stops at the first byte over (§11.5).
+        // makes more than agreed stops at the first byte over (§11.6).
         let mut used = 0;
         while let Some(piece) = unpack.next(&held, &mut used).map_err(|_| Cut::TooMuch)? {
             self.write(piece.into()).await?;

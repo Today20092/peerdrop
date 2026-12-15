@@ -438,7 +438,7 @@ impl Meter {
     }
 
     /// [`write`](Self::write) for `bytes` that stand for `counted` bytes of a
-    /// file, fewer or more: a packed stream (v2 §11.5) is paced by what goes
+    /// file, fewer or more: a packed stream (v2 §11.6) is paced by what goes
     /// on the wire, and counted by the file.
     pub(crate) async fn write_as(
         &self,

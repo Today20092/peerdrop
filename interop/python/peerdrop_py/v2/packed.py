@@ -1,4 +1,4 @@
-"""`x-compress-zstd` (§11.5): one file's bytes in one Zstandard frame, unpacked with bounded memory.
+"""`x-compress-zstd` (§11.6): one file's bytes in one Zstandard frame, unpacked with bounded memory.
 
 Python has zstd from 3.14 on. An older one does without it and never lists the capability: the
 experiment is not worth a new dependency.

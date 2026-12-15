@@ -1,6 +1,6 @@
 # Bounded compression (#37)
 
-`x-compress-zstd` ([§11.5](../protocol/peerdrop-v2.md#115-compression-x-compress-zstd)) packs each file in its own Zstandard frame. It is an experiment and is off by default: `NodeOptions::compress` in Rust and `Peer.compress` in Python. This page has the measurements and the decision.
+`x-compress-zstd` ([§11.6](../protocol/peerdrop-v2.md#116-compression-x-compress-zstd)) packs each file in its own Zstandard frame. It is an experiment and is off by default: `NodeOptions::compress` in Rust and `Peer.compress` in Python. This page has the measurements and the decision.
 
 ## What was built
 

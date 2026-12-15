@@ -453,7 +453,7 @@ async def read_data_header(read) -> tuple[str, str, int, int]:
 
 async def read_file_body(read, body_len: int, item: dict, offset: int, hasher, write, unpack=None) -> None:
     """Passes the file's bytes to `write` and checks them. `hasher` holds the first `offset` bytes.
-    `unpack` reads a packed body (v2 §11.5) and returns its trailer.
+    `unpack` reads a packed body (v2 §11.6) and returns its trailer.
 
     Returns only if the file passed every check; only then may the caller save it.
     """

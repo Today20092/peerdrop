@@ -39,8 +39,10 @@ pub const X_EXEC_MODE: &str = "x-exec-mode";
 
 /// Links (§11.4), off unless a person turns it on.
 pub const X_SYMLINK: &str = "x-symlink";
+/// Previews (§11.5), off unless a person turns it on.
+pub const X_PREVIEW: &str = "x-preview";
 
-/// Packed data streams (§11.5), an experiment too.
+/// Packed data streams (§11.6), an experiment too.
 pub const X_COMPRESS_ZSTD: &str = "x-compress-zstd";
 
 /// What this peer lists in its `hello`.

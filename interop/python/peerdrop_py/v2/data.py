@@ -12,7 +12,7 @@ class Header(NamedTuple):
     offset: int
     body_len: int | None  # None: unknown until the stream ends
     mode: int = 0
-    zstd: bool = False  # flag 1: the body is one zstd frame (§11.5)
+    zstd: bool = False  # flag 1: the body is one zstd frame (§11.6)
 
     def encode(self) -> bytes:
         ids = b"".join(struct.pack(">H", len(i)) + i.encode() for i in (self.transfer, self.item))

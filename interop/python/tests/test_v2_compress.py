@@ -1,4 +1,4 @@
-"""Compression (§11.5): the streams of compress-v2.json, which the Rust crate takes too, a zip bomb
+"""Compression (§11.6): the streams of compress-v2.json, which the Rust crate takes too, a zip bomb
 that fails at once in bounded memory, and transfers with it on and off."""
 
 import json

@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/x-preview.schema.json",
+  "title": "PeerDrop v2 §11.5: the messages of x-preview",
+  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. Whether a picture passes its header rules, and whether an answer fits its request, is beyond a schema: preview-v2.json holds them.",
+  "type": "object",
+  "required": ["type"],
+  "properties": {"type": {"enum": ["x-preview_request", "x-preview_data"]}},
+  "allOf": [
+    {"if": {"properties": {"type": {"const": "x-preview_request"}}}, "then": {"$ref": "#/$defs/request"}},
+    {"if": {"properties": {"type": {"const": "x-preview_data"}}}, "then": {"$ref": "#/$defs/data"}}
+  ],
+  "$defs": {
+    "id": {"type": "string", "minLength": 1, "maxLength": 64, "not": {"pattern": "[^A-Za-z0-9_-]"}},
+    "code": {"type": "string", "minLength": 1, "maxLength": 64, "not": {"pattern": "[^a-z0-9_-]"}},
+    "request": {
+      "description": "Receiver to file sender, in a fetch, between the whole offer and its answer. At most 8 items at once.",
+      "frame_limit": "max_control_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id", "items"],
+      "properties": {
+        "type": {"const": "x-preview_request"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "items": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": {"$ref": "#/$defs/id"}}
+      }
+    },
+    "data": {
+      "description": "File sender to receiver: one answer to each id of a request, in its order. Either the picture or a reason.",
+      "frame_limit": "max_list_bytes",
+      "type": "object",
+      "required": ["type", "transfer_id", "item_id"],
+      "properties": {
+        "type": {"const": "x-preview_data"},
+        "transfer_id": {"$ref": "#/$defs/id"},
+        "item_id": {"$ref": "#/$defs/id"},
+        "format": {"anyOf": [{"enum": ["jpeg", "png", "webp"]}, {"type": "null"}]},
+        "width": {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 8192}, {"type": "null"}]},
+        "height": {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 8192}, {"type": "null"}]},
+        "data": {
+          "description": "Standard base64 with padding, of at most 40,960 bytes. The bits that padding leaves over are 0.",
+          "anyOf": [{"type": "string", "minLength": 4, "maxLength": 54616, "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=)?$"}, {"type": "null"}]
+        },
+        "reason": {
+          "description": "unauthorized, unsupported, too_large, busy or internal. An unknown code reads as internal.",
+          "anyOf": [{"$ref": "#/$defs/code"}, {"type": "null"}]
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["data", "format", "width", "height"],
+          "properties": {"data": {"type": "string"}, "format": {"type": "string"}, "width": {"type": "integer"}, "height": {"type": "integer"}, "reason": {"type": "null"}}
+        },
+        {
+          "required": ["reason"],
+          "properties": {"reason": {"type": "string"}, "data": {"type": "null"}, "format": {"type": "null"}, "width": {"type": "null"}, "height": {"type": "null"}}
+        }
+      ]
+    }
+  }
+}

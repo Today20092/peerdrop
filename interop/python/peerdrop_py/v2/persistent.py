@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from iroh import iroh_ffi as iroh
 
 from ..rules import Lost, Malformed
-from . import frames
+from . import frames, preview
 from .data import read_header
 from .session import Control, stop
 
@@ -78,6 +78,7 @@ class Session:
     def __init__(self, peer, conn, control, negotiated, initiator, number=None, takes=True):
         self.peer, self.conn, self.negotiated, self.number = peer, conn, negotiated, number
         self.takes, self.initiator, self._control = takes, initiator, control
+        self.previews = preview.Budget()  # over all its operations (§11.5)
         self._invited = number  # a code lets the other peer offer once (§11.2)
         self.most = negotiated.limits["max_concurrent_transfers"]
         self._slots = asyncio.Semaphore(self.most)  # what this side may still open
@@ -264,6 +265,7 @@ class Session:
                 serving = Serving(self.peer, self.conn, control, inbox)
                 serving.agreed(self.negotiated)
                 serving.number, serving.initiator = self._invited, self.initiator
+                serving.previews = self.previews
                 if message["type"] == "offer":
                     self._invited = None
                 over, reason = await serving.operate(message)

@@ -393,7 +393,7 @@ class Peer:
         # experiment without an outside review of its cryptography: only a person turns it on.
         self.short_code = False
         # Whether files that shrink go packed with zstd over v2, to a peer that wants that too
-        # (v2 §11.5). An experiment: only a person turns it on.
+        # (v2 §11.6). An experiment: only a person turns it on.
         self.compress = False
         self.codes = Codes(store.home)
         self.trust = Trust(store.home)  # who is paired (v2 §11.3)
@@ -401,6 +401,9 @@ class Peer:
         # Whether peers may pair with this one now: None, "code" with a code of `codes`, or "qr"
         # with the link that it shows. As much of an experiment.
         self.pairing = None
+        # Whether a peer that fetches may see previews of the pictures it is offered (v2 §11.5). An
+        # experiment: only a person turns it on.
+        self.previews = False
         # The experiments of §11.4 that a person turned on: "x-exec-mode", "x-symlink". Both
         # sending and receiving; an offer with a token applies only those its token names.
         self.metadata = set()

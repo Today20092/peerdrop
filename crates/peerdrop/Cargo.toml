@@ -36,7 +36,7 @@ iroh-mdns-address-lookup = "0.6.1"
 netdev = { version = "0.48.1", default-features = false }
 rustls-pki-types = "1"
 tokio = { workspace = true, features = ["rt", "time", "fs", "net"] }
-# x-compress-zstd (§11.5). Without the old formats, which only widen what a frame can be.
+# x-compress-zstd (§11.6). Without the old formats, which only widen what a frame can be.
 zstd = { version = "0.13", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

@@ -86,7 +86,7 @@ def ours(about=None, route_policy="auto", compress=False) -> dict:
     """This peer's own. Without `about` it names neither this peer nor its device, as an
     acceptor needs, and both sides of a meeting by code until the code is confirmed. The
     `challenge` is for `token`, and new for every session (§8.3). `compress` lists `x-compress-zstd`
-    if this Python can (§11.5)."""
+    if this Python can (§11.6)."""
     return {
         "type": "hello", "protocol": PROTOCOL, "capabilities": capability.ours(compress), "limits": OURS,
         "route_policy": route_policy, "challenge": secrets.token_hex(32), **(about or {}),

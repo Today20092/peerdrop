@@ -26,6 +26,7 @@ class Control:
         self.limits = frames.GREETING
         self.negotiated = None  # until both hellos are over
         self.lists = True  # whether a message with a list may come next (§3.1)
+        self.writing = False  # whether a frame is on its way out, so that no word fits behind it
 
     def greeted(self, negotiated):
         """Both hellos are over: what they agreed on counts from here on."""
@@ -34,10 +35,12 @@ class Control:
 
     async def say(self, message: dict):
         frame = frames.encode(message, self.limits)
+        self.writing = True
         try:
             await self._send.write_all(frame)
         except iroh.IrohError as e:
             raise Lost from e
+        self.writing = False
 
     def has(self, capability) -> bool:
         """Whether both peers have it (§4.3)."""
@@ -91,7 +94,10 @@ class Control:
 
     async def finish(self):
         with suppress(iroh.IrohError):
-            await self._send.finish()
+            if self.writing:  # half a frame would be malformed
+                await self._send.reset(frames.DONE)
+            else:
+                await self._send.finish()
 
     async def number(self) -> int:
         """What a token proof covers (§2.1). iroh says "server bidirectional stream 3"."""

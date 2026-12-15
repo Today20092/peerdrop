@@ -50,7 +50,7 @@ pub struct NodeOptions {
     pub private: Private,
     /// The UDP port to listen on; `None` takes any.
     pub port: Option<u16>,
-    /// Lists `x-compress-zstd` over v2 (§11.5): files that shrink go packed to
+    /// Lists `x-compress-zstd` over v2 (§11.6): files that shrink go packed to
     /// a peer that lists it too, and packed files from it are taken. An
     /// experiment, off unless a person turns it on.
     pub compress: bool,
@@ -230,11 +230,12 @@ impl Node {
         self.connect_v2_with(link, within, profile, &[]).await
     }
 
-    /// [`connect_v2`](Self::connect_v2), listing the experiments of v2 §11.4
-    /// that this peer's person turned on:
-    /// [`X_EXEC_MODE`](v2::capability::X_EXEC_MODE) and
-    /// [`X_SYMLINK`](v2::capability::X_SYMLINK). Items that need one, from
-    /// [`v2::from_paths_keeping`], go only to a peer that lists it too.
+    /// [`connect_v2`](Self::connect_v2), listing the experiments that this
+    /// peer's person turned on: [`X_EXEC_MODE`](v2::capability::X_EXEC_MODE)
+    /// and [`X_SYMLINK`](v2::capability::X_SYMLINK) of v2 §11.4, whose items,
+    /// from [`v2::from_paths_keeping`], go only to a peer that lists them too,
+    /// and [`X_PREVIEW`](v2::capability::X_PREVIEW) of §11.5: see
+    /// [`FetchOptions::previews`](crate::FetchOptions).
     pub async fn connect_v2_with(
         &self,
         link: &Link,
