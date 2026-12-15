@@ -90,7 +90,10 @@ impl Source {
         most: usize,
     ) -> std::io::Result<Vec<u8>> {
         #[cfg(target_family = "wasm")]
-        return Err(std::io::ErrorKind::Unsupported.into());
+        {
+            let _ = (size, modified_ms, most);
+            Err(std::io::ErrorKind::Unsupported.into())
+        }
         #[cfg(not(target_family = "wasm"))]
         {
             use std::io::Read;
