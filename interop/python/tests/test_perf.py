@@ -77,3 +77,23 @@ def test_a_candidate_whose_own_samples_reach_the_base_is_noise_not_slower():
             sample["bytes_per_s"] = speed
     verdict, _, why = perf.judge(runs, TOLERANCE)
     assert verdict == "noisy" and any("candidate" in line for line in why), why
+
+
+def test_a_few_late_starts_of_the_candidate_alone_are_noise_not_slower():
+    # Startup µs of GitHub's runner on PR #77, which changes no product code: six of the
+    # candidate's 40 starts were late, so its p95 was too, while its median was the bases'.
+    seen = [
+        [8585, 8533, 8644, 8522, 8586, 8654, 23528, 8631, 7425, 8990, 8791, 8988, 10039, 9214, 8394, 8713, 8695, 8709, 10669, 8400]
+        + [8444, 8388, 8490, 8454, 8455, 8286, 8275, 8269, 8316, 8159, 8276, 8741, 8180, 8306, 8178, 8386, 8663, 11037, 8342, 8331],
+        [8355, 8247, 8269, 8154, 8474, 10495, 8268, 32115, 17817, 9018, 25664, 8292, 9106, 28193, 8372, 8432, 11657, 8470, 8507, 8639]
+        + [8613, 8470, 8287, 8421, 8418, 8648, 8353, 30428, 24559, 8215, 8406, 9814, 8354, 8287, 8197, 8327, 8252, 8321, 8309, 8379],
+        [8294, 8324, 13950, 8629, 11104, 8836, 8374, 8657, 8354, 8692, 8278, 8329, 8368, 8267, 8811, 8300, 8427, 11847, 8441, 8479]
+        + [9419, 8720, 8384, 8277, 8476, 8302, 8296, 8374, 8219, 8090, 8198, 8148, 8331, 8361, 8340, 8325, 8806, 8272, 24199, 8391],
+    ]
+    runs = copy.deepcopy(CONTROLS[0])
+    for run, starts in zip(runs, seen):
+        assert len(run["cases"]["small"]["samples"]) == len(starts)
+        for sample, start in zip(run["cases"]["small"]["samples"], starts):
+            sample["startup_us"] = start
+    verdict, _, why = perf.judge(runs, TOLERANCE)
+    assert verdict == "noisy" and any("candidate" in line for line in why), why
