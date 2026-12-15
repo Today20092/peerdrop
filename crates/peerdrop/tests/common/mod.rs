@@ -321,10 +321,11 @@ impl Receiver {
     pub async fn restart_to_die(self, fault: impl Into<Option<Fault>>) -> Self {
         self.task.abort();
         self.node.close().await;
-        // Each connection runs in a task of its own, which that does not stop.
-        // A dead process writes nothing more, so these have to end first.
+        // Each connection runs in a task of its own, which that does not stop,
+        // and a file may still be on its way to its name in a thread. A dead
+        // process writes nothing more, so these have to end first.
         until("the old connections end", || {
-            Arc::strong_count(&self.host) == 1
+            Arc::strong_count(&self.host) == 1 && Arc::strong_count(&self.host.state) == 1
         })
         .await;
         let (open, options) = (self.host.open, self.host.options.clone());
