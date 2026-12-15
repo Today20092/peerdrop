@@ -105,6 +105,9 @@ enum How {
     Restart,
 }
 
+/// Both ways, untouched and each fault each way.
+const KINDS: u64 = 2 * (1 + 2 * 2);
+
 /// One delivery and what happens to it.
 struct Cycle {
     a_sends: bool,
@@ -116,11 +119,23 @@ struct Cycle {
 }
 
 impl Cycle {
-    fn plan(rng: &mut Rng) -> Self {
-        let a_sends = rng.next() % 2 == 0;
+    /// Drawn from `rng`, or the `nth` of every kind in turn.
+    fn plan(rng: &mut Rng, nth: Option<u64>) -> Self {
+        let mut a_sends = rng.next() % 2 == 0;
         let size = rng.within(2, 4) * PART + rng.within(0, PART - 1);
-        let fault = [Fault::None, Fault::Midway, Fault::Saved][rng.within(0, 2) as usize];
-        let how = [How::Drop, How::Restart][rng.within(0, 1) as usize];
+        let mut fault = [Fault::None, Fault::Midway, Fault::Saved][rng.within(0, 2) as usize];
+        let mut how = [How::Drop, How::Restart][rng.within(0, 1) as usize];
+        if let Some(n) = nth {
+            let n = n % KINDS;
+            a_sends = n % 2 == 0;
+            (fault, how) = match n / 2 {
+                0 => (Fault::None, How::Drop),
+                1 => (Fault::Midway, How::Drop),
+                2 => (Fault::Midway, How::Restart),
+                3 => (Fault::Saved, How::Drop),
+                _ => (Fault::Saved, How::Restart),
+            };
+        }
         let gate = rng.within(1, size / PART - 1) * PART;
         Self {
             a_sends,
@@ -192,6 +207,8 @@ struct Run {
     cycles: u64,
     until: Option<Instant>,
     warmup: u64,
+    /// Whether every kind of cycle comes in turn, as the smoke run wants.
+    in_turn: bool,
     storage: u64,
 }
 
@@ -217,9 +234,10 @@ fn run(args: &[String]) {
     });
     let run = Run {
         seed,
-        cycles: value("--cycles").unwrap_or(if minutes.is_some() { u64::MAX } else { 12 }),
+        cycles: value("--cycles").unwrap_or(if minutes.is_some() { u64::MAX } else { KINDS + 4 }),
         until: minutes.map(|m| Instant::now() + Duration::from_secs(m * 60)),
         warmup: if long { 20 } else { 4 },
+        in_turn: !long,
         storage: value("--storage").unwrap_or(256 << 20),
     };
     let log = args.iter().position(|a| a == "--log").map(|at| &args[at + 1]);
@@ -322,7 +340,7 @@ fn soak(run: &Run, log: &mut Log) -> Result<u64, (u64, Stop)> {
     let mut warm = None;
     let mut cycle = 0;
     while cycle < run.cycles && run.until.is_none_or(|until| Instant::now() < until) {
-        let plan = Cycle::plan(&mut rng);
+        let plan = Cycle::plan(&mut rng, run.in_turn.then_some(cycle));
         let began = Instant::now();
         let attempts = deliver(&mut peers, &outbox, cycle, run.seed, &plan).map_err(|why| (cycle, why))?;
         log.line(
