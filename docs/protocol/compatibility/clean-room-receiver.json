@@ -57,7 +57,7 @@
  "summary": {
   "pass": 366,
   "fail": 1,
-  "unsupported": 132
+  "unsupported": 130
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -73,18 +73,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "31ba9b76a28e22e4b57d861a71db64e37472c978"
+  "commit": "55cc4690bc48ade8b27efb76a5b738f9534919d5"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "54e3eb971f3dc2ece539b7249cb4ded3c39408cf17a7516981d8aa0c8b972516"
+  "contract_blake3": "f6af39cd4992fc1ed718f331fe6174ef5fda71527573ebf0d39abfd2e1473cdc"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T09:05:09Z"
+  "started": "2026-12-15T10:05:50Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -252,13 +252,6 @@
    "status": "pass"
   },
   {
-   "id": "experiment.not_negotiated",
-   "spec_section": "§4.3",
-   "level": "optional",
-   "status": "unsupported",
-   "reason": "see its checks"
-  },
-  {
    "id": "capability.auth_not_ignored",
    "spec_section": "§4.3",
    "level": "mandatory",
@@ -371,6 +364,12 @@
   },
   {
    "id": "answer.left_out",
+   "spec_section": "§6.4",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
+   "id": "answer.order",
    "spec_section": "§6.4",
    "level": "inapplicable",
    "status": "inapplicable"
@@ -1411,18 +1410,6 @@
    "status": "unsupported",
    "spec_section": "§6.9",
    "reason": "the peer does not announce the capability that this is about"
-  },
-  {
-   "test_id": "experiment.unagreed.acceptor.12_x-exec-mode",
-   "status": "unsupported",
-   "spec_section": "§4.3",
-   "reason": "the peer does not implement x-exec-mode"
-  },
-  {
-   "test_id": "experiment.unagreed.acceptor.13_x-symlink",
-   "status": "unsupported",
-   "spec_section": "§4.3",
-   "reason": "the peer does not implement x-symlink"
   },
   {
    "test_id": "tokens.only_its_peer",

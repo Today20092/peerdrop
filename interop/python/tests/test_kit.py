@@ -135,7 +135,7 @@ def test_a_rule_without_a_capability_asks_nothing_of_a_peer_that_has_none():
 
 def test_every_section_with_a_must_has_a_rule():
     # What is about the kit itself, or says how the rules are written.
-    others = {"3", "4", "5", "6", "7", "8", "9", "10", "12", "1", "1.1", "2"}
+    others = {"3", "4", "5", "6", "8", "9", "10", "12", "1", "1.1", "2"}
     sections = set(re.findall(r"^#+ ([\d.]+?)\.? ", SPEC, re.M)) - others
     covered = {r["section"][1:] for r in matrix.RULES}
     # §11.1 to §11.4 are outside v2.0: the rule of §11 is that they stay off.

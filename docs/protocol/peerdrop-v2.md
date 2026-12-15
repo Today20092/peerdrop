@@ -662,7 +662,7 @@ The other peer checks `auth`, or finds what it shares openly, and answers with a
 
 ## 7. Data streams
 
-The file sender opens the data streams of a transfer, at most effective `max_concurrent_streams` at a time.
+The file sender opens the data streams of a transfer, at most effective `max_concurrent_streams` at a time. It SHOULD start them in the order of `accept` (§6.4), with one exception: when large files would take the last free stream, a sender MAY give it to the next small file or small range instead, so that a few large files do not hold up the rest. The Rust peer calls a file or range small up to 4 MiB.
 
 ### 7.1 Header
 
@@ -747,7 +747,7 @@ The receiver asks for ranges in `accept`, and for more of them later:
 - A range is `[start, end)` in chunk groups: `start < end <= G`. The ranges of one message are sorted and do not overlap; they may touch. 1 to 1,024 ranges. Anything else is malformed. The file sender MUST check this before it calls a Bao library: some answer a range past the end with the last chunk.
 - `ranges` is malformed for an item without `size` or `blake3`, and `range_request` for an item that was not accepted with `ranges`, or that has a result.
 - A `range_request` can cross a `pause` or `cancel` of its item. The sender then ignores it.
-- **The sender opens one stream per range**, with `mode` `1`, `offset` = `start * 16384` and `body_len` = `min(end * 16384, size) - offset`. The receiver thus decides how a file is split over streams. Ranges wait in order when `max_concurrent_streams` is reached.
+- **The sender opens one stream per range**, with `mode` `1`, `offset` = `start * 16384` and `body_len` = `min(end * 16384, size) - offset`. The receiver thus decides how a file is split over streams. Ranges wait in order when `max_concurrent_streams` is reached, except that a small one may take the last free stream (§7).
 - The receiver may ask again for a range that did not arrive or did not verify. After two failures of one range it gives the item up.
 - The receiver SHOULD NOT have more than 1,024 ranges of one item open. The sender MAY close the connection with code `1` above twice that number.
 
