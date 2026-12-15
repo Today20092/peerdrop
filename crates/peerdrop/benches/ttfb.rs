@@ -428,7 +428,7 @@ async fn check(work: &Path) {
 
 /// What `scripts/perf.py` compares: name, file size, warmups, repetitions.
 /// All of them go over one kept connection, so no discovery is in them.
-const PERF: [(&str, u64, usize, usize); 2] = [("small", 1024, 5, 40), ("bulk", 32 * MIB, 2, 10)];
+const PERF: [(&str, u64, usize, usize); 2] = [("small", 1024, 20, 40), ("bulk", 32 * MIB, 3, 10)];
 
 /// The samples for one side of a comparison, `delay` slower when asked.
 async fn perf(work: &Path, delay: Duration, out: Option<String>) {
