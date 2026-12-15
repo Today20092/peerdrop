@@ -810,7 +810,6 @@ class Serving:
                 return  # a range that ended beside this one has saved it
             # Nothing from here on waits, so a cancel cannot come in between.
             intend = self.peer._intend(inc, id, fetch.item["blake3"])
-            shared.may_run(fetch.partial, fetch.item)
             self.peer._move(fetch.partial, inc.root, inc.names[id], intend)
             fetch.over = True
             inc.settle(id, "saved", digest=fetch.item["blake3"])
@@ -879,9 +878,9 @@ class Serving:
                 length = UNKNOWN_LENGTH if header.body_len is None else header.body_len
                 await rules.read_file_body(stream.read, length, item, offset, hasher, write)
                 await asyncio.to_thread(os.fsync, f.fileno())
+                rules.may_run(f.fileno(), item)
             # Nothing from here to the return waits, so a cancel cannot come in between.
             digest = hasher.hexdigest()
-            shared.may_run(partial, item)
             self.peer._move(partial, inc.root, inc.names[id], self.peer._intend(inc, id, digest))
             return inc.settle(id, "saved", digest=digest)
         except ItemFailed as e:

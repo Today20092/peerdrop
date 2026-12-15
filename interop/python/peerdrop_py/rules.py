@@ -272,6 +272,13 @@ def executable(mode: int) -> int:
     return mode | (mode & 0o444) >> 2
 
 
+def may_run(fd: int, item: dict):
+    """Gives an open, finished file execute bits where it has read bits, before its final name, if
+    its item says so and that was allowed (§11.4). By handle, so no name swapped in gets them."""
+    if item.get("x-exec"):
+        os.fchmod(fd, executable(os.fstat(fd).st_mode & 0o7777))
+
+
 def numbered(path: str, n: int) -> str:
     """`a/b.txt` -> `a/b (2).txt`; n = 1 is the path itself."""
     if n == 1:

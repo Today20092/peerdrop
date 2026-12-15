@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from peerdrop_py import rules
+from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import capability
 from peerdrop_py.v2.receive import Serving
 from peerdrop_py.v2.send import push
@@ -63,3 +64,37 @@ def test_links_and_execute_bits_between_two_peers(tmp_path):
                     assert not (got / "run").stat().st_mode & 0o111
 
     run(go())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX modes")
+def test_the_execute_bit_goes_to_the_open_file_not_its_name(tmp_path):
+    with open(tmp_path / "partial", "wb") as f:
+        f.write(b"x")
+        os.chmod(tmp_path / "partial", 0o644)
+        os.rename(tmp_path / "partial", tmp_path / "moved")
+        (tmp_path / "partial").write_bytes(b"someone else's")
+        os.chmod(tmp_path / "partial", 0o644)
+        rules.may_run(f.fileno(), RUNS)
+    assert (tmp_path / "moved").stat().st_mode & 0o777 == 0o755
+    assert (tmp_path / "partial").stat().st_mode & 0o777 == 0o644
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links by handle")
+def test_a_link_is_made_in_the_folder_held_not_one_swapped_in(tmp_path, monkeypatch):
+    root, outside = tmp_path / "in", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    numbered = rules.numbered
+
+    def swap(name, n):
+        # Once `a` was entered, it becomes a link that leads out.
+        if name == "b" and (root / "a").is_dir() and not (root / "a").is_symlink():
+            os.rename(root / "a", root / "a-was")
+            os.symlink(outside, root / "a")
+        return numbered(name, n)
+
+    monkeypatch.setattr(rules, "numbered", swap)
+    item = {"id": "1", "kind": "x-symlink", "path": "a/b/l", "x-target": "x"}
+    assert Peer._save_link(root, item, "a/b/l") == ("saved",)
+    assert list(outside.iterdir()) == []
+    assert os.readlink(root / "a-was" / "b" / "l") == "x"

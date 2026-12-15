@@ -5,7 +5,7 @@ import os
 
 from iroh import iroh_ffi as iroh
 
-from ..rules import ItemFailed, read_exact
+from ..rules import ItemFailed, may_run, read_exact
 from . import bao
 
 PIECE = 64  # the most groups of one range: 1 MiB
@@ -128,3 +128,4 @@ class Fetch:
         with open(self.partial, "r+b") as f:
             f.truncate(self.size)
             os.fsync(f.fileno())
+            may_run(f.fileno(), self.item)

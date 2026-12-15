@@ -202,11 +202,31 @@ def folder_below(root: Path, parts) -> Path:
     return at
 
 
-def may_run(file: Path, item: dict):
-    """Gives a finished file execute bits where it has read bits, before its final name, if its
-    item says so and that was allowed (§11.4)."""
-    if item.get("x-exec"):
-        os.chmod(file, rules.executable(os.stat(file).st_mode & 0o7777))
+def folder_held(root: Path, parts) -> int:
+    """`folder_below` by handle: opens each folder from the one before it, never through a link, and
+    returns the last one open. Unix only, as links are (§11.4)."""
+    at = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in parts:
+            for n in range(1, 100):
+                name = rules.numbered(part, n)
+                with suppress(FileExistsError):
+                    os.mkdir(name, dir_fd=at)
+                try:
+                    inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=at)
+                except OSError as e:
+                    if e.errno in (errno.ELOOP, errno.ENOTDIR):
+                        continue  # a link or a file has this name
+                    raise
+                os.close(at)
+                at = inner
+                break
+            else:
+                raise OSError("no name for a folder")
+        return at
+    except BaseException:
+        os.close(at)
+        raise
 
 
 def partials_in(root: Path) -> Path:
@@ -1132,7 +1152,7 @@ class Peer:
         never in place of anything."""
         *folders, name = name.split("/")
         try:
-            folder = os.open(folder_below(root, folders), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            folder = folder_held(root, folders)
         except OSError:
             return "failed", "not_saved"
         try:
