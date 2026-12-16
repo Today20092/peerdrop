@@ -30,6 +30,8 @@ RUN_LIMIT = 300
 # Lower is better for startup, higher for bytes per second.
 METRICS = {"startup_p95_us": "small-file p95 startup (µs)", "bytes_per_s_median": "bulk median useful bytes/s"}
 NAMES = ("base", "candidate", "base again")
+# The repetitions `ttfb --perf` measures (`PERF` in ttfb.rs) and the field each metric reads.
+REQUIRED = {"small": (40, "startup_us"), "bulk": (10, "bytes_per_s")}
 
 
 def git(*args, cwd=ROOT):
@@ -42,14 +44,32 @@ def percentile(values, p):
     return ordered[max(math.ceil(p * len(ordered)), 1) - 1]
 
 
+def usable(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
+
+
+def samples_for(cases, name):
+    case = cases.get(name)
+    rows = case.get("samples") if isinstance(case, dict) else None
+    return [row if isinstance(row, dict) else {} for row in rows] if isinstance(rows, list) else []
+
+
 def stats(run):
     """The two numbers of one run, or why it has none."""
     if "error" in run:
         return {"incomplete": run["error"]}
-    samples = {name: case["samples"] for name, case in run["cases"].items()}
-    bad = sum(s["outcome"] != "ok" for case in samples.values() for s in case)
+    cases = run.get("cases") if isinstance(run.get("cases"), dict) else {}
+    samples = {name: samples_for(cases, name) for name in REQUIRED}
+    bad = sum(s.get("outcome") != "ok" for case in samples.values() for s in case)
     if bad:
         return {"incomplete": f"{bad} trials timed out or failed"}
+    for name, (count, field) in REQUIRED.items():
+        if name not in cases:
+            return {"incomplete": f"no {name} case"}
+        if len(samples[name]) != count:
+            return {"incomplete": f"{len(samples[name])} {name} samples, not {count}"}
+        if not all(usable(s.get(field)) for s in samples[name]):
+            return {"incomplete": f"a {name} sample has no usable {field}"}
     return {
         "startup_p95_us": percentile([s["startup_us"] for s in samples["small"]], 0.95),
         "bytes_per_s_median": percentile([s["bytes_per_s"] for s in samples["bulk"]], 0.5),
@@ -110,7 +130,10 @@ def confirmed(judged, measure_again, tolerance):
 
 def calibrate(controls):
     """Each metric's tolerance: half again the largest spread among the runs of one control, in steps of 5 %."""
-    largest = {m: max(spread([stats(run)[m] for run in runs]) for runs in controls) for m in METRICS}
+    numbers = [[stats(run) for run in runs] for runs in controls]
+    if why := [n["incomplete"] for runs in numbers for n in runs if "incomplete" in n]:
+        raise ValueError(f"a control run is incomplete: {'; '.join(why)}")
+    largest = {m: max(spread([n[m] for n in runs]) for runs in numbers) for m in METRICS}
     return {m: math.ceil(v * 1.5 * 20) / 20 for m, v in largest.items()}
 
 
@@ -136,8 +159,9 @@ def report(verdict, numbers, why, runs, base, slowdown):
         if "error" in run:
             lines.append(f"- {name}: {run['error']}")
             continue
-        startup = [s["startup_us"] for s in run["cases"]["small"]["samples"]]
-        speed = [s["bytes_per_s"] for s in run["cases"]["bulk"]["samples"]]
+        # An incomplete run is shown as it came, so its gaps can be seen.
+        cases = run.get("cases") if isinstance(run.get("cases"), dict) else {}
+        startup, speed = ([s.get(field) for s in samples_for(cases, case)] for case, (_, field) in REQUIRED.items())
         lines.append(f"- {name}: startup µs {startup}; bytes/s {speed}")
     again = f"python scripts/perf.py --base {base}" + (f" --slowdown {slowdown}" if slowdown else "")
     lines += ["", f"Run it again here or on your own computer: `{again}` (see docs/benchmarks/perf.md)."]

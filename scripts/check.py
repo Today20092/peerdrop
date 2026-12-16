@@ -119,14 +119,18 @@ def rust(args):
         ok &= cargo("rust multicast test", *nextest, "-E", MULTICAST, env=quick | {runner: "sudo -n -E"})
     # nextest cannot run the benchmarks, which have no test harness.
     ok &= cargo("benchmarks", "test", "--locked", "-p", "peerdrop", "--bench", "recovery", "--bench", "paging", "--bench", "ttfb", "--bench", "soak", "--bench", "many", "--bench", "compress")
-    if not args.no_live and cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share"):
-        target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-        peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
-        python = ["python"]
-        if NEEDS_ROOT:
-            python = ["sudo", "-n", str(PYTHON / ".venv" / "bin" / "python")]
-        ok &= step("live", "uv", "run", "--frozen", *python, "live_v2.py", "--peer", str(peer), cwd=PYTHON)
-    return ok and (args.no_live or peer.exists())
+    if args.no_live:
+        return ok
+    # A failed build is already printed as FAIL; the live exchange needs both.
+    if not (cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share")):
+        return False
+    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+    peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
+    python = ["python"]
+    if NEEDS_ROOT:
+        python = ["sudo", "-n", str(PYTHON / ".venv" / "bin" / "python")]
+    ok &= step("live", "uv", "run", "--frozen", *python, "live_v2.py", "--peer", str(peer), cwd=PYTHON)
+    return ok and peer.exists()
 
 
 def main():

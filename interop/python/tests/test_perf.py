@@ -112,3 +112,65 @@ def test_a_slowdown_counts_only_if_a_second_measurement_shows_it_too():
     assert perf.confirmed(perf.judge(slow, TOLERANCE), again(slow), TOLERANCE)[0] == "slower"
     assert perf.confirmed(perf.judge(quiet, TOLERANCE), again(slow), TOLERANCE)[0] == "quiet"
     assert len(asked) == 2  # only a slower verdict is measured again
+
+
+def without(runs, side, case, keep):
+    """`runs` with only `keep` of one side's samples of `case`, or without the case if `keep` is None."""
+    runs = copy.deepcopy(runs)
+    if keep is None:
+        del runs[side]["cases"][case]
+    else:
+        runs[side]["cases"][case]["samples"] = runs[side]["cases"][case]["samples"][:keep]
+    return runs
+
+
+def test_missing_empty_or_short_samples_are_incomplete_and_still_reported():
+    """Ticket 6 of docs/audits/2026-12-15-peerdrop.md: an empty case raised IndexError, one sample passed as a set."""
+    cases = {
+        "no small case": without(CONTROLS[0], 1, "small", None),
+        "0 bulk samples, not 10": without(CONTROLS[0], 0, "bulk", 0),
+        "1 small samples, not 40": without(CONTROLS[0], 2, "small", 1),
+        "9 bulk samples, not 10": without(CONTROLS[0], 1, "bulk", 9),
+    }
+    for reason, runs in cases.items():
+        verdict, numbers, why = perf.judge(runs, TOLERANCE)
+        assert verdict == "incomplete" and any(reason in line for line in why), (reason, why)
+        text = perf.report(verdict, numbers, why, runs, "abc", 0)
+        assert "## Transfer speed: incomplete" in text and reason in text
+    # The workflow's warning is built from the same reasons.
+    assert perf.confirmed(perf.judge(cases["no small case"], TOLERANCE), None, TOLERANCE)[0] == "incomplete"
+
+
+def test_malformed_sample_rows_are_still_reported():
+    for rows in (42, [None], ["bad"]):
+        runs = copy.deepcopy(CONTROLS[0])
+        runs[1]["cases"]["small"]["samples"] = rows
+        verdict, numbers, why = perf.judge(runs, TOLERANCE)
+        assert verdict == "incomplete"
+        assert "## Transfer speed: incomplete" in perf.report(verdict, numbers, why, runs, "abc", 0)
+
+
+def test_a_sample_without_a_usable_number_is_incomplete():
+    for field, value in (("startup_us", None), ("startup_us", 0), ("startup_us", "12"), ("startup_us", float("nan")), ("startup_us", True)):
+        runs = copy.deepcopy(CONTROLS[0])
+        runs[1]["cases"]["small"]["samples"][5][field] = value
+        verdict, numbers, why = perf.judge(runs, TOLERANCE)
+        assert verdict == "incomplete" and "usable startup_us" in why[0], (value, why)
+        assert "## Transfer speed: incomplete" in perf.report(verdict, numbers, why, runs, "abc", 0)
+    runs = copy.deepcopy(CONTROLS[0])
+    del runs[0]["cases"]["bulk"]["samples"][2]["bytes_per_s"]
+    assert perf.judge(runs, TOLERANCE)[0] == "incomplete"
+    runs = copy.deepcopy(CONTROLS[0])
+    del runs[2]["cases"]
+    assert "no small case" in perf.judge(runs, TOLERANCE)[2][0]
+
+
+def test_a_complete_run_keeps_its_verdict_and_an_incomplete_control_cannot_calibrate():
+    for runs in CONTROLS:
+        assert all("incomplete" not in perf.stats(run) for run in runs)
+    try:
+        perf.calibrate([without(CONTROLS[0], 0, "bulk", 3)])
+    except ValueError as error:
+        assert "3 bulk samples, not 10" in str(error)
+    else:
+        raise AssertionError("calibrated on an incomplete control")
