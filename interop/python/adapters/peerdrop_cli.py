@@ -29,8 +29,12 @@ def forget(home):
 
 
 class Adapter:
+    # From `open` on.
+    home: str
+    inbox: Path
+
     def __init__(self, program):
-        self.program, self.running, self.home, self.inbox, self.tasks = program, set(), None, None, []
+        self.program, self.running, self.tasks = program, set(), []
 
     async def start(self, *args, stdin=subprocess.DEVNULL, home=None):
         process = await asyncio.create_subprocess_exec(
@@ -230,9 +234,7 @@ class Adapter:
     async def vector(self, kind, input):
         if len(sys.argv) < 3:
             raise Unsupported(f"the `peerdrop` command does not show how it computes a `{kind}`")
-        process = await asyncio.create_subprocess_exec(
-            sys.argv[2], stdin=subprocess.PIPE, stdout=subprocess.PIPE
-        )
+        process = await asyncio.create_subprocess_exec(sys.argv[2], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         output, _ = await process.communicate(json.dumps({"kind": kind, "input": input}).encode())
         if process.returncode:
             raise RuntimeError("the Rust vector adapter failed")

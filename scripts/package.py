@@ -42,7 +42,9 @@ def build(source, target, system):
     cargo = pathlib.Path(os.environ.get("CARGO_HOME") or pathlib.Path.home() / ".cargo")
     # With the `rust-src` component, rustc names the standard library by its place on this disk instead of this.
     library = pathlib.Path(ask("rustc", "--print", "sysroot")) / "lib/rustlib/src/rust"
-    release = re.search(r"^commit-hash: (.+)$", ask("rustc", "-vV"), re.M)[1]
+    found = re.search(r"^commit-hash: (.+)$", ask("rustc", "-vV"), re.M)
+    assert found, "rustc -vV names its commit"
+    release = found[1]
     # rustc takes the last one that matches, and `target` may be inside `source`.
     places = {library: f"/rustc/{release}", cargo: "/cargo", source: "/peerdrop", target: "/target"}
     flags = [f"--remap-path-prefix={here}={name}" for here, name in places.items()]
@@ -85,7 +87,11 @@ def pack(program, system, version, when, into):
                 info.compress_type = zipfile.ZIP_DEFLATED
                 out.writestr(info, path.read_bytes())
     else:
-        with open(archive, "wb") as raw, gzip.GzipFile("", "wb", fileobj=raw, mtime=when) as file, tarfile.open(fileobj=file, mode="w") as out:
+        with (
+            open(archive, "wb") as raw,
+            gzip.GzipFile("", "wb", fileobj=raw, mtime=when) as file,
+            tarfile.open(fileobj=file, mode="w") as out,
+        ):
             for name, (path, mode) in files.items():
                 info = tarfile.TarInfo(f"{top}/{name}")
                 info.size, info.mtime, info.mode = path.stat().st_size, when, mode
@@ -100,7 +106,7 @@ def unpack(archive, into):
     checksum, name = pathlib.Path(f"{archive}.sha256").read_text().split()
     if (name, checksum) != (archive.name, hashlib.sha256(archive.read_bytes()).hexdigest()):
         sys.exit(f"{archive} does not match its checksum")
-    safely = {} if archive.suffix == ".zip" else {"filter": "data"}
+    safely: dict = {} if archive.suffix == ".zip" else {"filter": "data"}
     shutil.unpack_archive(archive, into, **safely)
     [folder] = into.iterdir()
     return folder
@@ -157,6 +163,7 @@ def smoke(program, skill):
             for _ in range(300):
                 if log.read_text(encoding="utf-8").count(f'"event":"{event}"') >= count:
                     return
+                assert serving, "after `peerdrop serve`"
                 if serving.poll() is not None:
                     break
                 time.sleep(0.1)
@@ -200,7 +207,9 @@ def main():
     if args.twice and ask("git", "status", "--porcelain"):
         sys.exit("--twice compares a commit, and there are changes that are in none")
     compiler = ask("rustc", "-vV")
-    system = re.search(r"^host: (.+)$", compiler, re.M)[1]
+    host = re.search(r"^host: (.+)$", compiler, re.M)
+    assert host, "rustc -vV names its host"
+    system = host[1]
     version = tomllib.loads((ROOT / "crates/peerdrop-cli/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     when = int(ask("git", "log", "-1", "--format=%ct"))
     commit = ask("git", "rev-parse", "HEAD")

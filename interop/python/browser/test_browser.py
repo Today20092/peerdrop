@@ -66,6 +66,7 @@ def site():
 def relay():
     tool = [os.environ["PEERDROP_WEB_TOOL"], "relay"]
     with subprocess.Popen(tool, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as running:
+        assert running.stdin and running.stdout  # both are pipes
         yield running.stdout.readline().strip()
         running.stdin.close()
 
@@ -255,7 +256,9 @@ def stopping(site, to, at):
     shutil.copytree(site, to)
     opfs = (to / "opfs.js").read_text(encoding="utf-8")
     assert opfs.count(at) == 1
-    (to / "opfs.js").write_text(opfs.replace(at, at + STOP if at == KEEP else at + STOP.replace("    ", "      ")), encoding="utf-8")
+    (to / "opfs.js").write_text(
+        opfs.replace(at, at + STOP if at == KEEP else at + STOP.replace("    ", "      ")), encoding="utf-8"
+    )
     return to
 
 
@@ -342,7 +345,9 @@ def test_files_whose_names_collide_keep_the_files_from_before(kind, site, relay,
                 on, t, text = f"a{n}", f"t{n}", f"file {n}"
                 await sender.hello(on)
                 await sender.asks(file(path, len(text)), on=on, t=t)
-                await sender.play(stream({"text": text}, on=on, t=t), hear("complete", on=on, items=[{"id": "1", "status": "saved"}]))
+                await sender.play(
+                    stream({"text": text}, on=on, t=t), hear("complete", on=on, items=[{"id": "1", "status": "saved"}])
+                )
             assert await peer.files() == {
                 "x": b"file 0",
                 "X (2)/b": b"file 1",
@@ -367,7 +372,10 @@ def test_a_saved_file_can_be_downloaded_and_removed(kind, site, relay, tmp_path)
             for n in (1, 2):  # two transfers with a file of one name
                 await sender.hello(f"a{n}")
                 await sender.asks(file(), on=f"a{n}", t=f"t{n}")
-                await sender.play(stream({"text": f"hell{n}"}, on=f"a{n}", t=f"t{n}"), hear("complete", on=f"a{n}", items=[{"id": "1", "status": "saved"}]))
+                await sender.play(
+                    stream({"text": f"hell{n}"}, on=f"a{n}", t=f"t{n}"),
+                    hear("complete", on=f"a{n}", items=[{"id": "1", "status": "saved"}]),
+                )
             assert await peer.files() == {"a.txt": b"hell1", "a (2).txt": b"hell2"}
             async with page.expect_download() as coming:
                 await page.get_by_role("button", name="Download a (2).txt").click()
@@ -413,7 +421,9 @@ def test_the_browser_deletes_the_storage(kind, site, relay, tmp_path):
             assert peer.id != me
             await sender.hello("a2")
             await sender.asks(file(), on="a2", t="t2")
-            await sender.play(stream(on="a2", t="t2"), hear("complete", on="a2", items=[{"id": "1", "status": "saved"}]))
+            await sender.play(
+                stream(on="a2", t="t2"), hear("complete", on="a2", items=[{"id": "1", "status": "saved"}])
+            )
             assert await peer.files() == {"a.txt": b"hello"}
 
     asyncio.run(go())
@@ -488,7 +498,9 @@ def test_a_download_that_is_wrong_or_cut_off_fails_and_starts_again_after_a_relo
             async with peer.page.expect_download() as coming:
                 accept = await sender.asks(file("big", 40 * GROUP + 5), on="a2", t="t3", delivery_id="d2")
                 assert not accept["items"][0].get("offset")
-                await sender.play(stream(BIG, on="a2", t="t3"), hear("complete", on="a2", items=[{"id": "1", "status": "received"}]))
+                await sender.play(
+                    stream(BIG, on="a2", t="t3"), hear("complete", on="a2", items=[{"id": "1", "status": "received"}])
+                )
             assert Path(await (await coming.value).path()).read_bytes() == content(BIG)
 
     asyncio.run(go())
@@ -586,7 +598,9 @@ def refusing(site, to):
     to.mkdir()
     for one in site.iterdir():
         text = one.read_bytes()
-        (to / one.name).write_bytes(text.replace(b"\nlet peer;", NO_STORAGE.encode() + b"\nlet peer;") if one.name == "worker.js" else text)
+        (to / one.name).write_bytes(
+            text.replace(b"\nlet peer;", NO_STORAGE.encode() + b"\nlet peer;") if one.name == "worker.js" else text
+        )
     return to
 
 
@@ -681,7 +695,11 @@ def test_the_question_works_with_a_keyboard_and_names_the_sender_key(kind, site,
             stops = []
             for _ in range(4):
                 await page.keyboard.press("Tab")
-                stops.append(await page.evaluate("document.activeElement.closest('label')?.textContent ?? document.activeElement.textContent"))
+                stops.append(
+                    await page.evaluate(
+                        "document.activeElement.closest('label')?.textContent ?? document.activeElement.textContent"
+                    )
+                )
                 if stops[-1] == "b.txt (5 bytes)":
                     await page.keyboard.press("Space")
             assert stops == ["a.txt (5 bytes)", "b.txt (5 bytes)", "Receive", "Decline"]
@@ -734,7 +752,12 @@ def test_settings_in_the_address_work_only_in_test_mode(kind, site, tmp_path):
                 server.shutdown()
             normal = {"relay": None, "downloads": False, "open": True, "maxBytes": None}
             tested = {"relay": "http://127.0.0.1:9/", "downloads": True, "open": False, "maxBytes": 5}
-            assert started == {(False, "127.0.0.1"): normal, (False, "localhost"): normal, (True, "127.0.0.1"): tested, (True, "localhost"): tested}
+            assert started == {
+                (False, "127.0.0.1"): normal,
+                (False, "localhost"): normal,
+                (True, "127.0.0.1"): tested,
+                (True, "localhost"): tested,
+            }
 
     asyncio.run(go())
 
@@ -750,7 +773,9 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
     adapter = ["python", here / "adapters/browser_peer.py", site, *(["--downloads"] if storage == "handed_off" else [])]
     command = [sys.executable, here / "kit.py", "--role", "browser-peer", "--relay", relay, "--jobs", "1"]
     command += [x for id in only for x in ("--only", id)]
-    run = subprocess.run([*command, "--", *map(str, adapter)], capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+    run = subprocess.run(
+        [*command, "--", *map(str, adapter)], capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL
+    )
     report = json.loads(run.stdout)
     assert run.returncode == 0, [c for c in report.get("checks", [report]) if c.get("status") != "pass"]
     assert report["peer"]["storage"] == storage

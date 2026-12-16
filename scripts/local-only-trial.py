@@ -21,16 +21,12 @@ import time
 from pathlib import Path
 
 TICK = 0.1
-AFTER = (
-    2.0  # seconds watched after the transfer ends, for packets still on their way out
-)
+AFTER = 2.0  # seconds watched after the transfer ends, for packets still on their way out
 
 
 def run(*argv):
     try:
-        return subprocess.run(
-            argv, check=False, capture_output=True, text=True, timeout=10
-        ).stdout.strip()
+        return subprocess.run(argv, check=False, capture_output=True, text=True, timeout=10).stdout.strip()
     except (OSError, subprocess.TimeoutExpired) as e:
         return f"unavailable: {e}"
 
@@ -72,10 +68,7 @@ class Linux:
         net = Path("/sys/class/net") / iface
         try:
             state = (net / "operstate").read_text().strip()
-            rx, tx = (
-                int((net / "statistics" / f"{d}_bytes").read_text())
-                for d in ("rx", "tx")
-            )
+            rx, tx = (int((net / "statistics" / f"{d}_bytes").read_text()) for d in ("rx", "tx"))
         except OSError:
             return {"up": False, "rx": None, "tx": None}
         # A tunnel reports "unknown" while it carries traffic.
@@ -106,11 +99,7 @@ class Mac:
         return {"up": parse_ifconfig_up(run("ifconfig", iface)), "rx": rx, "tx": tx}
 
     def addresses(self, iface):
-        return " ".join(
-            line.strip()
-            for line in run("ifconfig", iface).splitlines()
-            if line.strip().startswith("inet")
-        )
+        return " ".join(line.strip() for line in run("ifconfig", iface).splitlines() if line.strip().startswith("inet"))
 
 
 def outcome(stdout):
@@ -194,15 +183,12 @@ def main():
         p.error("use a positive baseline and nonnegative slack")
     if a.allowed in a.other or len(set(a.other)) != len(a.other):
         p.error("use distinct interfaces")
-    if not any(
-        command[i : i + 2] == ["--route-policy", "local_only"]
-        for i in range(len(command))
-    ):
+    if not any(command[i : i + 2] == ["--route-policy", "local_only"] for i in range(len(command))):
         p.error("the transfer requires --route-policy local_only")
-    host = {"Linux": Linux, "Darwin": Mac}.get(platform.system())
-    if host is None:
+    kind = {"Linux": Linux, "Darwin": Mac}.get(platform.system())
+    if kind is None:
         p.error("Linux or macOS only")
-    host = host()
+    host = kind()
     ifaces = [a.allowed, *a.other]
     start = time.monotonic()
     samples = []
@@ -233,14 +219,11 @@ def main():
         "addresses_before": {i: host.addresses(i) for i in ifaces},
         "routes_before": host.routes(a.peer),
         "route_policy": "local_only",
-        "background_bytes_per_second": None
-        if background is None
-        else round(background),
+        "background_bytes_per_second": None if background is None else round(background),
     }
     began = time.monotonic() - start
-    child = subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
-    )
+    child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    assert child.stdout  # a pipe
     print(
         f"transfer started: now take {a.allowed} away (unplug it or turn it off)",
         file=sys.stderr,
@@ -281,9 +264,7 @@ def main():
                 **found,
                 "seconds": round(end - began, 1),
             },
-            "switch_after_seconds": None
-            if switch_at is None
-            else round(switch_at - began, 1),
+            "switch_after_seconds": None if switch_at is None else round(switch_at - began, 1),
             "routes_after": host.routes(a.peer),
             "addresses_after": {i: host.addresses(i) for i in ifaces},
             "others_sent_above_background": None if extra is None else round(extra),

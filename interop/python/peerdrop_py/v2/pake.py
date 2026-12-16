@@ -82,7 +82,7 @@ def schedule(a, b, share_a, share_b, k, w, aad) -> tuple[bytes, bytes, bytes]:
     # HKDF (RFC 5869) without a salt. One block is all that is needed.
     extracted = hmac.digest(bytes(32), ka, "sha256")
     keys = hmac.digest(extracted, b"ConfirmationKeys" + aad + b"\x01", "sha256")
-    return ke, *(hmac.digest(key, transcript, "sha256") for key in (keys[:16], keys[16:]))
+    return ke, hmac.digest(keys[:16], transcript, "sha256"), hmac.digest(keys[16:], transcript, "sha256")
 
 
 def number(ke: bytes, one: str, other: str) -> str:

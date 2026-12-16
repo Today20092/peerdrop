@@ -97,9 +97,7 @@ def on_disk(file: Path) -> int:
     return min(stat.st_size, high.value << 32 | low)
 
 
-def collect(
-    paths, text=None, most=rules.MAX_ITEMS, keep=(), left_out=None
-) -> tuple[list[dict], dict[str, Path]]:
+def collect(paths, text=None, most=rules.MAX_ITEMS, keep=(), left_out=None) -> tuple[list[dict], dict[str, Path]]:
     """The items to offer, and the file behind each id. Ids follow the order of the paths.
 
     `keep` holds the experiments of §11.4 that a person chose: with "x-symlink" a link inside a
@@ -252,9 +250,7 @@ def mark(file: Path):
             stream.write(b"[ZoneTransfer]\r\nZoneId=3\r\n")
     except OSError:
         flags = ctypes.c_ulong()
-        ctypes.windll.kernel32.GetVolumeInformationW(
-            file.anchor, None, 0, None, None, ctypes.byref(flags), None, 0
-        )
+        ctypes.windll.kernel32.GetVolumeInformationW(file.anchor, None, 0, None, None, ctypes.byref(flags), None, 0)
         if flags.value & 0x40000:  # the disk has named streams, so this was something else
             raise
 
@@ -355,6 +351,7 @@ class Control:
 
     async def receive(self, timeout=None) -> dict:
         await self.arrival(timeout)
+        assert self._next  # `arrival` made it
         try:
             message = self._next.result()
         except iroh.IrohError as e:
@@ -434,7 +431,7 @@ class Peer:
 
     @classmethod
     async def _open(cls, home, listen, report):
-        iroh.uniffi_set_event_loop(asyncio.get_running_loop())
+        iroh.uniffi_set_event_loop(asyncio.get_running_loop())  # ty: ignore[invalid-argument-type]
         store = Store(Path(home))
         port_file = store.home / "port"
 
@@ -526,14 +523,25 @@ class Peer:
 
     # --- The issuer: tokens and incoming connections ---
 
-    def issue(self, grant: str, target: Path, text=None, max_uses=None, expires_at=None, *,
-              max_total_bytes=None, peer=None, first_peer=False, experiments=()):
+    def issue(
+        self,
+        grant: str,
+        target: Path,
+        text=None,
+        max_uses=None,
+        expires_at=None,
+        *,
+        max_total_bytes=None,
+        peer=None,
+        first_peer=False,
+        experiments=(),
+    ):
         """A link with a token. One without limits stays the same over a restart."""
         if peer is not None and first_peer:
             raise ValueError("choose a named peer or the first peer")
         if max_total_bytes is not None and (type(max_total_bytes) is not int or max_total_bytes < 0):
             raise ValueError("the byte budget must be a nonnegative integer")
-        token = {"grant": grant, "target": str(Path(target).resolve()), "text": text,
+        token: dict = {"grant": grant, "target": str(Path(target).resolve()), "text": text,
                  "max_uses": max_uses, "expires_at": expires_at}  # fmt: skip
         if max_total_bytes is not None or peer is not None or first_peer:
             token.update(max_total_bytes=max_total_bytes, peer=peer, first_peer=first_peer)
@@ -628,6 +636,7 @@ class Peer:
                         return await self._share(conn, peer, control, message, token, record)
                     delivery = message.get("delivery_id", message["transfer_id"])
                     into = Path(record["target"]) if record else self.inbox
+                    assert into  # without an inbox, only a token lets an offer in
                     place = short_hash(str(into.resolve()), bool(record))
                     with self._use(token, record, peer, delivery) as spend:
                         await self._receive(
@@ -845,9 +854,7 @@ class Peer:
                     on_cancel()
                 await conn.closed()
 
-    async def _receive(
-        self, conn, peer, control, offer, into, caps, place, spend, stop, ask=None
-    ) -> dict:
+    async def _receive(self, conn, peer, control, offer, into, caps, place, spend, stop, ask=None) -> dict:
         """Answers an offer, saves what comes and confirms it. Returns the results by id."""
         transfer, delivery = offer["transfer_id"], offer.get("delivery_id", offer["transfer_id"])
         lock = self._lock(peer, delivery)
@@ -869,9 +876,7 @@ class Peer:
             return {i["id"]: {"id": i["id"], "status": "cancelled"} for i in offer["items"]}
         return results
 
-    async def _receive_one(
-        self, conn, peer, control, offer, delivery, into, caps, place, spend, stop, ask
-    ):
+    async def _receive_one(self, conn, peer, control, offer, delivery, into, caps, place, spend, stop, ask):
         transfer, items = offer["transfer_id"], {i["id"]: i for i in offer["items"]}
         marks = {id: [rules.item_digest(i), i.get("blake3")] for id, i in items.items()}
         known, before = self._remembered(peer, delivery)
@@ -911,7 +916,7 @@ class Peer:
             entry = {"id": item["id"]}
             partial = partials.get(item["id"])
             have = partial.stat().st_size if partial and partial.exists() else 0
-            if 0 < have <= item.get("size", 0) and "resume" in caps:
+            if partial and 0 < have <= item.get("size", 0) and "resume" in caps:
                 hasher = await asyncio.to_thread(hash_start, partial, have)
                 starts[item["id"]] = (have, hasher)
                 held[item["id"]] -= on_disk(partial)
@@ -1117,15 +1122,13 @@ class Peer:
                     continue
             transfers.setdefault(file.name[:32], []).append(file)
         newest = {k: max(f.stat().st_mtime for f in v) for k, v in transfers.items()}
-        kept = sorted(newest, key=newest.get, reverse=True)[:KEPT_PARTIALS]
+        kept = sorted(newest, key=newest.__getitem__, reverse=True)[:KEPT_PARTIALS]
         now = time.time()
         for key, files in transfers.items():
             all_go = key not in kept or newest[key] < now - KEPT_DAYS * 86400
             for file in files:
                 with suppress(OSError):  # in use, or gone
-                    if all_go or (
-                        file.suffix == ".pipe" and file.stat().st_mtime < now - KEPT_PIPE
-                    ):
+                    if all_go or (file.suffix == ".pipe" and file.stat().st_mtime < now - KEPT_PIPE):
                         file.unlink()
 
     @staticmethod
@@ -1346,9 +1349,7 @@ class Peer:
             if not item or offset > item.get("size", 0) or offset and "prefix_blake3" not in a:
                 raise Malformed("bad accept")
 
-    async def _send_file(
-        self, conn, gate, transfer, item, source, offset, prefix, starts, delivery
-    ):
+    async def _send_file(self, conn, gate, transfer, item, source, offset, prefix, starts, delivery):
         async with gate:
             try:
                 stream = await conn.open_uni()

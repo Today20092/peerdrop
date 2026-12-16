@@ -54,9 +54,7 @@ def sparse(file: Path, size: int):
     """A file of `size` bytes with only its last 16 KiB on the disk."""
     file.touch()
     if os.name == "nt":  # before it grows: else NTFS takes all of it
-        subprocess.run(
-            ["fsutil", "sparse", "setflag", file], check=True, capture_output=True
-        )
+        subprocess.run(["fsutil", "sparse", "setflag", file], check=True, capture_output=True)
     with open(file, "r+b") as f:
         f.seek(size - 16384)
         f.write(bytes(16384))
@@ -77,9 +75,7 @@ def stuck(monkeypatch):
     return names
 
 
-@pytest.mark.parametrize(
-    "bound, reason", [("free", "storage_full"), ("max_bytes", "too_large")]
-)
+@pytest.mark.parametrize("bound, reason", [("free", "storage_full"), ("max_bytes", "too_large")])
 def test_what_fits_to_the_byte(tmp_path, monkeypatch, bound, reason):
     monkeypatch.setitem(hello.OURS, "max_items_per_page", 2)  # five files come in pages
 
@@ -92,9 +88,7 @@ def test_what_fits_to_the_byte(tmp_path, monkeypatch, bound, reason):
                 assert known == (["saved"] if fits else reason)
                 pipe = await p.ends(pipe=(f"pipe-{size}", io.BytesIO(os.urandom(size))))
                 assert pipe == (["saved"] if fits else [reason])
-                many = [
-                    p.file(f"{n}-{size}", size - 4 if n == 0 else 1) for n in range(5)
-                ]
+                many = [p.file(f"{n}-{size}", size - 4 if n == 0 else 1) for n in range(5)]
                 assert await p.ends(*many) == (["saved"] * 5 if fits else reason)
                 assert not p.parts() and not p.a._room_held
 
@@ -228,7 +222,7 @@ def test_a_crash_leaves_no_part_of_a_pipe(tmp_path):
     for part in parts:
         part.write_bytes(b"x")
     for part in parts[:2]:
-        os.utime(part, (time.time() - 7200,) * 2)
+        os.utime(part, (time.time() - 7200, time.time() - 7200))
     Peer._prune_partials(root)
     assert [part.exists() for part in parts] == [True, False, True]
 

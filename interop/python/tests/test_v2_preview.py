@@ -85,7 +85,8 @@ def test_an_item_without_a_size_is_not_read():
 
 def test_a_preview_that_is_not_what_it_says_is_dropped():
     sent = preview.answer_of("t", "1", {"format": "png", "width": 2, "height": 2}, png(2, 2))
-    assert preview.shown(sent)[0]["width"] == 2
+    shown = preview.shown(sent)
+    assert isinstance(shown, tuple) and shown[0]["width"] == 2
     assert preview.shown(sent | {"width": 3}) == "internal"
 
 
@@ -178,14 +179,14 @@ def sending(item, stuck=True) -> list:
 
     offer = {"type": "offer", "transfer_id": "t", "items": [item]}
     out = send.Sending(Peer(), offer, {item["id"]: lambda: io.BytesIO(png(2, 2))}, False)
-    out.control, out.previews = Stuck(), preview.Budget(asyncio.Semaphore(preview.AT_ONCE))
+    out.control, out.previews = Stuck(), preview.Budget(asyncio.Semaphore(preview.AT_ONCE))  # ty: ignore[invalid-assignment]
 
     async def over():
         await asyncio.sleep(0.1)
 
     out._over = over
     asyncio.run(out.run())
-    return out.control.said
+    return out.control.said  # ty: ignore[missing-attribute]
 
 
 def test_a_cancel_never_lands_inside_a_preview():

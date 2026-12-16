@@ -389,9 +389,9 @@ class Serving:
         into.mkdir(parents=True, exist_ok=True)
         root = into.resolve()
         take = [
-            i for i in offer["items"]
-            if acceptable(i, self.limits)
-            and not (os.name == "nt" and rules.too_long(str(root), i["path"]))
+            i
+            for i in offer["items"]
+            if acceptable(i, self.limits) and not (os.name == "nt" and rules.too_long(str(root), i["path"]))
         ]
         take = self._metadata(take, record)
         if not take:
@@ -653,10 +653,7 @@ class Serving:
                     want |= {"offset": have, "prefix_blake3": hasher.hexdigest()}
                 elif want["id"] in fetches:
                     want["ranges"] = fetches[want["id"]].first()
-            wants += [
-                {"id": id, "offset": i["size"], "prefix_blake3": prove[id]}
-                for id, i in proofs.items()
-            ]
+            wants += [{"id": id, "offset": i["size"], "prefix_blake3": prove[id]} for id, i in proofs.items()]
             if prove:
                 turn = {i["id"]: n for n, i in enumerate(offer["items"])}
                 wants.sort(key=lambda want: turn[want["id"]])
@@ -673,7 +670,8 @@ class Serving:
                 # others keeps anyone waiting.
                 works = {
                     "no_route": route.lost(
-                        self.conn, self.negotiated.routes.payload_on,
+                        self.conn,
+                        self.negotiated.routes.payload_on,
                         (self.negotiated.routes, wishes) if can_pause else None,
                     ),
                     "never": self._take_streams(inc, waiting, prove, fetches, jobs, board),

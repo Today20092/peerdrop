@@ -18,8 +18,12 @@ from peerdrop_py.v2.send import push
 
 
 class Adapter:
+    # From `open` on.
+    peer: Peer
+    inbox: Path
+
     def __init__(self):
-        self.peer, self.inbox, self.questions, self.tasks = None, None, {}, []
+        self.questions, self.tasks = {}, []
 
     async def describe(self):
         experiments = [capability.X_EXEC_MODE, capability.X_SYMLINK, capability.X_PREVIEW]
@@ -63,8 +67,7 @@ class Adapter:
         async def work():
             out = await attempt
             ends = {
-                i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "")
-                for i in out["items"]
+                i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "") for i in out["items"]
             }
             event("ended", items=ends, declined=out.get("declined"), cancelled=out["cancelled"],
                   other_delivery=out.get("error") == pull.OTHER)  # fmt: skip
@@ -73,8 +76,9 @@ class Adapter:
 
     async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer, text):
         expires = time.time() + (-1 if expired else 3600)
-        link = self.peer.issue(grant, target, text, max_uses, expires,
-                               max_total_bytes=max_total_bytes, peer=peer, first_peer=first_peer)
+        link = self.peer.issue(
+            grant, target, text, max_uses, expires, max_total_bytes=max_total_bytes, peer=peer, first_peer=first_peer
+        )
         return {"token": link.token}
 
     async def revoke(self, token):
@@ -130,7 +134,7 @@ class Adapter:
                     return {"reason": e.reason}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
-                lists = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}
+                lists: dict = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}
                 lists["direct_paths"] = "any" if both.direct_paths == route.ANY else "lan"
                 where = ("lan_direct", "other_direct", "private_relay", "public_relay")
                 return {

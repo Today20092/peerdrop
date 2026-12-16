@@ -11,6 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("package", ROOT / "scripts" / "package.py")
+assert spec and spec.loader
 package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
 
@@ -22,7 +23,7 @@ def test_the_same_files_give_the_same_bytes(tmp_path, system):
         program = tmp_path / name / "peerdrop"
         program.parent.mkdir()
         program.write_bytes(b"a program")
-        os.utime(program, (10**9 + n * 10**6,) * 2)
+        os.utime(program, (10**9 + n * 10**6, 10**9 + n * 10**6))
         made.append(package.pack(program, system, "1.2.3", 1_700_000_000, tmp_path / name / "out"))
     assert made[0].read_bytes() == made[1].read_bytes()
 
@@ -33,7 +34,9 @@ def test_the_same_files_give_the_same_bytes(tmp_path, system):
             names, skill = file.namelist(), file.read(top + "SKILL.md")
     else:
         with tarfile.open(made[0]) as file:
-            names, skill = file.getnames(), file.extractfile(top + "SKILL.md").read()
+            skill_file = file.extractfile(top + "SKILL.md")
+            assert skill_file
+            names, skill = file.getnames(), skill_file.read()
             assert file.getmember(top + "peerdrop").mode == 0o755
     program = "peerdrop.exe" if windows else "peerdrop"
     assert names == [top + name for name in ["LICENSE-APACHE", "LICENSE-MIT", "SKILL.md", program]]

@@ -20,7 +20,7 @@ from peerdrop_py.v2.pair import pair, probe
 from peerdrop_py.v2.pull import fetch
 from peerdrop_py.v2.send import push
 from peerdrop_py.v2.session import Control
-from peerdrop_py.v2.trust import KeyChanged
+from peerdrop_py.v2.trust import KeyChanged, Trust
 from test_fixtures import FOLDER, cases
 from test_peer import run
 from test_v2_code import without_a_token
@@ -174,9 +174,7 @@ class Play:
             reader, writer = os.pipe()
             os.write(writer, b"x" * 4000)  # and then it says nothing more
             pipe = open(reader, "rb", buffering=0)
-            sending = asyncio.create_task(
-                push(one.peer, link, pipe=("endless", pipe), about=one.about)
-            )
+            sending = asyncio.create_task(push(one.peer, link, pipe=("endless", pipe), about=one.about))
             await until(lambda: len(other.asked) > before and (says != "yes" or other.partial()))
             await self.step(during)
             async with asyncio.timeout(20):
@@ -421,8 +419,17 @@ def test_a_probe_finds_a_peer_by_its_name_alone(tmp_path):
         ports = {a.rpartition(":")[2] for a in link.addrs}
         hosts = [f"localhost:{port}" for port in ports]
         named = links.Link(link.peer, link.mode, [], [], None, hosts)
-        assert (await probe(stranger.peer, named))["device_name"] == "host"
+        shown = await probe(stranger.peer, named)
+        assert shown and shown["device_name"] == "host"
         await stranger.stop()
         await host.stop()
 
     run(go())
+
+
+def test_a_record_removed_while_listed_is_left_out(tmp_path, monkeypatch):
+    (tmp_path / "peers").mkdir()
+    (tmp_path / "peers" / "gone.json").write_text("{}")
+    monkeypatch.setattr(Trust, "_read", lambda self, name: None)  # it went between the glob and the read
+    assert Trust(tmp_path).peers() == []
+    assert Trust(tmp_path).key_changed("laptop", "someone") is None

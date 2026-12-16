@@ -1,4 +1,4 @@
-"""The one check command: formatting, lints, every test and the live Rust/Python exchange.
+"""The one check command: formatting, lints, types, every test and the live Rust/Python exchange.
 
     python scripts/check.py            # needs cargo-nextest and uv
     python scripts/check.py --real-timeouts --no-live
@@ -30,12 +30,19 @@ LLVM = (None, "C:/Program Files/LLVM/bin", "/opt/homebrew/opt/llvm/bin", "/usr/l
 # too: developer.apple.com/documentation/technotes/tn3179, github.com/actions/runner-images/issues/10924
 NEEDS_ROOT = sys.platform == "darwin" and bool(os.environ.get("GITHUB_ACTIONS"))
 # The tests that find peers by mDNS.
-MULTICAST = "(" + " | ".join(f"test(={name})" for name in (
-    "a_peer_nearby_says_its_version_and_is_sent_to_by_its_id",
-    "a_local_only_peer_is_found_nearby_and_sent_to_by_its_id",
-    "a_peer_nearby_is_dialled_where_it_was_seen",
-    "peers_that_never_answer_keep_discover_waiting_once",
-)) + ")"
+MULTICAST = (
+    "("
+    + " | ".join(
+        f"test(={name})"
+        for name in (
+            "a_peer_nearby_says_its_version_and_is_sent_to_by_its_id",
+            "a_local_only_peer_is_found_nearby_and_sent_to_by_its_id",
+            "a_peer_nearby_is_dialled_where_it_was_seen",
+            "peers_that_never_answer_keep_discover_waiting_once",
+        )
+    )
+    + ")"
+)
 
 
 def git(*args):
@@ -45,7 +52,9 @@ def git(*args):
 def step(name, *command, cwd=ROOT, env=None, shown=0):
     """Runs one step. `shown`: how many of its last lines to print when it passes too."""
     start = time.monotonic()
-    done = subprocess.run(command, cwd=cwd, env=os.environ | (env or {}), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    done = subprocess.run(
+        command, cwd=cwd, env=os.environ | (env or {}), stdout=subprocess.PIPE, stderr=subprocess.STDOUT
+    )
     log = pathlib.Path(tempfile.gettempdir()) / f"peerdrop-check-{os.getpid()}-{name.replace(' ', '-')}.log"
     log.write_bytes(done.stdout)
     ok = done.returncode == 0
@@ -57,7 +66,11 @@ def step(name, *command, cwd=ROOT, env=None, shown=0):
         # A panic is printed where it happened, often far above the end.
         panics = [n for n, line in enumerate(lines) if "panicked at" in line][:5]
         tail = [line for n in panics for line in lines[n : n + 8]] + lines[-60:]
-        print("\n".join(tail), f"\nfull log: {log}\nrerun only this, in {cwd}: {subprocess.list2cmdline(command)}", flush=True)
+        print(
+            "\n".join(tail),
+            f"\nfull log: {log}\nrerun only this, in {cwd}: {subprocess.list2cmdline(command)}",
+            flush=True,
+        )
     return ok
 
 
@@ -85,29 +98,49 @@ def web():
     env, missing = wasm_tools()
     if missing:
         return not os.environ.get("CI"), f"the web page ({missing})"
-    cargo = lambda name, *rest, **more: step(name, "cargo", *rest, **more)
     page = ("--locked", "-p", "peerdrop-web")
     if not (
-        cargo("wasm lints", "clippy", "--locked", "-p", "peerdrop", "-p", "peerdrop-web", "--target", WASM, "--", "-D", "warnings", env=env)
+        cargo(
+            "wasm lints",
+            "clippy",
+            "--locked",
+            "-p",
+            "peerdrop",
+            "-p",
+            "peerdrop-web",
+            "--target",
+            WASM,
+            "--",
+            "-D",
+            "warnings",
+            env=env,
+        )
         and cargo("build page", "build", *page, "--release", "--target", WASM, env=env)
         and cargo("build page tool", "build", *page, "--example", "web")
     ):
         return False, None
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     tool = str(target / "debug" / "examples" / ("web.exe" if os.name == "nt" else "web"))
-    if not step("bundle page", tool, "bundle", str(target / WASM / "release" / "peerdrop_web.wasm"), str(target / "web")):
+    if not step(
+        "bundle page", tool, "bundle", str(target / WASM / "release" / "peerdrop_web.wasm"), str(target / "web")
+    ):
         return False, None
     find = "from playwright.sync_api import sync_playwright as p\nwith p() as it: print(it.chromium.executable_path)"
     if not os.path.exists(output("uv", "run", "--frozen", "python", "-c", find, cwd=PYTHON)):
-        return not os.environ.get("CI"), "the web page in a browser (no Chromium: uv run playwright install chromium, in interop/python)"
+        return not os.environ.get(
+            "CI"
+        ), "the web page in a browser (no Chromium: uv run playwright install chromium, in interop/python)"
     # Each one starts browsers, so only two at once. Their times show where one system is slow.
     where = {"PEERDROP_WEB": str(target / "web"), "PEERDROP_WEB_TOOL": tool}
     tests = ("uv", "run", "--frozen", "pytest", "browser", "-q", "-n", "2", "--durations=8")
     return step("browser tests", *tests, cwd=PYTHON, env=where, shown=10), None
 
 
+def cargo(name, *rest, **more):
+    return step(name, "cargo", *rest, **more)
+
+
 def rust(args):
-    cargo = lambda name, *rest, **more: step(name, "cargo", *rest, **more)
     if not cargo("clippy", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"):
         return False
     # The receiver gives up on a silent sender after 60 s; 8 s proves the same in less time (debug builds only).
@@ -126,11 +159,32 @@ def rust(args):
         runner = f"CARGO_TARGET_{platform.machine().replace('arm64', 'aarch64').upper()}_APPLE_DARWIN_RUNNER"
         ok &= cargo("rust multicast test", *nextest, "-E", MULTICAST, env=quick | {runner: "sudo -n -E"})
     # nextest cannot run the benchmarks, which have no test harness.
-    ok &= cargo("benchmarks", "test", "--locked", "-p", "peerdrop", "--bench", "recovery", "--bench", "paging", "--bench", "ttfb", "--bench", "soak", "--bench", "many", "--bench", "compress")
+    ok &= cargo(
+        "benchmarks",
+        "test",
+        "--locked",
+        "-p",
+        "peerdrop",
+        "--bench",
+        "recovery",
+        "--bench",
+        "paging",
+        "--bench",
+        "ttfb",
+        "--bench",
+        "soak",
+        "--bench",
+        "many",
+        "--bench",
+        "compress",
+    )
     if args.no_live:
         return ok
     # A failed build is already printed as FAIL; the live exchange needs both.
-    if not (cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share")):
+    if not (
+        cargo("build cli", "build", "--locked", "-p", "peerdrop-cli")
+        and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share")
+    ):
         return False
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
@@ -149,7 +203,7 @@ def main():
     args = parser.parse_args()
 
     # Windows gives a redirected stdout the ANSI code page, which cannot print most failure logs.
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[missing-union-attribute]
     tree, clean = git("rev-parse", "HEAD^{tree}"), not git("status", "--porcelain")
     passed = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "peerdrop-checked"
     if clean and not args.force and passed.exists() and tree in passed.read_text().split():
@@ -158,12 +212,17 @@ def main():
 
     start = time.monotonic()
     ok = step("format", "cargo", "fmt", "--check")
-    if markers := subprocess.run(["git", "grep", "-nE", "^(<{7}|>{7}) "], cwd=ROOT, text=True, capture_output=True).stdout:
+    if markers := subprocess.run(
+        ["git", "grep", "-nE", "^(<{7}|>{7}) "], cwd=ROOT, text=True, capture_output=True
+    ).stdout:
         print(f"FAIL conflict markers of a merge\n{markers}", flush=True)
         ok = False
     with ThreadPoolExecutor() as pool:  # Python needs nothing from the Rust build.
         python = pool.submit(step, "python tests", "uv", "run", "--frozen", "pytest", "-q", "-n", "8", cwd=PYTHON)
-        ok &= step("python lint", "uv", "run", "--frozen", "ruff", "check", ".", cwd=PYTHON)
+        uv = ("uv", "run", "--frozen", "--project", "interop/python")  # ruff.toml and ty.toml are here
+        ok &= step("python format", *uv, "ruff", "format", "--check", ".")
+        ok &= step("python lint", *uv, "ruff", "check", ".")
+        ok &= step("python types", *uv, "ty", "check")
         ok &= rust(args)
         ok &= python.result()
     # Browsers and their deadlines get the computer for themselves.
@@ -171,9 +230,17 @@ def main():
     ok &= right
     if skipped:
         print(f"{'SKIP' if right else 'FAIL'} {skipped}", flush=True)
-    print(f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s{', but NOT CHECKED: ' + skipped if skipped else ''}")
+    print(
+        f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s{', but NOT CHECKED: ' + skipped if skipped else ''}"
+    )
     # Only a full run on files that did not change underneath it counts.
-    if ok and clean and not skipped and not args.no_live and (tree, "") == (git("rev-parse", "HEAD^{tree}"), git("status", "--porcelain")):
+    if (
+        ok
+        and clean
+        and not skipped
+        and not args.no_live
+        and (tree, "") == (git("rev-parse", "HEAD^{tree}"), git("status", "--porcelain"))
+    ):
         with passed.open("a") as file:
             file.write(tree + "\n")
     return 0 if ok else 1

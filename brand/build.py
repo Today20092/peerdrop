@@ -3,6 +3,7 @@
 # dependencies = ["pillow>=11", "resvg-py>=0.2"]
 # ///
 """Build every PeerDrop brand file from the locked artwork. Run: uv run brand/build.py"""
+
 import io
 import json
 from pathlib import Path
@@ -33,8 +34,10 @@ def wordmark(ink, drop):
 
 def svg(body, box, title="PeerDrop"):
     x, y, w, h = box
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x:g} {y:g} {w:g} {h:g}" width="{w:g}" height="{h:g}" role="img">'
-            f"<title>{title}</title>{body}</svg>\n")
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x:g} {y:g} {w:g} {h:g}" width="{w:g}" height="{h:g}" role="img">'
+        f"<title>{title}</title>{body}</svg>\n"
+    )
 
 
 def png(text, width):
@@ -47,9 +50,9 @@ def save(name, text):
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-l, t, r, b = PATHS["wordmark"]["box"]
+left, t, r, b = PATHS["wordmark"]["box"]
 t = min(t, PATHS["wordmark"]["drop"]["tip"])
-WORD = (round(l, 2), round(t, 2), round(r - l, 2), round(b - t, 2))
+WORD = (round(left, 2), round(t, 2), round(r - left, 2), round(b - t, 2))
 SQUARE = (0, 0, 96, 96)
 
 for kind, (p, d, ink, drop) in {
@@ -62,7 +65,10 @@ for kind, (p, d, ink, drop) in {
     save(f"symbol-small-{kind}.svg", svg(symbol(p, d, PEER_SMALL), SQUARE))
     save(f"wordmark-{kind}.svg", svg(wordmark(ink, drop), WORD))
 
-avatar = svg(f'<path fill="{BLUE}" d="M0 0H160V160H0Z"/><g transform="translate(32 32)">{symbol("#fff", SKY_DARK)}</g>', (0, 0, 160, 160))
+avatar = svg(
+    f'<path fill="{BLUE}" d="M0 0H160V160H0Z"/><g transform="translate(32 32)">{symbol("#fff", SKY_DARK)}</g>',
+    (0, 0, 160, 160),
+)
 save("avatar.svg", avatar)
 
 # Cropped close so it fills a browser tab.
@@ -74,10 +80,13 @@ save("favicon.svg", favicon)
 x, y, w, h = WORD
 k = 760 / w
 a, c, e, f = PATHS["tagline"]["box"]
-social = svg(f'<path fill="{BLUE}" d="M0 0H1280V640H0Z"/>'
-             f'<g transform="translate({640 - (x + w / 2) * k:.2f} {282 - (y + h / 2) * k:.2f}) scale({k:.4f})">{wordmark("#fff", SKY_DARK)}</g>'
-             f'<path fill="#fff" transform="translate({640 - (a + e) / 2:.2f} 478)" d="{PATHS["tagline"]["letters"]}"/>',
-             (0, 0, 1280, 640), "PeerDrop, an open file transfer protocol")
+social = svg(
+    f'<path fill="{BLUE}" d="M0 0H1280V640H0Z"/>'
+    f'<g transform="translate({640 - (x + w / 2) * k:.2f} {282 - (y + h / 2) * k:.2f}) scale({k:.4f})">{wordmark("#fff", SKY_DARK)}</g>'
+    f'<path fill="#fff" transform="translate({640 - (a + e) / 2:.2f} 478)" d="{PATHS["tagline"]["letters"]}"/>',
+    (0, 0, 1280, 640),
+    "PeerDrop, an open file transfer protocol",
+)
 save("social.svg", social)
 
 out = HERE / "png"
@@ -91,4 +100,6 @@ icons[0].save(out / "favicon.ico", sizes=[i.size for i in icons], append_images=
 
 assert Image.open(out / "social.png").size == (1280, 640)
 assert Image.open(out / "favicon.ico").info["sizes"] == {(16, 16), (32, 32), (48, 48)}
-assert not [p for p in (HERE / "svg").glob("*.svg") if "<text" in p.read_text(encoding="utf-8")], "lettering must be outlines"
+assert not [p for p in (HERE / "svg").glob("*.svg") if "<text" in p.read_text(encoding="utf-8")], (
+    "lettering must be outlines"
+)

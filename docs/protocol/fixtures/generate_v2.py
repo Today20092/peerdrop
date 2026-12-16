@@ -97,7 +97,15 @@ full = {
     "challenge": CHALLENGE,
 }
 items = [
-    {"id": "1", "kind": "file", "path": "a/b.txt", "size": 5, "blake3": DIGEST, "modified_ms": 1700000000000, "mime": "text/plain"},
+    {
+        "id": "1",
+        "kind": "file",
+        "path": "a/b.txt",
+        "size": 5,
+        "blake3": DIGEST,
+        "modified_ms": 1700000000000,
+        "mime": "text/plain",
+    },
     {"id": "2", "kind": "dir", "path": "a/empty"},
     {"id": "3", "kind": "file", "path": "pipe", "seekable": False},
 ]
@@ -125,21 +133,46 @@ tree = [
 ]
 SNAPSHOT = blake3(snapshot(tree)).hexdigest()
 manifest = {"pages": 2, "total_items": 3, "total_bytes": 5, "snapshot_blake3": SNAPSHOT}
-page0 = {"type": "offer", "transfer_id": ID, "delivery_id": D, "auth": auth, "manifest": manifest, "page_index": 0, "first_item": 0, "items": tree[:2]}
+page0 = {
+    "type": "offer",
+    "transfer_id": ID,
+    "delivery_id": D,
+    "auth": auth,
+    "manifest": manifest,
+    "page_index": 0,
+    "first_item": 0,
+    "items": tree[:2],
+}
 page1 = {"type": "offer", "transfer_id": ID, "page_index": 1, "first_item": 2, "items": tree[2:]}
 paging = {"delivery_id": D, "snapshot_blake3": SNAPSHOT, "page_index": 0, "total_pages": 1}
 accept = {"type": "accept", "transfer_id": ID, "items": [{"id": "1"}]}
 complete = {
     "type": "complete",
     "transfer_id": ID,
-    "items": [{"id": "1", "status": "saved"}, {"id": "2", "status": "skipped"}, {"id": "3", "status": "failed", "reason": "not_received"}],
+    "items": [
+        {"id": "1", "status": "saved"},
+        {"id": "2", "status": "skipped"},
+        {"id": "3", "status": "failed", "reason": "not_received"},
+    ],
 }
 status = {"type": "delivery_status", "delivery_id": D, "state": "ended", "items": [{"id": "1", "status": "saved"}]}
 pause = {"type": "pause", "transfer_id": ID, "reason": "user_paused"}
 cancel = {"type": "cancel", "transfer_id": ID, "reason": "user_cancelled"}
-progress = {"type": "progress", "transfer_id": ID, "items": [{"id": "1", "phase": "transferring", "bytes_done": 4096, "bytes_verified": 0}]}
+progress = {
+    "type": "progress",
+    "transfer_id": ID,
+    "items": [{"id": "1", "phase": "transferring", "bytes_done": 4096, "bytes_verified": 0}],
+}
 ranges = {"type": "range_request", "transfer_id": ID, "item_id": "1", "ranges": [[0, 4], [9, 10]]}
-profile = {"type": "profile", "protocol": 2, "app": "example", "app_version": "1.0", "device_name": "Büro", "device_kind": "desktop", "capabilities": CORE}
+profile = {
+    "type": "profile",
+    "protocol": 2,
+    "app": "example",
+    "app_version": "1.0",
+    "device_name": "Büro",
+    "device_kind": "desktop",
+    "capabilities": CORE,
+}
 nothing = {"delivery_id": None, "auth": None, "manifest": None, "page_index": None, "first_item": None}
 
 valid = [
@@ -150,13 +183,22 @@ valid = [
     ("hello with every capability", full),
     ("hello with an experiment and an unknown capability", change(minimal, "capabilities", ["x-preview", "later"])),
     ("an unknown device kind reads as other", {**minimal, "device_kind": "fridge"}),
-    ("labels at their longest, and an unknown device kind", {**minimal, "app": "x" * 256, "device_name": "\u00e9" * 256, "device_kind": "k" * 64}),
+    (
+        "labels at their longest, and an unknown device kind",
+        {**minimal, "app": "x" * 256, "device_name": "\u00e9" * 256, "device_kind": "k" * 64},
+    ),
     ("offer", offer),
     ("offer with a token and a delivery", {**offer, "delivery_id": D, "auth": auth}),
-    ("null is the same as leaving out", {**offer, **nothing, "items": [{"id": "1", "kind": "file", "path": "a", "size": None, "blake3": None}]}),
+    (
+        "null is the same as leaving out",
+        {**offer, **nothing, "items": [{"id": "1", "kind": "file", "path": "a", "size": None, "blake3": None}]},
+    ),
     ("an unknown item kind", {**offer, "items": [*items, {"id": "4", "kind": "later", "path": "b"}]}),
     ("a proof of the wrong form is token_invalid, not malformed", {**offer, "auth": {"token_id": "x", "mac": ""}}),
-    ("a path that breaks the rules loses only that item", {**offer, "items": [*items, {"id": "4", "kind": "file", "path": "../x"}]}),
+    (
+        "a path that breaks the rules loses only that item",
+        {**offer, "items": [*items, {"id": "4", "kind": "file", "path": "../x"}]},
+    ),
     ("unknown fields are ignored", {**offer, "later": {"a": [1]}}),
     ("the largest integer", {**offer, "items": [{"id": "1", "kind": "file", "path": "a", "size": MAX_INT}]}),
     ("the longest id", {**offer, "transfer_id": "x" * 64}),
@@ -164,7 +206,10 @@ valid = [
     ("offer page 1", page1),
     ("manifest_ack", {"type": "manifest_ack", "transfer_id": ID, "page_index": 0, "next_item": 2}),
     ("accept", accept),
-    ("accept from an offset", {**accept, "items": [{"id": "1", "offset": 3, "prefix_blake3": blake3(b"hel").hexdigest()}]}),
+    (
+        "accept from an offset",
+        {**accept, "items": [{"id": "1", "offset": 3, "prefix_blake3": blake3(b"hel").hexdigest()}]},
+    ),
     ("accept from offset 0", {**accept, "items": [{"id": "1", "offset": 0}]}),
     ("accept ranges", {**accept, "items": [{"id": "1", "ranges": [[0, 1]]}]}),
     ("accept page", {**accept, **paging, "items": [{"id": "000001"}]}),
@@ -188,8 +233,20 @@ valid = [
 # Every code of every registry, and one code this version does not have.
 CODES = {
     "decline": [
-        "user_declined", "unauthorized", "token_invalid", "token_expired", "token_used_up", "delivery_conflict", "manifest_invalid",
-        "route_policy", "busy", "too_large", "storage_full", "unsupported", "internal", "later",
+        "user_declined",
+        "unauthorized",
+        "token_invalid",
+        "token_expired",
+        "token_used_up",
+        "delivery_conflict",
+        "manifest_invalid",
+        "route_policy",
+        "busy",
+        "too_large",
+        "storage_full",
+        "unsupported",
+        "internal",
+        "later",
     ],
     "cancel": ["user_cancelled", "timeout", "internal", "later"],
     "pause": ["user_paused", "route_policy", "backgrounded", "network_changing", "storage_pressure", "later"],
@@ -253,7 +310,10 @@ malformed = [
     ("manifest_ack that holds nothing", {"type": "manifest_ack", "transfer_id": ID, "page_index": 0, "next_item": 0}),
     ("an accept of nothing", {**accept, "items": []}),
     ("an offset without its digest", {**accept, "items": [{"id": "1", "offset": 3}]}),
-    ("an offset and ranges", {**accept, "items": [{"id": "1", "offset": 3, "prefix_blake3": DIGEST, "ranges": [[0, 1]]}]}),
+    (
+        "an offset and ranges",
+        {**accept, "items": [{"id": "1", "offset": 3, "prefix_blake3": DIGEST, "ranges": [[0, 1]]}]},
+    ),
     ("no ranges", {**accept, "items": [{"id": "1", "ranges": []}]}),
     ("a range of one number", {**accept, "items": [{"id": "1", "ranges": [[0]]}]}),
     ("a range of three numbers", {**accept, "items": [{"id": "1", "ranges": [[0, 1, 2]]}]}),
@@ -337,11 +397,15 @@ not_negotiated = [
     ("fetch", {"type": "fetch", "transfer_id": ID}, "malformed"),
     ("delivery", {"type": "delivery_check", "delivery_id": D}, "malformed"),
     ("x-exec-mode", {**offer, "items": [{**items[0], "x-exec": True}]}, "malformed"),
-    ("x-symlink", {**offer, "items": [{"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b.txt"}]}, "malformed"),
+    (
+        "x-symlink",
+        {**offer, "items": [{"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b.txt"}]},
+        "malformed",
+    ),
 ]
 
 text = compact(offer)
-raw = [
+raw_frames = [
     ("not JSON", b"{"),
     ("an empty payload", b""),
     ("not an object", b"[]"),
@@ -372,7 +436,7 @@ FILES["control-v2.json"] = {
     "malformed": [{"name": n, "message": m, "frame_hex": frame(compact(m))} for n, m in malformed],
     "semantic": [{"name": n, **c} for n, c in semantic],
     "not_negotiated": [{"capability": c, "message": m, "result": r} for c, m, r in not_negotiated],
-    "raw": [{"name": n, "frame_hex": frame(p)} for n, p in raw],
+    "raw": [{"name": n, "frame_hex": frame(p)} for n, p in raw_frames],
     "too_long": [{"name": n, "allowed": a, "prefix_hex": struct.pack(">I", a + 1).hex()} for n, a in too_long],
 }
 
@@ -397,7 +461,9 @@ FILES["limits-v2.json"] = {
     "about": "Limits (§4.5). `boundaries` are whole `limits` objects; an invalid one makes the hello malformed. They are in "
     "a hello without multi_transfer, which is why max_concurrent_transfers may be missing. `effective` gives what two "
     "values make: null is no cap.",
-    "table": {k: {"floor": low, "ceiling": high, "optional": k in OPTIONAL_LIMITS} for k, (low, high) in LIMITS.items()},
+    "table": {
+        k: {"floor": low, "ceiling": high, "optional": k in OPTIONAL_LIMITS} for k, (low, high) in LIMITS.items()
+    },
     "bao_chunk_log": 4,
     "boundaries": boundaries,
     "effective": [
@@ -424,20 +490,50 @@ FILES["hello-v2.json"] = {
             ("two minimal peers", [], [], [], CORE),
             ("two full peers", CORE, CORE, CORE, ["x-preview"]),
             ("a full and a minimal peer", CORE, [], [], CORE),
-            ("only what both have", ["token", "fetch", "pause"], ["pause", "token", "delivery"], ["pause", "token"], ["fetch", "delivery"]),
-            ("order and repeats mean nothing", ["token", "pause", "token"], ["pause", "token"], ["pause", "token"], ["fetch"]),
+            (
+                "only what both have",
+                ["token", "fetch", "pause"],
+                ["pause", "token", "delivery"],
+                ["pause", "token"],
+                ["fetch", "delivery"],
+            ),
+            (
+                "order and repeats mean nothing",
+                ["token", "pause", "token"],
+                ["pause", "token"],
+                ["pause", "token"],
+                ["fetch"],
+            ),
             ("strings nobody knows", ["later", "token"], ["newer", "token"], ["token"], ["later", "newer"]),
-            ("names are compared as they are", ["token", "Pause"], ["TOKEN", "pause", " token"], [], ["token", "pause"]),
+            (
+                "names are compared as they are",
+                ["token", "Pause"],
+                ["TOKEN", "pause", " token"],
+                [],
+                ["token", "pause"],
+            ),
             ("an experiment only one turned on", ["x-preview"], [], [], ["x-preview"]),
             ("a token is never dropped for a peer without it", ["token"], ["fetch"], [], ["token"]),
         )
     ],
     "labels": [
-        {"name": n, "sent": sent, "show": {"app": None, "app_version": None, "device_name": None, "device_kind": None} | show}
+        {
+            "name": n,
+            "sent": sent,
+            "show": {"app": None, "app_version": None, "device_name": None, "device_kind": None} | show,
+        }
         for n, sent, show in (
             ("none", {}, {}),
-            ("all four", {k: full[k] for k in ("app", "app_version", "device_name", "device_kind")}, {"app": "example", "app_version": "1.0", "device_name": "Büro", "device_kind": "cli"}),
-            ("control characters", {"app": "a\nb", "app_version": "1\u001b[2J", "device_name": "\u0000x\u007f\u0085"}, {"app": "ab", "app_version": "1[2J", "device_name": "x"}),
+            (
+                "all four",
+                {k: full[k] for k in ("app", "app_version", "device_name", "device_kind")},
+                {"app": "example", "app_version": "1.0", "device_name": "Büro", "device_kind": "cli"},
+            ),
+            (
+                "control characters",
+                {"app": "a\nb", "app_version": "1\u001b[2J", "device_name": "\u0000x\u007f\u0085"},
+                {"app": "ab", "app_version": "1[2J", "device_name": "x"},
+            ),
             ("a kind nobody knows", {"device_kind": "fridge"}, {"device_kind": "other"}),
             ("nothing is left", {"device_name": "\r\n"}, {}),
         )
@@ -460,7 +556,12 @@ def permissions(row):
 
 
 def paths(direct, relays):
-    return {"lan_direct": True, "other_direct": direct == "any", "private_relay": "private" in relays, "public_relay": "public" in relays}
+    return {
+        "lan_direct": True,
+        "other_direct": direct == "any",
+        "private_relay": "private" in relays,
+        "public_relay": "public" in relays,
+    }
 
 
 pairs = []
@@ -468,13 +569,15 @@ for one, other in itertools.product(POLICIES, repeat=2):
     a, b = POLICIES[one], POLICIES[other]
     lookup, signal, payload = ([x for x in a[i] if x in b[i]] for i in (0, 1, 3))
     direct = "lan" if "lan" in (a[2], b[2]) else "any"
-    pairs.append({
-        "one": one,
-        "other": other,
-        "permissions": permissions((lookup, signal, direct, payload)),
-        "control_on": paths(direct, signal),
-        "payload_on": paths(direct, payload),
-    })
+    pairs.append(
+        {
+            "one": one,
+            "other": other,
+            "permissions": permissions((lookup, signal, direct, payload)),
+            "control_on": paths(direct, signal),
+            "payload_on": paths(direct, payload),
+        }
+    )
 FILES["routes-v2.json"] = {
     "about": "Route policies (§5). `policies` is what each allows, `pairs` the session of every two. `control_on` says whether "
     "the connection may stay on such a path, `payload_on` whether data streams may use it.",
@@ -495,7 +598,12 @@ def fingerprint(peer):
         else:
             rejected.append(at)
         at += 1
-    return {"peer_id": peer.hex(), "stream_hex": stream[: 4 * at].hex(), "rejected": rejected, "fingerprint": "-".join(groups)}
+    return {
+        "peer_id": peer.hex(),
+        "stream_hex": stream[: 4 * at].hex(),
+        "rejected": rejected,
+        "fingerprint": "-".join(groups),
+    }
 
 
 # Real Ed25519 public keys. The last three belong to the secret keys 18514, 46576 and 1702490, as
@@ -520,9 +628,24 @@ def pages(entries, size, **wrong):
     chunks = [entries[i : i + size] for i in range(0, len(entries), size)]
     total = sum(e.get("size") or 0 for e in entries)
     digest = blake3(snapshot(entries)).hexdigest()
-    first = {"manifest": {"pages": len(chunks), "total_items": len(entries), "total_bytes": total, "snapshot_blake3": digest, **wrong}}
+    first = {
+        "manifest": {
+            "pages": len(chunks),
+            "total_items": len(entries),
+            "total_bytes": total,
+            "snapshot_blake3": digest,
+            **wrong,
+        }
+    }
     return [
-        {"type": "offer", "transfer_id": ID, **({} if i else first), "page_index": i, "first_item": i * size, "items": c}
+        {
+            "type": "offer",
+            "transfer_id": ID,
+            **({} if i else first),
+            "page_index": i,
+            "first_item": i * size,
+            "items": c,
+        }
         for i, c in enumerate(chunks)
     ]
 
@@ -544,10 +667,19 @@ FILES["manifests-v2.json"] = {
     "are the items of the first case with fields that are not hashed. Every offer in `invalid`, paged or not, is answered "
     "with decline `manifest_invalid`, before anyone is asked.",
     "valid": [
-        {"name": n, "items": t, "hashed_hex": snapshot(t).hex(), "snapshot_blake3": blake3(snapshot(t)).hexdigest(), "offers": {str(s): pages(t, s) for s in (1, 2, 3)}}
+        {
+            "name": n,
+            "items": t,
+            "hashed_hex": snapshot(t).hex(),
+            "snapshot_blake3": blake3(snapshot(t)).hexdigest(),
+            "offers": {str(s): pages(t, s) for s in (1, 2, 3)},
+        }
         for n, t in (
             ("a file, a directory and an empty file", tree),
-            ("ids sort as bytes: -, digits, capitals, _, small letters", [entry(i, f"p{n}") for n, i in enumerate(["-", "10", "9", "A", "_", "a"])]),
+            (
+                "ids sort as bytes: -, digits, capitals, _, small letters",
+                [entry(i, f"p{n}") for n, i in enumerate(["-", "10", "9", "A", "_", "a"])],
+            ),
         )
     ],
     "same": [{**tree[0], "blake3": DIGEST, "mime": "text/plain", "seekable": True}, *tree[1:]],
@@ -579,7 +711,9 @@ def header(offset, body_len, tid=ID.encode(), iid=b"1", mode=0, flags=0, magic=b
     return magic + bytes([mode, flags]) + lp(tid) + lp(iid) + struct.pack(">QQ", offset, body_len)
 
 
-def case(name, whole, result, size=..., asked=0, offset=0, body_len=None, trailer=None, body=None, digest=None, more=b""):
+def case(
+    name, whole, result, size=..., asked=0, offset=0, body_len=None, trailer=None, body=None, digest=None, more=b""
+):
     size = len(whole) if size is ... else size
     body = whole[offset:] if body is None else body
     if body_len is None:
@@ -720,7 +854,13 @@ FILES["tokens-v2.json"] = {
             ("a proof for another issuer", {"issuer": B}),
         )
     ],
-    "not_tokens": ["", "pdt_", "pdt_AAECAw", "PDT_" + "A" * 43, *("pdt_" + "A" * 42 + x for x in ("AA", "B", "=", "+"))],
+    "not_tokens": [
+        "",
+        "pdt_",
+        "pdt_AAECAw",
+        "PDT_" + "A" * 43,
+        *("pdt_" + "A" * 42 + x for x in ("AA", "B", "=", "+")),
+    ],
 }
 
 # --- links (§10.1) and paths (§6.3) ------------------------------------------
@@ -744,12 +884,13 @@ def a(*addrs):
 
 # One address of each kind, a relay and a name, and what each policy leaves of them.
 # Loopback, as no other address is on the local network of every device (§9.1).
-EVERY_HINT = P + A + "?m=push" + RELAY_1 + a("127.0.0.1:4000", "198.51.100.7:4000", "100.64.0.1:4000") + "&h=nas.example:4000"
+EVERY_HINT = (
+    P + A + "?m=push" + RELAY_1 + a("127.0.0.1:4000", "198.51.100.7:4000", "100.64.0.1:4000") + "&h=nas.example:4000"
+)
 
 
 def kept(policy, relays, addrs, hosts):
     return {"policy": policy, "relays": relays, "addrs": addrs, "hosts": hosts}
-
 
 
 FILES["links-v2.json"] = {
@@ -760,13 +901,22 @@ FILES["links-v2.json"] = {
     "valid": [
         link(P + A),
         link(P + A + "?m=pull#" + TOKEN, mode="pull", token=TOKEN),
-        link(P + A + "?a=192.0.2.7:4000&a=%5B2001%3Adb8%3A%3A1%5D%3A4000", addrs=["192.0.2.7:4000", "[2001:db8::1]:4000"]),
-        link(P + A + "?r=https%3A%2F%2Frelay.example%2F&h=nas.local:4000", relays=["https://relay.example/"], hosts=["nas.local:4000"]),
+        link(
+            P + A + "?a=192.0.2.7:4000&a=%5B2001%3Adb8%3A%3A1%5D%3A4000", addrs=["192.0.2.7:4000", "[2001:db8::1]:4000"]
+        ),
+        link(
+            P + A + "?r=https%3A%2F%2Frelay.example%2F&h=nas.local:4000",
+            relays=["https://relay.example/"],
+            hosts=["nas.local:4000"],
+        ),
         link(P + A + "?later=1&later=2"),
         link(P + A + "?later&&m=pull&", mode="pull"),
         link(P + A + "?m=%70ull&r=https%3a%2f%2Frelay.example/a+b", mode="pull", relays=["https://relay.example/a+b"]),
         link(P + A + "?m=push" + RELAY_1 + RELAY_2, relays=[R1, R2]),
-        link(P + A + "?h=xn--bcher-kva.example:1&h=NAS-1.local:65535", hosts=["xn--bcher-kva.example:1", "NAS-1.local:65535"]),
+        link(
+            P + A + "?h=xn--bcher-kva.example:1&h=NAS-1.local:65535",
+            hosts=["xn--bcher-kva.example:1", "NAS-1.local:65535"],
+        ),
         link(P + A + "?a=[2001:DB8:0::1]:4000", addrs=["[2001:db8::1]:4000"]),
     ],
     "invalid": [
@@ -851,8 +1001,26 @@ FILES["links-v2.json"] = {
             ),
             (
                 "a second address that does not fit, and one that does",
-                P + A + "?m=push&r=https://" + "r" * 40 + ".example/" + a("192.0.2.7:1") + V6 + V6.replace("6666", "7777") + a("%5Bfe80::1%5D:1") + "#" + TOKEN,
-                P + A + "?m=push&r=https://" + "r" * 40 + ".example/" + a("192.0.2.7:1") + a("%5Bfe80::1%5D:1") + "#" + TOKEN,
+                P
+                + A
+                + "?m=push&r=https://"
+                + "r" * 40
+                + ".example/"
+                + a("192.0.2.7:1")
+                + V6
+                + V6.replace("6666", "7777")
+                + a("%5Bfe80::1%5D:1")
+                + "#"
+                + TOKEN,
+                P
+                + A
+                + "?m=push&r=https://"
+                + "r" * 40
+                + ".example/"
+                + a("192.0.2.7:1")
+                + a("%5Bfe80::1%5D:1")
+                + "#"
+                + TOKEN,
             ),
             ("a relay that does not fit", P + A + "?m=push&r=https://relay.example/" + "x" * 160 + a(*MANY), None),
             ("a name that does not fit", P + A + "?m=push&h=" + ("x" * 49 + ".") * 4 + "example:4000", None),
@@ -883,10 +1051,43 @@ FILES["paths-v2.json"] = {
     "receiver saves under a shorter name or leaves out, and `windows_fits` those that it takes as they are.",
     "fine": ["a", "a/b.txt", "ä/日本.txt", ".hidden", "a b", "a..b", "...", "x" * 200, LONGEST],
     "refused": [
-        "", "/a", "\\a", "a\\b", "C:/a", "C:a", "..", "../a", "a/../b", "a/..", ".", "a/./b", "a//b", "a/",
-        "a\0b", "a\nb", "a\x7fb", "a\n", LONGEST + "y", "ä" * 513,
+        "",
+        "/a",
+        "\\a",
+        "a\\b",
+        "C:/a",
+        "C:a",
+        "..",
+        "../a",
+        "a/../b",
+        "a/..",
+        ".",
+        "a/./b",
+        "a//b",
+        "a/",
+        "a\0b",
+        "a\nb",
+        "a\x7fb",
+        "a\n",
+        LONGEST + "y",
+        "ä" * 513,
     ],
-    "refused_on_windows": ["CON", "con.txt", "a/NUL", "COM1", "LPT9.log", "a.txt:x", "a.", "a ", "a/b./c", "a<b", "a|b", "a?b", "a*b", 'a"b'],
+    "refused_on_windows": [
+        "CON",
+        "con.txt",
+        "a/NUL",
+        "COM1",
+        "LPT9.log",
+        "a.txt:x",
+        "a.",
+        "a ",
+        "a/b./c",
+        "a<b",
+        "a|b",
+        "a?b",
+        "a*b",
+        'a"b',
+    ],
     "same_place": [
         ["a.txt", "A.TXT"],
         ["\u00e9.txt", "e\u0301.txt"],
@@ -931,98 +1132,110 @@ FILES["paths-v2.json"] = {
 # Published: RFC 9382 appendix B, P256-SHA256-HKDF-HMAC without AAD. It proves TT, the key schedule
 # and the MACs, which do not depend on the curve. A, B, w, pA, pB, K, Ke, Ka, KcA, KcB, A conf, B conf.
 RFC9382 = [
-    ("server", "client",
-     "2ee57912099d31560b3a44b1184b9b4866e904c49d12ac5042c97dca461b1a5f",
-     "04a56fa807caaa53a4d28dbb9853b9815c61a411118a6fe516a8798434751470f9010153ac33d0d5f2047ffdb1a3e42c9b4e6be662766e1eeb4116988ede5f912c",
-     "0406557e482bd03097ad0cbaa5df82115460d951e3451962f1eaf4367a420676d09857ccbc522686c83d1852abfa8ed6e4a1155cf8f1543ceca528afb591a1e0b7",
-     "0412af7e89717850671913e6b469ace67bd90a4df8ce45c2af19010175e37eed69f75897996d539356e2fa6a406d528501f907e04d97515fbe83db277b715d3325",
-     "0e0672dc86f8e45565d338b0540abe69",
-     "15bdf72e2b35b5c9e5663168e960a91b",
-     "00c12546835755c86d8c0db7851ae86f",
-     "a9fa3406c3b781b93d804485430ca27a",
-     "58ad4aa88e0b60d5061eb6b5dd93e80d9c4f00d127c65b3b35b1b5281fee38f0",
-     "d3e2e547f1ae04f2dbdbf0fc4b79f8ecff2dff314b5d32fe9fcef2fb26dc459b",
+    (
+        "server",
+        "client",
+        "2ee57912099d31560b3a44b1184b9b4866e904c49d12ac5042c97dca461b1a5f",
+        "04a56fa807caaa53a4d28dbb9853b9815c61a411118a6fe516a8798434751470f9010153ac33d0d5f2047ffdb1a3e42c9b4e6be662766e1eeb4116988ede5f912c",
+        "0406557e482bd03097ad0cbaa5df82115460d951e3451962f1eaf4367a420676d09857ccbc522686c83d1852abfa8ed6e4a1155cf8f1543ceca528afb591a1e0b7",
+        "0412af7e89717850671913e6b469ace67bd90a4df8ce45c2af19010175e37eed69f75897996d539356e2fa6a406d528501f907e04d97515fbe83db277b715d3325",
+        "0e0672dc86f8e45565d338b0540abe69",
+        "15bdf72e2b35b5c9e5663168e960a91b",
+        "00c12546835755c86d8c0db7851ae86f",
+        "a9fa3406c3b781b93d804485430ca27a",
+        "58ad4aa88e0b60d5061eb6b5dd93e80d9c4f00d127c65b3b35b1b5281fee38f0",
+        "d3e2e547f1ae04f2dbdbf0fc4b79f8ecff2dff314b5d32fe9fcef2fb26dc459b",
     ),
-    ("", "client",
-     "0548d8729f730589e579b0475a582c1608138ddf7054b73b5381c7e883e2efae",
-     "04a897b769e681c62ac1c2357319a3d363f610839c4477720d24cbe32f5fd85f44fb92ba966578c1b712be6962498834078262caa5b441ecfa9d4a9485720e918a",
-     "04e0f816fd1c35e22065d5556215c097e799390d16661c386e0ecc84593974a61b881a8c82327687d0501862970c64565560cb5671f696048050ca66ca5f8cc7fc",
-     "048f83ec9f6e4f87cc6f9dc740bdc2769725f923364f01c84148c049a39a735ebda82eac03e00112fd6a5710682767cff5361f7e819e53d8d3c3a2922e0d837aa6",
-     "642f05c473c2cd79909f9a841e2f30a7",
-     "0bf89b18180af97353ba198789c2b963",
-     "c6be376fc7cd1301fd0a13adf3e7bffd",
-     "b7243f4ae60440a49b3f8cab3c1fba07",
-     "47d29e6666af1b7dd450d571233085d7a9866e4d49d2645e2df975489521232b",
-     "3313c5cefc361d27fb16847a91c2a73b766ffa90a4839122a9b70a2f6bd1d6df",
+    (
+        "",
+        "client",
+        "0548d8729f730589e579b0475a582c1608138ddf7054b73b5381c7e883e2efae",
+        "04a897b769e681c62ac1c2357319a3d363f610839c4477720d24cbe32f5fd85f44fb92ba966578c1b712be6962498834078262caa5b441ecfa9d4a9485720e918a",
+        "04e0f816fd1c35e22065d5556215c097e799390d16661c386e0ecc84593974a61b881a8c82327687d0501862970c64565560cb5671f696048050ca66ca5f8cc7fc",
+        "048f83ec9f6e4f87cc6f9dc740bdc2769725f923364f01c84148c049a39a735ebda82eac03e00112fd6a5710682767cff5361f7e819e53d8d3c3a2922e0d837aa6",
+        "642f05c473c2cd79909f9a841e2f30a7",
+        "0bf89b18180af97353ba198789c2b963",
+        "c6be376fc7cd1301fd0a13adf3e7bffd",
+        "b7243f4ae60440a49b3f8cab3c1fba07",
+        "47d29e6666af1b7dd450d571233085d7a9866e4d49d2645e2df975489521232b",
+        "3313c5cefc361d27fb16847a91c2a73b766ffa90a4839122a9b70a2f6bd1d6df",
     ),
-    ("server", "",
-     "626e0cdc7b14c9db3e52a0b1b3a768c98e37852d5db30febe0497b14eae8c254",
-     "04f88fb71c99bfffaea370966b7eb99cd4be0ff1a7d335caac4211c4afd855e2e15a873b298503ad8ba1d9cbb9a392d2ba309b48bfd7879aefd0f2cea6009763b0",
-     "040c269d6be017dccb15182ac6bfcd9e2a14de019dd587eaf4bdfd353f031101e7cca177f8eb362a6e83e7d5e729c0732e1b528879c086f39ba0f31a9661bd34db",
-     "0445ee233b8ecb51ebd6e7da3f307e88a1616bae2166121221fdc0dadb986afaf3ec8a988dc9c626fa3b99f58a7ca7c9b844bb3e8dd9554aafc5b53813504c1cbe",
-     "005184ff460da2ce59062c87733c299c",
-     "3521297d736598fc0a1127600efa1afb",
-     "f3da53604f0aeecea5a33be7bddf6edf",
-     "9e3f86848736f159bd92b6e107ec6799",
-     "bc9f9bbe99f26d0b2260e6456e05a86196a3307ec6663a18bf6ac825736533b2",
-     "c2370e1bf813b086dff0d834e74425a06e6390f48f5411900276dcccc5a297ec",
+    (
+        "server",
+        "",
+        "626e0cdc7b14c9db3e52a0b1b3a768c98e37852d5db30febe0497b14eae8c254",
+        "04f88fb71c99bfffaea370966b7eb99cd4be0ff1a7d335caac4211c4afd855e2e15a873b298503ad8ba1d9cbb9a392d2ba309b48bfd7879aefd0f2cea6009763b0",
+        "040c269d6be017dccb15182ac6bfcd9e2a14de019dd587eaf4bdfd353f031101e7cca177f8eb362a6e83e7d5e729c0732e1b528879c086f39ba0f31a9661bd34db",
+        "0445ee233b8ecb51ebd6e7da3f307e88a1616bae2166121221fdc0dadb986afaf3ec8a988dc9c626fa3b99f58a7ca7c9b844bb3e8dd9554aafc5b53813504c1cbe",
+        "005184ff460da2ce59062c87733c299c",
+        "3521297d736598fc0a1127600efa1afb",
+        "f3da53604f0aeecea5a33be7bddf6edf",
+        "9e3f86848736f159bd92b6e107ec6799",
+        "bc9f9bbe99f26d0b2260e6456e05a86196a3307ec6663a18bf6ac825736533b2",
+        "c2370e1bf813b086dff0d834e74425a06e6390f48f5411900276dcccc5a297ec",
     ),
-    ("", "",
-     "7bf46c454b4c1b25799527d896508afd5fc62ef4ec59db1efb49113063d70cca",
-     "04a65b367a3f613cf9f0654b1b28a1e3a8a40387956c8ba6063e8658563890f46ca1ef6a676598889fc28de2950ab8120b79a5ef1ea4c9f44bc98f585634b46d66",
-     "04589f13218822710d98d8b2123a079041052d9941b9cf88c6617ddb2fcc0494662eea8ba6b64692dc318250030c6af045cb738bc81ba35b043c3dcb46adf6f58d",
-     "041a3c03d51b452537ca2a1fea6110353c6d5ed483c4f0f86f4492ca3f378d40a994b4477f93c64d928edbbcd3e85a7c709b7ea73ee97986ce3d1438e135543772",
-     "fc6374762ba5cf11f4b2caa08b2cd1b9",
-     "907ae0e26e8d6234318d91583cd74c86",
-     "5dbd2f477166b7fb6d61febbd77a5563",
-     "7689b4654407a5faeffdc8f18359d8a3",
-     "dfb4db8d48ae5a675963ea5e6c19d98d4ea028d8e898dad96ea19a80ade95dca",
-     "d0f0609d1613138d354f7e95f19fb556bf52d751947241e8c7118df5ef0ae175",
+    (
+        "",
+        "",
+        "7bf46c454b4c1b25799527d896508afd5fc62ef4ec59db1efb49113063d70cca",
+        "04a65b367a3f613cf9f0654b1b28a1e3a8a40387956c8ba6063e8658563890f46ca1ef6a676598889fc28de2950ab8120b79a5ef1ea4c9f44bc98f585634b46d66",
+        "04589f13218822710d98d8b2123a079041052d9941b9cf88c6617ddb2fcc0494662eea8ba6b64692dc318250030c6af045cb738bc81ba35b043c3dcb46adf6f58d",
+        "041a3c03d51b452537ca2a1fea6110353c6d5ed483c4f0f86f4492ca3f378d40a994b4477f93c64d928edbbcd3e85a7c709b7ea73ee97986ce3d1438e135543772",
+        "fc6374762ba5cf11f4b2caa08b2cd1b9",
+        "907ae0e26e8d6234318d91583cd74c86",
+        "5dbd2f477166b7fb6d61febbd77a5563",
+        "7689b4654407a5faeffdc8f18359d8a3",
+        "dfb4db8d48ae5a675963ea5e6c19d98d4ea028d8e898dad96ea19a80ade95dca",
+        "d0f0609d1613138d354f7e95f19fb556bf52d751947241e8c7118df5ef0ae175",
     ),
 ]
 
 # Published: RFC 9588 appendix, the edwards25519 group. It proves the points. Scalars are
 # little-endian: w, x, y, X, Y, T, S, K. Its x and y hold the cofactor, so its K is x(S - wN).
 RFC9588 = [
-    ("des3-cbc-sha1",
-     "a1f1a25cbd8e3092667e2fddba8ecd24f2c9cef124f7a3371ae81e11cad42a07",
-     "201012d07bfd48ddfa33c4aac4fb1e229fb0d043cfe65ebfb14399091c71a723",
-     "500b294797b8b042aca1bedc0f5931a4f52c537b3608b2d05cc8a2372f439f25",
-     "ec274df1920dc0f690c8741b794127233745444161016ef950ad75c51db58c3e",
-     "d90974f1c42dac1cd4454561ac2d49af762f2ac87bf02436d461e7b661b43028",
-     "18f511e750c97b592acd30db7d9e5fca660389102e6bf610c1bfbed4616c8362",
-     "5d10705e0d1e43d5dbf30240ccfbde4a0230c70d4c79147ab0b317edad2f8ae7",
-     "25bde0d875f0feb5755f45ba5e857889d916ecf7476f116aa31dc3e037ec4292",
+    (
+        "des3-cbc-sha1",
+        "a1f1a25cbd8e3092667e2fddba8ecd24f2c9cef124f7a3371ae81e11cad42a07",
+        "201012d07bfd48ddfa33c4aac4fb1e229fb0d043cfe65ebfb14399091c71a723",
+        "500b294797b8b042aca1bedc0f5931a4f52c537b3608b2d05cc8a2372f439f25",
+        "ec274df1920dc0f690c8741b794127233745444161016ef950ad75c51db58c3e",
+        "d90974f1c42dac1cd4454561ac2d49af762f2ac87bf02436d461e7b661b43028",
+        "18f511e750c97b592acd30db7d9e5fca660389102e6bf610c1bfbed4616c8362",
+        "5d10705e0d1e43d5dbf30240ccfbde4a0230c70d4c79147ab0b317edad2f8ae7",
+        "25bde0d875f0feb5755f45ba5e857889d916ecf7476f116aa31dc3e037ec4292",
     ),
-    ("rc4-hmac",
-     "2713c1583c53861520b849bfef0525cd4fe82215b3ea6fcd896561d48048f40c",
-     "c8a62e7b626f44cad807b2d695450697e020d230a738c5cd5691cc781dce8754",
-     "18fe7c1512708c7fd06db270361f04593775bc634ceaf45347e5c11c38aae017",
-     "b0bcbbdd25aa031f4608d0442dd4924be7731d49c089a8301859d77343ffb567",
-     "7d1ab8aeda1a2b1f9eab8d11c0fda60b616005d0f37d1224c5f12b8649f579a5",
-     "7db465f1c08c64983a19f560bce966fe5306c4b447f70a5bca14612a92da1d63",
-     "38f8d4568090148ebc9fd17c241b4cc2769505a7ca6f3f7104417b72b5b5cf54",
-     "03e75edd2cd7e7677642dd68736e91700953ac55dc650e3c2a1b3b4acdb800f8",
+    (
+        "rc4-hmac",
+        "2713c1583c53861520b849bfef0525cd4fe82215b3ea6fcd896561d48048f40c",
+        "c8a62e7b626f44cad807b2d695450697e020d230a738c5cd5691cc781dce8754",
+        "18fe7c1512708c7fd06db270361f04593775bc634ceaf45347e5c11c38aae017",
+        "b0bcbbdd25aa031f4608d0442dd4924be7731d49c089a8301859d77343ffb567",
+        "7d1ab8aeda1a2b1f9eab8d11c0fda60b616005d0f37d1224c5f12b8649f579a5",
+        "7db465f1c08c64983a19f560bce966fe5306c4b447f70a5bca14612a92da1d63",
+        "38f8d4568090148ebc9fd17c241b4cc2769505a7ca6f3f7104417b72b5b5cf54",
+        "03e75edd2cd7e7677642dd68736e91700953ac55dc650e3c2a1b3b4acdb800f8",
     ),
-    ("aes128-cts-hmac-sha1-96",
-     "17c2a9030afb7c37839bd4ae7fdfeb179e99e710e464e62f1fb7c9b67936f30b",
-     "50be049a5a570fa1459fb9f666e6fd80602e4e87790a0e567f12438a2c96c138",
-     "b877afe8612b406d96be85bd9f19d423e95be96c0e1e0b5824127195c3ed5917",
-     "e73a443c678913eb4a0cad5cbd3086cf82f65a5a91b611e01e949f5c52efd6dd",
-     "473c5b44ed2be9cb50afe1762b535b3930530489816ea6bd962622cccf39f6e8",
-     "9e9311d985c1355e022d7c3c694ad8d6f7ad6d647b68a90b0fe46992818002da",
-     "fbe08f7f96cd5d4139e7c9eccb95e79b8ace41e270a60198c007df18525b628e",
-     "c2f7f99997c585e6b686ceb62db42f17cc70932def3bb4cf009e36f22ea5473d",
+    (
+        "aes128-cts-hmac-sha1-96",
+        "17c2a9030afb7c37839bd4ae7fdfeb179e99e710e464e62f1fb7c9b67936f30b",
+        "50be049a5a570fa1459fb9f666e6fd80602e4e87790a0e567f12438a2c96c138",
+        "b877afe8612b406d96be85bd9f19d423e95be96c0e1e0b5824127195c3ed5917",
+        "e73a443c678913eb4a0cad5cbd3086cf82f65a5a91b611e01e949f5c52efd6dd",
+        "473c5b44ed2be9cb50afe1762b535b3930530489816ea6bd962622cccf39f6e8",
+        "9e9311d985c1355e022d7c3c694ad8d6f7ad6d647b68a90b0fe46992818002da",
+        "fbe08f7f96cd5d4139e7c9eccb95e79b8ace41e270a60198c007df18525b628e",
+        "c2f7f99997c585e6b686ceb62db42f17cc70932def3bb4cf009e36f22ea5473d",
     ),
-    ("aes256-cts-hmac-sha1-96",
-     "35b35ca126156b5bf4ec8b90e9545060f2108f1b6aa97b381012b9400c9e3f0e",
-     "88c6c0a4f0241ef217c9788f02c32d00b72e4310748cd8fb5f94717607e6417d",
-     "88b859df58ef5c69bacdfe681c582754eaab09a74dc29cff50b328613c232f55",
-     "23c48eaff2721051946313840723b38f563c59b92043d6ffd752f95781af0327",
-     "3d51486ec1d9be69bc45386bb675c013db87fd0488f6a9cacf6b43e8c81a0641",
-     "6f301aacae1220e91be42868c163c5009aeea1e9d9e28afcfc339cda5e7105b5",
-     "9e2cc32908fc46273279ec75354b4aeafa70c3d99a4d507175ed70d80b255dda",
-     "cf57f58f6e60169d2ecc8f20bb923a8e4c16e5bc95b9e64b5dc870da7026321b",
+    (
+        "aes256-cts-hmac-sha1-96",
+        "35b35ca126156b5bf4ec8b90e9545060f2108f1b6aa97b381012b9400c9e3f0e",
+        "88c6c0a4f0241ef217c9788f02c32d00b72e4310748cd8fb5f94717607e6417d",
+        "88b859df58ef5c69bacdfe681c582754eaab09a74dc29cff50b328613c232f55",
+        "23c48eaff2721051946313840723b38f563c59b92043d6ffd752f95781af0327",
+        "3d51486ec1d9be69bc45386bb675c013db87fd0488f6a9cacf6b43e8c81a0641",
+        "6f301aacae1220e91be42868c163c5009aeea1e9d9e28afcfc339cda5e7105b5",
+        "9e2cc32908fc46273279ec75354b4aeafa70c3d99a4d507175ed70d80b255dda",
+        "cf57f58f6e60169d2ecc8f20bb923a8e4c16e5bc95b9e64b5dc870da7026321b",
     ),
 ]
 
@@ -1095,10 +1308,10 @@ def key_schedule(a, b, share_a, share_b, k, w, aad):
 
 
 published_schedules = []
-for a, b, w, share_a, share_b, k, *rest in RFC9382:
-    case_ = key_schedule(a.encode(), b.encode(), *map(bytes.fromhex, (share_a, share_b, k, w)), b"")
+for id_a, id_b, w, share_a, share_b, k, *rest in RFC9382:
+    case_ = key_schedule(id_a.encode(), id_b.encode(), *map(bytes.fromhex, (share_a, share_b, k, w)), b"")
     assert [case_[n] for n in ("ke", "ka", "kca", "kcb", "confirm_a", "confirm_b")] == rest
-    published_schedules.append({"a": a, "b": b, "w": w, "share_a": share_a, "share_b": share_b, "k": k, **case_})
+    published_schedules.append({"a": id_a, "b": id_b, "w": w, "share_a": share_a, "share_b": share_b, "k": k, **case_})
 
 published_groups = []
 for name, w, x, y, X, Y, share_a, share_b, k in RFC9588:
@@ -1110,7 +1323,9 @@ for name, w, x, y, X, Y, share_a, share_b, k in RFC9588:
     assert ed_encode(ed_mul(nx, from_b)).hex() == k
     # RFC 9382 multiplies by the cofactor once more.
     k_9382 = ed_encode(ed_mul(8 * nx, from_b)).hex()
-    published_groups.append({"name": name, "w": w, "x": x, "y": y, "share_a": share_a, "share_b": share_b, "k_9588": k, "k": k_9382})
+    published_groups.append(
+        {"name": name, "w": w, "x": x, "y": y, "share_a": share_a, "share_b": share_b, "k_9588": k, "k": k_9382}
+    )
 
 
 def number_of(ke, one, other):
@@ -1139,7 +1354,9 @@ def meeting(name, extension, code, a, b, seed):
     share_a, share_b = ed_add(ed_mul(x, G), ed_mul(w, M)), ed_add(ed_mul(y, G), ed_mul(w, N))
     k = ed_mul(8 * x, ed_add(share_b, ed_neg(ed_mul(w, N))))
     assert k == ed_mul(8 * y, ed_add(share_a, ed_neg(ed_mul(w, M)))) and k != (0, 1)
-    keys = key_schedule(a.encode(), b.encode(), ed_encode(share_a), ed_encode(share_b), ed_encode(k), w.to_bytes(32, "big"), AAD)
+    keys = key_schedule(
+        a.encode(), b.encode(), ed_encode(share_a), ed_encode(share_b), ed_encode(k), w.to_bytes(32, "big"), AAD
+    )
     return {
         "name": name, "extension": extension, "code": code, "initiator": a, "acceptor": b,
         "w_big_endian": w.to_bytes(32, "big").hex(),
@@ -1156,11 +1373,22 @@ meetings = [
     meeting("the code of a meeting does not fit a pairing", "x-pake-pair", "417-abandon-zebra-useful", B, A, 1),
 ]
 passes_over = next(ke for n in itertools.count() if number_of(ke := hashlib.sha256(b"%d" % n).digest()[:16], A, B)[1])
-zeros_in_front = next(ke for n in itertools.count() if number_of(ke := hashlib.sha256(b"%d" % n).digest()[:16], A, B)[0].startswith("00"))
+zeros_in_front = next(
+    ke for n in itertools.count() if number_of(ke := hashlib.sha256(b"%d" % n).digest()[:16], A, B)[0].startswith("00")
+)
 
 w_ = password("x-short-code", "417-abandon-zebra-useful")
-order_8 = next(t for y in itertools.count(2) if (p := ed_decode(y.to_bytes(32, "little"))) and ed_mul(4, t := ed_mul(L25519, p)) != (0, 1))
-small = [("the identity", (0, 1)), ("a point of order 2", ed_mul(4, order_8)), ("a point of order 4", ed_mul(2, order_8)), ("a point of order 8", order_8)]
+order_8 = next(
+    t
+    for y in itertools.count(2)
+    if (p := ed_decode(y.to_bytes(32, "little"))) and ed_mul(4, t := ed_mul(L25519, p)) != (0, 1)
+)
+small = [
+    ("the identity", (0, 1)),
+    ("a point of order 2", ed_mul(4, order_8)),
+    ("a point of order 4", ed_mul(2, order_8)),
+    ("a point of order 8", order_8),
+]
 no_point = next(y for y in itertools.count(2) if ed_decode(y.to_bytes(32, "little")) is None)
 bad_shares = [{"name": name, "share": ed_encode(p).hex()} for name, p in small]
 bad_shares += [
@@ -1174,17 +1402,33 @@ bad_shares += [
 WORDS = (HERE / "code-words-v2.txt").read_text("utf-8").split()
 assert len(WORDS) == len(set(WORDS)) == 2048 and WORDS == sorted(WORDS)
 mac_, share_ = meetings[0]["confirm_a"], meetings[0]["share_a"]
-share_message, confirm_message = {"type": "x-pake-share", "slot": 417, "share": share_}, {"type": "x-pake-confirm", "mac": mac_}
+share_message, confirm_message = (
+    {"type": "x-pake-share", "slot": 417, "share": share_},
+    {"type": "x-pake-confirm", "mac": mac_},
+)
 
 FILES["spake2-v2.json"] = {
     "about": "Meeting by code (Â§11.2), which is experimental, off unless a person turns it on, and has had no outside review of its cryptography. `rfc9382` and `rfc9588` hold published numbers. Everything else here is SELF-GENERATED: no one has published vectors for this suite on this curve. It was made by generate_v2.py, which shares no code with the Rust or the Python peer, and both peers check it.",
-    "rfc9382": {"source": "Published: RFC 9382 appendix B. The suite is P-256 and there is no AAD, so it proves the transcript, the key schedule and the MACs, and no points.", "cases": published_schedules},
-    "rfc9588": {"source": "Published: RFC 9588 appendix, edwards25519. Scalars are little-endian. Its `k_9588` has no cofactor; `k` is 8 times it, as RFC 9382 asks, and is self-generated.", "cases": published_groups},
+    "rfc9382": {
+        "source": "Published: RFC 9382 appendix B. The suite is P-256 and there is no AAD, so it proves the transcript, the key schedule and the MACs, and no points.",
+        "cases": published_schedules,
+    },
+    "rfc9588": {
+        "source": "Published: RFC 9588 appendix, edwards25519. Scalars are little-endian. Its `k_9588` has no cofactor; `k` is 8 times it, as RFC 9382 asks, and is self-generated.",
+        "cases": published_groups,
+    },
     "meetings": {"source": "Self-generated", "aad": AAD.decode(), "cases": meetings},
     "numbers": {
         "source": "Self-generated",
         "cases": [
-            {"name": name, "ke": ke.hex(), "one": A, "other": B, "number": number_of(ke, A, B)[0], "passed_over": number_of(ke, A, B)[1]}
+            {
+                "name": name,
+                "ke": ke.hex(),
+                "one": A,
+                "other": B,
+                "number": number_of(ke, A, B)[0],
+                "passed_over": number_of(ke, A, B)[1],
+            }
             for name, ke in [("a word is passed over", passes_over), ("zeros in front", zeros_in_front)]
         ],
     },
@@ -1192,8 +1436,10 @@ FILES["spake2-v2.json"] = {
     "cancels": {
         "source": "Self-generated",
         "about": "A good point that makes K the identity: the other side sent w times its own constant.",
-        "code": "417-abandon-zebra-useful", "extension": "x-short-code",
-        "from_initiator": ed_encode(ed_mul(w_, M)).hex(), "from_acceptor": ed_encode(ed_mul(w_, N)).hex(),
+        "code": "417-abandon-zebra-useful",
+        "extension": "x-short-code",
+        "from_initiator": ed_encode(ed_mul(w_, M)).hex(),
+        "from_acceptor": ed_encode(ed_mul(w_, N)).hex(),
     },
     "codes": {
         "source": "Self-generated",
@@ -1208,9 +1454,19 @@ FILES["spake2-v2.json"] = {
             ]
         ],
         "bad": [
-            "", "417", "417-abandon-zebra", "417-abandon-zebra-useful-zoo", "abandon-zebra-useful-417",
-            "0-abandon-zebra-useful", "1000-abandon-zebra-useful", "0417-abandon-zebra-useful", "+7-abandon-zebra-useful",
-            "417-abandon-zebra-peerdrop", "417-abandon-zebra-us\u00e9ful", "\u0664\u0661\u0667-abandon-zebra-useful", "417_abandon_zebra_useful",
+            "",
+            "417",
+            "417-abandon-zebra",
+            "417-abandon-zebra-useful-zoo",
+            "abandon-zebra-useful-417",
+            "0-abandon-zebra-useful",
+            "1000-abandon-zebra-useful",
+            "0417-abandon-zebra-useful",
+            "+7-abandon-zebra-useful",
+            "417-abandon-zebra-peerdrop",
+            "417-abandon-zebra-us\u00e9ful",
+            "\u0664\u0661\u0667-abandon-zebra-useful",
+            "417_abandon_zebra_useful",
             "417\u00a0abandon\u00a0zebra\u00a0useful",
         ],
     },  # fmt: skip
@@ -1319,7 +1575,13 @@ PAIR_SCENARIOS = {
         pairs("b", "a", "qr"), offers("b", "a", "unauthorized", says="waits", during=unpair("a", "b")), {"do": "files", "who": {"a": 0}},
     ],
 }  # fmt: skip
-pair_message = {"type": "x-pair", "app": "Waft", "app_version": "2.0.0", "device_name": "Alex's laptop", "device_kind": "desktop"}
+pair_message = {
+    "type": "x-pair",
+    "app": "Waft",
+    "app_version": "2.0.0",
+    "device_name": "Alex's laptop",
+    "device_kind": "desktop",
+}
 
 FILES["pairing-v2.json"] = {
     "about": "Pairing (§11.3), an experiment that is off unless a person turns it on. `messages` is its one message. `scenarios` run on two or three devices with the implementation under test, over loopback. Every device hides from strangers and takes nothing from them. `conformance.md` says what each step means.",
@@ -1358,7 +1620,13 @@ def png(width, height, *before_idat, idat=True, real=False):
 
 def jpeg(width, height, *segments, fill=b""):
     app0 = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
-    sof = b"\xff" + fill + b"\xc0" + struct.pack(">HBHHB", 17, 8, height, width, 3) + bytes([1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1])
+    sof = (
+        b"\xff"
+        + fill
+        + b"\xc0"
+        + struct.pack(">HBHHB", 17, 8, height, width, 3)
+        + bytes([1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1])
+    )
     sos = b"\xff\xda" + struct.pack(">H", 12) + bytes([3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0])
     return b"\xff\xd8" + app0 + b"".join(segments) + sof + sos + b"\xff\xd9"
 
@@ -1438,8 +1706,17 @@ PICTURES = [
 ]  # fmt: skip
 
 request = {"type": "x-preview_request", "transfer_id": ID, "items": ["000001", "000007"]}
-answer = {"type": "x-preview_data", "transfer_id": ID, "item_id": "000001", "format": "png", "width": 1, "height": 1, "data": base64.b64encode(png(1, 1, real=True)).decode()}
+answer = {
+    "type": "x-preview_data",
+    "transfer_id": ID,
+    "item_id": "000001",
+    "format": "png",
+    "width": 1,
+    "height": 1,
+    "data": base64.b64encode(png(1, 1, real=True)).decode(),
+}
 refusal = {"type": "x-preview_data", "transfer_id": ID, "item_id": "000007", "reason": "too_large"}
+
 
 def stray_bits(text):
     """`text` with a bit set where its padding leaves bits that must be 0."""
@@ -1498,19 +1775,46 @@ FILES["metadata-v2.json"] = {
     "octal, and the mode it gets with the execute bit.",
     "targets": {
         "fine": [
-            ["a/l", "b"], ["a/b/l", "../c"], ["a/b/c/l", "../../d/e"], ["a/l", "x/y/z"],
-            ["a/l", "\u65e5\u672c.txt"], ["a/l", "..."], ["a/l", "a..b"], ["a/b/l", "../.peerdrop-partialx"],
-            ["a/b/l", ".."], ["a/l", LONGEST],
+            ["a/l", "b"],
+            ["a/b/l", "../c"],
+            ["a/b/c/l", "../../d/e"],
+            ["a/l", "x/y/z"],
+            ["a/l", "\u65e5\u672c.txt"],
+            ["a/l", "..."],
+            ["a/l", "a..b"],
+            ["a/b/l", "../.peerdrop-partialx"],
+            ["a/b/l", ".."],
+            ["a/l", LONGEST],
         ],
         "refused": [
-            ["a/l", LONGEST + "y", 1], ["a/l", "a\\b", 1], ["a/l", "a\nb", 1], ["a/l", "a\x7fb", 1],
-            ["a/l", "/etc/passwd", 2], ["a/l", "/a", 2], ["a/l", "C:/x", 2], ["a/l", "C:x", 2], ["a/l", "\\\\server\\x", 1],
-            ["a/l", "a/", 3], ["a/l", "a//b", 3], ["a/l", "./a", 3], ["a/l", "a/./b", 3], ["a/l", ".", 3],
-            ["a/l", "b/../c", 4], ["a/b/l", "../c/../d", 4], ["a/l", "b/..", 4],
-            ["l", "b", 5], ["l", "..", 5], ["a/l", "..", 5], ["a/l", "../b", 5], ["a/b/l", "../..", 5],
+            ["a/l", LONGEST + "y", 1],
+            ["a/l", "a\\b", 1],
+            ["a/l", "a\nb", 1],
+            ["a/l", "a\x7fb", 1],
+            ["a/l", "/etc/passwd", 2],
+            ["a/l", "/a", 2],
+            ["a/l", "C:/x", 2],
+            ["a/l", "C:x", 2],
+            ["a/l", "\\\\server\\x", 1],
+            ["a/l", "a/", 3],
+            ["a/l", "a//b", 3],
+            ["a/l", "./a", 3],
+            ["a/l", "a/./b", 3],
+            ["a/l", ".", 3],
+            ["a/l", "b/../c", 4],
+            ["a/b/l", "../c/../d", 4],
+            ["a/l", "b/..", 4],
+            ["l", "b", 5],
+            ["l", "..", 5],
+            ["a/l", "..", 5],
+            ["a/l", "../b", 5],
+            ["a/b/l", "../..", 5],
             ["a/b/l", "../../../x", 5],
-            ["a/l", ".peerdrop-partial", 6], ["a/l", ".peerdrop-partial/k/f", 6], ["a/b/l", "../.PeerDrop-Partial/x", 6],
-            ["a/l", "b/.peerdrop-partial/k", 6], ["a/b/c/l", "../d/.PEERDROP-PARTIAL", 6],
+            ["a/l", ".peerdrop-partial", 6],
+            ["a/l", ".peerdrop-partial/k/f", 6],
+            ["a/b/l", "../.PeerDrop-Partial/x", 6],
+            ["a/l", "b/.peerdrop-partial/k", 6],
+            ["a/b/c/l", "../d/.PEERDROP-PARTIAL", 6],
         ],
     },
     "chains": [
@@ -1530,16 +1834,30 @@ FILES["metadata-v2.json"] = {
         {"name": "x-target of 4,097 characters", "item": {**LINK, "x-target": "b" * 4097}},
     ],
     "well_formed_items": [
-        {"name": "x-exec null on a folder, as if left out", "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": None}},
+        {
+            "name": "x-exec null on a folder, as if left out",
+            "item": {"id": "1", "kind": "dir", "path": "a", "x-exec": None},
+        },
         {"name": "x-target null on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": None}},
         {"name": "x-target of 4,096 characters, 8,192 bytes", "item": {**LINK, "x-target": "\u00e9" * 4096}},
     ],
     "offers": {
         "malformed": [
-            {"name": "a file beside a link whose x-target is empty", "offer": {"type": "offer", "transfer_id": "t", "items": [BESIDE, {**LINK, "id": "2", "x-target": ""}]}},
+            {
+                "name": "a file beside a link whose x-target is empty",
+                "offer": {"type": "offer", "transfer_id": "t", "items": [BESIDE, {**LINK, "id": "2", "x-target": ""}]},
+            },
         ],
         "well_formed": [
-            {"name": "a file beside a link whose x-target is refused", "offer": {"type": "offer", "transfer_id": "t", "items": [BESIDE, {**LINK, "id": "2", "x-target": "/etc/passwd"}]}, "skipped": ["2"]},
+            {
+                "name": "a file beside a link whose x-target is refused",
+                "offer": {
+                    "type": "offer",
+                    "transfer_id": "t",
+                    "items": [BESIDE, {**LINK, "id": "2", "x-target": "/etc/passwd"}],
+                },
+                "skipped": ["2"],
+            },
         ],
     },
     "exec": [["644", "755"], ["600", "700"], ["640", "750"], ["604", "705"], ["200", "200"], ["755", "755"]],
@@ -1568,7 +1886,14 @@ def zstd(*blocks, size=..., window_log=None, dictionary=None):
     fcs_flag = {0: 0, 1: 0, 4: 2, 8: 3}[len(fcs)]
     descriptor = fcs_flag << 6 | (window_log is None) << 5 | (dictionary is not None)
     window = b"" if window_log is None else bytes([(window_log - 10) << 3])
-    return b"\x28\xb5\x2f\xfd" + bytes([descriptor]) + window + (bytes([dictionary]) if dictionary is not None else b"") + fcs + b"".join(blocks)
+    return (
+        b"\x28\xb5\x2f\xfd"
+        + bytes([descriptor])
+        + window
+        + (bytes([dictionary]) if dictionary is not None else b"")
+        + fcs
+        + b"".join(blocks)
+    )
 
 
 def packed(name, whole, result, frame=None, size=..., asked=0, offset=0, trailer=None, more=b"", body_len=None):
@@ -1578,7 +1903,14 @@ def packed(name, whole, result, frame=None, size=..., asked=0, offset=0, trailer
     body_len = size - offset if body_len is None else body_len
     trailer = blake3(whole).digest() if trailer is None else trailer
     stream = header(offset, body_len, flags=1) + frame + trailer + more
-    return {"name": name, "offered_size": size, "accepted_offset": asked, "whole_hex": whole.hex(), "stream_hex": stream.hex(), "result": result}
+    return {
+        "name": name,
+        "offered_size": size,
+        "accepted_offset": asked,
+        "whole_hex": whole.hex(),
+        "stream_hex": stream.hex(),
+        "result": result,
+    }
 
 
 loud = b"hello" + b"!" * 200
@@ -1598,26 +1930,78 @@ FILES["compress-v2.json"] = {
         packed("a file that packs", loud, "saved"),
         packed("an empty file", b"", "saved", frame=zstd(raw(b"", last=True), size=0)),
         packed("raw blocks only", b"hello", "saved", frame=zstd(raw(b"hel"), raw(b"lo", last=True), size=5)),
-        packed("a frame that does not say its size", loud, "saved", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=10)),
-        packed("a window of exactly 8 MiB", loud, "saved", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=23)),
+        packed(
+            "a frame that does not say its size",
+            loud,
+            "saved",
+            frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=10),
+        ),
+        packed(
+            "a window of exactly 8 MiB",
+            loud,
+            "saved",
+            frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=23),
+        ),
         packed("the rest of a file", loud, "saved", asked=100, offset=100),
         packed("the sender starts again from 0", loud, "saved", asked=100),
         packed("a zip bomb: 256 MiB from 8 KiB", loud, "not_received", frame=bomb),
-        packed("one byte more than offered", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 201, last=True), size=206)),
-        packed("one byte less than offered", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 199, last=True), size=204)),
-        packed("a frame that says it holds a terabyte", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), size=2**40)),
-        packed("a window over 8 MiB", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=24)),
+        packed(
+            "one byte more than offered",
+            loud,
+            "not_received",
+            frame=zstd(raw(b"hello"), rle(b"!", 201, last=True), size=206),
+        ),
+        packed(
+            "one byte less than offered",
+            loud,
+            "not_received",
+            frame=zstd(raw(b"hello"), rle(b"!", 199, last=True), size=204),
+        ),
+        packed(
+            "a frame that says it holds a terabyte",
+            loud,
+            "not_received",
+            frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), size=2**40),
+        ),
+        packed(
+            "a window over 8 MiB",
+            loud,
+            "not_received",
+            frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), window_log=24),
+        ),
         packed("the magic of a legacy frame (v0.7)", loud, "not_received", frame=b"\x27\xb5\x2f\xfd" + good_frame[4:]),
         packed("a skippable frame alone", b"", "not_received", frame=skippable),
         packed("a skippable frame before the frame", loud, "not_received", frame=skippable + good_frame),
-        packed("a frame that needs a dictionary", loud, "not_received", frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), size=len(loud), dictionary=7)),
-        packed("a second frame after the first", loud, "not_received", frame=good_frame + zstd(raw(b"", last=True), size=0)),
-        packed("a reserved block type", loud, "not_received", frame=good_frame[:-4] + struct.pack("<I", 200 << 3 | 3 << 1 | 1)[:3] + b"!"),
+        packed(
+            "a frame that needs a dictionary",
+            loud,
+            "not_received",
+            frame=zstd(raw(b"hello"), rle(b"!", 200, last=True), size=len(loud), dictionary=7),
+        ),
+        packed(
+            "a second frame after the first", loud, "not_received", frame=good_frame + zstd(raw(b"", last=True), size=0)
+        ),
+        packed(
+            "a reserved block type",
+            loud,
+            "not_received",
+            frame=good_frame[:-4] + struct.pack("<I", 200 << 3 | 3 << 1 | 1)[:3] + b"!",
+        ),
         packed("no frame at all", loud, "not_received", frame=b""),
         packed("the stream ends inside the frame", loud, "not_received", frame=good_frame[:-1], trailer=b""),
         packed("one byte after the trailer", loud, "not_received", more=b"\0"),
-        packed("a changed byte", loud, "hash_mismatch", frame=zstd(raw(b"hellp"), rle(b"!", 200, last=True), size=len(loud))),
-        packed("the digest of the packed bytes, not of the file", loud, "hash_mismatch", trailer=blake3(good_frame).digest()),
+        packed(
+            "a changed byte",
+            loud,
+            "hash_mismatch",
+            frame=zstd(raw(b"hellp"), rle(b"!", 200, last=True), size=len(loud)),
+        ),
+        packed(
+            "the digest of the packed bytes, not of the file",
+            loud,
+            "hash_mismatch",
+            trailer=blake3(good_frame).digest(),
+        ),
         packed("a length that is not the offered one", loud, "not_received", body_len=204),
     ],
     "bad_headers": [

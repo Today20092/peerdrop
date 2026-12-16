@@ -20,7 +20,7 @@ RUNS = {"id": "2", "kind": "file", "path": "run", "size": 1, "x-exec": True}
 def test_only_what_is_negotiated_and_granted_comes_through():
     def taken(negotiated, record):
         serving = SimpleNamespace(negotiated=SimpleNamespace(has=lambda name: name in negotiated))
-        return Serving._metadata(serving, [LINK, RUNS], record)
+        return Serving._metadata(serving, [LINK, RUNS], record)  # ty: ignore[invalid-argument-type]
 
     plain = [{k: v for k, v in RUNS.items() if k != "x-exec"}]
     assert taken(set(), None) == plain

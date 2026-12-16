@@ -8,6 +8,7 @@ but as bytecode without its source. `logs` counts tool calls, errors and tokens 
 and prints what a person has to judge: every tool call that names a place outside DIR, or an implementation of
 PeerDrop. It ends with 1 if one of them names an implementation.
 """
+
 import compileall
 import json
 import pathlib
@@ -50,7 +51,9 @@ def up(folder):
             to.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(file, to)
     kit = folder / "interop/python"
-    shutil.copytree(ROOT / "interop/python/peerdrop_py", kit / "peerdrop_py", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(
+        ROOT / "interop/python/peerdrop_py", kit / "peerdrop_py", ignore=shutil.ignore_patterns("__pycache__")
+    )
     # `stripdir` keeps the path of this checkout out of tracebacks.
     assert compileall.compile_dir(kit / "peerdrop_py", quiet=1, legacy=True, stripdir=str(kit))
     for source in (kit / "peerdrop_py").rglob("*.py"):

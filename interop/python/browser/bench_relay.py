@@ -64,11 +64,7 @@ DIGEST = """async (name) => {
 
 
 def bundle(site: Path) -> dict:
-    files = {
-        p.relative_to(site).as_posix(): p.read_bytes()
-        for p in sorted(site.rglob("*"))
-        if p.is_file()
-    }
+    files = {p.relative_to(site).as_posix(): p.read_bytes() for p in sorted(site.rglob("*")) if p.is_file()}
     wasm = b"".join(b for name, b in files.items() if name.endswith(".wasm"))
     return {
         "files": {name: len(b) for name, b in files.items()},
@@ -118,9 +114,7 @@ class Worker:
     async def send(self, method, params=None):
         self.asked += 1
         answer = self.waiting[self.asked] = asyncio.get_running_loop().create_future()
-        message = json.dumps(
-            {"id": self.asked, "method": method, "params": params or {}}
-        )
+        message = json.dumps({"id": self.asked, "method": method, "params": params or {}})
         await self.cdp.send(
             "Target.sendMessageToTarget",
             {"sessionId": self.session, "message": message},
@@ -144,9 +138,7 @@ def phases(profile: dict) -> dict:
         while node is not None:
             frame = nodes[node]["callFrame"]
             script = Path(frame["url"]).name
-            words = (
-                f"{frame['functionName']} {'' if script.endswith('.wasm') else script}"
-            )
+            words = f"{frame['functionName']} {'' if script.endswith('.wasm') else script}"
             for kind, marks in PHASES:
                 if any(mark in words for mark in marks):
                     # A browser call from the store is the store's, from elsewhere its own.
@@ -161,9 +153,7 @@ def phases(profile: dict) -> dict:
     for node, ms in took.items():
         by_phase[phase(node)] += ms
         frame = nodes[node]["callFrame"]
-        by_function[
-            f"{frame['functionName'] or '(anonymous)'} {Path(frame['url']).name}".strip()
-        ] += ms
+        by_function[f"{frame['functionName'] or '(anonymous)'} {Path(frame['url']).name}".strip()] += ms
     return {
         "ms": {k: round(v) for k, v in by_phase.most_common()},
         "top_functions_ms": {k: round(v) for k, v in by_function.most_common(25)},
@@ -179,9 +169,7 @@ def calls(coverage: dict) -> dict:
             continue
         for function in script["functions"]:
             if function["functionName"] in CALLS:
-                counted[f"{name}:{function['functionName']}"] += function["ranges"][0][
-                    "count"
-                ]
+                counted[f"{name}:{function['functionName']}"] += function["ranges"][0]["count"]
     return dict(sorted(counted.items()))
 
 
@@ -190,9 +178,8 @@ async def storage(playwright, args, kind, relay, folder, big, small, result):
     start = time.perf_counter()
     more = {"storage": "downloads"} if kind == "downloads" else {}
     assert await peer.open(relay=relay, **more), peer.ready
-    out = result[kind] = {
-        "browser_start_to_ready_s": round(time.perf_counter() - start, 3)
-    }
+    out: dict = {"browser_start_to_ready_s": round(time.perf_counter() - start, 3)}
+    result[kind] = out
     assert ("opfs" if peer.ready["durable"] else "downloads") == kind, peer.ready
     loads = []
     for _ in range(args.runs):
@@ -213,9 +200,7 @@ async def storage(playwright, args, kind, relay, folder, big, small, result):
 
     async def sent(path) -> tuple[dict, float]:
         """Sends `path`, and the person in the page takes it. The seconds from the click on."""
-        sending = asyncio.ensure_future(
-            asyncio.to_thread(run, [args.tool, "send", relay, peer.id, str(path)])
-        )
+        sending = asyncio.ensure_future(asyncio.to_thread(run, [args.tool, "send", relay, peer.id, str(path)]))
         asked = await peer.until(lambda e: e["event"] == "asked", 60)
         peer.events.remove(asked)
         await peer.answer(asked["question"], True)
@@ -225,9 +210,7 @@ async def storage(playwright, args, kind, relay, folder, big, small, result):
         if path == big and kind == "opfs":
             kept = [f for f in await peer.call("files") if f["path"] == big.name]
             digests.append(await peer.page.evaluate(DIGEST, kept[-1]["name"]))
-            await peer.call(
-                "remove", name=kept[-1]["name"]
-            )  # each run starts with the same room
+            await peer.call("remove", name=kept[-1]["name"])  # each run starts with the same room
         return said, ended - clicked
 
     steps = [(await sent(small))[0] for _ in range(args.runs)]
@@ -242,14 +225,13 @@ async def storage(playwright, args, kind, relay, folder, big, small, result):
     out["send_mb_per_s_median"] = round(statistics.median(speeds) / 1e6, 1)
 
     if args.profile:
+        assert peer.context  # `open` made it
         cdp = await peer.context.new_cdp_session(peer.page)
         worker = Worker(cdp)
         await worker.attach()
         await worker.send("Profiler.enable")
         await worker.send("Profiler.setSamplingInterval", {"interval": 200})
-        await worker.send(
-            "Profiler.startPreciseCoverage", {"callCount": True, "detailed": False}
-        )
+        await worker.send("Profiler.startPreciseCoverage", {"callCount": True, "detailed": False})
         await worker.send("Profiler.start")
         _, seconds = await sent(big)
         profile = (await worker.send("Profiler.stop"))["profile"]
@@ -284,9 +266,8 @@ async def main(args):
     small.write_text("x")
     big = folder / "big.bin"
     big.write_bytes(os.urandom(args.mib << 20))
-    relaying = subprocess.Popen(
-        [args.tool, "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-    )
+    relaying = subprocess.Popen([args.tool, "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert relaying.stdin and relaying.stdout  # both are pipes
     relay = relaying.stdout.readline().strip()
     try:
         async with async_playwright() as playwright:
@@ -296,9 +277,7 @@ async def main(args):
             # The control: the same relay and bytes, between two native endpoints.
             control = []
             for _ in range(args.runs):
-                said, _ = await asyncio.to_thread(
-                    run, [args.tool, "relay-speed", relay, str(args.mib)]
-                )
+                said, _ = await asyncio.to_thread(run, [args.tool, "relay-speed", relay, str(args.mib)])
                 control.append(said["bytes"] / said["seconds"])
             result["native_relay_mb_per_s"] = sorted(round(s / 1e6, 1) for s in control)
     finally:
@@ -319,7 +298,5 @@ if __name__ == "__main__":
         choices=["opfs", "downloads"],
         help="which store of the page; both if not given, OPFS first",
     )
-    parser.add_argument(
-        "--profile", action="store_true", help="one more transfer under the profiler"
-    )
+    parser.add_argument("--profile", action="store_true", help="one more transfer under the profiler")
     asyncio.run(main(parser.parse_args()))

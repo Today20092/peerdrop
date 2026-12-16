@@ -29,6 +29,12 @@ class AdapterFailed(Exception):
 class Adapter:
     """One run of the adapter's program. `heard` gets each event."""
 
+    # Set in `start`.
+    _process: asyncio.subprocess.Process
+    _stdin: asyncio.StreamWriter
+    _stdout: asyncio.StreamReader
+    _reading: asyncio.Task
+
     def __init__(self, heard):
         self._heard, self._waiting, self._next = heard, {}, 0
         self.over = asyncio.get_running_loop().create_future()
@@ -40,19 +46,21 @@ class Adapter:
             try:
                 # Windows would look beside this Python first, and not in the PATH.
                 program = shutil.which(command[0]) or command[0]
-                self._process = await asyncio.create_subprocess_exec(
+                process = await asyncio.create_subprocess_exec(
                     program, *command[1:], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors,
                     limit=2**24,
                 )  # fmt: skip
             except OSError as e:
                 raise AdapterFailed(f"it does not start: {e}") from e
+        assert process.stdin and process.stdout  # both are pipes
+        self._process, self._stdin, self._stdout = process, process.stdin, process.stdout
         self._reading = asyncio.create_task(self._read())
         return self
 
     async def _read(self):
         why = "it ended"
         try:
-            while line := await self._process.stdout.readline():
+            while line := await self._stdout.readline():
                 message = json.loads(line)
                 if "event" in message:
                     self._heard(message)
@@ -75,8 +83,8 @@ class Adapter:
         id, answer = self._next, asyncio.get_running_loop().create_future()
         self._waiting[id] = answer
         with suppress(ConnectionError):  # its end is seen in `_read`
-            self._process.stdin.write(json.dumps({"id": id, "op": op, **more}).encode() + b"\n")
-            await self._process.stdin.drain()
+            self._stdin.write(json.dumps({"id": id, "op": op, **more}).encode() + b"\n")
+            await self._stdin.drain()
         try:
             async with asyncio.timeout(PATIENCE):
                 answer = await answer
@@ -92,9 +100,9 @@ class Adapter:
         """Ends the peer at once, as a crash would."""
         self._heard = lambda event: None
         with suppress(ConnectionError):
-            self._process.stdin.write(b'{"id":0,"op":"crash"}\n')
-            await self._process.stdin.drain()
-            self._process.stdin.close()
+            self._stdin.write(b'{"id":0,"op":"crash"}\n')
+            await self._stdin.drain()
+            self._stdin.close()
         try:
             async with asyncio.timeout(10):
                 await self._process.wait()
@@ -115,8 +123,10 @@ class AdapterRun(Run):
     def __init__(self, command, scenario, folder, relay=None, storage="durable"):
         super().__init__(scenario, folder, v2=True)
         self.relay, self.storage = relay, storage
-        self.command, self.peer = command, NotHere()
-        self.adapter = self.ended = self.hello = self.last = self.delivery = None
+        self.command = command
+        self.peer = NotHere()  # ty: ignore[invalid-assignment]
+        self.adapter = self.ended = self.last = self.delivery = None
+        self.hello = {}  # what the peer said of itself
         self.questions, self.answering, self.refused = [], set(), False
         self.deliveries, self.retry = set(), False  # what was offered, and whether it is offered again
         self.folders, self.restarted, self.flat = set(), False, False
@@ -129,13 +139,18 @@ class AdapterRun(Run):
     async def start_peer(self):
         if more := self.setup.keys() - SETUP:
             raise Unsupported(f"the kit cannot set up {sorted(more)} through an adapter yet")
-        self.adapter = await Adapter.start(self.command, self.log, self.heard)
-        self.adapter.over.add_done_callback(lambda f: self.fail(AdapterFailed(f.result())))
-        self.where = await self.adapter.ask(
+        self.adapter = adapter = await Adapter.start(self.command, self.log, self.heard)
+        adapter.over.add_done_callback(lambda f: self.fail(AdapterFailed(f.result())))
+        self.where = await adapter.ask(
             "open", side=self.role, home=str(self.home), inbox=str(self.inbox),
             strangers=self.setup.get("unknown_peers", "ask"),
             max_bytes=self.setup.get("max_bytes"), **self.by_relay(),
         )  # fmt: skip
+
+    @property
+    def running(self) -> Adapter:
+        assert self.adapter, "between `start_peer` and `stop_peer`"
+        return self.adapter
 
     def by_relay(self) -> dict:
         return {"relay": self.relay} if self.relay else {}
@@ -155,7 +170,7 @@ class AdapterRun(Run):
 
     async def issue(self, token, target, text, number):
         peer = token.get("peer")
-        answer = await self.adapter.ask(
+        answer = await self.running.ask(
             "grant", grant=token["grant"], target=str(target), expired=token.get("expired", False),
             max_uses=token.get("max_uses"), max_total_bytes=token.get("max_total_bytes"),
             peer=peer and await self.id_of(peer), first_peer=token.get("first_peer", False), text=text,
@@ -163,7 +178,7 @@ class AdapterRun(Run):
         return answer["token"]
 
     async def revoke(self, token):
-        await self.adapter.ask("revoke", token=token)
+        await self.running.ask("revoke", token=token)
 
     def tested(self, connection):
         return connection.conn.remote_id().to_bytes().hex()
@@ -184,7 +199,7 @@ class AdapterRun(Run):
             if self.person == "waits":
                 await self.yes.wait()
             some = {"paths": self.setup["takes"]} if "takes" in self.setup else {}
-            await self.adapter.ask("answer", question=question, accept=self.person != "no", **some)
+            await self.running.ask("answer", question=question, accept=self.person != "no", **some)
         except (Unsupported, AdapterFailed) as e:
             self.fail(e)
 
@@ -211,7 +226,9 @@ class AdapterRun(Run):
         names none, and the kit's own endpoints listen on loopback alone, so one on every address
         says where this PC is."""
         if self.here is None:
-            options = iroh.EndpointOptions(preset=iroh.preset_minimal(), relay_mode=iroh.RelayMode.disabled(), bind_addr="0.0.0.0:0")
+            options = iroh.EndpointOptions(
+                preset=iroh.preset_minimal(), relay_mode=iroh.RelayMode.disabled(), bind_addr="0.0.0.0:0"
+            )
             everywhere = await iroh.Endpoint.bind(options)
             self.here = everywhere.addr().direct_addresses()
             await everywhere.close()
@@ -235,7 +252,7 @@ class AdapterRun(Run):
             "paths": [str(self.folder / name) for name in s["send"]], "pipe": pipe,
             "labels": s.get("labels", True), "digests": s.get("digests", False),
         }  # fmt: skip
-        await self.adapter.ask(
+        await self.running.ask(
             "fetch" if s.get("fetch") else "send", peer_id=await self.id_of(on[0]),
             addresses=on_the_lan(endpoint), token=token, delivery_id=s.get("delivery"), **more, **self.by_relay(),
         )  # fmt: skip
@@ -255,6 +272,7 @@ class AdapterRun(Run):
 
     async def report(self, want):
         try:
+            assert self.ended, "after `start`"
             async with asyncio.timeout(PATIENCE):
                 event = await self.ended
         except TimeoutError:
@@ -284,13 +302,13 @@ class AdapterRun(Run):
                 what = arg if isinstance(arg, dict) else {arg: None}
                 ((does, ids),) = what.items()
                 op, ids = does.removesuffix("s"), await self.value(ids, on)
-                await self.adapter.ask(op, delivery_id=self.delivery, item_ids=ids)
+                await self.running.ask(op, delivery_id=self.delivery, item_ids=ids)
             case "unfinished" if self.storage == "handed_off" and arg:
                 pass  # it keeps no parts, and the rest of the check still counts
             case "unfinished":
                 await self.unfinished_now(arg)
             case "forget":
-                await self.adapter.ask("forget")
+                await self.running.ask("forget")
             case "no_experiments":
                 found = [c for c in self.hello["capabilities"] if c.startswith("x-")]
                 same("experiments that nobody turned on", [], found)
@@ -302,7 +320,7 @@ class AdapterRun(Run):
             case "parts_kept":
                 promised = sorted({"pause", "bao_ranges"} & {*self.hello["capabilities"]})
                 if self.storage == "durable" and promised:
-                    got = (await self.adapter.ask("unfinished"))["bytes"]
+                    got = (await self.running.ask("unfinished"))["bytes"]
                     if not got:
                         raise Mismatch(f"what {promised} promise (§4.3)", "a kept part", got)
             case "settled":
@@ -327,7 +345,12 @@ class AdapterRun(Run):
                     await super().step(step)
                 except Mismatch:
                     got = self.last or {}
-                    if kind == "hear" and self.retry and got.get("type") == "accept" and not any(i.get("offset") for i in got["items"]):
+                    if (
+                        kind == "hear"
+                        and self.retry
+                        and got.get("type") == "accept"
+                        and not any(i.get("offset") for i in got["items"])
+                    ):
                         raise Unsupported(FORGETFUL) from None
                     if kind == "hear" and self.restarted and self.storage == "handed_off" and self.forgot(arg, got):
                         raise Unsupported(FORGETFUL) from None
@@ -362,7 +385,7 @@ class AdapterRun(Run):
     async def unfinished_now(self, want):
         what, end = "bytes" if want else "files", time.monotonic() + PATIENCE
         while True:
-            got = (await self.adapter.ask("unfinished"))[what]
+            got = (await self.running.ask("unfinished"))[what]
             if got >= want if want else got == 0:
                 return
             if time.monotonic() >= end:

@@ -30,7 +30,8 @@ class Trust(Records):
 
     def peers(self) -> list[dict]:
         """Every peer that was paired once, also those unpaired since."""
-        return [self._read(file.stem) for file in self.folder.glob("*.json")]
+        # A record removed since the glob is left out.
+        return [r for file in self.folder.glob("*.json") if (r := self._read(file.stem))]
 
     def peer(self, id: str) -> dict | None:
         return self._read(id)

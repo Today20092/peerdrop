@@ -87,8 +87,8 @@ def initiator(id, section, *steps):
 def broken_messages():
     """`malformed` of control-v2.json, each where its type could come."""
     for case in CONTROL["malformed"] + [c for c in CONTROL["semantic"] if c["message"]["type"] == "offer"]:
-        message, name = case["message"], slug(case["name"])
-        type = message.get("type")
+        message: dict = case["message"]
+        name, type = slug(case["name"]), message.get("type")
         said = {"on": "a", "say": message}
         if type == "hello":
             section = "§4.1"
@@ -110,9 +110,7 @@ def broken_messages():
             ids = [i | {"id": "$i"} if i.get("id") == "1" else i for i in message["items"]]
             message = {**message, "items": ids}
         said = {"on": "a", "say": message}
-        yield initiator(
-            f"malformed.initiator.{name}", section, *start(hello(CAPABILITIES)), OFFERED, said, BROKEN
-        )
+        yield initiator(f"malformed.initiator.{name}", section, *start(hello(CAPABILITIES)), OFFERED, said, BROKEN)
 
 
 def raw_frames():
@@ -157,7 +155,9 @@ def limits():
     for case in LIMITS["boundaries"]:
         name, said = slug(case["name"]), hello(limits=case["limits"])
         good = case["valid"]
-        yield acceptor(f"limits.acceptor.{name}", "§4.5", {"on": "a", "connect": True}, said, hear("hello") if good else BROKEN)
+        yield acceptor(
+            f"limits.acceptor.{name}", "§4.5", {"on": "a", "connect": True}, said, hear("hello") if good else BROKEN
+        )
         # An empty file is under every cap.
         yield initiator(f"limits.initiator.{name}", "§4.5", *start(said, "empty"), hear("offer") if good else BROKEN)
 
@@ -173,11 +173,22 @@ def paths():
             {"files": {"a.txt": TEXT}},
         )  # fmt: skip
     for number, pair in enumerate(fixture["contradictions"], 1):
-        items = [file(path, id=str(n)) if kind == "file" else {"id": str(n), "kind": kind, "path": path} for n, (kind, path) in enumerate(pair, 1)]
-        yield acceptor(f"paths.contradiction_{number}", "§6.3", *meet(), offer(*items), hear("decline", reason="manifest_invalid"))
+        items = [
+            file(path, id=str(n)) if kind == "file" else {"id": str(n), "kind": kind, "path": path}
+            for n, (kind, path) in enumerate(pair, 1)
+        ]
+        yield acceptor(
+            f"paths.contradiction_{number}", "§6.3", *meet(), offer(*items), hear("decline", reason="manifest_invalid")
+        )
     for number, pair in enumerate(fixture["same_place"] + fixture["file_and_folder"], 1):
         items = [file(path, id=str(n)) for n, path in enumerate(pair, 1)]
-        yield acceptor(f"paths.same_place_{number}", "§6.3", *meet(), offer(*items), {"on": "a", "kept_apart": {"transfer_id": TRANSFER, "contents": {"1": TEXT, "2": {"text": "other"}}}})
+        yield acceptor(
+            f"paths.same_place_{number}",
+            "§6.3",
+            *meet(),
+            offer(*items),
+            {"on": "a", "kept_apart": {"transfer_id": TRANSFER, "contents": {"1": TEXT, "2": {"text": "other"}}}},
+        )
 
 
 def own_conversations():
@@ -230,18 +241,49 @@ def tokens():
         return [proved(on, t, *what)[0], hear("decline", on, transfer_id=t, reason=reason)]
 
     meets, again = lambda on: meet(["token"], on), {"restart": True}
-    yield check("only_its_peer", *meets("a"), *refused("a", "t1", "token_invalid"), *meets("b"), *taken("b", "t2"), {"file_count": 1}, peer="b")
-    yield check("only_the_first_peer", *meets("a"), *taken("a", "t1"), again, *meets("b"), *refused("b", "t2", "token_invalid"), *meets("a2"), *taken("a2", "t3"), {"file_count": 2}, first_peer=True)
+    yield check(
+        "only_its_peer",
+        *meets("a"),
+        *refused("a", "t1", "token_invalid"),
+        *meets("b"),
+        *taken("b", "t2"),
+        {"file_count": 1},
+        peer="b",
+    )
+    yield check(
+        "only_the_first_peer",
+        *meets("a"),
+        *taken("a", "t1"),
+        again,
+        *meets("b"),
+        *refused("b", "t2", "token_invalid"),
+        *meets("a2"),
+        *taken("a2", "t3"),
+        {"file_count": 2},
+        first_peer=True,
+    )
     # 5 of 8 bytes are spent, so 5 more are too many, and 3 fit exactly.
     three = {"text": "abc"}, 3
-    yield check("bytes", *meets("a"), *taken("a", "t1"), again, *meets("a2"), *refused("a2", "t2", "token_used_up"), *taken("a2", "t3", *three), {"file_count": 2}, max_total_bytes=8)
+    yield check(
+        "bytes",
+        *meets("a"),
+        *taken("a", "t1"),
+        again,
+        *meets("a2"),
+        *refused("a2", "t2", "token_used_up"),
+        *taken("a2", "t3", *three),
+        {"file_count": 2},
+        max_total_bytes=8,
+    )
 
 
 def vectors():
     """What a peer computes. An adapter answers `vector` with the same, or cannot show it."""
 
     def vector(kind, name, section, input, expected):
-        return Check(f"vector.{kind}.{name}", None, section, vector={"kind": kind, "input": input, "expected": expected})
+        return Check(
+            f"vector.{kind}.{name}", None, section, vector={"kind": kind, "input": input, "expected": expected}
+        )
 
     wrong = {"invalid": True}
     links, proofs = load("links"), load("tokens")
@@ -255,14 +297,32 @@ def vectors():
         hints = {k: case[k] for k in ("relays", "addrs", "hosts")}
         yield vector("link_hints", f"{number}_{case['policy']}", "§10.1", input, hints)
     for case in load("fingerprints")["cases"]:
-        yield vector("fingerprint", case["peer_id"][:8], "§8.1", {"peer_id": case["peer_id"]}, {"fingerprint": case["fingerprint"]})
+        yield vector(
+            "fingerprint",
+            case["peer_id"][:8],
+            "§8.1",
+            {"peer_id": case["peer_id"]},
+            {"fingerprint": case["fingerprint"]},
+        )
     for case in load("routes")["pairs"]:
         pair = {k: case[k] for k in ("one", "other")}
-        yield vector("route", "_".join(pair.values()), "§5.2", pair, {k: case[k] for k in ("permissions", "control_on", "payload_on")})
+        yield vector(
+            "route",
+            "_".join(pair.values()),
+            "§5.2",
+            pair,
+            {k: case[k] for k in ("permissions", "control_on", "payload_on")},
+        )
     for case in load("hello")["labels"]:
         yield vector("labels", slug(case["name"]), "§4.1", {"sent": case["sent"]}, case["show"])
     for case in load("manifests")["valid"]:
-        yield vector("snapshot", slug(case["name"]), "§6.5", {"items": case["items"]}, {"snapshot_blake3": case["snapshot_blake3"]})
+        yield vector(
+            "snapshot",
+            slug(case["name"]),
+            "§6.5",
+            {"items": case["items"]},
+            {"snapshot_blake3": case["snapshot_blake3"]},
+        )
     yield vector("token", "id", "§8.2", {"token": proofs["token"]}, {"token_id": proofs["token_id"]})
     for number, token in enumerate(proofs["not_tokens"], 1):
         yield vector("token", f"not_{number}", "§8.2", {"token": token}, wrong)
@@ -271,8 +331,8 @@ def vectors():
         yield vector("proof", str(number), "§8.3", {"token": proofs["token"], **input}, {"mac": case["mac"]})
     for case in load("preview")["pictures"]:
         input = {k: v for k, v in case.items() if k in ("hex", "pad_to")}
-        vector = {"kind": "preview", "input": input, "expected": case["expected"]}
-        yield Check(f"experiment.preview.{slug(case['name'])}", None, "§11.5", vector=vector, experiment="x-preview")
+        wanted = {"kind": "preview", "input": input, "expected": case["expected"]}
+        yield Check(f"experiment.preview.{slug(case['name'])}", None, "§11.5", vector=wanted, experiment="x-preview")
 
 
 def scenarios():

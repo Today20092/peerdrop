@@ -53,9 +53,7 @@ class Fetch:
         self.here = self.size - sum(bao.span(r, self.size)[1] for r in missing)
         # All may be here, and an `accept` has to ask for something.
         missing = missing or [(bao.groups(self.size) - 1, bao.groups(self.size))]
-        self._want = [
-            (at, min(at + PIECE, end)) for start, end in missing for at in range(start, end, PIECE)
-        ]
+        self._want = [(at, min(at + PIECE, end)) for start, end in missing for at in range(start, end, PIECE)]
 
     def first(self) -> list:
         """For `accept`. The last one, as that shows whether the size is right (§7.5)."""

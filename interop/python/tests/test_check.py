@@ -8,6 +8,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("check", ROOT / "scripts" / "check.py")
+assert spec and spec.loader
 check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check)
 

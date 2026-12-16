@@ -63,7 +63,9 @@ const look = () => {
 
 
 def test_the_page_names_every_script_and_style_it_runs():
-    policy = re.search(r'Content-Security-Policy" content="([^"]+)"', PAGE)[1]
+    found = re.search(r'Content-Security-Policy" content="([^"]+)"', PAGE)
+    assert found
+    policy = found[1]
     for kind in ("script", "style"):
         (block,) = re.findall(rf"<{kind}[^>]*>(.*?)</{kind}>", PAGE, re.S)
         digest = base64.b64encode(hashlib.sha256(block.encode()).digest()).decode()
@@ -107,7 +109,7 @@ def test_a_page_opens_the_link_in_its_fragment(tmp_path):
             seen.extend(json.loads(body))
             done.set()
 
-        def log_message(self, *_):
+        def log_message(self, format, *args):
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

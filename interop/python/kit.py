@@ -107,7 +107,7 @@ class Kit:
             async with asyncio.timeout(LIMIT):
                 await run.run()
         except Exception as e:
-            e.log = run.log
+            e.log = run.log  # ty: ignore[missing-attribute]  # `why` reads it
             if folder.name.endswith("hello"):
                 return run  # the checks will say what is wrong
             raise
@@ -120,7 +120,7 @@ class Kit:
         try:
             got = await adapter.ask("vector", kind=vector["kind"], input=vector["input"])
         except AdapterFailed as e:
-            e.log = log
+            e.log = log  # ty: ignore[missing-attribute]  # `why` reads it
             raise
         finally:
             await adapter.crash()
@@ -143,19 +143,32 @@ class Kit:
             out |= {"status": "fail", **self.why(check, e)}
         return out | {"seconds": round(time.monotonic() - started, 1)}
 
-    def why(self, check, error) -> dict:
-        step = next(iter(getattr(error, "__notes__", ())), "")
+    def why(self, check, error: BaseException) -> dict:
+        notes: list[str] = getattr(error, "__notes__", [])
+        step = notes[0] if notes else ""
         where = f" ({step})" if step else ""
         match error:
             case Mismatch():
                 said = {"reason": error.what + where, "expected": plain(error.expected), "actual": plain(error.actual)}
             case AdapterFailed():
-                said = {"reason": "the adapter failed" + where, "expected": "an answer from the adapter", "actual": str(error)}
+                said = {
+                    "reason": "the adapter failed" + where,
+                    "expected": "an answer from the adapter",
+                    "actual": str(error),
+                }
             case TimeoutError():
-                said = {"reason": "the peer did nothing in time" + where, "expected": step or "its next step", "actual": "nothing"}
+                said = {
+                    "reason": "the peer did nothing in time" + where,
+                    "expected": step or "its next step",
+                    "actual": "nothing",
+                }
             case _:
                 text = error.debug_message() if isinstance(error, iroh.IrohError) else error
-                said = {"reason": "the conversation broke off" + where, "expected": step or "its next step", "actual": f"{type(error).__name__}: {text}"}
+                said = {
+                    "reason": "the conversation broke off" + where,
+                    "expected": step or "its next step",
+                    "actual": f"{type(error).__name__}: {text}",
+                }
         log = getattr(error, "log", None)
         if log and (text := log.read_text("utf-8", "replace").strip()):
             said["peer_log"] = text[-2000:]
@@ -177,7 +190,9 @@ def selection(role, only) -> list:
     for pattern in only:
         if not any(fnmatchcase(id, pattern) for id in mine):
             near = difflib.get_close_matches(pattern, mine, 3)
-            elsewhere = "another role has it" if any(fnmatchcase(c.id, pattern) for c in checks.ALL) else f"near: {near}"
+            elsewhere = (
+                "another role has it" if any(fnmatchcase(c.id, pattern) for c in checks.ALL) else f"near: {near}"
+            )
             raise ValueError(f"{role} has no check {pattern}; {elsewhere}. --list shows them all")
     return [c for c in checks.ALL if c.id in mine and any(fnmatchcase(c.id, p) for p in only)]
 
@@ -242,12 +257,26 @@ def parsed(argv):
     cut = argv.index("--") if "--" in argv else len(argv)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--role", choices=matrix.ROLES, help="what your peer claims to be")
-    parser.add_argument("--only", action="append", metavar="TEST_ID", help="only this check, or those of a pattern such as 'limits.*'. May be repeated")
-    parser.add_argument("--report", type=Path, metavar="FILE", help="write the report here; stdout then has only its summary and failures")
-    parser.add_argument("--relay", metavar="URL", help="meet your peer at this relay too. A peer in a browser has no other way")
+    parser.add_argument(
+        "--only",
+        action="append",
+        metavar="TEST_ID",
+        help="only this check, or those of a pattern such as 'limits.*'. May be repeated",
+    )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        metavar="FILE",
+        help="write the report here; stdout then has only its summary and failures",
+    )
+    parser.add_argument(
+        "--relay", metavar="URL", help="meet your peer at this relay too. A peer in a browser has no other way"
+    )
     parser.add_argument("--jobs", type=int, default=8, help="how many checks run at once (default 8)")
     parser.add_argument("--list", action="store_true", help="print the checks of the role as JSON, and run none")
-    parser.add_argument("--write-docs", action="store_true", help="write the table of the rules again from rules-v2.json")
+    parser.add_argument(
+        "--write-docs", action="store_true", help="write the table of the rules again from rules-v2.json"
+    )
     args, command = parser.parse_args(argv[:cut]), argv[cut + 1 :]
     if not args.write_docs and not args.role:
         parser.error("--role is missing")
@@ -257,7 +286,7 @@ def parsed(argv):
 
 
 def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[missing-union-attribute]
     args, command = parsed(sys.argv[1:])
     if args.write_docs:
         matrix.TABLE.write_text(matrix.table(), "utf-8", newline="\n")
@@ -267,7 +296,7 @@ def main() -> int:
             chosen = selection(args.role, args.only)
             print(json.dumps([{"test_id": c.id, "spec_section": c.section} for c in chosen], indent=1))
             return 0
-        report = asyncio.run(run(args, command))
+        report: dict = asyncio.run(run(args, command))
     except (ValueError, AdapterFailed, Unsupported) as e:
         print(json.dumps({"error": str(e)}))
         return 2

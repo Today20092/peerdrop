@@ -44,7 +44,10 @@ BROWSER_PEER = ["python", "interop/python/adapters/browser_peer.py", WEB]
 SOME = ["storage.*", "scenario.a_file_arrives", "scenario.a_file_is_sent", "scenario.received_is_not_called_saved"]
 SOME += ["scenario.a_declined_hello", "scenario.empty_files_and_folders_arrive", "scenario.transfers_run_side_by_side"]
 BROWSER = {
-    "browser-durable": (BROWSER_PEER, [*SOME, "recovery.*", "scenario.a_sender_cancels", "scenario.each_transfer_has_its_own_receipt"]),
+    "browser-durable": (
+        BROWSER_PEER,
+        [*SOME, "recovery.*", "scenario.a_sender_cancels", "scenario.each_transfer_has_its_own_receipt"],
+    ),
     "browser-handed_off": ([*BROWSER_PEER, "--downloads"], SOME),
 }
 # What must never be published: a path of this computer, an address, a token, a peer id.
@@ -73,7 +76,9 @@ def published(report, adapter, commit) -> dict:
     Draft202012Validator(REPORT).validate(report)
     text = json.dumps({**report, "kit": report["kit"] | {"contract_blake3": ""}})
     if found := PRIVATE.search(text):
-        raise ValueError(f"{role}: not published, as it holds {found[0]!r} at {text[max(0, found.start() - 80) :][:160]}")
+        raise ValueError(
+            f"{role}: not published, as it holds {found[0]!r} at {text[max(0, found.start() - 80) :][:160]}"
+        )
     return report
 
 
@@ -118,7 +123,11 @@ def results(reports) -> str:
                 f"| **{rule['status']}** | {passed} of {len(mine)} | {why} |"
             )
         if rows:
-            out += ["| Rule | What it says | Level | Result | Checks passed | Why |", "| --- | --- | --- | --- | --- | --- |", *rows]
+            out += [
+                "| Rule | What it says | Level | Result | Checks passed | Why |",
+                "| --- | --- | --- | --- | --- | --- |",
+                *rows,
+            ]
         if absent:
             out += [""] if rows else []
             out += ["It has no support for these optional capabilities, so their rules were not checked:", ""]
@@ -170,17 +179,27 @@ def make(out=OUT, browser=False):
     if changed := git("status", "--porcelain", "--", ".", ":!docs/protocol/compatibility"):
         sys.exit(f"commit first, so that the reports can name what they are about:\n{changed}")
     commit = git("rev-parse", "HEAD")
-    subprocess.run(["cargo", "build", "--locked", "-p", "peerdrop-cli", "--bins", "--example", "kit_vectors"], cwd=ROOT, check=True)
+    subprocess.run(
+        ["cargo", "build", "--locked", "-p", "peerdrop-cli", "--bins", "--example", "kit_vectors"], cwd=ROOT, check=True
+    )
     target = Path(ROOT, os.environ.get("CARGO_TARGET_DIR", "target"))
     program = (target / "debug" / Path(PROGRAM).name).with_suffix(".exe" if os.name == "nt" else "")
-    paths = {PROGRAM: program, VECTORS: program.parent / "examples" / ("kit_vectors" + program.suffix), WEB: target / "web"}
+    paths = {
+        PROGRAM: program,
+        VECTORS: program.parent / "examples" / ("kit_vectors" + program.suffix),
+        WEB: target / "web",
+    }
     # Half of the kit's own number, so that a busy computer does not look like a slow peer.
     runs = [(name, role, adapter, ["--jobs", "4"]) for name, (role, adapter) in REPORTS.items()]
     relay = None
     if browser:
         relay = subprocess.Popen([page(target), "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert relay.stdin and relay.stdout  # both are pipes
         there = ["--relay", relay.stdout.readline().strip(), "--jobs", "1"]
-        runs += [(name, "browser-peer", adapter, [*there, *(x for id in only for x in ("--only", id))]) for name, (adapter, only) in BROWSER.items()]
+        runs += [
+            (name, "browser-peer", adapter, [*there, *(x for id in only for x in ("--only", id))])
+            for name, (adapter, only) in BROWSER.items()
+        ]
     made = {}
     try:
         with tempfile.TemporaryDirectory() as work:
@@ -189,12 +208,14 @@ def make(out=OUT, browser=False):
                 file = Path(work, name)
                 command = [str(paths.get(part, part)) for part in adapter]
                 kit = [sys.executable, "interop/python/kit.py", "--role", role, *more, "--report", str(file)]
-                done = subprocess.run([*kit, "--", *command], cwd=ROOT, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True)
+                done = subprocess.run(
+                    [*kit, "--", *command], cwd=ROOT, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True
+                )
                 if not file.exists():
                     sys.exit(f"the kit could not run: {done.stdout}")
                 made[name] = published(json.loads(file.read_text("utf-8")), adapter, commit)
     finally:
-        if relay:
+        if relay and relay.stdin:
             relay.stdin.close()
             relay.wait()
     out.mkdir(parents=True, exist_ok=True)

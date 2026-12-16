@@ -155,7 +155,11 @@ class Paged:
         """The page to send after page `index`, when this came for it."""
         next_item = ack.get("next_item", 0)
         right = ack["type"] == "manifest_ack" and ack["page_index"] == index
-        if not right or not self._ends[index] <= next_item <= self._ends[-1] or (index and next_item != self._ends[index]):
+        if (
+            not right
+            or not self._ends[index] <= next_item <= self._ends[-1]
+            or (index and next_item != self._ends[index])
+        ):
             raise Malformed("not the acknowledgement of this page")
         return bisect_right(self._ends, next_item)
 
@@ -166,10 +170,7 @@ def answer(message, entries, delivery, snapshot, limits) -> list[dict]:
         return [message | {"items": entries}]
     pages = cut(entries, limits)
     head = message | {"delivery_id": delivery, "snapshot_blake3": snapshot}
-    return [
-        head | {"page_index": n, "total_pages": len(pages), "items": page}
-        for n, page in enumerate(pages)
-    ]
+    return [head | {"page_index": n, "total_pages": len(pages), "items": page} for n, page in enumerate(pages)]
 
 
 class Gathered:

@@ -48,10 +48,10 @@ class ItCanDoMore:
 
     def __enter__(self):
         self.ours = hello.ours
-        hello.ours = lambda *args, **kwargs: self.ours(*args, **kwargs) | RICH
+        hello.ours = lambda *args, **kwargs: self.ours(*args, **kwargs) | RICH  # ty: ignore[invalid-assignment]
 
     def __exit__(self, *_):
-        hello.ours = self.ours
+        hello.ours = self.ours  # ty: ignore[invalid-assignment]
 
 
 def ends(out):
@@ -75,6 +75,7 @@ class Person:
 
         await asyncio.to_thread(until, asked_or_over, "a question")
         if len(self.questions()) <= self.heard:
+            assert sending  # only it ends the wait without a question
             raise RuntimeError(f"it ended without a question: {sending.result()}")
         id = self.questions()[self.heard]["id"]
         self.heard += 1
@@ -316,7 +317,9 @@ async def the_peer_dials_own():
     run = await sent(True, live.WORK / "by-token-2.txt", link=secret_link)
     good = run.code == 0 and (into / "by-token-2.txt").read_text() == "from the peer"
     check("v2: peer -> own, a token opens its folder", good, run.text()[:200])
-    own.revoke(rules.token_id(rules.token_secret(rules.parse_link(secret_link.read_text()).token)))
+    secret = rules.parse_link(secret_link.read_text()).token
+    assert secret
+    own.revoke(rules.token_id(rules.token_secret(secret)))
     count = len(asked)
     run = send("--text", "late", link=secret_link)
     await asyncio.to_thread(run.wait)

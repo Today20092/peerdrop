@@ -25,9 +25,7 @@ def test_browser_evidence_is_scoped_and_uses_the_same_contract(mode):
     Draft202012Validator(REPORT).validate(report)
     assert report["role"] == "browser-peer" and report["peer"]["storage"] == mode
     assert report["verdict"] == "partial" and not report["rules"]
-    assert report["checks"] and all(
-        check["status"] == "pass" for check in report["checks"]
-    )
+    assert report["checks"] and all(check["status"] == "pass" for check in report["checks"])
     assert all(report["kit"] == native["kit"] for native in stored().values())
     report["kit"]["contract_blake3"] = ""
     assert not PRIVATE.search(json.dumps(report))
@@ -60,9 +58,7 @@ def test_a_failed_check_stays_without_what_the_peer_said():
     report, id = failing("at 203.0.113.7")
     made = published(report, ["adapter"], "0" * 40)
     check = next(c for c in made["checks"] if c["test_id"] == id)
-    assert check["status"] == "fail" and check["next_command"].endswith(
-        f"--only {id} -- adapter"
-    )
+    assert check["status"] == "fail" and check["next_command"].endswith(f"--only {id} -- adapter")
     assert not PRIVATE.search(json.dumps(check)) and "alice" not in json.dumps(check)
 
 

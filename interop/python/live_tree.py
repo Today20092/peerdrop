@@ -50,7 +50,7 @@ async def both():
         longest = max(longest, len(frame) - 4)
         return frame
 
-    frames.encode = measured
+    frames.encode = measured  # ty: ignore[invalid-assignment]
 
     into, home = live.WORK / "tree-exe-in", "tree-exe-r"
     serve = await asyncio.to_thread(exe_serves, home, "--inbox", into)

@@ -22,9 +22,11 @@ SENT = "kit"  # the id of a transfer that the kit gives none
 
 
 class Adapter:
+    peer: WebPeer  # from `open` on
+
     def __init__(self, site, downloads):
         self.site, self.downloads = site, downloads
-        self.peer, self.offers, self.tasks, self.shown = None, {}, set(), set()
+        self.offers, self.tasks, self.shown = {}, set(), set()
 
     async def describe(self):
         return {"name": "peerdrop-web", "version": "0.1.0", "storage": "handed_off" if self.downloads else "durable"}
@@ -128,7 +130,7 @@ class Adapter:
         raise Unsupported(f"the page does not show how it computes a `{kind}`")
 
     def crash(self):
-        if self.peer:
+        if hasattr(self, "peer"):
             self.peer.kill()
 
 
