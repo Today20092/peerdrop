@@ -98,11 +98,11 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `20f3546b9499`. Commit `2d4d6efe6853`, Windows 11, 2026-12-15.
+Kit 1.1.0, rules 2.0-draft.1, contract `135d60720544`. Commit `0e3906dc5f24`, Windows 11, 2026-12-16.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **incomplete** | 759 | 0 | 22 | 87 | 0 | 7 | 11 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **pass** | 779 | 0 | 2 | 92 | 0 | 2 | 11 |
 | [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 781 | 0 | 0 | 94 | 0 | 0 | 11 |
 | [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 1 | 83 | 40 | 1 | 12 | 5 |
 | [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 171 | 55 | 1 | 19 | 10 |
@@ -113,11 +113,6 @@ Kit 1.1.0, rules 2.0-draft.1, contract `20f3546b9499`. Commit `2d4d6efe6853`, Wi
 | --- | --- | --- | --- | --- | --- |
 | `hello.meeting` | In a meeting by code the initiator leaves its labels out too | optional | **unsupported** | 0 of 1 | `peerdrop send` has no meeting by code, so it always names itself |
 | `answer.some_items` | The person can take some items and leave others | optional | **unsupported** | 0 of 1 | `peerdrop approve` takes an offer as a whole |
-| `pause.items` | pause stops items and keeps what arrived. cancel can name items | optional, announced | **unsupported** | 27 of 28 | `peerdrop send` gives a digest only to a file that it sent before |
-| `ranges.bao` | Ranges of a file are checked against its digest before a byte is written | optional, announced | **unsupported** | 4 of 17 | `peerdrop send` gives a digest only to a file that it sent before |
-| `ranges.payload` | A range has the pre-order encoding with 16 KiB chunk groups, and ends where the range ends | optional, announced | **unsupported** | 9 of 14 | `peerdrop send` gives a digest only to a file that it sent before |
-| `recovery.forgotten` | A kept part is not used once its delivery is forgotten | optional | **unsupported** | 0 of 1 | the `peerdrop` command forgets a delivery only with time |
-| `delivery.check` | delivery_check is answered with the stored results, only for the peer that sent them | mandatory | **unsupported** | 5 of 6 | the `peerdrop` command forgets a delivery only with time |
 
 ### What peerdrop-py did not show
 

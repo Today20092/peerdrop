@@ -1,6 +1,6 @@
 {
  "report_version": 1,
- "verdict": "incomplete",
+ "verdict": "pass",
  "by_hand": [
   {
    "id": "route.fail_closed",
@@ -65,9 +65,9 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 759,
+  "pass": 779,
   "fail": 0,
-  "unsupported": 22
+  "unsupported": 2
  },
  "peer": {
   "name": "peerdrop",
@@ -93,18 +93,18 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "2d4d6efe6853c8967571ef24f464ba63cee9974d"
+  "commit": "0e3906dc5f241bd5e6abeaecfd9924a8c89ea3ac"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "20f3546b9499f08b6225c220e5718b8608e3486f18b9b25d51a367420e711ca5"
+  "contract_blake3": "135d60720544289ed4144ba0034ed2cc3783383ba100eb9f78378662e9fd328f"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-15T17:37:57Z"
+  "started": "2026-12-16T04:47:06Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -459,8 +459,7 @@
    "id": "pause.items",
    "spec_section": "§6.6",
    "level": "optional",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "cancel.sent",
@@ -564,15 +563,13 @@
    "id": "ranges.bao",
    "spec_section": "§7.4",
    "level": "optional",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "ranges.payload",
    "spec_section": "§7.5",
    "level": "optional",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "data.short_stream",
@@ -697,8 +694,7 @@
    "id": "recovery.forgotten",
    "spec_section": "§7.2",
    "level": "optional",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "recovery.remembers",
@@ -728,8 +724,7 @@
    "id": "delivery.check",
    "spec_section": "§9.5",
    "level": "mandatory",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "delivery.reuse",
@@ -779,130 +774,10 @@
    "reason": "`peerdrop approve` takes an offer as a whole"
   },
   {
-   "test_id": "scenario.a_part_of_a_forgotten_delivery_is_not_used",
-   "status": "unsupported",
-   "spec_section": "§7.2",
-   "reason": "the `peerdrop` command forgets a delivery only with time"
-  },
-  {
    "test_id": "scenario.a_meeting_shows_no_labels",
    "status": "unsupported",
    "spec_section": "§4.1",
    "reason": "`peerdrop send` has no meeting by code, so it always names itself"
-  },
-  {
-   "test_id": "scenario.a_file_is_sent_in_ranges",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.one_group_is_sent_again",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_file_with_a_digest_may_go_whole",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_file_that_changed_is_not_sent_in_ranges",
-   "status": "unsupported",
-   "spec_section": "§7.6",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.an_accept_of_ranges_past_the_end",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.an_accept_of_ranges_of_nothing",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.an_accept_of_ranges_over_each_other",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.an_accept_of_ranges_out_of_order",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_range_request_past_the_end",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_range_request_over_each_other",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_range_request_for_an_item_never_offered",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_range_request_for_another_transfer",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_range_request_for_a_file_that_goes_whole",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_range_request_before_the_answer",
-   "status": "unsupported",
-   "spec_section": "§7.4",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_range_file_that_went_out_in_another_order",
-   "status": "unsupported",
-   "spec_section": "§6.8",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_range_file_with_a_range_that_failed",
-   "status": "unsupported",
-   "spec_section": "§6.8",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_range_file_goes_on_in_a_retry",
-   "status": "unsupported",
-   "spec_section": "§6.8",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.ranges_asked_for_after_a_pause_are_not_sent",
-   "status": "unsupported",
-   "spec_section": "§6.6",
-   "reason": "`peerdrop send` gives a digest only to a file that it sent before"
-  },
-  {
-   "test_id": "scenario.a_forgotten_delivery_is_unknown",
-   "status": "unsupported",
-   "spec_section": "§9.5",
-   "reason": "the `peerdrop` command forgets a delivery only with time"
   },
   {
    "test_id": "scenario.a_file_arrives",
@@ -1146,6 +1021,11 @@
   },
   {
    "test_id": "scenario.a_part_of_another_delivery_is_not_used",
+   "status": "pass",
+   "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.a_part_of_a_forgotten_delivery_is_not_used",
    "status": "pass",
    "spec_section": "§7.2"
   },
@@ -1640,9 +1520,94 @@
    "spec_section": "§7.4"
   },
   {
+   "test_id": "scenario.a_file_is_sent_in_ranges",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.one_group_is_sent_again",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.a_file_with_a_digest_may_go_whole",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.a_file_that_changed_is_not_sent_in_ranges",
+   "status": "pass",
+   "spec_section": "§7.6"
+  },
+  {
+   "test_id": "scenario.an_accept_of_ranges_past_the_end",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.an_accept_of_ranges_of_nothing",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.an_accept_of_ranges_over_each_other",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.an_accept_of_ranges_out_of_order",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.a_range_request_past_the_end",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.a_range_request_over_each_other",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.a_range_request_for_an_item_never_offered",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.a_range_request_for_another_transfer",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.a_range_request_for_a_file_that_goes_whole",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
    "test_id": "scenario.a_range_request_nobody_agreed_on",
    "status": "pass",
    "spec_section": "§4.3"
+  },
+  {
+   "test_id": "scenario.a_range_request_before_the_answer",
+   "status": "pass",
+   "spec_section": "§7.4"
+  },
+  {
+   "test_id": "scenario.a_range_file_that_went_out_in_another_order",
+   "status": "pass",
+   "spec_section": "§6.8"
+  },
+  {
+   "test_id": "scenario.a_range_file_with_a_range_that_failed",
+   "status": "pass",
+   "spec_section": "§6.8"
+  },
+  {
+   "test_id": "scenario.a_range_file_goes_on_in_a_retry",
+   "status": "pass",
+   "spec_section": "§6.8"
   },
   {
    "test_id": "scenario.one_is_paused_one_cancelled_and_one_saved",
@@ -1793,6 +1758,11 @@
    "test_id": "scenario.a_file_in_ranges_is_cancelled",
    "status": "pass",
    "spec_section": "§6.7"
+  },
+  {
+   "test_id": "scenario.ranges_asked_for_after_a_pause_are_not_sent",
+   "status": "pass",
+   "spec_section": "§6.6"
   },
   {
    "test_id": "scenario.a_token_opens_its_folder",
@@ -2256,6 +2226,11 @@
   },
   {
    "test_id": "scenario.another_peer_learns_nothing",
+   "status": "pass",
+   "spec_section": "§9.5"
+  },
+  {
+   "test_id": "scenario.a_forgotten_delivery_is_unknown",
    "status": "pass",
    "spec_section": "§9.5"
   },
