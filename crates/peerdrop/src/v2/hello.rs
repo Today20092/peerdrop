@@ -9,6 +9,7 @@ use crate::token::random;
 use crate::wire::{DeviceKind, Profile, valid_digest};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Hello {
     pub protocol: u32,
     /// The four labels are for people, and prove nothing.

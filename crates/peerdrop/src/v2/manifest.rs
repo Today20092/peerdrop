@@ -14,6 +14,7 @@ use crate::wire::{DeclineReason, MAX_INTEGER, valid_digest};
 
 /// The whole of a paged offer, in its first page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Manifest {
     pub pages: u64,
     pub total_items: u64,

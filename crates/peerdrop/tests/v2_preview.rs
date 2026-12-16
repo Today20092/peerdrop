@@ -12,7 +12,7 @@ use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Policy, Token};
-use peerdrop::v2::preview::{Format, Picture, Shown, Wanted};
+use peerdrop::v2::preview::{Picture, Shown, Wanted};
 use peerdrop::v2::{Chosen, capability};
 use peerdrop::wire::{DeclineReason, Item, ItemKind};
 use peerdrop::{
@@ -190,12 +190,9 @@ async fn a_receiver_sees_previews_and_takes_only_what_it_chose() {
     let wanted = move |_: &[Item]| wanted.clone();
     let (previews, offered) = share.fetch(wanted, &["pics/cat.png", "notes/7.txt"]).await;
     assert_eq!(offered, NOTES + 7, "the whole share came, in pages");
-    let picture = |width, height| {
-        Ok(Picture {
-            format: Format::Png,
-            width,
-            height,
-        })
+    let picture = |width: u64, height: u64| {
+        let header = serde_json::json!({ "format": "png", "width": width, "height": height });
+        Ok::<Picture, DeclineReason>(serde_json::from_value(header).unwrap())
     };
     assert_eq!(
         shown(&previews),

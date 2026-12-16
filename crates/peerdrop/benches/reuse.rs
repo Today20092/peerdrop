@@ -21,8 +21,8 @@ use peerdrop::state::{Files, State};
 use peerdrop::v2::{self, Outboards};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
-    Accepted, Cancel, Events, Folder, FolderOptions, Host, Incoming, Node, NodeOptions,
-    ReceiveReport, SendOptions,
+    Accepted, Cancel, Folder, FolderOptions, Host, Incoming, Node, NodeOptions, ReceiveReport,
+    SendOptions,
 };
 
 const MIB: usize = 1 << 20;
@@ -52,14 +52,7 @@ impl Host for Takes {
         };
         let folder = Folder::open(&self.inbox, options).unwrap();
         let destination = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
-        Box::pin(async move {
-            Ok(Accepted {
-                items: None,
-                destination,
-                cancel: Cancel::never(),
-                events: Events::new(|_| {}),
-            })
-        })
+        Box::pin(async move { Ok(Accepted::new(destination, Cancel::never())) })
     }
     fn received(&self, _: ReceiveReport) {}
 }

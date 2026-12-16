@@ -141,16 +141,11 @@ async fn local_only_is_on_the_local_network_and_nowhere_else() {
         };
         assert!(private, "{at}");
     }
-    let link = Link {
-        peer: node.id(),
-        mode: Mode::Push,
-        relays: vec!["https://relay.example/".into()],
-        addrs: ["192.0.2.7:1", "100.64.0.1:1", "[fd7a:115c:a1e0::1]:1"]
-            .map(|addr| addr.parse::<SocketAddr>().unwrap())
-            .to_vec(),
-        hosts: Vec::new(),
-        token: None,
-    };
+    let mut link = Link::new(node.id(), Mode::Push);
+    link.relays = vec!["https://relay.example/".into()];
+    link.addrs = ["192.0.2.7:1", "100.64.0.1:1", "[fd7a:115c:a1e0::1]:1"]
+        .map(|addr| addr.parse::<SocketAddr>().unwrap())
+        .to_vec();
     let start = Instant::now();
     let failed = node.connect_v2(&link, SOON, None).await.err().unwrap();
     assert!(matches!(failed, Error::NoRoute(_)), "{failed}");
@@ -217,14 +212,8 @@ async fn local_only_closes_a_connection_with_a_path_outside_at_once() {
 #[tokio::test]
 async fn direct_only_says_why_it_found_no_way() {
     let node = node(RoutePolicy::DirectOnly).await;
-    let link = Link {
-        peer: common::node(None).await.id(),
-        mode: Mode::Push,
-        relays: Vec::new(),
-        addrs: vec!["192.0.2.7:1".parse().unwrap()],
-        hosts: Vec::new(),
-        token: None,
-    };
+    let mut link = Link::new(common::node(None).await.id(), Mode::Push);
+    link.addrs = vec!["192.0.2.7:1".parse().unwrap()];
     let failed = node.connect_v2(&link, Duration::from_secs(1), None).await;
     let failed = failed.err().unwrap().to_string();
     assert!(failed.contains("`direct_only` uses no relay"), "{failed}");

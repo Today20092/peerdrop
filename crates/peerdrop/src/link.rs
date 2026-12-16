@@ -20,6 +20,7 @@ pub enum Mode {
 
 /// `Debug` leaves the secret out; [`Link::expose`] writes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Link {
     /// The peer's id, as its transport spells it.
     pub peer: String,
@@ -32,6 +33,7 @@ pub struct Link {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum BadLink {
     #[error("that is not a PeerDrop link")]
     NotALink,
@@ -42,6 +44,18 @@ pub enum BadLink {
 }
 
 impl Link {
+    /// A link to `peer` with no hints and no token. Set those after, as needed.
+    pub fn new(peer: String, mode: Mode) -> Self {
+        Self {
+            peer,
+            mode,
+            relays: Vec::new(),
+            addrs: Vec::new(),
+            hosts: Vec::new(),
+            token: None,
+        }
+    }
+
     pub fn parse(text: &str) -> Result<Self, BadLink> {
         let (mut link, query) = Self::without_hints(text, VERSION)?;
         for pair in query.split('&').filter(|p| !p.is_empty()) {

@@ -124,6 +124,7 @@ pub(crate) async fn find_local_path(nearby: &mut watch::Receiver<bool>) -> bool 
 }
 
 /// A host's yes to an offer.
+#[non_exhaustive]
 pub struct Accepted {
     /// The ids to take; `None` takes every item.
     pub items: Option<Vec<String>>,
@@ -131,6 +132,19 @@ pub struct Accepted {
     /// Cancels the transfer from this side.
     pub cancel: Cancel,
     pub events: Events,
+}
+
+impl Accepted {
+    /// Takes every item into `destination`, with no events. Set `items` or
+    /// `events` after, as needed.
+    pub fn new(destination: Box<dyn Destination>, cancel: Cancel) -> Self {
+        Self {
+            items: None,
+            destination,
+            cancel,
+            events: Events::default(),
+        }
+    }
 }
 
 /// What an app decides. Everything else is the protocol's, and done here.

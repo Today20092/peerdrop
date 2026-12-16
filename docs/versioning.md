@@ -28,6 +28,12 @@ Before `1.0.0`, a change that can break your build raises the middle number, suc
 
 Cargo does not see a change in behaviour on the wire. The notes of a release must name each one.
 
+**New variants and fields may come in any release.** So that your app keeps building when they do:
+
+- A type marked `#[non_exhaustive]` may get a new variant or field. In a `match` on such an enum, keep a `_` arm. To make a `Link` or an `Accepted`, call `Link::new` or `Accepted::new`, then set the fields you need.
+- A settings type, such as `NodeOptions`, `SendOptions`, `FetchOptions` or `FolderOptions`, may get a new field with a default. Make it with `..Default::default()`, or set its fields on `Default::default()`. Do not list every field.
+- The types of version 1, in `peerdrop::wire`, do not change, as that version is frozen.
+
 ## The command and its JSON
 
 A script can rely on these:

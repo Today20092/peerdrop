@@ -98,6 +98,7 @@ impl Default for FetchOptions {
 
 /// What a receiver says about a delivery (§3.7).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Answer {
     Ended(Vec<ItemResult>),
     /// Still running: ask again later.
@@ -108,6 +109,7 @@ pub enum Answer {
 
 /// Who answered a probe.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Probed {
     pub profile: Profile,
     pub capabilities: Vec<String>,

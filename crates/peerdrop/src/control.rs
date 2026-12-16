@@ -22,6 +22,7 @@ pub(crate) const LAST_WORD: Duration = Duration::from_secs(15);
 
 /// Why a session ended early.
 #[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     #[error("the connection was lost: {0}")]
     Connection(String),
@@ -287,6 +288,7 @@ pub(crate) async fn unless<T>(
 
 /// What a transfer says while it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Event {
     /// The offer is with the other peer, whose person may have to answer.
     Offered,
@@ -310,6 +312,7 @@ pub enum Event {
 /// The way a connection's bytes take.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ActivePath {
     /// Straight to this address of the other peer, or of its router.
     Direct(std::net::SocketAddr),

@@ -261,6 +261,7 @@ impl From<Error> for Reply {
             Error::Protocol(_) | Error::Unexpected | Error::Unsupported(_) => {
                 Self::fail(Exit::Failed, "protocol", message)
             }
+            _ => Self::fail(Exit::Failed, "failed", message),
         }
     }
 }
@@ -329,6 +330,7 @@ pub fn send_end(end: SendEnd) -> (&'static str, Option<String>) {
         SendEnd::Failed(reason) => ("failed", Some(wire_name(reason))),
         SendEnd::Unconfirmed => ("unconfirmed", None),
         SendEnd::NotDelivered => ("not_delivered", None),
+        _ => ("unknown", None),
     }
 }
 

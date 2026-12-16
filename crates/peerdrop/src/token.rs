@@ -169,6 +169,7 @@ impl Grant {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Policy {
     /// A person still answers each time.
     #[default]
@@ -178,6 +179,7 @@ pub enum Policy {
 
 /// The issuer's record of a token.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Token {
     pub secret: Secret,
     pub grant: Grant,

@@ -116,6 +116,8 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
                 RoutePolicy::Auto => !network.local,
                 RoutePolicy::PrivateOnly => !network.relays.is_empty(),
                 RoutePolicy::DirectOnly | RoutePolicy::LocalOnly => false,
+                // A later policy: no relay unless the program learns of it.
+                _ => false,
             };
             net.insert("relay_wanted", relays.into());
             net.insert("relay_answers", (!link.relays.is_empty()).into());

@@ -14,6 +14,7 @@ use crate::wire::{MAX_INTEGER, valid_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Message {
     Probe,
     Profile(Profile),
@@ -48,6 +49,7 @@ pub enum Message {
 
 /// The receiver holds the first `next_item` items of a paged offer (§6.5).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ManifestAck {
     pub transfer_id: String,
     pub page_index: u64,
@@ -64,6 +66,7 @@ impl ManifestAck {
 
 /// The answer to a `probe`, of a peer that does not show itself (§10.2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Refused {
     #[serde(deserialize_with = "code")]
     pub reason: RefusedReason,
@@ -71,6 +74,7 @@ pub struct Refused {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RefusedReason {
     Busy,
     /// Also what a reason this version does not know reads as.

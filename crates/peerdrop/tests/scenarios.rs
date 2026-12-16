@@ -1229,6 +1229,7 @@ fn told(report: &SendReport) -> Value {
             SendEnd::Failed(reason) => {
                 format!("failed:{}", json!(reason).as_str().unwrap())
             }
+            end => panic!("a later end: {end:?}"),
         };
         (item.path.clone().unwrap(), end.into())
     });

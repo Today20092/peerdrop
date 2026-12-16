@@ -135,6 +135,7 @@ pub struct Outgoing {
 
 /// What a sender may say about one item (§3.2, "What a sender may claim").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SendEnd {
     /// Delivered: the receiver confirmed the save.
     Saved,
@@ -151,6 +152,7 @@ pub enum SendEnd {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Sent {
     pub id: String,
     /// The item's path, or `None` for a text.
@@ -160,6 +162,7 @@ pub struct Sent {
 
 /// How a send ended, item by item.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct SendReport {
     pub transfer_id: String,
     /// Keep it, and this peer's key, to ask or try again later (§3.7).

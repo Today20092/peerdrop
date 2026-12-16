@@ -16,6 +16,7 @@ use crate::state::{Result, State, lock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Trust {
     Paired,
     /// Unpaired. It is remembered, so that this peer stays out also where a

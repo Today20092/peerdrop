@@ -16,8 +16,8 @@ use peerdrop::link::Mode;
 use peerdrop::state::{Files, State};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
-    Accepted, Canceller, Destination, Events, Folder, FolderDelivery, FolderOptions, Host,
-    Incoming, ItemWriter, Node, NodeOptions, ReceiveReport, SourceReader, owner_only,
+    Accepted, Canceller, Destination, Folder, FolderDelivery, FolderOptions, Host, Incoming,
+    ItemWriter, Node, NodeOptions, ReceiveReport, SourceReader, owner_only,
 };
 use serde_json::Value;
 use servers::PrivateServers;
@@ -488,14 +488,7 @@ impl Host for Slow {
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
         let inner = self.inbox.delivery(&offer.peer, &offer.delivery_id);
         let destination = Box::new(SlowFolder(Arc::new(inner), self.go.subscribe()));
-        Box::pin(async move {
-            Ok(Accepted {
-                items: None,
-                destination,
-                cancel: Canceller::default().token(),
-                events: Events::default(),
-            })
-        })
+        Box::pin(async move { Ok(Accepted::new(destination, Canceller::default().token())) })
     }
 
     fn received(&self, _: ReceiveReport) {}

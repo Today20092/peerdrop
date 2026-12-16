@@ -20,8 +20,8 @@ use peerdrop::v2::capability::X_PAKE_PAIR;
 use peerdrop::v2::{self, Code, PairAs, PairBy, PairRequest, PairedPeer};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
-    Accepted, Cancel, Events, Folder, FolderOptions, Host, Incoming, Node, NodeOptions,
-    ReceiveReport, SendOptions,
+    Accepted, Cancel, Folder, FolderOptions, Host, Incoming, Node, NodeOptions, ReceiveReport,
+    SendOptions,
 };
 use serde_json::json;
 
@@ -58,12 +58,10 @@ impl Host for App {
         Box::pin(async move {
             offer.paired.ok_or(DeclineReason::Unauthorized)?;
             let folder = folder.map_err(|_| DeclineReason::StorageFull)?;
-            Ok(Accepted {
-                items: None,
-                destination: Box::new(folder.delivery(&offer.peer, &offer.delivery_id)),
-                cancel: Cancel::never(),
-                events: Events::default(),
-            })
+            Ok(Accepted::new(
+                Box::new(folder.delivery(&offer.peer, &offer.delivery_id)),
+                Cancel::never(),
+            ))
         })
     }
 

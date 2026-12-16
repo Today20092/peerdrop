@@ -156,14 +156,8 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
         .0
         .map(|time| now_ms() + time.as_millis() as u64);
     let serving = home.serving()?;
-    let mut link = Link {
-        peer: crate::peer_id(&home.key()?),
-        mode,
-        relays: Vec::new(),
-        addrs: Vec::new(),
-        hosts: Vec::new(),
-        token: Some(token.secret.clone()),
-    };
+    let mut link = Link::new(crate::peer_id(&home.key()?), mode);
+    link.token = Some(token.secret.clone());
     let running = serving.is_some();
     if let Some(serving) = serving {
         (link.relays, link.addrs) = (serving.relays, serving.addrs);

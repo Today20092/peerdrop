@@ -94,7 +94,8 @@ pub fn progress(tell: &Tell, delivery: &str) -> Events {
             Event::Resumed(bytes) => json!({ "resumed": bytes }),
             Event::Progress { done, total } => json!({ "done": done, "total": total }),
             Event::AllSent => json!({ "state": "all_sent" }),
-            Event::Path(_) => return,
+            // The path, and an event of a later library, are not the page's.
+            _ => return,
         };
         said["delivery"] = delivery.clone().into();
         tell.say("progress", said);
@@ -152,12 +153,10 @@ impl Host for WebHost {
             let items = wanted.ok_or(DeclineReason::UserDeclined)?;
             let cancel = canceller.token();
             lock(&running).insert(delivery.clone(), canceller);
-            Ok(Accepted {
-                items,
-                destination: to.delivery(&offer.peer, &delivery, cap),
-                cancel,
-                events,
-            })
+            let mut accepted = Accepted::new(to.delivery(&offer.peer, &delivery, cap), cancel);
+            accepted.items = items;
+            accepted.events = events;
+            Ok(accepted)
         })
     }
 

@@ -93,6 +93,7 @@ impl std::fmt::Debug for Code {
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
+#[non_exhaustive]
 pub enum CodeError {
     #[error("every slot for a code is taken; wait until one runs out")]
     NoSlot,

@@ -21,7 +21,7 @@ use peerdrop::link::Mode;
 use peerdrop::state::{Files, State};
 use peerdrop::wire::{DeclineReason, Item, ItemKind, Profile, Status};
 use peerdrop::{
-    Accepted, Cancel, Destination, Events, Folder, FolderOptions, Host, Incoming, Intent, Node,
+    Accepted, Cancel, Destination, Folder, FolderOptions, Host, Incoming, Intent, Node,
     NodeOptions, Outgoing, ReceiveReport, SendOptions, Source, SourceReader,
 };
 
@@ -82,14 +82,7 @@ impl Host for Takes {
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
         let folder = Folder::open(&self.inbox, FolderOptions::default()).unwrap();
         let destination = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
-        Box::pin(async move {
-            Ok(Accepted {
-                items: None,
-                destination,
-                cancel: Cancel::never(),
-                events: Events::new(|_| {}),
-            })
-        })
+        Box::pin(async move { Ok(Accepted::new(destination, Cancel::never())) })
     }
     fn received(&self, _: ReceiveReport) {}
 }

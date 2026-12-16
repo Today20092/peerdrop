@@ -10,6 +10,7 @@ use crate::control::{Error, Halt, Stop};
 use crate::wire::valid_id;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Pause {
     pub transfer_id: String,
     /// `None` is the whole transfer.
@@ -21,6 +22,7 @@ pub struct Pause {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum PauseReason {
     RoutePolicy,
     Backgrounded,

@@ -55,14 +55,7 @@ pub fn read_link(from: &str) -> Result<(Link, Option<Protocol>)> {
         return Ok((link, version));
     }
     if from.len() == 64 && from.bytes().all(|b| b.is_ascii_hexdigit()) {
-        let link = Link {
-            peer: from.to_ascii_lowercase(),
-            mode: peerdrop::link::Mode::Push,
-            relays: Vec::new(),
-            addrs: Vec::new(),
-            hosts: Vec::new(),
-            token: None,
-        };
+        let link = Link::new(from.to_ascii_lowercase(), peerdrop::link::Mode::Push);
         return Ok((link, None));
     }
     let mut text = String::new();

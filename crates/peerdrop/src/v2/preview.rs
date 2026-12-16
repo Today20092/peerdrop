@@ -30,6 +30,7 @@ static PREPARING: Semaphore = Semaphore::const_new(AT_ONCE);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Format {
     Jpeg,
     Png,
@@ -38,6 +39,7 @@ pub enum Format {
 
 /// What a header shows of a picture that passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Picture {
     pub format: Format,
     pub width: u64,
@@ -64,6 +66,7 @@ pub type Shown = Result<(Picture, Vec<u8>), DeclineReason>;
 
 /// Receiver to file sender: pictures of these items of the offer, please.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PreviewRequest {
     pub transfer_id: String,
     pub items: Vec<String>,
@@ -82,6 +85,7 @@ impl PreviewRequest {
 
 /// One answer to one id of a request: the picture, or why not.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PreviewData {
     pub transfer_id: String,
     pub item_id: String,

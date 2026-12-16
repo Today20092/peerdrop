@@ -22,6 +22,7 @@ const LOOK: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RoutePolicy {
     #[default]
     Auto,
@@ -155,6 +156,7 @@ pub enum Direct {
 
 /// What a policy permits, or two of them together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Permissions {
     pub public_lookup: Services,
     pub signaling_relay: Services,
@@ -164,6 +166,7 @@ pub struct Permissions {
 
 /// Where a path runs, as this peer judges it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PathKind {
     LanDirect,
     OtherDirect,

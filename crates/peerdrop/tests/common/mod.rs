@@ -19,9 +19,9 @@ use peerdrop::wire::{
     Profile,
 };
 use peerdrop::{
-    Accepted, Budget, Canceller, Destination, Error, Events, FetchOptions, Folder, FolderOptions,
-    Host, Incoming, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Session,
-    Source, SourceReader, from_paths, v2,
+    Accepted, Budget, Canceller, Destination, Error, FetchOptions, Folder, FolderOptions, Host,
+    Incoming, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Session, Source,
+    SourceReader, from_paths, v2,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -110,12 +110,9 @@ impl Host for TestHost {
         Box::pin(async move {
             let answer = *answer.wait_for(Option::is_some).await.unwrap();
             answer.unwrap()?;
-            Ok(Accepted {
-                items: takes,
-                destination,
-                cancel,
-                events: Events::default(),
-            })
+            let mut accepted = Accepted::new(destination, cancel);
+            accepted.items = takes;
+            Ok(accepted)
         })
     }
 
