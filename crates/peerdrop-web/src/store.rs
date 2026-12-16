@@ -8,6 +8,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
@@ -330,7 +331,11 @@ impl Delivery {
     }
 
     /// Saves a file, or forgets it.
-    async fn finish(&self, item: &Item, part: &Part, intent: Intent) -> ItemResult {
+    async fn finish(&self, item: &Item, part: &Batched, intent: Intent) -> ItemResult {
+        if let Err(error) = part.flush() {
+            self.forget(item).await;
+            return result(item, Err(error));
+        }
         let exact = self.shared.store.exact(&self.name(item));
         let recorded = exact.and_then(|name| {
             intent
@@ -340,7 +345,7 @@ impl Delivery {
         if let Err(error) = recorded {
             return result(item, Err(error));
         }
-        let result = result(item, self.save(item, Some(part)).await);
+        let result = result(item, self.save(item, Some(&part.part)).await);
         if !result.arrived() {
             self.forget(item).await;
         }
@@ -391,7 +396,7 @@ impl Destination for Kept {
             };
             let part = opening.await.map_err(|e: JsValue| reason(&e))?;
             let writer: Box<dyn ItemWriter> = Box::new(Writing {
-                part: Arc::new(part),
+                part: Batched::new(part, this.clone()),
                 at: offset,
                 item,
                 to: this,
@@ -418,7 +423,7 @@ impl Destination for Kept {
                 len,
                 outboard: tree.is_some(),
                 file: Arc::new(Parts(Arc::new(PartsOf {
-                    file,
+                    file: Batched::new(file, this.clone()),
                     tree: tokio::sync::Mutex::new(tree),
                     item,
                     to: this,
@@ -472,9 +477,96 @@ impl AsyncRead for Reading {
     }
 }
 
+/// Pieces arrive about as large as a packet, and each write is a call into the
+/// browser (51 200 of them for 64 MiB, measured), so neighbours go in together.
+const BATCH: usize = 256 * 1024;
+/// Request a write after this delay. A suspended worker can run the timer later.
+const BATCH_WAIT: Duration = Duration::from_millis(100);
+
+/// An unfinished file whose writes wait in memory until they make one long
+/// write. What waits is written before the file is read, saved or let go.
+struct Batched {
+    part: Lease,
+    to: Arc<Delivery>,
+    held: Mutex<Held>,
+}
+
+#[derive(Default)]
+struct Held {
+    /// Where `bytes` go.
+    at: u64,
+    bytes: Vec<u8>,
+    /// A timer will write them.
+    due: bool,
+}
+
+impl Batched {
+    fn new(part: Lease, to: Arc<Delivery>) -> Arc<Self> {
+        let held = Mutex::default();
+        Arc::new(Self { part, to, held })
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn write(self: &Arc<Self>, at: u64, bytes: &[u8]) -> Result<(), JsValue> {
+        let mut held = self.held();
+        if held.at + held.bytes.len() as u64 != at || held.bytes.len() + bytes.len() > BATCH {
+            self.out(&mut held)?;
+            held.at = at;
+        }
+        held.bytes.extend_from_slice(bytes);
+        if held.bytes.len() >= BATCH {
+            return self.out(&mut held);
+        }
+        if !held.due {
+            held.due = true;
+            let this = Arc::downgrade(self);
+            wasm_bindgen_futures::spawn_local(async move {
+                n0_future::time::sleep(BATCH_WAIT).await;
+                if let Some(this) = this.upgrade() {
+                    let mut held = this.held();
+                    held.due = false;
+                    // What fails stays, and the next write or flush says so.
+                    let _ = this.out(&mut held);
+                }
+            });
+        }
+        Ok(())
+    }
+
+    fn flush(&self) -> Result<(), JsValue> {
+        self.out(&mut self.held())
+    }
+
+    /// For a file that is thrown away.
+    fn drop_held(&self) {
+        self.held().bytes.clear();
+    }
+
+    fn out(&self, held: &mut Held) -> Result<(), JsValue> {
+        if held.bytes.is_empty() {
+            return Ok(());
+        }
+        let grew = grow(&self.part, held.at, &held.bytes)?;
+        held.at += held.bytes.len() as u64;
+        held.bytes.clear();
+        self.to.wrote(grew);
+        Ok(())
+    }
+}
+
+impl Drop for Batched {
+    fn drop(&mut self) {
+        // Kept for a resume. A browser that refuses it now loses only that.
+        let _ = self.flush();
+    }
+}
+
 /// A file that is written in order.
 struct Writing {
-    part: Arc<Lease>,
+    part: Arc<Batched>,
     at: u64,
     item: Item,
     to: Arc<Delivery>,
@@ -490,9 +582,7 @@ impl ItemWriter for Writing {
             if !known {
                 spend(&to.left, len).ok_or(FailReason::TooLarge)?;
             }
-            part.write(at as f64, &bytes).map_err(|e| reason(&e))?;
-            to.wrote(len);
-            Ok(())
+            part.write(at, &bytes).map_err(|e| reason(&e))
         })
     }
 
@@ -505,6 +595,7 @@ impl ItemWriter for Writing {
     }
 
     fn discard(self: Box<Self>) -> BoxFuture<()> {
+        self.part.drop_held();
         Box::pin(async move { self.to.forget(&self.item).await })
     }
 }
@@ -513,7 +604,7 @@ impl ItemWriter for Writing {
 struct Parts(Arc<PartsOf>);
 
 struct PartsOf {
-    file: Lease,
+    file: Arc<Batched>,
     /// Made with the first pair.
     tree: tokio::sync::Mutex<Option<Lease>>,
     item: Item,
@@ -530,7 +621,7 @@ fn grow(part: &Part, at: u64, bytes: &[u8]) -> Result<u64, JsValue> {
 
 impl PartsOf {
     async fn write(&self, at: u64, bytes: &[u8], pairs: &[Pair]) -> Result<(), JsValue> {
-        self.to.wrote(grow(&self.file, at, bytes)?);
+        self.file.write(at, bytes)?;
         if pairs.is_empty() {
             return Ok(());
         }
@@ -554,7 +645,10 @@ impl PartReader for Parts {
         let this = self.0.clone();
         Box::pin(async move {
             let read = match from {
-                Stored::File => this.file.read(at as f64, len),
+                Stored::File => this
+                    .file
+                    .flush()
+                    .and_then(|()| this.file.part.read(at as f64, len)),
                 Stored::Outboard => match &*this.tree.lock().await {
                     Some(tree) => tree.read(at as f64, len),
                     None => Ok(Vec::new()),
@@ -582,6 +676,7 @@ impl PartWriter for Parts {
 
     fn discard(self: Arc<Self>) -> BoxFuture<()> {
         let this = self.0.clone();
+        this.file.drop_held();
         Box::pin(async move { this.to.forget(&this.item).await })
     }
 }
