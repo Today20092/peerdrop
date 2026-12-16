@@ -418,9 +418,7 @@ impl Host for CliHost {
             // is not hashed by then goes whole.
             let until = tokio::time::Instant::now() + Duration::from_secs(60);
             if let Some(outboards) = &outboards {
-                for item in &mut items {
-                    let _ = tokio::time::timeout_at(until, outboards.digest(item)).await;
-                }
+                outboards.digest_until(&mut items, until, || false).await;
             }
             items
         })

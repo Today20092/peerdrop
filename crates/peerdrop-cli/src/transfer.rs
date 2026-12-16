@@ -31,6 +31,9 @@ use crate::trace::Trace;
 /// The time one connection gets to come about.
 pub const CONNECT: Duration = Duration::from_secs(30);
 
+/// The most time a retry spends on digests before it sends (audit ticket 4).
+const DIGEST_WITHIN: Duration = Duration::from_secs(2);
+
 pub const WRONG_CODE: &str =
     "that code is wrong, or it was used, tried too often or is over; ask for a new one";
 
@@ -832,10 +835,10 @@ async fn run_send(
             let mut items = items()?;
             if let Some(outboards) = &outboards {
                 // The receiver may have all of a file, or a part with damage.
-                // With the digest it asks only for what it lacks.
-                for item in &mut items {
-                    let _ = outboards.digest(item).await;
-                }
+                // With the digest it asks only for what it lacks. What is not
+                // ready in time goes on from the end of its part, as before.
+                let until = tokio::time::Instant::now() + DIGEST_WITHIN;
+                outboards.digest_until(&mut items, until, stopped).await;
             }
             Ok(send_once(home, &id, &peer, items, &mut doubt, &canceller, trying).await)
         })

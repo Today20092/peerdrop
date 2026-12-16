@@ -235,3 +235,20 @@ def test_an_experiment_is_checked_only_of_a_peer_that_implements_it(tmp_path):
     kit.about = {"storage": "durable"}
     got = asyncio.run(kit.check(ours[0]))
     assert got["status"] == "unsupported", got
+
+
+def test_the_cli_adapter_forgets_deliveries_and_keeps_tokens(tmp_path):
+    """Its `forget` does what the command does to an old delivery, and leaves the rest of the home."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("peerdrop_cli", HERE.parent / "adapters/peerdrop_cli.py")
+    adapter = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(adapter)
+    state = tmp_path / "state"
+    state.mkdir()
+    gone = ["got-1.json", "gave-2.json", "will-got-1.json"]
+    kept = ["token-3.json", "use-4-got-1.json", "holder-5.json", "page-6.json"]
+    for name in gone + kept:
+        (state / name).write_text("")
+    adapter.forget(tmp_path)
+    assert sorted(p.name for p in state.iterdir()) == sorted(kept)

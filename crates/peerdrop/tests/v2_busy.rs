@@ -259,6 +259,7 @@ async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
     });
     let bytes = noise(LIMIT);
     writer.write_all(&bytes[..LIMIT / 2]).await.unwrap();
+    let idle = std::time::Instant::now();
     let inbox = host.inbox.clone();
     until("a part of it is on the drive", || {
         !partials(&inbox).is_empty()
@@ -284,7 +285,11 @@ async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
     })
     .await;
     assert_eq!(asked(), 1 + QUESTIONS, "nobody else was asked");
-    writer.write_all(&bytes[LIMIT / 2..]).await.unwrap();
+    if let Err(error) = writer.write_all(&bytes[LIMIT / 2..]).await {
+        // How the receiver ended it reaches the sender's report.
+        let report = tokio::time::timeout(SOON, taken).await;
+        panic!("{error} after {:?} idle; {report:?}", idle.elapsed());
+    }
     drop(writer);
     let taken = tokio::time::timeout(SOON, taken).await.unwrap().unwrap();
     assert!(taken.unwrap().arrived());

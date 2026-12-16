@@ -113,20 +113,32 @@ def rust(args):
     # The receiver gives up on a silent sender after 60 s; 8 s proves the same in less time (debug builds only).
     quick = {} if args.real_timeouts else {"PEERDROP_TEST_SILENCE": "8"}
     nextest = ["nextest", "run", "--locked", "--workspace", "--no-fail-fast"]
-    ok = cargo("rust tests", *nextest, *(["-E", f"not {MULTICAST}"] if NEEDS_ROOT else []), env=quick)
+    # Busy receivers hold a file half sent while rejecting other offers. On a
+    # loaded host this can outlast the quick silence timer. Keep the full deadline.
+    excluded = [MULTICAST] if NEEDS_ROOT else []
+    if quick:
+        excluded.append("binary(=v2_busy)")
+    filters = ["-E", f"not ({' | '.join(excluded)})"] if excluded else []
+    ok = cargo("rust tests", *nextest, *filters, env=quick)
+    if quick:
+        ok &= cargo("busy receivers", *nextest, "-E", "binary(=v2_busy)", env={"PEERDROP_TEST_SILENCE": "60"})
     if NEEDS_ROOT:
         runner = f"CARGO_TARGET_{platform.machine().replace('arm64', 'aarch64').upper()}_APPLE_DARWIN_RUNNER"
         ok &= cargo("rust multicast test", *nextest, "-E", MULTICAST, env=quick | {runner: "sudo -n -E"})
     # nextest cannot run the benchmarks, which have no test harness.
     ok &= cargo("benchmarks", "test", "--locked", "-p", "peerdrop", "--bench", "recovery", "--bench", "paging", "--bench", "ttfb", "--bench", "soak", "--bench", "many", "--bench", "compress")
-    if not args.no_live and cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share"):
-        target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
-        peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
-        python = ["python"]
-        if NEEDS_ROOT:
-            python = ["sudo", "-n", str(PYTHON / ".venv" / "bin" / "python")]
-        ok &= step("live", "uv", "run", "--frozen", *python, "live_v2.py", "--peer", str(peer), cwd=PYTHON)
-    return ok and (args.no_live or peer.exists())
+    if args.no_live:
+        return ok
+    # A failed build is already printed as FAIL; the live exchange needs both.
+    if not (cargo("build cli", "build", "--locked", "-p", "peerdrop-cli") and cargo("build examples", "build", "--locked", "-p", "peerdrop", "--example", "pair", "--example", "share")):
+        return False
+    target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
+    peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
+    python = ["python"]
+    if NEEDS_ROOT:
+        python = ["sudo", "-n", str(PYTHON / ".venv" / "bin" / "python")]
+    ok &= step("live", "uv", "run", "--frozen", *python, "live_v2.py", "--peer", str(peer), cwd=PYTHON)
+    return ok and peer.exists()
 
 
 def main():

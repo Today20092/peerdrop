@@ -1,5 +1,5 @@
 {
- "about": "The experiments x-exec-mode and x-symlink (\u00a711.4), off unless a person turns them on. `targets` are [path, x-target] of a link: `fine` ones a receiver makes, `refused` ones it leaves out as `skipped`, each with the rule it breaks, with `max_path_bytes` 1024. `.peerdrop-partial` is the place of partial files of both reference peers. `chains` are offers of several links, with the paths that are refused. `malformed_items` are malformed even with both capabilities negotiated, and `well_formed_items` are not. `exec` gives a file mode as sent, as octal, and the mode it gets with the execute bit.",
+ "about": "The experiments x-exec-mode and x-symlink (\u00a711.4), off unless a person turns them on. `targets` are [path, x-target] of a link: `fine` ones a receiver makes, `refused` ones it leaves out as `skipped`, each with the rule it breaks, with `max_path_bytes` 1024. `.peerdrop-partial` is the place of partial files of both reference peers. `chains` are offers of several links, with the paths that are refused. `malformed_items` are malformed even with both capabilities negotiated, and `well_formed_items` are not. `offers` hold a file beside a link: a `malformed` offer is refused whole, and a `well_formed` one leaves out only the ids in `skipped`. `exec` gives a file mode as sent, as octal, and the mode it gets with the execute bit.",
  "targets": {
   "fine": [
    [
@@ -44,11 +44,6 @@
    ]
   ],
   "refused": [
-   [
-    "a/l",
-    "",
-    1
-   ],
    [
     "a/l",
     "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxyy",
@@ -306,6 +301,15 @@
    }
   },
   {
+   "name": "a link whose x-target is empty",
+   "item": {
+    "id": "1",
+    "kind": "x-symlink",
+    "path": "a/l",
+    "x-target": ""
+   }
+  },
+  {
    "name": "x-target of 4,097 characters",
    "item": {
     "id": "1",
@@ -344,6 +348,57 @@
    }
   }
  ],
+ "offers": {
+  "malformed": [
+   {
+    "name": "a file beside a link whose x-target is empty",
+    "offer": {
+     "type": "offer",
+     "transfer_id": "t",
+     "items": [
+      {
+       "id": "1",
+       "kind": "file",
+       "path": "a/f",
+       "size": 1
+      },
+      {
+       "id": "2",
+       "kind": "x-symlink",
+       "path": "a/l",
+       "x-target": ""
+      }
+     ]
+    }
+   }
+  ],
+  "well_formed": [
+   {
+    "name": "a file beside a link whose x-target is refused",
+    "offer": {
+     "type": "offer",
+     "transfer_id": "t",
+     "items": [
+      {
+       "id": "1",
+       "kind": "file",
+       "path": "a/f",
+       "size": 1
+      },
+      {
+       "id": "2",
+       "kind": "x-symlink",
+       "path": "a/l",
+       "x-target": "/etc/passwd"
+      }
+     ]
+    },
+    "skipped": [
+     "2"
+    ]
+   }
+  ]
+ },
  "exec": [
   [
    "644",

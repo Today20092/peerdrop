@@ -7,7 +7,7 @@ What [version 2](peerdrop-v2.md) promises for `local_only`, which tests check ea
 
 `python scripts/check.py` runs every test below, and CI runs it on `ubuntu-latest`, `windows-latest` and `macos-latest` ([`check.yml`](../../.github/workflows/check.yml)). On macOS under CI, the mDNS tests run as root, because GitHub's runner does not let other programs use multicast (see `NEEDS_ROOT` in [`check.py`](../../scripts/check.py)). No test is limited to one platform.
 
-A CI runner has one network, no VPN and no second device. So the tests use loopback in place of the network. A debug build reads its networks from the file in `PEERDROP_TEST_NETWORKS`, so a test can move one program to another network. The shell scripts in [`scripts/`](../../scripts/) check the same on the wire, with real network namespaces, a router and a VPN. They need Linux and root, and run by hand, not in CI.
+A CI runner has one network, no VPN and no second device. So the tests use loopback in place of the network. A debug build reads its networks from the file in `PEERDROP_TEST_NETWORKS`, so a test can move one program to another network. The shell scripts in [`scripts/`](../../scripts/) check the same on the wire, with real network namespaces, a router and a VPN. They need Linux and root, and run by hand, not in CI. On a real machine with two interfaces, [`local-only-trial.py`](../../scripts/local-only-trial.py) records a network change on Linux or macOS ([Physical trials](#physical-trials-of-a-network-change)).
 
 ## Promises and their tests
 
@@ -36,12 +36,58 @@ Rust tests are in `crates/peerdrop/tests/` unless a path is given. `cli.rs` is `
 - **mDNS** (§10.2). The SDK's mDNS ([`vendor/swarm-discovery`](../../vendor/swarm-discovery/)) sends on the interface that the system chooses for multicast, one only. Where a VPN takes all traffic, that may be the VPN. Nothing in PeerDrop checks it. A device with two local networks is seen on one only.
 - **Interface kinds** (§9.1). The SDK counts a point-to-point, PPP, SLIP or tunnel interface as a VPN, and on Windows also one of type "proprietary virtual". A VPN that looks like a network card (TAP, ZeroTier) counts as local, on every platform. Each system reports interfaces in its own way, and no test sees a real VPN.
 
+## Physical trials of a network change
+
+A real machine with two network interfaces shows what loopback and namespaces cannot: what the system itself does with a socket when its network goes away. [`scripts/local-only-trial.py`](../../scripts/local-only-trial.py) records one such trial on Linux or macOS. It only reads. It writes the OS build, the route to the peer before and after, each interface's addresses, and each interface's state and byte counters ten times a second, to a JSON file. It captures no packet and changes no setting. It keeps the transfer's exit code, `reason` and `path`, and none of its arguments or other output, which may hold a token. The record holds the machine's local addresses: read it before you publish it.
+
+### Status
+
+| Platform | Leave the network (A) | Leave by a VPN that leads back (B) | Record |
+| --- | --- | --- | --- |
+| Linux | **unverified**: no physical trial recorded | **unverified**: no physical trial recorded | none |
+| macOS | **unverified**: no physical trial recorded | **unverified**, and expected to leak about 100 ms of packets (see [What differs by platform](#what-differs-by-platform)) | none |
+
+A counter record alone cannot verify a cell. On dedicated test machines, collect a synchronized, receiver-filtered capture on both interfaces covering the entire transfer and switch. Record the OS build, revision, policy, switch time, transfer result, hash check and packet counts for each interface. Keep raw captures private. Verify that the transfer was active before the switch and no PeerDrop packet used the disallowed interface. Retain the platform limits until this evidence is reviewed.
+
+### Set up
+
+- **Sender:** the Linux or macOS machine under test, with two interfaces. The *allowed* one is on the receiver's network, such as Ethernet `eth0` or `en0`. The *other* one is on a different network that cannot reach the receiver, such as Wi-Fi `wlan0` or `en1` on a phone hotspot. For B the other one is a VPN (`tun0`, `wg0`, `utun4`) whose server routes back to the receiver's network.
+- **Receiver:** a second device on the allowed network, which runs `peerdrop serve --route-policy local_only` and approves the offer.
+- **The same build on both**, of the revision under test: `cargo build --release -p peerdrop-cli`.
+- **A quiet sender:** close other programs that use the network. The script subtracts the background it measures first, and allows `--slack` bytes (64 KiB) above it.
+- A file large enough to take 20 seconds or more, so the change falls in the middle.
+
+### Run
+
+On the sender, for each of A and B (`ip -br link` or `ifconfig -l` names the interfaces):
+
+```sh
+python3 scripts/local-only-trial.py --peer RECEIVER_IP --allowed en0 --other en1 --other utun4 \
+    --out docs/protocol/local-only-trials/macos-14.5-B.json -- \
+    target/release/peerdrop send big --to b.link --protocol 2 --route-policy local_only --attempts 1
+```
+
+When it says *transfer started*, take the allowed interface away: unplug the cable, or turn the adapter off in the system settings. Leave the other one up. Then run `peerdrop retry` with the allowed interface back, and check that the file arrives once, with its hash.
+
+### What a verdict shows
+
+| Verdict | Meaning |
+| --- | --- |
+| `quiet_stop` | The allowed interface went down, the transfer ended with `no_route`, and the other interfaces sent no more than background and slack. |
+| `quiet_completion` | The allowed interface went down, the command exited successfully, and the other interfaces sent no more than background and slack. |
+| `above_baseline` | The other interfaces sent more than background and slack after the change. This includes unrelated traffic. |
+| `no_switch` | The allowed interface was never seen down. Repeat. |
+| `inconclusive` | A counter was missing, or the transfer ended another way. Repeat. |
+
+These are screening results only. A quiet result means traffic stayed within an estimated background rate plus the configured allowance. Neither the source of those bytes nor the path of a completed transfer can be inferred from counters.
+
 ## What stays unproven
 
+- Strict confinement during a physical network change on Linux and macOS: no [physical trial](#physical-trials-of-a-network-change) is recorded.
 - Everything on the wire for macOS and Windows: that no packet leaves the network, and that a stranger gets no packet back. Only the Linux scripts capture packets, and they run by hand.
 - That no router is asked to map a port, on any platform. Only the code says so; no capture looks for UPnP, NAT-PMP or PCP.
 - That real VPN interfaces, as each system reports them, are left out. The unit tests feed addresses and interface kinds by hand.
-- Two real devices on a real LAN, Wi-Fi changes, and a VPN that comes up or goes down. Loopback and the `PEERDROP_TEST_NETWORKS` file stand in for them.
+- Two real devices on a real LAN, Wi-Fi changes, and a VPN that comes up or goes down. The trial procedure is written; no run is recorded. Loopback and the `PEERDROP_TEST_NETWORKS` file stand in for them.
 - That Linux sockets are actually kept to their interface: the code refuses to start if it cannot set the options, but no test reads them back or captures a packet in CI.
 - Where mDNS packets go on a device whose default route is a VPN.
 - The Python peer: it refuses `local_only`, so it promises none of the above.

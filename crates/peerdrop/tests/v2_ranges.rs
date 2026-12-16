@@ -289,7 +289,7 @@ async fn outboards_that_were_dropped_are_made_again() {
     let mut items = v2::from_paths(&[path("one"), path("other")]).unwrap().items;
     for item in &mut items {
         assert!(outboards.digest(item).await.unwrap());
-        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 1);
+        assert_eq!(outboard_files(&cache).count(), 1);
     }
     let digest = |bytes: &[u8]| Some(blake3::hash(bytes).to_hex().to_string());
     assert_eq!(items[0].item.blake3, digest(&one));
@@ -300,9 +300,16 @@ async fn outboards_that_were_dropped_are_made_again() {
     let report = give(&node(None).await, &link, items).await;
     assert!(report.arrived(), "{report:?}");
     assert!(receiver.files() == [("one".to_owned(), one), ("other".to_owned(), other)]);
-    let kept = std::fs::read_dir(&cache).unwrap().flatten();
+    let kept = outboard_files(&cache);
     let kept: u64 = kept.map(|entry| entry.metadata().unwrap().len()).sum();
     assert!(kept <= limit, "{kept}");
+}
+
+fn outboard_files(dir: &std::path::Path) -> impl Iterator<Item = std::fs::DirEntry> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| entry.file_name() != ".writer")
 }
 
 #[tokio::test]
@@ -315,7 +322,30 @@ async fn a_full_disk_keeps_no_outboards() {
     let mut items = v2::from_paths(&[path]).unwrap().items;
     assert!(!full.digest(&mut items[0]).await.unwrap());
     assert_eq!(items[0].item.blake3, None);
+    assert_eq!(outboard_files(&cache).count(), 0);
+}
+
+/// Files that the time for digests did not reach go whole, and arrive.
+#[tokio::test]
+async fn files_without_time_for_their_digest_go_whole() {
+    let home = tempfile::tempdir().unwrap();
+    let path = |name: &str| home.path().join(name);
+    let (one, other) = (noise(MIB), noise(2 * MIB));
+    std::fs::write(path("one"), &one).unwrap();
+    std::fs::write(path("other"), &other).unwrap();
+    let cache = path("cache");
+    let outboards = Outboards::open(&cache, 1 << 30).unwrap();
+    let mut items = v2::from_paths(&[path("one"), path("other")]).unwrap().items;
+    let over = tokio::time::Instant::now();
+    assert_eq!(outboards.digest_until(&mut items, over, || false).await, 0);
+    assert!(items.iter().all(|item| item.item.blake3.is_none()));
     assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0);
+
+    let receiver = Receiver::start(true).await;
+    let link = receiver.link(Mode::Push, None).await;
+    let report = give(&node(None).await, &link, items).await;
+    assert!(report.arrived(), "{report:?}");
+    assert!(receiver.files() == [("one".to_owned(), one), ("other".to_owned(), other)]);
 }
 
 /// An edit that keeps the length and the time of a file fits no outboard: the

@@ -157,6 +157,7 @@ impl Node {
                 relays,
                 dns: private.has_dns(),
                 compress: options.compress && cfg!(not(target_family = "wasm")),
+                strays: route::Strays::default(),
             },
         })
     }
@@ -419,6 +420,7 @@ impl Node {
         tokio::spawn(async move {
             while let Some(conn) = conn.upgrade() {
                 if route::runs_on(&conn, &ours, |path| path != v2::PathKind::LanDirect) {
+                    ours.strays.mark(&conn);
                     return conn.close(v2::Close::Done.into(), b"");
                 }
                 drop(conn);

@@ -586,6 +586,23 @@ fn items_of_the_metadata_experiments() {
     for case in list(&all, "well_formed_items") {
         assert!(offer(&case["item"]).is_ok(), "{}", text(case, "name"));
     }
+    let offers = &all["offers"];
+    for case in list(offers, "malformed") {
+        let read = Message::parse(case["offer"].to_string().as_bytes());
+        assert_eq!(read, Err(WireError::Malformed), "{}", text(case, "name"));
+    }
+    for case in list(offers, "well_formed") {
+        let Ok(Message::Offer(read)) = Message::parse(case["offer"].to_string().as_bytes()) else {
+            panic!("{}", text(case, "name"));
+        };
+        let skipped: Vec<_> = read
+            .items
+            .iter()
+            .filter(|item| !item.acceptable(&Limits::OURS))
+            .map(|item| item.id.as_str())
+            .collect();
+        assert_eq!(json!(skipped), case["skipped"], "{}", text(case, "name"));
+    }
     let link = json!({"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"});
     let exec = json!({"id": "2", "kind": "file", "path": "a/f", "x-exec": true});
     for (item, capability) in [
