@@ -93,9 +93,19 @@ def text(length):
 @pytest.mark.parametrize("on", [(True, True), (True, False), (False, True)])
 def test_files_arrive_whole(tmp_path, monkeypatch, on):
     """Packed only when both list it; whole either way."""
-    files = {"log.txt": text(3 << 20), "noise.bin": os.urandom(1 << 20), "packed.zip": text(1 << 20), "empty.txt": b"", "tiny.txt": b"hi"}
+    files = {
+        "log.txt": text(3 << 20),
+        "noise.bin": os.urandom(1 << 20),
+        "packed.zip": text(1 << 20),
+        "empty.txt": b"",
+        "tiny.txt": b"hi",
+    }
     packs = []
-    monkeypatch.setattr(packed.Pack, "__init__", lambda self, length, init=packed.Pack.__init__: (packs.append(length), init(self, length))[1])
+    monkeypatch.setattr(
+        packed.Pack,
+        "__init__",
+        lambda self, length, init=packed.Pack.__init__: (packs.append(length), init(self, length))[1],
+    )
 
     async def go():
         async with Devices(tmp_path) as d:
@@ -147,7 +157,11 @@ def test_packed_streams_through_the_receiver(tmp_path, monkeypatch):
             d.a.compress = False
             with monkeypatch.context() as m:
                 # The sender packs as if both had listed it.
-                m.setattr(send, "capability", SimpleNamespace(**(vars(capability) | {"X_COMPRESS_ZSTD": capability.ours()[0]})))
+                m.setattr(
+                    send,
+                    "capability",
+                    SimpleNamespace(**(vars(capability) | {"X_COMPRESS_ZSTD": capability.ours()[0]})),
+                )
                 out = await send.push(d.b, d.link, [path], delivery="unlisted")
             assert out["items"][0]["status"] != "saved"
             assert not (inbox / "log.txt").exists()

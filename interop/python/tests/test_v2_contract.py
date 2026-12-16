@@ -157,7 +157,9 @@ def broken_rule(message, offer=None):
             size = source.get("size") if source["kind"] == "file" else None
             if item.get("offset") and (size is None or source.get("seekable") is False or item["offset"] > size):
                 return "offset"
-            if item.get("ranges") and (size is None or not source.get("blake3") or not ranges_fit(item["ranges"], size)):
+            if item.get("ranges") and (
+                size is None or not source.get("blake3") or not ranges_fit(item["ranges"], size)
+            ):
                 return "ranges"
     return None
 
@@ -209,7 +211,15 @@ def test_every_code_has_a_vector():
         if kind == "delivery_status":
             note("state", message["state"])
     assert seen["type"] == set(SCHEMA["properties"]["type"]["enum"])
-    for name in ("core_capability", "route_policy", "decline_reason", "cancel_reason", "pause_reason", "refused_reason", "failure_reason"):
+    for name in (
+        "core_capability",
+        "route_policy",
+        "decline_reason",
+        "cancel_reason",
+        "pause_reason",
+        "refused_reason",
+        "failure_reason",
+    ):
         assert codes(name) <= seen[name], name
     assert set(DEFS["result_item"]["properties"]["status"]["anyOf"][0]["enum"]) <= seen["complete"]
     assert "unknown" in seen["delivery_status"]
@@ -233,7 +243,9 @@ def test_spec_names_everything():
             names[name] = codes(name)
     for message in DEFS.values():
         names.setdefault("field", set()).update(message.get("properties", {}))
-    missing = {f"{group}: {n}" for group, all_ in names.items() for n in all_ if f"`{n}" not in SPEC and f'"{n}"' not in SPEC}
+    missing = {
+        f"{group}: {n}" for group, all_ in names.items() for n in all_ if f"`{n}" not in SPEC and f'"{n}"' not in SPEC
+    }
     assert not missing
 
 
@@ -241,15 +253,39 @@ def test_spec_stands_alone():
     """No link to v1, and every section it points to exists."""
     assert "peerdrop-v1" not in SPEC
     headings = set(re.findall(r"^#+ ([\d.]+?)\.? ", SPEC, re.M))
-    vectors = "".join(p.read_text("utf-8") for p in FOLDER.glob("*-v2.json")) + (FOLDER / "generate_v2.py").read_text("utf-8")
-    cited = re.findall(r"§(\d+(?:\.\d+)?)", SPEC.replace("RFC 9382 §", "").replace("RFC 8252 §", "") + json.dumps(SCHEMA, ensure_ascii=False) + vectors.replace("\\u00a7", "§"))
+    vectors = "".join(p.read_text("utf-8") for p in FOLDER.glob("*-v2.json")) + (FOLDER / "generate_v2.py").read_text(
+        "utf-8"
+    )
+    cited = re.findall(
+        r"§(\d+(?:\.\d+)?)",
+        SPEC.replace("RFC 9382 §", "").replace("RFC 8252 §", "")
+        + json.dumps(SCHEMA, ensure_ascii=False)
+        + vectors.replace("\\u00a7", "§"),
+    )
     assert set(cited) <= headings
 
 
 def test_experiments_stay_out():
-    assert codes("core_capability") == {"multi_transfer", "pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery"}
+    assert codes("core_capability") == {
+        "multi_transfer",
+        "pause",
+        "bao_ranges",
+        "paged_manifest",
+        "token",
+        "fetch",
+        "delivery",
+    }
     names = set(SCHEMA["properties"]["type"]["enum"]).union(*(d.get("properties", {}) for d in DEFS.values()))
-    gone = {"text", "resume", "pause_item", "cancel_item", "parallel_ranges", "parent_delivery_id", "default_status", "disposition"}
+    gone = {
+        "text",
+        "resume",
+        "pause_item",
+        "cancel_item",
+        "parallel_ranges",
+        "parent_delivery_id",
+        "default_status",
+        "disposition",
+    }
     assert not {n for n in names if n.startswith("x-")} | (names & gone)
 
 
@@ -262,7 +298,11 @@ def test_limits_table():
     for name, row in LIMITS["table"].items():
         node = schema["properties"][name]
         node = node["anyOf"][0] if row["optional"] else node
-        assert (node["minimum"], node["maximum"], name not in schema["required"]) == (row["floor"], row["ceiling"], row["optional"])
+        assert (node["minimum"], node["maximum"], name not in schema["required"]) == (
+            row["floor"],
+            row["ceiling"],
+            row["optional"],
+        )
         ceiling = "2^53 - 1" if row["ceiling"] == 2**53 - 1 else f"{row['ceiling']:,}"
         assert re.search(rf"\| `{name}` +\| [^|]+\| {row['floor']:,} +\| {re.escape(ceiling)} +\|", SPEC), name
 
@@ -297,13 +337,18 @@ def test_routes():
     letters = {"lan_direct": "L", "other_direct": "D", "private_relay": "p", "public_relay": "P"}
     for case in ROUTES["pairs"]:
         wanted = SESSIONS[tuple(sorted((case["one"], case["other"])))]
-        assert "/".join("".join(v for k, v in letters.items() if case[on][k]) for on in ("control_on", "payload_on")) == wanted
+        assert (
+            "/".join("".join(v for k, v in letters.items() if case[on][k]) for on in ("control_on", "payload_on"))
+            == wanted
+        )
     assert all(f"`{a}` | `{b}`" in SPEC for a, b in SESSIONS)
 
 
 @pytest.mark.parametrize("case", PRINTS["cases"], ids=lambda c: c["fingerprint"])
 def test_fingerprints(case):
-    data = blake3(b"peerdrop/fingerprint/v2\0" + bytes.fromhex(case["peer_id"])).digest(length=len(case["stream_hex"]) // 2)
+    data = blake3(b"peerdrop/fingerprint/v2\0" + bytes.fromhex(case["peer_id"])).digest(
+        length=len(case["stream_hex"]) // 2
+    )
     assert data.hex() == case["stream_hex"]
     words = [int.from_bytes(data[i : i + 4], "big") for i in range(0, len(data), 4)]
     assert [i for i, w in enumerate(words) if w >= 4_294_960_000] == case["rejected"]
@@ -339,7 +384,12 @@ def take(offers):
         if any(kinds.get("/".join(parts[:n])) == "file" for n in range(1, len(parts))):
             return "a file in the place of a folder"
     digest = blake3(b"peerdrop/snapshot/v2\0" + len(held).to_bytes(8, "big") + hashed).hexdigest()
-    if manifest and manifest != {"pages": len(offers), "total_items": len(held), "total_bytes": bytes_, "snapshot_blake3": digest}:
+    if manifest and manifest != {
+        "pages": len(offers),
+        "total_items": len(held),
+        "total_bytes": bytes_,
+        "snapshot_blake3": digest,
+    }:
         return "totals"
     return digest
 
@@ -367,16 +417,23 @@ def test_bad_manifests(case):
 
 
 def mac_of(case):
-    fields = [bytes.fromhex(case["challenge"]), *(case[k].encode() for k in ("issuer", "holder", "direction", "operation"))]
+    fields = [
+        bytes.fromhex(case["challenge"]),
+        *(case[k].encode() for k in ("issuer", "holder", "direction", "operation")),
+    ]
     fields += [case["stream_id"].to_bytes(8, "big"), case["transfer_id"].encode()]
-    return blake3(b"peerdrop/auth/v2\0" + b"".join(map(lp, fields)), key=bytes.fromhex(TOKENS["secret_hex"])).hexdigest()
+    return blake3(
+        b"peerdrop/auth/v2\0" + b"".join(map(lp, fields)), key=bytes.fromhex(TOKENS["secret_hex"])
+    ).hexdigest()
 
 
 def test_token_proofs():
     assert all(mac_of(c) == c["mac"] for c in TOKENS["proofs"])
     assert len({c["mac"] for c in TOKENS["proofs"]}) == len(TOKENS["proofs"])
     assert all(mac_of(c) != c["mac"] for c in TOKENS["wrong"])
-    assert TOKENS["token_id"] == blake3(b"peerdrop/token-id/v2\0" + bytes.fromhex(TOKENS["secret_hex"])).hexdigest()[:16]
+    assert (
+        TOKENS["token_id"] == blake3(b"peerdrop/token-id/v2\0" + bytes.fromhex(TOKENS["secret_hex"])).hexdigest()[:16]
+    )
     assert TOKENS["token_id"] in SPEC and TOKENS["proofs"][1]["mac"] in SPEC
 
 
@@ -474,7 +531,16 @@ def test_header_layout():
 
 IV = (0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19)
 ORDER = (2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
-MIXES = ((0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15), (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14))
+MIXES = (
+    (0, 4, 8, 12),
+    (1, 5, 9, 13),
+    (2, 6, 10, 14),
+    (3, 7, 11, 15),
+    (0, 5, 10, 15),
+    (1, 6, 11, 12),
+    (2, 7, 8, 13),
+    (3, 4, 9, 14),
+)
 CHUNK_START, CHUNK_END, PARENT, ROOT = 1, 2, 4, 8
 
 
@@ -505,7 +571,9 @@ def subtree(data, first_chunk, root):
     """The chaining value of up to 16 chunks."""
     if len(data) > 1024:
         left = left_len(len(data), 1024)
-        return parent(subtree(data[:left], first_chunk, False) + subtree(data[left:], first_chunk + left // 1024, False), root)
+        return parent(
+            subtree(data[:left], first_chunk, False) + subtree(data[left:], first_chunk + left // 1024, False), root
+        )
     cv = IV
     blocks = [data[i : i + 64] for i in range(0, len(data), 64)] or [b""]
     for i, block in enumerate(blocks):

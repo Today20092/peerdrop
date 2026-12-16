@@ -28,8 +28,7 @@ from peerdrop_py.v2.session import Control
 PROJECT = Path(__file__).resolve().parents[1]
 FOLDER = Path(os.environ.get("PEERDROP_FIXTURES") or PROJECT / "../../docs/protocol/fixtures")
 SCENARIOS, SCENARIOS_V2 = (
-    json.loads((FOLDER / f"{n}.json").read_text("utf-8"))["scenarios"]
-    for n in ("scenarios", "scenarios-v2")
+    json.loads((FOLDER / f"{n}.json").read_text("utf-8"))["scenarios"] for n in ("scenarios", "scenarios-v2")
 )
 PATIENCE = 40  # seconds; a dead connection takes 30 to notice
 
@@ -594,15 +593,11 @@ class Run:
                 await wait_for("the files in the inbox", want, self.found)
             case "has_file":
                 want = {k: content(v) for k, v in arg.items()}
-                await wait_for(
-                    "files in the inbox", want, self.found, lambda now: want.items() <= now.items()
-                )
+                await wait_for("files in the inbox", want, self.found, lambda now: want.items() <= now.items())
             case "file_count":
                 await wait_for("the number of files", arg, lambda: len(self.found()))
             case "asked":
-                await wait_for(
-                    "questions to the person", arg, lambda: self.times_asked, lambda now: now >= arg
-                )
+                await wait_for("questions to the person", arg, lambda: self.times_asked, lambda now: now >= arg)
                 same("questions to the person", arg, self.times_asked)
             case "unfinished":
                 if arg:

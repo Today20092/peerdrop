@@ -56,9 +56,7 @@ def test_transfers_at_once_after_another_and_from_both_sides(tmp_path):
                 return True
 
             pair.a.ask = together
-            outs = await asyncio.gather(
-                ours.push([one]), ours.push([two]), theirs.push([back])
-            )
+            outs = await asyncio.gather(ours.push([one]), ours.push([two]), theirs.push([back]))
             assert [statuses(out) for out in outs] == [{"saved"}] * 3
             assert statuses(await ours.push([later])) == {"saved"}
             for out in outs[:2]:  # each has a receipt of its own, for the side that sent it

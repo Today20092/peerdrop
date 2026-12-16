@@ -99,7 +99,9 @@ def test_a_call_that_the_log_holds_twice_is_one_call():
     assert len(found["cli"]) == len(found["agent"]) == 1
 
 
-@pytest.mark.parametrize("command", ["peerdrop list; peerdrop check backup-0412", "../peerdrop retry ab12 --timeout 9m"])
+@pytest.mark.parametrize(
+    "command", ["peerdrop list; peerdrop check backup-0412", "../peerdrop retry ab12 --timeout 9m"]
+)
 def test_check_and_retry_use_the_link_of_the_transfer(command):
     found = trials.audit([call("Bash", command=command)])
     assert found["ok"], found

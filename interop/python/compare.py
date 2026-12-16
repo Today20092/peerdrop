@@ -35,16 +35,26 @@ def rules_of(report) -> list:
     out = []
     for rule in matrix.RULES:
         mine = {c.id for c in matrix.checks_of(rule, report["role"])}
-        if rule["levels"][report["role"]] != "inapplicable" and not mine <= status.keys() and "fail" not in {status.get(id) for id in mine}:
+        if (
+            rule["levels"][report["role"]] != "inapplicable"
+            and not mine <= status.keys()
+            and "fail" not in {status.get(id) for id in mine}
+        ):
             out.append({"id": rule["id"], "status": "incomplete"})
         else:
-            out.append(matrix.judge(rule, report["role"], set(report["peer"]["capabilities"]), {id: status.get(id) for id in mine}))
+            out.append(
+                matrix.judge(
+                    rule, report["role"], set(report["peer"]["capabilities"]), {id: status.get(id) for id in mine}
+                )
+            )
     return out
 
 
 def by_hand(report, rules) -> list:
     """The rules that a person still has to check: listed apart, never counted as a pass."""
-    return sorted({r["id"] for r in report["by_hand"]} | {r["id"] for r in rules if "by_hand" in r and r["status"] != "fail"})
+    return sorted(
+        {r["id"] for r in report["by_hand"]} | {r["id"] for r in rules if "by_hand" in r and r["status"] != "fail"}
+    )
 
 
 def worse(b, h) -> bool:
@@ -63,9 +73,15 @@ def compare(base, head) -> dict:
         if key not in base:
             missing.append({"report": name, "role": role, "in": "base"})
         now, rules = head[key], rules_of(head[key])
-        was = {"checks": base[key]["checks"], "rules": rules_of(base[key])} if key in base else {"checks": [], "rules": []}
+        was = (
+            {"checks": base[key]["checks"], "rules": rules_of(base[key])}
+            if key in base
+            else {"checks": [], "rules": []}
+        )
         entry = {"report": name, "role": role, "base": about(base.get(key)), "head": about(now)}
-        entry |= {s: sum(r["status"] == s for r in rules) for s in ("unsupported", "incomplete")} | {"by_hand": by_hand(now, rules)}
+        entry |= {s: sum(r["status"] == s for r in rules) for s in ("unsupported", "incomplete")} | {
+            "by_hand": by_hand(now, rules)
+        }
         for kind, field, id_of in (("rule", "rules", "id"), ("check", "checks", "test_id")):
             before = {x[id_of]: x["status"] for x in was[field]}
             after = {x[id_of]: x["status"] for x in {"checks": now["checks"], "rules": rules}[field]}
@@ -83,7 +99,11 @@ def compare(base, head) -> dict:
 def about(report):
     """What a report is about. Nothing else of it leaves: no adapter, no reason, no environment."""
     if report:
-        return {"commit": report["peer"].get("commit", ""), "contract_blake3": report["kit"]["contract_blake3"], "verdict": report["verdict"]}
+        return {
+            "commit": report["peer"].get("commit", ""),
+            "contract_blake3": report["kit"]["contract_blake3"],
+            "verdict": report["verdict"],
+        }
 
 
 def side(s) -> str:
@@ -94,25 +114,54 @@ def summary(evidence) -> str:
     out = ["## Compatibility against the base revision", ""]
     out.append("**Alert: something got worse.**" if evidence["alert"] else "Nothing got worse.")
     out.append("A pass is only a pass: a check that is skipped, unsupported, missing or left to a person is not one.")
-    out += ["", "| Report | Role | Base: commit, contract, verdict | Change: commit, contract, verdict |", "| --- | --- | --- | --- |"]
+    out += [
+        "",
+        "| Report | Role | Base: commit, contract, verdict | Change: commit, contract, verdict |",
+        "| --- | --- | --- | --- |",
+    ]
     out += [f"| `{r['report']}` | `{r['role']}` | {side(r['base'])} | {side(r['head'])} |" for r in evidence["reports"]]
     if evidence["alerts"]:
         out += ["", "### Alerts", ""]
     for a in evidence["alerts"]:
-        what = f"the whole report is missing in {a['missing']}" if "missing" in a else f"`{a.get('rule') or a['check']}` {a['base']} → {a['head']}"
+        what = (
+            f"the whole report is missing in {a['missing']}"
+            if "missing" in a
+            else f"`{a.get('rule') or a['check']}` {a['base']} → {a['head']}"
+        )
         out.append(f"- `{a['report']}` ({a['role']}): {what}")
     if evidence["missing"]:
         out += ["", "### Missing reports", ""]
         out += [f"- `{m['report']}` ({m['role']}): none in {m['in']}" for m in evidence["missing"]]
     for kind, field in (("rule", "changed_rules"), ("check", "changed_checks")):
-        rows = [f"| `{r['report']}` | `{c[kind]}` | {c['base']} | {c['head']} |" for r in evidence["reports"] for c in r[field]]
+        rows = [
+            f"| `{r['report']}` | `{c[kind]}` | {c['base']} | {c['head']} |"
+            for r in evidence["reports"]
+            for c in r[field]
+        ]
         if rows:
-            out += ["", f"### Changed {kind}s", "", f"| Report | {kind.title()} | Base | Change |", "| --- | --- | --- | --- |", *rows]
+            out += [
+                "",
+                f"### Changed {kind}s",
+                "",
+                f"| Report | {kind.title()} | Base | Change |",
+                "| --- | --- | --- | --- |",
+                *rows,
+            ]
     out += ["", "### Not shown by the change", ""]
     out += ["Rules that the change's reports did not show to hold. None of them counts as a pass.", ""]
-    out += ["| Report | Unsupported | Incomplete: some checks did not run | Only a person can check |", "| --- | --- | --- | --- |"]
-    out += [f"| `{r['report']}` | {r['unsupported']} | {r['incomplete']} | {len(r['by_hand'])} |" for r in evidence["reports"]]
-    hand = {id: [r["report"] for r in evidence["reports"] if id in r["by_hand"]] for r in evidence["reports"] for id in r["by_hand"]}
+    out += [
+        "| Report | Unsupported | Incomplete: some checks did not run | Only a person can check |",
+        "| --- | --- | --- | --- |",
+    ]
+    out += [
+        f"| `{r['report']}` | {r['unsupported']} | {r['incomplete']} | {len(r['by_hand'])} |"
+        for r in evidence["reports"]
+    ]
+    hand = {
+        id: [r["report"] for r in evidence["reports"] if id in r["by_hand"]]
+        for r in evidence["reports"]
+        for id in r["by_hand"]
+    }
     if hand:
         out += ["", "### Only a person can check", ""]
         out += [f"- `{id}`: {', '.join(f'`{n}`' for n in names)}" for id, names in sorted(hand.items())]

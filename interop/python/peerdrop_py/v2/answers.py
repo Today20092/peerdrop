@@ -14,9 +14,7 @@ _pages = {
 def _paged(out):
     """All fields of a page, or none but the delivery."""
     there = [k in out for k in ("snapshot_blake3", "page_index", "total_pages")]
-    if any(there) and not (
-        all(there) and "delivery_id" in out and out["page_index"] < out["total_pages"]
-    ):
+    if any(there) and not (all(there) and "delivery_id" in out and out["page_index"] < out["total_pages"]):
         raise Malformed("half a page")
     return out
 
@@ -209,9 +207,7 @@ def check_complete(message: dict, offer: dict):
         raise Malformed("complete does not name every item once")
 
 
-def claim(
-    item: dict, whole: bool | None, result: dict | None, halt: str | None, retry: bool
-) -> dict:
+def claim(item: dict, whole: bool | None, result: dict | None, halt: str | None, retry: bool) -> dict:
     """What the file sender may say of an item.
 
     `whole`: whether it was sent to its end, or None if it was not accepted. `halt`: how either

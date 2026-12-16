@@ -85,7 +85,11 @@ def pack(program, system, version, when, into):
                 info.compress_type = zipfile.ZIP_DEFLATED
                 out.writestr(info, path.read_bytes())
     else:
-        with open(archive, "wb") as raw, gzip.GzipFile("", "wb", fileobj=raw, mtime=when) as file, tarfile.open(fileobj=file, mode="w") as out:
+        with (
+            open(archive, "wb") as raw,
+            gzip.GzipFile("", "wb", fileobj=raw, mtime=when) as file,
+            tarfile.open(fileobj=file, mode="w") as out,
+        ):
             for name, (path, mode) in files.items():
                 info = tarfile.TarInfo(f"{top}/{name}")
                 info.size, info.mtime, info.mode = path.stat().st_size, when, mode

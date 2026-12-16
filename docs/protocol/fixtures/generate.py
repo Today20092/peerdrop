@@ -85,31 +85,74 @@ def one(**change):
 
 valid = [
     ("probe", {"type": "probe"}),
-    ("profile", {"type": "profile", "app": "example/1.0", "device_name": "Büro", "device_kind": "cli", "protocol": 1, "capabilities": ["text"]}),
+    (
+        "profile",
+        {
+            "type": "profile",
+            "app": "example/1.0",
+            "device_name": "Büro",
+            "device_kind": "cli",
+            "protocol": 1,
+            "capabilities": ["text"],
+        },
+    ),
     ("refused", {"type": "refused", "reason": "not_discoverable"}),
     ("hello", hello),
     ("hello that says nothing of itself", {"type": "hello", "protocol": 1, "capabilities": []}),
     ("offer of a file, a folder, a text and a stream", offer),
     ("offer with a token proof", {**offer, "auth": auth}),
     ("offer without delivery_id and sender", edited(delivery_id=None, sender=None)),
-    ("accept that chooses and resumes", {"type": "accept", "transfer_id": ID, "items": [{"id": "1", "offset": 3, "prefix_blake3": blake3(b"hel").hexdigest()}, {"id": "2"}]}),
+    (
+        "accept that chooses and resumes",
+        {
+            "type": "accept",
+            "transfer_id": ID,
+            "items": [{"id": "1", "offset": 3, "prefix_blake3": blake3(b"hel").hexdigest()}, {"id": "2"}],
+        },
+    ),
     ("decline", {"type": "decline", "transfer_id": ID, "reason": "user_declined"}),
     ("decline of a fetch", {"type": "decline", "reason": "token_expired"}),
     ("fetch", {"type": "fetch", "protocol": 1, "auth": auth}),
     ("fetch that carries a delivery on", {"type": "fetch", "protocol": 1, "auth": auth, "delivery_id": "d-1"}),
     ("cancel", {"type": "cancel", "transfer_id": ID}),
-    ("complete", {"type": "complete", "transfer_id": ID, "items": ended(status="saved") + [{"id": "2", "status": "failed", "reason": "hash_mismatch"}]}),
+    (
+        "complete",
+        {
+            "type": "complete",
+            "transfer_id": ID,
+            "items": ended(status="saved") + [{"id": "2", "status": "failed", "reason": "hash_mismatch"}],
+        },
+    ),
     ("delivery_check", {"type": "delivery_check", "delivery_id": "d-1"}),
-    ("delivery_status ended", {"type": "delivery_status", "delivery_id": "d-1", "state": "ended", "items": ended(status="received")}),
+    (
+        "delivery_status ended",
+        {"type": "delivery_status", "delivery_id": "d-1", "state": "ended", "items": ended(status="received")},
+    ),
     ("delivery_status unknown", {"type": "delivery_status", "delivery_id": "d-1", "state": "unknown"}),
     ("the largest integer", one(size=2**53 - 1)),
 ]
 # Read the second as the first: what a peer does not know falls back.
 same_as = [
-    ("an unknown field is ignored", {"type": "cancel", "transfer_id": ID, "new": {"deep": [1]}}, {"type": "cancel", "transfer_id": ID}),
-    ("an unknown status is failed", {"type": "complete", "transfer_id": ID, "items": ended(status="melted")}, {"type": "complete", "transfer_id": ID, "items": ended(status="failed")}),
-    ("an unknown item reason is not_saved", {"type": "complete", "transfer_id": ID, "items": ended(status="failed", reason="gremlins")}, {"type": "complete", "transfer_id": ID, "items": ended(status="failed", reason="not_saved")}),
-    ("an unknown decline reason is internal", {"type": "decline", "transfer_id": ID, "reason": "bored"}, {"type": "decline", "transfer_id": ID, "reason": "internal"}),
+    (
+        "an unknown field is ignored",
+        {"type": "cancel", "transfer_id": ID, "new": {"deep": [1]}},
+        {"type": "cancel", "transfer_id": ID},
+    ),
+    (
+        "an unknown status is failed",
+        {"type": "complete", "transfer_id": ID, "items": ended(status="melted")},
+        {"type": "complete", "transfer_id": ID, "items": ended(status="failed")},
+    ),
+    (
+        "an unknown item reason is not_saved",
+        {"type": "complete", "transfer_id": ID, "items": ended(status="failed", reason="gremlins")},
+        {"type": "complete", "transfer_id": ID, "items": ended(status="failed", reason="not_saved")},
+    ),
+    (
+        "an unknown decline reason is internal",
+        {"type": "decline", "transfer_id": ID, "reason": "bored"},
+        {"type": "decline", "transfer_id": ID, "reason": "internal"},
+    ),
 ]
 malformed = [
     ("not JSON", b"not json!"),
@@ -193,7 +236,9 @@ write(
             case("an unknown length, shorter than a trailer", long[:31], "saved", offered=False, known=False),
             case("a wrong trailer", b"hello", "hash_mismatch", trailer=bad),
             case("a changed byte", b"hello", "hash_mismatch", body=b"hallo"),
-            case("a wrong trailer on an unknown length", long, "hash_mismatch", offered=False, known=False, trailer=bad),
+            case(
+                "a wrong trailer on an unknown length", long, "hash_mismatch", offered=False, known=False, trailer=bad
+            ),
             case("one byte short", b"hello", "not_received", trailer=blake3(b"hello").digest()[:-1]),
             case("one byte after the trailer", b"hello", "not_received", trailer=blake3(b"hello").digest() + b"!"),
             case("flags that are not zero", b"hello", "not_received", flags=1),
@@ -280,7 +325,13 @@ write(
         "valid": [
             link(p + A),
             link(p + A + "?m=push"),
-            link(f"{p}{A}?m=pull&r={r}&a=192.0.2.7%3A4000&a=%5B2001%3Adb8%3A%3A1%5D%3A4000#{good}", mode="pull", relays=[relay], addrs=["192.0.2.7:4000", "[2001:db8::1]:4000"], token=good),
+            link(
+                f"{p}{A}?m=pull&r={r}&a=192.0.2.7%3A4000&a=%5B2001%3Adb8%3A%3A1%5D%3A4000#{good}",
+                mode="pull",
+                relays=[relay],
+                addrs=["192.0.2.7:4000", "[2001:db8::1]:4000"],
+                token=good,
+            ),
             link(f"{p}{A}?m=push&a=192.0.2.7:4000#{good}", addrs=["192.0.2.7:4000"], token=good),
             link(p + A + "?new=1&m=push"),
         ],
@@ -306,7 +357,25 @@ write(
     "end up as one file: the second never overwrites the first.",
     {
         "fine": ["a", "a/b.txt", "ä/日本.txt", ".hidden", "a b", "a..b", "x" * 200],
-        "refused": ["", "/a", "\\a", "a\\b", "C:/a", "C:a", "..", "../a", "a/../b", ".", "a/./b", "a//b", "a/", "a\0b", "a\nb", "a\x7fb", "/".join(["x" * 100] * 11)],
+        "refused": [
+            "",
+            "/a",
+            "\\a",
+            "a\\b",
+            "C:/a",
+            "C:a",
+            "..",
+            "../a",
+            "a/../b",
+            ".",
+            "a/./b",
+            "a//b",
+            "a/",
+            "a\0b",
+            "a\nb",
+            "a\x7fb",
+            "/".join(["x" * 100] * 11),
+        ],
         "clash": [["a.txt", "A.TXT"], ["a.txt", "a.txt"]],
     },
 )

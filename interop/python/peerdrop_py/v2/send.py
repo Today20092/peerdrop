@@ -27,7 +27,14 @@ from .session import Control, race, refuse_others, stands_still
 
 
 async def push(
-    peer, link, paths=(), text=None, pipe=None, delivery=None, about=shared.ABOUT, code=None,
+    peer,
+    link,
+    paths=(),
+    text=None,
+    pipe=None,
+    delivery=None,
+    about=shared.ABOUT,
+    code=None,
     digests=False,
 ) -> dict:
     """Sends files and folders, a short text, and a pipe: a name and an open, unbuffered file.
@@ -54,9 +61,7 @@ async def push(
         labels = about
         if code:
             sending.code, labels = code, {}
-            sending.w = await asyncio.to_thread(
-                pake.password, capability.X_SHORT_CODE, code.text
-            )
+            sending.w = await asyncio.to_thread(pake.password, capability.X_SHORT_CODE, code.text)
         reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
         conn = await peer._connect(reachable, frames.ALPN)
         control = sending.control = Control(await conn.open_bi())
@@ -265,9 +270,7 @@ class Sending:
         if self.code:
             negotiated.require(capability.X_SHORT_CODE)
             them, codes = negotiated.peer_id, self.peer.codes
-            self.number = await meet.join(
-                self.control, codes, self.peer.id, them, self.code, self.w
-            )
+            self.number = await meet.join(self.control, codes, self.peer.id, them, self.code, self.w)
         self.control.greeted(negotiated)
         self.use(conn, negotiated, True)
         return negotiated
@@ -286,12 +289,15 @@ class Sending:
             # An offer without its proof would be another request (§4.4).
             self.negotiated.require("token")
             self.offer["auth"] = token.auth(
-                link_token, self.negotiated.theirs["challenge"], self.negotiated.peer_id,
-                self.peer.id, self.initiator, await self.control.number(), self.offer,
+                link_token,
+                self.negotiated.theirs["challenge"],
+                self.negotiated.peer_id,
+                self.peer.id,
+                self.initiator,
+                await self.control.number(),
+                self.offer,
             )
-        if not await route.reached(
-            self.conn, route.PAYLOAD_PATH, self.negotiated.routes.payload_on
-        ):
+        if not await route.reached(self.conn, route.PAYLOAD_PATH, self.negotiated.routes.payload_on):
             raise Unsupported(NO_ROUTE)
         await self.lay_out()
 
@@ -520,7 +526,8 @@ class Sending:
 
         no_route = asyncio.create_task(
             route.lost(
-                self.conn, self.negotiated.routes.payload_on,
+                self.conn,
+                self.negotiated.routes.payload_on,
                 (self.negotiated.routes, self.wishes) if self.control.has("pause") else None,
             )
         )
@@ -539,9 +546,7 @@ class Sending:
                     waits["late"] = asyncio.sleep(max(0, deadline - time.monotonic()))
                 else:
                     waits |= {"late": asyncio.shield(quiet), "look": asyncio.sleep(EVERY)}
-                who, last = await race(
-                    word=self._word(), no_route=asyncio.shield(no_route), **waits
-                )
+                who, last = await race(word=self._word(), no_route=asyncio.shield(no_route), **waits)
                 if who == "no_route":
                     self.error = NO_ROUTE
                     return
@@ -665,9 +670,7 @@ class Sending:
                 def hashed(n):
                     self.board.hashed(item["id"], item["size"], n)
 
-                if offset and not await in_thread(
-                    starts_with, source, offset, want["prefix_blake3"], hasher, hashed
-                ):
+                if offset and not await in_thread(starts_with, source, offset, want["prefix_blake3"], hasher, hashed):
                     offset, hasher = 0, blake3()
                     source.seek(0)
                 left = item["size"] - offset if "size" in item else None

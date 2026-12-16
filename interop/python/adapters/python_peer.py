@@ -63,8 +63,7 @@ class Adapter:
         async def work():
             out = await attempt
             ends = {
-                i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "")
-                for i in out["items"]
+                i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "") for i in out["items"]
             }
             event("ended", items=ends, declined=out.get("declined"), cancelled=out["cancelled"],
                   other_delivery=out.get("error") == pull.OTHER)  # fmt: skip
@@ -73,8 +72,9 @@ class Adapter:
 
     async def grant(self, grant, target, expired, max_uses, max_total_bytes, peer, first_peer, text):
         expires = time.time() + (-1 if expired else 3600)
-        link = self.peer.issue(grant, target, text, max_uses, expires,
-                               max_total_bytes=max_total_bytes, peer=peer, first_peer=first_peer)
+        link = self.peer.issue(
+            grant, target, text, max_uses, expires, max_total_bytes=max_total_bytes, peer=peer, first_peer=first_peer
+        )
         return {"token": link.token}
 
     async def revoke(self, token):

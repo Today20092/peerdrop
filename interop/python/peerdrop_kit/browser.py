@@ -51,7 +51,9 @@ class Site(SimpleHTTPRequestHandler):
 
 def serve(site, port=0) -> ThreadingHTTPServer:
     if not (Path(site) / "peerdrop_web.js").exists():
-        raise FileNotFoundError(f"{site} does not hold the web page; crates/peerdrop-web/examples/web.rs says how to make it")
+        raise FileNotFoundError(
+            f"{site} does not hold the web page; crates/peerdrop-web/examples/web.rs says how to make it"
+        )
     server = ThreadingHTTPServer(("127.0.0.1", port), partial(Site, directory=str(site)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
@@ -73,7 +75,9 @@ class WebPeer:
         """Starts the browser and waits until the page can be reached. False if it can't start."""
         for attempt in range(20):  # a browser that was killed may still hold its folder
             try:
-                self.context = await self.kind.launch_persistent_context(str(self.home / "browser"), accept_downloads=True)
+                self.context = await self.kind.launch_persistent_context(
+                    str(self.home / "browser"), accept_downloads=True
+                )
                 break
             except Exception:
                 if attempt == 19:

@@ -22,9 +22,7 @@ async def answer(serving, fetch) -> bool:
     token, record = await serving._check_proof(fetch) if "auth" in fetch else (None, None)
     serving.paired = paired = peer.trust.paired(holder)
     # A pairing gives access to no share (§11.3).
-    if not token and not (
-        peer.shared and (serving.number or await peer.open_to(holder, serving.conn))
-    ):
+    if not token and not (peer.shared and (serving.number or await peer.open_to(holder, serving.conn))):
         raise Declined("unauthorized")
     # Nobody opens files that have no way to go (§5.2).
     routes = serving.negotiated.routes

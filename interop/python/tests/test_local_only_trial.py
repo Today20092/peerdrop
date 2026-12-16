@@ -6,9 +6,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-spec = importlib.util.spec_from_file_location(
-    "trial", ROOT / "scripts" / "local-only-trial.py"
-)
+spec = importlib.util.spec_from_file_location("trial", ROOT / "scripts" / "local-only-trial.py")
 trial = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(trial)
 
@@ -29,12 +27,8 @@ def test_macos_counters_are_read_from_the_link_row_with_or_without_an_address():
 
 
 def test_macos_up_needs_the_up_flag_and_no_inactive_status():
-    assert trial.parse_ifconfig_up(
-        "en0: flags=8863<UP,BROADCAST> mtu 1500\n\tstatus: active"
-    )
-    assert not trial.parse_ifconfig_up(
-        "en0: flags=8863<UP,BROADCAST> mtu 1500\n\tstatus: inactive"
-    )
+    assert trial.parse_ifconfig_up("en0: flags=8863<UP,BROADCAST> mtu 1500\n\tstatus: active")
+    assert not trial.parse_ifconfig_up("en0: flags=8863<UP,BROADCAST> mtu 1500\n\tstatus: inactive")
     assert trial.parse_ifconfig_up("utun4: flags=8051<UP,POINTOPOINT,RUNNING> mtu 1380")
     assert not trial.parse_ifconfig_up("en1: flags=8822<BROADCAST,SMART> mtu 1500")
     assert not trial.parse_ifconfig_up("")
@@ -101,9 +95,7 @@ def test_a_counter_reset_is_inconclusive():
     assert judge(reset)[0] == "inconclusive"
 
 
-def test_a_whole_trial_on_a_fake_host_records_the_switch_and_no_secret(
-    monkeypatch, tmp_path
-):
+def test_a_whole_trial_on_a_fake_host_records_the_switch_and_no_secret(monkeypatch, tmp_path):
     class Fake:
         calls = 0
 
@@ -127,14 +119,10 @@ def test_a_whole_trial_on_a_fake_host_records_the_switch_and_no_secret(
     script = 'import time; print(\'{"link":"pdt_x","reason":"no_route"}\'); time.sleep(0.6); raise SystemExit(4)'
     argv = ["--peer", "192.168.1.20", "--allowed", "en0", "--other", "en1"]
     argv += ["--baseline", "0.3", "--out", str(out), "--", sys.executable, "-c", script]
-    monkeypatch.setattr(
-        sys, "argv", ["local-only-trial.py", *argv, "--route-policy", "local_only"]
-    )
+    monkeypatch.setattr(sys, "argv", ["local-only-trial.py", *argv, "--route-policy", "local_only"])
     assert trial.main() == 0
     record = json.loads(out.read_text())
     assert record["verdict"] == "quiet_stop"
-    assert (
-        record["transfer"]["reason"] == "no_route" and record["transfer"]["exit"] == 4
-    )
+    assert record["transfer"]["reason"] == "no_route" and record["transfer"]["exit"] == 4
     assert record["switch_after_seconds"] is not None
     assert "pdt_" not in out.read_text() and script not in out.read_text()

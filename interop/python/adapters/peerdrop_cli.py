@@ -230,9 +230,7 @@ class Adapter:
     async def vector(self, kind, input):
         if len(sys.argv) < 3:
             raise Unsupported(f"the `peerdrop` command does not show how it computes a `{kind}`")
-        process = await asyncio.create_subprocess_exec(
-            sys.argv[2], stdin=subprocess.PIPE, stdout=subprocess.PIPE
-        )
+        process = await asyncio.create_subprocess_exec(sys.argv[2], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         output, _ = await process.communicate(json.dumps({"kind": kind, "input": input}).encode())
         if process.returncode:
             raise RuntimeError("the Rust vector adapter failed")

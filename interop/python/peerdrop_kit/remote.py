@@ -211,7 +211,9 @@ class AdapterRun(Run):
         names none, and the kit's own endpoints listen on loopback alone, so one on every address
         says where this PC is."""
         if self.here is None:
-            options = iroh.EndpointOptions(preset=iroh.preset_minimal(), relay_mode=iroh.RelayMode.disabled(), bind_addr="0.0.0.0:0")
+            options = iroh.EndpointOptions(
+                preset=iroh.preset_minimal(), relay_mode=iroh.RelayMode.disabled(), bind_addr="0.0.0.0:0"
+            )
             everywhere = await iroh.Endpoint.bind(options)
             self.here = everywhere.addr().direct_addresses()
             await everywhere.close()
@@ -327,7 +329,12 @@ class AdapterRun(Run):
                     await super().step(step)
                 except Mismatch:
                     got = self.last or {}
-                    if kind == "hear" and self.retry and got.get("type") == "accept" and not any(i.get("offset") for i in got["items"]):
+                    if (
+                        kind == "hear"
+                        and self.retry
+                        and got.get("type") == "accept"
+                        and not any(i.get("offset") for i in got["items"])
+                    ):
                         raise Unsupported(FORGETFUL) from None
                     if kind == "hear" and self.restarted and self.storage == "handed_off" and self.forgot(arg, got):
                         raise Unsupported(FORGETFUL) from None

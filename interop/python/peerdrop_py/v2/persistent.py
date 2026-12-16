@@ -302,9 +302,7 @@ class Session:
                             await control.hear()
                 control.drop()
 
-    async def push(
-        self, paths=(), text=None, pipe=None, delivery=None, digests=False, token=None, wishes=None
-    ) -> dict:
+    async def push(self, paths=(), text=None, pipe=None, delivery=None, digests=False, token=None, wishes=None) -> dict:
         """Sends like `send.push`, over this connection, with its own consent, proof and results.
         `wishes`, a `pause.Stops`, stops this transfer and no other."""
         from . import send
@@ -332,9 +330,7 @@ class Session:
         async with self._operation() as control:
             return await send.asked(control, delivery)
 
-    async def fetch(
-        self, into, token=None, delivery=None, accept_new=False, choose=None, wishes=None
-    ) -> dict:
+    async def fetch(self, into, token=None, delivery=None, accept_new=False, choose=None, wishes=None) -> dict:
         """Takes a share like `pull.fetch`, over this connection."""
         from . import pull
 
@@ -349,4 +345,3 @@ class Session:
         self._claim(transfer)
         async with self._operation() as control, self._inbox(transfer) as inbox:
             await fetching.run(self.conn, control, inbox, self.negotiated, self.initiator, transfer)
-

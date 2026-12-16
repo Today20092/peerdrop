@@ -174,9 +174,7 @@ class Play:
             reader, writer = os.pipe()
             os.write(writer, b"x" * 4000)  # and then it says nothing more
             pipe = open(reader, "rb", buffering=0)
-            sending = asyncio.create_task(
-                push(one.peer, link, pipe=("endless", pipe), about=one.about)
-            )
+            sending = asyncio.create_task(push(one.peer, link, pipe=("endless", pipe), about=one.about))
             await until(lambda: len(other.asked) > before and (says != "yes" or other.partial()))
             await self.step(during)
             async with asyncio.timeout(20):

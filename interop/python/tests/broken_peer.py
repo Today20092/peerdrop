@@ -122,6 +122,18 @@ def no_adapter():
 
 
 if __name__ == "__main__":
-    every = (wrong_trailer, downgrade, false_saved, writes_over, forgetful, moves, claims_a_download, refuses_a_token, drops_parts, tells_where, no_adapter)
+    every = (
+        wrong_trailer,
+        downgrade,
+        false_saved,
+        writes_over,
+        forgetful,
+        moves,
+        claims_a_download,
+        refuses_a_token,
+        drops_parts,
+        tells_where,
+        no_adapter,
+    )
     {f.__name__: f for f in every}[sys.argv[1]]()
     asyncio.run(serve(Adapter()))

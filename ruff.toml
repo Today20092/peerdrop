@@ -1,0 +1,11 @@
+# Python outside interop/clean-room, which stays as its agent left it (its README).
+line-length = 120
+extend-exclude = ["interop/clean-room", "brand/explorations"]
+
+[lint]
+# Errors only. Import order and style rules would touch every open branch.
+select = ["E4", "E7", "E9", "F"]
+
+[format]
+# One scenario a line: a table that the formatter would spread over ten.
+exclude = ["docs/protocol/fixtures/scenarios*.py"]

@@ -43,7 +43,16 @@ def run(tmp_path, base, head):
         (tmp_path / side).mkdir()
         for name, r in reports.items():
             (tmp_path / side / f"{name}.json").write_text(json.dumps(r), "utf-8")
-    code = compare.main([str(tmp_path / "base"), str(tmp_path / "head"), "--evidence", str(tmp_path / "e.json"), "--summary", str(tmp_path / "s.md")])
+    code = compare.main(
+        [
+            str(tmp_path / "base"),
+            str(tmp_path / "head"),
+            "--evidence",
+            str(tmp_path / "e.json"),
+            "--summary",
+            str(tmp_path / "s.md"),
+        ]
+    )
     return code, json.loads((tmp_path / "e.json").read_text("utf-8")), (tmp_path / "s.md").read_text("utf-8")
 
 
@@ -52,7 +61,9 @@ def test_a_removed_passing_check_raises_the_alert(tmp_path):
     head = {"py": report(checks={"a.one": "pass"})}
     code, evidence, summary = run(tmp_path, base, head)
     assert code == 1 and evidence["alert"]
-    assert {"report": "py", "role": "full-peer", "check": "a.two", "base": "pass", "head": "missing"} in evidence["alerts"]
+    assert {"report": "py", "role": "full-peer", "check": "a.two", "base": "pass", "head": "missing"} in evidence[
+        "alerts"
+    ]
     assert "a.two" in summary
 
 
@@ -61,7 +72,9 @@ def test_a_new_failure_raises_the_alert(tmp_path):
     head = {"cli": report("agent-cli", checks={"a.one": "pass", "a.new": "fail"}, rules={"r.one": "fail"})}
     code, evidence, summary = run(tmp_path, base, head)
     assert code == 1
-    assert {"report": "cli", "role": "agent-cli", "check": "a.new", "base": "missing", "head": "fail"} in evidence["alerts"]
+    assert {"report": "cli", "role": "agent-cli", "check": "a.new", "base": "missing", "head": "fail"} in evidence[
+        "alerts"
+    ]
     assert {"report": "cli", "role": "agent-cli", "rule": "r.one", "base": "pass", "head": "fail"} in evidence["alerts"]
 
 
@@ -80,8 +93,16 @@ def test_a_missing_report_is_listed_apart_and_raises_the_alert(tmp_path):
 
 
 def test_a_skipped_check_is_never_a_pass_and_every_change_is_tied_to_commit_contract_and_role(tmp_path):
-    base = {"py": report(checks={"a.one": "pass", "a.two": "unsupported"}, rules={"r.one": "pass", "r.two": "unsupported"})}
-    head = {"py": report(checks={"a.one": "unsupported", "a.two": "pass"}, rules={"r.one": "unsupported", "r.two": "pass"}, commit="b" * 40)}
+    base = {
+        "py": report(checks={"a.one": "pass", "a.two": "unsupported"}, rules={"r.one": "pass", "r.two": "unsupported"})
+    }
+    head = {
+        "py": report(
+            checks={"a.one": "unsupported", "a.two": "pass"},
+            rules={"r.one": "unsupported", "r.two": "pass"},
+            commit="b" * 40,
+        )
+    }
     code, evidence, summary = run(tmp_path, base, head)
     assert code == 1
     assert evidence["alerts"] == [
@@ -93,13 +114,20 @@ def test_a_skipped_check_is_never_a_pass_and_every_change_is_tied_to_commit_cont
     assert one["base"] == {"commit": "a" * 40, "contract_blake3": CONTRACT, "verdict": "pass"}
     assert one["head"] == {"commit": "b" * 40, "contract_blake3": CONTRACT, "verdict": "pass"}
     # What got better is listed too, without an alert.
-    assert one["changed_rules"] == [{"rule": "r.one", "base": "pass", "head": "unsupported"}, {"rule": "r.two", "base": "unsupported", "head": "pass"}]
+    assert one["changed_rules"] == [
+        {"rule": "r.one", "base": "pass", "head": "unsupported"},
+        {"rule": "r.two", "base": "unsupported", "head": "pass"},
+    ]
     assert {"check": "a.two", "base": "unsupported", "head": "pass"} in one["changed_checks"]
     assert "### Changed rules" in summary and "`r.two`" in summary
 
 
 def test_a_rule_that_a_partial_report_did_not_observe_is_incomplete(tmp_path):
-    seen = {"scenario.a_file_arrives": "pass", "scenario.stream_a_small_file": "pass", "scenario.a_bad_path_loses_only_that_item": "pass"}
+    seen = {
+        "scenario.a_file_arrives": "pass",
+        "scenario.stream_a_small_file": "pass",
+        "scenario.a_bad_path_loses_only_that_item": "pass",
+    }
     base = {"browser-durable": report("browser-peer", checks=seen)}
     head = {"browser-durable": report("browser-peer", checks=dict(list(seen.items())[:2]))}
     code, evidence, summary = run(tmp_path, base, head)
@@ -107,7 +135,15 @@ def test_a_rule_that_a_partial_report_did_not_observe_is_incomplete(tmp_path):
     # result.every_item has a second check that neither run made, so it is incomplete in both and
     # its passing check that went missing is the alert.
     assert evidence["reports"][0]["changed_rules"] == []
-    assert evidence["alerts"] == [{"report": "browser-durable", "role": "browser-peer", "check": "scenario.a_bad_path_loses_only_that_item", "base": "pass", "head": "missing"}]
+    assert evidence["alerts"] == [
+        {
+            "report": "browser-durable",
+            "role": "browser-peer",
+            "check": "scenario.a_bad_path_loses_only_that_item",
+            "base": "pass",
+            "head": "missing",
+        }
+    ]
     [one] = evidence["reports"]
     assert one["incomplete"] >= 2 and "result.saved" in one["by_hand"]
     assert "### Only a person can check" in summary and "`result.saved`" in summary
@@ -117,7 +153,12 @@ def test_the_evidence_holds_nothing_private(tmp_path):
     base = {"py": report(checks={"a.one": "pass", "a.two": "pass"})}
     head = {"py": report(checks={"a.one": "fail", "a.two": "unsupported"})}
     head["py"]["peer"]["adapter"] = ["C:/Users/alice/adapter.py", "pdt_secret"]
-    head["py"]["checks"][0] |= {"reason": "at 203.0.113.7", "actual": "/home/alice/tax.pdf", "peer_log": "pdt_x", "next_command": "C:/Users/alice/kit.py"}
+    head["py"]["checks"][0] |= {
+        "reason": "at 203.0.113.7",
+        "actual": "/home/alice/tax.pdf",
+        "peer_log": "pdt_x",
+        "next_command": "C:/Users/alice/kit.py",
+    }
     head["py"]["checks"][1]["reason"] = "no /home/alice"
     _, evidence, summary = run(tmp_path, base, head)
     text = json.dumps(evidence).replace(CONTRACT, "") + summary.replace(CONTRACT[:12], "")
@@ -128,7 +169,13 @@ def test_the_published_reports_compare_with_themselves_without_an_alert(tmp_path
     reports = {f.stem: json.loads(f.read_text("utf-8")) for f in OUT.glob("*.json")}
     code, evidence, _ = run(tmp_path, reports, reports)
     assert code == 0 and not evidence["missing"]
-    assert {r["role"] for r in evidence["reports"]} == {"agent-cli", "full-peer", "minimal-sender", "minimal-receiver", "browser-peer"}
+    assert {r["role"] for r in evidence["reports"]} == {
+        "agent-cli",
+        "full-peer",
+        "minimal-sender",
+        "minimal-receiver",
+        "browser-peer",
+    }
     assert all(r["incomplete"] for r in evidence["reports"] if r["role"] == "browser-peer")
 
 
@@ -138,4 +185,16 @@ def test_a_report_that_is_not_one_stops_the_comparison(tmp_path):
     for side in ("base", "head"):
         (tmp_path / side).mkdir()
         (tmp_path / side / "py.json").write_text(json.dumps(broken), "utf-8")
-    assert compare.main([str(tmp_path / "base"), str(tmp_path / "head"), "--evidence", str(tmp_path / "e"), "--summary", str(tmp_path / "s")]) == 2
+    assert (
+        compare.main(
+            [
+                str(tmp_path / "base"),
+                str(tmp_path / "head"),
+                "--evidence",
+                str(tmp_path / "e"),
+                "--summary",
+                str(tmp_path / "s"),
+            ]
+        )
+        == 2
+    )

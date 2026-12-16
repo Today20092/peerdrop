@@ -14,8 +14,7 @@ from peerdrop_py import rules
 PROJECT = Path(__file__).resolve().parents[1]
 FOLDER = Path(os.environ.get("PEERDROP_FIXTURES") or PROJECT / "../../docs/protocol/fixtures")
 CONTROL, DATA, LINKS, PATHS, TOKENS = (
-    json.loads((FOLDER / f"{n}.json").read_text("utf-8"))
-    for n in ("control", "data", "links", "paths", "tokens")
+    json.loads((FOLDER / f"{n}.json").read_text("utf-8")) for n in ("control", "data", "links", "paths", "tokens")
 )
 
 

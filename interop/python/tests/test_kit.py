@@ -59,7 +59,9 @@ def test_the_next_command_runs_that_one_check_again():
     assert report["summary"] == {"pass": 1, "fail": 1, "unsupported": 0}
     command = report["checks"][0]["next_command"]
     # From another folder, as it is.
-    again = subprocess.run(command, shell=True, cwd=HERE, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL)
+    again = subprocess.run(
+        command, shell=True, cwd=HERE, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL
+    )
     assert again.returncode == 1, again.stderr
     (check,) = json.loads(again.stdout)["checks"]
     assert (check["test_id"], check["status"]) == ("scenario.a_file_is_sent", "fail")
@@ -78,9 +80,16 @@ def test_a_good_peer_passes_what_it_has_and_the_rest_is_unsupported():
 
 
 def test_a_peer_that_remembers_nothing_is_no_broken_one():
-    lost = ("recovery.a_partial*", "scenario.a_cut_file_goes_on*", "scenario.a_saved_file_is_proved_w*", "scenario.a_changed_item*")
+    lost = (
+        "recovery.a_partial*",
+        "scenario.a_cut_file_goes_on*",
+        "scenario.a_saved_file_is_proved_w*",
+        "scenario.a_changed_item*",
+    )
     code, report = broken("forgetful", "minimal-receiver", *lost, "recovery.a_saved*")
-    assert (code, report["summary"]) == (3, {"pass": 1, "fail": 0, "unsupported": 4}), [c for c in report["checks"] if c["status"] == "fail"]
+    assert (code, report["summary"]) == (3, {"pass": 1, "fail": 0, "unsupported": 4}), [
+        c for c in report["checks"] if c["status"] == "fail"
+    ]
     assert {c["reason"] for c in report["checks"] if c["status"] == "unsupported"} == {FORGETFUL}
 
 
@@ -157,13 +166,30 @@ def test_the_table_of_the_rules_is_fresh():
 
 
 def test_the_guide_names_every_role_and_every_message_of_an_adapter():
-    ops = {"describe", "open", "answer", "send", "cancel", "pause", "unfinished", "forget", "grant", "revoke", "vector", "crash", "asked", "ended"}
+    ops = {
+        "describe",
+        "open",
+        "answer",
+        "send",
+        "cancel",
+        "pause",
+        "unfinished",
+        "forget",
+        "grant",
+        "revoke",
+        "vector",
+        "crash",
+        "asked",
+        "ended",
+    }
     assert not {n for n in ops | set(matrix.ROLES) if f"`{n}`" not in GUIDE}
 
 
 def test_the_report_can_name_every_section():
     one = REPORT["$defs"]["section"]["pattern"]
-    assert not [x for x in [r["section"] for r in matrix.RULES] + [c.section for c in checks.ALL] if not re.search(one, x)]
+    assert not [
+        x for x in [r["section"] for r in matrix.RULES] + [c.section for c in checks.ALL] if not re.search(one, x)
+    ]
 
 
 def judged(announced=(), **changed):

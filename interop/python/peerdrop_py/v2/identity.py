@@ -8,8 +8,7 @@ from blake3 import blake3
 KINDS = {"desktop", "phone", "tablet", "web", "cli", "service", "other"}
 # Bidirectional overrides and zero-width characters: they can disguise a name.
 DISGUISES = re.compile(
-    "[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f"
-    "\ufeff\ufff9-\ufffb\U000e0001\U000e0020-\U000e007f]"
+    "[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb\U000e0001\U000e0020-\U000e007f]"
 )
 
 

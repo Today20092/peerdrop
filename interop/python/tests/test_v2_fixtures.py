@@ -37,7 +37,13 @@ def needs(message) -> list[str]:
     pause = kind == "pause" or message.get("item_ids") is not None
     delivery = kind.startswith("delivery_")
     ranges = kind == "range_request" or any(i.get("ranges") for i in message.get("items") or ())
-    needs = {"fetch": kind == "fetch", "paged_manifest": paged, "delivery": delivery, "bao_ranges": ranges, "pause": pause}
+    needs = {
+        "fetch": kind == "fetch",
+        "paged_manifest": paged,
+        "delivery": delivery,
+        "bao_ranges": ranges,
+        "pause": pause,
+    }
     return [name for name, needed in needs.items() if needed]
 
 
@@ -126,10 +132,7 @@ def test_limits(case):
 @cases(LIMITS["effective"])
 def test_effective_limits(case):
     name, want = case["limit"], case["effective"]
-    sides = [
-        hello.OURS | ({name: case[side]} if case[side] is not None else {})
-        for side in ("one", "other")
-    ]
+    sides = [hello.OURS | ({name: case[side]} if case[side] is not None else {}) for side in ("one", "other")]
     for one, other in (sides, sides[::-1]):
         assert hello.effective(one, other).get(name) == want
 
@@ -706,7 +709,14 @@ def test_what_a_sender_keeps_and_leaves_out(tmp_path, monkeypatch):
     trip.mkdir()
     (trip / "a").write_text("x")
     (trip / "a").chmod(0o755)
-    for name, target in ("same", "a"), ("back", ".."), ("self", "."), ("up", "../../x"), ("abs", "/etc"), ("chain", "back/../x"):
+    for name, target in (
+        ("same", "a"),
+        ("back", ".."),
+        ("self", "."),
+        ("up", "../../x"),
+        ("abs", "/etc"),
+        ("chain", "back/../x"),
+    ):
         os.symlink(target, trip / name)
     os.mkfifo(trip / "fifo")
     listener = socket.socket(socket.AF_UNIX)

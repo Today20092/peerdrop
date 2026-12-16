@@ -90,7 +90,11 @@ def judge(runs, tolerance):
         return "incomplete", numbers, [f"no tolerance for the network {sorted(map(str, networks)) or network}"]
     limits = tolerance[network]
     base, candidate, again = numbers
-    noisy = [f"the two base runs differ by more than {limits[m]:.0%} in {METRICS[m]}" for m in METRICS if spread([base[m], again[m]]) > limits[m]]
+    noisy = [
+        f"the two base runs differ by more than {limits[m]:.0%} in {METRICS[m]}"
+        for m in METRICS
+        if spread([base[m], again[m]]) > limits[m]
+    ]
     # Measured against the worse base run, a slowdown stands even when the bases disagree.
     slower = []
     worst_startup = max(base["startup_p95_us"], again["startup_p95_us"])
@@ -101,16 +105,22 @@ def judge(runs, tolerance):
         if typical[1] > max(typical[0], typical[2]) * (1 + limits["startup_p95_us"]):
             slower.append(f"{METRICS['startup_p95_us']}: {candidate['startup_p95_us']} against at most {worst_startup}")
         else:
-            noisy.append(f"the candidate's p95 start of {candidate['startup_p95_us']} µs comes from a few late starts: its median is {typical[1]} µs")
+            noisy.append(
+                f"the candidate's p95 start of {candidate['startup_p95_us']} µs comes from a few late starts: its median is {typical[1]} µs"
+            )
     worst_speed = min(base["bytes_per_s_median"], again["bytes_per_s_median"])
     if candidate["bytes_per_s_median"] * (1 + limits["bytes_per_s_median"]) < worst_speed:
         # A slow median is a slowdown only if even the candidate's fastest trial is slow: on a shared
         # runner whole stretches of trials run at half speed.
         fastest = max(s["bytes_per_s"] for s in runs[1]["cases"]["bulk"]["samples"])
         if fastest * (1 + limits["bytes_per_s_median"]) < worst_speed:
-            slower.append(f"{METRICS['bytes_per_s_median']}: {candidate['bytes_per_s_median']} against at least {worst_speed}")
+            slower.append(
+                f"{METRICS['bytes_per_s_median']}: {candidate['bytes_per_s_median']} against at least {worst_speed}"
+            )
         else:
-            noisy.append(f"the candidate's own trials reach {fastest} bytes/s, so its median of {candidate['bytes_per_s_median']} is noise")
+            noisy.append(
+                f"the candidate's own trials reach {fastest} bytes/s, so its median of {candidate['bytes_per_s_median']} is noise"
+            )
     if slower:
         return "slower", numbers, slower + noisy
     return ("noisy", numbers, noisy) if noisy else ("quiet", numbers, [])
@@ -143,7 +153,8 @@ def report(verdict, numbers, why, runs, base, slowdown):
         f"## Transfer speed: {verdict}",
         "",
         f"Network: **{network}**. Both peers run in one process, so the packets never leave this machine."
-        if network == "loopback" else f"Network: **{network}**.",
+        if network == "loopback"
+        else f"Network: **{network}**.",
         "Tolerances come from loopback control runs only; real hardware (#34) is not measured yet.",
         "",
         *[f"- {line}" for line in why],
@@ -171,10 +182,16 @@ def report(verdict, numbers, why, runs, base, slowdown):
 def build(tree, target, into):
     """The optimised `ttfb` benchmark of `tree`, copied to `into`."""
     command = ["cargo", "bench", "--locked", "-p", "peerdrop", "--bench", "ttfb", "--no-run", "--message-format=json"]
-    done = subprocess.run(command, cwd=tree, env=os.environ | {"CARGO_TARGET_DIR": str(target)}, capture_output=True, text=True)
+    done = subprocess.run(
+        command, cwd=tree, env=os.environ | {"CARGO_TARGET_DIR": str(target)}, capture_output=True, text=True
+    )
     for line in done.stdout.splitlines():
         message = json.loads(line)
-        if message.get("reason") == "compiler-artifact" and message["target"]["name"] == "ttfb" and message.get("executable"):
+        if (
+            message.get("reason") == "compiler-artifact"
+            and message["target"]["name"] == "ttfb"
+            and message.get("executable")
+        ):
             return shutil.copy(message["executable"], into)
     sys.stderr.write(done.stderr[-4000:])
     return None
@@ -198,7 +215,9 @@ def main():
     parser.add_argument("--base", help="the commit to compare with (default: the merge base with main)")
     parser.add_argument("--slowdown", type=int, default=0, help="make the candidate wait MS: proves the alert")
     parser.add_argument("--out", type=pathlib.Path, help="folder for report.md and report.json")
-    parser.add_argument("--calibrate", nargs="+", type=pathlib.Path, help="report.json of control runs: write the tolerances")
+    parser.add_argument(
+        "--calibrate", nargs="+", type=pathlib.Path, help="report.json of control runs: write the tolerances"
+    )
     args = parser.parse_args()
     sys.stdout.reconfigure(encoding="utf-8")
 
@@ -240,10 +259,14 @@ def main():
         run(baseline, out / "base-again.json"),
     ]
     tolerance = json.loads(TOLERANCE.read_text())
+
     def measure_again():
         print("slower: base, candidate, base again once more…", flush=True)
         names = ("base-2", "candidate-2", "base-again-2")
-        return [run(program, out / f"{name}.json", wait) for name, program, wait in zip(names, (baseline, candidate, baseline), (0, args.slowdown, 0))]
+        return [
+            run(program, out / f"{name}.json", wait)
+            for name, program, wait in zip(names, (baseline, candidate, baseline), (0, args.slowdown, 0))
+        ]
 
     verdict, numbers, why = confirmed(judge(runs, tolerance), measure_again, tolerance)
     text = report(verdict, numbers, why, runs, base, args.slowdown)

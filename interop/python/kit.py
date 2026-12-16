@@ -150,12 +150,24 @@ class Kit:
             case Mismatch():
                 said = {"reason": error.what + where, "expected": plain(error.expected), "actual": plain(error.actual)}
             case AdapterFailed():
-                said = {"reason": "the adapter failed" + where, "expected": "an answer from the adapter", "actual": str(error)}
+                said = {
+                    "reason": "the adapter failed" + where,
+                    "expected": "an answer from the adapter",
+                    "actual": str(error),
+                }
             case TimeoutError():
-                said = {"reason": "the peer did nothing in time" + where, "expected": step or "its next step", "actual": "nothing"}
+                said = {
+                    "reason": "the peer did nothing in time" + where,
+                    "expected": step or "its next step",
+                    "actual": "nothing",
+                }
             case _:
                 text = error.debug_message() if isinstance(error, iroh.IrohError) else error
-                said = {"reason": "the conversation broke off" + where, "expected": step or "its next step", "actual": f"{type(error).__name__}: {text}"}
+                said = {
+                    "reason": "the conversation broke off" + where,
+                    "expected": step or "its next step",
+                    "actual": f"{type(error).__name__}: {text}",
+                }
         log = getattr(error, "log", None)
         if log and (text := log.read_text("utf-8", "replace").strip()):
             said["peer_log"] = text[-2000:]
@@ -177,7 +189,9 @@ def selection(role, only) -> list:
     for pattern in only:
         if not any(fnmatchcase(id, pattern) for id in mine):
             near = difflib.get_close_matches(pattern, mine, 3)
-            elsewhere = "another role has it" if any(fnmatchcase(c.id, pattern) for c in checks.ALL) else f"near: {near}"
+            elsewhere = (
+                "another role has it" if any(fnmatchcase(c.id, pattern) for c in checks.ALL) else f"near: {near}"
+            )
             raise ValueError(f"{role} has no check {pattern}; {elsewhere}. --list shows them all")
     return [c for c in checks.ALL if c.id in mine and any(fnmatchcase(c.id, p) for p in only)]
 
@@ -242,12 +256,26 @@ def parsed(argv):
     cut = argv.index("--") if "--" in argv else len(argv)
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--role", choices=matrix.ROLES, help="what your peer claims to be")
-    parser.add_argument("--only", action="append", metavar="TEST_ID", help="only this check, or those of a pattern such as 'limits.*'. May be repeated")
-    parser.add_argument("--report", type=Path, metavar="FILE", help="write the report here; stdout then has only its summary and failures")
-    parser.add_argument("--relay", metavar="URL", help="meet your peer at this relay too. A peer in a browser has no other way")
+    parser.add_argument(
+        "--only",
+        action="append",
+        metavar="TEST_ID",
+        help="only this check, or those of a pattern such as 'limits.*'. May be repeated",
+    )
+    parser.add_argument(
+        "--report",
+        type=Path,
+        metavar="FILE",
+        help="write the report here; stdout then has only its summary and failures",
+    )
+    parser.add_argument(
+        "--relay", metavar="URL", help="meet your peer at this relay too. A peer in a browser has no other way"
+    )
     parser.add_argument("--jobs", type=int, default=8, help="how many checks run at once (default 8)")
     parser.add_argument("--list", action="store_true", help="print the checks of the role as JSON, and run none")
-    parser.add_argument("--write-docs", action="store_true", help="write the table of the rules again from rules-v2.json")
+    parser.add_argument(
+        "--write-docs", action="store_true", help="write the table of the rules again from rules-v2.json"
+    )
     args, command = parser.parse_args(argv[:cut]), argv[cut + 1 :]
     if not args.write_docs and not args.role:
         parser.error("--role is missing")

@@ -146,8 +146,6 @@ def _item(v):
     return _ITEM_KINDS.get(kind, _unknown_item)(v)
 
 
-
-
 def _auth(v):
     """Badly formed is not malformed: it fails later, as `token_invalid`."""
     v = v if isinstance(v, dict) else {}
@@ -243,9 +241,7 @@ def path_ok(path: str, windows: bool = os.name == "nt") -> bool:
     if any(p in ("", ".", "..") for p in parts) or parts[0].lower() == PARTIALS:
         return False
     # Windows reads these names as something else.
-    return not windows or not any(
-        re.search(r'[:<>"|?*]|[ .]$', p) or _RESERVED.fullmatch(p) for p in parts
-    )
+    return not windows or not any(re.search(r'[:<>"|?*]|[ .]$', p) or _RESERVED.fullmatch(p) for p in parts)
 
 
 def link_target(path: str, target: str, max_path_bytes: int) -> bool:
@@ -433,9 +429,7 @@ class ItemFailed(Exception):
 
 def data_header(transfer: str, item: str, offset: int, body_len: int) -> bytes:
     t, i = transfer.encode(), item.encode()
-    return b"PDD1\0" + struct.pack(
-        f">H{len(t)}sH{len(i)}sQQ", len(t), t, len(i), i, offset, body_len
-    )
+    return b"PDD1\0" + struct.pack(f">H{len(t)}sH{len(i)}sQQ", len(t), t, len(i), i, offset, body_len)
 
 
 async def read_data_header(read) -> tuple[str, str, int, int]:

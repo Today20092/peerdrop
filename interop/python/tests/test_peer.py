@@ -11,10 +11,7 @@ from peerdrop_py.peer import AskPerson, Control, Declined, Peer
 
 
 def tree(folder):
-    return {
-        p.relative_to(folder).as_posix(): p.read_bytes() if p.is_file() else None
-        for p in folder.rglob("*")
-    }
+    return {p.relative_to(folder).as_posix(): p.read_bytes() if p.is_file() else None for p in folder.rglob("*")}
 
 
 @pytest.fixture
