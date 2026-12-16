@@ -18,8 +18,12 @@ from peerdrop_py.v2.send import push
 
 
 class Adapter:
+    # From `open` on.
+    peer: Peer
+    inbox: Path
+
     def __init__(self):
-        self.peer, self.inbox, self.questions, self.tasks = None, None, {}, []
+        self.questions, self.tasks = {}, []
 
     async def describe(self):
         experiments = [capability.X_EXEC_MODE, capability.X_SYMLINK, capability.X_PREVIEW]
@@ -130,7 +134,7 @@ class Adapter:
                     return {"reason": e.reason}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
-                lists = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}
+                lists: dict = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}
                 lists["direct_paths"] = "any" if both.direct_paths == route.ANY else "lan"
                 where = ("lan_direct", "other_direct", "private_relay", "public_relay")
                 return {

@@ -25,7 +25,9 @@ An open protocol that sends files straight between two programs, with a Rust lib
 python scripts/check.py
 ```
 
-It runs the format, the lints, every test and a live exchange, and takes minutes. Work with single tests, such as `cargo nextest run -p peerdrop-cli NAME`, and run it once at the end. Done when it prints `PASSED`.
+It runs the format, the lints, the Python types (ty), every test and a live exchange, and takes minutes. Work with single tests, such as `cargo nextest run -p peerdrop-cli NAME`, and run it once at the end. Done when it prints `PASSED`.
+
+For the Python alone, from the root: `uv run --project interop/python ruff format .`, then `ruff check .` and `ty check` the same way. `ruff.toml` and `ty.toml` leave out `interop/clean-room`, which stays as its agent wrote it.
 
 ## What the code does not tell you
 

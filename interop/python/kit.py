@@ -107,7 +107,7 @@ class Kit:
             async with asyncio.timeout(LIMIT):
                 await run.run()
         except Exception as e:
-            e.log = run.log
+            e.log = run.log  # ty: ignore[missing-attribute]  # `why` reads it
             if folder.name.endswith("hello"):
                 return run  # the checks will say what is wrong
             raise
@@ -120,7 +120,7 @@ class Kit:
         try:
             got = await adapter.ask("vector", kind=vector["kind"], input=vector["input"])
         except AdapterFailed as e:
-            e.log = log
+            e.log = log  # ty: ignore[missing-attribute]  # `why` reads it
             raise
         finally:
             await adapter.crash()
@@ -143,8 +143,9 @@ class Kit:
             out |= {"status": "fail", **self.why(check, e)}
         return out | {"seconds": round(time.monotonic() - started, 1)}
 
-    def why(self, check, error) -> dict:
-        step = next(iter(getattr(error, "__notes__", ())), "")
+    def why(self, check, error: BaseException) -> dict:
+        notes: list[str] = getattr(error, "__notes__", [])
+        step = notes[0] if notes else ""
         where = f" ({step})" if step else ""
         match error:
             case Mismatch():
@@ -285,7 +286,7 @@ def parsed(argv):
 
 
 def main() -> int:
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[missing-union-attribute]
     args, command = parsed(sys.argv[1:])
     if args.write_docs:
         matrix.TABLE.write_text(matrix.table(), "utf-8", newline="\n")
@@ -295,7 +296,7 @@ def main() -> int:
             chosen = selection(args.role, args.only)
             print(json.dumps([{"test_id": c.id, "spec_section": c.section} for c in chosen], indent=1))
             return 0
-        report = asyncio.run(run(args, command))
+        report: dict = asyncio.run(run(args, command))
     except (ValueError, AdapterFailed, Unsupported) as e:
         print(json.dumps({"error": str(e)}))
         return 2

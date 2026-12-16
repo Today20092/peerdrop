@@ -178,7 +178,8 @@ async def storage(playwright, args, kind, relay, folder, big, small, result):
     start = time.perf_counter()
     more = {"storage": "downloads"} if kind == "downloads" else {}
     assert await peer.open(relay=relay, **more), peer.ready
-    out = result[kind] = {"browser_start_to_ready_s": round(time.perf_counter() - start, 3)}
+    out: dict = {"browser_start_to_ready_s": round(time.perf_counter() - start, 3)}
+    result[kind] = out
     assert ("opfs" if peer.ready["durable"] else "downloads") == kind, peer.ready
     loads = []
     for _ in range(args.runs):
@@ -224,6 +225,7 @@ async def storage(playwright, args, kind, relay, folder, big, small, result):
     out["send_mb_per_s_median"] = round(statistics.median(speeds) / 1e6, 1)
 
     if args.profile:
+        assert peer.context  # `open` made it
         cdp = await peer.context.new_cdp_session(peer.page)
         worker = Worker(cdp)
         await worker.attach()
@@ -265,6 +267,7 @@ async def main(args):
     big = folder / "big.bin"
     big.write_bytes(os.urandom(args.mib << 20))
     relaying = subprocess.Popen([args.tool, "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    assert relaying.stdin and relaying.stdout  # both are pipes
     relay = relaying.stdout.readline().strip()
     try:
         async with async_playwright() as playwright:

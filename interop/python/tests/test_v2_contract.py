@@ -60,6 +60,7 @@ def lp(data):
 
 def test_vectors_are_fresh():
     spec = importlib.util.spec_from_file_location("generate_v2", FOLDER / "generate_v2.py")
+    assert spec and spec.loader
     made = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(made)
     for name in made.FILES:

@@ -87,8 +87,8 @@ def initiator(id, section, *steps):
 def broken_messages():
     """`malformed` of control-v2.json, each where its type could come."""
     for case in CONTROL["malformed"] + [c for c in CONTROL["semantic"] if c["message"]["type"] == "offer"]:
-        message, name = case["message"], slug(case["name"])
-        type = message.get("type")
+        message: dict = case["message"]
+        name, type = slug(case["name"]), message.get("type")
         said = {"on": "a", "say": message}
         if type == "hello":
             section = "§4.1"
@@ -331,8 +331,8 @@ def vectors():
         yield vector("proof", str(number), "§8.3", {"token": proofs["token"], **input}, {"mac": case["mac"]})
     for case in load("preview")["pictures"]:
         input = {k: v for k, v in case.items() if k in ("hex", "pad_to")}
-        vector = {"kind": "preview", "input": input, "expected": case["expected"]}
-        yield Check(f"experiment.preview.{slug(case['name'])}", None, "§11.5", vector=vector, experiment="x-preview")
+        wanted = {"kind": "preview", "input": input, "expected": case["expected"]}
+        yield Check(f"experiment.preview.{slug(case['name'])}", None, "§11.5", vector=wanted, experiment="x-preview")
 
 
 def scenarios():

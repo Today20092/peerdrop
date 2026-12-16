@@ -82,7 +82,7 @@ class Fetching:
         self.key = [holder, token, str(self.into), "v2"]
         before = peer.store.read("fetches", self.key)
         self.wanted = delivery or (before[-1]["delivery"] if before else None)
-        self.out = {"items": [], "cancelled": False}
+        self.out: dict = {"items": [], "cancelled": False}
         self.accept_new, self.choose, self.previews_of = False, None, None
         self.wishes = Stops()  # what stops only this one
 

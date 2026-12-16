@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("perf", ROOT / "scripts" / "perf.py")
+assert spec and spec.loader
 perf = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(perf)
 

@@ -8,6 +8,7 @@ import pytest
 
 SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "peerdrop-agent-trials.py"
 spec = importlib.util.spec_from_file_location("agent_trials", SCRIPT)
+assert spec and spec.loader
 trials = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(trials)
 

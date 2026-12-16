@@ -55,6 +55,7 @@ def test_meetings(case):
     assert [a.share, b.share] == unhex(case, "share_a", "share_b")
     ids = case["initiator"], case["acceptor"]
     a, b = a.finish(b.share, *ids), b.finish(a.share, *ids)
+    assert a and b
     assert [a.proof, b.proof] == unhex(case, "confirm_a", "confirm_b")
     assert a.confirm(b.proof) == b.confirm(a.proof) == case["number"]
     assert a.confirm(a.proof) is None
@@ -109,6 +110,7 @@ def test_lockout_and_restarts(tmp_path):
     assert Codes(tmp_path).admit(burnt.slot) is None
     used = Codes(tmp_path).open(FOR, 60)
     admitted = Codes(tmp_path).admit(used.slot)
+    assert admitted
     assert admitted.password == pake.password(FOR, used.text)
     assert Codes(tmp_path).redeem(admitted) and not Codes(tmp_path).redeem(admitted)
     assert Codes(tmp_path).admit(used.slot) is None

@@ -467,7 +467,7 @@ def test_a_status_in_pages_names_every_item(tmp_path):
 
     peer, sent = Receiver(), many(10)
     marks = {i["id"]: ["", None] for i in sent["items"]}
-    peer._remember("p", "d", "here", marks, sent["manifest"]["snapshot_blake3"])
+    peer._remember("p", "d", "here", marks, sent["manifest"]["snapshot_blake3"])  # ty: ignore[invalid-argument-type]
     for item in sent["items"][:9]:
         peer.store.append("deliveries", ["p", "d"], {"id": item["id"], "status": "saved"})
     limits = hello.OURS | {"max_items_per_page": 4}

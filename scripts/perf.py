@@ -219,7 +219,7 @@ def main():
         "--calibrate", nargs="+", type=pathlib.Path, help="report.json of control runs: write the tolerances"
     )
     args = parser.parse_args()
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[missing-union-attribute]
 
     if args.calibrate:
         controls = [json.loads(path.read_text())["runs"] for path in args.calibrate]

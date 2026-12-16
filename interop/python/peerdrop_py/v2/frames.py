@@ -59,13 +59,13 @@ def parse(payload: bytes) -> dict:
 
 def fields(spec: dict):
     """Checks an object, and keeps only the fields of `spec`. `?`: optional; null is absent."""
-    spec = [(name.rstrip("?"), name.endswith("?"), check) for name, check in spec.items()]
+    checks = [(name.rstrip("?"), name.endswith("?"), check) for name, check in spec.items()]
 
     def check_object(v):
         if not isinstance(v, _Object):
             raise Malformed("not an object")
         out = {}
-        for name, optional, check in spec:
+        for name, optional, check in checks:
             if name in v.twice:
                 raise Malformed(f"{name} came twice")
             if v.get(name) is not None:

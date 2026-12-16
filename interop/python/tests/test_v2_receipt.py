@@ -262,7 +262,7 @@ def test_a_delivery_that_runs_is_not_forgotten(tmp_path):
 
 def test_good_pages_count_though_a_later_one_is_broken():
     def page(n, **wrong):
-        head = {"type": "delivery_status", "delivery_id": "d", "state": "ended"}
+        head: dict = {"type": "delivery_status", "delivery_id": "d", "state": "ended"}
         head |= {"snapshot_blake3": "00" * 32, "total_pages": 3, "page_index": n}
         return head | {"items": [{"id": str(n), "status": "saved"}]} | wrong
 

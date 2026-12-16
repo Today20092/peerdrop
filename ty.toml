@@ -1,0 +1,19 @@
+# The Python of this repository but interop/clean-room, which stays as its agent left it, and brand/,
+# which needs packages of its own. Run from here: uv run --project interop/python ty check
+[src]
+include = ["interop/python", "scripts", "docs/protocol/fixtures"]
+
+[environment]
+python = "interop/python/.venv"
+python-version = "3.12"  # the oldest that interop/python supports
+# The peer and its tests run on Linux, macOS and Windows.
+python-platform = "all"
+# Folders that the programs here put in front of `sys.path`.
+extra-paths = ["interop/python", "interop/python/adapters", "scripts", "docs/protocol/fixtures"]
+
+[[overrides]]
+# It breaks the peer on purpose, by putting its own functions in the place of the peer's.
+include = ["interop/python/tests/broken_peer.py"]
+
+[overrides.rules]
+invalid-assignment = "ignore"

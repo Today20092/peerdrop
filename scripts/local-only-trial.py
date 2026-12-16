@@ -185,10 +185,10 @@ def main():
         p.error("use distinct interfaces")
     if not any(command[i : i + 2] == ["--route-policy", "local_only"] for i in range(len(command))):
         p.error("the transfer requires --route-policy local_only")
-    host = {"Linux": Linux, "Darwin": Mac}.get(platform.system())
-    if host is None:
+    kind = {"Linux": Linux, "Darwin": Mac}.get(platform.system())
+    if kind is None:
         p.error("Linux or macOS only")
-    host = host()
+    host = kind()
     ifaces = [a.allowed, *a.other]
     start = time.monotonic()
     samples = []
@@ -223,6 +223,7 @@ def main():
     }
     began = time.monotonic() - start
     child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    assert child.stdout  # a pipe
     print(
         f"transfer started: now take {a.allowed} away (unplug it or turn it off)",
         file=sys.stderr,

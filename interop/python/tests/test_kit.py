@@ -268,6 +268,8 @@ def test_the_cli_adapter_forgets_deliveries_and_keeps_tokens(tmp_path):
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("peerdrop_cli", HERE.parent / "adapters/peerdrop_cli.py")
+
+    assert spec and spec.loader
     adapter = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(adapter)
     state = tmp_path / "state"

@@ -5,7 +5,7 @@ experiment is not worth a new dependency.
 """
 
 try:
-    from compression import zstd
+    from compression import zstd  # ty: ignore[import-not-found]
 except ImportError:
     zstd = None
 
@@ -39,6 +39,7 @@ class Pack:
     """Packs one file of `length` bytes as it is read."""
 
     def __init__(self, length: int):
+        assert zstd, "only with x-compress-zstd, which needs it"
         self._packer = zstd.ZstdCompressor(LEVEL)
         self._packer.set_pledged_input_size(length)
 
@@ -53,6 +54,7 @@ async def unpack(read, body_len: int, hasher, write) -> bytes:
     """Unpacks the one frame of a stream into `write`, a piece at a time, each counted before it is
     written. Returns the 32 bytes after the frame, the digest. A frame that makes more than
     `body_len` fails at the first byte over, not at its end."""
+    assert zstd, "only with x-compress-zstd, which needs it"
     unpacker = zstd.ZstdDecompressor(options={zstd.DecompressionParameter.window_log_max: WINDOW_LOG})
     left = body_len
     head = b""

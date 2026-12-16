@@ -351,6 +351,7 @@ class Control:
 
     async def receive(self, timeout=None) -> dict:
         await self.arrival(timeout)
+        assert self._next  # `arrival` made it
         try:
             message = self._next.result()
         except iroh.IrohError as e:
@@ -430,7 +431,7 @@ class Peer:
 
     @classmethod
     async def _open(cls, home, listen, report):
-        iroh.uniffi_set_event_loop(asyncio.get_running_loop())
+        iroh.uniffi_set_event_loop(asyncio.get_running_loop())  # ty: ignore[invalid-argument-type]
         store = Store(Path(home))
         port_file = store.home / "port"
 
@@ -540,7 +541,7 @@ class Peer:
             raise ValueError("choose a named peer or the first peer")
         if max_total_bytes is not None and (type(max_total_bytes) is not int or max_total_bytes < 0):
             raise ValueError("the byte budget must be a nonnegative integer")
-        token = {"grant": grant, "target": str(Path(target).resolve()), "text": text,
+        token: dict = {"grant": grant, "target": str(Path(target).resolve()), "text": text,
                  "max_uses": max_uses, "expires_at": expires_at}  # fmt: skip
         if max_total_bytes is not None or peer is not None or first_peer:
             token.update(max_total_bytes=max_total_bytes, peer=peer, first_peer=first_peer)
@@ -635,6 +636,7 @@ class Peer:
                         return await self._share(conn, peer, control, message, token, record)
                     delivery = message.get("delivery_id", message["transfer_id"])
                     into = Path(record["target"]) if record else self.inbox
+                    assert into  # without an inbox, only a token lets an offer in
                     place = short_hash(str(into.resolve()), bool(record))
                     with self._use(token, record, peer, delivery) as spend:
                         await self._receive(
@@ -914,7 +916,7 @@ class Peer:
             entry = {"id": item["id"]}
             partial = partials.get(item["id"])
             have = partial.stat().st_size if partial and partial.exists() else 0
-            if 0 < have <= item.get("size", 0) and "resume" in caps:
+            if partial and 0 < have <= item.get("size", 0) and "resume" in caps:
                 hasher = await asyncio.to_thread(hash_start, partial, have)
                 starts[item["id"]] = (have, hasher)
                 held[item["id"]] -= on_disk(partial)
@@ -1120,7 +1122,7 @@ class Peer:
                     continue
             transfers.setdefault(file.name[:32], []).append(file)
         newest = {k: max(f.stat().st_mtime for f in v) for k, v in transfers.items()}
-        kept = sorted(newest, key=newest.get, reverse=True)[:KEPT_PARTIALS]
+        kept = sorted(newest, key=newest.__getitem__, reverse=True)[:KEPT_PARTIALS]
         now = time.time()
         for key, files in transfers.items():
             all_go = key not in kept or newest[key] < now - KEPT_DAYS * 86400

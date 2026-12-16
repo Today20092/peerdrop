@@ -23,7 +23,10 @@ import time
 # An agent sees the path it works in, so the folder of a job has its number and not its name.
 JOBS = ["send", "fetch", "lost", "cut", "revoked", "report", "give"]
 
-R = EXE = B = None  # the folder of the trials, the program, and the receiver's folder: `main` sets them
+# The folder of the trials, the program, and the receiver's folder: `main` sets them.
+R: pathlib.Path
+EXE: pathlib.Path
+B: pathlib.Path
 
 TOKEN = re.compile(r"pdt(?:_|%5f)[A-Za-z0-9_%-]{40,}", re.IGNORECASE)
 SHELLS = {"Bash", "PowerShell"}
@@ -81,7 +84,7 @@ def secret_uses(command):
 
 def audit(lines):
     """What one session log says about link files: `agent` and `cli` list the uses, `tokens` counts tokens in it."""
-    found = {"tool_calls": 0, "agent": [], "cli": [], "tokens": 0}
+    found: dict = {"tool_calls": 0, "agent": [], "cli": [], "tokens": 0}
     seen = set()
     for line in lines:
         found["tokens"] += len(TOKEN.findall(line))
@@ -259,7 +262,7 @@ def up(program):
     )
     part = B / "in-cut/.peerdrop-partial"
     while not part.exists() or not any(f.stat().st_size > 20_000_000 for f in part.rglob("*") if f.is_file()):
-        assert s.poll() is None, s.stdout.read()
+        assert s.poll() is None, s.stdout and s.stdout.read()
         time.sleep(0.02)
     p.kill()
     p.wait()
@@ -272,7 +275,10 @@ def check():
     for name in ["send", "lost", "revoked", "report", "cut"]:
         files = sorted(str(f.relative_to(B)) for f in (B / f"in-{name}").rglob("*") if f.is_file())
         print(name, len(files), files[:3])
-    same = lambda a, b: a.exists() and a.read_bytes() == b.read_bytes()
+
+    def same(a, b):
+        return a.exists() and a.read_bytes() == b.read_bytes()
+
     print(
         "report whole:",
         all(

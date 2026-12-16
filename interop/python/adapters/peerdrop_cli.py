@@ -29,8 +29,12 @@ def forget(home):
 
 
 class Adapter:
+    # From `open` on.
+    home: str
+    inbox: Path
+
     def __init__(self, program):
-        self.program, self.running, self.home, self.inbox, self.tasks = program, set(), None, None, []
+        self.program, self.running, self.tasks = program, set(), []
 
     async def start(self, *args, stdin=subprocess.DEVNULL, home=None):
         process = await asyncio.create_subprocess_exec(

@@ -50,9 +50,9 @@ def save(name, text):
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-l, t, r, b = PATHS["wordmark"]["box"]
+left, t, r, b = PATHS["wordmark"]["box"]
 t = min(t, PATHS["wordmark"]["drop"]["tip"])
-WORD = (round(l, 2), round(t, 2), round(r - l, 2), round(b - t, 2))
+WORD = (round(left, 2), round(t, 2), round(r - left, 2), round(b - t, 2))
 SQUARE = (0, 0, 96, 96)
 
 for kind, (p, d, ink, drop) in {

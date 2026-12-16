@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location("build_trial", ROOT / "scripts" / "peerdrop-build-trial.py")
+assert spec and spec.loader
 trial = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(trial)
 

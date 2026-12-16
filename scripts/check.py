@@ -1,4 +1,4 @@
-"""The one check command: formatting, lints, every test and the live Rust/Python exchange.
+"""The one check command: formatting, lints, types, every test and the live Rust/Python exchange.
 
     python scripts/check.py            # needs cargo-nextest and uv
     python scripts/check.py --real-timeouts --no-live
@@ -98,7 +98,6 @@ def web():
     env, missing = wasm_tools()
     if missing:
         return not os.environ.get("CI"), f"the web page ({missing})"
-    cargo = lambda name, *rest, **more: step(name, "cargo", *rest, **more)
     page = ("--locked", "-p", "peerdrop-web")
     if not (
         cargo(
@@ -137,8 +136,11 @@ def web():
     return step("browser tests", *tests, cwd=PYTHON, env=where, shown=10), None
 
 
+def cargo(name, *rest, **more):
+    return step(name, "cargo", *rest, **more)
+
+
 def rust(args):
-    cargo = lambda name, *rest, **more: step(name, "cargo", *rest, **more)
     if not cargo("clippy", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"):
         return False
     # The receiver gives up on a silent sender after 60 s; 8 s proves the same in less time (debug builds only).
@@ -201,7 +203,7 @@ def main():
     args = parser.parse_args()
 
     # Windows gives a redirected stdout the ANSI code page, which cannot print most failure logs.
-    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[missing-union-attribute]
     tree, clean = git("rev-parse", "HEAD^{tree}"), not git("status", "--porcelain")
     passed = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "peerdrop-checked"
     if clean and not args.force and passed.exists() and tree in passed.read_text().split():
@@ -217,7 +219,10 @@ def main():
         ok = False
     with ThreadPoolExecutor() as pool:  # Python needs nothing from the Rust build.
         python = pool.submit(step, "python tests", "uv", "run", "--frozen", "pytest", "-q", "-n", "8", cwd=PYTHON)
-        ok &= step("python lint", "uv", "run", "--frozen", "ruff", "check", ".", cwd=PYTHON)
+        uv = ("uv", "run", "--frozen", "--project", "interop/python")  # ruff.toml and ty.toml are here
+        ok &= step("python format", *uv, "ruff", "format", "--check", ".")
+        ok &= step("python lint", *uv, "ruff", "check", ".")
+        ok &= step("python types", *uv, "ty", "check")
         ok &= rust(args)
         ok &= python.result()
     # Browsers and their deadlines get the computer for themselves.

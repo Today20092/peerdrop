@@ -16,6 +16,7 @@ from urllib.parse import urlencode
 
 from peerdrop_py.v2 import link as links
 from playwright.async_api import Error as PlaywrightError
+from playwright.async_api import Page
 
 CLICK_MS = 5000
 
@@ -45,7 +46,7 @@ class Site(SimpleHTTPRequestHandler):
         self.send_header("cache-control", "no-cache")
         super().end_headers()
 
-    def log_message(self, *_):
+    def log_message(self, format, *args):
         pass
 
 
@@ -62,34 +63,35 @@ def serve(site, port=0) -> ThreadingHTTPServer:
 class WebPeer:
     """One tab with the page. Its storage belongs to the folder `home`, and outlasts the browser."""
 
+    page: Page  # set in `open`
+
     def __init__(self, kind, site, home, heard=lambda said: None):
         self.kind, self.home, self.events, self._heard = kind, Path(home), [], heard
         self.home.mkdir(parents=True, exist_ok=True)
         port = self.home / "port"  # a browser keeps storage by the address, port included
         self.server = serve(site, int(port.read_text()) if port.exists() else 0)
         port.write_text(str(self.server.server_port))
-        self.context = self.page = self.pid = None
+        self.context = self.pid = None
         self.mouse = asyncio.Lock()  # a person has one, and two clicks at once miss
 
     async def open(self, **parameters):
         """Starts the browser and waits until the page can be reached. False if it can't start."""
         for attempt in range(20):  # a browser that was killed may still hold its folder
             try:
-                self.context = await self.kind.launch_persistent_context(
-                    str(self.home / "browser"), accept_downloads=True
-                )
+                context = await self.kind.launch_persistent_context(str(self.home / "browser"), accept_downloads=True)
                 break
             except Exception:
                 if attempt == 19:
                     raise
                 await asyncio.sleep(0.25)
+        self.context, self.page = context, context.pages[0]
         if self.kind.name == "chromium":
-            session = await self.context.browser.new_browser_cdp_session()
+            assert context.browser  # Playwright gives one to a persistent context too
+            session = await context.browser.new_browser_cdp_session()
             processes = (await session.send("SystemInfo.getProcessInfo"))["processInfo"]
             (self.pid,) = [p["id"] for p in processes if p["type"] == "browser"]
-        await self.context.expose_binding("heard", self._said)
-        await self.context.add_init_script(LISTEN + TEST_MODE)
-        self.page = self.context.pages[0]
+        await context.expose_binding("heard", self._said)
+        await context.add_init_script(LISTEN + TEST_MODE)
         self.url = f"http://127.0.0.1:{self.server.server_port}/?{urlencode(parameters)}"
         return await self.load()
 

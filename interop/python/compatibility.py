@@ -194,6 +194,7 @@ def make(out=OUT, browser=False):
     relay = None
     if browser:
         relay = subprocess.Popen([page(target), "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert relay.stdin and relay.stdout  # both are pipes
         there = ["--relay", relay.stdout.readline().strip(), "--jobs", "1"]
         runs += [
             (name, "browser-peer", adapter, [*there, *(x for id in only for x in ("--only", id))])
@@ -214,7 +215,7 @@ def make(out=OUT, browser=False):
                     sys.exit(f"the kit could not run: {done.stdout}")
                 made[name] = published(json.loads(file.read_text("utf-8")), adapter, commit)
     finally:
-        if relay:
+        if relay and relay.stdin:
             relay.stdin.close()
             relay.wait()
     out.mkdir(parents=True, exist_ok=True)

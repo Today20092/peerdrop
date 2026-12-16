@@ -73,7 +73,7 @@ async def pair(peer, link, confirm, code=None) -> dict:
 
     An experiment without an outside review of its cryptography: only a person turns it on.
     """
-    w = await asyncio.to_thread(pake.password, FOR, code.text) if code else None
+    w = await asyncio.to_thread(pake.password, FOR, code.text) if code else b""
     async with _dialled(peer, link) as (conn, control):
         ours = meet.greeting(hello.ours(route_policy=peer.route_policy), FOR)
         negotiated = await greet(conn, control, ours)

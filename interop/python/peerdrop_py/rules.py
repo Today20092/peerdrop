@@ -442,10 +442,11 @@ async def read_data_header(read) -> tuple[str, str, int, int]:
         if not 1 <= length <= 64:
             raise ItemFailed("not_received")
         ids.append((await read_exact(read, length)).decode("ascii", "replace"))
-    return (*ids, *struct.unpack(">QQ", await read_exact(read, 16)))
+    offset, body_len = struct.unpack(">QQ", await read_exact(read, 16))
+    return ids[0], ids[1], offset, body_len
 
 
-async def read_file_body(read, body_len: int, item: dict, offset: int, hasher, write, unpack=None) -> None:
+async def read_file_body(read, body_len: int | None, item: dict, offset: int, hasher, write, unpack=None) -> None:
     """Passes the file's bytes to `write` and checks them. `hasher` holds the first `offset` bytes.
     `unpack` reads a packed body (v2 §11.6) and returns its trailer.
 

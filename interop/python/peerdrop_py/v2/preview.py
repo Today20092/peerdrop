@@ -203,6 +203,7 @@ def answer_of(transfer, id, picture=None, content=b"", reason=None) -> dict:
     out = {"type": "x-preview_data", "transfer_id": transfer, "item_id": id}
     if reason:
         return out | {"reason": reason}
+    assert picture is not None, "a picture or a reason"
     return out | picture | {"data": base64.b64encode(content).decode()}
 
 
@@ -267,8 +268,8 @@ def _read(opener, most):
 async def ask(control, transfer, ids) -> list:
     """Asks for previews of `ids`, in requests of 8, and returns (id, picture and bytes or a
     reason) for each. Raises `Cancelled` if the sender takes its offer back meanwhile."""
-    seen, once = [], set()
-    ids = [i for i in ids if _good(i) and not (i in once or once.add(i))]
+    seen = []
+    ids = list(dict.fromkeys(i for i in ids if _good(i)))  # each once, in order
     lists, control.lists = control.lists, True  # its answer may be as long as a list (§3.1)
     try:
         for start in range(0, len(ids), MAX_ITEMS):

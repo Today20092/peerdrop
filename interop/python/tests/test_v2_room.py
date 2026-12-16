@@ -222,7 +222,7 @@ def test_a_crash_leaves_no_part_of_a_pipe(tmp_path):
     for part in parts:
         part.write_bytes(b"x")
     for part in parts[:2]:
-        os.utime(part, (time.time() - 7200,) * 2)
+        os.utime(part, (time.time() - 7200, time.time() - 7200))
     Peer._prune_partials(root)
     assert [part.exists() for part in parts] == [True, False, True]
 

@@ -16,7 +16,7 @@ from test_v2_contract import BAO, payload_of
 GROUP = 16_384
 
 
-def parts_of(case) -> list[str]:
+def parts_of(case) -> list[bytes]:
     """What this peer sends for a range, in hex, as the vectors have the pairs."""
     data = blake3(b"").digest(length=case["size"])
     root, outboard = bao.outboard(io.BytesIO(data).read, case["size"])
@@ -189,5 +189,5 @@ def test_many_isolated_groups_still_add_up_to_a_whole_file():
     sending = SimpleNamespace(coverage={}, whole={})
     for g in [*range(0, groups, 2), *range(1, groups, 2)]:
         assert not sending.whole.get("1")
-        send.Sending._sent_groups(sending, item, (g, g + 1))
+        send.Sending._sent_groups(sending, item, (g, g + 1))  # ty: ignore[invalid-argument-type]
     assert sending.whole["1"]

@@ -216,11 +216,19 @@ def add_digests(items, sources):
 
 
 class Sending:
+    # Set once connected, before anything reads them.
+    conn: iroh.Connection
+    control: Control
+    w: bytes  # with a code only
+    # With `pages` only: the pages of its answers.
+    accepts: Gathered
+    completes: Gathered
+
     def __init__(self, peer, offer, sources, retry):
         self.peer, self.offer, self.sources, self.retry = peer, offer, sources, retry
         self.transfer = offer["transfer_id"]
-        self.conn = self.control = self.declined = self.error = None
-        self.code = self.w = self.number = None
+        self.declined = self.error = None
+        self.code = self.number = None
         self.paired = None  # what is kept of the other peer; unpairing it stops this
         self.token = None  # the id of the token that pays for this; revoking it stops this too
         self.spend = lambda accepted: None  # before the first byte leaves
@@ -242,7 +250,6 @@ class Sending:
         self.trees = {}  # the outboard of each of these
         self.turns = asyncio.Queue()  # what is to be sent: an item, and its want or one range
         self.pages = None  # of an offer that does not fit one frame
-        self.accepts = self.completes = None  # the pages of its answers
         self.writing = False  # whether a frame of the offer is on its way out
         self.left_out = []  # links and special files that were not offered, for the person
 
@@ -748,7 +755,7 @@ class Sending:
 
         items = [{"id": i["id"], "path": i["path"], **end(i)} for i in self.offer["items"]]
         out = {"delivery_id": self.offer["delivery_id"], "items": items, "cancelled": cancelled}
-        more = {"resumed": {k: v for k, v in self.resumed.items() if v}}
+        more: dict = {"resumed": {k: v for k, v in self.resumed.items() if v}}
         more |= {"declined": self.declined, "error": self.error, "number": self.number}
         more |= {"left_out": self.left_out}
         return out | {k: v for k, v in more.items() if v}

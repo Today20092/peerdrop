@@ -135,7 +135,7 @@ async def _look_up(host) -> list[str]:
             found = await asyncio.get_running_loop().getaddrinfo(name, int(port))
     except (OSError, TimeoutError):
         return []
-    ips = dict.fromkeys(address[0] for *_, address in found)
+    ips = dict.fromkeys(str(address[0]) for *_, address in found)
     return [f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}" for ip in ips]
 
 

@@ -25,13 +25,17 @@ from peerdrop_py import rules
 from peerdrop_py.peer import CAPS, Control, Lost, Peer
 
 HERE = Path(__file__).resolve().parent
-LIMIT = 400  # seconds for everything
+LIMIT: int = 400  # seconds for everything
 BIG = 100_000_000
 # The interpreter itself, not the venv's launcher: on Windows that has a child with another PID.
 PACKAGES = [p for p in sys.path if p.endswith("-packages")]
 ENV = os.environ | {"PYTHONPATH": os.pathsep.join([str(HERE), *PACKAGES])}
 PY = [getattr(sys, "_base_executable", sys.executable), "-m", "peerdrop_py"]
-EXE = WORK = ALBUM = LARGE = None  # set in main
+# Set in main.
+EXE: Path
+WORK: Path
+ALBUM: Path
+LARGE: Path
 running, results = [], []
 
 
@@ -421,7 +425,7 @@ def stop_all():
 
 def main(cases):
     global EXE, WORK, ALBUM, LARGE
-    sys.stdout.reconfigure(errors="backslashreplace")
+    sys.stdout.reconfigure(errors="backslashreplace")  # ty: ignore[missing-union-attribute]
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--peer", required=True, type=Path, help="the peerdrop program")
     EXE = parser.parse_args().peer.resolve(strict=True)

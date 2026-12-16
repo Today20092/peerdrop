@@ -405,7 +405,7 @@ not_negotiated = [
 ]
 
 text = compact(offer)
-raw = [
+raw_frames = [
     ("not JSON", b"{"),
     ("an empty payload", b""),
     ("not an object", b"[]"),
@@ -436,7 +436,7 @@ FILES["control-v2.json"] = {
     "malformed": [{"name": n, "message": m, "frame_hex": frame(compact(m))} for n, m in malformed],
     "semantic": [{"name": n, **c} for n, c in semantic],
     "not_negotiated": [{"capability": c, "message": m, "result": r} for c, m, r in not_negotiated],
-    "raw": [{"name": n, "frame_hex": frame(p)} for n, p in raw],
+    "raw": [{"name": n, "frame_hex": frame(p)} for n, p in raw_frames],
     "too_long": [{"name": n, "allowed": a, "prefix_hex": struct.pack(">I", a + 1).hex()} for n, a in too_long],
 }
 
@@ -1308,10 +1308,10 @@ def key_schedule(a, b, share_a, share_b, k, w, aad):
 
 
 published_schedules = []
-for a, b, w, share_a, share_b, k, *rest in RFC9382:
-    case_ = key_schedule(a.encode(), b.encode(), *map(bytes.fromhex, (share_a, share_b, k, w)), b"")
+for id_a, id_b, w, share_a, share_b, k, *rest in RFC9382:
+    case_ = key_schedule(id_a.encode(), id_b.encode(), *map(bytes.fromhex, (share_a, share_b, k, w)), b"")
     assert [case_[n] for n in ("ke", "ka", "kca", "kcb", "confirm_a", "confirm_b")] == rest
-    published_schedules.append({"a": a, "b": b, "w": w, "share_a": share_a, "share_b": share_b, "k": k, **case_})
+    published_schedules.append({"a": id_a, "b": id_b, "w": w, "share_a": share_a, "share_b": share_b, "k": k, **case_})
 
 published_groups = []
 for name, w, x, y, X, Y, share_a, share_b, k in RFC9588:

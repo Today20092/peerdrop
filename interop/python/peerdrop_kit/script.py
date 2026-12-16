@@ -79,7 +79,7 @@ def loopback(addrs) -> list[str]:
     return [f"127.0.0.1:{port}" for port in sorted({a.rpartition(":")[2] for a in addrs})]
 
 
-def shown(stream: bytes) -> str:
+def shown(stream: bytes | bytearray) -> str:
     """A data stream in hex, without the middle of a long one."""
     text = stream.hex()
     short = text if len(text) < 400 else f"{text[:200]}...{text[-128:]}"
@@ -120,6 +120,7 @@ class Connection:
 
 
 class Run:
+    peer: Peer  # from `start_peer` on
     relay = None  # the URL of one that both use, for a peer that has no other way
 
     def __init__(self, scenario, folder, v2):
@@ -133,7 +134,7 @@ class Run:
         self.offered = set()  # the peers that made an offer
         self.times_asked, self.yes = 0, asyncio.Event()
         self.person = scenario["setup"].get("person", "yes")
-        self.peer = self.serving = self.work = None
+        self.serving = self.work = None
 
     # --- The peer under test ---
 
@@ -366,7 +367,7 @@ class Run:
         while part := walk.next():
             kind, at, length = part
             out += (outboard if kind == "pair" else data)[at : at + length]
-            walk.take(out[-length:] if length else b"")
+            walk.take(bytes(out[-length:]) if length else b"")
         return bytes(out)
 
     async def send_ranges(self, on, s):
@@ -418,7 +419,7 @@ class Run:
         async with asyncio.timeout(PATIENCE):
             while part := await stream.read(rules.CHUNK):
                 got += part
-        ids = [await self.value(s[k], on) for k in ("transfer_id", "item")]
+        ids = (await self.value(s["transfer_id"], on), await self.value(s["item"], on))
 
         def whole(offset):
             unknown = s.get("body_len") == "unknown"
@@ -465,6 +466,8 @@ class Run:
         self.connections[on] = Connection(on[0], conn, await conn.accept_bi())
 
     async def report(self, want):
+        assert self.work, "after `start`"
+        out: dict
         try:
             async with asyncio.timeout(PATIENCE):
                 out = await self.work
@@ -497,7 +500,8 @@ class Run:
 
     async def step(self, step):
         on = step.get("on", "a")
-        connection = self.connections.get(on)
+        # Only `connect` and `operation` run before there is one.
+        connection: Connection = self.connections.get(on)  # ty: ignore[invalid-assignment]
         ((kind, arg),) = [(k, v) for k, v in step.items() if k != "on"]
         match kind:
             case "connect":

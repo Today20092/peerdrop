@@ -66,6 +66,7 @@ def site():
 def relay():
     tool = [os.environ["PEERDROP_WEB_TOOL"], "relay"]
     with subprocess.Popen(tool, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as running:
+        assert running.stdin and running.stdout  # both are pipes
         yield running.stdout.readline().strip()
         running.stdin.close()
 
