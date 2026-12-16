@@ -1487,12 +1487,14 @@ FILES["preview-v2.json"] = {
 # --- metadata (§11.4) ---------------------------------------------------------
 
 LINK = {"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"}
+BESIDE = {"id": "1", "kind": "file", "path": "a/f", "size": 1}
 FILES["metadata-v2.json"] = {
     "about": "The experiments x-exec-mode and x-symlink (§11.4), off unless a person turns them on. `targets` are "
     "[path, x-target] of a link: `fine` ones a receiver makes, `refused` ones it leaves out as `skipped`, each with the "
     "rule it breaks, with `max_path_bytes` 1024. `.peerdrop-partial` is the place of partial files of both reference "
     "peers. `chains` are offers of several links, with the paths that are refused. `malformed_items` are malformed "
-    "even with both capabilities negotiated, and `well_formed_items` are not. `exec` gives a file mode as sent, as "
+    "even with both capabilities negotiated, and `well_formed_items` are not. `offers` hold a file beside a link: a "
+    "`malformed` offer is refused whole, and a `well_formed` one leaves out only the ids in `skipped`. `exec` gives a file mode as sent, as "
     "octal, and the mode it gets with the execute bit.",
     "targets": {
         "fine": [
@@ -1501,7 +1503,7 @@ FILES["metadata-v2.json"] = {
             ["a/b/l", ".."], ["a/l", LONGEST],
         ],
         "refused": [
-            ["a/l", "", 1], ["a/l", LONGEST + "y", 1], ["a/l", "a\\b", 1], ["a/l", "a\nb", 1], ["a/l", "a\x7fb", 1],
+            ["a/l", LONGEST + "y", 1], ["a/l", "a\\b", 1], ["a/l", "a\nb", 1], ["a/l", "a\x7fb", 1],
             ["a/l", "/etc/passwd", 2], ["a/l", "/a", 2], ["a/l", "C:/x", 2], ["a/l", "C:x", 2], ["a/l", "\\\\server\\x", 1],
             ["a/l", "a/", 3], ["a/l", "a//b", 3], ["a/l", "./a", 3], ["a/l", "a/./b", 3], ["a/l", ".", 3],
             ["a/l", "b/../c", 4], ["a/b/l", "../c/../d", 4], ["a/l", "b/..", 4],
@@ -1524,6 +1526,7 @@ FILES["metadata-v2.json"] = {
         {"name": "x-target on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": "b"}},
         {"name": "x-target that is not text", "item": {**LINK, "x-target": 5}},
         {"name": "a link whose x-target is null", "item": {**LINK, "x-target": None}},
+        {"name": "a link whose x-target is empty", "item": {**LINK, "x-target": ""}},
         {"name": "x-target of 4,097 characters", "item": {**LINK, "x-target": "b" * 4097}},
     ],
     "well_formed_items": [
@@ -1531,6 +1534,14 @@ FILES["metadata-v2.json"] = {
         {"name": "x-target null on a file", "item": {"id": "1", "kind": "file", "path": "a", "x-target": None}},
         {"name": "x-target of 4,096 characters, 8,192 bytes", "item": {**LINK, "x-target": "\u00e9" * 4096}},
     ],
+    "offers": {
+        "malformed": [
+            {"name": "a file beside a link whose x-target is empty", "offer": {"type": "offer", "transfer_id": "t", "items": [BESIDE, {**LINK, "id": "2", "x-target": ""}]}},
+        ],
+        "well_formed": [
+            {"name": "a file beside a link whose x-target is refused", "offer": {"type": "offer", "transfer_id": "t", "items": [BESIDE, {**LINK, "id": "2", "x-target": "/etc/passwd"}]}, "skipped": ["2"]},
+        ],
+    },
     "exec": [["644", "755"], ["600", "700"], ["640", "750"], ["604", "705"], ["200", "200"], ["755", "755"]],
 }
 

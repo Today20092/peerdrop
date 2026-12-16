@@ -1299,7 +1299,7 @@ Two experiments that carry more than the bytes of a file. Each is separate, and 
 }
 ```
 
-`x-target` is the text of the link, relative to the folder of `path`, with `/` between its parts. One longer than 4,096 characters (Unicode scalar values, as `maxLength` counts them) is malformed; one longer than effective `max_path_bytes` in UTF-8 bytes is refused (rule 1 below). An `x-symlink` item without `x-target`, or `x-target` on any other kind, is malformed. As everywhere, `null` in either field means the field is left out. Fields of files mean nothing on a link. Within an offer a link is like a file: a path that is also a folder of another item is the sender's mistake (§6.3). Neither field is part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
+`x-target` is the text of the link, relative to the folder of `path`, with `/` between its parts. One longer than 4,096 characters (Unicode scalar values, as `maxLength` counts them) is malformed; one longer than effective `max_path_bytes` in UTF-8 bytes is refused (rule 1 below). An `x-symlink` item must have a nonempty `x-target`. No other kind may have `x-target`. Breaking either rule makes the whole offer malformed. As everywhere, `null` in either field means the field is left out. Fields of files mean nothing on a link. Within an offer a link is like a file: a path that is also a folder of another item is the sender's mistake (§6.3). Neither field is part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
 
 **Without the capability.** A peer that implements this experiment reads these fields and this kind as malformed when the capability is not negotiated (§4.3). A peer that does not implement it knows neither string, and the core rules decide: it ignores `x-exec` and `x-target` as unknown fields (§3.2 rule 3), and leaves an `x-symlink` item out as a kind it does not know (§6.1). It then saves the file without the bit and makes no link, which is why a sender sends neither to a peer that did not list the capability (§4.4).
 
@@ -1315,7 +1315,7 @@ Otherwise a link is left out of `accept` and its result is `"skipped"`, and a fi
 
 **A link target** is refused, and the item is `"skipped"`, if it:
 
-1. is empty, longer than effective `max_path_bytes`, or holds a control character (`0x00` to `0x1F`, `0x7F`) or `\`
+1. is longer than effective `max_path_bytes`, or holds a control character (`0x00` to `0x1F`, `0x7F`) or `\`
 2. is absolute: starts with `/`, or with a drive such as `C:`
 3. ends with `/`, or has an empty or `.` part
 4. has a `..` part after a name. `..` may only come first, as in `../../a`
@@ -1332,7 +1332,7 @@ The receiver makes the link in the folder of its `path`, which it holds as in §
 
 **Special files.** With or without these experiments, a sender never offers a FIFO, a socket or a device. It reports each to its person and leaves it out.
 
-**Schema and vectors.** [`x-metadata.schema.json`](schema/x-metadata.schema.json) holds the two fields; an item passes it beside the schema of v2.0. [`metadata-v2.json`](fixtures/metadata-v2.json) holds targets to take and to refuse, items that are malformed, and how the execute bit follows from a mode. `control-v2.json` holds offers with these fields that are malformed without the capability.
+**Schema and vectors.** [`x-metadata.schema.json`](schema/x-metadata.schema.json) holds the two fields; an item passes it beside the schema of v2.0. [`metadata-v2.json`](fixtures/metadata-v2.json) holds targets to take and to refuse, items that are malformed, offers of a file beside a link, and how the execute bit follows from a mode. `control-v2.json` holds offers with these fields that are malformed without the capability.
 
 ### 11.5 Previews: `x-preview`
 

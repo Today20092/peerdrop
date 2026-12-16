@@ -665,6 +665,19 @@ def test_well_formed_metadata_items(case):
     parse({"type": "offer", "transfer_id": "t", "items": [case["item"]]})
 
 
+@cases(METADATA["offers"]["malformed"])
+def test_malformed_metadata_offers(case):
+    with pytest.raises(Malformed):
+        parse(case["offer"])
+
+
+@cases(METADATA["offers"]["well_formed"])
+def test_metadata_offers_skip_one_item(case):
+    items = parse(case["offer"])["items"]
+    skipped = [i["id"] for i in items if not offer.acceptable(i, {"max_path_bytes": 1024})]
+    assert skipped == case["skipped"]
+
+
 def test_metadata_items_need_their_capability():
     link = {"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"}
     runs = {"id": "2", "kind": "file", "path": "a/f", "x-exec": True}
