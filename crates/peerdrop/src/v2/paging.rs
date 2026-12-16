@@ -9,6 +9,7 @@ use crate::wire::{ItemResult, MAX_INTEGER, WireError, valid_digest, valid_id};
 
 /// Which page of which answer a message is.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Paging {
     pub delivery_id: String,
     pub snapshot_blake3: String,

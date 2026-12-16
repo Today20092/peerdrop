@@ -35,4 +35,5 @@ It runs the format, the lints, every test and a live exchange, and takes minutes
 - **Spoken codes and pairing stay off by default** until somebody outside the project has reviewed their cryptography.
 - **Secrets:** `pdt_...` tokens, links that hold one, spoken codes, and what is in `~/.peerdrop`. Name such a file to a program and leave it unread. The program writes them with `peerdrop::owner_only`.
 - **Diagnostics are an allowlist** (`crates/peerdrop-cli/src/trace.rs`): a value gets out only as a number, a flag or a word of this program. Add a fact there; never print text and scrub it.
+- **Public types that may grow are `#[non_exhaustive]`** (see `docs/versioning.md`), so the matches on them in the command and the web page end in `_`, and the compiler no longer names those matches when you add a variant. Add it to them yourself: `reply.rs`, `trace.rs`, `transfer.rs` and `doctor.rs` in `peerdrop-cli`, and `host.rs` and `lib.rs` in `peerdrop-web`.
 - **Output of the command is an interface.** A `reason`, a field or an exit code keeps its name.

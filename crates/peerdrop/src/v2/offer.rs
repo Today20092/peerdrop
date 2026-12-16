@@ -10,6 +10,7 @@ use super::manifest::Manifest;
 use crate::wire::{self, MAX_INTEGER, valid_digest, valid_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Offer {
     pub transfer_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -38,6 +39,7 @@ pub struct Offer {
 
 /// A token's proof (§8.3).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Auth {
     pub token_id: String,
     pub mac: String,
@@ -50,6 +52,7 @@ impl std::fmt::Debug for Auth {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Item {
     pub id: String,
     pub kind: ItemKind,
@@ -74,6 +77,7 @@ pub struct Item {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ItemKind {
     File,
     Dir,

@@ -7,6 +7,7 @@ use super::pause::valid_selection;
 use crate::wire::valid_id;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Cancel {
     pub transfer_id: String,
     #[serde(deserialize_with = "code")]
@@ -18,6 +19,7 @@ pub struct Cancel {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum CancelReason {
     UserCancelled,
     Timeout,

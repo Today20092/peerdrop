@@ -33,6 +33,7 @@ pub fn fingerprint(peer: &EndpointId) -> String {
 /// How a peer describes itself, fit to show. Never proof of who it is: show it
 /// apart from the [`fingerprint`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct Labels {
     pub app: Option<String>,
     pub app_version: Option<String>,

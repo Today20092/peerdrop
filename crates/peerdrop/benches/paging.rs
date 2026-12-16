@@ -26,7 +26,7 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Files, State};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Profile, Status};
 use peerdrop::{
-    Accepted, Cancel, Destination, Events, Host, Incoming, ItemWriter, Node, NodeOptions, Outgoing,
+    Accepted, Cancel, Destination, Host, Incoming, ItemWriter, Node, NodeOptions, Outgoing,
     ReceiveReport, SendEnd, SendOptions, SourceReader,
 };
 
@@ -91,14 +91,7 @@ impl Host for Anyone {
         None
     }
     fn incoming(&self, _: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
-        Box::pin(async {
-            Ok(Accepted {
-                items: None,
-                destination: Box::new(Nowhere),
-                cancel: Cancel::never(),
-                events: Events::default(),
-            })
-        })
+        Box::pin(async { Ok(Accepted::new(Box::new(Nowhere), Cancel::never())) })
     }
     fn received(&self, _: ReceiveReport) {}
 }
@@ -154,14 +147,11 @@ async fn run(count: usize) -> Cost {
     ))));
     let serving = tokio::spawn(async move { receiver.serve(host).await });
     let sender = Node::start(NodeOptions::default()).await.unwrap();
-    let link = Link {
-        peer: SecretKey::from_bytes(&RECEIVER).public().to_string(),
-        mode: Mode::Push,
-        relays: Vec::new(),
-        addrs: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))],
-        hosts: Vec::new(),
-        token: None,
-    };
+    let mut link = Link::new(
+        SecretKey::from_bytes(&RECEIVER).public().to_string(),
+        Mode::Push,
+    );
+    link.addrs = vec![SocketAddr::from((Ipv4Addr::LOCALHOST, port))];
     let item = |n: usize| Outgoing {
         item: Item {
             id: format!("{n:06}"),

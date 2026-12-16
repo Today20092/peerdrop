@@ -21,12 +21,14 @@ pub struct Paths {
 
 /// Something inside a chosen folder that is not offered.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LeftOut {
     pub path: PathBuf,
     pub why: Why,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Why {
     Link,
     /// The name has no form that could travel, and is not guessed at.

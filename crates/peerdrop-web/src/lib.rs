@@ -104,14 +104,9 @@ impl Peer {
             .await
             .map_err(|_| JsError::new("the relay does not answer"))?;
         let addr = self.endpoint.addr();
-        Ok(v2::link::expose(&Link {
-            peer: self.endpoint.id().to_string(),
-            mode: Mode::Push,
-            relays: addr.relay_urls().map(ToString::to_string).collect(),
-            addrs: Vec::new(),
-            hosts: Vec::new(),
-            token: None,
-        }))
+        let mut link = Link::new(self.endpoint.id().to_string(), Mode::Push);
+        link.relays = addr.relay_urls().map(ToString::to_string).collect();
+        Ok(v2::link::expose(&link))
     }
 
     /// The person's answer to an `asked` event. `ids` are the items they want.
@@ -244,6 +239,8 @@ fn end(end: SendEnd) -> String {
             let reason = serde_json::to_value(reason).unwrap_or_default();
             return format!("failed:{}", reason.as_str().unwrap_or("not_saved"));
         }
+        // An end of a later library: the page knows no better word for it.
+        _ => "unknown",
     }
     .to_owned()
 }

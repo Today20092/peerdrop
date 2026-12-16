@@ -13,6 +13,7 @@ use crate::state::lock;
 use crate::wire::{MAX_INTEGER, valid_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Progress {
     pub transfer_id: String,
     #[serde(
@@ -27,6 +28,7 @@ pub struct Progress {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum Waiting {
     /// A person is being asked.
     #[serde(rename = "waiting_consent")]
@@ -34,6 +36,7 @@ pub enum Waiting {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ProgressItem {
     pub id: String,
     #[serde(deserialize_with = "code")]
@@ -45,6 +48,7 @@ pub struct ProgressItem {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Phase {
     VerifyingExisting,
     Committing,

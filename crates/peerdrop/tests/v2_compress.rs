@@ -104,18 +104,9 @@ impl Raw {
     /// Offers item `1` of `size` bytes, and sends `stream` once it is taken.
     /// Returns the offset the receiver asked for.
     async fn offer_and_stream(&mut self, transfer: &str, size: u64, stream: &[u8]) -> u64 {
-        let item = v2::Item {
-            id: "1".into(),
-            kind: v2::ItemKind::File,
-            path: "f".into(),
-            size: Some(size),
-            seekable: None,
-            modified_ms: None,
-            mime: None,
-            blake3: None,
-            exec: None,
-            target: None,
-        };
+        // As it comes on the wire: an app reads items, and never builds one.
+        let item = serde_json::json!({ "id": "1", "kind": "file", "path": "f", "size": size });
+        let item: v2::Item = serde_json::from_value(item).unwrap();
         let offer = Offer::new(transfer.into(), Some("d".into()), vec![item]);
         self.say(&Message::Offer(offer)).await;
         // A receiver that hashes what it holds tells how far it is first.

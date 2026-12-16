@@ -50,6 +50,7 @@ pub(crate) fn fit(ranges: &[GroupRange], item: &Item) -> bool {
 
 /// The receiver asks for more of an item that it accepted with ranges.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RangeRequest {
     pub transfer_id: String,
     pub item_id: String,

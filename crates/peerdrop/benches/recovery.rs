@@ -28,8 +28,8 @@ use peerdrop::v2::Outboards;
 use peerdrop::v2::tree::Pair;
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
-    Accepted, Canceller, Destination, Error, Events, Folder, FolderDelivery, FolderOptions, Host,
-    Incoming, Intent, ItemWriter, Node, NodeOptions, Opened, PartReader, PartWriter, ReceiveReport,
+    Accepted, Canceller, Destination, Error, Folder, FolderDelivery, FolderOptions, Host, Incoming,
+    Intent, ItemWriter, Node, NodeOptions, Opened, PartReader, PartWriter, ReceiveReport,
     SendOptions, SendReport, Source, SourceReader, Stored,
 };
 use serde_json::{Value, json};
@@ -564,17 +564,14 @@ async fn send(args: &[String]) {
     let node = Node::start(options).await.unwrap();
     let counts = Arc::new(Counts::default());
     obey(&node, &counts, watch::channel(false).0);
-    let link = Link {
-        peer: SecretKey::from_bytes(&RECEIVER).public().to_string(),
-        mode: Mode::Push,
-        relays: Vec::new(),
-        addrs: vec![SocketAddr::from((
-            Ipv4Addr::LOCALHOST,
-            port.parse().unwrap(),
-        ))],
-        hosts: Vec::new(),
-        token: None,
-    };
+    let mut link = Link::new(
+        SecretKey::from_bytes(&RECEIVER).public().to_string(),
+        Mode::Push,
+    );
+    link.addrs = vec![SocketAddr::from((
+        Ipv4Addr::LOCALHOST,
+        port.parse().unwrap(),
+    ))];
     let mut gate = gate.parse().ok();
     let mut version = version.as_str();
     loop {
@@ -766,14 +763,7 @@ impl Host for Inbox {
             go: self.go.clone(),
             ranges: self.ranges,
         });
-        Box::pin(async move {
-            Ok(Accepted {
-                items: None,
-                destination,
-                cancel: Canceller::default().token(),
-                events: Events::default(),
-            })
-        })
+        Box::pin(async move { Ok(Accepted::new(destination, Canceller::default().token())) })
     }
 
     fn received(&self, report: ReceiveReport) {

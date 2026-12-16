@@ -25,6 +25,7 @@ use crate::wire::{DeclineReason, Item, Profile, valid_id};
 
 /// Asks for the share behind a token, or for what is shared openly.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Fetch {
     /// Also that of the `offer` that answers it.
     pub transfer_id: String,

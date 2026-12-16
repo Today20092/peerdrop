@@ -28,6 +28,7 @@ pub(crate) const NO_CHANGE: Duration = Duration::from_secs(10 * 60);
 
 /// What ends a connection, a stream, or the other side's stream (§3.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Close {
     Done = 0,
     ProtocolError = 1,

@@ -24,6 +24,7 @@ use crate::wire::{DeclineReason, Profile};
 
 /// `x-pair`: this side's person said yes. Only now it says its name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Pair {
     /// The four labels are for people, and prove nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -60,6 +61,7 @@ impl Pair {
 
 /// How a host lets others pair with it at the moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PairBy {
     /// Only with a code of [`State::open_code`] for `x-pake-pair`.
     Code,
@@ -70,6 +72,7 @@ pub enum PairBy {
 
 /// Another peer's wish to pair, whose person said yes already.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct PairRequest {
     /// Its id, as the transport proved it.
     pub peer: String,

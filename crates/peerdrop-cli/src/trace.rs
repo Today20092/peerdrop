@@ -84,6 +84,7 @@ fn policy(policy: RoutePolicy) -> &'static str {
         RoutePolicy::DirectOnly => "direct_only",
         RoutePolicy::LocalOnly => "local_only",
         RoutePolicy::PrivateOnly => "private_only",
+        _ => "other",
     }
 }
 
@@ -113,6 +114,7 @@ fn way(path: &ActivePath) -> &'static str {
     match path {
         ActivePath::Relay(_) => "relay",
         ActivePath::Direct(addr) => kind(addr),
+        _ => "other",
     }
 }
 
@@ -226,6 +228,8 @@ impl Trace {
                 facts.extend(total.map(|total| ("total", total.into())));
                 ("progress", facts)
             }
+            // A later event is not one of this program's facts.
+            _ => return,
         };
         self.note(name, facts);
     }

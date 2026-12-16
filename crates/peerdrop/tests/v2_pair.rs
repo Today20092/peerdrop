@@ -26,7 +26,7 @@ use peerdrop::v2::{
 };
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
-    Accepted, Error, Events, Folder, FolderOptions, Host, Incoming, Node, NodeOptions, Outgoing,
+    Accepted, Error, Folder, FolderOptions, Host, Incoming, Node, NodeOptions, Outgoing,
     ReceiveReport, SendOptions, SendReport, Server,
 };
 use serde_json::Value;
@@ -130,12 +130,7 @@ impl Host for Person {
         let says = self.to_offers.lock().unwrap().clone();
         Box::pin(async move {
             match says.as_str() {
-                "yes" => Ok(Accepted {
-                    items: None,
-                    destination: Box::new(delivery),
-                    cancel: peerdrop::Cancel::never(),
-                    events: Events::default(),
-                }),
+                "yes" => Ok(Accepted::new(Box::new(delivery), peerdrop::Cancel::never())),
                 "no" => Err(DeclineReason::UserDeclined),
                 _ => std::future::pending().await,
             }

@@ -90,6 +90,7 @@ pub trait ItemWriter: Send {
 
 /// How one item of a receive ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Received {
     /// The item's path as offered, or `None` for a text. Untrusted.
     pub path: Option<String>,
@@ -98,6 +99,7 @@ pub struct Received {
 
 /// How a receive ended, item by item.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ReceiveReport {
     /// The sender, as the transport proved it.
     pub peer: String,

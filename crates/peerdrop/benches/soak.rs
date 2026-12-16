@@ -36,8 +36,8 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Files, State};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemResult, Profile};
 use peerdrop::{
-    Accepted, Canceller, Destination, Events, Folder, FolderDelivery, FolderOptions, Host,
-    Incoming, Intent, ItemWriter, Node, NodeOptions, Opened, ReceiveReport, SendOptions, Source,
+    Accepted, Canceller, Destination, Folder, FolderDelivery, FolderOptions, Host, Incoming,
+    Intent, ItemWriter, Node, NodeOptions, Opened, ReceiveReport, SendOptions, Source,
     SourceReader,
 };
 use tokio::io::{AsyncRead, ReadBuf};
@@ -678,19 +678,16 @@ async fn peer(args: &[String]) {
         let (node, host) = (node.clone(), host.clone());
         async move { node.serve(host).await }
     });
-    let other = Link {
-        peer: SecretKey::from_bytes(&[other_key.parse().unwrap(); 32])
+    let mut other = Link::new(
+        SecretKey::from_bytes(&[other_key.parse().unwrap(); 32])
             .public()
             .to_string(),
-        mode: Mode::Push,
-        relays: Vec::new(),
-        addrs: vec![SocketAddr::from((
-            Ipv4Addr::LOCALHOST,
-            other_port.parse().unwrap(),
-        ))],
-        hosts: Vec::new(),
-        token: None,
-    };
+        Mode::Push,
+    );
+    other.addrs = vec![SocketAddr::from((
+        Ipv4Addr::LOCALHOST,
+        other_port.parse().unwrap(),
+    ))];
 
     let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
@@ -826,14 +823,7 @@ impl Host for Inbox {
             hold: self.hold.clone(),
             go: self.go.clone(),
         });
-        Box::pin(async move {
-            Ok(Accepted {
-                items: None,
-                destination,
-                cancel: Canceller::default().token(),
-                events: Events::default(),
-            })
-        })
+        Box::pin(async move { Ok(Accepted::new(destination, Canceller::default().token())) })
     }
 
     fn received(&self, _: ReceiveReport) {}

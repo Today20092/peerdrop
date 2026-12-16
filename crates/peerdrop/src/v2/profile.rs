@@ -6,6 +6,7 @@ use super::hello::{Hello, described};
 use super::{Labels, PROTOCOL};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Profile {
     pub protocol: u32,
     /// The four labels are for people, and prove nothing.

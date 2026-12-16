@@ -15,8 +15,8 @@ use peerdrop::v2;
 use peerdrop::v2::capability::X_SHORT_CODE;
 use peerdrop::wire::{DeclineReason, Item, Profile};
 use peerdrop::{
-    Accepted, Budget, Canceller, Events, Folder, FolderDelivery, FolderOptions, Host, Incoming,
-    Node, Outgoing, ReceiveReport, SendReport, from_paths, from_text,
+    Accepted, Budget, Canceller, Folder, FolderDelivery, FolderOptions, Host, Incoming, Node,
+    Outgoing, ReceiveReport, SendReport, from_paths, from_text,
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -351,12 +351,7 @@ impl Host for CliHost {
             let _ = tell.send(("receiving", begun));
             let items = Mutex::new(items);
             tokio::spawn(watch(home, running, key, offer.conn, items, canceller));
-            Ok(Accepted {
-                items: None,
-                destination: Box::new(delivery),
-                cancel,
-                events: Events::default(),
-            })
+            Ok(Accepted::new(Box::new(delivery), cancel))
         })
     }
 

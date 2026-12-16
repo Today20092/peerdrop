@@ -29,6 +29,7 @@ pub struct Accept {
 
 /// One item the receiver wants, and where its bytes start.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AcceptItem {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

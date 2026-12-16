@@ -40,6 +40,7 @@ pub struct Private {
 
 /// One lookup service.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Lookup {
     /// A pkarr server, such as `https://dns.example/pkarr`. This peer
     /// publishes its IP addresses there too, as the server is its owner's.

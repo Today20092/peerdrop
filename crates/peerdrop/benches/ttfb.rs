@@ -80,14 +80,9 @@ impl Host for Takes {
                 first.lock().unwrap().get_or_insert_with(Instant::now);
             }
         });
-        Box::pin(async move {
-            Ok(Accepted {
-                items: None,
-                destination,
-                cancel: Cancel::never(),
-                events,
-            })
-        })
+        let mut accepted = Accepted::new(destination, Cancel::never());
+        accepted.events = events;
+        Box::pin(async move { Ok(accepted) })
     }
     fn connected(&self, session: Persistent) {
         self.sessions.lock().unwrap().push(session);

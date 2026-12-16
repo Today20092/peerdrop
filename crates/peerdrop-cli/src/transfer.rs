@@ -460,7 +460,8 @@ pub async fn check(home: &Home, id: &str) -> Result<Reply> {
             let unknown = reply(Exit::Unconfirmed, "unknown").with("message", FORGOTTEN);
             unknown.next(format!("{again} --accept-copy"))
         }
-        Answer::Unknown => reply(Exit::Unconfirmed, "unknown")
+        // Unknown, or an answer of a later version.
+        _ => reply(Exit::Unconfirmed, "unknown")
             .with("message", "the receiver never took this transfer")
             .next(again),
     })
@@ -966,7 +967,8 @@ fn settled(
         }
         // The offer waits for that attempt's end, and hears its results.
         Ok(Answer::Active) => doubt.clear(),
-        Ok(Answer::Unknown) | Err(Error::Unsupported(_)) => {}
+        // Unknown, or an answer of a later version: nothing is settled.
+        Ok(_) | Err(Error::Unsupported(_)) => {}
         Err(error) => return Err(error),
     }
     Ok(doubt.is_empty())
@@ -1429,6 +1431,7 @@ fn show(event: &Event, last: &Mutex<Option<Instant>>) {
                 eprintln!("{done} of {total} bytes");
             }
         }
+        _ => {}
     }
 }
 

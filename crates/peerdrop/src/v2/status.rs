@@ -16,6 +16,7 @@ use crate::state::{Result as Stored, State, lock};
 use crate::wire::{DeliveryState, ItemResult, WireError, valid_id};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DeliveryCheck {
     pub delivery_id: String,
 }
