@@ -1,9 +1,9 @@
 //! Which paths a peer allows (§5), and whether a connection has one.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use iroh::endpoint::Connection;
+use iroh::endpoint::{Connection, WeakConnectionHandle};
 use iroh::{RelayUrl, TransportAddr};
 use n0_future::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,44 @@ pub(crate) struct Ours {
     pub(crate) dns: bool,
     /// Lists `x-compress-zstd` (§11.6).
     pub(crate) compress: bool,
+    /// The connections that left the networks this end allows.
+    pub(crate) strays: Strays,
 }
+
+/// Connections that `Node::stay_local` closed for leaving the local network.
+/// Its watcher and [`lost`] race on one path event: whichever closes, the
+/// transfer still ends with [`Error::NoRoute`]. Each is forgotten with its
+/// connection.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Strays(Arc<Mutex<Vec<(usize, WeakConnectionHandle)>>>);
+
+impl Strays {
+    /// Call before closing `conn`.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn mark(&self, conn: &Connection) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|(_, weak)| weak.upgrade().is_some());
+        all.push((conn.stable_id(), conn.weak_handle()));
+    }
+
+    fn marked(&self, conn: &Connection) -> bool {
+        let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // A gone connection's id may be another's now.
+        all.iter()
+            .any(|(id, weak)| *id == conn.stable_id() && weak.upgrade().is_some())
+    }
+}
+
+/// `error`, or [`Error::NoRoute`] if it came of `conn` closing because it left
+/// the networks this end allows. Other ends stay what they are.
+pub(crate) fn why_closed(conn: &Connection, ours: &Ours, error: Error) -> Error {
+    match error {
+        Error::Connection(_) if ours.strays.marked(conn) => LEFT,
+        error => error,
+    }
+}
+
+const LEFT: Error = Error::NoRoute("the last one was lost");
 
 impl Ours {
     /// Whether this peer can keep a session with `theirs`. `direct_only` and
@@ -249,7 +286,7 @@ pub(crate) async fn lost(
                 return Error::Paused;
             }
             conn.close(Close::Done.into(), b"");
-            return Error::NoRoute("the last one was lost");
+            return LEFT;
         }
         tokio::select! {
             event = events.next() => if event.is_none() {
@@ -257,6 +294,9 @@ pub(crate) async fn lost(
             },
             () = n0_future::time::sleep(LOOK), if look => {}
         }
+    }
+    if ours.strays.marked(conn) {
+        return LEFT;
     }
     std::future::pending().await
 }
@@ -395,5 +435,44 @@ pub(crate) mod tests {
         let over = lost(&dialled, &ours, |_| false, None);
         let over = n0_future::time::timeout(Duration::from_millis(100), over).await;
         assert!(over.is_err(), "it ended for another reason");
+    }
+
+    /// `Node::stay_local` may close first, on the same path event: the
+    /// transfer still ends for its route. Another close keeps its own reason.
+    #[tokio::test]
+    async fn a_close_for_leaving_the_network_still_tells_no_route() {
+        let (dialled, accepted, _nodes) = pair().await;
+        let ours = Ours::default();
+        let read = Error::Connection("connection lost".into());
+        ours.strays.mark(&accepted);
+        accepted.close(Close::Done.into(), b"");
+        assert!(matches!(
+            lost(&accepted, &ours, |_| true, None).await,
+            Error::NoRoute(_)
+        ));
+        assert!(matches!(
+            why_closed(&accepted, &ours, read.clone()),
+            Error::NoRoute(_)
+        ));
+        assert!(matches!(
+            why_closed(&accepted, &ours, Error::Timeout),
+            Error::Timeout
+        ));
+        dialled.closed().await;
+        assert!(matches!(
+            why_closed(&dialled, &ours, read.clone()),
+            Error::Connection(_)
+        ));
+
+        let (dialled, accepted, _nodes) = pair().await;
+        accepted.close(Close::Done.into(), b"");
+        assert!(matches!(
+            why_closed(&accepted, &ours, read),
+            Error::Connection(_)
+        ));
+        let over = lost(&accepted, &ours, |_| true, None);
+        let over = n0_future::time::timeout(Duration::from_millis(100), over).await;
+        assert!(over.is_err(), "it was not marked");
+        drop((dialled, accepted));
     }
 }

@@ -35,6 +35,26 @@ def test_no_live_skips_the_builds_and_keeps_the_verdict(monkeypatch):
     assert check.rust(types.SimpleNamespace(real_timeouts=False, no_live=True)) is False
 
 
+@pytest.mark.parametrize("real", [False, True])
+def test_busy_receivers_keep_the_full_deadline(monkeypatch, real):
+    calls = {}
+
+    def record(name, *args, **kwargs):
+        calls[name] = args, kwargs.get("env")
+        return True
+
+    monkeypatch.setattr(check, "step", record)
+    monkeypatch.setattr(check, "NEEDS_ROOT", False)
+    assert check.rust(types.SimpleNamespace(real_timeouts=real, no_live=True))
+    args, env = calls["rust tests"]
+    if real:
+        assert not env and "-E" not in args and "busy receivers" not in calls
+    else:
+        assert args[-1] == "not (binary(=v2_busy))" and env["PEERDROP_TEST_SILENCE"] == "8"
+        args, env = calls["busy receivers"]
+        assert args[-1] == "binary(=v2_busy)" and env["PEERDROP_TEST_SILENCE"] == "60"
+
+
 @pytest.mark.parametrize("failing", ["build cli", "build examples"])
 def test_a_failed_build_ends_in_the_usual_failed_summary(monkeypatch, capsys, failing):
     ran = steps(monkeypatch, failing)

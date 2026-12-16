@@ -20,7 +20,7 @@ use super::pieces;
 use super::preview;
 use super::progress::{Board, Told};
 use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
-use super::route::{Ours, Permissions, lost};
+use super::route::{Ours, Permissions, lost, why_closed};
 use super::session::{Control, Quiet};
 use super::{
     Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
@@ -705,6 +705,8 @@ impl Run<'_> {
         };
         // What is still open is reset (`Unfinished`).
         drop(jobs);
+        // The read may fail before `lost` hears of the close.
+        let error = error.map(|error| why_closed(self.conn, self.ours, error));
         if error.is_some() {
             // Of results in pages, those that came are known.
             ledger.results = std::mem::take(&mut self.heard.complete.entries);
