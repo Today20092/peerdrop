@@ -169,6 +169,8 @@ A rule with `later` in the matrix waits for the ticket that builds it, and is `u
 
 An adapter is a program that drives your peer. The kit starts it once for each check, writes one JSON object per line on its stdin, and reads one per line from its stdout. Its stderr is shown if a check fails. [`python_peer.py`](../../interop/python/adapters/python_peer.py) is an example for a library, and [`peerdrop_cli.py`](../../interop/python/adapters/peerdrop_cli.py) one for a command.
 
+Run the CLI adapter only in the kit's disposable homes. For `forget`, it removes delivery records and pending save intentions there. This tests how the peer behaves after expiry. It does not test the expiry timer. For `digests`, it interrupts a rate-limited send to a temporary receiver once the CLI writes its sent marker. It replaces the destination in the test transfer record and runs `retry --accept-copy` against the kit peer. These checks depend on the CLI's record format and marker names.
+
 A request is `{"id": 1, "op": "open", ...}`. Answer with the same `id` and one of `{"result": {...}}`, `{"unsupported": "why"}` or `{"error": "what broke"}`. Say `unsupported` for what your peer cannot do: never make up a result.
 
 | `op` | Fields | What it does, and its result |
