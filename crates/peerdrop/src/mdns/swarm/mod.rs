@@ -64,36 +64,7 @@ pub enum TxtAttributeError {
 }
 
 /// Builder for a swarm discovery service.
-///
-/// # Example
-///
-/// ```rust
-/// use if_addrs::get_if_addrs;
-/// use swarm_discovery::Discoverer;
-/// use tokio::runtime::Builder;
-///
-/// // create Tokio runtime
-/// let rt = Builder::new_multi_thread()
-///     .enable_all()
-///     .build()
-///     .expect("build runtime");
-///
-/// // make up some peer ID
-/// let peer_id = "peer_id42".to_owned();
-///
-/// // get local addresses and make up some port
-/// let addrs = get_if_addrs().unwrap().into_iter().map(|i| i.addr.ip()).collect::<Vec<_>>();
-/// let port = 1234;
-///
-/// // start announcing and discovering
-/// let _guard = Discoverer::new("swarm".to_owned(), peer_id)
-///     .with_addrs(port, addrs)
-///     .with_callback(|peer_id, peer| {
-///         println!("discovered {}: {:?}", peer_id, peer);
-///     })
-///     .spawn(rt.handle())
-///     .expect("discoverer spawn");
-/// ```
+/// PeerDrop constructs this private transport in the parent mDNS adapter.
 pub struct Discoverer {
     name: String,
     protocol: Protocol,
