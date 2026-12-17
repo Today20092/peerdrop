@@ -1,17 +1,17 @@
-use crate::{
-    guardian,
+use super::{
+    Discoverer, Peer, guardian,
     socket::{Mode, Sockets},
-    updater, Discoverer, Peer,
+    updater,
 };
 use acto::{AcTokioRuntime, ActoCell, ActoInput, ActoRef};
 use hickory_proto::{
     op::{Message, MessageType, OpCode, Query},
     rr::{
-        rdata::{self, TXT},
         DNSClass, Name, RData, Record, RecordType,
+        rdata::{self, TXT},
     },
 };
-use rand::{rng, RngExt};
+use rand::{RngExt, rng};
 use std::{collections::BTreeMap, net::IpAddr, ops::Range, str::FromStr, time::Duration};
 use tokio::time::Instant;
 

@@ -1,9 +1,9 @@
-use crate::{
-    receiver::{receiver, ReceiverError},
+use super::{
+    Discoverer,
+    receiver::{ReceiverError, receiver},
     sender::{self, sender},
     socket::Sockets,
     updater::updater,
-    Discoverer,
 };
 use acto::{AcTokioRuntime, ActoCell, ActoInput, ActoRef};
 use hickory_proto::rr::Name;

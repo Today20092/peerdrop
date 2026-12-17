@@ -23,12 +23,9 @@ It is not on crates.io yet, so take it from this repository. Put the commit that
 [dependencies]
 peerdrop = { git = "https://github.com/Today20092/peerdrop", rev = "COMMIT" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
-
-[patch.crates-io]
-swarm-discovery = { git = "https://github.com/Today20092/peerdrop", rev = "COMMIT" }
 ```
 
-You need Rust 1.92 and a C compiler. The last part brings [our fixes](https://github.com/Today20092/peerdrop/blob/main/vendor/swarm-discovery/WAFT.md) for finding devices on the local network, above all on Windows. It has to be in your own `Cargo.toml`, because Cargo ignores the patches of a dependency. Without it everything else works, links too.
+You need Rust 1.92 and a C compiler. The library includes the Windows discovery fixes. No Cargo patch is needed.
 
 [`examples/swap.rs`](examples/swap.rs) is a whole program that sends to a link and fetches from one. `scripts/peerdrop-clean-room.sh` builds it with the lines above in an empty folder outside this repository, and exchanges files with the `peerdrop` command.
 

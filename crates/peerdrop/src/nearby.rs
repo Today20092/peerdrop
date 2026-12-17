@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::mdns::{DiscoveryEvent, MdnsAddressLookup};
 use iroh::address_lookup::{
     AddressLookup, EndpointData, EndpointInfo, Error as LookupError, Item, UserData,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayUrl, TransportAddr};
-use iroh_mdns_address_lookup::{DiscoveryEvent, MdnsAddressLookup};
 use n0_future::StreamExt;
 use n0_future::boxed::BoxStream;
 
@@ -188,7 +188,6 @@ impl Nearby {
                 DiscoveryEvent::Expired { endpoint_id } => {
                     found.remove(&endpoint_id);
                 }
-                _ => {}
             }
         }
     }
@@ -196,18 +195,17 @@ impl Nearby {
     /// Who is here now, and who comes and goes.
     pub async fn watch(&self) -> BoxStream<Sighting> {
         let events = self.mdns.subscribe().await;
-        Box::pin(events.filter_map(sighting))
+        Box::pin(events.map(sighting))
     }
 }
 
-fn sighting(event: DiscoveryEvent) -> Option<Sighting> {
+fn sighting(event: DiscoveryEvent) -> Sighting {
     match event {
-        DiscoveryEvent::Discovered { endpoint_info, .. } => Some(Sighting::Seen {
+        DiscoveryEvent::Discovered { endpoint_info, .. } => Sighting::Seen {
             protocol: protocol(endpoint_info.data.user_data()),
             link: link(endpoint_info.into_endpoint_addr()),
-        }),
-        DiscoveryEvent::Expired { endpoint_id } => Some(Sighting::Gone(endpoint_id.to_string())),
-        _ => None,
+        },
+        DiscoveryEvent::Expired { endpoint_id } => Sighting::Gone(endpoint_id.to_string()),
     }
 }
 
@@ -309,7 +307,7 @@ mod tests {
                 last_updated: None,
             };
             match sighting(event) {
-                Some(Sighting::Seen { link, protocol: 2 }) => link.peer,
+                Sighting::Seen { link, protocol: 2 } => link.peer,
                 other => panic!("{other:?}"),
             }
         };

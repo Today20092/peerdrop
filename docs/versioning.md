@@ -10,6 +10,21 @@ Three things have versions of their own. A new version of one does not mean a ne
 | The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.1.0`, not published |
 | The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.1.0`, not published |
 
+## Registry release checklist
+
+1. From the reviewed commit, run `python scripts/check.py --force` and
+   `cargo package --locked -p peerdrop -p peerdrop-cli`. Check the packaged
+   discovery test on Windows, Linux and macOS and the archive exchange in
+   the package workflow. Keep the release checksums with the support matrix.
+2. After owner approval, publish `peerdrop` first. Wait for its version to
+   resolve from the registry. Build the example from a fresh project using
+   that version without a patch. Dry-run `peerdrop-cli` against that library,
+   then publish the CLI and verify a clean install before announcing it.
+3. If a check fails, stop the remaining steps. Withdraw affected archives,
+   warn users, and yank broken crate versions in reverse dependency order.
+   A yank does not repair existing lockfiles. Identify the last good version
+   or Git commit and ship fixes under new version numbers.
+
 ## The protocol
 
 **Version 1 is frozen.** A program that speaks it today will work with later programs. [What may still change](protocol/peerdrop-v1.md#7-version-1-and-later) is in its specification.

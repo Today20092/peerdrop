@@ -1,4 +1,5 @@
-#![doc = include_str!("../README.md")]
+// Adapted from swarm-discovery 0.6.6 (Apache-2.0). See WAFT.md.
+#![allow(deprecated, clippy::unwrap_used)]
 #![allow(clippy::result_large_err)]
 
 mod guardian;
@@ -176,7 +177,6 @@ impl Peer {
 /// Queries will prefer v4 when available.
 /// Default is [IpClass::Auto], which means the socket will figure out what ip classes are available on its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum IpClass {
     /// Require the socket to bind to ipv4.
     V4Only,
@@ -207,7 +207,6 @@ impl IpClass {
 ///
 /// Default is [Protocol::Udp].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Protocol {
     #[default]
     Udp,
