@@ -64,6 +64,9 @@ pub(crate) async fn serve(
             let (number, nearby) = (serving.number.take(), serving.nearby.clone());
             let mut hub = Hub::new(conn, me.into(), negotiated, route.clone(), false);
             (hub.number, hub.slot) = (number, slot.share());
+            if host.keeps(&hub.negotiated.peer().to_string()) {
+                hub.slot.keep();
+            }
             hub.trusting(host.state())
                 .map_err(|error| super::client::close(&hub.conn, error))?;
             let hub = Arc::new(hub);
@@ -314,6 +317,9 @@ impl Serving<'_> {
         if self.host.previews() {
             ours.capabilities.push(capability::X_PREVIEW.into());
         }
+        let apps = self.host.experiments().into_iter();
+        ours.capabilities
+            .extend(apps.filter(|name| capability::is_app(name)));
         let metadata = [capability::X_EXEC_MODE, capability::X_SYMLINK];
         let turned_on = self.host.metadata().into_iter();
         let turned_on = turned_on.filter(|name| metadata.contains(name));

@@ -194,7 +194,7 @@ A session runs in one of two ways. Both peers know which after the two `hello`s.
 **Persistent** (`multi_transfer` is in both lists):
 
 1. Control stream 0 carries the two `hello`s, then the messages of an experiment of §11 if one runs, and then nothing. It stays open as long as the session. A further message on it is malformed.
-2. Either peer starts an operation by opening a new control stream. Its first message is `offer`, `fetch` or `delivery_check`. One stream carries **one** operation, also when it is declined. Then both sides finish the stream, and nobody closes the connection.
+2. Either peer starts an operation by opening a new control stream. Its first message is `offer`, `fetch` or `delivery_check`, or the message of an app's own experiment (§11.7). One stream carries **one** operation, also when it is declined. Then both sides finish the stream, and nobody closes the connection.
 3. Each peer has at most effective `max_concurrent_transfers` unfinished operations that **it** opened. More than that is a protocol error on the new stream. An operation is unfinished until its opener has read the end of the other side's stream. So the other side counts it as over **before** it finishes, and the opener waits for that end before it opens one in its place.
 4. A peer that wants to end the session starts nothing new, waits until the operations that it opened are over, and finishes its side of stream 0. The other does the same when it reads that end. A peer that is ending the session, or that takes nothing over it, answers an operation that still comes with `decline` and `"busy"`, and a `delivery_check` with what it knows, or `unknown`. When both sides are finished and no operation runs, the initiator closes with code `0`. It need not wait longer than 5 s for the other side's end once nothing runs.
 5. Losing one control stream ends only its transfer. Losing stream 0, or the connection, ends them all.
@@ -1422,6 +1422,17 @@ A receiver keeps no part of a packed stream that did not end whole, however it e
 **What the size tells.** As with any compression, how small a file packs says something of its content. Each frame holds one file only, and no token, code or control message is ever packed. The risk that is left is a secret and text that an attacker wrote in the same file, where the packed size can tell whether a guess matches the secret.
 
 **Vectors.** [`compress-v2.json`](fixtures/compress-v2.json) holds packed streams and their results, built by hand with raw and RLE blocks: a zip bomb of 256 MiB in 8 KiB, the window at and over 8 MiB, a dictionary, a second frame, a frame that is cut, a frame of zstd 0.7, skippable frames, and bad headers.
+
+### 11.7 An app's own experiments
+
+An app that carries its own messages beside files, such as whether a contact is online, uses a persistent session (§4.2) for them instead of a second connection. It names each experiment itself: an `x-` capability (§4.4) that §11 does not take, made of at most 64 lowercase letters, digits, `-` and `_`. It lists it in its `hello` only where it speaks it, and only with `multi_transfer`.
+
+- **The message.** Its `type` is the name of the experiment, and its other fields belong to the app. The rules of §3.1 and §3.2 hold for it, and effective `max_control_bytes` is its limit.
+- **The operation.** Where both `hello`s list the experiment, either peer MAY open a control stream whose first message is one of its messages. The other side answers with at most one message of the same `type`, and both finish the stream (§4.2, rule 2). No `transfer_id`, no consent and no files belong to it. A stream that ends without an answer says only that there is none.
+- **Without it.** A peer that has not negotiated the experiment reads its message as malformed (§3.3), as with any `type` it does not know. A peer MUST NOT send it on stream 0, or inside another operation.
+- **Keeping the session.** An app MAY keep a session open while nothing runs, for peers that its person knows. It still counts each operation against `max_concurrent_transfers`.
+
+Two apps that choose the same name do not know of each other: an app puts its own name in it, such as `x-myapp-presence`. An app's experiment never becomes part of this document unless it is promoted (§11.1).
 
 ## 12. Vectors
 

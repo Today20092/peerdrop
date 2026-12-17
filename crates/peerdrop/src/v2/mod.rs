@@ -65,6 +65,10 @@
 //!
 //! Packed streams (§11.6) are an experiment too, off unless
 //! `NodeOptions::compress` turns them on.
+//!
+//! An app's own experiments (§11.7) are what `Host::experiments` lists, and
+//! what [`Session::open_with`] lists on the side that connects. Their messages
+//! go with [`Persistent::extension`], and `Host::extension` answers them.
 
 mod accept;
 mod cancel;
@@ -116,7 +120,7 @@ pub use accept::{Accept, AcceptItem, Decline};
 pub use cancel::{Cancel, CancelReason};
 pub use client::Session;
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use client::probe;
+pub use client::probe;
 pub use code::{BadCode, Code, CodeError};
 pub use complete::Complete;
 pub use data::{DataHeader, Mode};
@@ -127,7 +131,7 @@ pub use limits::{BAO_CHUNK_LOG, Limits};
 pub use manifest::Manifest;
 pub(crate) use manifest::prune_manifests;
 pub use meet::{PakeConfirm, PakeShare};
-pub use message::{ManifestAck, Message, Refused, RefusedReason};
+pub use message::{Extension, ManifestAck, Message, Refused, RefusedReason};
 pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
 #[cfg(not(target_family = "wasm"))]

@@ -45,8 +45,56 @@ pub const X_PREVIEW: &str = "x-preview";
 /// Packed data streams (§11.6), an experiment too.
 pub const X_COMPRESS_ZSTD: &str = "x-compress-zstd";
 
+/// The names of §11, and the `x-` message types of this peer: an app's own
+/// experiment may be none of them (§11.7).
+const RESERVED: [&str; 13] = [
+    X_SHORT_CODE,
+    X_PAKE_PAIR,
+    X_EXEC_MODE,
+    X_SYMLINK,
+    X_PREVIEW,
+    X_COMPRESS_ZSTD,
+    "x-small-batch",
+    "x-content-reuse",
+    "x-pake-share",
+    "x-pake-confirm",
+    "x-pair",
+    "x-preview_request",
+    "x-preview_data",
+];
+
+/// Whether `name` may be an app's own experiment (§11.7): an `x-` code that
+/// §11 does not take.
+pub(crate) fn is_app(name: &str) -> bool {
+    let part = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_';
+    name.len() > 2
+        && name.len() <= 64
+        && name.starts_with("x-")
+        && name.bytes().all(part)
+        && !RESERVED.contains(&name)
+}
+
 /// What this peer lists in its `hello`.
 pub(crate) fn ours() -> Vec<String> {
     let implemented = REGISTRY.iter().filter(|(_, implemented)| *implemented);
     implemented.map(|(name, _)| (*name).to_owned()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_app_names_only_its_own_experiments() {
+        for name in ["x-waft-presence", "x-a", "x-app_sync-2"] {
+            assert!(is_app(name), "{name}");
+        }
+        let too_long = format!("x-{}", "a".repeat(63));
+        for name in ["x-", "waft", "x-Waft", "x-waft presence", too_long.as_str()] {
+            assert!(!is_app(name), "{name}");
+        }
+        for name in RESERVED {
+            assert!(!is_app(name), "{name}");
+        }
+    }
 }

@@ -9,6 +9,7 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, Error as _, IntoDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use super::message::Extension;
 use super::{Limits, Message};
 use crate::wire::WireError;
 
@@ -87,7 +88,14 @@ impl Message {
     /// The message as a frame, if it keeps to `limits`.
     pub fn frame(&self, limits: FrameLimits) -> Result<Vec<u8>, WireError> {
         let mut frame = vec![0; 4];
-        serde_json::to_writer(&mut frame, self).map_err(|_| WireError::Malformed)?;
+        let written = match self {
+            Self::Extension(extension) if extension.body.contains_key("type") => {
+                return Err(WireError::Malformed);
+            }
+            Self::Extension(extension) => serde_json::to_writer(&mut frame, &Tagged(extension)),
+            message => serde_json::to_writer(&mut frame, message),
+        };
+        written.map_err(|_| WireError::Malformed)?;
         let len = frame.len() - 4;
         if len > limits.for_message(self) {
             return Err(WireError::TooLong(len));
@@ -97,8 +105,11 @@ impl Message {
     }
 
     pub fn parse(json: &[u8]) -> Result<Self, WireError> {
-        let read = serde_json::from_slice::<Object<Self>>(json);
-        let message = read.map_err(|_| WireError::Malformed)?.0;
+        let read = serde_json::from_slice::<Object<Self>>(json).map(|read| read.0);
+        // A type that no variant knows may be an app's own (§11.7): `valid`
+        // says whether, and `Control` whether it was negotiated.
+        let read = read.or_else(|_| Extension::read(json).map(Message::Extension).ok_or(()));
+        let message = read.map_err(|()| WireError::Malformed)?;
         if message.valid() {
             Ok(message)
         } else {
@@ -143,6 +154,46 @@ impl Frames {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.buf.is_empty()
+    }
+}
+
+/// An app's message as it is written: its `type`, then its fields.
+struct Tagged<'a>(&'a Extension);
+
+impl serde::Serialize for Tagged<'_> {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = to.serialize_map(Some(1 + self.0.body.len()))?;
+        map.serialize_entry("type", &self.0.kind)?;
+        for (name, value) in &self.0.body {
+            map.serialize_entry(name, value)?;
+        }
+        map.end()
+    }
+}
+
+/// The fields of a JSON object, each named once (§3.2).
+pub(crate) struct Fields(pub(crate) serde_json::Map<String, serde_json::Value>);
+
+impl<'de> Deserialize<'de> for Fields {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Once;
+        impl<'de> Visitor<'de> for Once {
+            type Value = Fields;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Fields, A::Error> {
+                let mut fields = serde_json::Map::new();
+                while let Some((name, value)) = map.next_entry::<String, serde_json::Value>()? {
+                    if fields.insert(name, value).is_some() {
+                        return Err(A::Error::custom("a field given twice"));
+                    }
+                }
+                Ok(Fields(fields))
+            }
+        }
+        from.deserialize_map(Once)
     }
 }
 

@@ -59,6 +59,20 @@ impl Session {
         Self::greeted(conn, me.into(), hello, Ours::default()).await
     }
 
+    /// [`open`](Self::open), listing this app's own `experiments` (§11.7), as
+    /// [`Host::experiments`](crate::Host::experiments) does on the other side.
+    /// A name that is not an `x-` code, or that §11 takes, is left out.
+    pub async fn open_with(
+        conn: Connection,
+        me: impl Into<String>,
+        profile: Option<&Profile>,
+        experiments: &[&str],
+    ) -> Result<Self, Error> {
+        let apps = experiments.iter().filter(|name| capability::is_app(name));
+        let apps: Vec<_> = apps.copied().collect();
+        Self::open_on(conn, me, profile, Ours::default(), &apps).await
+    }
+
     /// [`open`](Self::open) on an endpoint that keeps to `route`.
     pub(crate) async fn open_on(
         conn: Connection,
@@ -68,14 +82,16 @@ impl Session {
         experiments: &[&str],
     ) -> Result<Self, Error> {
         let mut hello = Hello::ours(profile);
-        // Only those of §11.4 and §11.5: the others have conversations of
-        // their own.
+        // Only those of §11.4, §11.5 and §11.7: the others have conversations
+        // of their own.
         let listed = [
             capability::X_EXEC_MODE,
             capability::X_SYMLINK,
             capability::X_PREVIEW,
         ];
-        let turned_on = experiments.iter().filter(|name| listed.contains(name));
+        let turned_on = experiments
+            .iter()
+            .filter(|name| listed.contains(name) || capability::is_app(name));
         hello
             .capabilities
             .extend(turned_on.map(|name| (*name).to_owned()));
@@ -351,9 +367,11 @@ impl Hub {
     }
 }
 
-/// Asks who is there, without starting anything (§10.2). `None`: it hides.
+/// Asks who is there, without starting anything (§10.2), over `conn`, a
+/// connection on [`ALPN`](super::ALPN) that this side opened and that carries
+/// nothing else: the answer ends it. `None`: it hides.
 #[cfg(not(target_family = "wasm"))]
-pub(crate) async fn probe(conn: &Connection) -> Result<Option<Probed>, Error> {
+pub async fn probe(conn: &Connection) -> Result<Option<Probed>, Error> {
     let asking = async {
         let mut control = Control::open(conn).await?;
         control.say(&Message::Probe).await?;
