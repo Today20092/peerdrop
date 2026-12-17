@@ -61,6 +61,7 @@ fn answer(kind: &str, v: &Value) -> Option<Value> {
                 operation: match text("operation")? {
                     "offer" => Operation::Offer,
                     "fetch" => Operation::Fetch,
+                    "x-pair" => Operation::Pair,
                     _ => return None,
                 },
                 stream: v["stream_id"].as_u64()?,
