@@ -39,8 +39,7 @@ pub(crate) struct Run<'a> {
     pub(crate) conn: &'a Connection,
     pub(crate) control: &'a mut Control,
     pub(crate) offer: Offer,
-    /// Its items in each page, of an offer with a manifest.
-    pub(crate) pages: Vec<Range<usize>>,
+    pub(crate) pages: Pages,
     pub(crate) sources: HashMap<String, Source>,
     /// What binds both peers.
     pub(crate) limits: Limits,
@@ -67,43 +66,47 @@ pub(crate) struct Run<'a> {
 
 pub(crate) type OnAccept<'a> = Box<dyn FnOnce(&[AcceptItem]) -> Result<(), Error> + Send + 'a>;
 
-/// Where the pages of `offer` are, if it takes more than one frame (§6.5).
-pub(crate) fn pages(
-    offer: &mut Offer,
-    negotiated: &Negotiated,
-) -> Result<Vec<Range<usize>>, Error> {
+/// Reuse the frame checked before sending. Paged offers are encoded on demand
+/// because the receiver can skip pages saved during an earlier attempt (§6.5).
+pub(crate) enum Pages {
+    Single(Vec<u8>),
+    Manifest(Vec<Range<usize>>),
+}
+
+pub(crate) fn pages(offer: &mut Offer, negotiated: &Negotiated) -> Result<Pages, Error> {
     let limits = negotiated.limits();
-    match fits(offer, limits) {
+    match single_frame(offer, limits) {
         Err(Error::Invalid(_)) if negotiated.has(capability::PAGED_MANIFEST) => {
-            manifest::paged(offer, limits)
+            manifest::paged(offer, limits).map(Pages::Manifest)
         }
-        fits => fits.map(|()| Vec::new()),
+        frame => frame.map(Pages::Single),
     }
 }
 
 /// Whether `offer` keeps to what the receiver told it can take (§4.5).
-fn fits(offer: &Offer, limits: &Limits) -> Result<(), Error> {
+fn single_frame(offer: &Offer, limits: &Limits) -> Result<Vec<u8>, Error> {
     if offer.over_a_cap(limits) {
         return Err(Error::Declined(DeclineReason::TooLarge));
     }
     let frames = FrameLimits::of(limits);
     let most = limits.max_items_per_page;
-    let fits = || {
+    let reply_fits = || {
         // The longest answer, which has to fit too.
         let worst = offer.items.iter();
         let worst = worst.map(|i| ItemResult::failed(&i.id, FailReason::HashMismatch));
         let worst = Message::Complete(Complete::new(&offer.transfer_id, worst.collect()));
-        Message::Offer(offer.clone()).frame(frames).is_ok() && worst.frame(frames).is_ok()
+        worst.frame(frames).is_ok()
     };
-    let fits = offer.items.len() as u64 <= most && fits();
-    if fits {
-        Ok(())
-    } else {
-        Err(Error::Invalid(format!(
-            "more files than one transfer can list ({most}, fewer with long names): \
-             send them in parts, or as one archive"
-        )))
+    if offer.items.len() as u64 <= most
+        && reply_fits()
+        && let Ok(frame) = Message::Offer(offer.clone()).frame(frames)
+    {
+        return Ok(frame);
     }
+    Err(Error::Invalid(format!(
+        "more files than one transfer can list ({most}, fewer with long names): \
+         send them in parts, or as one archive"
+    )))
 }
 
 /// What the receiver said to the offer.
@@ -234,13 +237,16 @@ impl Run<'_> {
     /// Sends the offer, and all its pages. `Some`: the receiver refused it
     /// before it had them all. `writing`: whether a frame is on its way out.
     async fn propose(&mut self, writing: &AtomicBool) -> Result<Option<DeclineReason>, Error> {
-        if self.pages.is_empty() {
-            let offer = Message::Offer(self.offer.clone());
-            writing.store(true, Ordering::Relaxed);
-            return self.control.say(&offer).await.map(|()| None);
-        }
+        let pages = match &mut self.pages {
+            Pages::Single(frame) => {
+                let frame = std::mem::take(frame);
+                writing.store(true, Ordering::Relaxed);
+                return self.control.say_offer(&frame).await.map(|()| None);
+            }
+            Pages::Manifest(pages) => pages,
+        };
         let mut index = 0;
-        while let Some(range) = self.pages.get(index).cloned() {
+        while let Some(range) = pages.get(index).cloned() {
             let (first, end) = (range.start as u64, range.end as u64);
             let page = Offer {
                 transfer_id: self.offer.transfer_id.clone(),
@@ -273,7 +279,7 @@ impl Run<'_> {
                 _ => return Err(Error::Unexpected),
             };
             // Past what the receiver has from an earlier attempt.
-            index = self.pages.partition_point(|page| page.end as u64 <= next);
+            index = pages.partition_point(|page| page.end as u64 <= next);
         }
         Ok(None)
     }
@@ -1039,6 +1045,32 @@ fn body_capacity(size: Option<u64>, sent: u64) -> usize {
     size.map_or(CHUNK, |n| {
         n.saturating_sub(sent).clamp(1, CHUNK as u64) as usize
     })
+}
+
+#[test]
+fn checked_offer_preserves_the_wire_bytes_and_negotiated_limits() {
+    let item = serde_json::json!({"id":"a","kind":"file","size":1024,"path":"a.txt"});
+    let offer = Offer::new(
+        "t".into(),
+        Some("d".into()),
+        vec![serde_json::from_value(item).unwrap()],
+    );
+    let mut limits = Limits::OURS;
+    let expected = Message::Offer(offer.clone())
+        .frame(FrameLimits::of(&limits))
+        .unwrap();
+    assert_eq!(single_frame(&offer, &limits).unwrap(), expected);
+    limits.max_list_bytes = (expected.len() - 5) as u64;
+    assert!(matches!(
+        single_frame(&offer, &limits),
+        Err(Error::Invalid(_))
+    ));
+    limits = Limits::OURS;
+    limits.max_file_bytes = Some(1023);
+    assert!(matches!(
+        single_frame(&offer, &limits),
+        Err(Error::Declined(DeclineReason::TooLarge))
+    ));
 }
 
 #[test]

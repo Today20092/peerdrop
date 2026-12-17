@@ -1,6 +1,5 @@
 //! The side that connects.
 
-use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -334,7 +333,7 @@ impl Hub {
         token: Option<&Secret>,
         delivery_id: Option<String>,
         stream: u64,
-    ) -> Result<(Offer, Vec<Range<usize>>), Error> {
+    ) -> Result<(Offer, send::Pages), Error> {
         let invalid = || Error::Invalid("these items can't be offered as they are".into());
         let items = items.iter().map(|outgoing| Item::try_from(&outgoing.item));
         let items = items.collect::<Result<Vec<_>, ()>>();
