@@ -45,15 +45,20 @@ jobs:
         shell: bash
         run: |
           cargo package --locked -p peerdrop -p peerdrop-cli
-          # Unit tests also use fixtures from the repository. Run them in the
-          # workspace, then verify what Cargo actually included for consumers.
-          cargo test --locked -p peerdrop --lib mdns::swarm::receiver::tests::large_discovery_datagram_arrives_in_full -- --exact
-          cd target/package/peerdrop-[0-9]*/
+          # Recreate the fixture paths used by unrelated unit tests. Only the
+          # archive supplies Rust code, outside the workspace and its config.
+          root="$RUNNER_TEMP/packaged"
+          mkdir -p "$root/crates" "$root/docs/protocol/fixtures"
+          cp docs/protocol/fixtures/{metadata,paths}-v2.json "$root/docs/protocol/fixtures/"
+          tar -xzf target/package/peerdrop-[0-9]*.crate -C "$root/crates"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cd "$root"/crates/peerdrop-[0-9]*/
           test -f src/mdns/swarm/receiver.rs
           if grep -q '^name = "swarm-discovery"' Cargo.lock; then
             echo "The packaged crate resolved the unpatched transport"
             exit 1
           fi
+          cargo test --locked --lib mdns::swarm::receiver::tests::large_discovery_datagram_arrives_in_full -- --exact
 
   # What the change does to each peer's results, rule by rule, against the base revision (#56).
   # docs/protocol/compatibility/README.md says how to read it and how to run it yourself.
