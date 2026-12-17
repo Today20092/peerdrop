@@ -1,4 +1,4 @@
-use crate::IpClass;
+use super::IpClass;
 use hickory_proto::op::Message;
 use socket2::{Domain, Protocol, Socket, Type};
 use std::{
@@ -131,11 +131,7 @@ pub fn socket_v4(interface_addr: Option<Ipv4Addr>) -> Result<UdpSocket, SocketEr
     // uses.
     #[cfg(all(
         unix,
-        not(any(
-            target_os = "illumos",
-            target_os = "solaris",
-            target_os = "cygwin"
-        ))
+        not(any(target_os = "illumos", target_os = "solaris", target_os = "cygwin"))
     ))]
     if let Err(e) = socket.set_reuse_port(true) {
         tracing::debug!("set_reuse_port (IPv4) failed, continuing: {e}");
@@ -237,11 +233,7 @@ pub fn socket_v6() -> Result<UdpSocket, SocketError> {
     // fallback -- see the IPv4 path's comment for why.
     #[cfg(all(
         unix,
-        not(any(
-            target_os = "illumos",
-            target_os = "solaris",
-            target_os = "cygwin"
-        ))
+        not(any(target_os = "illumos", target_os = "solaris", target_os = "cygwin"))
     ))]
     if let Err(e) = socket.set_reuse_port(true) {
         tracing::debug!("set_reuse_port (IPv6) failed, continuing: {e}");
@@ -396,10 +388,10 @@ impl Sockets {
     /// Leaves the multicast group on the given interface on the main wildcard
     /// IPv4 socket. See [`Self::join_group_on_main_v4`].
     fn leave_group_on_main_v4(&self, addr: Ipv4Addr) {
-        if let Some(v4) = &self.v4 {
-            if let Err(e) = v4.leave_multicast_v4(MDNS_IPV4, addr) {
-                tracing::debug!("could not leave multicast group on {}: {}", addr, e);
-            }
+        if let Some(v4) = &self.v4
+            && let Err(e) = v4.leave_multicast_v4(MDNS_IPV4, addr)
+        {
+            tracing::debug!("could not leave multicast group on {}: {}", addr, e);
         }
     }
 
@@ -487,19 +479,19 @@ impl Sockets {
             self.send_msg_multi_interface_v4(&bytes, msg).await;
 
             // If mode is Any, also send on IPv6 if available
-            if matches!(mode, Mode::Any) {
-                if let Some(v6) = &self.v6 {
-                    if let Err(e) = v6.send_to(&bytes, (MDNS_IPV6, MDNS_PORT)).await {
-                        tracing::warn!("error sending mDNS on IPv6: {}", e);
-                    } else {
-                        tracing::debug!(
-                            q = msg.queries.len(),
-                            an = msg.answers.len(),
-                            ad = msg.additionals.len(),
-                            "sent {} bytes on IPv6",
-                            bytes.len()
-                        );
-                    }
+            if matches!(mode, Mode::Any)
+                && let Some(v6) = &self.v6
+            {
+                if let Err(e) = v6.send_to(&bytes, (MDNS_IPV6, MDNS_PORT)).await {
+                    tracing::warn!("error sending mDNS on IPv6: {}", e);
+                } else {
+                    tracing::debug!(
+                        q = msg.queries.len(),
+                        an = msg.answers.len(),
+                        ad = msg.additionals.len(),
+                        "sent {} bytes on IPv6",
+                        bytes.len()
+                    );
                 }
             }
         } else {

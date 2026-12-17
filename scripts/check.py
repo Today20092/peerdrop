@@ -40,6 +40,9 @@ MULTICAST = (
             "a_peer_nearby_is_dialled_where_it_was_seen",
             "peers_that_never_answer_keep_discover_waiting_once",
             "an_app_shows_its_slot_on_its_own_endpoint",
+            "mdns::swarm::tests::test_change_addresses",
+            "mdns::swarm::tests::a_new_peer_finds_others_with_its_first_query",
+            "mdns::swarm::tests::a_peer_announces_when_its_addresses_and_txt_arrive",
         )
     )
     + ")"

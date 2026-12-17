@@ -1,4 +1,4 @@
-use crate::{sender::MdnsMsg, Peer, TxtData};
+use super::{Peer, TxtData, sender::MdnsMsg};
 use acto::{ActoCell, ActoRef, ActoRuntime};
 use hickory_proto::{
     op::Message,
@@ -16,6 +16,11 @@ pub struct ReceiverError {
     source: std::io::Error,
 }
 
+fn packet_buffer() -> Vec<u8> {
+    // Windows returns WSAEMSGSIZE instead of truncating oversized datagrams.
+    vec![0; 65_535]
+}
+
 pub async fn receiver(
     _ctx: ActoCell<(), impl ActoRuntime>,
     service_name: Name,
@@ -25,7 +30,7 @@ pub async fn receiver(
     // Changed by Waft from upstream's `[0; 1472]`: mDNS packets can be far bigger,
     // and Windows fails such a receive (error 10040) instead of truncating it,
     // which stops discovery for good.
-    let mut buf = vec![0; 65_535];
+    let mut buf = packet_buffer();
     loop {
         let (len, addr) = socket
             .recv_from(&mut buf)
@@ -196,9 +201,28 @@ fn handle_msg(buf: &[u8], service_name: &Name, addr: IpAddr) -> Option<MdnsMsg> 
 mod tests {
     use super::*;
     use hickory_proto::rr::{
-        rdata::{A, PTR, SRV, TXT},
         Record,
+        rdata::{A, PTR, SRV, TXT},
     };
+
+    #[tokio::test]
+    async fn large_discovery_datagram_arrives_in_full() {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let packet = [42; 4096];
+        socket
+            .send_to(&packet, socket.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut buf = packet_buffer();
+        let (n, _) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            socket.recv_from(&mut buf),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(&buf[..n], &packet);
+    }
 
     #[test]
     fn reads_what_other_responders_send() {
@@ -207,7 +231,11 @@ mod tests {
         let host = Name::from_str("abc.local.").unwrap();
         let ptr = Record::from_rdata(service.clone(), 60, RData::PTR(PTR(name.clone())));
         let details = [
-            Record::from_rdata(name.clone(), 60, RData::SRV(SRV::new(0, 0, 4433, host.clone()))),
+            Record::from_rdata(
+                name.clone(),
+                60,
+                RData::SRV(SRV::new(0, 0, 4433, host.clone())),
+            ),
             Record::from_rdata(name, 60, RData::TXT(TXT::new(vec!["user-data=v=2".into()]))),
             Record::from_rdata(host, 60, RData::A(A::new(192, 168, 8, 2))),
         ];

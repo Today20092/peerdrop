@@ -43,8 +43,11 @@ mkdir -p program/src
 grep -q '^peerdrop = ' program/Cargo.toml
 cp "$here/crates/peerdrop/examples/swap.rs" program/src/main.rs
 cargo build --quiet --manifest-path program/Cargo.toml --message-format short
-# A patch that Cargo could not use is only a warning.
-grep -A2 '^name = "swarm-discovery"' program/Cargo.lock | grep -q 'git+'
+# A consumer should get the bundled fixes without a patch.
+if grep -q '^name = "swarm-discovery"' program/Cargo.lock; then
+  echo "Unexpected external discovery dependency" >&2
+  exit 1
+fi
 swap="$CARGO_TARGET_DIR/debug/peerdrop-clean-room"
 
 echo "== send both ways"

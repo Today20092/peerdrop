@@ -31,7 +31,16 @@ getrandom = "0.3"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 iroh = "1.6"
 iroh-mainline-address-lookup = "0.6.1"
-iroh-mdns-address-lookup = "0.6.1"
+# Bundled mDNS transport and iroh adapter (see src/mdns/swarm/WAFT.md).
+acto = { version = "0.8.2", features = ["tokio"] }
+futures-util = "0.3"
+hickory-proto = { version = "0.26", default-features = false }
+iroh-base = { version = "1", default-features = false, features = ["key"] }
+n0-watcher = "1"
+rand = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+tokio-stream = { version = "0.1.15", features = ["sync"] }
+tracing = "0.1.44"
 # The version netwatch uses, so nothing is built twice.
 netdev = { version = "0.48.1", default-features = false }
 rustls-pki-types = "1"

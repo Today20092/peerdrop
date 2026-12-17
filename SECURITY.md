@@ -22,7 +22,7 @@ We want to hear about a problem in any of these:
 
 - the [version 1](docs/protocol/peerdrop-v1.md) and [version 2](docs/protocol/peerdrop-v2.md) specifications
 - the Rust library and the `peerdrop` command
-- the [Python peer](interop/python/README.md) and [our copy of swarm-discovery](vendor/swarm-discovery/WAFT.md)
+- the [Python peer](interop/python/README.md) and [our copy of swarm-discovery](crates/peerdrop/src/mdns/swarm/WAFT.md)
 - the web page in `interop/web`
 
 Two examples are a peer that writes outside the folder it was given, and `--trace-out` writing a name or an address.

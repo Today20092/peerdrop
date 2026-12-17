@@ -878,7 +878,8 @@ async fn send_file(
         let mut start = start;
         let mut pack = None;
         if let (Ok(source), Some(len), true) = (&mut start, body_len, way.packs) {
-            match read_up_to(&mut source.reader, &mut first, super::packed::SAMPLE).await {
+            let sample = len.min(super::packed::SAMPLE as u64) as usize;
+            match read_up_to(&mut source.reader, &mut first, sample).await {
                 Ok(()) if worth_packing(Some(&item.path), &first) => {
                     pack = Pack::new(len).ok();
                 }
@@ -1000,8 +1001,10 @@ async fn send_body(
     let mut sent = 0u64;
     loop {
         let mut chunk = std::mem::take(&mut first);
-        chunk.reserve(CHUNK.saturating_sub(chunk.len()));
-        read_up_to(&mut reader, &mut chunk, CHUNK / 2).await?;
+        // Even after the announced end, read once more to detect a growing file.
+        let capacity = body_capacity(size, sent);
+        chunk.reserve(capacity.saturating_sub(chunk.len()));
+        read_up_to(&mut reader, &mut chunk, capacity.min(CHUNK / 2)).await?;
         if chunk.is_empty() {
             break;
         }
@@ -1030,6 +1033,21 @@ async fn send_body(
     }
     let digest = Bytes::copy_from_slice(hasher.finalize().as_bytes());
     out.write_chunk(digest).await.map_err(|_| NotSent)
+}
+
+fn body_capacity(size: Option<u64>, sent: u64) -> usize {
+    size.map_or(CHUNK, |n| {
+        n.saturating_sub(sent).clamp(1, CHUNK as u64) as usize
+    })
+}
+
+#[test]
+fn small_bodies_reserve_only_the_remaining_bytes_and_still_check_eof() {
+    assert_eq!(body_capacity(Some(1024), 0), 1024);
+    assert_eq!(body_capacity(Some(1024), 1024), 1);
+    assert_eq!(body_capacity(Some(0), 0), 1);
+    assert_eq!(body_capacity(Some(u64::MAX), 0), CHUNK);
+    assert_eq!(body_capacity(None, 0), CHUNK);
 }
 
 #[test]

@@ -241,6 +241,19 @@ def test_a_slowdown_counts_only_if_a_second_measurement_shows_it_too():
     assert len(asked) == 2  # only a slower verdict is measured again
 
 
+def test_confirmation_requires_the_same_metric_and_complete_samples():
+    bulk, startup = copy.deepcopy(CONTROLS[0]), copy.deepcopy(CONTROLS[0])
+    for sample in bulk[1]["cases"]["bulk"]["samples"]:
+        sample["bytes_per_s"] //= 4
+    for sample in startup[1]["cases"]["small"]["samples"]:
+        sample["startup_us"] *= 4
+    first = perf.judge(bulk, TOLERANCE)
+    assert first[0] == perf.judge(startup, TOLERANCE)[0] == "slower"
+    assert perf.confirmed(first, lambda: startup, TOLERANCE)[0] == "noisy"
+    assert perf.confirmed(first, lambda: SLOWDOWN["runs"], TOLERANCE)[0] == "slower"
+    assert perf.confirmed(first, lambda: without(bulk, 1, "bulk", 0), TOLERANCE)[0] == "incomplete"
+
+
 def without(runs, side, case, keep):
     """`runs` with only `keep` of one side's samples of `case`, or without the case if `keep` is None."""
     runs = copy.deepcopy(runs)

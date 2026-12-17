@@ -21,6 +21,8 @@ mod folder;
 mod lan;
 pub mod link;
 #[cfg(not(target_family = "wasm"))]
+mod mdns;
+#[cfg(not(target_family = "wasm"))]
 pub mod nearby;
 #[cfg(not(target_family = "wasm"))]
 mod node;

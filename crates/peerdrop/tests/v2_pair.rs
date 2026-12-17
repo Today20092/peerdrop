@@ -1097,19 +1097,18 @@ async fn a_peer_that_was_here_a_moment_ago_is_nearby_at_once_and_no_other_is() {
     let (_relay, url) = relay().await;
     let (key, server) = (fresh_key(), Server::default());
     let (home, guest) = tokio::join!(endpoint(fresh_key(), None), endpoint(key, None));
-    say_hi(join(&guest, &home, None).await, &server, &**host).await;
-    assert!(host.offers.lock().unwrap()[0].is_nearby());
-
+    // Set up the relay before starting the six-second local-path lifetime.
+    // A slow handshake on CI must not turn this into an expiry test.
     let (home_far, guest_far, other) = tokio::join!(
         endpoint(fresh_key(), Some(&url)),
         endpoint(key, Some(&url)),
         endpoint(fresh_key(), Some(&url)),
     );
-    let again = say_hi(
-        join(&guest_far, &home_far, Some(&url)).await,
-        &server,
-        &**host,
-    );
+    let relayed = join(&guest_far, &home_far, Some(&url)).await;
+    say_hi(join(&guest, &home, None).await, &server, &**host).await;
+    assert!(host.offers.lock().unwrap()[0].is_nearby());
+
+    let again = say_hi(relayed, &server, &**host);
     tokio::time::timeout(PROMPTLY, again)
         .await
         .expect("no wait");

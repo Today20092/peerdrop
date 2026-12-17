@@ -69,6 +69,14 @@ class Run:
         return self
 
     def stop(self):
+        # On Windows a launcher such as uv can leave its receiver and its
+        # sockets alive when only the launcher is killed.
+        if os.name == "nt" and self.process.poll() is None:
+            subprocess.run(
+                ["taskkill.exe", "/PID", str(self.process.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+            )
         if self.process.poll() is None:
             self.process.kill()
             self.process.wait()

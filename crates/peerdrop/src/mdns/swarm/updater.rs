@@ -1,4 +1,4 @@
-use crate::{Callback, Peer};
+use super::{Callback, Peer};
 use acto::{AcTokioRuntime, ActoCell, ActoInput, ActoRef};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -89,7 +89,7 @@ pub async fn updater(
 
 #[cfg(test)]
 mod tests {
-    use super::{schedule_gc, Input};
+    use super::{Input, schedule_gc};
     use acto::{AcTokio, AcTokioRuntime, ActoCell, ActoHandle, ActoInput, ActoRuntime};
     use std::time::Duration;
     use tokio::{sync::mpsc, time::timeout};
