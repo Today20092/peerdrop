@@ -39,6 +39,7 @@ MULTICAST = (
             "a_local_only_peer_is_found_nearby_and_sent_to_by_its_id",
             "a_peer_nearby_is_dialled_where_it_was_seen",
             "peers_that_never_answer_keep_discover_waiting_once",
+            "an_app_shows_its_slot_on_its_own_endpoint",
         )
     )
     + ")"
