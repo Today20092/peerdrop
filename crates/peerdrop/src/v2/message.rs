@@ -3,6 +3,7 @@
 //! only the other peer lacks is refused by `session`.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::frame::code;
 use super::{
@@ -45,6 +46,37 @@ pub enum Message {
     PreviewRequest(PreviewRequest),
     #[serde(rename = "x-preview_data")]
     PreviewData(PreviewData),
+    /// Only with an app's own experiment (§11.7), whose name is its `type`.
+    #[serde(skip)]
+    Extension(Extension),
+}
+
+/// A message of an app's own experiment (§11.7). Its `type` is `kind`, and the
+/// rest of its fields are `body`, which the app checks itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Extension {
+    pub kind: String,
+    pub body: Map<String, Value>,
+}
+
+impl Extension {
+    #[must_use]
+    pub fn new(kind: impl Into<String>, body: Map<String, Value>) -> Self {
+        Self {
+            kind: kind.into(),
+            body,
+        }
+    }
+
+    /// The fields beside `type`, of a message whose type no variant knows.
+    pub(crate) fn read(json: &[u8]) -> Option<Self> {
+        let mut body = serde_json::from_slice::<super::frame::Fields>(json).ok()?.0;
+        let Some(Value::String(kind)) = body.remove("type") else {
+            return None;
+        };
+        Some(Self { kind, body })
+    }
 }
 
 /// The receiver holds the first `next_item` items of a paged offer (§6.5).
@@ -109,7 +141,10 @@ impl Message {
     /// The capabilities without which it is malformed (§4.3). A proof in an
     /// `offer` or a `fetch` is not one of them: it has an answer.
     #[must_use]
-    pub fn needs(&self) -> Vec<&'static str> {
+    pub fn needs(&self) -> Vec<&str> {
+        if let Self::Extension(extension) = self {
+            return vec![extension.kind.as_str()];
+        }
         let paged = match self {
             Self::ManifestAck(_) => true,
             Self::Offer(offer) => offer.page_index.is_some(),
@@ -174,6 +209,9 @@ impl Message {
             Self::Pair(pair) => pair.valid(),
             Self::PreviewRequest(request) => request.valid(),
             Self::PreviewData(data) => data.valid(),
+            Self::Extension(extension) => {
+                capability::is_app(&extension.kind) && !extension.body.contains_key("type")
+            }
         }
     }
 }

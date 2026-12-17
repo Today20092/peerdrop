@@ -35,5 +35,6 @@ A maintainer decides, and writes the reason in the pull request. "Not now" is a 
 | `x-compress-zstd` | Built in Rust and Python 3.14 or later, off by default. Deferred: [measurements](benchmarks/compression.md) | Measurements on real networks (#34), a live exchange between the two peers, and a way to turn it on in the command |
 | `x-preview` | Built in Rust and Python, off by default ([§11.5](protocol/peerdrop-v2.md#115-previews-x-preview)). A preview is the file itself, so only pictures up to 40 KiB have one | Measurements, an independent second implementation, the command line, and thumbnails of larger pictures |
 | `x-small-batch` | Only the names are reserved | Everything |
+| An app's own, such as `x-myapp-presence` | Its messages ride a persistent session ([§11.7](protocol/peerdrop-v2.md#117-an-apps-own-experiments)). The Rust library lists what `Host::experiments` names and sends with `Persistent::extension` | Nothing: an app's experiment stays its own |
 
 Nothing has been promoted yet. An experiment does not hold up version 2.0.

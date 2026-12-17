@@ -73,6 +73,12 @@ pub struct TestHost {
     pub sessions: Mutex<Vec<Persistent>>,
     /// The experiments of §11.4 that its person turned on.
     pub metadata: Mutex<Vec<&'static str>>,
+    /// Its app's own experiments (§11.7). It answers their messages with
+    /// their fields and `"answered": true`, and notes each `kind` here.
+    pub experiments: Mutex<Vec<String>>,
+    pub extensions: Mutex<Vec<String>>,
+    /// Keeps every session open while nothing runs.
+    pub keeps: AtomicBool,
     reports: mpsc::UnboundedSender<ReceiveReport>,
 }
 
@@ -126,6 +132,26 @@ impl Host for TestHost {
 
     fn metadata(&self) -> Vec<&'static str> {
         self.metadata.lock().unwrap().clone()
+    }
+
+    fn keeps(&self, _: &str) -> bool {
+        self.keeps.load(Ordering::Relaxed)
+    }
+
+    fn experiments(&self) -> Vec<String> {
+        self.experiments.lock().unwrap().clone()
+    }
+
+    fn extension(
+        &self,
+        _: &str,
+        kind: &str,
+        mut body: serde_json::Map<String, serde_json::Value>,
+    ) -> BoxFuture<Option<serde_json::Map<String, serde_json::Value>>> {
+        self.extensions.lock().unwrap().push(kind.to_owned());
+        let answers = body.remove("silent").is_none();
+        body.insert("answered".into(), true.into());
+        Box::pin(async move { answers.then_some(body) })
     }
 
     fn keeps_parts(&self) -> bool {
@@ -341,6 +367,9 @@ impl Receiver {
             refused: Mutex::default(),
             sessions: Mutex::default(),
             metadata: Mutex::default(),
+            experiments: Mutex::default(),
+            extensions: Mutex::default(),
+            keeps: AtomicBool::default(),
             reports: tx,
         });
         let node = Node::start(peer.clone()).await.unwrap();

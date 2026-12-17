@@ -19,7 +19,9 @@ use super::route::{Ours, is_local};
 use super::serve::{Handled, OFFERS, Serving, opens, status};
 use super::session::{Control, broken};
 use super::streams::{Inboxes, Reader, Streams, UNFINISHED};
-use super::{Chosen, Close, Decline, Message, Negotiated, PairedPeer, capability, status as found};
+use super::{
+    Chosen, Close, Decline, Extension, Message, Negotiated, PairedPeer, capability, status as found,
+};
 use crate::client::{Answer, FetchOptions, SendOptions};
 use crate::control::{Error, LAST_WORD, REPLY_TIMEOUT};
 use crate::receive::ReceiveReport;
@@ -205,6 +207,9 @@ impl Hub {
 
     async fn handle(&self, control: &mut Control, side: &Answers<'_>) -> Result<Handled, Error> {
         let message = control.reply().await?;
+        if let Message::Extension(extension) = message {
+            return self.extension(control, side, extension).await;
+        }
         if let Message::DeliveryCheck(check) = &message {
             let state = side.host.map(|host| host.state().clone());
             // Without a host it takes nothing, so it knows of nothing.
@@ -247,6 +252,31 @@ impl Hub {
             control.say(&Message::Decline(decline)).await?;
         }
         Ok(handled)
+    }
+
+    /// Hands a message of an app's own experiment (§11.7) to the host, and says
+    /// its answer. One that is answered counts as taken.
+    async fn extension(
+        &self,
+        control: &mut Control,
+        side: &Answers<'_>,
+        Extension { kind, body }: Extension,
+    ) -> Result<Handled, Error> {
+        let answer = match side.host.filter(|_| !self.is_ending()) {
+            Some(host) => {
+                let peer = self.negotiated.peer().to_string();
+                let asked = host.extension(&peer, &kind, body);
+                timeout(REPLY_TIMEOUT, asked).await.ok().flatten()
+            }
+            None => None,
+        };
+        let Some(body) = answer else {
+            return Ok(Handled::Refused);
+        };
+        control
+            .say(&Message::Extension(Extension { kind, body }))
+            .await?;
+        Ok(Handled::Over)
     }
 
     /// Runs the session to its end: accepts what the other peer starts, and
@@ -529,6 +559,36 @@ impl Persistent {
     /// does. It may be one that this connection carries.
     pub async fn check(&self, delivery_id: &str) -> Result<Answer, Error> {
         self.hub.check(delivery_id).await
+    }
+
+    /// Sends a message of this app's own experiment `kind` (§11.7) on a control
+    /// stream of its own, and waits for the other host's answer:
+    /// [`Host::extension`]. `None`: it gave none. `kind` has to be negotiated,
+    /// so ask [`negotiated`](Self::negotiated) first, and fits `body` with its
+    /// `type` into `max_control_bytes`.
+    pub async fn extension(
+        &self,
+        kind: &str,
+        body: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Error> {
+        if !capability::is_app(kind) || !self.hub.negotiated.has(kind) {
+            return Err(Error::Unsupported("this app's experiment"));
+        }
+        let mut operation = self.hub.open().await?;
+        let control = &mut operation.control;
+        let answer = async {
+            control
+                .say(&Message::Extension(Extension::new(kind, body)))
+                .await?;
+            match control.reply_or_end().await? {
+                Some(Message::Extension(answer)) if answer.kind == kind => Ok(Some(answer.body)),
+                Some(_) => Err(Error::Unexpected),
+                None => Ok(None),
+            }
+        };
+        let answer = answer.await;
+        operation.over(answer.as_ref().err()).await;
+        answer
     }
 
     /// Ends the session once every transfer is over. Nothing new starts on

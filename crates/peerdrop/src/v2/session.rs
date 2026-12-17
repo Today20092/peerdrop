@@ -21,6 +21,8 @@ pub(crate) struct Control {
     negotiated: Option<Negotiated>,
     /// A frame is on its way out, so no word fits behind it.
     writing: bool,
+    /// The other peer finished its side, between two frames.
+    finished: bool,
 }
 
 impl Control {
@@ -42,6 +44,7 @@ impl Control {
             limits: GREETING,
             negotiated: None,
             writing: false,
+            finished: false,
         }
     }
 
@@ -122,6 +125,7 @@ impl Control {
             match chunk.map_err(Error::connection)? {
                 Some(bytes) => self.frames.push(&bytes),
                 None if self.frames.is_empty() => {
+                    self.finished = true;
                     return Err(Error::Connection("the other peer hung up".into()));
                 }
                 None => return Err(WireError::Malformed.into()),
@@ -134,6 +138,15 @@ impl Control {
         n0_future::time::timeout(REPLY_TIMEOUT, self.hear())
             .await
             .map_err(|_| Error::Timeout)?
+    }
+
+    /// [`reply`](Self::reply), or `None` once the other peer finished its side
+    /// without a word.
+    pub(super) async fn reply_or_end(&mut self) -> Result<Option<Message>, Error> {
+        match self.reply().await {
+            Err(Error::Connection(_)) if self.finished => Ok(None),
+            heard => heard.map(Some),
+        }
     }
 
     /// No more messages from this end.

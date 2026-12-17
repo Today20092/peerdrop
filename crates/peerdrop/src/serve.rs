@@ -200,6 +200,37 @@ pub trait Host: Send + Sync + 'static {
         let _ = session;
     }
 
+    /// Whether to keep a v2 session with `peer` open while nothing runs over
+    /// it, as for a peer whose offer this one took. Without it, a session
+    /// whose peer started nothing ends after 30 s (v2 §4.2), so say `true` for
+    /// peers that this app keeps in touch with. Asked once, as it starts.
+    fn keeps(&self, peer: &str) -> bool {
+        let _ = peer;
+        false
+    }
+
+    /// This app's own experiments (v2 §11.7), which this peer lists in its
+    /// `hello`: `x-` codes that §11 does not take. Others are left out. Where
+    /// the other peer lists one too, either side can send the other its
+    /// messages with [`v2::Persistent::extension`].
+    fn experiments(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// A message of one of [`experiments`](Self::experiments) from `peer`, on a
+    /// control stream of its own: `kind` is its `type`, and `body` its other
+    /// fields, which nobody checked yet. `Some` answers with a message of the
+    /// same type, `None` ends the stream without one. Dropped after 30 s.
+    fn extension(
+        &self,
+        peer: &str,
+        kind: &str,
+        body: serde_json::Map<String, serde_json::Value>,
+    ) -> BoxFuture<Option<serde_json::Map<String, serde_json::Value>>> {
+        let _ = (peer, kind, body);
+        Box::pin(async { None })
+    }
+
     /// Whether peers may prove with a spoken code that they were invited:
     /// [`State::open_code`] for `x-short-code` makes one. An experiment whose
     /// cryptography has had no outside review, so only a person turns it on.
