@@ -582,7 +582,13 @@ impl<'a> Body<'a> {
         self.take(&first).await?;
         // `read_chunk` gives one packet at a time, and a write can cost a call
         // into Java or JavaScript. This gives all that has arrived.
-        let mut buf = vec![0; 256 * 1024];
+        // Keep reading through FIN even if the first packet held all the bytes.
+        // A small known body needs only its payload and digest, not a full chunk.
+        let capacity = self.expected.map_or(crate::send::CHUNK, |n| {
+            n.saturating_add(TRAILER as u64)
+                .min(crate::send::CHUNK as u64) as usize
+        });
+        let mut buf = vec![0; capacity];
         while let Some(len) = stream.read(&mut buf).await.map_err(|_| Cut::Short)? {
             self.take(&buf[..len]).await?;
         }
