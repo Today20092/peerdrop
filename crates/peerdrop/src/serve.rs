@@ -245,6 +245,15 @@ pub trait Host: Send + Sync + 'static {
         None
     }
 
+    /// [`pairing`](Self::pairing), for `peer` alone: what this peer lists in
+    /// its `hello` to it, and how it may pair. Say `None` for peers that should
+    /// not pair, such as those that this app did not see nearby. Asked for
+    /// each connection, before anything of it is known but its id.
+    fn pairing_for(&self, peer: &str) -> Option<v2::PairBy> {
+        let _ = peer;
+        self.pairing()
+    }
+
     /// `peer` knows the code, and its person sees this `number`. Show it here
     /// too. [`pair`](Self::pair) asks once that person said yes.
     fn pairing_number(&self, peer: &str, number: &str) {

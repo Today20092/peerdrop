@@ -218,7 +218,8 @@ class Serving:
         if message["type"] == "x-pair" and may_pair:
             # Where a code is asked for, nobody gets around it.
             if peer.pairing == "qr":
-                await pair.answer(peer, self.conn, control, None, message)
+                challenge = negotiated.ours.get("challenge")
+                await pair.answer(peer, self.conn, control, None, message, challenge)
             else:
                 await control.say(unauthorized)
             return True, None

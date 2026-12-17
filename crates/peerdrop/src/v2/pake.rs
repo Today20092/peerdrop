@@ -60,7 +60,6 @@ impl Drop for Password {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Role {
     /// A in the RFC.
-    #[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
     Initiator,
     /// B in the RFC.
     Acceptor,

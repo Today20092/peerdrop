@@ -67,7 +67,8 @@ _labels = {
     "type": _str,
     "app?": short(256), "app_version?": short(256), "device_name?": short(256), "device_kind?": short(64),
 }  # fmt: skip
-pair = fields(_labels)  # one person's yes to a pairing (§11.3)
+# one person's yes to a pairing (§11.3), with the proof of a link's secret if it had one
+pair = fields(_labels | {"auth?": fields({"token_id": _str, "mac": _str})})
 _about = _labels | {"protocol": _protocol, "capabilities": listed(_capability, 0, 64)}
 profile = fields(_about)  # the answer to a `probe` (§10.2)
 _hello = fields(_about | {"limits": _limits, "route_policy": _policy, "challenge?": _hex64})

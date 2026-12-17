@@ -77,6 +77,15 @@ pub enum Sighting {
 }
 
 impl Nearby {
+    /// mDNS on an endpoint that the app runs itself, as
+    /// [`Node::nearby`](crate::Node::nearby) has it on its own: the endpoint
+    /// finds peers here by their id from now on, and with `advertise` shows
+    /// itself, and the slot of [`show_slot`](Self::show_slot), to them. Keep
+    /// the result while it should; one per endpoint.
+    pub fn attach(endpoint: &Endpoint, advertise: bool) -> Result<Self, Error> {
+        Self::start(endpoint, advertise, None)
+    }
+
     pub(crate) fn start(
         endpoint: &Endpoint,
         advertise: bool,

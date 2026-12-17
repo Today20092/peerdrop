@@ -147,6 +147,41 @@ impl State {
         how: &PairAs,
     ) -> std::result::Result<PairedPeer, Error> {
         let _peers = lock(&self.peers);
+        self.pin_at(link, claims, how, now_ms())
+    }
+
+    /// Trusts the peer behind `link` as paired since `paired_ms`, under
+    /// `label`, as when an app moves the contacts it paired before into this
+    /// store. A peer that is paired already keeps its record. Only for peers
+    /// whose people paired them in that app: this asks nobody.
+    ///
+    /// [`Error::KeyChanged`] if another paired peer has `label`: nothing is
+    /// stored then. An empty `label` takes the peer's fingerprint.
+    pub fn import_paired(
+        &self,
+        link: Link,
+        label: &str,
+        paired_ms: u64,
+    ) -> std::result::Result<PairedPeer, Error> {
+        let _peers = lock(&self.peers);
+        if let Some(known) = self.paired(&link.peer)? {
+            return Ok(known);
+        }
+        let how = PairAs {
+            label: Some(label.to_owned()),
+            replace: None,
+        };
+        self.pin_at(link, "", &how, paired_ms)
+    }
+
+    /// [`pin`](Self::pin), with the lock on `peers` held.
+    fn pin_at(
+        &self,
+        link: Link,
+        claims: &str,
+        how: &PairAs,
+        paired_ms: u64,
+    ) -> std::result::Result<PairedPeer, Error> {
         let peer = link.peer.clone();
         let _: iroh::EndpointId = peer.parse().map_err(|_| Error::Unexpected)?;
         let label = self.label_for(&peer, claims, how.label.as_deref())?;
@@ -160,7 +195,7 @@ impl State {
         let record = PairedPeer {
             label,
             trust: Trust::Paired,
-            paired_ms: now_ms(),
+            paired_ms,
             revoked_ms: None,
             link: link::expose(&Link {
                 token: None,
@@ -183,5 +218,44 @@ impl State {
         while !matches!(self.paired(&paired.peer), Ok(now) if !now.as_ref().is_some_and(same)) {
             n0_future::time::sleep(Duration::from_secs(1)).await;
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::link::Mode;
+    use crate::state::Memory;
+
+    fn id() -> String {
+        iroh::SecretKey::generate().public().to_string()
+    }
+
+    #[test]
+    fn an_app_brings_its_paired_contacts_along() {
+        let state = State::new(Memory::default());
+        let (laptop, phone) = (id(), id());
+        let mut link = Link::new(laptop.clone(), Mode::Push);
+        link.addrs.push("192.168.8.2:4000".parse().unwrap());
+        let paired = state.import_paired(link.clone(), "Laptop", 1_000).unwrap();
+        assert_eq!((paired.label.as_str(), paired.paired_ms), ("Laptop", 1_000));
+        assert_eq!(state.paired(&laptop).unwrap(), Some(paired.clone()));
+        assert_eq!(paired.link().unwrap().addrs, link.addrs);
+
+        // Again, as when the app moves its contacts twice: nothing changes.
+        let again = state.import_paired(link, "Other", 2_000).unwrap();
+        assert_eq!(again, paired);
+
+        // A name is still one peer's.
+        let phone_link = Link::new(phone.clone(), Mode::Push);
+        let taken = state.import_paired(phone_link.clone(), "laptop", 3_000);
+        assert!(matches!(taken, Err(Error::KeyChanged(label)) if label == "Laptop"));
+        assert_eq!(state.peer(&phone).unwrap(), None);
+        let shown = state.import_paired(phone_link, "", 3_000).unwrap();
+        assert_eq!(shown.label, fingerprint(&phone.parse().unwrap()));
+
+        let bad = state.import_paired(Link::new("x".into(), Mode::Push), "x", 0);
+        assert!(bad.is_err());
     }
 }

@@ -469,6 +469,7 @@ fn token_proofs() {
             },
             operation: match text(case, "operation") {
                 "offer" => Operation::Offer,
+                "x-pair" => Operation::Pair,
                 _ => Operation::Fetch,
             },
             stream: case["stream_id"].as_u64().unwrap(),

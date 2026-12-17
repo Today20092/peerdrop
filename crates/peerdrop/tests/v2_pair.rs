@@ -88,6 +88,10 @@ struct Person {
     state: Arc<State>,
     home: Arc<tempfile::TempDir>,
     pairing: Mutex<Option<PairBy>>,
+    /// The one peer that may pair, if only one may.
+    only: Mutex<Option<String>>,
+    /// The secret that a link has to prove before anyone is asked, if any.
+    secret: Mutex<Option<Secret>>,
     /// By the id of the other peer.
     answers: Mutex<HashMap<String, Answer>>,
     requests: Mutex<Vec<PairRequest>>,
@@ -156,7 +160,22 @@ impl Host for Person {
         *self.pairing.lock().unwrap()
     }
 
+    fn pairing_for(&self, peer: &str) -> Option<PairBy> {
+        let only = self.only.lock().unwrap().clone();
+        only.is_none_or(|only| only == peer)
+            .then(|| self.pairing())
+            .flatten()
+    }
+
     fn pair(&self, request: PairRequest) -> BoxFuture<Result<(Profile, PairAs), DeclineReason>> {
+        // As a host without a person: the link's secret is the yes.
+        if let Some(secret) = self.secret.lock().unwrap().as_ref() {
+            let proof = request.link_proof.as_ref();
+            if !proof.is_some_and(|proof| proof.proves(secret)) {
+                self.requests.lock().unwrap().push(request);
+                return Box::pin(async { Err(DeclineReason::Unauthorized) });
+            }
+        }
         let answer = self.answers.lock().unwrap()[&request.peer].clone();
         let how = answer.how(request.key_changed.as_ref());
         self.requests.lock().unwrap().push(request);
@@ -213,6 +232,8 @@ impl Device {
             state: Arc::new(State::new(Files::open(home.path().join("state")).unwrap())),
             home,
             pairing: Mutex::default(),
+            only: Mutex::default(),
+            secret: Mutex::default(),
             answers: Mutex::default(),
             requests: Mutex::default(),
             paired: Mutex::default(),
@@ -1098,4 +1119,103 @@ async fn a_peer_that_was_here_a_moment_ago_is_nearby_at_once_and_no_other_is() {
     for endpoint in [home, guest, home_far, guest_far, other] {
         endpoint.close().await;
     }
+}
+
+/// `guest` pairs with the peer behind `link` over a connection of its own
+/// endpoint, as an app that runs none of `Node` does.
+async fn pair_over_own_connection(guest: &Device, link: &Link) -> Result<PairedPeer, Error> {
+    let mut addr = EndpointAddr::new(link.peer.parse().unwrap());
+    for ip in &link.addrs {
+        addr = addr.with_ip_addr(*ip);
+    }
+    let conn = guest.node.endpoint().connect(addr, v2::ALPN).await.unwrap();
+    let me = guest.node.id();
+    let pairing = v2::Pairing::open(conn, &me, link, guest.state(), None).await?;
+    let profile = guest.person.profile();
+    pairing
+        .confirm(guest.state(), &profile, PairAs::default())
+        .await
+}
+
+#[tokio::test]
+async fn a_host_without_a_person_pairs_only_with_who_knows_its_secret() {
+    let (host, guest) = (Device::new("holder").await, Device::new("guest").await);
+    let id = guest.node.id();
+    host.open(PairBy::Qr);
+    host.person
+        .answers
+        .lock()
+        .unwrap()
+        .insert(id.clone(), Answer::default());
+    let secret = Secret::generate();
+    *host.person.secret.lock().unwrap() = Some(secret.clone());
+    let unauthorized = |paired: Result<PairedPeer, Error>| {
+        matches!(paired, Err(Error::Declined(DeclineReason::Unauthorized)))
+    };
+
+    let bare = host.link().await;
+    assert!(unauthorized(pair_over_own_connection(&guest, &bare).await));
+    let mut wrong = bare.clone();
+    wrong.token = Some(Secret::generate());
+    assert!(unauthorized(pair_over_own_connection(&guest, &wrong).await));
+    assert!(host.trusts().is_empty() && guest.trusts().is_empty());
+    {
+        let requests = host.person.requests.lock().unwrap();
+        assert!(requests[0].link_proof.is_none());
+        let proof = requests[1].link_proof.as_ref().unwrap();
+        assert!(!proof.proves(&secret) && proof.proves(&wrong.token.clone().unwrap()));
+    }
+
+    let mut invited = bare;
+    invited.token = Some(secret.clone());
+    let paired = pair_over_own_connection(&guest, &invited).await.unwrap();
+    assert_eq!(paired.peer, host.node.id());
+    until("the host knows", || host.trusts().contains(&id)).await;
+    let requests = host.person.requests.lock().unwrap();
+    let proof = requests.last().unwrap().link_proof.as_ref().unwrap();
+    assert_eq!(proof.token_id(), v2::token_id(&secret));
+}
+
+#[tokio::test]
+async fn a_host_lets_pair_only_the_peers_it_chose() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    let other = Device::new("other").await;
+    *host.person.only.lock().unwrap() = Some(other.node.id());
+    let pairing = pair_as(&guest, &host, Answer::default()).await;
+    assert!(matches!(pairing, Err(Error::Unsupported(X_PAKE_PAIR))));
+    assert!(host.person.requests.lock().unwrap().is_empty());
+
+    *host.person.only.lock().unwrap() = Some(guest.node.id());
+    befriend(&guest, &host).await;
+    assert!(guest.trusts().contains(&host.node.id()));
+}
+
+#[tokio::test]
+async fn a_pairing_by_code_opens_over_a_connection_of_the_app() {
+    let (host, guest) = (Device::new("host").await, Device::new("guest").await);
+    host.open(PairBy::Code);
+    let id = guest.node.id();
+    host.person
+        .answers
+        .lock()
+        .unwrap()
+        .insert(id.clone(), Answer::default());
+    let code = host.open_code();
+    let link = host.link().await;
+    let mut addr = EndpointAddr::new(link.peer.parse().unwrap());
+    for ip in &link.addrs {
+        addr = addr.with_ip_addr(*ip);
+    }
+    let conn = guest.node.endpoint().connect(addr, v2::ALPN).await.unwrap();
+    let pairing = v2::Pairing::open(conn, &id, &link, guest.state(), Some(&code));
+    let pairing = pairing.await.unwrap();
+    assert_eq!(pairing.number().unwrap().len(), 7);
+    let profile = guest.person.profile();
+    pairing
+        .confirm(guest.state(), &profile, PairAs::default())
+        .await
+        .unwrap();
+    until("the host knows", || host.trusts().contains(&id)).await;
+    let requests = host.person.requests.lock().unwrap();
+    assert!(requests[0].number.is_some() && requests[0].link_proof.is_none());
 }

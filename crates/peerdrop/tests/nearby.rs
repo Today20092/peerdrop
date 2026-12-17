@@ -278,3 +278,30 @@ async fn large_lists_of_strangers_leave_room_for_a_known_peer() {
         () = others => {}
     }
 }
+
+/// An app that runs its own endpoint shows the slot of a code, and another one
+/// finds it there.
+#[tokio::test]
+async fn an_app_shows_its_slot_on_its_own_endpoint() {
+    let bind = async || {
+        let builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal);
+        builder
+            .relay_mode(iroh::RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap()
+    };
+    let (shows, looks) = (bind().await, bind().await);
+    let shown = peerdrop::nearby::Nearby::attach(&shows, true).unwrap();
+    let finder = peerdrop::nearby::Nearby::attach(&looks, false).unwrap();
+    // Of its key, so that no other test, or device here, shows it.
+    let id = shows.id();
+    let slot = u16::from_le_bytes([id.as_bytes()[0], id.as_bytes()[1]]);
+    shown.show_slot(Some(slot));
+    let found = finder
+        .find_slot(slot, std::time::Duration::from_secs(20))
+        .await;
+    assert_eq!(found.unwrap().peer, shows.id().to_string());
+    shown.show_slot(None);
+    tokio::join!(shows.close(), looks.close());
+}
