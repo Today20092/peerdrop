@@ -124,9 +124,13 @@ pub fn new_id() -> String {
 
 /// The message a proof is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Operation {
     Offer,
     Fetch,
+    /// `x-pair` (v2 §11.3), with the secret of the link that was scanned. No
+    /// grant allows it: only the app that made the link checks it.
+    Pair,
 }
 
 impl Operation {
@@ -134,6 +138,7 @@ impl Operation {
         match self {
             Self::Offer => "offer",
             Self::Fetch => "fetch",
+            Self::Pair => "x-pair",
         }
     }
 }

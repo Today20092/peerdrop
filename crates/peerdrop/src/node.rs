@@ -273,7 +273,7 @@ impl Node {
         code: &v2::Code,
     ) -> Result<v2::Session, Error> {
         let conn = self.dial_v2(link, within).await?;
-        v2::Session::open_by_code(conn, &self.id(), state, code, self.route.clone()).await
+        v2::Session::open_by_code_on(conn, &self.id(), state, code, self.route.clone()).await
     }
 
     /// Asks who is behind `link`, over PeerDrop v2, without starting anything
@@ -300,7 +300,7 @@ impl Node {
         code: Option<&v2::Code>,
     ) -> Result<v2::Pairing, Error> {
         let conn = self.dial_v2(link, within).await?;
-        v2::Pairing::open(conn, &self.id(), link, state, code, self.route.clone()).await
+        v2::Pairing::open_on(conn, &self.id(), link, state, code, self.route.clone()).await
     }
 
     /// Asks a paired peer who it is now. It answers also when it hides from

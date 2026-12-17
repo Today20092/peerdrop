@@ -83,15 +83,19 @@ impl Proof<'_> {
         let mut tokens = tokens.into_iter();
         let token = tokens.find(|token| token_id(&token.secret) == auth.token_id);
         let token = token.ok_or(invalid)?;
-        let given = valid_digest(&auth.mac)
-            .then(|| blake3::Hash::from_hex(&auth.mac).ok())
-            .flatten()
-            .ok_or(invalid)?;
-        // `blake3::Hash` compares in constant time.
-        if self.mac(&token.secret).is_none_or(|mac| mac != given) {
+        if !self.proved_by(auth, &token.secret) {
             return Err(invalid);
         }
         state.admit_holder(token, self.holder, self.operation)
+    }
+
+    /// Whether `auth` is the proof of `secret` for this; step 3 of §8.3.
+    pub(crate) fn proved_by(&self, auth: &Auth, secret: &Secret) -> bool {
+        let given = valid_digest(&auth.mac)
+            .then(|| blake3::Hash::from_hex(&auth.mac).ok())
+            .flatten();
+        // `blake3::Hash` compares in constant time.
+        given.is_some_and(|given| self.mac(secret).is_some_and(|mac| mac == given))
     }
 }
 

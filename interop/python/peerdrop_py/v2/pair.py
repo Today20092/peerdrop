@@ -3,12 +3,13 @@ who they are, by spoken code (`meet`) or by a link that one person scanned from 
 Then each person says yes. Experimental, like the cryptography behind the code."""
 
 import asyncio
+import hmac
 from contextlib import asynccontextmanager, suppress
 
 from iroh import iroh_ffi as iroh
 
 from ..rules import Declined, Lost, Malformed
-from . import capability, frames, hello, identity, meet, pake, route
+from . import capability, frames, hello, identity, meet, pake, route, token
 from . import link as links
 from .negotiated import greet
 from .session import Control, race, refuse_others
@@ -16,6 +17,8 @@ from .trust import KeyChanged
 
 FOR = capability.X_PAKE_PAIR
 NO = {"type": "decline", "reason": "user_declined"}
+# What a link's secret proves in `x-pair` (§11.3): §8.3 on stream 0, without a transfer.
+PROVEN = {"type": "x-pair", "transfer_id": ""}
 
 
 @asynccontextmanager
@@ -78,9 +81,11 @@ async def pair(peer, link, confirm, code=None) -> dict:
         ours = meet.greeting(hello.ours(route_policy=peer.route_policy), FOR)
         negotiated = await greet(conn, control, ours)
         negotiated.require(FOR)
-        them, number = negotiated.peer_id, None
+        them, number, ours = negotiated.peer_id, None, {"type": "x-pair", **peer.about}
         if code:
             number = await meet.join(control, peer.codes, peer.id, them, code, w)
+        elif link.token and (challenge := negotiated.theirs.get("challenge")):
+            ours["auth"] = token.auth(link.token, challenge, them, peer.id, True, 0, PROVEN)
         control.limits, control.lists = hello.frame_limits(negotiated.limits), False
         how = await confirm(number, identity.fingerprint(them))
         if how is None:
@@ -91,7 +96,7 @@ async def pair(peer, link, confirm, code=None) -> dict:
                 async with asyncio.timeout(5):
                     await conn.closed()
             raise Declined("user_declined")
-        await control.say({"type": "x-pair", **peer.about})
+        await control.say(ours)
         message = await control.hear(frames.ANSWER)
         if message["type"] == "decline" and "transfer_id" not in message:
             raise Declined(message["reason"])
@@ -101,9 +106,10 @@ async def pair(peer, link, confirm, code=None) -> dict:
         return peer.trust.pin(them, link.addrs, name, **how)
 
 
-async def answer(peer, conn, control, number, theirs=None):
+async def answer(peer, conn, control, number, theirs=None, challenge=None):
     """The acceptor's side, once the other peer proved what it has to. `theirs` is its `x-pair`, if
-    that came already."""
+    that came already, and `challenge` the one in this side's hello. With a proof in `theirs`, the
+    request has `proves(token)`: whether the other peer knows that link's secret."""
     control.lists = False
     from_id = conn.remote_id().to_bytes().hex()
     if number:
@@ -116,6 +122,13 @@ async def answer(peer, conn, control, number, theirs=None):
         "peer": from_id, "fingerprint": identity.fingerprint(from_id), "claims": claims,
         "number": number, "key_changed": peer.trust.key_changed(name, from_id),
     }  # fmt: skip
+    if (auth := theirs.get("auth")) and challenge:
+
+        def proves(link_token: str) -> bool:
+            mine = token.auth(link_token, challenge, peer.id, from_id, True, 0, PROVEN)
+            return hmac.compare_digest(mine["mac"], auth["mac"])
+
+        request["proves"] = proves
     who, said = await race(no=_hear(control), said=peer.confirm(request))
     if who == "no":
         if said:

@@ -117,10 +117,21 @@ impl Session {
     /// `code` (§11.2). `me` is this endpoint's own id. `state` counts how often
     /// this peer tried the code, so keep it over restarts.
     ///
+    /// The route policy of this side is `auto`, as for [`open`](Self::open).
+    ///
     /// Experimental: the cryptography has had no outside review. Use it only
     /// where a person turned it on.
-    #[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
-    pub(crate) async fn open_by_code(
+    pub async fn open_by_code(
+        conn: Connection,
+        me: &str,
+        state: &State,
+        code: &Code,
+    ) -> Result<Self, Error> {
+        Self::open_by_code_on(conn, me, state, code, Ours::default()).await
+    }
+
+    /// [`open_by_code`](Self::open_by_code) on an endpoint that keeps to `route`.
+    pub(crate) async fn open_by_code_on(
         conn: Connection,
         me: &str,
         state: &State,

@@ -435,3 +435,25 @@ impl Raw2 {
         }
     }
 }
+
+/// As an app that runs none of `Node`, over a connection of its own endpoint.
+#[tokio::test]
+async fn a_spoken_code_works_over_a_connection_of_the_app() {
+    let mut receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    let joiner = node(None).await;
+    let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
+    for ip in &link.addrs {
+        addr = addr.with_ip_addr(*ip);
+    }
+    let conn = joiner.endpoint().connect(addr, v2::ALPN).await.unwrap();
+    let state = State::new(Memory::default());
+    let session = v2::Session::open_by_code(conn, &joiner.id(), &state, &code).await;
+    let session = session.unwrap();
+    assert!(session.number().is_some());
+    let items = vec![v2::from_text("hello")];
+    let report = session.send(items, None, SendOptions::default()).await;
+    assert!(report.unwrap().arrived());
+    assert!(receiver.report().await.arrived());
+}

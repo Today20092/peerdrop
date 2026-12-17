@@ -311,7 +311,8 @@ impl Serving<'_> {
         if self.host.short_code() {
             ours.capabilities.push(capability::X_SHORT_CODE.into());
         }
-        if self.host.pairing().is_some() {
+        let peer = self.conn.remote_id().to_string();
+        if self.host.pairing_for(&peer).is_some() {
             ours.capabilities.push(capability::X_PAKE_PAIR.into());
         }
         if self.host.previews() {
@@ -376,8 +377,10 @@ impl Serving<'_> {
             }
             Ok(Message::Pair(theirs)) if may_pair => {
                 // Where a code is asked for, nobody gets around it.
-                if self.host.pairing() == Some(PairBy::Qr) {
-                    let (host, theirs) = (self.host, Some(theirs));
+                let peer = self.conn.remote_id().to_string();
+                if self.host.pairing_for(&peer) == Some(PairBy::Qr) {
+                    let challenge = negotiated.ours().challenge.as_deref().unwrap_or("");
+                    let (host, theirs) = (self.host, Some((theirs, challenge, self.me)));
                     pair::answer(self.conn, self.control, host, questions, None, theirs).await?;
                 } else {
                     self.decline(None, DeclineReason::Unauthorized).await?;

@@ -840,6 +840,8 @@ FILES["tokens-v2.json"] = {
             {**proof, "transfer_id": "t-2"},
             {**proof, **back},
             {**proof, **back, "operation": "fetch", "stream_id": 5},
+            # A link's secret, proven in `x-pair` (§11.3).
+            {**proof, "operation": "x-pair", "transfer_id": ""},
         )
     ],
     "wrong": [
@@ -1590,10 +1592,12 @@ FILES["pairing-v2.json"] = {
             {"name": "with all labels", "message": pair_message},
             {"name": "without labels", "message": {"type": "x-pair"}},
             {"name": "a later kind of device", "message": change(pair_message, "device_kind", "later")},
+            {"name": "with the proof of a link's secret", "message": {**pair_message, "auth": auth}},
         ],
         "malformed": [
             {"name": "a name that is too long", "message": change(pair_message, "device_name", "x" * 257)},
             {"name": "a name that is a number", "message": change(pair_message, "device_name", 5)},
+            {"name": "a proof without mac", "message": {**pair_message, "auth": {"token_id": "0011223344556677"}}},
         ],
     },
     "names": {"a": "Alex's desk", "b": "Sam's phone", "c": "sam's PHONE"},

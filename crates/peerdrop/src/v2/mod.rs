@@ -138,7 +138,7 @@ pub use offer::{Auth, Item, ItemKind, Offer};
 pub use outboards::Outboards;
 pub(crate) use packed::{Pack, Unpack, worth_packing};
 pub use paging::{Gathered, Paging};
-pub use pair::{Pair, PairBy, PairRequest, Pairing};
+pub use pair::{LinkProof, Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
 pub use persistent::{Persistent, transport};
 pub use preview::{PreviewData, PreviewRequest};

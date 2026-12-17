@@ -433,3 +433,27 @@ def test_a_record_removed_while_listed_is_left_out(tmp_path, monkeypatch):
     monkeypatch.setattr(Trust, "_read", lambda self, name: None)  # it went between the glob and the read
     assert Trust(tmp_path).peers() == []
     assert Trust(tmp_path).key_changed("laptop", "someone") is None
+
+
+def test_a_link_with_a_secret_proves_it(tmp_path):
+    """The initiator proves the secret of the link that it scanned, so that a host without a person
+    can let in only those it gave one (§11.3)."""
+
+    async def go():
+        host, guest = [await Device(n, tmp_path / n).start() for n in ("host", "guest")]
+        host.peer.pairing = "qr"
+        host.answers[guest.peer.id] = {"label": None, "replace": False}
+        secret, other = rules.new_token(), rules.new_token()
+
+        async def yes(number, print_):
+            return {"label": None, "replace": False}
+
+        await pair(guest.peer, host.link, yes)
+        assert "proves" not in host.requests[-1]
+        await pair(guest.peer, dataclasses.replace(host.link, token=secret), yes)
+        proves = host.requests[-1]["proves"]
+        assert proves(secret) and not proves(other)
+        await host.stop()
+        await guest.stop()
+
+    run(go())

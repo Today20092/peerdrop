@@ -867,7 +867,7 @@ mac = BLAKE3_keyed(
   || lp(issuer peer_id)    64 hex characters, as the transport proved it
   || lp(holder peer_id)    64 hex characters, as the transport proved it
   || lp(direction)         "initiator_to_acceptor" if the holder is the initiator, else "acceptor_to_initiator"
-  || lp(operation)         "offer" or "fetch", the type of this message
+  || lp(operation)         "offer", "fetch" or "x-pair" (§11.3), the type of this message
   || lp(stream number)     u64 big-endian, 8 bytes (§2.1)
   || lp(transfer_id)
 )
@@ -1237,7 +1237,7 @@ Two people let their devices know each other from now on. Each device pins the f
 
 **What it gives.** A paired peer may `probe` and `offer` from any network (§9.1, §10.2), and its offers still ask the person. **It gives access to no folder and no share.** Those have grants of their own, which no pairing makes and no unpairing takes back. A peer MUST keep the two apart.
 
-A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, one of the two ways below, and no `offer`. There is one new message, `x-pair`. It means "my person said yes". Its only fields are the four labels of §4.1 (`app`, `app_version`, `device_name`, `device_kind`), each optional and with the same lengths.
+A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, one of the two ways below, and no `offer`. There is one new message, `x-pair`. It means "my person said yes". Its fields are the four labels of §4.1 (`app`, `app_version`, `device_name`, `device_kind`), each optional and with the same lengths, and an optional `auth` (below).
 
 **By code.** The acceptor shows a code for `x-pake-pair`, and both run the exchange of §11.2. Then both devices show the number, and people compare it:
 
@@ -1250,6 +1250,9 @@ A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, 
 - A link that came in a message proves nobody. Pair by code then.
 - A fingerprint is 40 bits. Somebody can search for a key with the same one in advance. So the acceptor MUST take pairings by QR code only while its person has that screen open, and for a few minutes at most. The library does not close this window by itself: the app MUST close it when the screen goes away. No access decision uses a fingerprint alone. The acceptor SHOULD let its person scan the other device's link in turn where it has a camera: an app that did so compares the full `peer_id`.
 - An acceptor that only opened pairing by code answers a bare `x-pair` with `decline` and `"unauthorized"`. Nobody gets around the code.
+- An acceptor MAY take pairings by QR code only from some peers, such as those it saw nearby. It leaves `x-pake-pair` out of its `hello` to the others.
+
+**A link with a secret.** The acceptor MAY put a secret of its own in the link that it shows (§10.1), such as one that works once. The initiator's `x-pair` then proves it, as an `offer` proves a token (§8.3): `auth` holds `token_id` and `mac`, with `operation` `"x-pair"`, stream number `0` and an empty `transfer_id`. The secret is never sent. A proof of the wrong form proves nothing, and is not malformed. The acceptor checks the `mac` against the secrets it gave out; a secret is no grant (§8.4), and opens no folder. An acceptor without a person, such as an always-on device, SHOULD take a pairing by QR code only with such a proof, and SHOULD then forget the secret. By code, `x-pair` carries no `auth`.
 
 **A no.** In place of `x-pair`, either side sends `decline` without `transfer_id`. `"user_declined"` is a person's no, also for numbers that differ. The side that hears it closes with code `0`, and nothing is stored. While a person thinks, their device keeps listening: a `decline` or a lost connection ends the question. Waiting for a person takes as long as for an answer to an offer (§3.4). Any other message is malformed.
 

@@ -27,6 +27,20 @@
      "device_name": "Alex's laptop",
      "device_kind": "later"
     }
+   },
+   {
+    "name": "with the proof of a link's secret",
+    "message": {
+     "type": "x-pair",
+     "app": "Waft",
+     "app_version": "2.0.0",
+     "device_name": "Alex's laptop",
+     "device_kind": "desktop",
+     "auth": {
+      "token_id": "0011223344556677",
+      "mac": "abababababababababababababababababababababababababababababababab"
+     }
+    }
    }
   ],
   "malformed": [
@@ -48,6 +62,19 @@
      "app_version": "2.0.0",
      "device_name": 5,
      "device_kind": "desktop"
+    }
+   },
+   {
+    "name": "a proof without mac",
+    "message": {
+     "type": "x-pair",
+     "app": "Waft",
+     "app_version": "2.0.0",
+     "device_name": "Alex's laptop",
+     "device_kind": "desktop",
+     "auth": {
+      "token_id": "0011223344556677"
+     }
     }
    }
   ]

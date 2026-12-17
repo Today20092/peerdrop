@@ -21,7 +21,6 @@ const GUESSES: u8 = 3;
 /// The longest that a code works.
 const LONGEST: Duration = Duration::from_secs(60 * 60);
 /// How long a joiner remembers what it tried: longer than any code works.
-#[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
 const REMEMBER_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// A code such as `417-abandon-zebra-useful`. The number is its slot, which
@@ -116,7 +115,6 @@ struct Slot {
 
 /// What a joiner keeps of a code it tried.
 #[derive(Serialize, Deserialize)]
-#[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
 struct Tried {
     since_ms: u64,
     guesses: u8,
@@ -134,7 +132,6 @@ fn slot_key(slot: u16) -> String {
     format!("code-{slot}")
 }
 
-#[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
 fn tried_key(password: &Password) -> String {
     let digest = blake3::hash(&*password.to_bytes());
     format!("tried-{}", HEXLOWER.encode(&digest.as_bytes()[..16]))
@@ -249,7 +246,6 @@ impl State {
     /// The joiner's side: counts a guess with this code, durably, before its
     /// share is sent. Each exchange gives whoever answers one guess at the
     /// code, so this is limited too. False if there were enough.
-    #[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
     pub(crate) fn may_try(&self, password: &Password) -> Result<bool> {
         let _codes = lock(&self.codes);
         let now = now_ms();
@@ -273,7 +269,6 @@ impl State {
     }
 
     /// The code did its work, and is never tried again.
-    #[cfg_attr(target_family = "wasm", expect(dead_code))] // Only a `Node` starts this.
     pub(crate) fn tried_enough(&self, password: &Password) -> Result<()> {
         let _codes = lock(&self.codes);
         let tried = Tried {
