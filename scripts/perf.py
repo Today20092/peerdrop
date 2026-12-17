@@ -96,14 +96,14 @@ def judge(runs, tolerance):
         if spread([base[m], again[m]]) > limits[m]
     ]
     # Measured against the worse base run, a slowdown stands even when the bases disagree.
-    slower = []
+    slower = {}
     worst_startup = max(base["startup_p95_us"], again["startup_p95_us"])
     if candidate["startup_p95_us"] > worst_startup * (1 + limits["startup_p95_us"]):
         # A late p95 is a slowdown only if the typical start is late too: on a shared runner a few
         # of 40 starts may wait for the machine.
         typical = [percentile([s["startup_us"] for s in run["cases"]["small"]["samples"]], 0.5) for run in runs]
         if typical[1] > max(typical[0], typical[2]) * (1 + limits["startup_p95_us"]):
-            slower.append(f"{METRICS['startup_p95_us']}: {candidate['startup_p95_us']} against at most {worst_startup}")
+            slower["startup_p95_us"] = f"{candidate['startup_p95_us']} against at most {worst_startup}"
         else:
             noisy.append(
                 f"the candidate's p95 start of {candidate['startup_p95_us']} µs comes from a few late starts: its median is {typical[1]} µs"
@@ -114,15 +114,14 @@ def judge(runs, tolerance):
         # runner whole stretches of trials run at half speed.
         fastest = max(s["bytes_per_s"] for s in runs[1]["cases"]["bulk"]["samples"])
         if fastest * (1 + limits["bytes_per_s_median"]) < worst_speed:
-            slower.append(
-                f"{METRICS['bytes_per_s_median']}: {candidate['bytes_per_s_median']} against at least {worst_speed}"
-            )
+            slower["bytes_per_s_median"] = f"{candidate['bytes_per_s_median']} against at least {worst_speed}"
         else:
             noisy.append(
                 f"the candidate's own trials reach {fastest} bytes/s, so its median of {candidate['bytes_per_s_median']} is noise"
             )
     if slower:
-        return "slower", numbers, slower + noisy
+        candidate["regressions"] = set(slower)
+        return "slower", numbers, [f"{METRICS[key]}: {detail}" for key, detail in slower.items()] + noisy
     return ("noisy", numbers, noisy) if noisy else ("quiet", numbers, [])
 
 
@@ -132,8 +131,12 @@ def confirmed(judged, measure_again, tolerance):
     verdict, numbers, why = judged
     if verdict != "slower":
         return judged
-    second, _, second_why = judge(measure_again(), tolerance)
+    second, repeated, second_why = judge(measure_again(), tolerance)
+    if second == "incomplete":
+        return second, numbers, [*why, *[f"repeat incomplete: {reason}" for reason in second_why]]
     if second == "slower":
+        if numbers[1]["regressions"].isdisjoint(repeated[1]["regressions"]):
+            return "noisy", numbers, [*why, f"a different metric slowed down on repeat: {'; '.join(second_why)}"]
         return verdict, numbers, [*why, f"measured again, still slower: {'; '.join(second_why)}"]
     return "noisy", numbers, [*why, f"measured again, it was {second}, so the first run is noise"]
 
