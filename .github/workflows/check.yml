@@ -47,7 +47,8 @@ jobs:
           cargo package --locked -p peerdrop -p peerdrop-cli
           # Recreate the fixture paths used by unrelated unit tests. Only the
           # archive supplies Rust code, outside the workspace and its config.
-          root="$RUNNER_TEMP/packaged"
+          # GNU tar interprets backslash escapes in Windows paths such as D:\a\_temp.
+          root="$(cd "$RUNNER_TEMP" && pwd -P)/packaged"
           mkdir -p "$root/crates" "$root/docs/protocol/fixtures"
           cp docs/protocol/fixtures/{metadata,paths}-v2.json "$root/docs/protocol/fixtures/"
           tar -xzf target/package/peerdrop-[0-9]*.crate -C "$root/crates"
