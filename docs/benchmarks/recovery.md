@@ -28,6 +28,16 @@ Run `cargo bench -p peerdrop --bench recovery -- --large --out recovery-large.js
 
 The harness streams the deterministic input to disk, kills both peers halfway through, damages one saved group and restarts the peers with v2 range verification. It checks that only the damaged and unfinished groups travel again (32 KiB in total), that exactly one file arrives and that its BLAKE3 digest matches. The sender and receiver peaks exclude the harness. The temporary files and outboards belong to the harness and are removed when it exits normally.
 
+#### Windows run, 18 December 2026
+
+The [50 GiB result](recovery-large-windows.json) used the debug harness from `562977c` on Windows x86-64. The peers shared one computer and a mechanical disk. Both stopped at 25 GiB. After restart the saved file matched its BLAKE3 digest, with no duplicate and 32 KiB of repeated payload. The sender peaked at 44.1 MiB and the receiver at 57.6 MiB.
+
+The sender reread 50 GiB plus 32 KiB. The receiver reread 25 GiB less 16 KiB. Recovery took 3,761 seconds of the 5,323 seconds measured. This run tests recovery correctness. Disk contention and concurrent builds make these timings unsuitable for a network speed comparison.
+
+The same Windows session ran the short recovery matrix, 100 soak cycles with seed 345 (zero partial bytes left), a 10,000-file loopback transfer, and the paging benchmark (27 MiB peak heap for 25,000 entries and 263 MiB for 250,000). In three mixed sends the small file was saved in 231, 226 and 369 ms. All files finished in 9.94, 11.90 and 11.32 seconds respectively.
+
+On Linux, the [route tests](https://github.com/Today20092/peerdrop/actions/runs/50230123949) passed for `abbf1ce` using network namespaces. The [same-runner comparison](https://github.com/Today20092/peerdrop/actions/runs/50230123863) measured 73.69 MB/s median useful throughput against 74.07 and 70.00 MB/s on the base. This compares PeerDrop revisions. Waft still needs its own physical LAN, WAN and relay measurements.
+
 ## Results
 
 100 MiB file, both peers killed, Windows, optimised build:
