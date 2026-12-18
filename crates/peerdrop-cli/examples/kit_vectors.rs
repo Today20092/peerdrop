@@ -7,7 +7,7 @@ use peerdrop::v2::{
 };
 use serde_json::{Value, json};
 
-fn answer(kind: &str, v: &Value) -> Option<Value> {
+pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
     let text = |k: &str| v[k].as_str();
     let policy = |k: &str| {
         serde_json::from_value::<RoutePolicy>(v[k].clone())
@@ -88,6 +88,7 @@ fn answer(kind: &str, v: &Value) -> Option<Value> {
                 "payload_relay":services(r.payload_relay)},
                 "control_on":on(&|p| r.control_on(p)), "payload_on":on(&|p| r.payload_on(p))})
         }
+        #[cfg(not(target_family = "wasm"))]
         "preview" => {
             let mut bytes = data_encoding::HEXLOWER
                 .decode(text("hex")?.as_bytes())
@@ -104,6 +105,7 @@ fn answer(kind: &str, v: &Value) -> Option<Value> {
     })
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request: Value = serde_json::from_reader(std::io::stdin().lock())?;
     let kind = request["kind"].as_str().ok_or("missing kind")?;

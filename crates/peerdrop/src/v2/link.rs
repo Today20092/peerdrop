@@ -148,8 +148,9 @@ fn rank(addr: SocketAddr) -> usize {
     }
 }
 
-/// `link` with only the hints this peer may use. It has to come before a name
-/// is looked up and before dialling (§5.1).
+/// `link` with only the hints the policy allows. It has to come before a name
+/// is looked up and before dialling (§5.1). A transport that cannot enforce
+/// the policy must still refuse it, even when hints remain.
 #[must_use]
 pub fn allowed(link: &Link, routes: Permissions) -> Link {
     allowed_by(link, routes, &Ours::default())
@@ -163,7 +164,10 @@ pub(crate) fn allowed_by(link: &Link, routes: Permissions, ours: &Ours) -> Link 
         let url = relay.parse::<RelayUrl>();
         url.is_ok_and(|url| on(TransportAddr::Relay(url)))
     });
-    link.addrs.retain(|addr| on(TransportAddr::Ip(*addr)));
+    // Loopback is local on every host (§9.1), even where interfaces cannot
+    // be enumerated. This filters hints only, never live transport paths.
+    link.addrs
+        .retain(|addr| addr.ip().is_loopback() || on(TransportAddr::Ip(*addr)));
     // The system's DNS is on nobody's list of private lookup services.
     let names = match routes.public_lookup {
         Services::All => true,

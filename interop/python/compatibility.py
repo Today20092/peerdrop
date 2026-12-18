@@ -6,11 +6,12 @@ It builds `peerdrop`, runs the kit against three peers and writes one JSON repor
 the results in the README beside them. It needs uv, Rust and a checkout without changes. A check that
 fails is written down like any other. `--write-docs` only makes the README from the reports again.
 
-    ... compatibility.py --out FOLDER [--browser]
+    ... compatibility.py --out FOLDER [--browser | --browser-full]
 
 writes the reports to FOLDER instead, and leaves the README alone: compare.py compares two such
 folders. `--browser` also builds the web page and runs some of the kit's checks on it in Chromium,
-as BROWSER says. That needs what the web page needs in scripts/check.py.
+as BROWSER says. That needs what the web page needs in scripts/check.py. --browser-full
+runs all checks in both storage modes, including public vectors in a test-only wasm build.
 """
 
 import json
@@ -159,7 +160,7 @@ def git(*args) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
-def page(target) -> Path:
+def page(target, *, vectors=False) -> Path:
     """Builds the web page and its tool as scripts/check.py does. Returns the tool."""
     sys.path.insert(0, str(ROOT / "scripts"))
     from check import WASM, wasm_tools
@@ -168,14 +169,16 @@ def page(target) -> Path:
     if missing:
         sys.exit(missing)
     cargo = ["cargo", "build", "--locked", "-p", "peerdrop-web"]
-    subprocess.run([*cargo, "--release", "--target", WASM], cwd=ROOT, env=os.environ | env, check=True)
+    features = ["--features", "kit-vectors"] if vectors else []
+    subprocess.run([*cargo, *features, "--release", "--target", WASM], cwd=ROOT, env=os.environ | env, check=True)
     subprocess.run([*cargo, "--example", "web"], cwd=ROOT, check=True)
     tool = (target / "debug/examples/web").with_suffix(".exe" if os.name == "nt" else "")
-    subprocess.run([tool, "bundle", target / WASM / "release/peerdrop_web.wasm", target / "web"], check=True)
+    site = target / ("web-kit" if vectors else "web")
+    subprocess.run([tool, "bundle", target / WASM / "release/peerdrop_web.wasm", site], check=True)
     return tool
 
 
-def make(out=OUT, browser=False):
+def make(out=OUT, browser=False, *, full=False):
     if changed := git("status", "--porcelain", "--", ".", ":!docs/protocol/compatibility"):
         sys.exit(f"commit first, so that the reports can name what they are about:\n{changed}")
     commit = git("rev-parse", "HEAD")
@@ -187,19 +190,22 @@ def make(out=OUT, browser=False):
     paths = {
         PROGRAM: program,
         VECTORS: program.parent / "examples" / ("kit_vectors" + program.suffix),
-        WEB: target / "web",
+        WEB: target / ("web-kit" if full else "web"),
     }
     # Half of the kit's own number, so that a busy computer does not look like a slow peer.
     runs = [(name, role, adapter, ["--jobs", "4"]) for name, (role, adapter) in REPORTS.items()]
     relay = None
     if browser:
-        relay = subprocess.Popen([page(target), "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        tool = page(target, vectors=full)
+        relay = subprocess.Popen([tool, "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         assert relay.stdin and relay.stdout  # both are pipes
-        there = ["--relay", relay.stdout.readline().strip(), "--jobs", "1"]
-        runs += [
-            (name, "browser-peer", adapter, [*there, *(x for id in only for x in ("--only", id))])
-            for name, (adapter, only) in BROWSER.items()
-        ]
+        there = ["--relay", relay.stdout.readline().strip(), "--jobs", "2" if full else "1"]
+        for name, (adapter, only) in BROWSER.items():
+            if full:
+                runs.append((name, "browser-peer", [*adapter, "--vectors"], there))
+            else:
+                subset = [x for id in only for x in ("--only", id)]
+                runs.append((name, "browser-peer", adapter, [*there, *subset]))
     made = {}
     try:
         with tempfile.TemporaryDirectory() as work:
@@ -227,8 +233,8 @@ def make(out=OUT, browser=False):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
-    if args[:1] == ["--out"] and args[2:] in ([], ["--browser"]):
-        make(Path(args[1]).resolve(), browser=bool(args[2:]))
+    if len(args) >= 2 and args[0] == "--out" and args[2:] in ([], ["--browser"], ["--browser-full"]):
+        make(Path(args[1]).resolve(), browser=bool(args[2:]), full="--browser-full" in args[2:])
         sys.exit()
     if args not in ([], ["--write-docs"]):
         sys.exit(__doc__)

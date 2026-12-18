@@ -26,6 +26,20 @@ use wasm_bindgen::prelude::*;
 use host::{WebHost, progress};
 use store::Store;
 
+// Share the CLI's test adapter, compiled against this peer's wasm library.
+#[cfg(feature = "kit-vectors")]
+#[path = "../../peerdrop-cli/examples/kit_vectors.rs"]
+mod kit_vectors;
+
+/// Test builds only. Takes public fixture data, never a user's link.
+#[cfg(feature = "kit-vectors")]
+#[wasm_bindgen]
+pub fn kit_vector(kind: &str, input: &str) -> Result<String, JsError> {
+    let value = serde_json::from_str(input)?;
+    let answer = kit_vectors::answer(kind, &value).unwrap_or_else(|| json!({"invalid":true}));
+    Ok(answer.to_string())
+}
+
 /// How long a peer may take to answer a call.
 const DIAL: Duration = Duration::from_secs(30);
 

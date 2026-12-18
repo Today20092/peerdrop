@@ -15,6 +15,14 @@ The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/
 A rule that a partial report did not observe is **incomplete** in a [comparison](#compare-a-change-with-its-base), never a pass.
 The command below refreshes only the four native reports. Check the browser reports against the same contract before publishing.
 
+For a release candidate, run the full Chromium matrix from a clean checkout. Choose a new output folder outside the checkout.
+
+```sh
+uv run --frozen --project interop/python python interop/python/compatibility.py --out ../candidate-reports --browser-full
+```
+
+This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to evaluate public link, route and fingerprint fixtures. Normal builds omit the test export. A passing route calculation does not establish that the browser can dial directly. It still uses a relay. Inspect each report for unsupported checks and manual requirements before making a support claim.
+
 The archived clean-room peer accepts both forms of progress together in both roles.
 Its files remain as submitted for the build trial.
 
