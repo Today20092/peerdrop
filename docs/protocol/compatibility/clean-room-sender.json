@@ -32,7 +32,7 @@
  "summary": {
   "pass": 260,
   "fail": 1,
-  "unsupported": 83
+  "unsupported": 84
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -48,18 +48,18 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "0e3906dc5f241bd5e6abeaecfd9924a8c89ea3ac"
+  "commit": "867a37e7992bcc0a25ae2bb8442bba1ce7f87870"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "135d60720544289ed4144ba0034ed2cc3783383ba100eb9f78378662e9fd328f"
+  "contract_blake3": "f20cc9bb59d57d3c211de2bb39a738514c8654deef855cf99f9380d8feb5fef3"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-16T04:53:36Z"
+  "started": "2026-12-18T03:55:38Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -1226,6 +1226,12 @@
   },
   {
    "test_id": "vector.proof.6",
+   "status": "unsupported",
+   "spec_section": "§8.3",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
+   "test_id": "vector.proof.7",
    "status": "unsupported",
    "spec_section": "§8.3",
    "reason": "the peer does not announce the capability that this is about"

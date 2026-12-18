@@ -65,7 +65,7 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 779,
+  "pass": 780,
   "fail": 0,
   "unsupported": 2
  },
@@ -93,18 +93,18 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "0e3906dc5f241bd5e6abeaecfd9924a8c89ea3ac"
+  "commit": "867a37e7992bcc0a25ae2bb8442bba1ce7f87870"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "135d60720544289ed4144ba0034ed2cc3783383ba100eb9f78378662e9fd328f"
+  "contract_blake3": "f20cc9bb59d57d3c211de2bb39a738514c8654deef855cf99f9380d8feb5fef3"
  },
  "environment": {
   "system": "Windows",
   "release": "11",
   "machine": "AMD64",
-  "started": "2026-12-16T04:47:06Z"
+  "started": "2026-12-18T03:47:30Z"
  },
  "tools": {
   "python": "3.14.0",
@@ -4476,6 +4476,11 @@
   },
   {
    "test_id": "vector.proof.6",
+   "status": "pass",
+   "spec_section": "§8.3"
+  },
+  {
+   "test_id": "vector.proof.7",
    "status": "pass",
    "spec_section": "§8.3"
   },

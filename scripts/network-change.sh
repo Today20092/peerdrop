@@ -82,9 +82,14 @@ check() { # what condition...
 capture() { # name: what leaves a, for each of its networks
     captures=()
     for net in eth wifi; do
-        ip netns exec a tcpdump -i $net -Q out -U -s 128 -w "$1-$net.pcap" 2>"$1-$net.log" &
-        captures+=($!)
-        until grep -q "listening on" "$1-$net.log" 2>/dev/null; do sleep 0.05; done
+        # Open the output before tcpdump drops privileges in the private temp directory.
+        ip netns exec a tcpdump -i $net -Q out -U -s 128 -w - >"$1-$net.pcap" 2>"$1-$net.log" &
+        local pid=$!
+        captures+=("$pid")
+        until grep -q "listening on" "$1-$net.log" 2>/dev/null; do
+            kill -0 "$pid" 2>/dev/null || { cat "$1-$net.log" >&2; exit 1; }
+            sleep 0.05
+        done
     done
 }
 stop_capture() {

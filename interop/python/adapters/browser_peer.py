@@ -1,10 +1,12 @@
-"""The kit's adapter for the web page in a real browser: python browser_peer.py SITE [--downloads]
+"""The kit's adapter for the web page: python browser_peer.py SITE [--downloads] [--vectors] [--firefox]
 
-It opens the page in Chromium and clicks as a person would. A page is only reached by a relay, so
+It opens the page in Chromium or Firefox. Only Chromium supports killing the browser by PID.
+A page is only reached by a relay, so
 the kit needs --relay. `--downloads` takes the page's storage away.
 """
 
 import asyncio
+import json
 import os
 import shutil
 import sys
@@ -14,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from peerdrop_kit.adapter import Unsupported, event, serve
 from peerdrop_kit.browser import WebPeer
+from peerdrop_kit.browser import serve as serve_site
 from peerdrop_py import rules
 from peerdrop_py.v2 import link as links
 from playwright.async_api import async_playwright
@@ -24,8 +27,10 @@ SENT = "kit"  # the id of a transfer that the kit gives none
 class Adapter:
     peer: WebPeer  # from `open` on
 
-    def __init__(self, site, downloads):
+    def __init__(self, site, downloads, vectors=False, firefox=False):
         self.site, self.downloads = site, downloads
+        self.firefox = firefox
+        self.vectors = vectors
         self.offers, self.tasks, self.shown = {}, set(), set()
 
     async def describe(self):
@@ -39,7 +44,8 @@ class Adapter:
         for old in self.inbox.iterdir():
             shutil.rmtree(old) if old.is_dir() else old.unlink()
         playwright = await async_playwright().start()
-        self.peer = WebPeer(playwright.chromium, self.site, home, self.heard)
+        kind = playwright.firefox if self.firefox else playwright.chromium
+        self.peer = WebPeer(kind, self.site, home, self.heard)
         wanted = {"relay": relay}
         wanted |= {"storage": "downloads"} if self.downloads else {}
         wanted |= {"receive": "no"} if side == "initiator" or strangers != "ask" else {}
@@ -127,7 +133,29 @@ class Adapter:
         raise Unsupported("the page forgets a delivery only with time")
 
     async def vector(self, kind, input):
-        raise Unsupported(f"the page does not show how it computes a `{kind}`")
+        if not self.vectors or kind not in {"link", "link_hints", "fingerprint", "route"}:
+            raise Unsupported(f"the page does not show how it computes a `{kind}`")
+        # Vectors run before open(). Load the instrumented module without starting
+        # a peer, so a pure link or route check never contacts a relay.
+        with serve_site(self.site) as server:
+            try:
+                async with async_playwright() as playwright:
+                    engine = playwright.firefox if self.firefox else playwright.chromium
+                    browser = await engine.launch()
+                    page = await browser.new_page()
+                    await page.goto(f"http://127.0.0.1:{server.server_port}/peerdrop_web.js")
+                    answer = await page.evaluate(
+                        """async ([kind, input]) => {
+                            const wasm = await import("./peerdrop_web.js");
+                            await wasm.default({module_or_path: "./peerdrop_web_bg.wasm"});
+                            return wasm.kit_vector(kind, input);
+                        }""",
+                        [kind, json.dumps(input)],
+                    )
+                    await browser.close()
+                    return json.loads(answer)
+            finally:
+                server.shutdown()
 
     def crash(self):
         if hasattr(self, "peer"):
@@ -135,4 +163,5 @@ class Adapter:
 
 
 if __name__ == "__main__":
-    asyncio.run(serve(Adapter(sys.argv[1], "--downloads" in sys.argv[2:])))
+    flags = sys.argv[2:]
+    asyncio.run(serve(Adapter(sys.argv[1], "--downloads" in flags, "--vectors" in flags, "--firefox" in flags)))

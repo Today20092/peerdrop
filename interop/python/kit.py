@@ -93,9 +93,9 @@ class Kit:
                 run = await self.play(check, "hello")
                 self.announced |= set((run.hello or {}).get("capabilities", ()))
 
-    async def play(self, check, folder=None):
+    async def play(self, check, folder=None, *, work=None):
         # A name that no message holds by chance.
-        folder = self.work / f"local-{os.urandom(8).hex()}-{folder or 'check'}"
+        folder = (work or self.work) / f"local-{os.urandom(8).hex()}-{folder or 'check'}"
         folder.mkdir()
         scenario = check.scenario
         if self.about["storage"] == "handed_off":
@@ -113,9 +113,9 @@ class Kit:
             raise
         return run
 
-    async def compute(self, check):
+    async def compute(self, check, work):
         vector = check.vector
-        log = self.work / f"{check.id}.log"
+        log = work / f"{check.id}.log"
         adapter = await Adapter.start(self.command, log)
         try:
             got = await adapter.ask("vector", kind=vector["kind"], input=vector["input"])
@@ -128,15 +128,24 @@ class Kit:
             raise Mismatch(f"{vector['kind']} of {json.dumps(vector['input'])}", vector["expected"], got)
 
     async def check(self, check) -> dict:
+        # A Chromium profile per scenario adds up to gigabytes. Keep the files
+        # through the retry and diagnosis, then release them before the next case.
+        case = tempfile.TemporaryDirectory(dir=self.work, ignore_cleanup_errors=True)
+        try:
+            return await self._check(check, Path(case.name))
+        finally:
+            await asyncio.to_thread(case.cleanup)
+
+    async def _check(self, check, work) -> dict:
         out = {"test_id": check.id, "status": "pass", "spec_section": check.section}
         started = time.monotonic()
         try:
             if check.experiment and check.experiment not in self.about.get("experiments", ()):
                 raise Unsupported(f"the peer does not implement {check.experiment}")
             try:
-                await (self.compute(check) if check.vector else self.play(check))
+                await (self.compute(check, work) if check.vector else self.play(check, work=work))
             except Unheard:  # a lost close proves nothing; twice is a failure
-                await self.play(check)
+                await self.play(check, work=work)
         except Unsupported as e:
             out |= {"status": "unsupported", "reason": str(e)}
         except Exception as e:  # one broken answer must not cost the report of all the others
