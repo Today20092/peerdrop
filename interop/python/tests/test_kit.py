@@ -248,6 +248,27 @@ def test_a_browser_is_judged_by_the_storage_it_shows():
     assert "inapplicable" not in {v["browser-peer"] for v in levels.values()}
 
 
+def test_scenario_files_are_released_after_reading_the_failure_log(tmp_path, monkeypatch):
+    import asyncio
+
+    from kit import Kit
+
+    async def broken(check, *, work):
+        log = work / "peer.log"
+        log.write_text("adapter diagnostic", encoding="utf-8")
+        error = RuntimeError("test failure")
+        setattr(error, "log", log)
+        raise error
+
+    peer = Kit(["nothing"], "full-peer", tmp_path)
+    monkeypatch.setattr(peer, "play", broken)
+    scenario = next(c for c in checks.ALL if not c.vector and not c.experiment)
+    result = asyncio.run(peer.check(scenario))
+    assert result["status"] == "fail"
+    assert result["peer_log"] == "adapter diagnostic"
+    assert not list(tmp_path.iterdir())
+
+
 def test_an_experiment_is_checked_only_of_a_peer_that_implements_it(tmp_path):
     import asyncio
 
