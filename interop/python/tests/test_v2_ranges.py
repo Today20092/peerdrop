@@ -16,6 +16,30 @@ from test_v2_contract import BAO, payload_of
 GROUP = 16_384
 
 
+def test_partial_file_writes_finish_or_fail_on_a_stall():
+    class Short(io.BytesIO):
+        interrupted = False
+
+        def write(self, data):
+            if self.tell() == 2 and not self.interrupted:
+                self.interrupted = True
+                raise InterruptedError
+            return super().write(data[:2]) if self.tell() < 6 else 0
+
+    file = Short()
+    rules.write_all(file, b"abcdef")
+    assert file.interrupted and file.getvalue() == b"abcdef"
+    with pytest.raises(OSError, match="no progress"):
+        rules.write_all(file, b"x")
+
+    class Invalid:
+        def write(self, data):
+            return len(data) + 1
+
+    with pytest.raises(OSError, match="too many"):
+        rules.write_all(Invalid(), b"x")
+
+
 def parts_of(case) -> list[bytes]:
     """What this peer sends for a range, in hex, as the vectors have the pairs."""
     data = blake3(b"").digest(length=case["size"])
@@ -48,6 +72,40 @@ def test_a_range(case):
     place = case["offset"], case["body_len"]
     assert bao.span(case["range"], case["size"]) == place
     assert bao.range_of(*place, case["size"]) == tuple(case["range"])
+
+
+def test_a_group_with_the_right_hash_but_wrong_length_is_rejected():
+    walk = bao.Walk(blake3(b"short").digest(), 6, (0, 1))
+    assert not walk.take(b"short")
+    assert walk.next() == ("group", 0, 6)
+
+
+def test_one_write_carries_a_group_and_its_proof():
+    data = blake3(b"binary").digest(length=3 * GROUP + 7)
+    root, outboard = bao.outboard(io.BytesIO(data).read, len(data))
+    walk = bao.Walk(root, len(data), (1, 4))
+    pieces = []
+    with io.BytesIO(data) as source:
+        while walk.next():
+            pieces.append(send.checked_group(walk, outboard, source))
+    assert len(pieces) == 3
+    assert takes(b"".join(pieces), len(data), root.hex(), (1, 4))
+
+
+def test_digest_reads_are_bounded_and_detect_a_changed_source():
+    data = b"x" * (rules.CHUNK + 5)
+
+    class Source(io.BytesIO):
+        def read(self, size=-1):
+            assert 0 < size <= rules.CHUNK
+            return super().read(size)
+
+    item = {"kind": "file", "id": "i", "size": len(data)}
+    send.add_digests([item], {"i": lambda: Source(data)})
+    assert item["blake3"] == blake3(data).hexdigest()
+    for changed in (data[:-1], data + b"x"):
+        with pytest.raises(OSError):
+            send.add_digests([item], {"i": lambda changed=changed: Source(changed)})
 
 
 def good_of(case):

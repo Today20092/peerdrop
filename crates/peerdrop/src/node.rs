@@ -119,10 +119,18 @@ impl Node {
         } else {
             Endpoint::builder(presets::N0)
         };
-        if private_only {
+        if !options.internet || policy == RoutePolicy::LocalOnly {
+            // IP addresses only. Skip both gateway discovery and the default
+            // resolver, which reads OS settings (via JNI on Android) and
+            // installs public fallback servers. check() excludes private
+            // services when internet is off.
+            let offline = iroh::dns::DnsResolver::builder().disable_fallback().build();
+            builder = builder
+                .dns_resolver(offline)
+                .portmapper_config(PortmapperConfig::Disabled);
+        } else if private_only {
             builder = private.apply(builder, &relays)?;
-        }
-        if options.internet && policy == RoutePolicy::DirectOnly {
+        } else if policy == RoutePolicy::DirectOnly {
             // It asks, and does not publish its own IP addresses there: a link
             // has them.
             builder = builder
@@ -323,8 +331,22 @@ impl Node {
         within: Duration,
         profile: &Profile,
     ) -> Result<v2::Session, Error> {
+        self.connect_paired_with_profile(state, peer, within, Some(profile))
+            .await
+    }
+
+    /// Like [`Self::connect_paired`], with the option to omit the app and
+    /// device labels. Both peers still authenticate and the same trust and
+    /// revocation checks apply.
+    pub async fn connect_paired_with_profile(
+        &self,
+        state: &Arc<State>,
+        peer: &str,
+        within: Duration,
+        profile: Option<&Profile>,
+    ) -> Result<v2::Session, Error> {
         let (paired, link) = trusted(state, peer)?;
-        let session = self.connect_v2(&link, within, Some(profile)).await?;
+        let session = self.connect_v2(&link, within, profile).await?;
         Ok(session.with_trust(state, paired))
     }
 
@@ -371,9 +393,15 @@ impl Node {
             }
         }
         let policy = self.route.policy;
-        let (lan, local_only) = (Lan::now(), policy == RoutePolicy::LocalOnly);
+        let local_only = policy == RoutePolicy::LocalOnly;
+        // Only local filtering and unscoped link-local IPv6 hints need the
+        // device's interfaces. Resolve both against one fresh snapshot.
+        let lan = std::sync::LazyLock::new(Lan::now);
         for ip in &link.addrs {
-            if !local_only || lan.holds(ip) {
+            let scoped = matches!(ip, SocketAddr::V6(v6) if v6.ip().is_unicast_link_local() && v6.scope_id() == 0);
+            if !local_only && !scoped {
+                addr.addrs.insert(TransportAddr::Ip(*ip));
+            } else if !local_only || lan.holds(ip) {
                 let dialled = lan.dialled(*ip).into_iter();
                 addr.addrs.extend(dialled.map(TransportAddr::Ip));
             }
@@ -527,9 +555,7 @@ const MOST_NAMES: usize = 8;
 /// and none is the default, so iroh drops what is for any other address. No
 /// router is asked to open a port.
 fn on_the_lan(builder: Builder, lan: &Lan, port: u16) -> Result<Builder, Error> {
-    let mut builder = builder
-        .clear_ip_transports()
-        .portmapper_config(PortmapperConfig::Disabled);
+    let mut builder = builder.clear_ip_transports();
     for net in lan.networks() {
         let opts = BindOpts::default()
             .set_prefix_len(net.prefix_len())

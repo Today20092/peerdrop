@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use bytes::BytesMut;
 use iroh::endpoint::Connection;
 use n0_future::{FuturesUnordered, StreamExt};
+use tokio::io::AsyncReadExt;
 
 use super::fetch::{Fetches, Next, work};
 use super::frame::{HASHING, data_deadline};
-use super::pieces::Recorded;
 use super::progress::{Board, Told};
 use super::ranges::GROUP;
 use super::route::{Ours, lost};
@@ -23,6 +23,7 @@ use super::{
 };
 use crate::control::{self, Cancel, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter};
 use crate::delivery::{Intents, Journal};
+use crate::parts::PartWriter;
 use crate::receive::{Body, Cut, Destination, ItemWriter, kept};
 use crate::wire::{FailReason, Item, ItemKind, ItemResult, Status, TRAILER};
 
@@ -90,6 +91,20 @@ enum Way<'a> {
     },
     /// Only to see whether the sender's file still has this digest.
     Prove(&'a str),
+}
+
+enum Writer {
+    Stream(Box<dyn ItemWriter>),
+    Record(Arc<dyn PartWriter>, u64),
+}
+
+impl Writer {
+    async fn discard(self) {
+        match self {
+            Self::Stream(writer) => writer.discard().await,
+            Self::Record(file, _) => file.discard().await,
+        }
+    }
 }
 
 impl<'a> Run<'a> {
@@ -235,6 +250,12 @@ impl<'a> Run<'a> {
     /// how far that is.
     async fn telling<T>(&mut self, board: &Board, id: &str, work: impl Future<Output = T>) -> T {
         tokio::pin!(work);
+        // With no local copy to check this usually finishes at once.
+        // Set up a progress timer only for work that actually waits.
+        if let Some(done) = n0_future::future::poll_once(work.as_mut()).await {
+            board.ended(id);
+            return done;
+        }
         let mut look = n0_future::time::interval(Quiet::STEP);
         let done = loop {
             tokio::select! {
@@ -575,14 +596,12 @@ async fn receive_file(
         return failed(FailReason::NotReceived);
     };
     let (to, record, hasher) = match plan.way {
-        Way::Save { to, record, hasher } => {
-            (to, record, hasher.map(|hasher| *hasher).unwrap_or_default())
-        }
+        Way::Save { to, record, hasher } => (to, record, hasher),
         Way::Prove(digest) => {
             let proved = tokio::select! {
                 biased;
                 () = stop.halted(&item.id) => return ended(None, None),
-                proved = prove(arrived, digest, meter) => proved,
+                proved = prove(arrived, digest, meter, unpack) => proved,
             };
             return match proved {
                 Ok(()) => ended(Some(ItemResult::new(&item.id, Status::Saved)), None),
@@ -594,15 +613,15 @@ async fn receive_file(
         .size
         .filter(|size| record && offset == 0 && *size > GROUP);
     let recorded = match size {
-        Some(size) => to.parts(item, false).await.map(|opened| {
-            let writer: Box<dyn ItemWriter> = Box::new(Recorded::new(opened.file, size));
-            writer
-        }),
+        Some(size) => to
+            .parts(item, false)
+            .await
+            .map(|opened| Writer::Record(opened.file, size)),
         None => None,
     };
     let opened = match recorded {
         Some(writer) => Ok(writer),
-        None => to.open(item, offset).await,
+        None => to.open(item, offset).await.map(Writer::Stream),
     };
     let mut writer = match opened {
         Ok(writer) => writer,
@@ -612,11 +631,6 @@ async fn receive_file(
         }
     };
     meter.resumed(offset);
-    let hasher = if offset == plan.offset {
-        hasher
-    } else {
-        blake3::Hasher::new()
-    };
     let Arrived {
         mut stream, first, ..
     } = arrived;
@@ -626,7 +640,17 @@ async fn receive_file(
         board.moved(&item.id, here.fetch_add(len, Relaxed) + len);
     };
     let packed = unpack.is_some();
-    let mut body = Body::new(&mut *writer, hasher, body_len, &moved);
+    let mut digest;
+    let mut body = match &mut writer {
+        Writer::Stream(stream) => {
+            digest = hasher
+                .filter(|_| offset == plan.offset)
+                .map(|boxed| *boxed)
+                .unwrap_or_default();
+            Body::new(&mut **stream, &mut digest, body_len, &moved)
+        }
+        Writer::Record(file, size) => Body::recording(&**file, *size, &moved),
+    };
     if let Some(unpack) = unpack {
         body = body.unpacked(unpack);
     }
@@ -641,7 +665,11 @@ async fn receive_file(
         Ok(digest) => {
             let offered = item.blake3.as_deref();
             if offered.is_none_or(|b| b == digest.to_hex().as_str()) {
-                let mut result = writer.commit(intents.of(&item.id, digest)).await;
+                let intent = intents.of(&item.id, digest);
+                let mut result = match writer {
+                    Writer::Stream(stream) => stream.commit(intent).await,
+                    Writer::Record(file, _) => file.commit(intent).await,
+                };
                 result.id.clone_from(&item.id);
                 return ended(Some(result), Some(digest));
             }
@@ -651,7 +679,10 @@ async fn receive_file(
         Err(cut @ (Cut::Stopped | Cut::Short)) => {
             // A few bytes of a packed stream can make most of the file (§11.6).
             if item.size.is_some() && !packed {
-                writer.keep().await;
+                // A part writer keeps its bytes when dropped.
+                if let Writer::Stream(stream) = writer {
+                    stream.keep().await;
+                }
             } else {
                 writer.discard().await;
             }
@@ -672,7 +703,12 @@ async fn receive_file(
 
 /// Whether the sender's file still has `digest`, from a stream with only that
 /// or with the whole file. Nothing is written.
-async fn prove(arrived: Arrived, digest: &str, meter: &Meter) -> Result<(), FailReason> {
+async fn prove(
+    arrived: Arrived,
+    digest: &str,
+    meter: &Meter,
+    mut unpack: Option<Unpack>,
+) -> Result<(), FailReason> {
     let Arrived {
         header,
         mut stream,
@@ -681,11 +717,8 @@ async fn prove(arrived: Arrived, digest: &str, meter: &Meter) -> Result<(), Fail
     let mut hasher = blake3::Hasher::new();
     let mut tail = BytesMut::from(first);
     let (mut seen, expected) = (0, header.body_len.unwrap_or(0));
-    let mut unpack = match header.zstd {
-        true => Some(Unpack::new().map_err(|_| FailReason::NotReceived)?),
-        false => None,
-    };
-    let mut buf = vec![0; 64 * 1024];
+    // Proving an earlier receipt usually needs only the trailer and FIN.
+    let capacity = expected.min(64 * 1024) as usize + TRAILER;
     loop {
         // The last 32 bytes can be the digest.
         let body = tail.split_to(tail.len().saturating_sub(TRAILER));
@@ -708,10 +741,14 @@ async fn prove(arrived: Arrived, digest: &str, meter: &Meter) -> Result<(), Fail
             }
         }
         let ended = unpack.as_ref().is_none_or(Unpack::done);
-        match stream.read(&mut buf).await {
-            Ok(Some(len)) => tail.extend_from_slice(&buf[..len]),
-            Ok(None) if seen == expected && tail.len() == TRAILER && ended => break,
-            _ => return Err(FailReason::NotReceived),
+        drop(body);
+        if tail.capacity() - tail.len() < capacity.min(16 * 1024) {
+            tail.reserve(capacity);
+        }
+        match stream.read_buf(&mut tail).await {
+            Ok(0) if seen == expected && tail.len() == TRAILER && ended => break,
+            Ok(0) | Err(_) => return Err(FailReason::NotReceived),
+            Ok(_) => {}
         }
     }
     let told = data_encoding::HEXLOWER.encode(&tail);

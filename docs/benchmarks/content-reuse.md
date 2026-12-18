@@ -1,15 +1,23 @@
 # Reusing what a peer sent before (#38)
 
-A receiver can start a file with a copy of one that the **same** peer sent into the same folder before. Then only what changed crosses the network. [§9.6 of the specification](../protocol/peerdrop-v2.md#96-reusing-what-a-peer-sent-before) has the rules. The Rust library does it when `FolderOptions::reuse` is on. It is off by default, and the command has no flag for it yet.
+A receiver can start a file with a copy of one that the **same** peer sent into the same folder before. This can avoid sending unchanged bytes. [§9.6 of the specification](../protocol/peerdrop-v2.md#96-reusing-what-a-peer-sent-before) has the rules. The Rust library does it when `FolderOptions::reuse` is on. The command exposes [`--experimental-reuse`](../commands.md#send-fewer-bytes). Both default to off.
 
 **Decision: ship it as an experiment that is off by default. Do not turn it on by default, and do not add a hint on the wire, until #34 has measured it on real networks.** It needs no change on the wire. Loopback shows that it works and what it saves. It does not show what its round trips cost on a slow link (see [What #34 must measure](#what-34-must-measure)).
 
 ## How it works
 
+On the sending side, the Rust library checks the current file before
+offering a root hash. A matching name, length and modification time can
+locate a cached tree. They cannot prove its contents. If the hash differs,
+the library rebuilds the tree once. The [same-timestamp transfer test](../../crates/peerdrop/tests/v2_ranges.rs)
+changes the first byte, restores the timestamp and verifies that the
+receiver saves both versions. Verifying only the last group would miss
+this change.
+
 1. **The note.** When a file from a peer gets its own path as its name, the receiver writes a note in `.peerdrop-reuse` in that folder. The note's name is a keyed hash of the peer's id and the path. The key is random, one for each folder, and is kept in the file `key` beside the notes: the notes are of no use without the folder, and whoever can read one can read the other. The folder, the key and the notes are for this user only (`peerdrop::owner_only`). A note holds the file's BLAKE3 digest, length and modification time, and no names. Notes are deleted after 30 days.
-2. **The copy.** The next offer of that path from that peer finds the note. If the file's length or time is not the noted one, the receiver does not read it. Otherwise it copies the file to where the new item's partial file goes, and hashes the file as it copies it. If the digest is not the noted one, it deletes the copy and goes on as without it. A second note says which partial file holds the copy. While that file is kept, no other delivery gets a copy of the same file.
+2. **The copy.** The receiver looks for a note for this peer and path. If the saved length or modification time changed, it skips the file. Otherwise it hashes the bytes while copying them into a separate draft. Only after the digest matches the note can the draft become the new partial file. A failed or interrupted copy cannot serve as a recovery prefix. A second note prevents another delivery from using the same base while the partial file is held.
 3. **The check.** The copy is a partial file, and the existing recovery code takes it:
-   - **With `bao_ranges` and an offered `blake3`:** the receiver walks the new file's hash tree. A part whose pair it lacks counts if the bytes of the copy hash to what the pair above says. A part that differs and is larger than 16 groups (256 KiB) is probed: the receiver asks for its last group, whose proof brings the pairs below it. Then it looks again. Smaller parts that differ are asked for whole. The first probe is the file's last group, which §7.5 wants early anyway. A look that finds more than one part that differs, and none that is the same, asks for all of them whole: the file was rewritten. After 6 probes, what still differs is asked for whole.
+   - **With `bao_ranges` and an offered `blake3`**, the receiver walks the new tree. It accepts a group of bytes only if its hash matches the trusted tree. The first request asks for the last group, whose proof gives the hashes along its path. For a single large mismatch beside matching subtrees, the next request asks for **both ends** of the mismatch together. This finds edits near the start without another round trip per level. The receiver asks for whole mismatches of at most 16 groups (256 KiB), and for all the mismatches when several differ and nothing matches. After six probing rounds it requests the remaining differences in full. [Measured example](transfer-performance.md#updated-files).
    - **Without `blake3`:** the copy is a mode 0 partial file (§7.2). An exact copy costs the 32-byte digest, and a copy whose start changed is sent again from `0`.
 
 Every byte that counts is checked against the root of the new item before the file gets its name. The messages are those of v2. A Python or other peer that sends ranges serves this receiver with no change.

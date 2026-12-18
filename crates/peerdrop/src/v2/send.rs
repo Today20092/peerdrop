@@ -883,7 +883,9 @@ async fn send_file(
         let mut first = bytes::BytesMut::new();
         let mut start = start;
         let mut pack = None;
-        if let (Ok(source), Some(len), true) = (&mut start, body_len, way.packs) {
+        if let (Ok(source), Some(len), true) = (&mut start, body_len, way.packs)
+            && super::packed::sample_name(&item.path)
+        {
             let sample = len.min(super::packed::SAMPLE as u64) as usize;
             match read_up_to(&mut source.reader, &mut first, sample).await {
                 Ok(()) if worth_packing(Some(&item.path), &first) => {
@@ -1000,19 +1002,38 @@ async fn send_body(
     out: &mut SendStream,
     size: Option<u64>,
     start: Start,
-    (mut first, mut pack): (bytes::BytesMut, Option<Pack>),
+    (mut chunk, mut pack): (bytes::BytesMut, Option<Pack>),
     meter: &Meter,
 ) -> Result<(), NotSent> {
     let (mut reader, mut hasher) = (start.reader, start.hasher);
     let mut sent = 0u64;
     loop {
-        let mut chunk = std::mem::take(&mut first);
         // Even after the announced end, read once more to detect a growing file.
-        let capacity = body_capacity(size, sent);
+        // A trickle of small pipe writes can share one allocation in flight.
+        let capacity = if size.is_none() && chunk.capacity() > 0 {
+            chunk.capacity().min(CHUNK)
+        } else {
+            body_capacity(size, sent)
+        };
         chunk.reserve(capacity.saturating_sub(chunk.len()));
-        read_up_to(&mut reader, &mut chunk, capacity.min(CHUNK / 2)).await?;
+        // A pipe or interactive producer can wait for the receiver before
+        // it writes again. Forward the first available bytes immediately.
+        let minimum = if size.is_none() || sent == 0 {
+            1
+        } else {
+            capacity.min(CHUNK / 2)
+        };
+        read_up_to(&mut reader, &mut chunk, minimum).await?;
         if chunk.is_empty() {
             break;
+        }
+        // Coalesce already available fragments. If the next read is pending,
+        // send what we have without waiting for the rest of the chunk.
+        let goal = capacity.min(16 * 1024);
+        if chunk.len() < goal {
+            n0_future::future::poll_once(read_up_to(&mut reader, &mut chunk, goal))
+                .await
+                .transpose()?;
         }
         let len = chunk.len() as u64;
         sent += len;
@@ -1022,8 +1043,12 @@ async fn send_body(
         }
         hasher.update(&chunk);
         let wire = match &mut pack {
-            Some(pack) => pack.push(&chunk).map_err(|_| NotSent)?.into(),
-            None => chunk.freeze(),
+            Some(pack) => {
+                let packed = pack.push(&chunk).map_err(|_| NotSent)?;
+                chunk.clear();
+                packed.into()
+            }
+            None => chunk.split().freeze(),
         };
         meter.write_as(out, wire, len).await.map_err(|_| NotSent)?;
     }

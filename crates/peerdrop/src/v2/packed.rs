@@ -23,14 +23,18 @@ const PACKED: [&str; 32] = [
     "rar", "webm", "webp", "xz", "zip", "zst",
 ];
 
+/// Skip known packed formats before waiting for the sample.
+pub(crate) fn sample_name(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_none_or(|(_, e)| !PACKED.iter().any(|p| e.eq_ignore_ascii_case(p)))
+}
+
 /// Whether a file of this name, whose first bytes are `start`, is worth packing.
 pub(crate) fn worth_packing(path: Option<&str>, start: &[u8]) -> bool {
-    let extension = path.and_then(|p| p.rsplit_once('.')).map(|(_, e)| e);
-    let packed = extension.is_some_and(|e| PACKED.iter().any(|p| e.eq_ignore_ascii_case(p)));
     let sample = &start[..start.len().min(SAMPLE)];
     let shrinks =
         || zstd::bulk::compress(sample, 1).is_ok_and(|small| small.len() * 8 <= sample.len() * 7);
-    !packed && !sample.is_empty() && shrinks()
+    path.is_none_or(sample_name) && !sample.is_empty() && shrinks()
 }
 
 /// Packs one file as it is read.

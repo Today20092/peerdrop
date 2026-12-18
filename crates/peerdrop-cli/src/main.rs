@@ -60,13 +60,13 @@ enum Command {
     /// Example: peerdrop fetch --from album.secret --into ./album
     Fetch(FetchArgs),
     /// Ask the receiver whether a transfer arrived. Sends no files. Uses the
-    /// link and the `--local` the transfer was started with
+    /// original link and route settings, including `--local`
     Check {
         /// The `id` that `send` or `fetch` printed
         id: String,
     },
     /// Go on with a transfer that did not finish. What arrived is not sent
-    /// again. Uses the link and the `--local` the transfer was started with
+    /// again. Uses the original link and route settings, including `--local`
     Retry {
         /// The `id` that `send` or `fetch` printed
         id: String,
@@ -118,11 +118,22 @@ enum Command {
     #[command(subcommand)]
     Token(tokens::TokenCommand),
     /// Show the offers that wait for an answer
-    Pending,
+    Pending {
+        /// Inspect up to 50 items of this offer without accepting it
+        #[arg(long)]
+        id: Option<String>,
+        /// Continue at next_offset from the preceding page
+        #[arg(long, requires = "id")]
+        offset: Option<usize>,
+    },
     /// Accept a waiting offer, or a pairing
     Approve {
         /// The id from `pending`, or of an `asked` event
         id: String,
+        /// Accept only this exact offered path. Repeat for several items.
+        /// A directory does not select its contents
+        #[arg(long = "item", value_name = "PATH")]
+        items: Vec<String>,
     },
     /// Refuse a waiting offer, or a pairing
     Decline {
@@ -250,9 +261,15 @@ async fn run(cli: Cli) -> Result<Reply> {
         Command::List { limit } => transfer::list(&home, limit),
         Command::Serve(args) => serve::serve(&home, args).await,
         Command::Token(command) => tokens::run(&home, command),
-        Command::Pending => serve::pending(&home),
-        Command::Approve { id } => serve::answer(&home, &id, "approve").await,
-        Command::Decline { id } => serve::answer(&home, &id, "decline").await,
+        Command::Pending {
+            id: Some(id),
+            offset,
+        } => serve::answer(&home, &id, serve::Action::Inspect(offset.unwrap_or(0))).await,
+        Command::Pending { id: None, .. } => serve::pending(&home),
+        Command::Approve { id, items } => {
+            serve::answer(&home, &id, serve::Action::Approve(items)).await
+        }
+        Command::Decline { id } => serve::answer(&home, &id, serve::Action::Decline).await,
         Command::Pair(command) => pair::run(&home, command).await,
         Command::Unpair {
             peer,

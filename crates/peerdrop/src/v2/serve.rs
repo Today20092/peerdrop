@@ -954,9 +954,7 @@ impl Serving<'_> {
             Asked::Yes(accepted) => accepted,
             no => return Ok(no),
         };
-        if let Some(wanted) = &accepted.items {
-            take.retain(|item| wanted.contains(&item.id));
-        }
+        accepted.select(take);
         if take.is_empty() {
             return Ok(Asked::No(DeclineReason::UserDeclined));
         }

@@ -27,6 +27,37 @@ public final class Trial extends Activity {
         return builder.start();
     }
 
+    // An emulator behind NAT can initiate both transfers. Only a test
+    // install provisioned with both private link files takes this path.
+    private String transfer(String... args) throws Exception {
+        Process process = run(args);
+        try (BufferedReader lines = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+            String line = lines.readLine();
+            if (line == null) return "no_reply";
+            JSONObject reply = new JSONObject(line);
+            return reply.optString("reason", reply.optString("state", "unknown"));
+        } finally {
+            process.waitFor();
+        }
+    }
+
+    private void roundTrip(TextView label) throws Exception {
+        File folder = new File(getFilesDir(), "roundtrip");
+        String result = "use a fresh test install";
+        if (folder.mkdir()) {
+            String got = transfer("fetch", "--from", "fetch.link", "--into", "roundtrip",
+                    "--local", "--experimental-compress", "--attempts", "1", "--timeout", "90s");
+            result = "Fetch " + got;
+            if (got.equals("arrived") && new File(folder, "fixture.bin").isFile()) {
+                String sent = transfer("send", "roundtrip/fixture.bin", "--to", "return.link",
+                        "--local", "--experimental-compress", "--attempts", "1", "--timeout", "90s");
+                result += "\nReturn " + sent;
+            }
+        }
+        String report = result;
+        runOnUiThread(() -> label.setText(report));
+    }
+
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         TextView label = new TextView(this);
@@ -35,6 +66,11 @@ public final class Trial extends Activity {
         if (!started.compareAndSet(false, true)) return;
         new Thread(() -> {
             try {
+                if (new File(getFilesDir(), "fetch.link").isFile()
+                        && new File(getFilesDir(), "return.link").isFile()) {
+                    roundTrip(label);
+                    return;
+                }
                 Process server = run("serve", "--local", "--port", "43218");
                 BufferedReader lines = new BufferedReader(new InputStreamReader(server.getInputStream()));
                 try (PrintWriter events = new PrintWriter(new FileOutputStream(

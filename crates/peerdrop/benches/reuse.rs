@@ -204,6 +204,17 @@ async fn round(work: &Path, round: usize, mib: usize) {
         mib,
         give(&a, &to, &v1, "v1-mode0", None).await,
     );
+    // A patch at byte 0 used to need a separate look at each tree level.
+    let mut changed = old.clone();
+    changed[0] ^= 1;
+    let early = write("early", &changed);
+    drop(changed);
+    line(
+        round,
+        "edit-start",
+        mib,
+        give(&a, &to, &early, "early", Some(&outboards)).await,
+    );
     for (name, _) in edits {
         let new = files.join(name);
         line(

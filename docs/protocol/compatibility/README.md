@@ -11,7 +11,7 @@ These reports show what three version 2 peers of this repository do when the [ve
 The [web page](../../../interop/web/README.md) has two **partial** reports from Chromium 159.0.8154.6 on Windows.
 All 12 selected [durable storage checks](browser-durable.json) and all 8 [download checks](browser-handed_off.json) passed.
 Only the durable run covers recovery after a crash. Neither run establishes full browser conformance.
-The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py), and the [browser tests](../../../interop/python/browser/test_browser.py) run the same ones.
+The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py). The [browser tests](../../../interop/python/browser/test_browser.py) run those checks and also verify that the receiver can pause and cancel a transfer in durable mode.
 A rule that a partial report did not observe is **incomplete** in a [comparison](#compare-a-change-with-its-base), never a pass.
 The default command refreshes only the four native reports. Check the browser reports against the same contract before publishing.
 

@@ -137,8 +137,8 @@ struct Noted {
 
 impl Record {
     /// Whether every offered item is one of this delivery's, unchanged (§3.7).
-    pub(crate) fn matches(&self, items: &[Item]) -> bool {
-        items.iter().all(|item| {
+    pub(crate) fn matches<'a>(&self, items: impl IntoIterator<Item = &'a Item>) -> bool {
+        items.into_iter().all(|item| {
             self.kept(&item.id).is_some_and(|kept| {
                 let same_bytes = match (&kept.blake3, &item.blake3) {
                     (Some(before), Some(now)) => before == now,
@@ -609,15 +609,19 @@ impl Allowance {
     pub(crate) fn book(&self, item: &str, bytes: u64) -> Result<u64> {
         let held = lock(&self.state.reserved);
         let key = self.limit.use_key();
-        let mut spent = self.state.spent(&key)?;
-        let booked = spent.get(item).copied().unwrap_or(0);
+        let mut spent = self.state.charged(&key)?;
+        let booked = spent
+            .get(item)
+            .copied()
+            .ok_or_else(|| StateError::new("missing item charge"))?;
         let more = bytes.saturating_sub(booked);
         if more == 0 {
             return Ok(booked);
         }
         let others = held.get(&self.limit.token).into_iter().flatten();
         let others = others.map(|h| h.bytes).fold(0, u64::saturating_add);
-        let all = self.state.bytes_used(&self.limit.token)?;
+        let uses = self.state.use_keys(&self.limit.token)?;
+        let all = self.state.total(&uses, Some((&key, &spent)))?;
         let left = self.max.saturating_sub(all.saturating_add(others));
         if more > left {
             return Ok(booked);
@@ -633,8 +637,11 @@ impl Allowance {
     pub(crate) fn settle(&self, item: &str, before: u64, came: u64) -> Result<()> {
         let _held = lock(&self.state.reserved);
         let key = self.limit.use_key();
-        let mut spent = self.state.spent(&key)?;
-        spent.insert(item.to_owned(), came.max(before));
+        let mut spent = self.state.charged(&key)?;
+        let booked = spent
+            .get_mut(item)
+            .ok_or_else(|| StateError::new("missing item charge"))?;
+        *booked = came.max(before);
         self.state.put(&key, &spent)
     }
 }
@@ -824,7 +831,8 @@ impl State {
         let mut reserved = lock(&self.reserved);
         let held = reserved.get(&limit.token).map_or(&[][..], Vec::as_slice);
         let uses = self.use_keys(&limit.token).map_err(internal)?;
-        let new_use = !uses.contains(&limit.use_key());
+        let use_key = limit.use_key();
+        let new_use = !uses.contains(&use_key);
         if let Some(max) = token.max_uses.filter(|_| new_use) {
             if uses.len() >= max as usize {
                 return Err(DeclineReason::TokenUsedUp);
@@ -836,7 +844,11 @@ impl State {
         }
         let mut bytes = 0u64;
         if let Some(max) = token.max_total_bytes {
-            let spent = self.spent(&limit.use_key()).map_err(internal)?;
+            let spent = if new_use {
+                Spent::new()
+            } else {
+                self.charged(&use_key).map_err(internal)?
+            };
             // A length nobody knows needs something left to start with.
             let mut open = false;
             for item in items {
@@ -847,7 +859,10 @@ impl State {
                 }
             }
             let short = |left: u64| bytes > left || (open && left == 0);
-            let left = max.saturating_sub(self.bytes_used(&limit.token).map_err(internal)?);
+            let all = self
+                .total(&uses, Some((&use_key, &spent)))
+                .map_err(internal)?;
+            let left = max.saturating_sub(all);
             if short(left) {
                 return Err(DeclineReason::TokenUsedUp);
             }
@@ -875,6 +890,26 @@ impl State {
         Ok(self.get(use_key)?.unwrap_or_default())
     }
 
+    /// A listed or already spent use must still exist. A missing record
+    /// cannot safely be counted as zero.
+    fn charged(&self, key: &str) -> Result<Spent> {
+        self.get(key)?
+            .ok_or_else(|| StateError::new("missing token charge"))
+    }
+
+    /// Count the durable records once per decision. The current use, if
+    /// already read under the reservation lock, is included exactly once.
+    fn total(&self, keys: &[String], current: Option<(&str, &Spent)>) -> Result<u64> {
+        let sum = |total, spent: &Spent| spent.values().copied().fold(total, u64::saturating_add);
+        let mut all = current.map_or(0, |(_, spent)| sum(0, spent));
+        for key in keys {
+            if current.is_none_or(|(this, _)| this != key) {
+                all = sum(all, &self.charged(key)?);
+            }
+        }
+        Ok(all)
+    }
+
     /// How many uses of a limited token are gone.
     pub fn uses(&self, token_id: &str) -> Result<usize> {
         Ok(self.use_keys(token_id)?.len())
@@ -886,12 +921,7 @@ impl State {
     /// and no total can be wrong after a crash; keep a total beside them once
     /// tokens have thousands of deliveries.
     pub fn bytes_used(&self, token_id: &str) -> Result<u64> {
-        let mut all = 0u64;
-        for key in self.use_keys(token_id)? {
-            let spent = self.spent(&key)?;
-            all = spent.values().copied().fold(all, u64::saturating_add);
-        }
-        Ok(all)
+        self.total(&self.use_keys(token_id)?, None)
     }
 
     /// The delivery offered to `peer` on this token that it never answered: it
@@ -1100,6 +1130,22 @@ mod tests {
         assert_eq!(more(sized("1", 1)), Some(DeclineReason::TokenUsedUp));
         assert_eq!(more(sized("1", None)), Some(DeclineReason::TokenUsedUp));
         assert_eq!(more(sized("1", 0)), None, "an empty file");
+    }
+
+    #[test]
+    fn a_missing_charge_cannot_reopen_an_unknown_length_budget() {
+        let state = Arc::new(State::new(Memory::default()));
+        let token = one_gigabyte(&state);
+        let pipe = [sized("1", None)];
+        let mut reserved = state.reserve(&token, &got("a"), &pipe).ok().unwrap();
+        reserved.spend(&pipe).unwrap();
+        let allowance = reserved.allowance().unwrap();
+        assert_eq!(allowance.book("1", 1).unwrap(), STEP);
+        let keys = state.use_keys(&token.id()).unwrap();
+        state.storage().remove(&keys[0]).unwrap();
+        assert!(state.total(&keys, None).is_err());
+        assert!(allowance.book("1", STEP + 1).is_err());
+        assert!(allowance.settle("1", 0, 1).is_err());
     }
 
     #[test]

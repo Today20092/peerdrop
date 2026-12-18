@@ -15,6 +15,7 @@ An open protocol that sends files straight between two programs, with a Rust lib
 | Change a command | `crates/peerdrop-cli/src/`, then the guide in `docs/commands.md` |
 | Build and try the release archive, or the library from another project | `scripts/package.py`, `scripts/peerdrop-clean-room.sh` |
 | Check a change for slowdowns | `python scripts/perf.py`, explained in `docs/benchmarks/perf.md` |
+| Start or resume a performance and safety review | [Review prompt and test scope](docs/protocol/transfer-review-prompt.md) |
 | See what is built and what waits | `docs/roadmap.md` |
 | Try the command and its skill on agents | `docs/protocol/agent-trials.md` |
 | Have a fresh agent build a peer from the documents | `docs/protocol/agent-build-trial.md` |
@@ -28,6 +29,13 @@ python scripts/check.py
 It runs the format, the lints, the Python types (ty), every test and a live exchange, and takes minutes. Work with single tests, such as `cargo nextest run -p peerdrop-cli NAME`, and run it once at the end. Done when it prints `PASSED`.
 
 For the Python alone, from the root: `uv run --project interop/python ruff format .`, then `ruff check .` and `ty check` the same way. `ruff.toml` and `ty.toml` leave out `interop/clean-room`, which stays as its agent wrote it.
+
+For transfer benchmarks and defensive reviews, use generated files, temporary
+PeerDrop homes and local test peers by default. Include the authorized
+devices and route in the [review brief](docs/protocol/transfer-review-prompt.md)
+when testing across machines. After an interruption, preserve the base
+revision, completed checks and remaining scope. Keep credentials, link
+contents and private addresses out of handoffs.
 
 ## What the code does not tell you
 

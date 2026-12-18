@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 import json
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -15,6 +16,17 @@ RECORDED = ROOT / "docs" / "benchmarks" / "perf"
 CONTROLS = [json.loads((RECORDED / f"control-{n}.json").read_text())["runs"] for n in range(1, 5)]
 SLOWDOWN = json.loads((RECORDED / "slowdown.json").read_text())
 TOLERANCE = json.loads(perf.TOLERANCE.read_text())
+
+
+def test_the_temporary_base_has_its_own_cargo_artifact(tmp_path):
+    manifest = tmp_path / "Cargo.toml"
+    for features in ("", "[features] # one already\ndefault = ['a']\na = []\n"):
+        original = '[package]\nname = "peerdrop"\n' + features + '[dependencies]\nbytes = "1"\n'
+        manifest.write_text(original)
+        key = perf.mark_baseline(manifest)
+        expected = tomllib.loads(original)
+        expected.setdefault("features", {})[key] = []
+        assert tomllib.loads(manifest.read_text()) == expected
 
 
 def test_the_committed_tolerances_come_from_the_recorded_controls():

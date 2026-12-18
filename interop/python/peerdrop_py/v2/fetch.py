@@ -5,7 +5,7 @@ import os
 
 from iroh import iroh_ffi as iroh
 
-from ..rules import ItemFailed, may_run, read_exact
+from ..rules import ItemFailed, may_run, read_exact, write_all
 from . import bao
 
 PIECE = 64  # the most groups of one range: 1 MiB
@@ -98,9 +98,7 @@ class Fetch:
                         self.outboard[at : at + length] = data
                         continue
                     f.seek(at)
-                    view = memoryview(data)
-                    while view:
-                        view = view[f.write(view) :]
+                    write_all(f, data)
                     upto += 1
                     wrote(length)
             if not reason and not self.over and await read(1):  # it has to end here (§7.5)

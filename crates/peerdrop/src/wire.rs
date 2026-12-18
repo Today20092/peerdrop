@@ -175,20 +175,20 @@ impl Item {
             ItemKind::Link => "x-symlink",
             ItemKind::Unknown => "unknown",
         };
-        let number = |n: Option<u64>| n.map(|n| n.to_string());
+        let size = self.size.map(|n| n.to_string());
+        let modified = self.modified_ms.map(|n| n.to_string());
         for field in [
-            Some(self.id.clone()),
-            Some(kind.to_owned()),
-            self.path.clone(),
-            number(self.size),
-            number(self.modified_ms),
-            self.text.clone(),
+            Some(self.id.as_str()),
+            Some(kind),
+            self.path.as_deref(),
+            size.as_deref(),
+            modified.as_deref(),
+            self.text.as_deref(),
         ] {
-            let field = field.map(String::into_bytes);
             hasher.update(&[u8::from(field.is_some())]);
-            let field = field.unwrap_or_default();
+            let field = field.unwrap_or_default().as_bytes();
             hasher.update(&(field.len() as u64).to_be_bytes());
-            hasher.update(&field);
+            hasher.update(field);
         }
         hasher.finalize().to_hex().to_string()
     }

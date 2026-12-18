@@ -220,16 +220,32 @@ pub(crate) fn is_local(addr: &TransportAddr) -> bool {
 
 /// Whether `conn` has a path now that `allowed` takes.
 pub(crate) fn runs_on(conn: &Connection, ours: &Ours, allowed: impl Fn(PathKind) -> bool) -> bool {
-    kinds(conn, ours).into_iter().any(allowed)
+    kinds(conn, ours, needs_lan(&allowed))
+        .into_iter()
+        .any(allowed)
 }
 
-fn kinds(conn: &Connection, ours: &Ours) -> Vec<PathKind> {
+/// Only a decision that distinguishes the two direct paths needs a fresh
+/// survey of the network interfaces. Never cache locality across decisions.
+fn needs_lan(allowed: impl Fn(PathKind) -> bool) -> bool {
+    allowed(PathKind::LanDirect) != allowed(PathKind::OtherDirect)
+}
+
+/// For permission checks only. Where both kinds of IP path have the same
+/// permissions, use OtherDirect for both. This must never label a peer nearby.
+fn kinds(conn: &Connection, ours: &Ours, distinguish: bool) -> Vec<PathKind> {
     let paths = conn.paths();
     #[cfg(debug_assertions)]
     if let Some(kind) = seen_as(conn.remote_id()) {
         return paths.iter().map(|_| kind).collect();
     }
-    paths.iter().map(|p| ours.kind(p.remote_addr())).collect()
+    paths
+        .iter()
+        .map(|p| match p.remote_addr() {
+            TransportAddr::Ip(_) if !distinguish => PathKind::OtherDirect,
+            addr => ours.kind(addr),
+        })
+        .collect()
 }
 
 /// Debug builds only: a test makes every path to `peer` look like `kind`, or
@@ -277,12 +293,13 @@ pub(crate) async fn lost(
     let mut events = conn.path_events();
     // The same path may lead elsewhere once this device is on another network,
     // and iroh tells nothing of that.
-    let near_only = !allowed(PathKind::OtherDirect);
+    let distinguish =
+        needs_lan(&allowed) || pause.is_some_and(|routes| routes.direct_paths == Direct::Lan);
     // Debug builds look anyway, as a test may change how paths look (`see_paths_as`).
-    let look = near_only || cfg!(debug_assertions);
+    let look = distinguish || cfg!(debug_assertions);
     // A connection that ends says so itself.
     while conn.close_reason().is_none() {
-        let now = kinds(conn, ours);
+        let now = kinds(conn, ours, distinguish);
         let control = pause.is_some_and(|routes| now.iter().any(|p| routes.control_on(*p)));
         if strayed(now, &allowed) && conn.close_reason().is_none() {
             if control {
@@ -373,6 +390,22 @@ pub(crate) mod tests {
         let relay = |url: &str| of(TransportAddr::Relay(url.parse().unwrap()));
         assert_eq!(relay("https://relay.example/"), PathKind::PublicRelay);
         assert_eq!(relay("https://mine.example/"), PathKind::PrivateRelay);
+    }
+
+    #[test]
+    fn both_peers_decide_whether_a_path_needs_a_lan_check() {
+        use RoutePolicy::*;
+        let policies = [Auto, DirectOnly, PrivateOnly, LocalOnly];
+        for a in policies {
+            for b in policies {
+                let routes = a.permissions().and(b.permissions());
+                let local = a == LocalOnly || b == LocalOnly;
+                assert_eq!(needs_lan(|p| routes.control_on(p)), local);
+                assert_eq!(needs_lan(|p| routes.payload_on(p)), local);
+            }
+        }
+        // The watcher in Node::stay_local looks for a path it must *reject*.
+        assert!(needs_lan(|p| p != PathKind::LanDirect));
     }
 
     #[test]

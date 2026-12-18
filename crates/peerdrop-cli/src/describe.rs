@@ -4,7 +4,7 @@
 use clap::{Arg, Command};
 use serde_json::{Value, json};
 
-use crate::reply::{DECLINES, EXITS, Exit, REASONS, Reply, Result, declined};
+use crate::reply::{DECLINES, EXITS, Exit, REASONS, Recovery, Reply, Result, declined};
 
 /// The commands that print a line for each event, and the `event`s of theirs.
 /// Every other command prints one line.
@@ -67,6 +67,11 @@ pub fn describe(root: &Command, only: &str) -> Result<Reply> {
         ],
         "streams": STREAMS,
         "commands": commands,
+        "recovery_actions": {
+            (Recovery::Check.name()): "Run check with the same id. Sends no files.",
+            (Recovery::Retry.name()): "Run retry with the same id and home.",
+            (Recovery::ConfirmCopy.name()): "Stop. Ask the owner before allowing a possible duplicate with --accept-copy.",
+        },
         "exit_codes": exits,
         "reasons": reasons,
     })))

@@ -36,16 +36,16 @@ class Adapter:
     def __init__(self, program):
         self.program, self.running, self.tasks = program, set(), []
 
-    async def start(self, *args, stdin=subprocess.DEVNULL, home=None):
+    async def start(self, *args, stdin=subprocess.DEVNULL):
         process = await asyncio.create_subprocess_exec(
-            self.program, *args, "--home", home or self.home, stdin=stdin, stdout=subprocess.PIPE
+            self.program, *args, "--home", self.home, stdin=stdin, stdout=subprocess.PIPE
         )
         self.running.add(process)
         return process
 
-    async def command(self, *args, home=None) -> dict:
+    async def command(self, *args) -> dict:
         """Runs one to its end. It prints one JSON object."""
-        process = await self.start(*args, home=home)
+        process = await self.start(*args)
         out, _ = await process.communicate()
         self.running.discard(process)
         return json.loads(out)
@@ -77,75 +77,32 @@ class Adapter:
 
     async def answer(self, question, accept, paths=None):
         if accept and paths is not None:
-            raise Unsupported("`peerdrop approve` takes an offer as a whole")
+            if not paths:
+                return await self.command("decline", question)
+            result = await self.command("approve", question, *(f"--item={path}" for path in paths))
+            if not result["ok"]:
+                raise RuntimeError(result["reason"])
+            return
         await self.command("approve" if accept else "decline", question)
 
     async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels, digests):
-        if not labels:
-            raise Unsupported("`peerdrop send` has no meeting by code, so it always names itself")
         if digests and pipe:
-            raise Unsupported("`peerdrop send` gives a digest only on a retry, and a pipe cannot be retried")
+            raise Unsupported("A pipe has no digest before the offer")
         if pipe and paths:
             raise Unsupported("`peerdrop send` takes a pipe or files, not both")
         self.sent = delivery_id or SENT
-        if digests:
-            await self.sent_once(paths)
-            self.relink(v2.write(rules.Link(peer_id, "push", [], addresses, token)))
-            sending = await self.start("retry", self.sent, "--accept-copy", "--attempts", "1")
-            self.tasks.append(asyncio.create_task(self.ended(sending, [Path(p).name for p in paths])))
-            return
         link = self.link("push", peer_id, addresses, token)
         what = ["--stdin", pipe["name"]] if pipe else paths
+        options = ["--experimental-ranges"] if digests else []
+        if not labels:
+            options.append("--no-labels")
         with open(pipe["file"] if pipe else os.devnull, "rb") as stdin:
             sending = await self.start(
                 "send", *what, "--to", str(link), "--local", "--protocol", "2", "--attempts", "1",
-                "--id", self.sent, stdin=stdin,
+                "--id", self.sent, *options, stdin=stdin,
             )  # fmt: skip
         names = [pipe["name"]] if pipe else [Path(p).name for p in paths]
         self.tasks.append(asyncio.create_task(self.ended(sending, names)))
-
-    async def sent_once(self, paths):
-        """`peerdrop send` offers a file's digest only on a retry after its bytes went out (§7.4). So
-        a first attempt goes to a receiver of the adapter's own, in a home of its own, and is cut once
-        that receiver accepted: the word that the command leaves then is what a retry looks for."""
-        word = Path(self.home) / "say" / f"sent-{self.sent}"
-        if word.exists():
-            return
-        home = Path(self.home).with_name("cut-home")
-        serving = await self.start("serve", "--local", home=home)
-        try:
-            json.loads(await serving.stdout.readline())
-            link = home.with_name(f"cut-{secrets.token_hex(4)}.link")
-            into = home.with_name("cut-inbox")
-            await self.command("token", "create", "--into", str(into), "--link-file", str(link), home=home)
-            slow = ["--attempts", "1", "--max-rate", "1K"]
-            if self.record().exists():
-                # An earlier attempt ended without doubt. The link is of the adapter's own token.
-                self.relink(link.read_text())
-                cut = await self.start("retry", self.sent, "--accept-copy", *slow)
-            else:
-                cut = await self.start(
-                    "send", *paths, "--to", str(link), "--local", "--protocol", "2", "--id", self.sent, *slow
-                )  # fmt: skip
-            while not word.exists():
-                if cut.returncode is not None:
-                    raise RuntimeError("the first attempt ended before its receiver accepted")
-                await asyncio.sleep(0.05)
-            cut.kill()  # as a crash: its bytes went out, and nobody said that they arrived
-            await cut.wait()
-            self.running.discard(cut)
-        finally:
-            serving.kill()
-            await serving.wait()
-            self.running.discard(serving)
-
-    def record(self):
-        return Path(self.home) / "transfers" / f"t-{self.sent}.json"
-
-    def relink(self, link):
-        """A retry goes where its transfer was started to: there is no `retry --to`."""
-        record = self.record()
-        record.write_text(json.dumps(json.loads(record.read_text()) | {"link": link}))
 
     def link(self, mode, peer_id, addresses, token):
         file = Path(self.home).with_name("kit.link")

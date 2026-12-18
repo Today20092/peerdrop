@@ -227,6 +227,21 @@ async def read_exact(read, n: int) -> bytes:
     return bytes(out)
 
 
+def write_all(file, data):
+    """Finish a partial write or report a stalled disk to the caller."""
+    view = memoryview(data)
+    while view:
+        try:
+            written = file.write(view)
+        except InterruptedError:
+            continue
+        if not written or written < 0:
+            raise OSError("file write made no progress")
+        if written > len(view):
+            raise OSError("file write reported too many bytes")
+        view = view[written:]
+
+
 # --- Paths (§3.5) ---
 
 _RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(\..*)?", re.I)

@@ -3,6 +3,10 @@
 //! questions strangers may have open (§8.5), and the transfers one peer may
 //! run at once (§4.2). Each limit is reached and exceeded alone, then freed by
 //! an end, a cancel and a lost connection.
+//!
+//! Use four runtime workers for all handle counts. On a Windows machine
+//! with 32 logical processors, warm-up added 10–12 handles before leveling
+//! off. Keep the same resource limits regardless of the number of CPUs.
 #![allow(clippy::unwrap_used)]
 
 mod common;
@@ -84,7 +88,7 @@ fn held(name: &str, size: usize) -> (Outgoing, DuplexStream) {
 /// The sender sends no less than half of its 256 KiB chunks at once.
 const LIMIT: usize = 1 << 20;
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_drive_takes_a_whole_transfer_again_once_its_room_is_free() {
     let drive = Drive::with(LIMIT as u64, None).await;
     let inbox = drive.receiver.host.inbox.clone();
@@ -237,7 +241,7 @@ impl Stranger {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn strangers_ask_again_once_their_questions_are_answered_or_given_up() {
     let receiver = Receiver::start(true).await;
     let link = receiver.link(Mode::Push, None).await;
@@ -408,7 +412,7 @@ async fn waits(
     assert_eq!(there.host.offers.lock().unwrap().len(), offers);
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_session_starts_another_transfer_once_one_of_its_own_ends() {
     let (here, there) = (Receiver::start(true).await, Receiver::start(true).await);
     let link = there.link(Mode::Push, None).await;

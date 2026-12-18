@@ -1,5 +1,5 @@
 //! Adapted from n0's iroh-mdns-address-lookup 0.6.1 (MIT OR Apache-2.0).
-//! https://github.com/n0-computer/iroh-address-lookups
+//! <https://github.com/n0-computer/iroh-address-lookups>
 //! Use the bundled discovery transport so consumers need no Cargo patch.
 #![allow(dead_code)] // Private upstream APIs retained to simplify updates.
 
@@ -22,13 +22,13 @@ use iroh::{
 };
 use iroh_base::{EndpointId, PublicKey};
 use n0_future::{
-    Stream,
     boxed::BoxStream,
     task::{self, AbortOnDropHandle, JoinSet},
     time::{self, Duration},
 };
 use n0_watcher::{Watchable, Watcher as _};
 use tokio::sync::mpsc::{self, error::TrySendError};
+use tokio::sync::oneshot;
 use tracing::{Instrument, debug, error, info_span, trace, warn};
 
 /// The n0 local service name.
@@ -61,7 +61,6 @@ pub struct MdnsAddressLookup {
     local_addrs: Watchable<Option<EndpointData>>,
 }
 
-#[derive(Debug)]
 enum Message {
     Discovered(String, Peer),
     Resolve(
@@ -69,7 +68,7 @@ enum Message {
         mpsc::Sender<Result<AddressLookupItem, AddressLookupError>>,
     ),
     Timeout(EndpointId, usize),
-    Subscribe(mpsc::Sender<DiscoveryEvent>),
+    Subscribe(oneshot::Sender<BoxStream<DiscoveryEvent>>),
 }
 
 /// Manages the list of subscribers that are subscribed to this Address Lookup.
@@ -81,9 +80,21 @@ impl Subscribers {
         Self(vec![])
     }
 
-    /// Add the subscriber to the list of subscribers.
-    fn push(&mut self, subscriber: mpsc::Sender<DiscoveryEvent>) {
+    /// Take the snapshot and register for changes in the same turn. The
+    /// snapshot never competes with new events for the 20 live slots.
+    fn listen(&mut self, cache: &HashMap<PublicKey, Cached>) -> BoxStream<DiscoveryEvent> {
+        use futures_util::StreamExt;
+
+        self.0.retain(|sender| !sender.is_closed());
+        let (subscriber, events) = mpsc::channel(20);
         self.0.push(subscriber);
+        let current: Vec<_> = cache
+            .values()
+            .filter(|entry| entry.passive)
+            .map(|entry| discovered(&entry.item))
+            .collect();
+        let live = tokio_stream::wrappers::ReceiverStream::new(events);
+        Box::pin(tokio_stream::iter(current).chain(live))
     }
 
     /// Sends the `endpoint_id` and `item` to each subscriber.
@@ -272,7 +283,7 @@ impl MdnsAddressLookup {
         let local_addrs: Watchable<Option<EndpointData>> = Watchable::default();
         let mut addrs_change = local_addrs.watch();
         let address_lookup_fut = async move {
-            let mut endpoint_addrs: HashMap<PublicKey, AddressLookupItem> = HashMap::default();
+            let mut endpoint_addrs: HashMap<PublicKey, Cached> = HashMap::default();
             let mut subscribers = Subscribers::new();
             let mut last_id = 0;
             let mut senders: HashMap<
@@ -356,7 +367,8 @@ impl MdnsAddressLookup {
                         }
 
                         let item = peer_to_discovery_item(&peer_info, &discovered_endpoint_id);
-                        if !cache_discovery(&mut endpoint_addrs, item.clone()) {
+                        let passive = !senders.contains_key(&discovered_endpoint_id);
+                        if !cache_discovery(&mut endpoint_addrs, item.clone(), passive) {
                             continue;
                         }
                         debug!(
@@ -364,32 +376,22 @@ impl MdnsAddressLookup {
                             ?peer_info,
                             "adding endpoint to Mdns address book"
                         );
-                        let mut resolved = false;
                         if let Some(senders) = senders.get(&discovered_endpoint_id) {
                             trace!(?item, senders = senders.len(), "sending AddressLookupItem");
-                            resolved = true;
                             for sender in senders.values() {
                                 sender.send(Ok(item.clone())).await.ok();
                             }
-                        }
-
-                        // only send endpoints to the `subscriber` if they weren't explicitly resolved
-                        // in other words, endpoints sent to the `subscribers` should only be the ones that
-                        // have been "passively" discovered
-                        if !resolved {
-                            subscribers.send(DiscoveryEvent::Discovered {
-                                endpoint_info: item.endpoint_info().clone(),
-                                last_updated: item.last_updated(),
-                            });
+                        } else {
+                            subscribers.send(discovered(&item));
                         }
                     }
                     Message::Resolve(endpoint_id, sender) => {
                         let id = last_id + 1;
                         last_id = id;
                         trace!(?endpoint_id, "Mdns Message::SendAddrs");
-                        if let Some(item) = endpoint_addrs.get(&endpoint_id) {
-                            debug!(?item, "sending AddressLookupItem");
-                            sender.send(Ok(item.clone())).await.ok();
+                        if let Some(cached) = endpoint_addrs.get(&endpoint_id) {
+                            debug!(item = ?cached.item, "sending AddressLookupItem");
+                            sender.send(Ok(cached.item.clone())).await.ok();
                         }
                         if let Some(senders_for_endpoint_id) = senders.get_mut(&endpoint_id) {
                             senders_for_endpoint_id.insert(id, sender);
@@ -419,7 +421,9 @@ impl MdnsAddressLookup {
                     }
                     Message::Subscribe(subscriber) => {
                         trace!("Mdns Message::Subscribe");
-                        subscribers.push(subscriber);
+                        if !subscriber.is_closed() {
+                            let _ = subscriber.send(subscribers.listen(&endpoint_addrs));
+                        }
                     }
                 }
             }
@@ -435,14 +439,11 @@ impl MdnsAddressLookup {
     }
 
     /// Subscribe to discovered endpoints.
-    pub async fn subscribe(&self) -> impl Stream<Item = DiscoveryEvent> + Unpin + use<> {
-        let (sender, recv) = mpsc::channel(20);
-        let address_lookup_sender = self.sender.clone();
-        address_lookup_sender
-            .send(Message::Subscribe(sender))
-            .await
-            .ok();
-        tokio_stream::wrappers::ReceiverStream::new(recv)
+    pub async fn subscribe(&self) -> BoxStream<DiscoveryEvent> {
+        let (send, recv) = oneshot::channel();
+        let _ = self.sender.send(Message::Subscribe(send)).await;
+        recv.await
+            .unwrap_or_else(|_| Box::pin(tokio_stream::empty()))
     }
 
     fn spawn_discoverer(
@@ -512,20 +513,43 @@ fn lookup_duration(cadence: Duration) -> Duration {
     )
 }
 
+#[derive(Debug)]
+struct Cached {
+    item: AddressLookupItem,
+    /// An explicit address lookup alone does not advertise a peer to watchers.
+    passive: bool,
+}
+
+fn discovered(item: &AddressLookupItem) -> DiscoveryEvent {
+    DiscoveryEvent::Discovered {
+        endpoint_info: item.endpoint_info().clone(),
+        last_updated: item.last_updated(),
+    }
+}
+
 /// Caches the latest discovery item for an endpoint.
 ///
-/// Returns `true` if the endpoint is new or its advertised content changed.
+/// Returns `true` for new content or the first passive sighting of it.
 /// Observation timestamps do not affect the comparison. The cached item is
 /// always replaced so later lookups use the latest addresses.
 fn cache_discovery(
-    cache: &mut HashMap<PublicKey, AddressLookupItem>,
+    cache: &mut HashMap<PublicKey, Cached>,
     item: AddressLookupItem,
+    passive: bool,
 ) -> bool {
     let id = item.endpoint_id();
-    let changed = cache
+    let same = cache
         .get(&id)
-        .is_none_or(|old| old.endpoint_info() != item.endpoint_info());
-    cache.insert(id, item);
+        .filter(|old| old.item.endpoint_info() == item.endpoint_info());
+    let was_passive = same.is_some_and(|old| old.passive);
+    let changed = same.is_none() || (passive && !was_passive);
+    cache.insert(
+        id,
+        Cached {
+            item,
+            passive: passive || was_passive,
+        },
+    );
     changed
 }
 
@@ -597,5 +621,71 @@ impl AddressLookup for MdnsAddressLookup {
         if self.advertise {
             self.local_addrs.set(Some(data.clone())).ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::{FutureExt, StreamExt};
+
+    #[tokio::test]
+    async fn a_late_listener_sees_current_peers_before_new_changes() {
+        let mut cache = HashMap::new();
+        let mut subscribers = Subscribers::new();
+        let mut expected = BTreeSet::new();
+        // More endpoints than the live channel holds. No network is needed.
+        for _ in 0..32 {
+            let id = iroh::SecretKey::generate().public();
+            let info = EndpointInfo::from_parts(id, EndpointData::default());
+            let item = AddressLookupItem::new(info, NAME, None);
+            assert!(cache_discovery(&mut cache, item.clone(), true));
+            assert!(!cache_discovery(&mut cache, item, true));
+            expected.insert(id);
+        }
+        let events = subscribers.listen(&cache);
+        let gone = expected.first().copied().unwrap();
+        cache.remove(&gone);
+        let expired = DiscoveryEvent::Expired { endpoint_id: gone };
+        subscribers.send(expired.clone());
+        drop(subscribers.listen(&cache));
+        let later = subscribers.listen(&cache);
+        assert_eq!(subscribers.0.len(), 2);
+        drop(subscribers);
+
+        let mut first: Vec<_> = events.collect().await;
+        assert_eq!(first.pop(), Some(expired));
+        for seen in [first, later.collect().await] {
+            let mut missing = expected.clone();
+            for event in seen {
+                let DiscoveryEvent::Discovered { endpoint_info, .. } = event else {
+                    panic!("unexpected expiry");
+                };
+                assert!(missing.remove(&endpoint_info.endpoint_id));
+            }
+            assert!(missing.is_empty(), "a known peer was missed");
+            expected.remove(&gone);
+        }
+    }
+
+    #[tokio::test]
+    async fn only_passively_announced_addresses_are_shown_to_listeners() {
+        let mut cache = HashMap::new();
+        let mut subscribers = Subscribers::new();
+        let id = iroh::SecretKey::generate().public();
+        let info = EndpointInfo::from_parts(id, EndpointData::default());
+        let item = AddressLookupItem::new(info, NAME, None);
+        assert!(cache_discovery(&mut cache, item.clone(), false));
+        assert!(subscribers.listen(&cache).next().now_or_never().is_none());
+        assert!(cache_discovery(&mut cache, item.clone(), true));
+        assert!(!cache_discovery(&mut cache, item.clone(), false));
+        let mut now = subscribers.listen(&cache);
+        assert_eq!(now.next().now_or_never(), Some(Some(discovered(&item))));
+        assert!(now.next().now_or_never().is_none());
+        let mut data = EndpointData::default();
+        data.set_user_data(Some("updated".parse().unwrap()));
+        let changed = AddressLookupItem::new(EndpointInfo::from_parts(id, data), NAME, None);
+        assert!(cache_discovery(&mut cache, changed, false));
+        assert!(subscribers.listen(&cache).next().now_or_never().is_none());
     }
 }

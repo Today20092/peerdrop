@@ -56,15 +56,17 @@ The reply says `"state": "arrived"` once the receiver has checked and saved ever
 | You want to | Start here |
 | --- | --- |
 | Add transfers to a Rust program | [Rust library](crates/peerdrop) |
+| Choose a desktop, mobile or browser integration | [Platform guide and transport limits](docs/bindings.md) |
 | Use it from a script or an agent | [`peerdrop` command](crates/peerdrop-cli) |
 | See it in another language | [Python example](interop/python) |
 | Try version 2 in a web page (draft) | [Web page](interop/web) |
+| Reduce setup time or bytes sent | [Transfer options and measurements](docs/benchmarks/transfer-performance.md) |
 | Exchange files with the Waft app | [Connect to Waft](docs/protocol/README.md) |
 | Write your own implementation | [v1 specification](docs/protocol/peerdrop-v1.md), [conformance cases](docs/protocol/conformance.md) and [JSON fixtures](docs/protocol/fixtures) |
 
 If you write your own, implement one role first. Check its exact messages against the fixtures, then exchange files with a separate program.
 
-AI agents start at [llms.txt](llms.txt). [One skill](crates/peerdrop-cli/skill/SKILL.md) teaches the command, [another](skills/implement-peerdrop/SKILL.md) how to build version 2 into an app.
+AI agents start at [llms.txt](llms.txt). The [command skill](crates/peerdrop-cli/skill/SKILL.md) covers transfers and [structured recovery](docs/commands.md#give-it-to-an-ai-agent). The [implementation skill](skills/implement-peerdrop/SKILL.md) covers building version 2 into an app.
 
 Version 2 is a draft. The command, the Rust library and the Python peer speak it, and the command writes version 2 links unless you add `--protocol 1`. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
 

@@ -37,15 +37,15 @@ pub const EXITS: [(Exit, &str); 9] = [
     (Exit::Declined, "the other peer refused; read reason"),
     (
         Exit::Unconfirmed,
-        "the bytes were sent but the other peer did not confirm; do not send again, retry",
+        "the other peer did not confirm arrival. Check recovery before sending again",
     ),
     (
         Exit::Partial,
-        "some items did not arrive; retry sends only those",
+        "some items did not arrive. Review skipped items and follow recovery if present",
     ),
     (
         Exit::Unreachable,
-        "no connection, or it was lost; retry is safe",
+        "no connection, or it was lost. Follow recovery if present",
     ),
     (Exit::Cancelled, "cancelled here or by the other peer"),
     (
@@ -152,6 +152,36 @@ pub fn redact(text: &str) -> String {
     out + &text[at..]
 }
 
+/// Machine-readable advice for an existing delivery. Keep the command in
+/// `next` for people. Clients never have to parse it or pass it to a shell.
+#[derive(Clone, Copy)]
+pub enum Recovery {
+    Check,
+    Retry,
+    ConfirmCopy,
+}
+
+impl Recovery {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Check => "check",
+            Self::Retry => "retry",
+            Self::ConfirmCopy => "confirm_copy",
+        }
+    }
+
+    pub fn suggestion(self, id: &str) -> String {
+        // An ID can start with a dash. End option parsing before that ID.
+        let end = if id.starts_with('-') { "-- " } else { "" };
+        match self {
+            Self::Check => format!("peerdrop check {end}{id}"),
+            Self::Retry => format!("peerdrop retry {end}{id}"),
+            Self::ConfirmCopy if end.is_empty() => format!("peerdrop retry {id} --accept-copy"),
+            Self::ConfirmCopy => format!("peerdrop retry --accept-copy -- {id}"),
+        }
+    }
+}
+
 /// A command's result.
 #[derive(Debug)]
 pub struct Reply {
@@ -184,6 +214,12 @@ impl Reply {
             next.push(Value::String(command));
         }
         self
+    }
+
+    pub fn recover(self, id: &str, action: Recovery) -> Self {
+        self.with("id", id)
+            .with("recovery", action.name())
+            .next(action.suggestion(id))
     }
 
     pub fn with(mut self, key: &str, value: impl Into<Value>) -> Self {
@@ -373,6 +409,19 @@ pub fn items(all: &[Ended]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_delivery_id_is_never_an_option_in_recovery_advice() {
+        assert_eq!(
+            Recovery::Check.suggestion("--help"),
+            "peerdrop check -- --help"
+        );
+        assert_eq!(Recovery::Retry.suggestion("-v"), "peerdrop retry -- -v");
+        assert_eq!(
+            Recovery::ConfirmCopy.suggestion("-x"),
+            "peerdrop retry --accept-copy -- -x"
+        );
+    }
 
     #[test]
     fn a_long_list_is_cut_and_says_so() {

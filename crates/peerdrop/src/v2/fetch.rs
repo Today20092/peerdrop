@@ -4,7 +4,7 @@
 //! Nothing is remembered of which groups are there. An attempt looks at the
 //! disk and believes what fits the digest.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Weak};
 
 use super::pieces::{Claim, PROBES, Torn, missing, take};
@@ -27,7 +27,7 @@ struct Fetch<'a> {
     claim: Claim,
     file: Handle<'a>,
     /// Not asked for yet, in order.
-    want: Vec<GroupRange>,
+    want: VecDeque<GroupRange>,
     /// Asked for, and no stream came yet.
     open: Vec<GroupRange>,
     running: usize,
@@ -232,7 +232,7 @@ impl<'a> Fetches<'a> {
                 to,
                 open: Arc::default(),
             },
-            want: pieces,
+            want: pieces.into(),
             open,
             running: 0,
             check,
@@ -381,7 +381,7 @@ impl<'a> Fetches<'a> {
                 let Some(fetch) = self.files.get_mut(&done.id) else {
                     return Next::Nothing;
                 };
-                fetch.want = pieces;
+                fetch.want = pieces.into();
                 fetch.probed += u8::from(!again.is_empty());
                 fetch.check = again;
                 fetch.busy = false;

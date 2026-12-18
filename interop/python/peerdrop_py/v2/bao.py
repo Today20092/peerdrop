@@ -142,12 +142,15 @@ class Walk:
 
     def take(self, data: bytes) -> bool:
         """Checks the next part, and goes on behind it. Stays where it is if that differs."""
+        part = self.next()
+        if part is None or len(data) != part[2]:
+            return False
         start, count, at, wanted = self._stack[-1]
         root = count == groups(self.size)
         if count == 1:
             good = hash_group(data, start * 16, root) == wanted
         else:
-            good = len(data) == PAIR and parent(data, root) == wanted
+            good = parent(data, root) == wanted
         if not good:
             return False
         self._stack.pop()

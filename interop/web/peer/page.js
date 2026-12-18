@@ -57,7 +57,7 @@ function report(detail) {
 
 // --- Offers ---
 
-function ask({ question, delivery, sender, fingerprint, items }) {
+function ask({ question, operation, sender, fingerprint, items }) {
   const card = make("li", "", { id: `question-${question}` });
   const name = sender?.device_name;
   const title = make("h2", `${name ? `“${name}”` : "Someone"} wants to send you ${count(items.length)}`, {
@@ -86,7 +86,7 @@ function ask({ question, delivery, sender, fingerprint, items }) {
     // private window deletes them when it closes whatever it said (v2 §6.8).
     if (some && durable) navigator.storage.persist?.().then((kept) => ($("not-kept").hidden = kept));
     card.remove();
-    if (some) transfer(delivery, name ? `From “${name}”` : "From someone without a name");
+    if (some) transfer(operation, name ? `From “${name}”` : "From someone without a name", key);
     say(some ? "Receiving…" : "Declined.");
     // The button that had the focus is gone.
     $(some ? "transfers-title" : "receive").focus();
@@ -114,27 +114,37 @@ function ask({ question, delivery, sender, fingerprint, items }) {
 
 // --- Transfers ---
 
-function transfer(delivery, title) {
+function transfer(delivery, title, senderKey) {
   transfers.get(delivery)?.row.remove();
   const row = make("li");
-  const bar = make("progress", "", { max: 1, value: 0 });
+  const bar = make("progress", "", { max: 1 });
   bar.setAttribute("aria-label", title);
   const state = make("p", "Waiting…", { className: "soft" });
   const stop = make("button", "Cancel", { type: "button", onclick: () => call("cancel", { delivery }) });
-  row.append(make("div", title), bar, state, stop);
+  row.append(make("div", title));
+  if (senderKey) {
+    row.append(senderKey);
+    stop.setAttribute("aria-describedby", senderKey.id);
+  }
+  row.append(bar, state, stop);
   $("running").prepend(row);
   $("transfers").hidden = false;
   transfers.set(delivery, { row, bar, state, stop, title });
 }
 
-const isRunning = () => [...transfers.values()].some(({ bar }) => bar.isConnected);
+const isRunning = () => transfers.size > 0;
 
-function progress({ delivery, state, done, total }) {
-  const shown = transfers.get(delivery);
+function progress({ delivery, operation, state, done, total }) {
+  const shown = transfers.get(operation ?? delivery);
   if (!shown) return;
   if (state === "offered") shown.state.textContent = "Waiting for the other person to accept…";
   if (state === "all_sent") shown.state.textContent = "Waiting until the other device has everything…";
-  if (total === undefined) return;
+  if (done === undefined) return;
+  if (total == null) {
+    shown.bar.removeAttribute("value");
+    shown.state.textContent = `${bytes(done)} received so far`;
+    return;
+  }
   shown.bar.value = total ? done / total : 1;
   shown.state.textContent = `${bytes(done)} of ${bytes(total)}`;
 }
@@ -149,6 +159,8 @@ const WHY = {
 function over(delivery, good, bad) {
   const shown = transfers.get(delivery);
   if (!shown) return;
+  transfers.delete(delivery);
+  if (shown.stop === document.activeElement) $("transfers-title").focus();
   shown.bar.remove();
   shown.stop.remove();
   shown.state.textContent = [good, ...bad].filter(Boolean).join(" ") || "Nothing was transferred.";
@@ -156,7 +168,7 @@ function over(delivery, good, bad) {
   say(`${shown.title}: ${shown.state.textContent}`);
 }
 
-function received({ delivery, items, cancelled, error }) {
+function received({ operation, items, cancelled, error }) {
   const good = items.filter((item) => ["saved", "received"].includes(item.status)).length;
   const bad = items
     .filter((item) => item.status === "failed")
@@ -164,7 +176,7 @@ function received({ delivery, items, cancelled, error }) {
   if (cancelled) bad.push("The transfer was cancelled.");
   else if (error) bad.push("The connection was lost. Ask the sender to send again.");
   const handed = `${count(good)} went to your downloads. Check there that they are complete.`;
-  over(delivery, good && (durable ? `${count(good)} saved.` : handed), bad);
+  over(operation, good && (durable ? `${count(good)} saved.` : handed), bad);
 }
 
 function ended({ delivery, items, declined, cancelled, error }) {
@@ -263,7 +275,13 @@ function hear({ data }) {
   }
   const { port, ...said } = data;
   if (said.event === "asked") ask(said);
-  if (said.event === "gone") $(`question-${said.question}`)?.remove();
+  if (said.event === "gone") {
+    const card = $(`question-${said.question}`);
+    if (card?.contains(document.activeElement)) $("receive").focus();
+    card?.remove();
+    over(said.operation, "", ["The sender withdrew the offer."]);
+  }
+  if (said.event === "interrupted") over(said.operation, "", ["The transfer could not start."]);
   if (said.event === "progress") progress(said);
   if (said.event === "received") received(said);
   if (said.event === "ended") ended(said);
@@ -351,7 +369,7 @@ $("send").onsubmit = async (event) => {
   } catch {
     transfers.get(delivery).row.remove();
     transfers.delete(delivery);
-    $("transfers").hidden = !transfers.size;
+    $("transfers").hidden = !$("running").childElementCount;
     $("to").setAttribute("aria-invalid", "true");
     $("to-wrong").textContent = "This is not a PeerDrop link. Copy the whole link of the receiver.";
     $("to").focus();

@@ -480,7 +480,7 @@ class Serving:
         if not here:
             return "delivery_conflict"
         settled, prove = here
-        take = [i for i in take if i["id"] not in settled | prove]
+        take = [i for i in take if i["id"] not in settled and i["id"] not in prove]
         stop = peer._stop(token)
         answering = Answering(offer, root, delivery, settled, prove, spend, stop)
         if not take:  # nobody is asked about a proof: it brings nothing
@@ -511,7 +511,8 @@ class Serving:
         if who == "stopped" or not answer:
             return "user_declined"
         if answer is not True:
-            take = [i for i in take if i["id"] in answer]
+            selected = set(answer)
+            take = [i for i in take if i["id"] in selected]
             if not take:
                 return "user_declined"
         first = None if known else (place, marks, snapshot)

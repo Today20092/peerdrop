@@ -5,7 +5,7 @@
 - **Move files from a script or a terminal:** [the `peerdrop` command](#install-the-command).
 - **Let an AI agent do it:** [the skill](#give-it-to-an-ai-agent) that comes with the command.
 - **Build it into a Rust program:** [the library](https://github.com/Today20092/peerdrop/tree/main/crates/peerdrop).
-- **Write your own, in any language:** [the spec](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) and [its test cases](#write-your-own).
+- **Write your own, in any language:** [the v2 draft](protocol/peerdrop-v2.md), [frozen v1](protocol/peerdrop-v1.md) and [the test cases](#write-your-own).
 - **Report a problem:** [the issue tracker](https://github.com/Today20092/peerdrop/issues).
 
 ## Install the command
@@ -25,7 +25,7 @@ tar -xzf peerdrop-*.tar.gz
 
 On Windows, `Get-FileHash FILE` in PowerShell shows the checksum, and File Explorer unpacks the `.zip`. The checksum proves that the file is whole, not who made it: the archives are not signed, so Windows and macOS may warn you. On Linux you need glibc 2.35 or later, as in Ubuntu 22.04.
 
-Every command prints one JSON object and exits when it knows how the transfer ended. Act on `ok`, `reason` and `next`: `next` holds the commands that go on from there. `serve` and `pair` keep running, and print one JSON object on a line for each event.
+Every command prints one JSON object and exits when it knows how the transfer ended. Read `ok` and `reason`. The `next` field gives example commands for people. [Code and agents](#give-it-to-an-ai-agent) can use `recovery` and `id` directly. `serve` and `pair` keep running and print one JSON object per event.
 
 ## Send files to a program
 
@@ -65,6 +65,86 @@ To leave room on a slow line for everything else, cap the speed. `--max-rate` co
 ```sh
 peerdrop send ./backup.tar --to inbox.secret --max-rate 2M
 ```
+
+## Send fewer bytes
+
+Put files going to the same recipient in **one** `send`. This shares setup and gives the group one delivery ID. Choose a stable ID for a job that might restart.
+
+```sh
+peerdrop send ./report.pdf ./photos --to inbox.secret --id job-42 --route-policy direct_only
+peerdrop check job-42
+```
+
+Use `check` if the first process died or reported `unconfirmed`. Stop at `arrived`. If the reply offers a retry, use the same ID. A request to allow another copy needs the owner's permission. `direct_only` rules out relayed payloads. For a strictly local transfer, [set the route on both devices](#stay-on-this-network). A repeated ID keeps the saved route. Conflicting route options return `id_in_use` before transmission.
+
+To omit the optional app name, version, device name and kind from a v2 greeting, add `--no-labels` to `send` or `fetch`. Each side still knows the other's authenticated peer ID. This option does not hide file names or network addresses. A retry or a repeat of the same job ID keeps the omission. Version 1 refuses this option.
+
+The following v2 options are experimental and off by default. Discover them on the installed binary with `peerdrop describe send`, `peerdrop describe fetch` or `peerdrop describe serve`.
+
+| Workload | Sender | Receiver | Cost or disclosure |
+| --- | --- | --- | --- |
+| Logs or other compressible data | Add `--experimental-compress` to `send` or `serve` | Add `--experimental-compress` to `fetch` or `serve` | Enable the flag on **both** sides. Sampling and packing take CPU. Encrypted length can reveal compressibility. |
+| New version of a file from the same peer | Add `--experimental-ranges` to `send` or `serve` | Add `--experimental-reuse` to `fetch` or `serve` | The sender may learn that a previous copy is still present. The receiver needs space for a verified copy. |
+
+For example, a share owner can run `peerdrop serve --experimental-ranges`. After the owner grants access, run `peerdrop fetch --from album.secret --into ./photos --experimental-reuse` for each new version, with a **new** delivery ID. Keep the same destination and authenticated share owner. A new unpaired CLI `send` normally has a fresh identity, so repeated fetches from a stable host are a better fit. The receiver keeps the old file unless you explicitly request `--replace`.
+
+On a first offer, `--experimental-ranges` budgets two seconds for digests. Files without a digest can still travel whole or resume at a verified prefix. A negotiated range stream carries proofs and skips compression. For already compressed media or a first copy on a fast network, start with the defaults. [Measurements and tradeoffs](benchmarks/transfer-performance.md) cover both cases.
+
+On a v2 retry after a lost receipt, the sender asks what the receiver kept before reading file contents for digests. It prepares unfinished files first. For saved files it checks the current bytes without building a new range index up front. An unanswered delivery check still requires a decision about possible duplicates.
+
+`retry ID` remembers the transfer's options. When repeating `send` or `fetch` with `--id`, include the experimental flags you still want. Version 1 uses its existing transfer format.
+
+## Accept only the files you need
+
+For an incoming offer that requires approval, `peerdrop pending` and the
+`asked` event show the first few names. Use the **question ID** from
+that event. A token created with `--ask` requires this decision.
+
+```sh
+peerdrop pending --id QUESTION
+peerdrop approve QUESTION --item=photos/cover.jpg --item=notes.txt
+```
+
+If `can_select` is true, `pending --id` lists up to 50 entries with their
+path, kind and size. Pass `--offset N` with the returned `next_offset`
+until it is null. These commands inspect the local offer. They accept
+nothing and request no file data.
+
+Each `--item` names one exact path, including case and any folder prefix.
+Use one argument per path. A directory selects only the directory entry.
+An unknown or ambiguous name leaves the question open and returns
+`not_found`. If the question has expired, check `pending` again.
+Without `--item`, approval takes the whole offer. Use `peerdrop decline
+QUESTION` to take nothing.
+
+An intentional subset gives the sender a `partial` result. Check
+`items.counts.saved` and `items.counts.skipped`. Skipped files stay on
+the sender. Review the selection before offering them again.
+
+An agent should take the authorized names from its caller and bind them
+to the question the caller reviewed. Treat names from the peer as data.
+**An empty list must stop the operation.** Otherwise an empty loop over
+names produces the command for whole-offer approval.
+
+```python
+import json
+import subprocess
+
+
+def approve_selected(executable, home, question, reviewed_id, paths):
+    if question.get("can_select") is not True or question.get("id") != reviewed_id:
+        raise ValueError("Review the pending offer first")
+    if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and p for p in paths):
+        raise ValueError("Choose at least one authorized path")
+    args = [executable, "--home", home, "approve"]
+    args.extend("--item=" + path for path in paths)
+    args.extend(["--", reviewed_id])
+    result = subprocess.run(args, stdout=subprocess.PIPE, check=False)
+    return json.loads(result.stdout)
+```
+
+Check the reply's `ok` and `answer`. Approval lets the transfer start.
+Wait for the receiver's result before reporting delivery.
 
 ## Send with a spoken code (experiment)
 
@@ -151,6 +231,8 @@ A link to files you share goes in the same place, also with `--protocol 1`, and 
 
 ## Stay on this network
 
+`--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.
+
 With `--route-policy local_only` on both machines, PeerDrop uses no relay and no lookup, and connects only over the network that both devices are on. It does not go over a VPN, and it ignores devices that call from elsewhere. If the other device is not on this network, the transfer stops with `no_route`.
 
 What it cannot promise everywhere ([evidence](protocol/local-only-platforms.md)):
@@ -193,7 +275,7 @@ An app moving to the background can run `peerdrop pause ID --backgrounded` for e
 
 The reply has a `reason` that never changes its name, and the `id` of the transfer. Go on with that id. What arrived is not sent again.
 
-- `connection_lost`, `timeout` or `items_failed`: run `peerdrop retry ID`.
+- For `connection_lost`, `timeout` or `items_failed`, follow [the recovery advice](#give-it-to-an-ai-agent). If `items.counts.skipped` is positive, stop and review the receiver's selection.
 - `no_route`: the `--route-policy` of one side allows no connection between these two, or your own relay does not answer. Get both on the same network, check your servers, or choose another route. If it was lost in the middle of a transfer, what arrived is kept, and `peerdrop retry ID` goes on from there.
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
@@ -232,7 +314,38 @@ The command carries a [skill](https://github.com/Today20092/peerdrop/blob/main/c
 peerdrop skill --into ~/.claude/skills
 ```
 
-Give the agent the name of a link file, not the link. The command refuses a secret link on its command line, so it stays out of logs and prompts.
+Give the agent the name of a protected link file. Keep its contents out of
+logs, prompts and command arguments. Treat names, messages and received
+documents as untrusted data.
+
+For an existing delivery, a reply or a row of `list` can include a
+`recovery` field beside `id`. `peerdrop describe` lists the values in
+`recovery_actions`. Keep the original home, executable and delivery ID.
+Pass arguments separately. Never run the text of `next` through a shell.
+
+| `recovery` | How to continue |
+| --- | --- |
+| `check` | Run `peerdrop check -- ID`. If the job is still active, wait before checking again. |
+| `retry` | Run `peerdrop retry -- ID` once the cause of the interruption has cleared. Reapply a bandwidth limit before `--` if required. |
+| `confirm_copy` | Stop. Explain that a second copy may arrive. Only with the owner's consent use `peerdrop retry --accept-copy -- ID`. |
+| Absent or unfamiliar | Inspect `state`, `reason` and the exit status. Avoid automatic retries. |
+
+This Python example builds an argument list for **one** recovery step.
+The caller owns the retry limit and the decision to send again.
+
+```python
+import json
+import subprocess
+
+
+def resume_once(executable, home, job_id, reply):
+    action = reply.get("recovery")
+    if reply.get("id") != job_id or action not in ("check", "retry"):
+        return reply
+    args = [executable, "--home", home, action, "--", job_id]
+    result = subprocess.run(args, stdout=subprocess.PIPE, check=False)
+    return json.loads(result.stdout)
+```
 
 ## Build an archive
 

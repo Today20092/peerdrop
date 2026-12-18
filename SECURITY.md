@@ -33,6 +33,10 @@ The [clean-room client](interop/clean-room/README.md) is evidence from a trial. 
 
 **There has been no outside security review of PeerDrop.** One is planned [before version 2.0](docs/roadmap.md).
 
+The [December 2026 internal review](docs/audits/2026-12-18-transfer-paths.md)
+lists the controls checked during transfer optimization, the fixes and the
+limits of the testing. Independent review is still a release requirement.
+
 Spoken codes and pairing use cryptography that we built from [RFC 9382](https://www.rfc-editor.org/rfc/rfc9382). They are off by default for that reason, and stay off until an outside review clears them. `--experimental-code` turns them on. Use a link for anything that matters.
 
 The access tokens and the writing of received files have tests, and have had no outside review either. The transport's encryption comes from [iroh](https://www.iroh.computer), which is a project of its own.

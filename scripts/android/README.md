@@ -1,6 +1,6 @@
 # Android recovery trial
 
-This debug APK runs the arm64 command in a private app directory. It opens a direct receiver on UDP 43218. A one-hour token grants writes to the test inbox. The activity watches `receiving` and `received` events and asks each active transfer to pause from `onStop`. Android can kill it before the request finishes.
+This debug APK runs the arm64 or x86-64 command in a private app directory. By default it opens a direct receiver on UDP 43218. A one-hour token grants writes to the test inbox. The activity watches `receiving` and `received` events and asks each active transfer to pause from `onStop`. Android can kill it before the request finishes.
 
 Use a dedicated test install. The APK is debuggable, includes a write fault injector and has no production UI. Keep the PC's test files and link in a new private directory. Remove the app and that directory after the run.
 
@@ -16,7 +16,21 @@ cargo ndk -t arm64-v8a --platform 28 build -p peerdrop-cli
 adb install "$work/trial.apk"
 ```
 
-Open PeerDrop trial on the phone. The first `ready` creates the link. Keep it secret. With a desktop build of `peerdrop` on PATH and a large test file in the working directory, run
+For an x86-64 emulator, substitute `-t x86_64` in the build and add `-Abi x86_64` to the PowerShell command. To test optimized code, use `cargo ndk ... build --release` and `build.ps1 -Profile release`. The trial APK is still debuggable. Use a new output directory for each build.
+
+## Check both directions behind NAT
+
+For this check, install the APK on a dedicated test device and leave it unopened. Use a fresh app data directory. On the host, run the following with the path to the desktop executable and the device serial.
+
+```powershell
+python scripts/android/roundtrip.py "$env:CARGO_TARGET_DIR/debug/peerdrop.exe" emulator-5554
+```
+
+Open PeerDrop trial when prompted. The script provisions two one-use links in private app storage via ADB. Each permits 8 MiB and expires in ten minutes. The device fetches a mixed text and binary fixture, then sends the saved file back. Both peers request compression and allow only direct addresses. Check for `Fetch arrived` and `Return arrived` on the device and `Verified 8388608 bytes each way` on the host. Remove the test install afterward. This mode lets an emulator initiate both connections without an inbound UDP mapping.
+
+## Run a recovery trial
+
+For recovery use a separate fresh install. Open PeerDrop trial on the phone. The first `ready` creates the link. Keep it secret. With a desktop build of `peerdrop` on PATH and a large test file in the working directory, run
 
 ```powershell
 Set-Location $work

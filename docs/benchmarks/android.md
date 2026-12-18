@@ -43,3 +43,30 @@ The Windows `cargo test --locked -p peerdrop --bench paging` workload ran during
 ## Limits
 
 This tests the debug host, not Waft. Its standalone native process logs caught Android context lookup panics at startup and continues to serve. We observed the pause outcome, without decoding the encrypted reason on the wire. Force-stop differs from unattended memory reclamation. The directory mode change exercises actual filesystem denial. It does not revoke a document-provider grant. EDQUOT was injected inside the receiver to avoid filling the phone. No iOS device, second phone, WAN, relay, controlled VPN toggle or 50 GB trial was available in this run.
+
+## Emulator round trip
+
+A separate trial on the changes based on `452775e` used an Android 17
+x86-64 emulator with 16 KiB memory pages and a Windows 11 host. The
+[fixture driver](../../scripts/android/roundtrip.py) gives the application two
+one-use link files in its sandbox. Android initiates both connections,
+fetches 8 MiB, then sends that file back. Only the links travel over ADB.
+The payload travels over direct QUIC with `--local` and negotiated
+`--experimental-compress`. The input mixes 4 MiB of repetitive JSON lines
+and 4 MiB of deterministic pseudorandom bytes.
+
+Both debug and optimized builds reported `arrived` in both directions.
+Windows compared all 8,388,608 returned bytes with the source. The arm64
+and x86-64 test packages both built and passed APK signing and 16 KiB
+alignment checks. Only the x86-64 package ran in this trial. These checks
+exercise the CLI in a sandbox. They do not measure radio speed, battery
+life or background execution on a phone.
+
+The standalone executable starts without a Java context. A diagnostic
+backtrace showed concurrent interface discovery in iroh and its router
+port mapper reaching `netdev`'s caught context lookup. Disabling the
+mapper for offline nodes removed that extra lookup. The final release
+test still logged one caught lookup per process. Android apps should
+[initialize the JVM context](../bindings.md#mobile-and-desktop-with-uniffi)
+before starting the endpoint. Do not rely on a caught panic in builds
+with `panic = "abort"`.

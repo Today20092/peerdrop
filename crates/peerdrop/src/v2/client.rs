@@ -200,9 +200,39 @@ impl Session {
         Ok(Persistent::start(self.hub, self.control, Some(host)))
     }
 
-    /// The same for an app that only wants one transfer of it.
-    pub(super) fn keep_for_one(self) -> Persistent {
-        Persistent::start(self.hub, self.control, None)
+    /// Keeps one authenticated connection for sends, fetches and delivery
+    /// checks initiated here. The other peer cannot start a transfer here.
+    ///
+    /// Use this for a client or agent with no inbox. Check
+    /// [`MULTI_TRANSFER`](capability::MULTI_TRANSFER) on [`Self::negotiated`]
+    /// first. Without it, use [`Self::send`] or [`Self::fetch`] once instead.
+    /// A failed attempt to keep the connection closes it.
+    ///
+    /// Return the connection to the caller for the next job to the same
+    /// authenticated peer. Keep the report even if a file failed.
+    ///
+    /// ```no_run
+    /// use peerdrop::{Error, Outgoing, SendOptions, SendReport, token::Secret};
+    /// use peerdrop::v2::{Persistent, Session, capability::MULTI_TRANSFER};
+    ///
+    /// async fn first_job(
+    ///     session: Session, items: Vec<Outgoing>, token: Option<&Secret>, options: SendOptions,
+    /// ) -> Result<(SendReport, Option<Persistent>), Error> {
+    ///     if session.negotiated().has(MULTI_TRANSFER) {
+    ///         let client = session.keep_outbound()?;
+    ///         let report = client.send(items, token, options).await?;
+    ///         Ok((report, Some(client)))
+    ///     } else {
+    ///         Ok((session.send(items, token, options).await?, None))
+    ///     }
+    /// }
+    /// ```
+    pub fn keep_outbound(self) -> Result<Persistent, Error> {
+        self.hub
+            .negotiated
+            .require(capability::MULTI_TRANSFER)
+            .map_err(|error| close(&self.hub.conn, error))?;
+        Ok(Persistent::start(self.hub, self.control, None))
     }
 
     /// Asks what became of a delivery (§9.5). It changes nothing, costs nobody a
@@ -242,7 +272,7 @@ impl Session {
         options: SendOptions,
     ) -> Result<SendReport, Error> {
         if self.hub.persistent() {
-            let session = self.keep_for_one();
+            let session = self.keep_outbound()?;
             let report = session.send(items, token, options).await;
             session.end().await;
             return report;

@@ -1094,9 +1094,7 @@ class Peer:
                     if step <= 0:
                         raise ItemFailed("storage_full")
                     held[id] += step
-            view = memoryview(data)
-            while view:
-                view = view[file.write(view) :]
+            rules.write_all(file, data)
             held[id] = max(0, held[id] - len(data))
 
         return write

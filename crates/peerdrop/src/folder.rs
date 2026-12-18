@@ -90,7 +90,7 @@ impl Folder {
             root,
             dir,
             options,
-            pruned: Arc::default(),
+            pruned: Arc::new(Mutex::new(Some(Instant::now()))),
         })
     }
 
@@ -685,10 +685,11 @@ impl Delivery {
         let Some((key, name)) = at.split_once('/').filter(|_| read.is_ok()) else {
             return false;
         };
-        let partials = self.dir.enter(PARTIALS, false);
-        partials
-            .and_then(|p| p.enter(key, false)?.read(name))
-            .is_ok()
+        let partials = self
+            .dir
+            .enter(PARTIALS, false)
+            .and_then(|p| p.enter(key, false));
+        partials.is_ok_and(|p| p.read(name).is_ok() || p.read(&format!("{name}{COPY}")).is_ok())
     }
 
     /// Puts the file that this peer saved at the path of `item` where the
@@ -732,7 +733,9 @@ impl Delivery {
             let at = self.root.join(REUSE).join(&copy);
             let mut mark = crate::owner_only::create_file(&at)?;
             mark.write_all(format!("{}/{name}", self.key).as_bytes())?;
-            partials.write(&name, true)?
+            // A crash while hashing must never leave unverified local bytes
+            // under a name that a retry could offer as a partial file.
+            partials.write(&format!("{name}{COPY}"), true)?
         };
         let copied = (|| {
             let (mut buf, mut hasher, mut at) = (vec![0; 1 << 20], blake3::Hasher::new(), 0);
@@ -747,7 +750,12 @@ impl Delivery {
                 at += len as u64;
             }
             // Hashed as it was copied: a change meanwhile shows.
-            Ok(hasher.finalize().to_hex().as_str() == want)
+            if hasher.finalize().to_hex().as_str() != want {
+                return Ok(false);
+            }
+            let _folders = lock(&FOLDERS);
+            partial.publish(&self.partials(false)?, &name, false)?;
+            Ok(true)
         })();
         if !matches!(copied, Ok(true)) {
             let _ = partial.remove();
@@ -904,6 +912,10 @@ impl Destination for FolderDelivery {
     }
 
     fn reuse(&self, item: &Item) -> BoxFuture<bool> {
+        // The default takes no trip to the blocking pool per offered file.
+        if self.0.peer.is_none() || !matches!(item.size, Some(1..)) {
+            return Box::pin(async { false });
+        }
         let (delivery, item) = (self.0.clone(), item.clone());
         Box::pin(blocking(move || delivery.reuse(&item).unwrap_or(false)))
     }
@@ -1201,16 +1213,18 @@ fn prune(dir: &Dir, root: &Path) {
             .flatten()
             .flatten();
         // Left alone otherwise: another process may be about to use the folder.
-        if all || files.any(|file| dead_pipe(&file.path(), now)) {
-            clear(dir, root, &this.1, |file| all || dead_pipe(file, now));
+        if all || files.any(|file| abandoned(&file.path(), now)) {
+            clear(dir, root, &this.1, |file| all || abandoned(file, now));
         }
     }
 }
 
-fn dead_pipe(file: &Path, now: SystemTime) -> bool {
+fn abandoned(file: &Path, now: SystemTime) -> bool {
     let modified = || fs::metadata(file).and_then(|m| m.modified()).ok();
     let age = || now.duration_since(modified()?).ok();
-    file.extension().is_some_and(|end| end == &PIPE[1..]) && age().is_some_and(|age| age > PIPE_FOR)
+    file.extension()
+        .is_some_and(|end| end == &PIPE[1..] || end == &COPY[1..])
+        && age().is_some_and(|age| age > PIPE_FOR)
 }
 
 /// Deletes those unfinished files of one delivery that `goes` says.
@@ -2325,6 +2339,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reuse_checks_the_content_even_when_size_and_time_match() {
+        let (dir, folder, item) = reusing("a.bin", &[7; 100_000]).await;
+        let saved = dir.path().join("a.bin");
+        let time = saved.metadata().unwrap().modified().unwrap();
+        fs::write(&saved, [9; 100_000]).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&saved)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let next = folder.delivery("p", "next");
+        assert!(!next.reuse(&item).await);
+        assert!(next.partial(&item).await.is_none());
+        assert!(parts_in(dir.path()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_copy_is_never_a_resumable_prefix() {
+        let (_dir, folder, item) = reusing("a.bin", b"original").await;
+        let next = folder.delivery("p", "next");
+        let name = format!("{}{COPY}", partial_name(&item));
+        {
+            let _folders = lock(&FOLDERS);
+            let mut draft = next.0.partials(true).unwrap().write(&name, true).unwrap();
+            draft.file.write_all(b"edited").unwrap();
+        }
+        assert!(next.partial(&item).await.is_none());
+        assert!(!next.reuse(&item).await);
+        assert!(next.partial(&item).await.is_none());
+    }
+
+    #[tokio::test]
     async fn an_offer_much_smaller_than_the_saved_file_copies_its_size() {
         let (dir, folder, item) = reusing("a.bin", &[7; 100_000]).await;
         let mut small = item.clone();
@@ -2379,10 +2426,7 @@ mod tests {
         let (dir, folder) = folder(1 << 20, None);
         let item = file("1", "a", Some(3));
         let offer = |name: &str| folder.delivery("p", name);
-        offer("one")
-            .prepare(std::slice::from_ref(&item))
-            .await
-            .unwrap();
+        // Opening already pruned. The first offer must not repeat that work.
         let old = dir.path().join(PARTIALS).join("old");
         fs::create_dir_all(&old).unwrap();
         // A pipe that nobody wrote for long: a prune would delete it.
@@ -2425,6 +2469,8 @@ mod tests {
         }
         let (abandoned, ended) = old.remove(0);
         drop(ended);
+        // Exercise the next scheduled prune without waiting a minute.
+        *lock(&folder.pruned) = None;
         let next = folder.delivery("p", "next");
         next.prepare(std::slice::from_ref(&item)).await.unwrap();
         assert!(old[0].0.exists(), "in use");

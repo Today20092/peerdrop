@@ -15,7 +15,7 @@ It needs Rust and Python, takes a few minutes for the two optimised builds and a
 
 ## What it does
 
-1. It builds the `ttfb` benchmark ([`ttfb.rs`](../../crates/peerdrop/benches/ttfb.rs)) twice in one target folder: from this checkout (the candidate) and from the base commit, in a temporary worktree. The base gets this checkout's `ttfb.rs`, so both sides measure the same way. A base from before `ttfb` existed does not build: the run is incomplete.
+1. It builds the `ttfb` benchmark ([`ttfb.rs`](../../crates/peerdrop/benches/ttfb.rs)) twice in one target folder: from this checkout (the candidate) and from the base commit, in a temporary worktree. The base gets this checkout's `ttfb.rs`, so both sides measure the same way. An empty Cargo feature in the temporary base manifest separates the two versions of the PeerDrop library in the build cache. Both still share the compiled dependencies. A base from before `ttfb` existed does not build: the run is incomplete.
 2. It runs base, candidate, base again on the same machine, one after another. Each runs `ttfb --perf`: two peers in one process over one kept connection, then
    - **small:** 20 warmups, then 40 transfers of 1 KiB;
    - **bulk:** 3 warmups, then 10 transfers of 32 MiB.

@@ -31,7 +31,7 @@ class Adapter:
         self.site, self.downloads = site, downloads
         self.firefox = firefox
         self.vectors = vectors
-        self.offers, self.tasks, self.shown = {}, set(), set()
+        self.offers, self.incoming, self.tasks, self.shown = {}, {}, set(), set()
 
     async def describe(self):
         return {"name": "peerdrop-web", "version": "0.1.0", "storage": "handed_off" if self.downloads else "durable"}
@@ -40,6 +40,8 @@ class Adapter:
         if not relay:
             raise Unsupported("a page in a browser is only reached by a relay: give the kit --relay")
         self.inbox, self.home = Path(inbox), Path(home)
+        self.offers.clear()
+        self.incoming.clear()
         # What is shown again after a crash comes from the browser, and not from here.
         for old in self.inbox.iterdir():
             shutil.rmtree(old) if old.is_dir() else old.unlink()
@@ -66,8 +68,12 @@ class Adapter:
     def heard(self, said):
         match said["event"]:
             case "asked":
-                self.offers[str(said["question"])] = said["items"]
+                self.offers[str(said["question"])] = said
                 event("asked", question=str(said["question"]))
+            case "gone" | "interrupted" | "received":
+                if "question" in said:
+                    self.offers.pop(str(said["question"]), None)
+                self.incoming.pop(said["operation"], None)
             case "files":
                 self.later(self.show(said["files"]))
             case "ended":
@@ -104,9 +110,14 @@ class Adapter:
         os.replace(part, whole)
 
     async def answer(self, question, accept, paths=None):
+        offer = self.offers.pop(question, None)
+        if offer is None:
+            return  # The sender withdrew its question.
         only = None
         if accept and paths is not None:
-            only = [i["id"] for i in self.offers[question] if i["path"] in paths]
+            only = [i["id"] for i in offer["items"] if i["path"] in paths]
+        if accept:
+            self.incoming[offer["operation"]] = offer["delivery"]
         await self.peer.answer(question, accept, only)
 
     async def send(self, peer_id, addresses, token, paths, pipe, delivery_id, labels, digests, relay):
@@ -120,11 +131,19 @@ class Adapter:
         link = links.write(rules.Link(peer_id, "push", [], [], token))
         await self.peer.send(link, paths, delivery_id or SENT, labels)
 
+    def operation(self, delivery_id):
+        # The kit names a delivery. The page scopes incoming controls to the
+        # authenticated sender. Never pick between peers with the same ID.
+        active = [key for key, delivery in self.incoming.items() if delivery == delivery_id]
+        if len(active) > 1:
+            raise Unsupported("selecting one of several senders needs the local operation ID")
+        return active[0] if active else delivery_id or SENT
+
     async def cancel(self, delivery_id, item_ids):
-        await self.peer.call("cancel", delivery=delivery_id or SENT, ids=item_ids)
+        await self.peer.call("cancel", delivery=self.operation(delivery_id), ids=item_ids)
 
     async def pause(self, delivery_id, item_ids):
-        await self.peer.call("pause", delivery=delivery_id or SENT, ids=item_ids)
+        await self.peer.call("pause", delivery=self.operation(delivery_id), ids=item_ids)
 
     async def unfinished(self):
         return await self.peer.call("unfinished")

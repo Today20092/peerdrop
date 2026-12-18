@@ -16,6 +16,14 @@ Make the wrapper a crate of its own and give it few, large calls: open a peer, s
 
 Whatever the language, show `saved` only when the report says it (§6.8), and treat links that hold a token as passwords.
 
+For repeated requests, keep the node alive. In Rust, check for the negotiated
+`v2::capability::MULTI_TRANSFER` and call
+[`Session::keep_outbound()`](../crates/peerdrop/src/v2/client.rs) to send,
+fetch and check deliveries without accepting new work from the other end.
+Keep one session per authenticated peer and route policy. End it when the
+app signs out or changes its trust settings. For a peer without that
+capability, use one session per job. Persist the delivery ID before sending.
+
 ## Browsers
 
 - Build for `wasm32-unknown-unknown`. `Session`, `Server` and `v2` are there. `Node`, `Folder` and finding peers nearby are not: the page makes its own iroh endpoint and implements `Destination` for its storage.
@@ -26,6 +34,14 @@ Whatever the language, show `saved` only when the report says it (§6.8), and tr
 In Node.js, Deno and Bun, take the native package [`@number0/iroh`](https://docs.iroh.computer/languages/javascript) and not WebAssembly: it can connect directly.
 
 ## Mobile and desktop, with UniFFI
+
+On Android, initialize the JVM and application context **before starting the
+first endpoint**. Follow [iroh's Android initialization instructions](https://docs.rs/iroh/1.6.0/iroh/endpoint/struct.Endpoint.html#usage-on-android)
+for `iroh::dns::install_android_jni_context`. If the runtime already initializes
+`ndk-context`, use that context. The system DNS resolver and network interface
+discovery can both need it. A standalone child process cannot inherit a
+Java context from the activity. See the [Android trial](benchmarks/android.md#emulator-round-trip)
+for the difference.
 
 - UniFFI itself makes Kotlin, Swift, Python and Ruby. Others, such as C#, Go, Dart and Java, are [separate projects](https://github.com/mozilla/uniffi-rs#third-party-foreign-language-bindings), each with its own pace.
 - Build the wrapper as `cdylib`, and also as `staticlib` for iOS ([UniFFI](https://mozilla.github.io/uniffi-rs/latest/tutorial/Prerequisites.html)).

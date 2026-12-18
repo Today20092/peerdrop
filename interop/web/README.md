@@ -16,6 +16,15 @@ python -m http.server --directory target/web 8000
 
 Open `http://localhost:8000`. Elsewhere than on `localhost`, the page needs HTTPS. It uses n0's public relays. The settings in the address, such as `?relay=URL`, are only for tests: the page reads them only when the test harness (`peerdrop_kit/browser.py`) switched test mode on.
 
+## Handling offers in another app
+
+Use the `question` from an `asked` event to answer that offer. Remove the
+prompt on `gone`. Treat `operation` as an opaque local handle for progress,
+pause and cancel on incoming transfers. Two authenticated senders may use
+the same `delivery` ID. Retire the control on `received` or `interrupted`.
+For outgoing transfers the control takes the delivery ID you supplied.
+Always check the individual item results before reporting success.
+
 ## What it keeps
 
 | | With storage | Without |
@@ -34,5 +43,12 @@ In both, the page never has a whole file in memory. If a disk is slower than the
 **Limits.** The page only receives from peers that connect to it. The library can fetch from a link (`Session::fetch`), but the page has no button for it yet. A sender that loses its connection has to send again. It gives the files that it sends no digest, so their receiver goes on only from the beginning of a file that it has a part of.
 
 ## Test it
+
+`test_two_browser_profiles_exchange_a_file_in_both_directions` runs the web
+page at both ends of a local encrypted relay. Each profile has a separate
+identity. Chromium exchanges a file with a second Chromium profile, Firefox
+and WebKit. The test checks the bytes at each destination and the receipt
+seen by each sender. A browser download counts as `received`. Only durable
+storage can report `saved`.
 
 `python scripts/check.py` builds the page and runs `interop/python/browser` in Chromium, and also in Firefox and WebKit if Playwright has them (`uv run playwright install firefox webkit` in `interop/python`). Nobody has tried it in Safari itself or on a phone yet. [The kit](../../docs/protocol/conformance.md#check-a-version-2-peer) checks it as `browser-peer`.

@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::network::{Network, start};
-use crate::reply::{Exit, Reply, Result};
+use crate::reply::{Exit, Recovery, Reply, Result};
 use crate::transfer::{Protocol, SAVED, lock};
 
 /// How often a process looks for word from another one.
@@ -61,6 +61,12 @@ pub struct Record {
     /// Whether a fetched file takes the place of one with its name.
     #[serde(default)]
     pub replace: bool,
+    /// Receiver consent to reuse a previous copy from this peer.
+    #[serde(default)]
+    pub reuse: bool,
+    /// Prepare digests even before the first v2 send.
+    #[serde(default)]
+    pub ranges: bool,
     /// Where a fetch put files, in all its attempts. The first of very many.
     #[serde(default)]
     pub saved: Vec<String>,
@@ -70,6 +76,9 @@ pub struct Record {
     /// The last known result.
     #[serde(default)]
     pub outcome: Option<String>,
+    /// A receiver's selection is not a request to retry the rest.
+    #[serde(default)]
+    pub skipped: u64,
 }
 
 impl Record {
@@ -198,7 +207,7 @@ impl Home {
         Ok(Arc::new(State::new(Files::open(self.0.join("state"))?)))
     }
 
-    /// The digests of files that were sent, so that each is read once for them.
+    /// Range indexes for sent files. Each new offer checks the file again.
     pub fn outboards(&self) -> Result<Outboards> {
         // Those of 256 GB of files.
         Ok(Outboards::open(self.0.join("outboards"), 1 << 30)?)
@@ -278,7 +287,7 @@ impl Home {
         let file = File::create(path)?;
         file.try_lock().map_err(|_| {
             let busy = "another process runs this transfer now";
-            Reply::fail(Exit::Failed, "busy", busy).next(format!("peerdrop check {id}"))
+            Reply::fail(Exit::Failed, "busy", busy).recover(id, Recovery::Check)
         })?;
         // Word left over from an earlier run is not for this one.
         self.forget_words(id)?;
@@ -354,7 +363,10 @@ impl Home {
     /// What that word holds, if it is there. It is gone then.
     pub fn take_this<T: DeserializeOwned>(&self, word: &str, id: &str) -> Result<Option<T>> {
         let said = read(&self.word(word, id))?;
-        self.take_word(word, id)?;
+        // A message can arrive between a missing read and a removal.
+        if said.is_some() {
+            self.take_word(word, id)?;
+        }
         Ok(said)
     }
 
@@ -437,13 +449,36 @@ impl Home {
         replace(&self.pending_file(id), question)
     }
 
-    pub fn asked(&self, id: &str) -> Result<bool> {
+    /// Keep two local commands from answering one question at the same time.
+    pub fn answering(&self, id: &str) -> Result<Option<(File, Value)>> {
         check_id(id)?;
-        Ok(self.pending_file(id).exists())
+        let pending = self.pending_file(id);
+        if !pending.exists() {
+            return Ok(None);
+        }
+        let file = File::create(self.word("answering", id))?;
+        file.try_lock().map_err(|_| {
+            Reply::fail(
+                Exit::Failed,
+                "busy",
+                "another command is answering this question",
+            )
+        })?;
+        let Some(question) = read(&pending)? else {
+            let _ = self.take_word("answering", id);
+            return Ok(None);
+        };
+        Ok(Some((file, question)))
     }
 
     pub fn answered(&self, id: &str) {
+        // After a crash the question ID can come from a damaged record.
+        if check_id(id).is_err() {
+            return;
+        }
         let _ = std::fs::remove_file(self.pending_file(id));
+        let _ = self.take_word("answering", id);
+        let _ = self.take_word("request", id);
     }
 
     pub fn pending(&self) -> Result<Vec<Value>> {
@@ -522,4 +557,26 @@ pub fn now_ms() -> u64 {
     let now = std::time::SystemTime::now();
     let since = now.duration_since(std::time::UNIX_EPOCH);
     since.map_or(0, |d| d.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_command_at_a_time_can_answer_a_pending_question() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        home.ask("job", &serde_json::json!({"id": "job"})).unwrap();
+        let (guard, _) = home.answering("job").unwrap().unwrap();
+        assert_eq!(home.answering("job").unwrap_err().reason(), Some("busy"));
+        drop(guard);
+        let (guard, _) = home.answering("job").unwrap().unwrap();
+        home.say_this("request", "job", &true).unwrap();
+        home.answered("job");
+        drop(guard);
+        assert!(home.answering("job").unwrap().is_none());
+        assert!(!home.has_word("request", "job"));
+        assert!(!home.has_word("answering", "job"));
+    }
 }
