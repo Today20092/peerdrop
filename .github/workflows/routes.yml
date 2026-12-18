@@ -9,11 +9,39 @@ on:
       - ".github/workflows/routes.yml"
       - "scripts/route-capture.sh"
       - "scripts/network-change.sh"
+      - "crates/peerdrop/benches/windows.rs"
 
 permissions:
   contents: read
 
 jobs:
+  windows:
+    name: QUIC windows under delay and loss
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends iproute2
+      - name: Measure only inside a disposable network namespace
+        run: |
+          set -euo pipefail
+          binary=$(cargo build --locked --release -p peerdrop --bench windows --message-format=json-render-diagnostics |
+            jq -er 'select(.target.name == "windows" and .target.kind == ["bench"] and .executable) | .executable')
+          test -x "$binary"
+          sudo unshare --net bash -eu -c '
+            ip link set lo up
+            for profile in "0ms 0%" "25ms 0%" "50ms 0%" "50ms 1%"; do
+              read -r delay loss <<< "$profile"
+              echo "One-way delay $delay, loss $loss"
+              tc qdisc replace dev lo root netem limit 20000 delay "$delay" loss "$loss"
+              sudo -u "$SUDO_USER" "$1" --bench
+              tc -s qdisc show dev lo
+            done
+          ' bash "$binary"
+
   routes:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
