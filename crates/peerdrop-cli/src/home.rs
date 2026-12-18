@@ -138,6 +138,8 @@ pub struct Pending {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Stop {
     pub pause: bool,
+    #[serde(default)]
+    pub backgrounded: bool,
     /// Their paths. Empty: the whole transfer.
     pub items: Vec<String>,
 }
@@ -415,6 +417,7 @@ impl Home {
             }
             match (stop.pause, ids.is_empty()) {
                 _ if !unknown.is_empty() => said.unknown = unknown,
+                (true, true) if stop.backgrounded => canceller.pause(PauseReason::Backgrounded),
                 (true, true) => canceller.pause(PauseReason::UserPaused),
                 (true, false) => canceller.pause_items(ids, PauseReason::UserPaused),
                 (false, _) => canceller.cancel_items(ids),

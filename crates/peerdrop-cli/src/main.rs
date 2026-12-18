@@ -20,7 +20,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{CommandFactory, Parser, Subcommand};
-use peerdrop::v2::Code;
+use peerdrop::v2::{Code, PauseReason};
 use serde_json::json;
 
 use crate::home::Home;
@@ -96,6 +96,9 @@ enum Command {
     Pause {
         /// The `id` of the transfer
         id: String,
+        /// Tell the peer the app moved to the background
+        #[arg(long, conflicts_with = "items")]
+        backgrounded: bool,
         /// Pause only this item, by its path as `send` and `serve` show it, or its id. The
         /// others go on. Can be given more than once
         #[arg(long = "item", value_name = "PATH")]
@@ -231,8 +234,19 @@ async fn run(cli: Cli) -> Result<Reply> {
             transfer::retry(&home, &id, accept_copy, &trying).await
         }
         Command::Cancel { id, items } if items.is_empty() => transfer::cancel(&home, &id).await,
-        Command::Cancel { id, items } => transfer::stop(&home, &id, false, items).await,
-        Command::Pause { id, items } => transfer::stop(&home, &id, true, items).await,
+        Command::Cancel { id, items } => transfer::stop(&home, &id, None, items).await,
+        Command::Pause {
+            id,
+            items,
+            backgrounded,
+        } => {
+            let reason = if backgrounded {
+                PauseReason::Backgrounded
+            } else {
+                PauseReason::UserPaused
+            };
+            transfer::stop(&home, &id, Some(reason), items).await
+        }
         Command::List { limit } => transfer::list(&home, limit),
         Command::Serve(args) => serve::serve(&home, args).await,
         Command::Token(command) => tokens::run(&home, command),

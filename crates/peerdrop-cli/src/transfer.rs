@@ -487,9 +487,19 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
 
 /// Pauses a transfer of this program, or pauses or cancels `items` of it, in
 /// whatever process it runs.
-pub async fn stop(home: &Home, id: &str, pause: bool, items: Vec<String>) -> Result<Reply> {
-    let done = if pause { "paused" } else { "cancelled" };
-    let (known, whole) = (home.load(id)?.is_some(), items.is_empty());
+pub async fn stop(
+    home: &Home,
+    id: &str,
+    reason: Option<v2::PauseReason>,
+    items: Vec<String>,
+) -> Result<Reply> {
+    let wish = Stop {
+        pause: reason.is_some(),
+        backgrounded: reason == Some(v2::PauseReason::Backgrounded),
+        items,
+    };
+    let done = if wish.pause { "paused" } else { "cancelled" };
+    let (known, whole) = (home.load(id)?.is_some(), wish.items.is_empty());
     if known && home.claim(id).is_ok() {
         let reply = Reply::ok(json!({ "id": id, done: false }));
         return Ok(reply.with("message", "it was not running"));
@@ -498,7 +508,6 @@ pub async fn stop(home: &Home, id: &str, pause: bool, items: Vec<String>) -> Res
     let deadline = Instant::now() + Duration::from_secs(10);
     wait_for(deadline, || (!home.has_word("stop", id)).then_some(())).await;
     home.take_word("stopped", id)?;
-    let wish = Stop { pause, items };
     home.say_this("stop", id, &wish)?;
     // Give the transfer a look's time to hear it, even when the wait above took it all.
     tokio::time::sleep(home::POLL).await;
