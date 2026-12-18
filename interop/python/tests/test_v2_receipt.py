@@ -101,6 +101,9 @@ def test_a_crash_around_the_final_name(tmp_path, monkeypatch, point, ranges):
                 dying.setattr(Peer, "_reconcile", lambda *_: asyncio.sleep(0))
                 assert set((await both.push("a.txt", digests=ranges)).values()) == {"unconfirmed"}
             assert noted
+            # Finish the simulated crash before reusing the receiver's identity.
+            # stop() also closes the endpoint, but the first close runs in a task.
+            await asyncio.gather(*noted)
             await both.restart()
             saved = point != "before the name"
             assert tree(tmp_path / "in").get("a.txt") == (content if saved else None)
