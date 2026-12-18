@@ -62,6 +62,11 @@ def build(source, target, system):
         "ZERO_AR_DATE": "1",  # Apple's linker keeps the times of object files otherwise.
     }
     command = ["cargo", "build", "--locked", "--release", "-p", "peerdrop-cli", "--target", system]
+    if system.endswith("-windows-msvc"):
+        # Which codegen unit supplies Rust's panic type information can depend
+        # on scheduling. Its position changes the executable even with /Brepro.
+        # Use one unit for the command and keep dependencies parallel.
+        command += ["--config", "profile.release.package.peerdrop-cli.codegen-units=1"]
     subprocess.run(command, cwd=source, env=env, check=True)
     program = target / system / "release" / ("peerdrop.exe" if "windows" in system else "peerdrop")
     content = program.read_bytes()
