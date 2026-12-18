@@ -26,10 +26,15 @@ PACKED = {
 }  # fmt: skip
 
 
+def sample_name(path: str) -> bool:
+    """Skip known packed formats before reading a sample."""
+    _, dot, extension = path.rpartition(".")
+    return not dot or extension.lower() not in PACKED
+
+
 def worth_packing(path: str, start: bytes) -> bool:
     """Whether a file of this name, whose first bytes are `start`, shrinks by an eighth."""
-    name, dot, extension = path.rpartition(".")
-    if zstd is None or not start or dot and extension.lower() in PACKED:
+    if zstd is None or not start or not sample_name(path):
         return False
     sample = start[:SAMPLE]
     return len(zstd.compress(sample, 1)) * 8 <= len(sample) * 7

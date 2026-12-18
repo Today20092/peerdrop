@@ -480,8 +480,13 @@ impl Persistent {
         let hub = Arc::new(hub);
         // Its own person chose this peer.
         hub.slot.keep();
-        let paths = hub.conn.paths();
-        let nearby = paths.iter().any(|path| is_local(path.remote_addr()));
+        // Only a host answering an incoming request needs a proximity check.
+        let nearby = host.is_some()
+            && hub
+                .conn
+                .paths()
+                .iter()
+                .any(|path| is_local(path.remote_addr()));
         let running = hub.clone();
         n0_future::task::spawn(async move {
             let side = Answers {

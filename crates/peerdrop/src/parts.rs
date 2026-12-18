@@ -79,7 +79,12 @@ pub(crate) fn write_at(file: &std::fs::File, at: u64, bytes: &[u8]) -> std::io::
         let mut written = 0;
         while written < bytes.len() {
             let (rest, from) = (&bytes[written..], at + written as u64);
-            written += std::os::windows::fs::FileExt::seek_write(file, rest, from)?;
+            match std::os::windows::fs::FileExt::seek_write(file, rest, from) {
+                Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(more) => written += more,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
@@ -89,6 +94,10 @@ pub(crate) fn write_at(file: &std::fs::File, at: u64, bytes: &[u8]) -> std::io::
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn write_pairs(file: &std::fs::File, head: u64, pairs: &[Pair]) -> std::io::Result<()> {
     for run in pairs.chunk_by(|one, other| one.0 + one.1.len() as u64 == other.0) {
+        if let [pair] = run {
+            write_at(file, head + pair.0, &pair.1)?;
+            continue;
+        }
         let bytes: Vec<u8> = run.iter().flat_map(|(_, pair)| *pair).collect();
         write_at(file, head + run[0].0, &bytes)?;
     }

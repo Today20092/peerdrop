@@ -17,6 +17,18 @@ use serde_json::{Value, json};
 const GROUP: u64 = 16384;
 const ID: &str = "0194f1c2-8a7b-7e10-9c3d-123456789abc";
 
+#[test]
+fn a_matching_digest_does_not_excuse_a_wrong_group_length() {
+    let root = blake3::hash(b"short");
+    let mut walk = Walk::new(root, 6, (0, 1));
+    assert!(walk.take(b"short").is_err());
+    assert_eq!(walk.next(), Some(Part::Group { offset: 0, len: 6 }));
+    assert!(walk.take(b"short!").is_err());
+    let mut correct = Walk::new(root, 5, (0, 1));
+    correct.take(b"short").unwrap();
+    assert_eq!(correct.next(), None);
+}
+
 fn noise(size: u64) -> Vec<u8> {
     let mut data = vec![0; size as usize];
     blake3::Hasher::new().finalize_xof().fill(&mut data);

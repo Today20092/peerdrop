@@ -14,28 +14,59 @@ const SLACK = 1 << 20;
 // Match the desktop peer's canonical comparison, including final sigma and ß.
 const fold = (name) => name.normalize("NFD").toUpperCase().toLowerCase().normalize("NFD");
 
-export function freePath(path, files) {
-  const leaves = new Set();
-  const taken = new Set();
-  for (const file of files) {
-    const key = fold(file.path);
-    if (!file.folder) leaves.add(key);
-    taken.add(key);
-    for (let i = key.indexOf("/"); i >= 0; i = key.indexOf("/", i + 1)) taken.add(key.slice(0, i));
+/** Compare a new name only with its ancestors and possible suffixes. A folder
+ * stays taken while any of its children remains, even after it is dropped. */
+export class Paths {
+  #leaves = new Set();
+  #taken = new Map();
+  #suffix = new Map();
+
+  add(file) {
+    this.#count(file, 1);
   }
-  const parts = path.split("/");
-  let prefix = "";
-  for (const [i, part] of parts.entries()) {
-    const last = i === parts.length - 1;
-    const busy = last ? taken : leaves;
-    const dot = last ? part.lastIndexOf(".") : -1;
-    const stem = dot > 0 ? part.slice(0, dot) : part;
-    const suffix = part.slice(stem.length);
-    let name = part;
-    for (let n = 2; busy.has(fold(prefix + name)); n += 1) name = `${stem} (${n})${suffix}`;
-    prefix += name + (last ? "" : "/");
+
+  remove(file) {
+    this.#count(file, -1);
+    this.#suffix.clear();
   }
-  return prefix;
+
+  #count({ path, folder }, delta) {
+    let key = fold(path);
+    if (!folder) {
+      if (delta > 0) this.#leaves.add(key);
+      else this.#leaves.delete(key);
+    }
+    while (key) {
+      const count = (this.#taken.get(key) ?? 0) + delta;
+      if (count) this.#taken.set(key, count);
+      else this.#taken.delete(key);
+      key = key.slice(0, Math.max(0, key.lastIndexOf("/")));
+    }
+  }
+
+  free(path) {
+    const parts = path.split("/");
+    let prefix = "";
+    for (const [i, part] of parts.entries()) {
+      const last = i === parts.length - 1;
+      const busy = last ? this.#taken : this.#leaves;
+      let name = part;
+      const key = fold(prefix + part);
+      if (busy.has(key)) {
+        const dot = last ? part.lastIndexOf(".") : -1;
+        const stem = dot > 0 ? part.slice(0, dot) : part;
+        const suffix = part.slice(stem.length);
+        // Recheck the last candidate. The save may have failed, or a folder
+        // of this name may still be a suitable parent for another file.
+        let n = (last && this.#suffix.get(key)) || 2;
+        while (busy.has(fold(prefix + `${stem} (${n})${suffix}`))) n += 1;
+        name = `${stem} (${n})${suffix}`;
+        if (last) this.#suffix.set(key, n);
+      }
+      prefix += name + (last ? "" : "/");
+    }
+    return prefix;
+  }
 }
 
 const encoder = new TextEncoder();
@@ -139,7 +170,8 @@ class Log {
 
   #copy() {
     const lines = [...this.values].map(([set, to]) => ({ set, to }));
-    lines.push(...[...this.files].map(([file, to]) => ({ file, to })), { whole: this.#age + 1 });
+    for (const [file, to] of this.files) lines.push({ file, to });
+    lines.push({ whole: this.#age + 1 });
     const bytes = encoder.encode(lines.map((line) => JSON.stringify(line) + "\n").join(""));
     const other = 1 - this.#now;
     this.#logs[other].truncate(0);
@@ -218,6 +250,8 @@ export class Opfs {
   #folder;
   #log;
   #open = new Map();
+  #parts = new Set();
+  #paths = new Paths();
   #lost;
   #kept;
   #gone = false;
@@ -247,20 +281,19 @@ export class Opfs {
     }
   }
 
-  async #names() {
-    const names = [];
-    for await (const name of this.#folder.keys()) if (!LOGS.includes(name)) names.push(name);
-    return names;
-  }
-
   async #tidy() {
-    const names = await this.#names();
-    for (const name of names.filter((name) => !this.#log.files.has(name))) {
+    // The log locks give this worker exclusive access until the page closes.
+    const names = new Set();
+    for await (const name of this.#folder.keys()) if (!LOGS.includes(name)) names.add(name);
+    for (const name of names) {
+      if (this.#log.files.has(name)) continue;
       const { lastModified } = await this.file(name);
       if (Date.now() - lastModified > PART_AGE_MS) await this.#folder.removeEntry(name);
+      else this.#parts.add(name);
     }
     for (const [name, about] of this.#log.files) {
-      if (!about.folder && !names.includes(name)) this.#log.change({ file: name });
+      if (!about.folder && !names.has(name)) this.#log.change({ file: name });
+      else this.#paths.add(about);
     }
   }
 
@@ -344,6 +377,7 @@ export class Opfs {
   async #size(exact) {
     const open = this.#open.get(exact);
     if (open) return (await open).handle.getSize();
+    if (!this.#parts.has(exact)) return undefined;
     try {
       return (await this.file(exact)).size;
     } catch (error) {
@@ -356,6 +390,7 @@ export class Opfs {
     const exact = this.#name(name);
     let opening = this.#open.get(exact);
     if (!opening) {
+      if (!make && !this.#parts.has(exact)) return undefined;
       // Chromium on Linux and macOS refuses the site's storage until it restarts once a file
       // is made in a folder that was deleted with the site's data, so look for the folder first.
       const folder = make
@@ -363,7 +398,10 @@ export class Opfs {
         : Promise.resolve(this.#folder);
       opening = folder
         .then((at) => at.getFileHandle(exact, { create: make }))
-        .then(lock)
+        .then((file) => {
+          this.#parts.add(exact);
+          return lock(file);
+        })
         .then((handle) => {
           const shut = () => {
             handle.close();
@@ -398,9 +436,11 @@ export class Opfs {
         if (size === undefined || size !== (file.size ?? size)) throw new Error("the file is gone");
         file.size = size;
       }
-      file.path = this.#freePath(file.path);
+      file.path = this.#paths.free(file.path);
       file.at = Date.now();
       this.#log.change({ file: exact, to: file });
+      this.#parts.delete(exact);
+      this.#paths.add(file);
       this.#kept();
     } catch (error) {
       this.#failed(error);
@@ -408,20 +448,18 @@ export class Opfs {
     await this.clear(`${name}.tree`).catch(() => {}); // It goes with the old parts.
   }
 
-  /** Two files are never shown under one name, also where a folder of
-   * downloads does not tell `A` from `a`. */
-  #freePath(path) {
-    return freePath(path, this.#log.files.values());
-  }
-
   /** Removes the unfinished files whose name starts so. */
   async clear(prefix) {
-    for (const name of await this.#names()) {
-      if (!name.startsWith(prefix) || this.#log.files.has(name)) continue;
+    // A tree has exactly one name. It is never published or suffixed.
+    const candidates = prefix.endsWith(".tree") ? [prefix] : [...this.#parts];
+    for (const name of candidates) {
+      if (!name.startsWith(prefix) || !this.#parts.has(name)) continue;
       await this.#shut(name);
+      if (this.#log.files.has(name)) continue;
       await this.#folder.removeEntry(name).catch((error) => {
         if (error.name !== "NotFoundError") this.#failed(error);
       });
+      this.#parts.delete(name);
     }
   }
 
@@ -437,13 +475,16 @@ export class Opfs {
   }
 
   async drop(name) {
-    if (!this.#log.files.get(name)?.folder) await this.#folder.removeEntry(name);
+    const file = this.#log.files.get(name);
+    if (!file) return;
+    if (!file.folder) await this.#folder.removeEntry(name);
     this.#change({ file: name });
+    this.#paths.remove(file);
   }
 
   /** What is here of files that are not whole. */
   async unfinished() {
-    const names = (await this.#names()).filter((name) => !this.#log.files.has(name));
+    const names = [...this.#parts];
     const sizes = await Promise.all(names.map((name) => this.#size(name)));
     return { files: names.length, bytes: sizes.reduce((sum, size) => sum + (size ?? 0), 0) };
   }

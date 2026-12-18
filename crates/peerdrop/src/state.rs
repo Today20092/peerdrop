@@ -100,10 +100,12 @@ impl Files {
         let dir = dir.into();
         crate::owner_only::create_dir(&dir).map_err(StateError::new)?;
         for entry in std::fs::read_dir(&dir).map_err(StateError::new)?.flatten() {
-            let half = entry.path().extension().is_some_and(|e| e == "tmp");
+            if !entry.path().extension().is_some_and(|e| e == "tmp") {
+                continue;
+            }
             let written = entry.metadata().and_then(|m| m.modified());
             let age = written.ok().and_then(|at| at.elapsed().ok());
-            if half && age.is_some_and(|age| age > ABANDONED) {
+            if age.is_some_and(|age| age > ABANDONED) {
                 let _ = std::fs::remove_file(entry.path());
             }
         }

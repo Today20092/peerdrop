@@ -77,9 +77,9 @@ An earlier run while the Python tests used the PC gave the same picture. Packed 
 
 ## Decision
 
-**Defer.** Keep `x-compress-zstd` as an experiment that stays off. Do not offer it in the command yet.
+**Keep the default off.** The [CLI experiment](../commands.md#send-fewer-bytes) and the [Windows to Linux trial](transfer-performance.md) now cover a live Rust to Python transfer. The mixed results still argue for measuring each workload before enabling compression.
 
-On this PC the experiment is safe: the bombs fail at once in bounded memory, and incompressible files cost nothing. It pays on a slow link and can cost up to a quarter of the speed on a fast one. Which effect matters depends on the links that people use. Loopback with pacing cannot show that, so the decision depends on #34. For each link, #34 must measure the same two files with compression off and on, using this bench or the command, from two separate devices:
+The output and window limit tests passed here. In these loopback tests, noise cost about the same either way. Packing paid on a slow link and cost up to a quarter of the speed on a fast one. The [LAN trial](transfer-performance.md) also found a slower result on random data. For each link, #34 should measure the same two files with compression off and on, using this bench or the command, from two separate devices.
 
 1. **Gigabit LAN and Wi-Fi:** throughput, and CPU on each device apart. This shows whether packing slows a fast link down, and on which side.
 2. **Slow WAN** with real delay and loss, for example 10 to 50 Mbit/s and 50 to 150 ms: throughput and wire bytes.
@@ -88,4 +88,4 @@ On this PC the experiment is safe: the bombs fail at once in bounded memory, and
 
 Ship if packing never costs more than a few percent on the LAN and Wi-Fi runs and still wins on WAN and relay. Otherwise, first make the sender adaptive: it would pack only while the link, not the CPU, limits the rate. Then measure again.
 
-Two more things are needed before promotion ([extensions.md](../extensions.md)): a live exchange between the Rust and the Python peer, and a switch in the command.
+See [the remaining promotion criteria](../extensions.md).

@@ -7,7 +7,10 @@ Take the one line that fits your job. Links that carry a token are secrets: pass
 ## Move files
 
 - [Skill for the `peerdrop` command](crates/peerdrop-cli/skill/SKILL.md): send, fetch, receive, resume and cancel, from a shell
-- [Command guide](docs/commands.md): the same for people, with installation. `peerdrop describe` prints every command, option, reason and exit code as JSON
+- [Command guide](docs/commands.md): install the CLI and recover a transfer. Use `peerdrop describe send` for one command's JSON interface
+- [Send fewer bytes](docs/benchmarks/transfer-performance.md) with one session, compression or verified reuse. Choose by workload.
+- [Recover one job](docs/commands.md) using `id` and `recovery`. Never execute the text of `next` in a shell. Stop at `confirm_copy`.
+- [Accept only the files you need](docs/commands.md) using the question ID and one `--item` per exact path. Stop automatic retries when items were skipped.
 
 ## Build it into an app
 

@@ -1,7 +1,8 @@
-//! Digests and outboards of the files that this device sends, kept in a folder
-//! so that a file is read once for them (§7.4). They cost 64 bytes for each
-//! 16 KiB, 0.4% of the files, so the folder has a limit.
+//! Digests and outboards for sending ranges (§7.4). Each offer checks the
+//! current bytes, but can reuse an index with the same root. Outboards cost
+//! 64 bytes per 16 KiB, about 0.4% of the files, so the folder has a limit.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -99,7 +100,7 @@ impl Outboards {
 
     /// Lets the receiver fetch single ranges of a file from
     /// [`from_paths`](super::from_paths): gives it its `blake3`. Reads it from
-    /// start to end, unless its outboard is here.
+    /// start to end. An existing outboard saves building the range index.
     ///
     /// Worth it for another attempt at a file that was sent to its end before:
     /// then only what is missing or damaged goes out again. Returns whether it
@@ -107,18 +108,25 @@ impl Outboards {
     /// or without room for the outboard: those go as a whole. Dropped before
     /// it ends, it stops reading at the next block and leaves the offer unchanged.
     pub async fn digest(&self, outgoing: &mut Outgoing) -> io::Result<bool> {
+        self.prepare(outgoing, false).await
+    }
+
+    async fn prepare(&self, outgoing: &mut Outgoing, saved: bool) -> io::Result<bool> {
         let size = outgoing.item.size.filter(|size| *size > GROUP);
-        let source = outgoing.source.take();
-        let on_disk = source.as_ref().and_then(|source| source.on_disk.clone());
-        outgoing.source = source;
+        let on_disk = outgoing.source.as_ref().and_then(|s| s.on_disk.clone());
         let (Some(size), Some(on_disk)) = (size, on_disk) else {
             return Ok(false);
         };
-        let Some(opened) = self.parts(&on_disk, size).await? else {
+        let root = if saved {
+            // Prove this file still matches without writing a tree the
+            // receiver won't need. A request for ranges can still build it.
+            current_digest(on_disk.clone(), size).await?
+        } else if let Some(opened) = self.parts(&on_disk, size, None).await? {
+            opened.root
+        } else {
             return Ok(false);
         };
-        outgoing.item.blake3 = Some(opened.root.to_hex().to_string());
-        drop(opened);
+        outgoing.item.blake3 = Some(root.to_hex().to_string());
         let cache = self.clone();
         let source = outgoing.source.take();
         outgoing.source = source.map(|source| {
@@ -126,7 +134,7 @@ impl Outboards {
                 let (cache, on_disk) = (cache.clone(), on_disk.clone());
                 Box::pin(async move {
                     // Made again if it was dropped meanwhile.
-                    let parts = cache.parts(&on_disk, size).await?;
+                    let parts = cache.parts(&on_disk, size, Some(root)).await?;
                     let parts = parts.ok_or(io::ErrorKind::StorageFull)?;
                     let parts: Arc<dyn PartReader> = Arc::new(parts);
                     Ok(parts)
@@ -145,42 +153,134 @@ impl Outboards {
         until: Instant,
         stop: impl Fn() -> bool,
     ) -> usize {
+        self.digest_retry_until(items, &HashSet::new(), until, stop)
+            .await
+    }
+
+    /// Spend one digest budget on the unfinished files first. `saved` holds
+    /// item IDs that the same peer reported as saved for this delivery. They
+    /// still need proof of the current content (§9.4), but usually no ranges.
+    /// The offer keeps all its items in their original order.
+    pub async fn digest_retry_until(
+        &self,
+        items: &mut [Outgoing],
+        saved: &HashSet<String>,
+        until: Instant,
+        stop: impl Fn() -> bool,
+    ) -> usize {
         let stopped = async || {
             while !stop() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
         let mut done = 0;
-        for item in items {
-            // A digest that is begun starts reading at once, even past its time.
-            if stop() || Instant::now() >= until {
+        for already in [false, true] {
+            if already && saved.is_empty() {
                 break;
             }
-            tokio::select! {
-                digest = tokio::time::timeout_at(until, self.digest(item)) => match digest {
-                    Ok(Ok(true)) => done += 1,
-                    Ok(_) => {}
-                    Err(_) => break,
-                },
-                () = stopped() => break,
+            for item in items
+                .iter_mut()
+                .filter(|i| saved.contains(&i.item.id) == already)
+            {
+                // A digest that is begun starts reading at once, even past its time.
+                if stop() || Instant::now() >= until {
+                    return done;
+                }
+                tokio::select! {
+                    digest = tokio::time::timeout_at(until, self.prepare(item, already)) => match digest {
+                        Ok(Ok(true)) => done += 1,
+                        Ok(_) => {}
+                        Err(_) => return done,
+                    },
+                    () = stopped() => return done,
+                }
             }
         }
         done
     }
 
-    async fn parts(&self, on_disk: &OnDisk, size: u64) -> io::Result<Option<Parts>> {
+    async fn parts(
+        &self,
+        on_disk: &OnDisk,
+        size: u64,
+        offered: Option<blake3::Hash>,
+    ) -> io::Result<Option<Parts>> {
         let (cache, on_disk) = (self.0.clone(), on_disk.clone());
         let gone = Gone(Arc::default());
         let flag = gone.0.clone();
-        let open = move || cache.parts(&on_disk, size, &flag);
+        let open = move || {
+            let Some((parts, built)) = cache.parts(&on_disk, size, &flag)? else {
+                return Ok(None);
+            };
+            // One current root per offer. The receiver can reuse every group
+            // except the last, so verifying only requested ranges misses edits.
+            let root = match offered {
+                Some(root) => root,
+                None if built => parts.root,
+                None => hash_file(&parts.files.0, size, &flag)?,
+            };
+            if parts.root == root {
+                return Ok(Some(parts));
+            }
+            if built {
+                return Err(io::Error::other("the file changed"));
+            }
+            // A stale index. Rebuild at most once, and reject a concurrent
+            // change instead of offering one root and serving another.
+            parts.differs();
+            drop(parts);
+            match cache.parts(&on_disk, size, &flag)? {
+                Some((new, _)) if new.root == root => Ok(Some(new)),
+                Some(_) => Err(io::Error::other("the file changed")),
+                None => Ok(None),
+            }
+        };
         let opened = tokio::task::spawn_blocking(open);
         opened.await.map_err(io::Error::other)?
     }
 }
 
+/// Check the actual file again, even if its name, time and length still
+/// match a cached digest. Bound both the read and cancellation latency.
+async fn current_digest(on_disk: OnDisk, size: u64) -> io::Result<blake3::Hash> {
+    let gone = Gone(Arc::default());
+    let flag = gone.0.clone();
+    tokio::task::spawn_blocking(move || hash_file(&(on_disk.open)()?, size, &flag))
+        .await
+        .map_err(io::Error::other)?
+}
+
+fn hash_file(mut file: &File, size: u64, gone: &AtomicBool) -> io::Result<blake3::Hash> {
+    let mut hash = blake3::Hasher::new();
+    let mut buf = vec![0; size.saturating_add(1).min(256 * 1024) as usize];
+    let mut left = size;
+    loop {
+        abandoned(gone)?;
+        let want = left.saturating_add(1).min(buf.len() as u64) as usize;
+        let n = match file.read(&mut buf[..want]) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            read => read?,
+        };
+        if n == 0 && left == 0 {
+            return Ok(hash.finalize());
+        }
+        if n == 0 || n as u64 > left {
+            return Err(io::Error::other("the file changed"));
+        }
+        hash.update(&buf[..n]);
+        left -= n as u64;
+    }
+}
+
 impl Cache {
+    /// Whether this call built the outboard by reading this very file.
     /// `None` without room for the outboard.
-    fn parts(&self, on_disk: &OnDisk, size: u64, gone: &AtomicBool) -> io::Result<Option<Parts>> {
+    fn parts(
+        &self,
+        on_disk: &OnDisk,
+        size: u64,
+        gone: &AtomicBool,
+    ) -> io::Result<Option<(Parts, bool)>> {
         abandoned(gone)?;
         let file = (on_disk.open)()?;
         let meta = file.metadata()?;
@@ -189,12 +289,12 @@ impl Cache {
         }
         let modified = meta.modified().ok();
         let modified = modified.and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
-        // An edit that keeps both is noticed when the file is read for a range.
+        // These fields identify a candidate index. They do not prove its root.
         let key = format!("{:?}\0{size}\0{modified:?}", on_disk.path);
         let path = self.dir.join(&blake3::hash(key.as_bytes()).to_hex()[..32]);
         let mut ledger = lock(&self.making);
-        let outboard = match File::options().read(true).write(true).open(&path) {
-            Ok(outboard) => outboard,
+        let (outboard, built) = match File::options().read(true).write(true).open(&path) {
+            Ok(outboard) => (outboard, false),
             Err(_) => match self.make(&mut ledger, &file, size, &path, gone)? {
                 Some(outboard) => outboard,
                 None => return Ok(None),
@@ -206,7 +306,7 @@ impl Cache {
         let root = read_at(&outboard, 0, HEAD as usize)?;
         let root = blake3::Hash::from_slice(&root).map_err(io::Error::other)?;
         let files = Arc::new((file, outboard));
-        Ok(Some(Parts { root, files, path }))
+        Ok(Some((Parts { root, files, path }, built)))
     }
 
     fn make(
@@ -216,7 +316,7 @@ impl Cache {
         size: u64,
         path: &Path,
         gone: &AtomicBool,
-    ) -> io::Result<Option<File>> {
+    ) -> io::Result<Option<(File, bool)>> {
         abandoned(gone)?;
         let len = HEAD + outboard_len(size);
         // Hold the lock through publication. A different writer invalidates
@@ -245,7 +345,7 @@ impl Cache {
         }
         // A concurrent writer may have just finished this very file.
         if let Ok(existing) = File::options().read(true).write(true).open(path) {
-            return Ok(Some(existing));
+            return Ok(Some((existing, false)));
         }
         if !self.make_room(ledger, len)? {
             return Ok(None);
@@ -265,12 +365,17 @@ impl Cache {
             loop {
                 abandoned(gone)?;
                 let len = file.read(&mut buf)?;
+                tree.push(&buf[..len], &mut pairs).map_err(grew)?;
+                // Tree order is not disk order. A batch of 256 pairs (16 KiB
+                // on disk) normally covers 4 MiB of input, with few gaps.
+                if pairs.len() >= 256 || len == 0 {
+                    pairs.sort_unstable_by_key(|p| p.0);
+                    write_pairs(&outboard, HEAD, &pairs)?;
+                    pairs.clear();
+                }
                 if len == 0 {
                     break;
                 }
-                tree.push(&buf[..len], &mut pairs).map_err(grew)?;
-                write_pairs(&outboard, HEAD, &pairs)?;
-                pairs.clear();
             }
             let root = tree.finish();
             let root = root.ok_or_else(|| io::Error::other("the file changed"))?;
@@ -285,11 +390,11 @@ impl Cache {
             if fs::remove_file(&draft).is_err() {
                 ledger.used = None;
             }
-            return made.map(Some);
+            return made.map(|file| Some((file, true)));
         }
         // Only what was made counts.
         ledger.used = ledger.used.map(|used| used.saturating_add(len));
-        made.map(Some)
+        made.map(|file| Some((file, true)))
     }
 
     /// Makes room for `len` more bytes. Counts the folder only the first time,
@@ -415,6 +520,74 @@ mod tests {
 
     fn counts(outboards: &Outboards) -> usize {
         lock(&outboards.0.making).counts
+    }
+
+    #[tokio::test]
+    async fn a_retry_prepares_the_unfinished_file_first_without_reordering_the_offer() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let outboards = Outboards::open(&cache, 1 << 20).unwrap();
+        let mut items = files(dir.path(), 3, 100_000);
+        let ids: Vec<_> = items.iter().map(|i| i.item.id.clone()).collect();
+        let saved = HashSet::from([ids[0].clone(), ids[1].clone()]);
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        for (n, item) in items.iter_mut().enumerate() {
+            let log = opened.clone();
+            let original = open_of(item).clone();
+            *open_of(item) = Arc::new(move || {
+                lock(&log).push(n);
+                original()
+            });
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        let done = outboards
+            .digest_retry_until(&mut items, &saved, until, || false)
+            .await;
+        assert_eq!(done, 3);
+        assert_eq!(*lock(&opened), [2, 0, 1]);
+        assert_eq!(kept(&cache), HEAD + outboard_len(100_000));
+        for (item, id) in items.iter().zip(ids) {
+            assert_eq!(item.item.id, id);
+            let path = dir.path().join(item.item.path.as_ref().unwrap());
+            let hash = blake3::hash(&fs::read(path).unwrap());
+            assert_eq!(item.item.blake3.as_deref(), Some(hash.to_hex().as_str()));
+        }
+        // Even a peer that reported "saved" can subsequently ask for ranges.
+        items[0].source.as_ref().unwrap().parts().await.unwrap();
+        assert_eq!(kept(&cache), 2 * (HEAD + outboard_len(100_000)));
+    }
+
+    #[tokio::test]
+    async fn a_saved_file_is_checked_again_even_when_its_stamp_matches_the_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Outboards::open(dir.path().join("cache"), 1 << 20).unwrap();
+        let paths = write(dir.path(), 1, 100_000);
+        let mut first = from_paths(&paths).unwrap().items;
+        assert!(cache.digest(&mut first[0]).await.unwrap());
+        let path = &paths[0];
+        let stamp = path.metadata().unwrap().modified().unwrap();
+        let changed = vec![0xa5; 100_000];
+        fs::write(path, &changed).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let mut items = from_paths(&paths).unwrap().items;
+        let saved = HashSet::from([items[0].item.id.clone()]);
+        let until = Instant::now() + Duration::from_secs(10);
+        assert_eq!(
+            cache
+                .digest_retry_until(&mut items, &saved, until, || false)
+                .await,
+            1
+        );
+        assert_ne!(items[0].item.blake3, first[0].item.blake3);
+        assert_eq!(
+            items[0].item.blake3.as_deref(),
+            Some(blake3::hash(&changed).to_hex().as_str())
+        );
     }
 
     /// Audit ticket 1: a first file that blocks past the time starts no other,
@@ -562,7 +735,7 @@ mod tests {
         let mut items = files(dir.path(), 2, size as usize);
         let reader = Outboards::open(&cache, len).unwrap();
         let on_disk = items[0].source.as_ref().unwrap().on_disk.clone().unwrap();
-        let parts = reader.parts(&on_disk, size).await.unwrap().unwrap();
+        let parts = reader.parts(&on_disk, size, None).await.unwrap().unwrap();
         let before = parts.read(Stored::Outboard, 0, 64).await.unwrap();
 
         let other = Outboards::open(&cache, len).unwrap();

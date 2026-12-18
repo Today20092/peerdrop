@@ -11,10 +11,45 @@ use serde::{Deserialize, Serialize};
 
 use crate::reply::{Exit, Reply, Result};
 
+/// Payload options belong to transfers, not to discovery, pairing or diagnosis.
+#[derive(Debug, clap::Args)]
+pub struct Compression {
+    /// Try Zstandard on files that shrink, only when both v2 peers enable it.
+    /// This trades CPU for fewer bytes on the network
+    #[arg(long)]
+    pub experimental_compress: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct Reuse {
+    /// Let a v2 sender learn that you still have a file it sent to this path.
+    /// Copy and verify it locally so only missing bytes need to travel
+    #[arg(long)]
+    pub experimental_reuse: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct Ranges {
+    /// Prepare v2 file digests before the first offer so a receiver with a
+    /// previous copy can request changed ranges. May delay the first byte
+    #[arg(long)]
+    pub experimental_ranges: bool,
+}
+
 /// Where a transfer may go.
 #[derive(Debug, Clone, Default, clap::Args, Serialize, Deserialize)]
 pub struct Network {
-    /// Use no relay and no lookup: only the addresses in the link
+    /// Saved with a transfer so a retry makes the same offer.
+    #[arg(skip)]
+    #[serde(default)]
+    pub compress: bool,
+    /// A delivery which omitted optional greeting labels keeps omitting them.
+    #[arg(skip)]
+    #[serde(default)]
+    pub no_labels: bool,
+    /// Use only the link's IP addresses, which can be public or on a VPN.
+    /// Skips relays, address lookup and router port mapping. For a LAN
+    /// restriction use --route-policy local_only on both peers.
     #[arg(long)]
     pub local: bool,
     /// Which routes to allow. `direct_only`: never over a relay. `local_only`:
@@ -47,6 +82,22 @@ pub struct Network {
 }
 
 impl Network {
+    /// With no route arguments, a repeat of --id keeps the saved route.
+    /// Never silently ignore a new restriction or use another private server.
+    pub fn accepts_saved_route(&self, saved: &Self) -> bool {
+        let unspecified = !self.local
+            && self.route == RoutePolicy::Auto
+            && self.relays.is_empty()
+            && self.lookup.is_empty()
+            && self.ca.is_none();
+        unspecified
+            || (self.local == saved.local
+                && self.route == saved.route
+                && self.relays == saved.relays
+                && self.lookup == saved.lookup
+                && self.ca == saved.ca)
+    }
+
     fn options(&self, key: [u8; 32], port: Option<u16>) -> Result<NodeOptions> {
         let invalid = |e: peerdrop::Error| Reply::fail(Exit::Usage, "usage", e.to_string());
         let lookup = self.lookup.iter().map(|text| text.parse());
@@ -67,7 +118,7 @@ impl Network {
                     .map_err(invalid)?,
                 authorities,
             },
-            compress: false,
+            compress: self.compress,
         };
         options.check().map_err(invalid)?;
         Ok(options)

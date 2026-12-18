@@ -98,11 +98,11 @@ fn file(at: &Path, n: usize, bytes: u64, delay: Duration) -> Vec<Outgoing> {
     let source = Source::new(move || {
         let path = path.clone();
         Box::pin(async move {
-            tokio::time::sleep(delay).await;
             if delay.is_zero() {
                 let reader: SourceReader = Box::pin(tokio::fs::File::open(path).await?);
                 return Ok(reader);
             }
+            tokio::time::sleep(delay).await;
             let data = tokio::fs::read(path).await?;
             let (mut into, reader) = tokio::io::duplex(MIB as usize);
             tokio::spawn(async move {

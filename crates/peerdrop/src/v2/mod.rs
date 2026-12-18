@@ -166,6 +166,10 @@ mod packed {
     pub(crate) enum Pack {}
     pub(crate) const SAMPLE: usize = 0;
 
+    pub(crate) fn sample_name(_: &str) -> bool {
+        false
+    }
+
     pub(crate) fn worth_packing(_: Option<&str>, _: &[u8]) -> bool {
         false
     }

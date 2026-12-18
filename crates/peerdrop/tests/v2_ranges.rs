@@ -348,8 +348,7 @@ async fn files_without_time_for_their_digest_go_whole() {
     assert!(receiver.files() == [("one".to_owned(), one), ("other".to_owned(), other)]);
 }
 
-/// An edit that keeps the length and the time of a file fits no outboard: the
-/// attempt fails, and the next one reads the file again.
+/// An edit after the offer was prepared invalidates its range proofs.
 #[tokio::test]
 async fn an_outboard_of_an_older_file_is_dropped() {
     let home = tempfile::tempdir().unwrap();
@@ -363,7 +362,7 @@ async fn an_outboard_of_an_older_file_is_dropped() {
         assert!(outboards.digest(&mut items[0]).await.unwrap());
         items
     };
-    item().await;
+    let prepared = item().await;
     bytes[4 * MIB] ^= 1;
     std::fs::write(&path, &bytes).unwrap();
     let file = std::fs::File::options().write(true).open(&path).unwrap();
@@ -373,7 +372,7 @@ async fn an_outboard_of_an_older_file_is_dropped() {
     let receiver = Receiver::start(true).await;
     let link = receiver.link(Mode::Push, None).await;
     let sender = node(None).await;
-    let report = give(&sender, &link, item().await).await;
+    let report = give(&sender, &link, prepared).await;
     let lost = SendEnd::Failed(FailReason::NotReceived);
     assert_eq!(report.items[0].end, lost);
     assert!(receiver.names().is_empty());
@@ -387,6 +386,48 @@ async fn an_outboard_of_an_older_file_is_dropped() {
     let report = give(&node(None).await, &link, items).await;
     assert!(report.arrived(), "{report:?}");
     assert!(receiver.files() == [("a".to_owned(), bytes)]);
+}
+
+/// A receiver with the previous version may only request the last group.
+/// The new offer must account for changes elsewhere, even with the old stamp.
+#[tokio::test]
+async fn a_new_offer_checks_the_current_bytes_before_reusing_a_cached_tree() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("report");
+    let cache = Outboards::open(home.path().join("cache"), 1 << 20).unwrap();
+    let offer = async || {
+        let mut items = v2::from_paths(std::slice::from_ref(&path)).unwrap().items;
+        assert!(cache.digest(&mut items[0]).await.unwrap());
+        items
+    };
+    let (receiver, sender) = (reusing().await, node(key()).await);
+    let link = receiver.link(Mode::Push, None).await;
+    let old = noise(MIB);
+    std::fs::write(&path, &old).unwrap();
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    assert!(
+        give_as(&sender, &link, offer().await, "old")
+            .await
+            .arrived()
+    );
+    let mut new = old.clone();
+    new[0] ^= 1;
+    std::fs::write(&path, &new).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(
+        give_as(&sender, &link, offer().await, "new")
+            .await
+            .arrived()
+    );
+    let files = receiver.files();
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().any(|(_, contents)| *contents == old));
+    assert!(files.iter().any(|(_, contents)| *contents == new));
 }
 
 #[tokio::test]

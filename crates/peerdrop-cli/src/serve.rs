@@ -1,7 +1,7 @@
 //! `serve`: answers other peers, and prints one line for each thing that
 //! happens.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,12 +18,13 @@ use peerdrop::{
     Accepted, Budget, Canceller, Folder, FolderDelivery, FolderOptions, Host, Incoming, Node,
     Outgoing, ReceiveReport, SendReport, from_paths, from_text,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::home::{Home, Items, POLL, Pending, Serving};
 use crate::links::write_link;
-use crate::network::Network;
+use crate::network::{self, Network};
 use crate::reply::{Exit, Reply, Result};
 use crate::trace::Trace;
 use crate::transfer::{Protocol, lock, profile, received_reply, saved, sent_reply};
@@ -35,6 +36,12 @@ pub const CODE: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, clap::Args)]
 pub struct ServeArgs {
+    #[command(flatten)]
+    pub compression: network::Compression,
+    #[command(flatten)]
+    pub reuse: network::Reuse,
+    #[command(flatten)]
+    pub ranges: network::Ranges,
     /// Also take offers from peers on this network that hold no token, into
     /// this folder. Each one waits for `approve`. This shows the machine to
     /// everyone on the network; without it only token holders are answered
@@ -70,7 +77,8 @@ pub struct ServeArgs {
     pub trace_out: Option<PathBuf>,
 }
 
-pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
+pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
+    args.network.compress = args.compression.experimental_compress;
     let Some(_claim) = home.claim_serving().await? else {
         return Err(already_serving());
     };
@@ -84,7 +92,9 @@ pub async fn serve(home: &Home, args: ServeArgs) -> Result<Reply> {
         inbox: args.inbox.as_ref().map(std::path::absolute).transpose()?,
         name: args.name.clone(),
         by_code: args.experimental_code,
+        ranges: args.ranges.experimental_ranges,
         options: FolderOptions {
+            reuse: args.reuse.experimental_reuse,
             max_bytes: args.max_bytes,
             budget: Some(Arc::new(Budget::default())),
             ..FolderOptions::default()
@@ -243,6 +253,7 @@ struct CliHost {
     name: String,
     /// Only a sender that knows the code may use the inbox.
     by_code: bool,
+    ranges: bool,
     options: FolderOptions,
     tell: mpsc::UnboundedSender<(&'static str, Reply)>,
     /// The deliveries whose connection is still there, by peer and delivery.
@@ -256,6 +267,17 @@ struct Running {
 }
 
 impl CliHost {
+    fn digests(&self, mut items: Vec<Outgoing>, budget: Duration) -> BoxFuture<Vec<Outgoing>> {
+        let outboards = self.home.outboards().ok();
+        Box::pin(async move {
+            let until = tokio::time::Instant::now() + budget;
+            if let Some(outboards) = &outboards {
+                outboards.digest_until(&mut items, until, || false).await;
+            }
+            items
+        })
+    }
+
     fn busy(&self) -> bool {
         !lock(&self.running).is_empty()
     }
@@ -308,12 +330,17 @@ impl Host for CliHost {
         self.by_code
     }
 
-    fn incoming(&self, offer: Incoming) -> BoxFuture<std::result::Result<Accepted, DeclineReason>> {
+    fn incoming(
+        &self,
+        mut offer: Incoming,
+    ) -> BoxFuture<std::result::Result<Accepted, DeclineReason>> {
         let into = match self.folder(&offer) {
             Ok(into) => into,
             Err(reason) => return Box::pin(async move { Err(reason) }),
         };
-        let folder = match Folder::open(&into, self.options.clone()) {
+        let mut options = self.options.clone();
+        options.reuse &= offer.conn.alpn() == v2::ALPN;
+        let folder = match Folder::open(&into, options) {
             Ok(folder) => folder,
             Err(error) => {
                 eprintln!("{}: {error}", into.display());
@@ -328,11 +355,14 @@ impl Host for CliHost {
             .is_some_and(|t| t.policy == Policy::AutoAccept);
         let (home, tell) = (self.home.clone(), self.tell.clone());
         Box::pin(async move {
-            if !unasked {
-                ask(&home, &offer, &into, &tell).await?;
-            }
             let canceller = Canceller::default();
-            let cancel = canceller.token();
+            let mut accepted = Accepted::new(Box::new(delivery.clone()), canceller.token());
+            if !unasked && let Some(paths) = ask(&home, &offer, &into, &tell).await? {
+                offer
+                    .items
+                    .retain(|item| item.path.as_ref().is_some_and(|path| paths.contains(path)));
+                accepted.items = Some(offer.items.iter().map(|item| item.id.clone()).collect());
+            }
             let items = (offer.conn.alpn() == v2::ALPN).then(|| by_name(&offer.items));
             let begun = Reply::ok(json!({
                 "id": offer.delivery_id,
@@ -344,14 +374,14 @@ impl Host for CliHost {
             let key = (offer.peer, offer.delivery_id);
             let now = Running {
                 conn: offer.conn.clone(),
-                folder: Some(delivery.clone()),
+                folder: Some(delivery),
             };
             lock(&running).insert(key.clone(), now);
             let _ = home.forget_words(&key.1);
             let _ = tell.send(("receiving", begun));
             let items = Mutex::new(items);
             tokio::spawn(watch(home, running, key, offer.conn, items, canceller));
-            Ok(Accepted::new(Box::new(delivery), cancel))
+            Ok(accepted)
         })
     }
 
@@ -406,17 +436,17 @@ impl Host for CliHost {
         })
     }
 
-    fn digest(&self, mut items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
-        let outboards = self.home.outboards().ok();
-        Box::pin(async move {
-            // The fetch waits for the offer at most 5 minutes (v2 §3.4): what
-            // is not hashed by then goes whole.
-            let until = tokio::time::Instant::now() + Duration::from_secs(60);
-            if let Some(outboards) = &outboards {
-                outboards.digest_until(&mut items, until, || false).await;
-            }
-            items
-        })
+    fn digest_first_offer(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
+        if self.ranges {
+            self.digests(items, crate::transfer::DIGEST_WITHIN)
+        } else {
+            Box::pin(async { items })
+        }
+    }
+
+    fn digest(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
+        // The fetch waits for the offer at most 5 minutes (v2 §3.4).
+        self.digests(items, Duration::from_secs(60))
     }
 
     fn shared(&self, peer: String, report: SendReport) {
@@ -443,7 +473,7 @@ async fn ask(
     offer: &Incoming,
     into: &Path,
     tell: &mpsc::UnboundedSender<(&'static str, Reply)>,
-) -> std::result::Result<(), DeclineReason> {
+) -> std::result::Result<Option<HashSet<String>>, DeclineReason> {
     let total = offer.items.iter().map(|i| i.size);
     let pending = Pending {
         id: new_id(),
@@ -463,9 +493,10 @@ async fn ask(
         paired: offer.paired.as_ref().map(|p| p.label.clone()),
         key_changed: offer.key_changed.as_ref().map(|p| p.label.clone()),
     };
-    let asked = serde_json::to_value(&pending).map_err(|_| DeclineReason::Internal)?;
+    let mut asked = serde_json::to_value(&pending).map_err(|_| DeclineReason::Internal)?;
+    asked["can_select"] = offer.items.iter().any(|item| item.path.is_some()).into();
     let tell = |asked| drop(tell.send(("asked", asked)));
-    question(home, &pending.id, asked, tell).await
+    wait_for_answer(home, &pending.id, asked, tell, &offer.items).await
 }
 
 /// Puts what `asked`, an object, holds to a person, and waits for `approve` or
@@ -473,9 +504,28 @@ async fn ask(
 pub async fn question(
     home: &Home,
     id: &str,
-    mut asked: Value,
+    asked: Value,
     tell: impl FnOnce(Reply),
 ) -> std::result::Result<(), DeclineReason> {
+    wait_for_answer(home, id, asked, tell, &[]).await.map(drop)
+}
+
+/// Rapid answers from an app can arrive within milliseconds. Back off to
+/// the usual poll interval while waiting for a person.
+async fn poll(delay: &mut Duration) {
+    tokio::time::sleep(*delay).await;
+    *delay = (*delay * 2).min(POLL);
+}
+
+const FIRST_POLL: Duration = Duration::from_millis(5);
+
+async fn wait_for_answer(
+    home: &Home,
+    id: &str,
+    mut asked: Value,
+    tell: impl FnOnce(Reply),
+    offered: &[Item],
+) -> std::result::Result<Option<HashSet<String>>, DeclineReason> {
     /// Takes the question away however the wait ends.
     struct Asked<'a>(&'a Home, String);
     impl Drop for Asked<'_> {
@@ -491,13 +541,27 @@ pub async fn question(
     let asked = Asked(home, id.to_owned());
     tell(question);
     let answer = async {
+        let mut delay = FIRST_POLL;
         loop {
-            tokio::time::sleep(POLL).await;
+            poll(&mut delay).await;
             if home.take_word("approve", &asked.1).unwrap_or(false) {
-                return Ok(());
+                return Ok(None);
             }
             if home.take_word("decline", &asked.1).unwrap_or(false) {
                 return Err(DeclineReason::UserDeclined);
+            }
+            if !offered.is_empty()
+                && let Some((receipt, action)) = home
+                    .take_this::<(String, Action)>("request", id)
+                    .map_err(|_| DeclineReason::Internal)?
+            {
+                let (reply, selected) = action.apply(offered);
+                home.say_this("selection", &receipt, &reply)
+                    .map_err(|_| DeclineReason::Internal)?;
+                if selected.is_some() {
+                    return Ok(selected);
+                }
+                delay = FIRST_POLL;
             }
         }
     };
@@ -540,18 +604,95 @@ async fn watch(
     }
 }
 
-/// Answers a waiting offer.
-pub async fn answer(home: &Home, id: &str, word: &str) -> Result<Reply> {
+/// Local requests about an offer. Keep the complete, potentially paged
+/// manifest in the serving process. Only a requested page crosses processes.
+#[derive(Serialize, Deserialize)]
+pub enum Action {
+    Inspect(usize),
+    Approve(Vec<String>),
+    Decline,
+}
+
+impl Action {
+    /// A missing or ambiguous path leaves the question open. A directory
+    /// names just that entry. A path never falls back to a sender's item ID.
+    fn apply(self, offered: &[Item]) -> (Value, Option<HashSet<String>>) {
+        match self {
+            Self::Inspect(offset) => {
+                let items = offered.get(offset..).unwrap_or_default().iter().take(50);
+                let entries: Vec<_> = items
+                    .map(|item| {
+                        json!({
+                            "kind": item.kind, "path": item.path, "size": item.size,
+                        })
+                    })
+                    .collect();
+                let end = offset + entries.len();
+                let reply = json!({
+                    "total": offered.len(), "entries": entries,
+                    "next_offset": (end < offered.len()).then_some(end),
+                });
+                (reply, None)
+            }
+            Self::Approve(items) if !items.is_empty() => {
+                let paths: HashSet<_> = items.into_iter().collect();
+                let mut found = HashSet::with_capacity(paths.len());
+                for path in offered.iter().filter_map(|item| item.path.as_deref()) {
+                    if paths.contains(path) && !found.insert(path) {
+                        return (Value::Null, None);
+                    }
+                }
+                if found.len() != paths.len() {
+                    return (Value::Null, None);
+                }
+                (
+                    json!({"answer":"approve", "items":paths.len()}),
+                    Some(paths),
+                )
+            }
+            // A request can never mean "take everything".
+            _ => (Value::Null, None),
+        }
+    }
+}
+
+/// Answers a waiting offer or reads one page of its items.
+pub async fn answer(home: &Home, id: &str, action: Action) -> Result<Reply> {
     let gone = || {
         let message = format!("no offer waits with the id {id}; it was answered or it left");
         Reply::fail(Exit::Failed, "not_found", message).next("peerdrop pending")
     };
-    if !home.asked(id)? {
-        return Err(gone());
-    }
+    let (_lock, pending) = home.answering(id)?.ok_or_else(gone)?;
+    let mut delay = FIRST_POLL;
+    let word = match action {
+        Action::Decline => "decline",
+        Action::Approve(ref items) if items.is_empty() => "approve",
+        request => {
+            // A pairing or an older server must never interpret a choice of
+            // items as unconditional approval.
+            if pending["can_select"] != true {
+                let message = "only an offer with can_select supports inspecting or choosing items";
+                return Err(Reply::fail(Exit::Failed, "not_found", message));
+            }
+            let receipt = new_id();
+            home.say_this("request", id, &(&receipt, request))?;
+            for _ in 0..25 {
+                poll(&mut delay).await;
+                if let Some(reply) = home.take_this::<Value>("selection", &receipt)? {
+                    if !reply.is_object() {
+                        let message = "each requested path must match exactly one item. No items were approved";
+                        return Err(Reply::fail(Exit::Failed, "not_found", message).with("id", id));
+                    }
+                    return Ok(Reply::ok(reply).with("id", id));
+                }
+            }
+            home.take_word("request", id)?;
+            return Err(gone());
+        }
+    };
     home.say(word, id)?;
-    for _ in 0..20 {
-        tokio::time::sleep(POLL).await;
+    for _ in 0..25 {
+        poll(&mut delay).await;
         if !home.has_word(word, id) {
             return Ok(Reply::ok(json!({ "id": id, "answer": word })));
         }
@@ -566,4 +707,30 @@ pub fn pending(home: &Home) -> Result<Reply> {
         return Err(Reply::fail(Exit::Failed, "not_serving", message).next("peerdrop serve"));
     }
     Ok(Reply::ok(json!({ "pending": home.pending()? })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selecting_by_path_never_guesses_or_uses_an_id_instead() {
+        let first = Item {
+            id: "one".into(),
+            path: Some("notes".into()),
+            ..Item::default()
+        };
+        let second = Item {
+            id: "two".into(),
+            ..first.clone()
+        };
+        let items = [first, second];
+        for choice in [vec![], vec!["one".into()], vec!["notes".into()]] {
+            assert_eq!(Action::Approve(choice).apply(&items), (Value::Null, None));
+        }
+        let action = Action::Approve(vec!["notes".into(), "notes".into()]);
+        let (reply, selected) = action.apply(&items[..1]);
+        assert_eq!(reply["items"], 1);
+        assert_eq!(selected.unwrap(), HashSet::from(["notes".to_owned()]));
+    }
 }

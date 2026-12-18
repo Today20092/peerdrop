@@ -14,6 +14,14 @@ from the n0 team under Apache-2.0. Its transport import points here. Module
 paths, documentation and formatting changed, and the unused optional serde
 derives were removed. No application-level Cargo patch is needed.
 
+In the parent [mDNS adapter](../mod.rs), PeerDrop registers each listener
+and copies the current passive sightings in one turn. The copy is delivered
+before live changes and does not use the live queue's capacity. Otherwise a
+peer announced just before registration could stay invisible because the
+cache suppresses unchanged announcements. Expired entries and information
+seen only during an explicit address lookup stay out of this snapshot.
+The tests in `mdns::tests` use synthetic observations and no network.
+
 Run the tests with `cargo test --locked -p peerdrop --lib mdns::swarm`.
 When upstream has all three fixes, switch back to its registry dependencies
 and keep the discovery checks in the release matrix.

@@ -9,6 +9,7 @@
 //!
 //! ```text
 //! cargo bench -p peerdrop --bench paging
+//! cargo bench -p peerdrop --bench paging -- --selected
 //! ```
 //!
 //! `docs/benchmarks/paging.md` holds the results.
@@ -81,17 +82,25 @@ impl Destination for Nowhere {
     }
 }
 
-struct Anyone(Arc<State>);
+struct Anyone {
+    state: Arc<State>,
+    selected: bool,
+}
 
 impl Host for Anyone {
     fn state(&self) -> &Arc<State> {
-        &self.0
+        &self.state
     }
     fn profile(&self, _: &str, _: bool) -> Option<Profile> {
         None
     }
-    fn incoming(&self, _: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
-        Box::pin(async { Ok(Accepted::new(Box::new(Nowhere), Cancel::never())) })
+    fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
+        let mut accepted = Accepted::new(Box::new(Nowhere), Cancel::never());
+        if self.selected {
+            // An app returns its explicit selection in its own order.
+            accepted.items = Some(offer.items.into_iter().rev().map(|item| item.id).collect());
+        }
+        Box::pin(async move { Ok(accepted) })
     }
     fn received(&self, _: ReceiveReport) {}
 }
@@ -131,7 +140,7 @@ struct Cost {
     bytes: usize,
 }
 
-async fn run(count: usize) -> Cost {
+async fn run(count: usize, selected: bool) -> Cost {
     let home = tempfile::tempdir().unwrap();
     let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = free.local_addr().unwrap().port();
@@ -142,9 +151,10 @@ async fn run(count: usize) -> Cost {
         ..NodeOptions::default()
     };
     let receiver = Node::start(options).await.unwrap();
-    let host = Arc::new(Anyone(Arc::new(State::new(
-        Files::open(home.path()).unwrap(),
-    ))));
+    let host = Arc::new(Anyone {
+        state: Arc::new(State::new(Files::open(home.path()).unwrap())),
+        selected,
+    });
     let serving = tokio::spawn(async move { receiver.serve(host).await });
     let sender = Node::start(NodeOptions::default()).await.unwrap();
     let mut link = Link::new(
@@ -200,14 +210,20 @@ async fn main() {
     }
     println!("| Items | Seconds | CPU µs per item | Peak heap | Bytes per item |");
     println!("| --- | --- | --- | --- | --- |");
+    if args.iter().any(|a| a == "--selected") {
+        for _ in 0..RUNS {
+            run(50_000, true).await;
+        }
+        return;
+    }
     // Whatever disturbs a run only adds to it, so the cheapest one counts.
-    let mut small = run(25_000).await;
+    let mut small = run(25_000, false).await;
     for _ in 1..RUNS {
-        small.work = small.work.min(run(25_000).await.work);
+        small.work = small.work.min(run(25_000, false).await.work);
     }
     let mut work = f64::INFINITY;
     for _ in 0..RUNS {
-        let large = run(250_000).await;
+        let large = run(250_000, false).await;
         assert!(large.bytes < small.bytes * 2, "the memory is not linear");
         work = work.min(large.work);
         // Far from the 10 times that a square would cost.

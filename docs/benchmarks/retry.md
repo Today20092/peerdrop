@@ -2,7 +2,39 @@
 
 This benchmark measures what a sender does before it tries a delivery again: it makes digests (outboards) so that the receiver can ask for missing or damaged ranges. It covers tickets 3 and 4 of the [2026-12-15 audit](../audits/2026-12-15-peerdrop.md).
 
-## Run it
+## Retry after a delivery check
+
+On 18 December 2026 we interrupted a 256 MiB send at 99% on Windows
+loopback. The receiver confirmed 252 of the 256 one-MiB files. Both
+strategies reconnected, asked for status and had two seconds to prepare
+digests in a fresh cache. The newer strategy prepares unfinished files
+first. For a confirmed file it reads the current bytes for the root hash
+and defers the index of range proofs until requested.
+
+```sh
+cargo bench --locked -p peerdrop --bench retry -- --after-check --mib 256 --rounds 3
+```
+
+| Strategy | Range indexes | Preparation | Through receipt | UDP bytes, both peers |
+| --- | ---: | ---: | ---: | ---: |
+| Build an index for each file | 256 | 523 ms | 565 ms | 2,913,495 |
+| Prioritize unfinished files | 4 | 159 ms | 200 ms | 2,913,368 |
+
+These are medians of three optimized runs per strategy in alternating
+order. Both timers include connection and status. Total times ranged
+from 403 to 580 ms and 169 to 207 ms respectively. Both strategies read
+all 256 MiB for digests. The saving here comes from local preparation.
+The benchmark checks every file and rejects duplicate copies. It compares
+two strategies in one binary with the files in the system cache.
+
+## Earlier cache and retry measurements
+
+The historical warm runs below trusted a cached root on a metadata match.
+Current builds verify the source bytes even on a cache hit, because the
+receiver can reuse groups it never requests. A warm index still saves
+rebuilding and writing the tree. `prep_read_bytes` counts the sizes of
+completed digests in both modes. It excludes interrupted reads and any
+extra pass required to rebuild a stale tree.
 
 ```sh
 cargo bench -p peerdrop --bench retry -- [--photos 10000] [--mib 1024] [--budget-ms 2000]
@@ -15,11 +47,11 @@ It takes about 8 minutes and needs about 3 GiB of free disk. `cargo test` does n
   - `prefix`: makes no digest, so each file continues from the end of its part
   - `cold`: makes every digest with an empty cache. This is what `peerdrop retry` did before ticket 4.
   - `warm`: makes every digest, with every outboard already there
-  - `budget`: makes digests for at most `--budget-ms`. What is left goes as `prefix`. `peerdrop retry` now does this with 2 seconds.
+  - `budget` makes digests for at most `--budget-ms`. What is left goes as `prefix`. The CLI retains this two-second budget after the delivery check.
 
 The harness fails if a received file differs from its source, or if the inbox holds a second copy.
 
-## Results
+### Results
 
 Windows, optimized build, loopback, one run each. The files were in the system's file cache, so these numbers do not include the time to read a disk. On a hard disk or a slow card, a cold digest costs far more.
 
@@ -57,6 +89,6 @@ At each cut, all four cases sent about the same number of bytes: 1.09 GB at 1%, 
 ## What it does not cover
 
 - Cold disk reads. Every file was in the file cache.
-- More than one run per case. Use the times only to spot large differences.
+- More than one run per case in the earlier measurements. Use those times only to spot large differences.
 - Damaged parts. The [recovery benchmark](recovery.md) covers them.
 - A real network.

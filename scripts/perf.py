@@ -182,9 +182,30 @@ def report(verdict, numbers, why, runs, base, slowdown):
     return "\n".join(lines) + "\n"
 
 
-def build(tree, target, into):
+def mark_baseline(manifest):
+    """Give the temporary checkout its own Cargo artifact key, sharing dependencies.
+
+    A new worktree has newer source timestamps. With the same package and
+    features, a subsequent local build can reuse that worktree's library.
+    Only the disposable base manifest gets this empty feature.
+    """
+    feature = "_peerdrop_perf_base"
+    lines = manifest.read_text(encoding="utf-8").splitlines()
+    for i, line in enumerate(lines):
+        if line.partition("#")[0].strip() == "[features]":
+            lines.insert(i + 1, f"{feature} = []")
+            break
+    else:
+        lines.extend(["", "[features]", f"{feature} = []"])
+    manifest.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return feature
+
+
+def build(tree, target, into, *, baseline=False):
     """The optimised `ttfb` benchmark of `tree`, copied to `into`."""
     command = ["cargo", "bench", "--locked", "-p", "peerdrop", "--bench", "ttfb", "--no-run", "--message-format=json"]
+    if baseline:
+        command.extend(["--features", mark_baseline((tree / BENCH).parents[1] / "Cargo.toml")])
     done = subprocess.run(
         command, cwd=tree, env=os.environ | {"CARGO_TARGET_DIR": str(target)}, capture_output=True, text=True
     )
@@ -252,7 +273,7 @@ def main():
             try:
                 # The base gets this checkout's benchmark, so both sides measure the same way.
                 shutil.copy(ROOT / BENCH, tree / BENCH)
-                baseline = build(tree, target, out / f"base{exe}")
+                baseline = build(tree, target, out / f"base{exe}", baseline=True)
             finally:
                 git("worktree", "remove", "--force", str(tree))
     print("running base, candidate, base again…", flush=True)

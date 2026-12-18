@@ -118,6 +118,30 @@ fn folder(at: &Path) -> Box<dyn Destination> {
 }
 
 #[tokio::test]
+async fn an_outbound_session_reuses_the_connection_without_opening_an_inbox() {
+    let there = Receiver::start(true).await;
+    let sender = node(None).await;
+    let link = there.link(Mode::Push, None).await;
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    let ours = session.keep_outbound().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let items = |name| from_paths(&[put(dir.path(), name, b"one")]).unwrap().items;
+    saved(send(&ours, items("first")).await);
+    until("the session on the other side", || {
+        there.host.sessions.lock().unwrap().len() == 1
+    })
+    .await;
+    let theirs = there.host.sessions.lock().unwrap().pop().unwrap();
+    let report = send(&theirs, items("uninvited")).await.unwrap();
+    assert_eq!(report.declined, Some(DeclineReason::Busy));
+    saved(send(&ours, items("second")).await);
+    assert_eq!(there.host.offers.lock().unwrap().len(), 2);
+    tokio::time::timeout(SOON, ours.end()).await.unwrap();
+    sender.close().await;
+    there.node.close().await;
+}
+
+#[tokio::test]
 async fn two_transfers_run_at_once_over_one_connection() {
     let two = Two::meet().await;
     let host = &two.there.host;
@@ -147,6 +171,30 @@ async fn two_transfers_run_at_once_over_one_connection() {
     }
     assert_eq!(offers[0].conn.stable_id(), offers[1].conn.stable_id());
     assert_ne!(offers[0].delivery_id, offers[1].delivery_id);
+    two.part().await;
+}
+
+#[tokio::test]
+async fn a_small_burst_from_a_pipe_arrives_before_the_producer_closes() {
+    let two = Two::meet().await;
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let stream = from_reader("live.log", Box::pin(reader));
+    let produce = async {
+        for n in 1..=2 {
+            writer.write_all(&[7; 1024]).await.unwrap();
+            // Only the 32 bytes that might be the trailer may be held back.
+            until("the current burst", || {
+                common::partials(&two.there.host.inbox)
+                    .iter()
+                    .any(|p| p.metadata().is_ok_and(|m| m.len() >= n * 1024 - 32))
+            })
+            .await;
+        }
+        drop(writer);
+    };
+    let (result, ()) = tokio::join!(send(&two.ours, vec![stream]), produce);
+    saved(result);
+    assert_eq!(two.there.files(), [("live.log".into(), vec![7; 2048])]);
     two.part().await;
 }
 

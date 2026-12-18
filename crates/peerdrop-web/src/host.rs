@@ -17,6 +17,14 @@ use crate::store::Shared;
 
 /// Which items the person wants. `None`: they said no.
 type Answer = Option<Option<Vec<String>>>;
+type Questions = Arc<Mutex<HashMap<u32, oneshot::Sender<Answer>>>>;
+type Running = Arc<Mutex<HashMap<String, Canceller>>>;
+
+// Delivery ids are chosen by the sender. A colon is never legal in one, so
+// even an incoming id equal to a local send id has a separate control.
+fn receiving(peer: &str, delivery: &str) -> String {
+    format!("in:{peer}:{delivery}")
+}
 
 pub struct WebHost {
     state: Arc<State>,
@@ -26,9 +34,9 @@ pub struct WebHost {
     open: bool,
     max_bytes: Option<u64>,
     tell: Tell,
-    questions: Mutex<HashMap<u32, oneshot::Sender<Answer>>>,
+    questions: Questions,
     next: AtomicU32,
-    running: Arc<Mutex<HashMap<String, Canceller>>>,
+    running: Running,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -51,7 +59,7 @@ impl WebHost {
             open,
             max_bytes,
             tell,
-            questions: Mutex::default(),
+            questions: Arc::default(),
             next: AtomicU32::default(),
             running: Arc::default(),
         }
@@ -71,8 +79,13 @@ impl WebHost {
         }
     }
 
-    pub fn running(&self, delivery: &str, canceller: Canceller) {
-        lock(&self.running).insert(delivery.to_owned(), canceller);
+    pub fn sending(&self, delivery: &str, canceller: Canceller) -> bool {
+        let mut running = lock(&self.running);
+        if !peerdrop::wire::valid_id(delivery) || running.contains_key(delivery) {
+            return false;
+        }
+        running.insert(delivery.to_owned(), canceller);
+        true
     }
 
     pub fn canceller(&self, delivery: &str) -> Option<Canceller> {
@@ -86,6 +99,10 @@ impl WebHost {
 
 /// Tells the page how far a transfer is.
 pub fn progress(tell: &Tell, delivery: &str) -> Events {
+    reporting(tell, delivery, None)
+}
+
+fn reporting(tell: &Tell, delivery: &str, receiving: Option<Receiving>) -> Events {
     let (tell, delivery) = (tell.clone(), delivery.to_owned());
     Events::new(move |event| {
         let mut said = match event {
@@ -98,6 +115,9 @@ pub fn progress(tell: &Tell, delivery: &str) -> Events {
             _ => return,
         };
         said["delivery"] = delivery.clone().into();
+        if let Some(active) = &receiving {
+            said["operation"] = active.operation.clone().into();
+        }
         tell.say("progress", said);
     })
 }
@@ -130,11 +150,22 @@ impl Host for WebHost {
         let shown = |i: &Item| i.path.as_deref().map(visible);
         let items = items.map(|i| json!({ "id": i.id, "path": shown(i), "size": i.size }));
         let delivery = offer.delivery_id.clone();
+        let operation = receiving(&offer.peer, &delivery);
+        // Install the guard before returning the future. A withdrawal can
+        // win the very first poll of the control stream.
+        let pending = Pending {
+            questions: self.questions.clone(),
+            question,
+            tell: self.tell.clone(),
+            operation: operation.clone(),
+            waiting: true,
+        };
         self.tell.say(
             "asked",
             json!({
                 "question": question,
                 "delivery": delivery,
+                "operation": operation,
                 "peer": offer.peer,
                 "fingerprint": offer.peer.parse().ok().as_ref().map(peerdrop::v2::fingerprint),
                 "sender": offer.sender,
@@ -143,19 +174,22 @@ impl Host for WebHost {
         );
         let canceller = Canceller::default();
         let to = self.store.clone();
-        let (cap, events) = (self.max_bytes, progress(&self.tell, &delivery));
+        let cap = self.max_bytes;
         let (running, tell) = (self.running.clone(), self.tell.clone());
         Box::pin(async move {
-            // Dropped with the offer, if the sender gives up.
-            let mut gone = Gone(Some((tell, question)));
             let wanted = answered.await.ok().flatten();
-            gone.0 = None;
+            pending.answered();
             let items = wanted.ok_or(DeclineReason::UserDeclined)?;
             let cancel = canceller.token();
-            lock(&running).insert(delivery.clone(), canceller);
+            lock(&running).insert(operation.clone(), canceller);
+            let active = Receiving {
+                operation,
+                running,
+                tell: tell.clone(),
+            };
             let mut accepted = Accepted::new(to.delivery(&offer.peer, &delivery, cap), cancel);
             accepted.items = items;
-            accepted.events = events;
+            accepted.events = reporting(&tell, &delivery, Some(active));
             Ok(accepted)
         })
     }
@@ -165,7 +199,8 @@ impl Host for WebHost {
     }
 
     fn received(&self, report: ReceiveReport) {
-        self.over(&report.delivery_id);
+        let operation = receiving(&report.peer, &report.delivery_id);
+        self.over(&operation);
         let items = report.items.iter().map(|item| {
             json!({ "path": item.path.as_deref().map(visible), "status": item.result.status, "reason": item.result.reason })
         });
@@ -173,6 +208,7 @@ impl Host for WebHost {
             "received",
             json!({
                 "delivery": report.delivery_id,
+                "operation": operation,
                 "items": items.collect::<Vec<_>>(),
                 "cancelled": report.cancelled,
                 "error": report.error.map(|e| e.to_string()),
@@ -181,13 +217,47 @@ impl Host for WebHost {
     }
 }
 
-/// Says that a question needs no answer any more.
-struct Gone(Option<(Tell, u32)>);
+struct Pending {
+    questions: Questions,
+    question: u32,
+    tell: Tell,
+    operation: String,
+    waiting: bool,
+}
 
-impl Drop for Gone {
+impl Pending {
+    fn answered(mut self) {
+        self.waiting = false;
+    }
+}
+
+impl Drop for Pending {
     fn drop(&mut self) {
-        if let Some((tell, question)) = self.0.take() {
-            tell.say("gone", json!({ "question": question }));
+        // A withdrawal can win even after a click sent the answer.
+        if self.waiting {
+            lock(&self.questions).remove(&self.question);
+            self.tell.say(
+                "gone",
+                json!({ "question": self.question, "operation": self.operation }),
+            );
+        }
+    }
+}
+
+/// Preparing storage or recording consent can fail before a receive starts.
+/// In that case there will be no receive report to release this control.
+struct Receiving {
+    operation: String,
+    running: Running,
+    tell: Tell,
+}
+
+impl Drop for Receiving {
+    fn drop(&mut self) {
+        let left = lock(&self.running).remove(&self.operation);
+        if left.is_some() {
+            self.tell
+                .say("interrupted", json!({ "operation": self.operation }));
         }
     }
 }

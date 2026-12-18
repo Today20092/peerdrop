@@ -154,7 +154,9 @@ impl Peer {
         let items = items.collect::<Result<Vec<_>, _>>()?;
         let paths: Vec<_> = items.iter().filter_map(|o| o.item.path.clone()).collect();
         let canceller = Canceller::default();
-        self.host.running(&delivery, canceller.clone());
+        if !self.host.sending(&delivery, canceller.clone()) {
+            return Err(JsError::new("invalid or active delivery id"));
+        }
         let (endpoint, host, tell) = (self.endpoint.clone(), self.host.clone(), self.tell.clone());
         n0_future::task::spawn(async move {
             let sending = async {
@@ -209,7 +211,8 @@ impl Peer {
         Ok(())
     }
 
-    /// The person stops a transfer, or only the items `ids`.
+    /// Stop a transfer or only the items `ids`. Pass the `operation` of an
+    /// incoming offer, or the delivery id of an outgoing transfer.
     pub fn cancel(&self, delivery: &str, ids: Option<Vec<String>>) {
         if let Some(canceller) = self.host.canceller(delivery) {
             match ids {

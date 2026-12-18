@@ -212,7 +212,16 @@ def add_digests(items, sources):
     for item in items:
         if item["kind"] == "file" and item.get("size", bao.MOST + 1) <= bao.MOST:
             with sources[item["id"]]() as f:
-                item["blake3"] = blake3(f.read()).hexdigest()
+                digest = blake3()
+                remaining = item["size"]
+                while data := f.read(min(rules.CHUNK, remaining + 1)):
+                    remaining -= len(data)
+                    if remaining < 0:
+                        raise OSError("the file grew")
+                    digest.update(data)
+                if remaining:
+                    raise OSError("the file got shorter")
+                item["blake3"] = digest.hexdigest()
 
 
 class Sending:
@@ -636,19 +645,12 @@ class Sending:
             await stream.write_all(header.encode())
             try:
                 outboard = await self._outboard(item)
-                with await in_thread(self.sources[item["id"]]) as f:
+                with await asyncio.to_thread(self.sources[item["id"]]) as f:
                     walk = bao.Walk(bytes.fromhex(item["blake3"]), item["size"], range_)
-                    while part := walk.next():
+                    while walk.next():
                         if self.skips.halt_of(item["id"]):
                             raise OSError("it was stopped")
-                        kind, at, length = part
-                        if kind == "pair":
-                            data = outboard[at : at + length]
-                        else:
-                            f.seek(at)
-                            data = f.read(length)
-                        if not await in_thread(walk.take, data):
-                            raise OSError("the file changed")
+                        data = await asyncio.to_thread(checked_group, walk, outboard, f)
                         await stream.write_all(data)
                         self.moved += 1
                     self._sent_groups(item, range_)
@@ -672,18 +674,19 @@ class Sending:
             try:
                 if self.skips.halt_of(item["id"]):
                     raise OSError("it was stopped")
-                source = await in_thread(self.sources[item["id"]])
+                run = asyncio.to_thread if item.get("seekable", True) else in_thread
+                source = await run(self.sources[item["id"]])
 
                 def hashed(n):
                     self.board.hashed(item["id"], item["size"], n)
 
-                if offset and not await in_thread(starts_with, source, offset, want["prefix_blake3"], hasher, hashed):
+                if offset and not await run(starts_with, source, offset, want["prefix_blake3"], hasher, hashed):
                     offset, hasher = 0, blake3()
                     source.seek(0)
                 left = item["size"] - offset if "size" in item else None
                 # Its start tells whether it shrinks, and is sent first (§11.6).
-                if left is not None and self.negotiated.has(capability.X_COMPRESS_ZSTD):
-                    first = await in_thread(source.read, packed.SAMPLE)
+                if left and self.negotiated.has(capability.X_COMPRESS_ZSTD) and packed.sample_name(item["path"]):
+                    first = await run(source.read, min(left, packed.SAMPLE))
                     pack = packed.Pack(left) if packed.worth_packing(item["path"], first) else None
             except OSError as e:
                 offset, failed = 0, e
@@ -697,7 +700,7 @@ class Sending:
                 if failed:
                     raise failed
                 who, digest = await race(
-                    sent=self._send_body(stream, source, hasher, left, first, pack),
+                    sent=self._send_body(stream, source, hasher, left, first, pack, run),
                     skipped=self.skips.until(lambda: self.skips.halt_of(item["id"])),
                 )
                 if who == "skipped":
@@ -722,11 +725,14 @@ class Sending:
             if source and item.get("seekable", True):
                 source.close()
 
-    async def _send_body(self, stream, source, hasher, size, first=b"", pack=None) -> bytes:
+    async def _send_body(self, stream, source, hasher, size, first, pack, run) -> bytes:
         """`first`: the start of the file, read already. With `pack`, one zstd frame of the file
         goes in place of its bytes (§11.6)."""
+        # A buffered pipe's read(n) may wait for all n bytes. A producer
+        # can be waiting for the receiver before it writes another burst.
+        read = getattr(source, "read1", source.read) if size is None else source.read
         sent = 0
-        while data := first or await in_thread(source.read, rules.CHUNK):
+        while data := first or await run(read, rules.CHUNK):
             first = b""
             sent += len(data)
             if size is not None and sent > size:
@@ -770,6 +776,24 @@ def starts_with(source, length, digest, hasher, hashed) -> bool:
         length -= len(data)
         hashed(total - length)
     return not length and hasher.hexdigest() == digest
+
+
+def checked_group(walk, outboard, source) -> bytes:
+    """One verified group and the pairs in front of it, in a single write (§7.5)."""
+    pieces = []
+    while part := walk.next():
+        kind, at, length = part
+        if kind == "pair":
+            data = outboard[at : at + length]
+        else:
+            source.seek(at)
+            data = source.read(length)
+        if not walk.take(data):
+            raise OSError("the file changed")
+        pieces.append(data)
+        if kind == "group":
+            break
+    return b"".join(pieces)
 
 
 def in_thread(work, *args) -> asyncio.Future:

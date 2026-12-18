@@ -110,6 +110,13 @@ impl Board {
     fn put(&self, id: &str, phase: Phase, bytes_done: u64, bytes_verified: Option<u64>) {
         let mut news = lock(&self.0);
         news.changes += 1;
+        // Most reads update a file already waiting for the next report.
+        if let Some(item) = news.changed.get_mut(id) {
+            item.phase = phase;
+            item.bytes_done = bytes_done;
+            item.bytes_verified = bytes_verified;
+            return;
+        }
         let item = ProgressItem {
             id: id.to_owned(),
             phase,

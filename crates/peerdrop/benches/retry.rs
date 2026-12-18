@@ -13,8 +13,9 @@
 //! ```
 //!
 //! Loopback on one PC, with the files in the system's cache: the time to read
-//! a disk is not in it. `prep_read_bytes` is exact: a digest that is made reads
-//! its whole file once.
+//! a disk is not in it. `prep_read_bytes` counts bytes in completed digests.
+//! `--after-check` compares two uses of the same delivery status after a
+//! 99% cut, on the same connection as the retry.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
 use std::path::{Path, PathBuf};
@@ -30,8 +31,8 @@ use peerdrop::state::{Files, State};
 use peerdrop::v2::{self, Outboards, PauseReason};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
-    Accepted, Cancel, Canceller, Event, Events, Folder, FolderOptions, Host, Incoming, Node,
-    NodeOptions, ReceiveReport, SendOptions, Source, SourceReader,
+    Accepted, Answer, Cancel, Canceller, Event, Events, Folder, FolderOptions, Host, Incoming,
+    Node, NodeOptions, ReceiveReport, SendOptions, Source, SourceReader,
 };
 use tokio::io::{AsyncRead, ReadBuf};
 
@@ -112,6 +113,7 @@ enum Prep {
     Cold,
     Warm,
     Budget(Duration),
+    AfterCheck(Duration, bool),
 }
 
 impl Prep {
@@ -121,6 +123,8 @@ impl Prep {
             Self::Cold => "cold",
             Self::Warm => "warm",
             Self::Budget(_) => "budget",
+            Self::AfterCheck(_, false) => "all_trees",
+            Self::AfterCheck(_, true) => "unfinished_first",
         }
     }
 }
@@ -190,19 +194,25 @@ struct Run {
     prep_read_bytes: u64,
     resumed_bytes: u64,
     udp_sent_bytes: u64,
+    saved_before: usize,
+    trees: usize,
 }
 
 async fn send(
     from: &Node,
     link: &Link,
+    session: Option<v2::Session>,
     items: Vec<peerdrop::Outgoing>,
     canceller: &Canceller,
     events: Events,
 ) -> peerdrop::SendReport {
-    let session = from
-        .connect_v2(link, Duration::from_secs(30), None)
-        .await
-        .unwrap();
+    let session = match session {
+        Some(ready) => ready,
+        None => from
+            .connect_v2(link, Duration::from_secs(30), None)
+            .await
+            .unwrap(),
+    };
     let options = SendOptions {
         delivery_id: Some("d".into()),
         cancel: canceller.token(),
@@ -262,7 +272,7 @@ async fn retry(work: &Path, shape: &Shape, cut: u64, prep: Prep) -> Run {
         canceller.pause(PauseReason::UserPaused);
     };
     let (first, ()) = tokio::join!(
-        send(&from, &link, first, &canceller, Events::default()),
+        send(&from, &link, None, first, &canceller, Events::default()),
         pausing
     );
     assert!(!first.arrived(), "the cut came too late");
@@ -272,33 +282,44 @@ async fn retry(work: &Path, shape: &Shape, cut: u64, prep: Prep) -> Run {
         outboards.digest_until(&mut items, far, || false).await;
     }
 
-    let made = |cache: &Path| -> u64 {
-        let all = std::fs::read_dir(cache).unwrap().flatten();
-        all.filter(|e| e.file_name() != ".writer")
-            .map(|e| e.metadata().unwrap().len())
-            .sum()
-    };
-    let before = made(&cache);
     let wire = sent(&from) + sent(&to);
     let start = Instant::now();
     let mut items = offer();
+    let mut session = None;
+    let mut saved = std::collections::HashSet::new();
+    let mut saved_before = 0;
     let budget = match prep {
         Prep::Prefix => None,
         Prep::Cold | Prep::Warm => Some(Duration::from_secs(3600)),
         Prep::Budget(within) => Some(within),
+        Prep::AfterCheck(within, prioritize) => {
+            let mut connected = from
+                .connect_v2(&link, Duration::from_secs(30), None)
+                .await
+                .unwrap();
+            let Answer::Ended(results) = connected.check("d").await.unwrap() else {
+                panic!("missing delivery status")
+            };
+            for result in results.into_iter().filter(|item| item.arrived()) {
+                saved_before += 1;
+                if prioritize {
+                    saved.insert(result.id);
+                }
+            }
+            session = Some(connected);
+            Some(within)
+        }
     };
     if let Some(within) = budget {
         let until = tokio::time::Instant::now() + within;
-        outboards.digest_until(&mut items, until, || false).await;
+        outboards
+            .digest_retry_until(&mut items, &saved, until, || false)
+            .await;
     }
     let prep_time = start.elapsed();
-    // Each outboard that was made read its whole file.
-    let read: u64 = if made(&cache) > before {
-        let sizes = items.iter().filter(|i| i.item.blake3.is_some());
-        sizes.filter_map(|i| i.item.size).sum()
-    } else {
-        0
-    };
+    // Even a warm tree needs a fresh root before it can be offered.
+    let sizes = items.iter().filter(|i| i.item.blake3.is_some());
+    let read = sizes.filter_map(|i| i.item.size).sum();
     let first_progress = Arc::new(Mutex::new(None));
     let resumed = Arc::new(AtomicU64::new(0));
     let events = Events::new({
@@ -312,7 +333,7 @@ async fn retry(work: &Path, shape: &Shape, cut: u64, prep: Prep) -> Run {
             _ => {}
         }
     });
-    let report = send(&from, &link, items, &Canceller::default(), events).await;
+    let report = send(&from, &link, session, items, &Canceller::default(), events).await;
     let total = start.elapsed();
     assert!(report.arrived(), "{report:?}");
     let inbox = work.join("receiver/inbox");
@@ -328,6 +349,12 @@ async fn retry(work: &Path, shape: &Shape, cut: u64, prep: Prep) -> Run {
         prep_read_bytes: read,
         resumed_bytes: resumed.load(Relaxed),
         udp_sent_bytes: sent(&from) + sent(&to) - wire,
+        saved_before,
+        trees: std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name() != ".writer")
+            .count(),
     };
     serving.abort();
     to.close().await;
@@ -366,6 +393,30 @@ async fn main() {
     let mib = arg(&args, "--mib").unwrap_or(if bench { 1024 } else { 4 });
     let budget = Duration::from_millis(arg(&args, "--budget-ms").unwrap_or(2000) as u64);
     let work = tempfile::tempdir().unwrap();
+    if args.iter().any(|arg| arg == "--after-check") {
+        let base = work.path().join("many");
+        let files = Shape {
+            offer: vec![base.join("files")],
+            files: write(&base.join("files"), mib, MIB),
+            base,
+        };
+        for round in 0..arg(&args, "--rounds").unwrap_or(3) {
+            for turn in 0..2 {
+                let prep = Prep::AfterCheck(budget, (round + turn) % 2 == 1);
+                let run = retry(work.path(), &files, 99, prep).await;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "round": round, "prep": prep.label(), "mib": mib, "cut": 99,
+                        "saved_before": run.saved_before, "trees": run.trees,
+                        "prep_ms": run.prep.as_millis(), "total_ms": run.total.as_millis(),
+                        "prep_read_bytes": run.prep_read_bytes, "udp_sent_bytes": run.udp_sent_bytes,
+                    })
+                );
+            }
+        }
+        return;
+    }
     cache(work.path(), photos).await;
     std::fs::remove_dir_all(work.path().join("photos")).unwrap();
 

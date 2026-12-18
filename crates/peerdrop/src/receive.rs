@@ -14,7 +14,7 @@ use crate::control::{
     ActivePath, Cancel, Canceller, Control, Count, Error, Event, Events, LAST_WORD, Meter,
 };
 use crate::delivery::{Intent, Intents, Journal};
-use crate::parts::Opened;
+use crate::parts::{Opened, PartWriter};
 use crate::path;
 use crate::send::SourceReader;
 use crate::state::lock;
@@ -453,13 +453,13 @@ async fn receive_file(
         Err(reason) => return Some(ItemResult::failed(&id, reason)),
     };
     meter.resumed(header.offset);
-    let hasher = if header.offset == plan.offset {
+    let mut hasher = if header.offset == plan.offset {
         plan.hasher
     } else {
         blake3::Hasher::new()
     };
     let moved = |len| meter.add(len);
-    let body = Body::new(&mut *writer, hasher, header.body_len, &moved);
+    let body = Body::new(&mut *writer, &mut hasher, header.body_len, &moved);
     let read = tokio::select! {
         biased;
         () = stop.cancelled() => Err(Cut::Stopped),
@@ -533,14 +533,18 @@ pub(crate) enum Cut {
     Storage(FailReason),
 }
 
+/// Both ways compute the same BLAKE3 digest. A v2 receiver that records
+/// hash pairs already computes the root and need not hash the bytes again.
+enum Output<'a> {
+    Stream(&'a mut dyn ItemWriter, &'a mut blake3::Hasher),
+    Record(&'a dyn PartWriter, crate::v2::tree::Builder),
+}
+
 /// A file's bytes between the header and the stream's end.
 pub(crate) struct Body<'a> {
-    writer: &'a mut dyn ItemWriter,
-    hasher: blake3::Hasher,
+    output: Output<'a>,
     expected: Option<u64>,
     written: u64,
-    /// The last bytes read: the trailer, if the stream ends here (§3.3).
-    tail: BytesMut,
     /// Hears the length of each part that was written.
     moved: Count<'a>,
     /// Of a packed stream (v2 §11.6).
@@ -551,16 +555,25 @@ impl<'a> Body<'a> {
     /// `hasher` knows what the file already holds; `expected` more bytes come.
     pub(crate) fn new(
         writer: &'a mut dyn ItemWriter,
-        hasher: blake3::Hasher,
+        hasher: &'a mut blake3::Hasher,
         expected: Option<u64>,
         moved: Count<'a>,
     ) -> Self {
+        Self::with_output(Output::Stream(writer, hasher), expected, moved)
+    }
+
+    /// A whole file from byte zero, in mode 0. The pairs let a later attempt
+    /// check the parts independently if this stream breaks off.
+    pub(crate) fn recording(file: &'a dyn PartWriter, size: u64, moved: Count<'a>) -> Self {
+        let output = Output::Record(file, crate::v2::tree::Builder::new(size));
+        Self::with_output(output, Some(size), moved)
+    }
+
+    fn with_output(output: Output<'a>, expected: Option<u64>, moved: Count<'a>) -> Self {
         Self {
-            writer,
-            hasher,
+            output,
             expected,
             written: 0,
-            tail: BytesMut::new(),
             moved,
             unpack: None,
         }
@@ -579,36 +592,60 @@ impl<'a> Body<'a> {
         stream: &mut RecvStream,
         first: Bytes,
     ) -> Result<blake3::Hash, Cut> {
-        self.take(&first).await?;
-        // `read_chunk` gives one packet at a time, and a write can cost a call
-        // into Java or JavaScript. This gives all that has arrived.
-        // Keep reading through FIN even if the first packet held all the bytes.
-        // A small known body needs only its payload and digest, not a full chunk.
+        // Read straight into the buffer handed to the writer. Keep the last
+        // 32 bytes until FIN, even for a known size (§3.3). The stream may
+        // deliver many packets in one read, saving a call per packet into
+        // storage, Java or JavaScript.
         let capacity = self.expected.map_or(crate::send::CHUNK, |n| {
             n.saturating_add(TRAILER as u64)
                 .min(crate::send::CHUNK as u64) as usize
         });
-        let mut buf = vec![0; capacity];
-        while let Some(len) = stream.read(&mut buf).await.map_err(|_| Cut::Short)? {
-            self.take(&buf[..len]).await?;
+        let mut buf = BytesMut::with_capacity(capacity + TRAILER);
+        buf.extend_from_slice(&first);
+        // A header read can leave a few bytes of a packet here. Include
+        // the rest in the first write when it is already queued. A slow
+        // producer must still see progress before its next write.
+        let ended = if buf.len() > TRAILER && buf.len() < buf.capacity() {
+            n0_future::future::poll_once(stream.read_buf(&mut buf))
+                .await
+                .transpose()
+                .map_err(|_| Cut::Short)?
+                == Some(0)
+        } else {
+            false
+        };
+        loop {
+            if buf.len() > TRAILER {
+                let body = buf.split_to(buf.len() - TRAILER).freeze();
+                self.take(body).await?;
+            }
+            if ended {
+                break;
+            }
+            if buf.capacity() - buf.len() < capacity.min(16 * 1024) {
+                buf.reserve(capacity);
+            }
+            if stream.read_buf(&mut buf).await.map_err(|_| Cut::Short)? == 0 {
+                break;
+            }
         }
         let whole = self.expected.is_none_or(|len| len == self.written);
         let ended = self.unpack.as_ref().is_none_or(crate::v2::Unpack::done);
-        if self.tail.len() != TRAILER || !whole || !ended {
+        if buf.len() != TRAILER || !whole || !ended {
             return Err(Cut::Short);
         }
-        let digest = self.hasher.finalize();
-        if digest.as_bytes()[..] != self.tail[..] {
+        let digest = match self.output {
+            Output::Stream(_, hasher) => hasher.finalize(),
+            Output::Record(_, tree) => tree.finish().ok_or(Cut::Short)?,
+        };
+        if digest.as_bytes()[..] != buf[..] {
             return Err(Cut::Damaged);
         }
         Ok(digest)
     }
 
-    /// Passes on all but the last 32 bytes seen so far.
-    async fn take(&mut self, chunk: &[u8]) -> Result<(), Cut> {
-        self.tail.extend_from_slice(chunk);
-        let over = self.tail.len().saturating_sub(TRAILER);
-        let held = self.tail.split_to(over).freeze();
+    /// Passes on a piece of the body, without the possible trailer.
+    async fn take(&mut self, held: Bytes) -> Result<(), Cut> {
         let Some(mut unpack) = self.unpack.take() else {
             return self.write(held).await;
         };
@@ -627,7 +664,8 @@ impl<'a> Body<'a> {
             return Ok(());
         }
         let len = bytes.len() as u64;
-        self.written += len;
+        let at = self.written;
+        self.written = at.checked_add(len).ok_or(Cut::TooMuch)?;
         // Checked before a byte over the agreed size is written (§3.6).
         if self
             .expected
@@ -635,8 +673,21 @@ impl<'a> Body<'a> {
         {
             return Err(Cut::TooMuch);
         }
-        self.hasher.update(&bytes);
-        self.writer.write(bytes).await.map_err(Cut::Storage)?;
+        let writing = match &mut self.output {
+            Output::Stream(writer, hasher) => {
+                hasher.update(&bytes);
+                writer.write(bytes)
+            }
+            Output::Record(file, tree) => {
+                let mut pairs = Vec::new();
+                tree.push(&bytes, &mut pairs).map_err(|_| Cut::TooMuch)?;
+                // In disk order, so adjacent pairs go in one write. Keep
+                // them with their bytes even if the process dies mid-file.
+                pairs.sort_unstable_by_key(|p| p.0);
+                file.write(at, bytes, pairs)
+            }
+        };
+        writing.await.map_err(Cut::Storage)?;
         (self.moved)(len);
         Ok(())
     }

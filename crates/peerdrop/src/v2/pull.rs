@@ -72,7 +72,7 @@ impl Session {
         choose: impl FnOnce(Incoming) -> BoxFuture<Chosen> + Send + 'static,
     ) -> Result<ReceiveReport, Error> {
         if self.hub.persistent() {
-            let session = self.keep_for_one();
+            let session = self.keep_outbound()?;
             let report = session.fetch(state, token, options, choose).await;
             session.end().await;
             return report;

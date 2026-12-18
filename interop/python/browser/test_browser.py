@@ -1,5 +1,5 @@
 """The web page in real browsers: what it keeps, what it does after a reload, and how it hands a file
-to the downloads. The other side is the script of the kit.
+to the downloads. The other side is the script of the kit or a second browser.
 
     PEERDROP_WEB=<folder of the page> PEERDROP_WEB_TOOL=<the example `web`> uv run pytest browser -n 2
 
@@ -151,6 +151,45 @@ async def reload(peer):
 
 
 @browsers()
+def test_peers_sending_the_same_delivery_have_separate_controls(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            # The first letter selects a fresh authenticated endpoint.
+            for on in ("a", "b"):
+                await sender.hello(on)
+                accepted = await sender.asks(file(f"{on}.txt"), on=on, delivery_id="same")
+                assert accepted["type"] == "accept", accepted
+            buttons = peer.page.locator("#running").get_by_role("button", name="Cancel")
+            await expect(buttons).to_have_count(2)
+            # The newest row is first. Stop only a, then let b finish.
+            await buttons.last.click()
+            await peer.until(lambda e: e["event"] == "received" and e["cancelled"])
+            await expect(buttons).to_have_count(1)
+            await sender.play(stream(on="b"), hear("complete", on="b", items=[{"id": "1", "status": "saved"}]))
+            await expect(buttons).to_have_count(0)
+            assert await peer.files() == {"b.txt": b"hello"}
+
+    asyncio.run(go())
+
+
+@browsers()
+def test_a_withdrawn_question_cannot_be_answered_later(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            await sender.hello()
+            await sender.play(offer(file()))
+            asked = await peer.until(lambda e: e["event"] == "asked")
+            await sender.play(say("cancel", transfer_id=TRANSFER))
+            await peer.until(lambda e: e["event"] == "gone" and e["question"] == asked["question"])
+            await expect(peer.page.locator("#questions li")).to_have_count(0)
+            await peer.call("answer", question=asked["question"], accept=True)
+            await expect(peer.page.locator("#running button")).to_have_count(0)
+
+    asyncio.run(go())
+
+
+@browsers()
 def test_after_a_reload_only_what_is_missing_or_damaged_comes_again(kind, site, relay, tmp_path):
     async def go():
         async with opened(kind, site, relay, tmp_path) as (peer, sender):
@@ -241,6 +280,7 @@ def test_a_resume_needs_room_only_for_what_is_missing_and_none_is_promised_twice
             await sender.hello("a4")
             declined = await sender.asks(other, on="a4", t="t4", delivery_id="d4")
             assert declined["type"] == "decline" and declined["reason"] == "storage_full", declined
+            await expect(peer.page.locator("#running button")).to_have_count(1)
 
     asyncio.run(go())
 
@@ -322,12 +362,34 @@ def test_browser_name_collisions(kind, site, relay, tmp_path):
             for old, incoming, expected in cases:
                 result = await peer.page.evaluate(
                     """async ([old, incoming]) => {
-                        const {freePath} = await import("./opfs.js");
-                        return freePath(incoming, [{path: old}]);
+                        const {Paths} = await import("./opfs.js");
+                        const paths = new Paths();
+                        paths.add({path: old});
+                        return paths.free(incoming);
                     }""",
                     [old, incoming],
                 )
                 assert result == expected
+            result = await peer.page.evaluate(
+                """async () => {
+                    const {Paths} = await import("./opfs.js");
+                    const paths = new Paths();
+                    const parent = {path: "a", folder: true};
+                    const child = {path: "A/b"};
+                    paths.add(parent);
+                    paths.add(child);
+                    paths.remove(parent);
+                    const taken = paths.free("a");
+                    paths.remove(child);
+                    const free = paths.free("a");
+                    for (let i = 0; i < 2000; i++) paths.add({path: paths.free("a.txt")});
+                    const next = paths.free("a.txt");
+                    const afterFailure = paths.free("a.txt");
+                    paths.remove({path: "a (3).txt"});
+                    return [taken, free, next, afterFailure, paths.free("a.txt")];
+                }"""
+            )
+            assert result == ["a (2)", "a", "a (2001).txt", "a (2001).txt", "a (3).txt"]
 
     asyncio.run(go())
 
@@ -637,6 +699,49 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
     asyncio.run(go())
 
 
+@browsers()
+def test_two_browser_profiles_exchange_a_file_in_both_directions(kind, site, relay, tmp_path):
+    """The real page at both ends, with separate identities and only the test relay."""
+
+    async def send(source, destination, path):
+        link = links.write(rules.Link(destination.id, "push", [], [], None))
+        page = source.page
+        await page.get_by_label("Files", exact=True).set_input_files(path)
+        await page.get_by_label("Link of the receiver").fill(link)
+        await page.get_by_role("button", name="Send").click()
+        asked = await destination.until(lambda e: e["event"] == "asked")
+        assert asked["peer"] == source.id
+        if destination.ready["durable"]:
+            await destination.answer(asked["question"])
+            status = "saved"
+        else:
+            async with destination.page.expect_download() as coming:
+                await destination.answer(asked["question"])
+            download = await coming.value
+            assert Path(await download.path()).read_bytes() == path.read_bytes()
+            status = "received"
+        result = await destination.until(lambda e: e["event"] == "received")
+        receipt = await source.until(lambda e: e["event"] == "ended")
+        assert receipt["delivery"] == result["delivery"]
+        assert receipt["items"] == [{"path": path.name, "end": status}]
+        assert [item["status"] for item in result["items"]] == [status]
+        if status == "saved":
+            assert await destination.files() == {path.name: path.read_bytes()}
+
+    async def go():
+        async with (
+            opened(kind, site, relay, tmp_path / "first") as (first, _),
+            opened("chromium", site, relay, tmp_path / "second") as (second, _),
+        ):
+            assert first.id != second.id
+            path = tmp_path / "round trip – 1.bin"
+            path.write_bytes(os.urandom(MIB + 17))
+            await send(first, second, path)
+            await send(second, first, path)
+
+    asyncio.run(go())
+
+
 # --- Connections ---
 
 
@@ -768,7 +873,11 @@ def test_settings_in_the_address_work_only_in_test_mode(kind, site, tmp_path):
 @pytest.mark.parametrize("storage", ("durable", "handed_off"))
 def test_the_kit_finds_nothing_wrong(storage, site, relay):
     """A few of its checks. `kit.py --role browser-peer` runs them all, in half an hour."""
-    only = BROWSER[f"browser-{storage}"][1]  # the same as the published reports
+    only = BROWSER[f"browser-{storage}"][1]
+    if storage == "durable":
+        # Exercise incoming controls through the adapter as well as the
+        # scenarios in the published sample. Each needs the local operation.
+        only = [*only, "scenario.a_receiver_cancels", "scenario.a_receiver_pauses_one"]
     here = Path(__file__).resolve().parents[1]
     adapter = ["python", here / "adapters/browser_peer.py", site, *(["--downloads"] if storage == "handed_off" else [])]
     command = [sys.executable, here / "kit.py", "--role", "browser-peer", "--relay", relay, "--jobs", "1"]

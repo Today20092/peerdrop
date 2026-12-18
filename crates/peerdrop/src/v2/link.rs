@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use iroh::{RelayUrl, TransportAddr};
 
-use super::route::{Ours, Permissions, Services};
+use super::route::{Direct, Ours, Permissions, Services};
 use crate::link::{BadLink, Link, Mode, SCHEME, decode, encode_but};
 
 const VERSION: &str = "v2";
@@ -166,8 +166,10 @@ pub(crate) fn allowed_by(link: &Link, routes: Permissions, ours: &Ours) -> Link 
     });
     // Loopback is local on every host (§9.1), even where interfaces cannot
     // be enumerated. This filters hints only, never live transport paths.
-    link.addrs
-        .retain(|addr| addr.ip().is_loopback() || on(TransportAddr::Ip(*addr)));
+    if routes.direct_paths == Direct::Lan {
+        link.addrs
+            .retain(|addr| addr.ip().is_loopback() || on(TransportAddr::Ip(*addr)));
+    }
     // The system's DNS is on nobody's list of private lookup services.
     let names = match routes.public_lookup {
         Services::All => true,

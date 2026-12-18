@@ -60,7 +60,6 @@ impl Serving<'_> {
         // Strangers can't push it out.
         self.slot.keep();
         texts_as_files(&mut outgoing);
-        let mut items: Vec<wire::Item> = outgoing.iter().map(|o| o.item.clone()).collect();
         let state = self.host.state().clone();
         let scope = token.map(|t| t.grant.digest());
         // The delivery asked for goes on if it was this peer's, of this share,
@@ -70,15 +69,22 @@ impl Serving<'_> {
             None => None,
         };
         let known = known.filter(|known| {
-            let same = known.ends().count() == items.len() && known.matches(&items);
-            same && known.scope == scope
+            known.scope == scope
+                && known.ends().count() == outgoing.len()
+                && known.matches(outgoing.iter().map(|o| &o.item))
         });
-        let retry = known.is_some();
-        if retry {
+        if known.is_some() {
             // The receiver may then fetch only what it lacks (§7.4).
             outgoing = self.host.digest(outgoing).await;
-            items = outgoing.iter().map(|o| o.item.clone()).collect();
+        } else if negotiated.has(capability::BAO_RANGES) {
+            outgoing = self.host.digest_first_offer(outgoing).await;
         }
+        let items: Vec<wire::Item> = outgoing.iter().map(|o| o.item.clone()).collect();
+        // The host may only just have learned these digests. An edit that
+        // preserves size and time still needs a fresh delivery (§6.9, §9.4).
+        let known = known
+            .filter(|record| record.matches(items.iter().filter(|item| item.blake3.is_some())));
+        let retry = known.is_some();
         let offered = items.iter().map(Item::try_from).collect::<Result<_, _>>();
         let mut offer = Offer::new(id.clone(), None, offered.unwrap_or_default());
         if !offer.valid() || offer.contradicts_itself() {

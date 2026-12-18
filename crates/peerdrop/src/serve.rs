@@ -1,7 +1,7 @@
 //! The side that was connected to (spec §2.3, §3.2, §3.4, §3.7): greets,
 //! checks proofs, and runs whichever transfer the other peer starts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -135,6 +135,15 @@ pub struct Accepted {
 }
 
 impl Accepted {
+    /// Keep the offer's order even if a host returns the selection in a
+    /// different order. Paged offers may have hundreds of thousands of ids.
+    pub(crate) fn select(&self, take: &mut Vec<Item>) {
+        if let Some(wanted) = &self.items {
+            let selected: HashSet<_> = wanted.iter().collect();
+            take.retain(|item| selected.contains(&item.id));
+        }
+    }
+
     /// Takes every item into `destination`, with no events. Set `items` or
     /// `events` after, as needed.
     pub fn new(destination: Box<dyn Destination>, cancel: Cancel) -> Self {
@@ -294,9 +303,16 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(DeclineReason::Unauthorized) })
     }
 
-    /// Gives the files of a share their `blake3`, for the next attempt at a
-    /// delivery that did not bring everything (v2 §7.4): the receiver then asks
-    /// only for what it lacks. Without it, they go whole.
+    /// Optionally add digests before a first v2 share offer when both peers
+    /// support ranges. This can delay the offer but lets a receiver that
+    /// opted into reuse request changed parts of a previous copy (§9.6).
+    /// By default the files go straight to the offer.
+    fn digest_first_offer(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
+        Box::pin(async { items })
+    }
+
+    /// Gives the files of a share their `blake3` on a retry. The receiver
+    /// can then ask only for what it lacks (§7.4).
     fn digest(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
         Box::pin(async { items })
     }
@@ -874,9 +890,7 @@ impl Serving<'_> {
             Asked::Withdrawn => return Ok(Ok(())),
         };
         drop(question);
-        if let Some(wanted) = &accepted.items {
-            take.retain(|i| wanted.contains(&i.id));
-        }
+        accepted.select(&mut take);
         if take.is_empty() {
             return Ok(Err(DeclineReason::UserDeclined));
         }

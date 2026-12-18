@@ -147,6 +147,9 @@ impl Walk {
     /// it. If they differ, the walk stays where it is.
     pub fn take(&mut self, bytes: &[u8]) -> Result<(), Differs> {
         let node = *self.stack.last().ok_or(Differs)?;
+        if self.next().is_none_or(|part| part.len() != bytes.len()) {
+            return Err(Differs);
+        }
         let root = node.groups == groups(self.size);
         if node.groups == 1 {
             let same = hash_group(node.start, bytes, root) == node.hash;
@@ -247,8 +250,10 @@ impl Builder {
             }
             self.rest.extend_from_slice(now);
             if self.rest.len() == len {
-                let group = std::mem::take(&mut self.rest);
+                let mut group = std::mem::take(&mut self.rest);
                 self.group(&group, pairs);
+                group.clear();
+                self.rest = group;
             }
         }
         Ok(())

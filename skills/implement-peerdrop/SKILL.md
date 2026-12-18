@@ -109,8 +109,12 @@ A capability takes effect only if both peers announce it in `hello` (§4.3). Ann
 | Very many files | `paged_manifest` | §6.5 |
 | To repair a large file in places | `bao_ranges` | §7.4, §7.5 |
 | Several transfers over one connection | `multi_transfer` | §4.2 |
+| To reuse a prior copy from this peer with the receiver's permission | existing prefix or `bao_ranges` checks, scoped to the authenticated peer and destination | §9.6 |
+| Fewer bytes for compressible files, with both peers opting in | experimental `x-compress-zstd` for whole files | §11.6 |
 | To find peers on the network | no capability: `_peerdrop._udp` over mDNS | §10.2 |
 | To stay on one network, or off public relays | no capability: a route policy | §5 |
+
+For a Rust client without an inbox, check `v2::capability::MULTI_TRANSFER` on the negotiated session, then call `keep_outbound()` to reuse it. Otherwise send or fetch one job per connection. Test both branches. A browser using this project's WebAssembly transport needs a relay. Refuse a direct-only request there. See `docs/bindings.md` for platform choices.
 
 §11 holds experiments, such as spoken codes and pairing. They are outside v2.0 and nobody outside the project has reviewed their cryptography: leave them off unless the user asks for one by name.
 

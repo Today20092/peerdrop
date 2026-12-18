@@ -1,21 +1,17 @@
 //! Ranges between a stream and a file (§7.5): one is sent, one is taken, and
 //! what is on disk is checked. Each holds at most a few hundred KiB.
 
-use std::sync::Arc;
-
 use bytes::{Bytes, BytesMut};
 use iroh::endpoint::SendStream;
-use n0_future::boxed::BoxFuture;
+use tokio::io::AsyncReadExt;
 
 use super::ranges::{GROUP, GroupRange};
 use super::streams::Arrived;
-use super::tree::{Builder, PAIR, Part, Walk, finish, outboard_len, subtree};
+use super::tree::{PAIR, Part, Walk, finish, outboard_len, subtree};
 use crate::control::{Cancel, Meter};
-use crate::delivery::Intent;
 use crate::parts::{PartReader, PartWriter, Stored};
-use crate::receive::ItemWriter;
 use crate::send::{CHUNK, NotSent};
-use crate::wire::{FailReason, ItemResult};
+use crate::wire::FailReason;
 
 /// How much of an outboard is read at once: the pairs of 1 MiB.
 const PAGE: usize = 4096;
@@ -126,8 +122,8 @@ pub(super) const PROBES: u8 = 6;
 /// With `reuse`, the bytes here may be those of an older file. Where a pair is
 /// missing, the bytes below it count if they hash to what the pair above says
 /// (§9.6). With `probe`, parts that differ and are large are probed: the
-/// second list names them, to be looked at again once the last group of each
-/// has come. A look that finds several parts, and none the same, asks for
+/// second list names them, to be looked at again once their proofs
+/// have come. A look that finds several parts, and none the same, asks for
 /// them whole: the file was rewritten, and each look would read it again.
 pub(super) async fn missing(
     file: &dyn PartReader,
@@ -172,9 +168,17 @@ pub(super) async fn missing(
         differs.push((whole, end - start > PROBE_ABOVE));
     }
     let probe = probe && (same || differs.len() < 2);
+    // Only after finding matching subtrees. With a single large difference,
+    // ask for both ends in the same request. The proof at the left edge
+    // locates early edits that a succession of right edges halves each time.
+    // Leave the first probe and the cost of a full rewrite unchanged.
+    let both = same && differs.len() == 1;
     for (range, large) in differs {
         if probe && large {
             probes.push(range);
+            if both {
+                add((range.0, range.0 + 1));
+            }
             add((range.1 - 1, range.1));
         } else {
             add(range);
@@ -235,7 +239,10 @@ pub(super) async fn take(
     let id = &header.item_id;
     let mut walk = Walk::new(root, size, range);
     let mut came = BytesMut::from(first);
-    let mut buf = vec![0; CHUNK];
+    // Only reserve a whole chunk for large ranges. A short repair also
+    // carries the hash pairs on the way to its first group.
+    let capacity = header.body_len.unwrap_or(0).min(CHUNK as u64) as usize;
+    let capacity = (capacity + PAGE).min(CHUNK);
     let (mut data, mut pairs) = (BytesMut::new(), Vec::new());
     // Groups that are checked, and those of them that are written.
     let (mut checked, mut written) = (range.0, range.0);
@@ -254,7 +261,11 @@ pub(super) async fn take(
                     pairs.push((at, pair));
                 }
                 Part::Group { .. } => {
-                    data.extend_from_slice(&bytes);
+                    if data.is_empty() && walk.next().is_none() {
+                        data = bytes;
+                    } else {
+                        data.extend_from_slice(&bytes);
+                    }
                     checked += 1;
                 }
             }
@@ -264,17 +275,17 @@ pub(super) async fn take(
             end = Some(Err(Torn::Length));
         }
         if end.is_none() {
+            if came.capacity() - came.len() < capacity.min(GROUP as usize) {
+                came.reserve(capacity);
+            }
             end = tokio::select! {
                 biased;
                 () = stop[0].halted(id) => Some(Err(Torn::Stopped)),
                 () = stop[1].halted(id) => Some(Err(Torn::Stopped)),
-                read = stream.read(&mut buf) => match read {
-                    Ok(Some(len)) => {
-                        came.extend_from_slice(&buf[..len]);
-                        None
-                    }
-                    Ok(None) if walk.next().is_none() => Some(Ok(())),
-                    Ok(None) | Err(_) => Some(Err(Torn::Length)),
+                read = stream.read_buf(&mut came) => match read {
+                    Ok(0) if walk.next().is_none() => Some(Ok(())),
+                    Ok(0) | Err(_) => Some(Err(Torn::Length)),
+                    Ok(_) => None,
                 },
             };
         }
@@ -294,56 +305,16 @@ pub(super) async fn take(
     }
 }
 
-/// Writes a file that comes whole, in mode 0, and makes its outboard on the
-/// way. If the file breaks off, each of its groups can be checked by itself
-/// once the sender knows the digest, so damage to one costs only that one.
-pub(super) struct Recorded {
-    file: Arc<dyn PartWriter>,
-    tree: Builder,
-    at: u64,
-}
-
-impl Recorded {
-    pub(super) fn new(file: Arc<dyn PartWriter>, size: u64) -> Self {
-        Self {
-            file,
-            tree: Builder::new(size),
-            at: 0,
-        }
-    }
-}
-
-impl ItemWriter for Recorded {
-    fn write(&mut self, bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
-        let at = self.at;
-        self.at += bytes.len() as u64;
-        let mut pairs = Vec::new();
-        // Its reader stops a body that is too long before it comes here.
-        let _ = self.tree.push(&bytes, &mut pairs);
-        // At once, so that they are there too if this process dies.
-        self.file.write(at, bytes, pairs)
-    }
-
-    fn commit(self: Box<Self>, intent: Intent) -> BoxFuture<ItemResult> {
-        self.file.commit(intent)
-    }
-
-    fn keep(self: Box<Self>) -> BoxFuture<()> {
-        Box::pin(async {})
-    }
-
-    fn discard(self: Box<Self>) -> BoxFuture<()> {
-        self.file.discard()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use std::sync::Mutex;
 
+    use n0_future::boxed::BoxFuture;
+
     use super::*;
     use crate::v2::ranges::groups;
+    use crate::v2::tree::Builder;
 
     /// A file here, and the pairs that came for it.
     struct Here {
@@ -359,9 +330,9 @@ mod tests {
                 Stored::File => {
                     let ordering = std::sync::atomic::Ordering::Relaxed;
                     self.read.fetch_add(len as u64, ordering);
-                    self.file.lock().unwrap().clone()
+                    self.file.lock().unwrap()
                 }
-                Stored::Outboard => self.pairs.lock().unwrap().clone(),
+                Stored::Outboard => self.pairs.lock().unwrap(),
             };
             let at = (at as usize).min(all.len());
             let bytes = Bytes::copy_from_slice(&all[at..all.len().min(at + len)]);
@@ -404,8 +375,10 @@ mod tests {
         for round in 1..64 {
             let (mut want, mut again) = (Vec::new(), Vec::new());
             for range in look {
-                let found = missing(here, (root, size), range, &|_| {}, (true, true)).await;
+                let probe = round <= usize::from(PROBES) + 1;
+                let found = missing(here, (root, size), range, &|_| {}, (true, probe)).await;
                 let (missing, probes) = found;
+                assert!(missing.windows(2).all(|pair| pair[0].1 <= pair[1].0));
                 want.extend(missing);
                 again.extend(probes);
             }
@@ -442,6 +415,24 @@ mod tests {
             file: Mutex::new(file),
             pairs: Mutex::new(vec![0; outboard_len(size as u64) as usize]),
             read: 0.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn early_edits_do_not_need_one_round_trip_per_tree_level() {
+        for size in [1024 * GROUP as usize, 1291 * GROUP as usize + 263] {
+            let new = noise(size, 7);
+            for at in [0, GROUP as usize, size - 1] {
+                let mut old = new.clone();
+                old[at] ^= 1;
+                let here = base(old, size);
+                let (came, rounds) = looks(&new, &here).await;
+                assert!(*here.file.lock().unwrap() == new);
+                assert!(
+                    came <= 4 && rounds <= 3,
+                    "{came} groups in {rounds} looks at {at}"
+                );
+            }
         }
     }
 

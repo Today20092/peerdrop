@@ -30,3 +30,9 @@ You need Rust 1.92 and a C compiler. The library includes the Windows discovery 
 [`examples/swap.rs`](examples/swap.rs) is a whole program that sends to a link and fetches from one. `scripts/peerdrop-clean-room.sh` builds it with the lines above in an empty folder outside this repository, and exchanges files with the `peerdrop` command.
 
 A program that already has an iroh endpoint needs no `Node`: accept connections on `peerdrop::ALPN` and `peerdrop::v2::ALPN`, pass them to `serve`, and start a `Session` on its own connections.
+
+## Send several jobs to the same peer
+
+Set `NodeOptions::route_policy` before connecting. Use one offer for files that belong together. For independent jobs over v2, call `session.negotiated().has(v2::capability::MULTI_TRANSFER)` after `Node::connect_v2`. With that capability, `session.keep_outbound()?` gives you a cloneable client for `send`, `fetch` and `check`. It declines transfers initiated by the other peer. Use `keep(host)` to accept incoming work, or a single `Session::send` or `Session::fetch` if the capability is absent. Call `end().await` when finished. [The API example](src/v2/client.rs) shows both branches.
+
+Persist the sender identity and `SendOptions::delivery_id` before a job that must survive a restart. Inspect each item's `SendEnd`. Only `Saved` confirms a save. `Received` confirms bytes, and `Unconfirmed` calls for a delivery check before you risk a duplicate. Keep the same ID for an unchanged retry. Use a fresh ID for changed content.

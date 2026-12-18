@@ -139,6 +139,23 @@ def test_two_transfers_that_fit_only_alone(tmp_path, stuck):
     run(go())
 
 
+def test_a_buffered_pipe_reaches_the_receiver_before_the_next_write(tmp_path):
+    async def go():
+        async with Drive(tmp_path) as p:
+            read, write = os.pipe()
+            with os.fdopen(read, "rb") as source:
+                sending = asyncio.create_task(p.ends(pipe=("log", source)))
+                with os.fdopen(write, "wb", buffering=0) as writer:
+                    for n in (1, 2):
+                        writer.write(bytes([n]) * 1024)
+                        # Only the possible BLAKE3 trailer is still held back.
+                        await until(lambda: any(f.stat().st_size >= n * 1024 - 32 for f in p.parts()))
+                assert await sending == ["saved"]
+            assert (p.inbox / "log").read_bytes() == bytes([1]) * 1024 + bytes([2]) * 1024
+
+    run(go())
+
+
 def test_the_room_of_a_file_ends_with_it(tmp_path, stuck):
     async def go():
         async with Drive(tmp_path) as p:
