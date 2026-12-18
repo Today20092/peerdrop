@@ -119,7 +119,15 @@ async fn sample(case: Case, bytes: usize) -> Duration {
 
 #[tokio::main]
 async fn main() {
-    let full = std::env::args().any(|arg| arg == "--bench");
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let full = args.iter().any(|arg| arg == "--bench");
+    // Nextest lists harness-free benchmarks before scripts/check.py runs them.
+    let named = args.iter().find(|arg| !arg.starts_with('-'));
+    if args.iter().any(|arg| arg == "--list")
+        || (!full && named.is_some_and(|name| !"windows".contains(name.as_str())))
+    {
+        return;
+    }
     let bytes = if full { 16 } else { 1 } * MIB as usize;
     println!("round,send_mib,receive_mib,stream_mib,streams,bytes,elapsed_us");
     for round in 0..if full { 4 } else { 1 } {
