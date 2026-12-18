@@ -72,10 +72,13 @@ packets_out() { tcpdump -nr "$1" "$outside" 2>/dev/null | wc -l; }
 
 capture() { # name
     for ns in a b; do
-        ip netns exec $ns tcpdump -i eth0 -Q out -U -s 128 -w "$1-$ns.pcap" 2>"$1-$ns.log" &
-    done
-    for ns in a b; do
-        until grep -q "listening on" "$1-$ns.log"; do sleep 0.05; done
+        # Open the output before tcpdump drops privileges in the private temp directory.
+        ip netns exec $ns tcpdump -i eth0 -Q out -U -s 128 -w - >"$1-$ns.pcap" 2>"$1-$ns.log" &
+        local pid=$!
+        until grep -q "listening on" "$1-$ns.log" 2>/dev/null; do
+            kill -0 "$pid" 2>/dev/null || { cat "$1-$ns.log" >&2; exit 1; }
+            sleep 0.05
+        done
     done
 }
 stop_capture() {
