@@ -162,6 +162,12 @@ iptables -t nat -D POSTROUTING -s $lan.2 -m conntrack --ctorigdst 192.0.2.3 -j S
 iptables -t nat -D PREROUTING -d 192.0.2.3 -j DNAT --to-destination $lan.3
 check "local_only: the stranger knocked" [ "$seen" -gt 0 ]
 out="$(packets_out stranger-b.pcap)"
+# Keep the zero-packet assertion. Distinguish transport replies from kernel
+# errors without printing packet contents, addresses or link data.
+for kind in udp icmp tcp; do
+    count="$(tcpdump -nr stranger-b.pcap "($outside) and $kind" 2>/dev/null | wc -l)"
+    echo "local_only: $count outgoing $kind packets"
+done
 check "local_only: b sent $out packets back" [ "$out" = 0 ]
 
 interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the middle of big

@@ -8,6 +8,19 @@ The sender uses a 64 KiB block per stream. The receiver checks the value, length
 
 The [route workflow](../../.github/workflows/routes.yml) repeats the experiment in a Linux network namespace with only loopback. Each direction crosses the queue once. Profiles are unshaped timing (0 ms), 50 ms RTT, 100 ms RTT, then 100 ms RTT with 1% random loss per direction. The job log includes all samples and queue counters. Check for drops even in the delay-only controls. Offloading can make one queue drop affect multiple packets. These simulations exclude real WAN path changes.
 
+## Linux simulation, 18 December 2026
+
+The [hosted job](https://github.com/Today20092/peerdrop/actions/runs/50309538471/job/155183948104) at `5b0395f` completed [112 trials](windows-linux.csv). Each cell gives MiB/s as 16 MiB divided by median elapsed time in seconds. The queue reported zero drops through the delay controls and 965 drops after the loss profile.
+
+| RTT and loss | One stream, 2 MiB send | Four streams, 2 MiB send | Four streams, 8 MiB send |
+| --- | ---: | ---: | ---: |
+| 0 ms | 368.61 | 371.98 | 356.43 |
+| 50 ms | 33.95 | 34.78 | 62.17 |
+| 100 ms | 16.58 | 17.87 | 31.31 |
+| 100 ms, 1% | 10.16 | 17.47 | 22.88 |
+
+At 100 ms without loss, reducing just the single-stream send or stream receive window to 1 MiB cut throughput to 9.64 or 9.27 MiB/s respectively. With four streams, reducing the connection receive window to 1 MiB gave 9.44 MiB/s. Increasing only the aggregate send window helped four streams on delayed paths. Test that case with simultaneous real transfers and track sender memory before changing defaults. A single file on one stream still has the 2 MiB stream limit.
+
 ## Windows loopback, 18 December 2026
 
 Ryzen 9 3950X, optimized build on `048c957` plus this benchmark. All [28 samples](windows-loopback.csv) passed. Medians average the two middle elapsed times.
