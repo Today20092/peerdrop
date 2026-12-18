@@ -91,8 +91,21 @@ impl Control {
 
     pub(crate) async fn say(&mut self, message: &Message) -> Result<(), Error> {
         let frame = message.frame(self.limits)?;
+        self.write_frame(&frame).await
+    }
+
+    /// A single offer already encoded against the negotiated limits.
+    pub(super) async fn say_offer(&mut self, frame: &[u8]) -> Result<(), Error> {
+        let len = frame.len().saturating_sub(4);
+        if len > self.limits.list {
+            return Err(crate::wire::WireError::TooLong(len).into());
+        }
+        self.write_frame(frame).await
+    }
+
+    async fn write_frame(&mut self, frame: &[u8]) -> Result<(), Error> {
         self.writing = true;
-        let said = self.send.write_all(&frame).await;
+        let said = self.send.write_all(frame).await;
         self.writing = false;
         said.map_err(Error::connection)
     }
