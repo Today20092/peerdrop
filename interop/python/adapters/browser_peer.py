@@ -1,6 +1,7 @@
-"""The kit's adapter for the web page in a real browser: python browser_peer.py SITE [--downloads] [--vectors]
+"""The kit's adapter for the web page: python browser_peer.py SITE [--downloads] [--vectors] [--firefox]
 
-It opens the page in Chromium and clicks as a person would. A page is only reached by a relay, so
+It opens the page in Chromium or Firefox. Only Chromium supports killing the browser by PID.
+A page is only reached by a relay, so
 the kit needs --relay. `--downloads` takes the page's storage away.
 """
 
@@ -26,8 +27,9 @@ SENT = "kit"  # the id of a transfer that the kit gives none
 class Adapter:
     peer: WebPeer  # from `open` on
 
-    def __init__(self, site, downloads, vectors=False):
+    def __init__(self, site, downloads, vectors=False, firefox=False):
         self.site, self.downloads = site, downloads
+        self.firefox = firefox
         self.vectors = vectors
         self.offers, self.tasks, self.shown = {}, set(), set()
 
@@ -42,7 +44,8 @@ class Adapter:
         for old in self.inbox.iterdir():
             shutil.rmtree(old) if old.is_dir() else old.unlink()
         playwright = await async_playwright().start()
-        self.peer = WebPeer(playwright.chromium, self.site, home, self.heard)
+        kind = playwright.firefox if self.firefox else playwright.chromium
+        self.peer = WebPeer(kind, self.site, home, self.heard)
         wanted = {"relay": relay}
         wanted |= {"storage": "downloads"} if self.downloads else {}
         wanted |= {"receive": "no"} if side == "initiator" or strangers != "ask" else {}
@@ -137,7 +140,8 @@ class Adapter:
         with serve_site(self.site) as server:
             try:
                 async with async_playwright() as playwright:
-                    browser = await playwright.chromium.launch()
+                    engine = playwright.firefox if self.firefox else playwright.chromium
+                    browser = await engine.launch()
                     page = await browser.new_page()
                     await page.goto(f"http://127.0.0.1:{server.server_port}/peerdrop_web.js")
                     answer = await page.evaluate(
@@ -159,4 +163,5 @@ class Adapter:
 
 
 if __name__ == "__main__":
-    asyncio.run(serve(Adapter(sys.argv[1], "--downloads" in sys.argv[2:], "--vectors" in sys.argv[2:])))
+    flags = sys.argv[2:]
+    asyncio.run(serve(Adapter(sys.argv[1], "--downloads" in flags, "--vectors" in flags, "--firefox" in flags)))

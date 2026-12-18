@@ -13,7 +13,7 @@ All 12 selected [durable storage checks](browser-durable.json) and all 8 [downlo
 Only the durable run covers recovery after a crash. Neither run establishes full browser conformance.
 The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py), and the [browser tests](../../../interop/python/browser/test_browser.py) run the same ones.
 A rule that a partial report did not observe is **incomplete** in a [comparison](#compare-a-change-with-its-base), never a pass.
-The command below refreshes only the four native reports. Check the browser reports against the same contract before publishing.
+The default command refreshes only the four native reports. Check the browser reports against the same contract before publishing.
 
 For a release candidate, run the full Chromium matrix from a clean checkout. Choose a new output folder outside the checkout.
 
@@ -22,6 +22,23 @@ uv run --frozen --project interop/python python interop/python/compatibility.py 
 ```
 
 This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to evaluate public link, route and fingerprint fixtures. Normal builds omit the test export. A passing route calculation does not establish that the browser can dial directly. It still uses a relay. Inspect each report for unsupported checks and manual requirements before making a support claim.
+
+### Additional Windows runs, 18 December 2026
+
+These runs used the page built from `38b1d57` with contract `f20cc9bb59d5` and a loopback relay. Keep the sampled reports above for comparison with the same cases on the base branch.
+
+| Browser and storage | Passed | Failed | Unsupported | Coverage |
+| --- | ---: | ---: | ---: | --- |
+| Chromium, durable | 635 | 0 | 138 | All 773 checks, fresh run after a disk-full interruption |
+| Chromium, download | 578 | 0 | 195 | All 773 checks |
+| Firefox, durable | 89 | 0 | 0 | Eight transfer and storage checks plus 81 public vectors |
+| Firefox, download | 8 | 0 | 0 | Eight transfer and storage checks |
+
+Both Chromium verdicts are incomplete. Six mandatory rules require manual evidence for route enforcement before and during a transfer, progress rate, stranger handling and space reservation. The download run also lacks evidence for `control.told_hashing` and `recovery.saved_stays`.
+
+For the Firefox sample, add `--firefox` to the browser adapter arguments. Select the `SOME` checks in `compatibility.py` for each storage mode. In durable mode also select `vector.link.*`, `vector.link_hints.*`, `vector.route.*` and `vector.fingerprint.*` with `--vectors`. The sample makes no claim about killing Firefox mid-transfer.
+
+The first durable Chromium run ran out of disk after the kit retained hundreds of profiles. All 26 affected checks passed on retry. A fresh run produced the numbers above. The kit now releases each profile after recording the result. Its cleanup regression and an 88-case Chromium subset passed separately.
 
 The archived clean-room peer accepts both forms of progress together in both roles.
 Its files remain as submitted for the build trial.
