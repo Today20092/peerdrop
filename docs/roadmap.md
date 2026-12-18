@@ -39,7 +39,7 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 | `#23` | Pause, cancel and retry selected items | `#9`, `#13`, `#21` | v2.0 · Agent | Wire `pause` (preserving partials) and `cancel` with bounded multi-frame `item_ids`, fresh-attempt resume via `delivery_id`, commit/cancel precedence, and session-rate-limited `progress` with separate deadlines. |
 | `#24` | Recover a lost final receipt | `#8`, `#21`, `#23`, `#28` | v2.0 · Agent | Private pre-publish commit intention + startup reconciliation, read-only `delivery_check` / explicit paged `delivery_status` (never `default_status:"saved"`), and truthful sender-local `unconfirmed` vs. `unknown`. |
 | `#25` | Survive a network change | `#13`, `#21`, `#23` | v2.0 · Agent | Live interface migration (Wi-Fi/Ethernet/VPN), resuming on approved paths and pausing locally/on-wire (`route_policy`) with zero leaked payload bytes on violation. |
-| `#26` | Restore mobile transfers | `#21`, `#23` | v2.0 · Hardware | Signal `pause(reason="backgrounded")` on OS suspension and recover after Android (and available iOS) process death, permission loss, and storage quota limits. |
+| `#26` | Restore mobile transfers | `#21`, `#23` | v2.0 · Hardware | Signal `pause(reason="backgrounded")` on OS suspension and recover after Android (and available iOS) process death, permission loss, and storage quota limits. [Android trial and limits](benchmarks/android.md) |
 | `#27` | Recover browser downloads | `#20`, `#22` | v2.0 · Agent | OPFS / File System Access durable recovery vs. bounded streaming download fallback, honest storage-based capability declaration, reload/corruption/failed-handoff tests. |
 
 ## Trees and controls (`#4`)

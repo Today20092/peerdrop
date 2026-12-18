@@ -710,7 +710,11 @@ fn a_transfer_is_paused_and_goes_on_later() {
         let sending = endless(&a, &b, id, "2");
         let began = serve.until("receiving");
         assert_eq!((&began["id"], &began["items"]), (&id.into(), &2.into()));
-        let (code, reply) = side.run(&["pause", id]);
+        let (code, reply) = if id == "by-receiver" {
+            side.run(&["pause", id, "--backgrounded"])
+        } else {
+            side.run(&["pause", id])
+        };
         assert_eq!((code, &reply["paused"]), (0, &true.into()), "{reply}");
         let (code, reply) = ended(&sending.wait_with_output().unwrap());
         assert_eq!((code, &reply["reason"]), (5, &"paused".into()), "{reply}");
