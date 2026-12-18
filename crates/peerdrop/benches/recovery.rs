@@ -203,14 +203,17 @@ fn run(args: &[String]) {
     if other || args.iter().any(|a| a == "--list") {
         return;
     }
-    let size = if full { FULL } else { SHORT };
+    let large = args.iter().any(|a| a == "--large");
+    let size = if large {
+        50 << 30
+    } else if full {
+        FULL
+    } else {
+        SHORT
+    };
     let work = tempfile::tempdir().unwrap();
     let input = work.path().join("input.bin");
-    let mut bytes = vec![0; size as usize];
-    blake3::Hasher::new().finalize_xof().fill(&mut bytes);
-    std::fs::write(&input, &bytes).unwrap();
-    let digest = blake3::hash(&bytes).to_hex().to_string();
-    drop(bytes);
+    let digest = make_input(&input, size);
 
     // A peer that survives takes 30 s to notice the other's death, so the
     // short run kills both.
@@ -240,7 +243,13 @@ fn run(args: &[String]) {
         "rcv MiB",
     );
     let mut baselines = serde_json::Map::new();
-    for protocol in [Protocol::V1, Protocol::V2, Protocol::Ranges] {
+    let protocols = if large {
+        cases = vec![(Cut::Damaged, Kill::Both)];
+        &[Protocol::Ranges][..]
+    } else {
+        &[Protocol::V1, Protocol::V2, Protocol::Ranges][..]
+    };
+    for &protocol in protocols {
         let mut rows = Vec::new();
         for (n, (cut, kill)) in cases.iter().copied().enumerate() {
             let home = work.path().join(format!("{}-{n}", protocol.label()));
@@ -262,6 +271,24 @@ fn run(args: &[String]) {
         let text = serde_json::to_string_pretty(&report).unwrap() + "\n";
         std::fs::write(out, text).unwrap();
     }
+}
+
+/// Keep the same deterministic input even when it exceeds physical memory.
+fn make_input(path: &Path, size: u64) -> String {
+    let mut writer = std::fs::File::create(path).unwrap();
+    let mut generator = blake3::Hasher::new().finalize_xof();
+    let mut hash = blake3::Hasher::new();
+    let mut buffer = vec![0; 1024 * 1024];
+    let mut left = size;
+    while left > 0 {
+        let n = left.min(buffer.len() as u64) as usize;
+        let bytes = &mut buffer[..n];
+        generator.fill(bytes);
+        writer.write_all(bytes).unwrap();
+        hash.update(bytes);
+        left -= bytes.len() as u64;
+    }
+    hash.finalize().to_hex().to_string()
 }
 
 /// One transfer, cut once and carried on until the sender hears that the file
@@ -317,7 +344,7 @@ fn case(
     let (mut sent, mut received) = (Stats::default(), Stats::default());
     let mut cut_at = None;
     if cut != Cut::Never {
-        receiver.wait("cut", &name);
+        receiver.wait_for_transfer("cut", &name, size);
         let (lose_sender, lose_receiver) = (kill != Kill::Receiver, kill != Kill::Sender);
         // Asked of both before either dies: what one does after the other's
         // death is part of the recovery.
@@ -344,7 +371,7 @@ fn case(
             sender = start_sender("-", false);
         }
     }
-    sender.wait("arrived", &name);
+    sender.wait_for_transfer("arrived", &name, size);
     let (total, after) = (began.elapsed(), cut_at.map(|at| at.elapsed()));
     sent.add(&sender.stats(&name));
     received.add(&receiver.stats(&name));
@@ -353,7 +380,10 @@ fn case(
 
     let files = files_in(&home.join("inbox"));
     for file in &files {
-        let found = blake3::hash(&std::fs::read(file).unwrap());
+        let mut hash = blake3::Hasher::new();
+        hash.update_reader(std::fs::File::open(file).unwrap())
+            .unwrap();
+        let found = hash.finalize();
         assert_eq!(found.to_hex().as_str(), digest, "{name}: {file:?}");
     }
     let held_back = if cut.at(size).is_some() { TAIL } else { 0 };
@@ -461,7 +491,12 @@ impl Peer {
 
     /// The rest of the first line that starts with `word`.
     fn wait(&self, word: &str, case: &str) -> String {
-        let until = Instant::now() + STUCK;
+        self.wait_for_transfer(word, case, 0)
+    }
+
+    fn wait_for_transfer(&self, word: &str, case: &str, size: u64) -> String {
+        // Only the opt-in large run needs time for several full disk passes.
+        let until = Instant::now() + STUCK + Duration::from_secs((size >> 30) * 120);
         loop {
             let left = until.saturating_duration_since(Instant::now());
             let line = self.lines.recv_timeout(left);
@@ -614,7 +649,8 @@ async fn attempt(
         let mut items = peerdrop::v2::from_paths(&paths).unwrap().items;
         items[0].source = Some(if version == "2 ranges" {
             // This reads the file from start to end, and does not tell.
-            let cache = tempfile::tempdir().unwrap();
+            // The harness kills this child. Its parent owns cleanup.
+            let cache = tempfile::tempdir_in(paths[0].parent().unwrap()).unwrap();
             let cache = Outboards::open(cache.keep(), 1 << 30).unwrap();
             assert!(cache.digest(&mut items[0]).await.unwrap());
             let size = paths[0].metadata().unwrap().len();

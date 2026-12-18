@@ -22,6 +22,12 @@ It takes about 25 minutes, because a peer that stays alive needs up to 30 second
 
 `cargo test` runs a short version, with a smaller file and only "both killed". It checks every byte count, hash and file count.
 
+### Large interrupted file
+
+Run `cargo bench -p peerdrop --bench recovery -- --large --out recovery-large.json` to test one 50 GiB file over loopback. Allow at least 110 GiB free on the temporary volume. Set `TMP` and `TEMP` on Windows or `TMPDIR` on Unix to choose that volume. Cargo still builds in its usual target directory.
+
+The harness streams the deterministic input to disk, kills both peers halfway through, damages one saved group and restarts the peers with v2 range verification. It checks that only the damaged and unfinished groups travel again (32 KiB in total), that exactly one file arrives and that its BLAKE3 digest matches. The sender and receiver peaks exclude the harness. The temporary files and outboards belong to the harness and are removed when it exits normally.
+
 ## Results
 
 100 MiB file, both peers killed, Windows, optimised build:
