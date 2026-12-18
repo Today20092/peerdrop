@@ -1,5 +1,7 @@
 # Transfer speed in CI
 
+See [QUIC window measurements](windows.md) for isolated transport tests and [release verification](release-verification.md) for the application and hardware evidence.
+
 Every pull request is compared with its base for speed: [`speed.yml`](../../.github/workflows/speed.yml) runs [`scripts/perf.py`](../../scripts/perf.py). The job fails only when the pull request is slower than the tolerance. Noisy and incomplete runs are reported apart, as a warning, and fail nothing.
 
 ## Run it on your computer

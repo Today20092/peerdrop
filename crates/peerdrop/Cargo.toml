@@ -98,6 +98,11 @@ harness = false
 test = true
 
 [[bench]]
+name = "windows"
+harness = false
+test = true
+
+[[bench]]
 name = "ttfb"
 harness = false
 # `cargo test` runs a short version: a delay put into one phase shows up there.

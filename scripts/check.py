@@ -176,6 +176,8 @@ def rust(args):
         "--bench",
         "ttfb",
         "--bench",
+        "windows",
+        "--bench",
         "soak",
         "--bench",
         "many",
