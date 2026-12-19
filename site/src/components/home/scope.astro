@@ -1,8 +1,35 @@
 ---
-import { CheckIcon, MinusIcon } from "lucide-react"
+import {
+  AppWindow,
+  CheckIcon,
+  CloudOff,
+  FileCheck2,
+  Globe,
+  Link2,
+  MinusIcon,
+  PackageX,
+  RefreshCwOff,
+  RotateCcw,
+  Route,
+  Send,
+  ServerOff,
+  ShieldCheck,
+} from "lucide-react"
 
+import IconTile from "@/components/site/icon-tile.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
 import { does, doesNot } from "@/data/capabilities"
+
+// In the order of the lists in capabilities.ts.
+const doesIcons = [Send, ShieldCheck, FileCheck2, RotateCcw, Route, Link2]
+const doesNotIcons = [
+  RefreshCwOff,
+  CloudOff,
+  ServerOff,
+  AppWindow,
+  Globe,
+  PackageX,
+]
 ---
 
 <section class="mx-auto max-w-7xl px-4 py-20 sm:px-6 sm:py-24">
@@ -14,13 +41,17 @@ import { does, doesNot } from "@/data/capabilities"
   </SectionHeading>
   <div class="mt-12 grid gap-6 md:grid-cols-2">
     <div class="rounded-xl border bg-card p-6 sm:p-8">
-      <h3 class="text-lg font-semibold">PeerDrop does</h3>
-      <ul class="mt-5 flex flex-col gap-3.5">
-        {does.map((d) => (
+      <h3 class="flex items-center gap-2 text-lg font-semibold">
+        <CheckIcon className="size-5 text-success" aria-hidden="true" />
+        PeerDrop does
+      </h3>
+      <ul class="mt-5 flex flex-col gap-4">
+        {does.map((d, i) => (
           <li class="flex gap-3 leading-6">
-            <CheckIcon
-              className="mt-0.5 size-5 shrink-0 text-success"
-              aria-hidden="true"
+            <IconTile
+              icon={doesIcons[i] ?? CheckIcon}
+              tone="success"
+              size="sm"
             />
             {d}
           </li>
@@ -28,11 +59,21 @@ import { does, doesNot } from "@/data/capabilities"
       </ul>
     </div>
     <div class="rounded-xl border border-dashed p-6 sm:p-8">
-      <h3 class="text-lg font-semibold">PeerDrop does not</h3>
-      <ul class="mt-5 flex flex-col gap-3.5">
-        {doesNot.map((d) => (
+      <h3 class="flex items-center gap-2 text-lg font-semibold">
+        <MinusIcon
+          className="size-5 text-muted-foreground"
+          aria-hidden="true"
+        />
+        PeerDrop does not
+      </h3>
+      <ul class="mt-5 flex flex-col gap-4">
+        {doesNot.map((d, i) => (
           <li class="flex gap-3 leading-6 text-muted-foreground">
-            <MinusIcon className="mt-0.5 size-5 shrink-0" aria-hidden="true" />
+            <IconTile
+              icon={doesNotIcons[i] ?? MinusIcon}
+              tone="muted"
+              size="sm"
+            />
             {d}
           </li>
         ))}

@@ -1,22 +1,40 @@
 ---
+import {
+  Braces,
+  CircleCheck,
+  FileJson,
+  FileKey,
+  LifeBuoy,
+  Route,
+  ShieldCheck,
+  Terminal as TerminalIcon,
+  Wrench,
+} from "lucide-react"
+
+import IconTile from "@/components/site/icon-tile.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
 import Terminal from "@/components/site/terminal.astro"
+import AgentFlow from "@/components/visuals/agent-flow.astro"
 import Page from "@/layouts/page.astro"
 
 const gets = [
   {
+    icon: Braces,
     title: "One JSON object per command",
     body: "Read ok and reason. Command names, options, fields, reasons and exit codes are a stable interface; new fields may appear.",
   },
   {
+    icon: LifeBuoy,
     title: "A recovery field",
-    body: "check, retry or confirm_copy tells the agent what to do after a cut, and when to stop and ask the owner before making a second copy.",
+    body: "It tells the agent what to do after a cut.",
   },
   {
+    icon: FileKey,
     title: "Secrets it never reads",
     body: "Links live in files. The agent passes the file name to peerdrop and never opens it, so a token stays out of prompts and logs.",
   },
   {
+    icon: ShieldCheck,
     title: "Diagnostics safe to share",
     body: "doctor and --trace-out hold only numbers and words from a fixed list. No names, addresses, links or tokens.",
   },
@@ -24,21 +42,25 @@ const gets = [
 
 const routes = [
   {
+    icon: Route,
     label: "llms.txt",
     href: "/llms.txt",
     body: "The router: one line per job, pointing at the right page.",
   },
   {
+    icon: TerminalIcon,
     label: "Skill for the command",
     href: "/docs/agent-skill",
     body: "Send, fetch, receive, resume and cancel from a shell.",
   },
   {
+    icon: Wrench,
     label: "Skill to implement PeerDrop",
     href: "/docs/implement",
     body: "Build a v2 peer in any language, step by step.",
   },
   {
+    icon: FileJson,
     label: "Message schema",
     href: "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/peerdrop-v2.schema.json",
     body: "Every message, field, bound and code as JSON Schema.",
@@ -53,14 +75,22 @@ const routes = [
   description="An agent can move files with the peerdrop command, or build PeerDrop into a new app from the documents. Every page on this site is also plain Markdown: add .md to its address."
   markdown="/agents.md"
 >
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="From command to next step" />
+    <AgentFlow />
+  </section>
+
   <section class="grid items-start gap-12 lg:grid-cols-[1fr_1fr]">
     <div class="flex flex-col gap-8">
       <SectionHeading title="What the command gives an agent" />
       <dl class="flex flex-col gap-6">
         {gets.map((g) => (
           <div class="flex flex-col gap-1 border-t pt-4">
-            <dt class="font-semibold">{g.title}</dt>
-            <dd class="leading-7 text-muted-foreground">{g.body}</dd>
+            <dt class="flex items-center gap-3 font-semibold">
+              <IconTile icon={g.icon} size="sm" />
+              {g.title}
+            </dt>
+            <dd class="pl-11 leading-7 text-muted-foreground">{g.body}</dd>
           </div>
         ))}
       </dl>
@@ -105,6 +135,7 @@ const routes = [
             href={r.href}
             class="flex h-full flex-col gap-2 rounded-xl border bg-card p-5 transition-colors hover:border-primary/50"
           >
+            <IconTile icon={r.icon} size="sm" class="mb-1" />
             <span class="font-mono text-sm font-semibold text-primary">
               {r.label}
             </span>
@@ -128,6 +159,11 @@ const routes = [
       >
         <span class="font-mono text-xs tracking-wider text-muted-foreground uppercase">
           Using the command
+        </span>
+        <span class="flex gap-1.5" aria-hidden="true">
+          {Array.from({ length: 9 }, () => (
+            <CircleCheck className="size-5 text-success" aria-hidden="true" />
+          ))}
         </span>
         <span class="text-xl font-semibold">
           9 of 9 runs reached the right end

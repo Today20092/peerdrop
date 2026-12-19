@@ -1,0 +1,98 @@
+---
+// Where the trust lines run. All real text, so it reads without the drawing.
+import {
+  FileCheck2,
+  Fingerprint,
+  KeyRound,
+  Lock,
+  Server,
+  Laptop,
+} from "lucide-react"
+
+import IconTile from "@/components/site/icon-tile.astro"
+
+const peers = [
+  {
+    name: "Sender",
+    order: "lg:order-1",
+    points: [
+      { icon: Fingerprint, text: "Proves its key" },
+      { icon: KeyRound, text: "Keeps the link secret" },
+    ],
+  },
+  {
+    name: "Receiver",
+    order: "lg:order-3",
+    points: [
+      { icon: Fingerprint, text: "Proves its key" },
+      { icon: KeyRound, text: "Keeps the link secret" },
+      { icon: FileCheck2, text: "Checks BLAKE3 before naming the file" },
+    ],
+  },
+]
+---
+
+<figure class="flex flex-col gap-4">
+  <div class="grid gap-3 lg:grid-cols-[1fr_1.4fr_1fr] lg:items-stretch">
+    {peers.map((p) => (
+      <div
+        class={`flex flex-col gap-3 rounded-xl border-2 border-primary/40 bg-card p-5 ${p.order}`}
+      >
+        <h3 class="flex items-center gap-3 font-semibold">
+          <IconTile icon={Laptop} size="sm" />
+          {p.name}
+        </h3>
+        <ul class="flex flex-col gap-2 text-sm">
+          {p.points.map(({ icon: Icon, text }) => (
+            <li class="flex gap-2">
+              <Icon
+                className="mt-0.5 size-4 shrink-0 text-primary"
+                aria-hidden="true"
+              />
+              {text}
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+    <div class="flex flex-col justify-center gap-4 rounded-xl border border-dashed bg-muted/40 p-5 text-center lg:order-2">
+      <p class="font-mono text-xs tracking-wider text-muted-foreground uppercase">
+        The network
+      </p>
+      <p class="flex flex-col items-center gap-1.5 text-sm font-medium">
+        <span
+          class="flex w-full items-center gap-2 text-primary"
+          aria-hidden="true"
+        >
+          <span class="h-0.5 flex-1 bg-primary"></span>
+          <Lock className="size-5" />
+          <span class="h-0.5 flex-1 bg-primary"></span>
+        </span>
+        Encrypted iroh connection, direct or relayed
+      </p>
+      <p class="flex flex-col items-center gap-1.5 text-sm">
+        <Server className="size-5 text-muted-foreground" aria-hidden="true" />
+        <span>
+          <b class="font-medium">A relay</b> passes ciphertext. It sees timing
+          and volume, not content.
+        </span>
+      </p>
+    </div>
+  </div>
+  <figcaption class="flex gap-3 rounded-xl border bg-card p-4 text-sm leading-6">
+    <KeyRound
+      className="mt-0.5 size-5 shrink-0 text-primary"
+      aria-hidden="true"
+    />
+    <span>
+      <b class="font-medium">A link token's secret is never sent.</b> Each offer
+      or fetch that uses it carries a fresh proof instead.{" "}
+      <a
+        href="/docs/spec#83-proofs"
+        class="font-medium text-primary hover:underline"
+      >
+        The rule →
+      </a>
+    </span>
+  </figcaption>
+</figure>

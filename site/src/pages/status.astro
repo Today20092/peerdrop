@@ -1,5 +1,5 @@
 ---
-import { CheckIcon, CircleDashedIcon } from "lucide-react"
+import { CheckIcon, CircleDashedIcon, TriangleAlertIcon } from "lucide-react"
 
 import SectionHeading from "@/components/site/section-heading.astro"
 import { Badge } from "@/components/ui/badge"
@@ -9,6 +9,19 @@ import Page from "@/layouts/page.astro"
 
 const total = groups.reduce((n, g) => n + g.done.length + g.open.length, 0)
 const done = groups.reduce((n, g) => n + g.done.length, 0)
+const blocking = groups.reduce(
+  (n, g) => n + g.open.filter((o) => o.blocks).length,
+  0
+)
+const segments = [
+  { label: "done", count: done, fill: "bg-primary" },
+  { label: "open, blocks 2.0", count: blocking, fill: "bg-warning" },
+  {
+    label: "open, post-v2",
+    count: total - done - blocking,
+    fill: "bg-muted-foreground",
+  },
+]
 ---
 
 <Page
@@ -26,14 +39,25 @@ const done = groups.reduce((n, g) => n + g.done.length, 0)
       </p>
       <p class="text-muted-foreground">work items on the v2 map are done.</p>
       <div
-        class="h-2 overflow-hidden rounded-full bg-muted"
-        role="presentation"
+        class="flex h-3 gap-0.5 overflow-hidden rounded-full"
+        aria-hidden="true"
       >
-        <div
-          class="h-full rounded-full bg-primary"
-          style={`width:${Math.round((done / total) * 100)}%`}
-        ></div>
+        {segments.map((seg) => (
+          <div class={seg.fill} style={`flex:${seg.count}`} />
+        ))}
       </div>
+      <ul class="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+        {segments.map((seg) => (
+          <li class="flex items-center gap-2">
+            <span
+              class={`size-2.5 rounded-sm ${seg.fill}`}
+              aria-hidden="true"
+            />
+            <span class="font-mono font-semibold">{seg.count}</span>
+            {seg.label}
+          </li>
+        ))}
+      </ul>
       <a
         href="/docs/roadmap"
         class="text-sm font-medium text-primary hover:underline"
@@ -46,7 +70,7 @@ const done = groups.reduce((n, g) => n + g.done.length, 0)
       <ul class="flex flex-col gap-2.5">
         {blockers.map((b) => (
           <li class="flex gap-3 leading-6">
-            <CircleDashedIcon
+            <TriangleAlertIcon
               className="mt-0.5 size-5 shrink-0 text-warning"
               aria-hidden="true"
             />
@@ -81,15 +105,36 @@ const done = groups.reduce((n, g) => n + g.done.length, 0)
               #{g.issue}
             </a>
           </div>
+          <div class="flex items-center gap-3">
+            <div
+              class="h-2 flex-1 overflow-hidden rounded-full bg-muted"
+              aria-hidden="true"
+            >
+              <div
+                class="h-full bg-primary"
+                style={`width:${(g.done.length / (g.done.length + g.open.length)) * 100}%`}
+              />
+            </div>
+            <span class="font-mono text-xs text-muted-foreground tabular-nums">
+              {g.done.length} of {g.done.length + g.open.length} done
+            </span>
+          </div>
           {g.open.length > 0 && (
             <ul class="flex flex-col gap-3">
               {g.open.map((o) => (
                 <li class="flex flex-col gap-1 rounded-lg bg-muted/60 p-3">
                   <span class="flex flex-wrap items-center gap-2 font-medium">
-                    <CircleDashedIcon
-                      className="size-4 text-warning"
-                      aria-hidden="true"
-                    />
+                    {o.blocks ? (
+                      <TriangleAlertIcon
+                        className="size-4 text-warning"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <CircleDashedIcon
+                        className="size-4 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    )}
                     {o.title}
                     <a
                       href={`${repo}/issues/${o.issue}`}

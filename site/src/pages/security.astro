@@ -1,7 +1,20 @@
 ---
-import { ShieldAlertIcon } from "lucide-react"
+import {
+  Activity,
+  Archive,
+  FileDown,
+  KeyRound,
+  Minimize2,
+  Network,
+  Recycle,
+  ShieldAlertIcon,
+  Ticket,
+} from "lucide-react"
 
+import IconTile from "@/components/site/icon-tile.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
+import { fallbackIcon, guaranteeIcons } from "@/components/visuals/icons"
+import TrustBoundary from "@/components/visuals/trust-boundary.astro"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { guarantees } from "@/data/capabilities"
 import { repo, repoBlob } from "@/data/site"
@@ -9,29 +22,48 @@ import Page from "@/layouts/page.astro"
 
 const unreviewed = [
   {
+    icon: KeyRound,
     title: "Spoken codes and pairing",
     body: "Built in Rust and Python from RFC 9382 (SPAKE2), off by default. They stay off until an outside cryptographer reviews them. Use a link for anything that matters.",
   },
   {
+    icon: Ticket,
     title: "Access tokens",
     body: "Proofs, limits and revocation are tested in both implementations and audited inside the project, but not by anyone outside it.",
   },
   {
+    icon: FileDown,
     title: "Writing received files",
     body: "Path checks, name conflicts and operating system quarantine are tested, not reviewed from outside.",
   },
   {
+    icon: Network,
     title: "Local-only during network changes",
     body: "Staying on the local network while interfaces change is not yet verified on Linux and macOS. On macOS a few encrypted packets may leave by another route for about a tenth of a second.",
   },
 ]
 
 const exposed = [
-  "A link with a token grants what it says to whoever holds it. Treat it like a password.",
-  "With compression on, packed sizes can reveal how well a file compresses.",
-  "With content reuse on, a sender can infer whether its earlier file is still there.",
-  "A relay, and the relay of a web page, sees timing and volume, though not content.",
-  "Archives are not signed. A checksum shows damage, not who made the file.",
+  {
+    icon: Ticket,
+    text: "A link with a token grants what it says to whoever holds it. Treat it like a password.",
+  },
+  {
+    icon: Minimize2,
+    text: "With compression on, packed sizes can reveal how well a file compresses.",
+  },
+  {
+    icon: Recycle,
+    text: "With content reuse on, a sender can infer whether its earlier file is still there.",
+  },
+  {
+    icon: Activity,
+    text: "A relay, and the relay of a web page, sees timing and volume, though not content.",
+  },
+  {
+    icon: Archive,
+    text: "Archives are not signed. A checksum shows damage, not who made the file.",
+  },
 ]
 ---
 
@@ -53,12 +85,20 @@ const exposed = [
   </Alert>
 
   <section class="flex flex-col gap-8">
+    <SectionHeading title="Where the trust lines run" />
+    <TrustBoundary />
+  </section>
+
+  <section class="flex flex-col gap-8">
     <SectionHeading title="What every transfer gets" />
     <ul class="grid gap-x-10 gap-y-6 md:grid-cols-2">
       {guarantees.map((g) => (
-        <li class="flex flex-col gap-1 border-t pt-4">
-          <span class="font-semibold">{g.title}</span>
-          <span class="leading-7 text-muted-foreground">{g.body}</span>
+        <li class="flex gap-4 border-t pt-4">
+          <IconTile icon={guaranteeIcons[g.title] ?? fallbackIcon} />
+          <span class="flex min-w-0 flex-col gap-1">
+            <span class="font-semibold">{g.title}</span>
+            <span class="leading-7 text-muted-foreground">{g.body}</span>
+          </span>
         </li>
       ))}
     </ul>
@@ -71,6 +111,7 @@ const exposed = [
     <div class="grid gap-6 md:grid-cols-2">
       {unreviewed.map((u) => (
         <div class="flex flex-col gap-2 rounded-xl border border-dashed p-6">
+          <IconTile icon={u.icon} tone="warning" class="mb-1" />
           <h3 class="font-semibold">{u.title}</h3>
           <p class="leading-7 text-muted-foreground">{u.body}</p>
         </div>
@@ -80,9 +121,12 @@ const exposed = [
 
   <section class="flex flex-col gap-8">
     <SectionHeading title="What stays exposed by design" />
-    <ul class="flex max-w-3xl list-disc flex-col gap-3 pl-5 leading-7 text-muted-foreground marker:text-border">
+    <ul class="flex max-w-3xl flex-col gap-4 leading-7 text-muted-foreground">
       {exposed.map((e) => (
-        <li>{e}</li>
+        <li class="flex gap-4">
+          <IconTile icon={e.icon} tone="muted" size="sm" />
+          <span>{e.text}</span>
+        </li>
       ))}
     </ul>
   </section>
@@ -98,6 +142,16 @@ const exposed = [
           >
             15 December 2026 ↗
           </a>
+          <span class="my-2 flex gap-1" aria-hidden="true">
+            {Array.from({ length: 11 }, (_, i) => (
+              <span
+                class:list={[
+                  "size-3 rounded-sm",
+                  i < 10 ? "bg-success" : "border border-muted-foreground",
+                ]}
+              />
+            ))}
+          </span>
           <span class="block text-muted-foreground">
             11 findings, 10 fixed with code or tests. No new vulnerability
             claimed.

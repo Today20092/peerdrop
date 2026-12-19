@@ -1,9 +1,24 @@
 ---
-import { ArrowRightIcon } from "lucide-react"
+import {
+  ArrowRightIcon,
+  FileCheck2,
+  RotateCcw,
+  ShieldCheck,
+  UserX,
+} from "lucide-react"
+
+import PeerLink from "@/components/home/visuals/peer-link.astro"
 
 import Terminal from "@/components/site/terminal.astro"
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "cn"
+
+const promises = [
+  { icon: ShieldCheck, text: "Both sides prove who they are" },
+  { icon: FileCheck2, text: "Every byte is checked" },
+  { icon: RotateCcw, text: "A cut transfer picks up where it stopped" },
+  { icon: UserX, text: "No account and no server of its own" },
+]
 ---
 
 <section class="relative overflow-hidden border-b">
@@ -21,10 +36,21 @@ import { cn } from "cn"
       </h1>
       <p class="max-w-xl text-lg leading-8 text-muted-foreground">
         PeerDrop is a protocol and a Rust library that sends files directly
-        between any two apps. Both sides prove who they are, every byte is
-        checked, and a cut transfer picks up where it stopped. No account and no
-        server of its own. Build your own app on it, or let your agent use it.
+        between any two apps. Build your own app on it, or let your agent use
+        it.
       </p>
+      <ul class="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+        {promises.map(({ icon: Icon, text }) => (
+          <li class="flex items-start gap-2.5 text-sm leading-5 font-medium">
+            <Icon
+              className="size-5 shrink-0 text-primary"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            {text}
+          </li>
+        ))}
+      </ul>
       <div class="flex flex-wrap gap-3">
         <a href="/docs" class={cn(buttonVariants({ size: "lg" }), "h-10 px-4")}>
           Build with PeerDrop
@@ -50,33 +76,36 @@ import { cn } from "cn"
         </a>
       </p>
     </div>
-    <Terminal
-      title="two computers, one command each"
-      lines={[
-        [["dim", "# On the computer that receives"]],
-        [
-          ["prompt", "$ "],
-          ["cmd", "peerdrop serve"],
-        ],
-        [
-          ["prompt", "$ "],
-          ["cmd", "peerdrop token create"],
-          " --into ./inbox --expires 24h \\",
-        ],
-        ["    --link-file inbox.secret"],
-        [""],
-        [["dim", "# Move inbox.secret privately, then on the sender"]],
-        [
-          ["prompt", "$ "],
-          ["cmd", "peerdrop send"],
-          " ./report.pdf ./photos --to inbox.secret",
-        ],
-        ["{"],
-        ['  "ok": ', ["ok", "true"], ","],
-        ['  "state": ', ["ok", '"arrived"'], ","],
-        ["  ", ["dim", "…"]],
-        ["}"],
-      ]}
-    />
+    <div class="flex min-w-0 flex-col gap-8">
+      <PeerLink />
+      <Terminal
+        title="two computers, one command each"
+        lines={[
+          [["dim", "# On the computer that receives"]],
+          [
+            ["prompt", "$ "],
+            ["cmd", "peerdrop serve"],
+          ],
+          [
+            ["prompt", "$ "],
+            ["cmd", "peerdrop token create"],
+            " --into ./inbox --expires 24h \\",
+          ],
+          ["    --link-file inbox.secret"],
+          [""],
+          [["dim", "# Move inbox.secret privately, then on the sender"]],
+          [
+            ["prompt", "$ "],
+            ["cmd", "peerdrop send"],
+            " ./report.pdf ./photos --to inbox.secret",
+          ],
+          ["{"],
+          ['  "ok": ', ["ok", "true"], ","],
+          ['  "state": ', ["ok", '"arrived"'], ","],
+          ["  ", ["dim", "…"]],
+          ["}"],
+        ]}
+      />
+    </div>
   </div>
 </section>

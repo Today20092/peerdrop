@@ -1,17 +1,34 @@
 ---
+import {
+  AppWindow,
+  Bot,
+  Download,
+  EyeOff,
+  FileText,
+  Hammer,
+  Network,
+  Scale,
+  ShieldCheck,
+} from "lucide-react"
+
+import IconTile from "@/components/site/icon-tile.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
+import LayerDiagram from "@/components/visuals/layer-diagram.astro"
 import Page from "@/layouts/page.astro"
 
 const problems = [
   {
+    icon: AppWindow,
     title: "Every app builds its own",
-    body: "Each file sharing app writes its own transfer: discovery, consent, resume, checks. Each one gets a few of these wrong, and none of them talk to each other.",
+    body: "Each file sharing app writes its own transfer: discovery, consent, resume, checks. Each one gets a few of these wrong.",
   },
   {
+    icon: Download,
     title: "The other person needs your app",
     body: "To send from one app, the other person installs the same app, or you both upload to a server and wait. Nothing lets two different apps simply agree.",
   },
   {
+    icon: Bot,
     title: "Agents need something they can trust",
     body: "An agent that moves files needs a command with stable output, honest results and secrets it never has to read. Most tools were made for a person at a screen.",
   },
@@ -19,26 +36,32 @@ const problems = [
 
 const principles = [
   {
+    icon: Network,
     title: "A protocol, not a product",
     body: "PeerDrop is the rules on the wire, two implementations that follow them, and a kit that checks yours. Your app keeps its interface, its users and its name.",
   },
   {
+    icon: Hammer,
     title: "Small enough to build in a day",
     body: "The baseline is one verified file with accept, decline and cancel. Everything else is a capability that two peers agree on, so a small app can start small.",
   },
   {
+    icon: FileText,
     title: "Written so a second team can build it",
     body: "The specification is complete on its own. The Python peer was written from it without reading the Rust code, and a fresh agent built a third peer from the documents.",
   },
   {
+    icon: ShieldCheck,
     title: "Honest by default",
     body: "Only a checked and written file counts as saved. A missing feature never weakens a request. What is not reviewed or not measured says so.",
   },
   {
+    icon: EyeOff,
     title: "Nobody in the middle",
     body: "No account, no server of its own and no central list of users. A relay helps two peers find a path and cannot read what it carries, and you can run your own.",
   },
   {
+    icon: Scale,
     title: "Open for anyone",
     body: "Code under MIT or Apache 2.0, the specification also under CC0. Use it, change it and ship it in a commercial app without asking.",
   },
@@ -54,9 +77,11 @@ const principles = [
 >
   <section class="flex flex-col gap-10">
     <SectionHeading title="The problem" />
+    <LayerDiagram />
     <div class="grid gap-6 md:grid-cols-3">
       {problems.map((p) => (
         <div class="flex flex-col gap-2 rounded-xl border bg-card p-6">
+          <IconTile icon={p.icon} tone="muted" class="mb-1" />
           <h3 class="text-lg font-semibold">{p.title}</h3>
           <p class="leading-7 text-muted-foreground">{p.body}</p>
         </div>
@@ -66,14 +91,15 @@ const principles = [
 
   <section class="flex flex-col gap-10">
     <SectionHeading title="What PeerDrop is instead">
-      One open protocol that any app can speak, so a file can go from your
-      editor to someone's phone, or from a script to an agent, whatever each
-      side runs.
+      One open protocol that any app can speak, whatever each side runs.
     </SectionHeading>
     <dl class="grid gap-x-10 gap-y-8 md:grid-cols-2 lg:grid-cols-3">
       {principles.map((p) => (
         <div class="flex flex-col gap-2 border-t pt-5">
-          <dt class="font-semibold">{p.title}</dt>
+          <dt class="flex items-center gap-3 font-semibold">
+            <IconTile icon={p.icon} size="sm" />
+            {p.title}
+          </dt>
           <dd class="leading-7 text-muted-foreground">{p.body}</dd>
         </div>
       ))}

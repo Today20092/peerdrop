@@ -1,6 +1,21 @@
 ---
 import { getCollection } from "astro:content"
 
+import {
+  ArrowLeftRight,
+  BookOpen,
+  Bot,
+  Download,
+  FileCode2,
+  Flag,
+  Hammer,
+  Package,
+  Rocket,
+  Route,
+  SquareTerminal,
+} from "lucide-react"
+
+import IconTile from "@/components/site/icon-tile.astro"
 import Terminal from "@/components/site/terminal.astro"
 import { docGroups, docSources } from "@/data/docs"
 import Docs from "@/layouts/docs.astro"
@@ -10,18 +25,29 @@ const docs = (await getCollection("docs")).sort(
   (a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)
 )
 
+const groupIcons = {
+  Start: Rocket,
+  "Build a peer": Hammer,
+  Specification: BookOpen,
+  Agents: Bot,
+  Project: Flag,
+} as const
+
 const paths = [
   {
+    icon: SquareTerminal,
     title: "Use the command",
     body: "From a script, an app in any language or an agent. Every command prints one JSON object.",
     href: "/docs/commands",
   },
   {
+    icon: Package,
     title: "Link the Rust library",
     body: "The same engine inside a Rust program, or wrapped for other languages.",
     href: "/docs/rust",
   },
   {
+    icon: FileCode2,
     title: "Implement a peer",
     body: "Write PeerDrop in your own language from the specification, step by step, with a check for each step.",
     href: "/docs/implement",
@@ -35,7 +61,10 @@ const paths = [
 >
   <div class="flex flex-col gap-12">
     <section class="flex flex-col gap-4">
-      <h2 class="text-2xl font-semibold">1. Install the command</h2>
+      <h2 class="flex items-center gap-3 text-2xl font-semibold">
+        <IconTile icon={Download} size="sm" />
+        1. Install the command
+      </h2>
       <p class="max-w-2xl leading-7 text-muted-foreground">
         You need Rust 1.92 or later and a C compiler. The command runs on
         Windows, macOS and Linux. No archives are published yet.
@@ -44,7 +73,10 @@ const paths = [
     </section>
 
     <section class="flex flex-col gap-4">
-      <h2 class="text-2xl font-semibold">2. Receive and send</h2>
+      <h2 class="flex items-center gap-3 text-2xl font-semibold">
+        <IconTile icon={ArrowLeftRight} size="sm" />
+        2. Receive and send
+      </h2>
       <p class="max-w-2xl leading-7 text-muted-foreground">
         On the computer that receives, start the server and make a link that
         allows sending into one folder for a day. The link file works like a
@@ -80,7 +112,10 @@ const paths = [
     </section>
 
     <section class="flex flex-col gap-4">
-      <h2 class="text-2xl font-semibold">3. Choose your path</h2>
+      <h2 class="flex items-center gap-3 text-2xl font-semibold">
+        <IconTile icon={Route} size="sm" />
+        3. Choose your path
+      </h2>
       <ul class="grid gap-4 md:grid-cols-3">
         {paths.map((p) => (
           <li>
@@ -88,7 +123,8 @@ const paths = [
               href={p.href}
               class="flex h-full flex-col gap-2 rounded-xl border bg-card p-5 transition-colors hover:border-primary/50"
             >
-              <span class="font-semibold">{p.title} →</span>
+              <IconTile icon={p.icon} />
+              <span class="mt-2 font-semibold">{p.title} →</span>
               <span class="text-sm leading-6 text-muted-foreground">
                 {p.body}
               </span>
@@ -103,7 +139,8 @@ const paths = [
       <div class="grid gap-8 md:grid-cols-2">
         {docGroups.map((group) => (
           <div class="flex flex-col gap-3">
-            <h3 class="font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">
+            <h3 class="flex items-center gap-2 font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">
+              <IconTile icon={groupIcons[group]} tone="muted" size="sm" />
               {group}
             </h3>
             <ul class="flex flex-col gap-3">

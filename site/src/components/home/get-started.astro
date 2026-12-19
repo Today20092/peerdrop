@@ -1,5 +1,5 @@
 ---
-import { ArrowRightIcon } from "lucide-react"
+import { ArrowRightIcon, MonitorIcon } from "lucide-react"
 
 import Terminal from "@/components/site/terminal.astro"
 import { buttonVariants } from "@/components/ui/button"
@@ -13,9 +13,20 @@ import { cn } from "cn"
         Send your first file in five minutes
       </h2>
       <p class="text-lg leading-7 text-muted-foreground">
-        Install the command with Cargo. It runs on Windows, macOS and Linux.
-        Then read the guide for your path.
+        Install the command with Cargo. Then read the guide for your path.
       </p>
+      <ul class="flex flex-wrap gap-2" aria-label="Runs on">
+        {["Windows", "macOS", "Linux"].map((os) => (
+          <li class="flex items-center gap-2 rounded-md border bg-background px-2.5 py-1.5 text-sm font-medium">
+            <MonitorIcon
+              className="size-4 text-primary"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            {os}
+          </li>
+        ))}
+      </ul>
       <div class="flex flex-wrap gap-3">
         <a href="/docs" class={cn(buttonVariants({ size: "lg" }), "h-10 px-4")}>
           Quick start
