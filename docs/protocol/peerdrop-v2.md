@@ -1448,7 +1448,7 @@ Off by default: a peer fetches no list, and dials no relay from one, unless its 
 
 **An entry.**
 
-```json
+```text
 { "body": "eyJrZXkiOiI...", "sig": "5f3a..." }
 ```
 
@@ -1486,8 +1486,12 @@ Merging is commutative, associative and idempotent: for one `now`, any order and
 **A copy.**
 
 ```json
-{ "type": "x-relay-list", "version": 1, "entries": [ { "body": "...", "sig": "..." } ] }
+{ "type": "x-relay-list", "version": 1, "entries": [
+  {"body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0", "sig": "658fddd5ec6737b48146a6480934429f2b9a229caea28b370d71ed955e97dfcd1e5ac24fa6afaea726f874cf79b7d7dde3ed2cf28501d02ca428d99128993d07"}
+] }
 ```
+
+The body of this entry decodes to `{"key":"855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed","url":"https://relay.example/","signed":1766102340,"expires":1766123940}`.
 
 A copy has at most 1,048,576 bytes and at most 2,048 entries. A larger one is refused whole, before it is parsed. Another `version` is refused. An entry that is not valid is passed over; the others still count. A peer keeps its own merged list, of at most 512 entries, and merges each copy into it.
 
@@ -1503,23 +1507,25 @@ POST https://<relay>/.well-known/peerdrop/relays
 ```
 
 ```json
-{ "type": "x-relay-list_have", "have": { "<key>": 1766102400 } }
+{ "type": "x-relay-list_have", "have": { "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed": 1766098740 } }
 ```
 
 `have` maps at most 512 keys to the `signed` of the entry that the peer holds. The answer is:
 
 ```json
-{ "type": "x-relay-list_entries", "entries": [ ... ], "want": ["<key>"] }
+{ "type": "x-relay-list_entries", "entries": [
+  {"body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0", "sig": "658fddd5ec6737b48146a6480934429f2b9a229caea28b370d71ed955e97dfcd1e5ac24fa6afaea726f874cf79b7d7dde3ed2cf28501d02ca428d99128993d07"}
+], "want": [] }
 ```
 
 `entries` are the relay's valid entries whose key is not in `have`, or whose `signed` is greater. `want` names the keys of `have` that the relay lacks or holds older; a relay MAY leave it empty. The peer MAY then send those, in a second `POST` to the same address:
 
-```json
+```text
 { "type": "x-relay-list_entries", "entries": [ ... ] }
 ```
 
 ```json
-{ "type": "x-relay-list_taken", "taken": ["<key>"], "refused": { "<key>": "closed" } }
+{ "type": "x-relay-list_taken", "taken": ["855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"], "refused": { "a2cb6bf3dd9b3e056a99bddcab0549e1aedb1c5e39cacaa14ee1d99d04ad6149": "closed" } }
 ```
 
 The relay answers for each entry that was valid. `taken`: it reached that relay (below) and will pass the entry on. `refused` gives the reason: `"closed"` (no connection), `"certificate"` (the system does not trust it, or it is for another name), `"not_relay"` (it does not answer as a relay), `"wrong_key"` (it does not serve this entry's key), `"private"` (the name leads to an address that is not public), or `"busy"` (the fallback for an unknown code: ask later). A body of a `POST` has at most 1,048,576 bytes. This is also how a new relay announces itself, and how its owner learns whether it can be reached from outside.

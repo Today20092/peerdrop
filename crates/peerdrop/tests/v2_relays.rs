@@ -1,5 +1,6 @@
 //! Volunteer relays (v2 §11.8): the vectors of `relay-list-v2.json`, which the
 //! Python peer takes too.
+#![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
 

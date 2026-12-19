@@ -333,6 +333,27 @@ def vectors():
         input = {k: v for k, v in case.items() if k in ("hex", "pad_to")}
         wanted = {"kind": "preview", "input": input, "expected": case["expected"]}
         yield Check(f"experiment.preview.{slug(case['name'])}", None, "§11.5", vector=wanted, experiment="x-preview")
+    relays = load("relay-list")
+
+    def relay(kind, case, input, expected):
+        wanted = {"kind": kind, "input": input, "expected": expected}
+        id = f"experiment.relay_list.{kind.removeprefix('relay_')}.{slug(case['name'])}"
+        return Check(id, None, "§11.8", vector=wanted, experiment="x-relay-list")
+
+    for case in relays["entries"]:
+        reads = {k: case["reads"][k] for k in ("key", "url", "signed", "expires")} if case["valid"] else {}
+        yield relay(
+            "relay_entry", case, {"entry": case["entry"], "now": case["now"]}, {"valid": case["valid"], **reads}
+        )
+    for case in relays["merges"]:
+        # Its copies in the order given, and in reverse: a peer gives the same list.
+        for way, copies in (("", case["copies"]), ("_reversed", case["copies"][::-1])):
+            named = {"name": case["name"] + way}
+            yield relay("relay_merge", named, {"copies": copies, "now": case["now"]}, {"entries": case["result"]})
+    for case in relays["copies"]:
+        if "text" in case:  # the long ones are for a peer's own tests
+            expected = {"refused": True} if case.get("refused") else {"entries": case["entries"]}
+            yield relay("relay_copy", case, {"text": case["text"], "now": case["now"]}, expected)
 
 
 def scenarios():

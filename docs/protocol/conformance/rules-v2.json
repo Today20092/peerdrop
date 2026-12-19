@@ -303,6 +303,15 @@
       ]
     },
     {
+      "id": "experiment.relay_list",
+      "section": "§11.8",
+      "rule": "With x-relay-list, an entry counts only if its body and signature have their forms, its times hold at this moment and the signature of its key verifies over the exact bytes; a copy is refused whole when it is too large or of another version; and a merge gives the same list for any order of the copies. Checked only of a peer whose describe lists the experiment",
+      "levels": {"minimal-sender": "optional", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "experiment.relay_list.*"
+      ]
+    },
+    {
       "id": "capability.auth_not_ignored",
       "section": "§4.3",
       "rule": "An offer with a proof is never read as one without it",

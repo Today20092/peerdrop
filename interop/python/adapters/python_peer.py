@@ -12,7 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import capability, identity, link, preview, pull, route, token
+from peerdrop_py.v2 import capability, identity, link, preview, pull, relays, route, token
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
@@ -26,7 +26,7 @@ class Adapter:
         self.questions, self.tasks = {}, []
 
     async def describe(self):
-        experiments = [capability.X_EXEC_MODE, capability.X_SYMLINK, capability.X_PREVIEW]
+        experiments = [capability.X_EXEC_MODE, capability.X_SYMLINK, capability.X_PREVIEW, "x-relay-list"]
         return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable", "experiments": experiments}
 
     async def open(self, side, home, inbox, strangers, max_bytes):
@@ -132,6 +132,20 @@ class Adapter:
                     return preview.check(data + bytes(input.get("pad_to", len(data)) - len(data)))
                 except preview.Refused as e:
                     return {"reason": e.reason}
+            case "relay_entry":  # §11.8
+                try:
+                    got = relays.read(input["entry"], input["now"])
+                except relays.Invalid:
+                    return {"valid": False}
+                return {"valid": True, "key": got.key, "url": got.url, "signed": got.signed, "expires": got.expires}
+            case "relay_merge":
+                return {"entries": relays.merge(input["copies"], input["now"])}
+            case "relay_copy":
+                try:
+                    entries = relays.copy_entries(input["text"].encode())
+                except relays.Invalid:
+                    return {"refused": True}
+                return {"entries": len(relays.merge([entries], input["now"]))}
             case "route":
                 both = route.POLICIES[input["one"]].both(route.POLICIES[input["other"]])
                 lists: dict = {k: sorted(v, reverse=True) for k, v in both._asdict().items()}

@@ -247,6 +247,8 @@ Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder 
 
 [`preview-v2.json`](fixtures/preview-v2.json) is about the experiment of [§11.5](peerdrop-v2.md#115-previews-x-preview). The kit runs its `pictures` as `experiment.preview.*` vectors, and only for a peer whose `describe` lists `x-preview` in `experiments`. For any other peer they are `unsupported`.
 
+[`relay-list-v2.json`](fixtures/relay-list-v2.json) is about the experiment of [§11.8](peerdrop-v2.md#118-volunteer-relays-x-relay-list). The kit runs its `entries`, its `merges` (each in the order given and in reverse) and its `copies` as `experiment.relay_list.*` vectors, of the kinds `relay_entry`, `relay_merge` and `relay_copy`, and only for a peer whose `describe` lists `x-relay-list` in `experiments`. An adapter answers `relay_entry` with `valid` and, for a valid entry, its `key`, `url`, `signed` and `expires`; `relay_merge` with the merged `entries`; `relay_copy` with `refused`, or with the number of valid `entries`. The copies that are long, the differences, the seeds and the messages are for a peer's own tests.
+
 | Step | What happens |
 | --- | --- |
 | `pair` | `who` starts a pairing with `with`, `by` `code` or `qr`, while `with` has that way open. `says` is what a person answers: `yes` (if left out), `no`, or `replace` after the warning about a changed key. `label` is the name a person gives the other device. `ends` is how it ended for `who`: `paired`, `declined`, or `key_changed` when `who` itself refused the new key. `warned` lists the device `with` if its question had the warning; otherwise it had none |
