@@ -6,6 +6,10 @@ use netdev::Interface;
 use netdev::interface::types::InterfaceType;
 use netdev::ipnet::IpNet;
 
+/// How long an answer of the system stands in for a new one. A node looks
+/// again each second anyway to keep its sockets on their networks.
+const FRESH: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// The local networks at one moment, each with the scope id that an IPv6
 /// address on it has here, or 0.
 ///
@@ -24,6 +28,24 @@ impl Lan {
             let networks = text.lines().map(|net| (net.parse().expect("a network"), 0));
             return Self(networks.collect());
         }
+        // Asking the system reads a file or more for each network card, some
+        // milliseconds in all, and each path of each transfer asks (§9.1).
+        static LAST: std::sync::Mutex<Option<(std::time::Instant, Lan)>> =
+            std::sync::Mutex::new(None);
+        let mut last = LAST
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((at, lan)) = &*last
+            && at.elapsed() < FRESH
+        {
+            return lan.clone();
+        }
+        let lan = Self::asked();
+        *last = Some((std::time::Instant::now(), lan.clone()));
+        lan
+    }
+
+    fn asked() -> Self {
         let interfaces = netdev::get_interfaces();
         let attached = interfaces.iter().filter(|i| i.is_up() && !is_tunnel(i));
         let networks = attached.flat_map(|i| {

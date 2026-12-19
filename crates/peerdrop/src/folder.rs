@@ -787,6 +787,16 @@ const MOST_FOLDERS: usize = 100;
 /// file's `tidy` must not take the folder a new partial was about to use.
 static FOLDERS: Mutex<()> = Mutex::new(());
 
+/// How many files of this process may be between their first byte and their
+/// name at once. Small files end faster than the disk keeps them, and those
+/// that wait share its syncs, but each holds its file and its folder open: a
+/// transfer of thousands went past 1024 open files, the usual limit, and lost
+/// those over it. A stream whose file waits here is not read, which holds the
+/// sender back.
+static IN_FLIGHT: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MOST_IN_FLIGHT as usize);
+const MOST_IN_FLIGHT: u32 = 128;
+
 /// Runs file work off the async threads.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     match tokio::task::spawn_blocking(work).await {
@@ -859,18 +869,24 @@ impl Destination for FolderDelivery {
 
     fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
         let (delivery, item) = (self.0.clone(), item.clone());
-        Box::pin(blocking(move || {
-            let file = delivery.open_partial(&item, offset);
-            let file = file.map_err(|e| reason(&e))?;
-            let writer: Box<dyn ItemWriter> = Box::new(Writer {
-                file: Arc::new(file),
-                known: item.size.is_some(),
-                held: Arc::new(full_room(&item).saturating_sub(offset).into()),
-                delivery: delivery.clone(),
-                item,
-            });
-            Ok(writer)
-        }))
+        Box::pin(async move {
+            // Never closed, so there is always one in the end.
+            let slot = IN_FLIGHT.acquire().await.ok();
+            let open = move || {
+                let file = delivery.open_partial(&item, offset);
+                let file = file.map_err(|e| reason(&e))?;
+                let writer: Box<dyn ItemWriter> = Box::new(Writer {
+                    file: Arc::new(file),
+                    known: item.size.is_some(),
+                    held: Arc::new(full_room(&item).saturating_sub(offset).into()),
+                    delivery: delivery.clone(),
+                    item,
+                    _slot: slot,
+                });
+                Ok(writer)
+            };
+            blocking(open).await
+        })
     }
 
     fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
@@ -969,6 +985,8 @@ struct Writer {
     /// leaves it there, as it may go on.
     held: Arc<AtomicU64>,
     delivery: Arc<Delivery>,
+    /// Given back when the file has its name, or is given up.
+    _slot: Option<tokio::sync::SemaphorePermit<'static>>,
 }
 
 impl Writer {
@@ -1513,6 +1531,28 @@ mod tests {
                 assert!(named, "{n}");
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_so_many_files_are_on_their_way_at_once() {
+        let (_dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        // As if that many files were on their way, of this test or another.
+        let all = IN_FLIGHT.acquire_many(MOST_IN_FLIGHT).await.unwrap();
+        let one_more = file("more", "more", Some(1));
+        let wait = Duration::from_millis(200);
+        let waits = tokio::time::timeout(wait, to.open(&one_more, 0)).await;
+        assert!(waits.is_err(), "one more than may be open was opened");
+        drop(all);
+        let first = to.open(&one_more, 0).await.unwrap();
+        // One that is given up makes room, as one that is saved does.
+        let left = IN_FLIGHT.acquire_many(MOST_IN_FLIGHT - 1).await.unwrap();
+        let other = file("other", "other", Some(1));
+        let waits = tokio::time::timeout(wait, to.open(&other, 0)).await;
+        assert!(waits.is_err(), "a file on its way held no place");
+        first.discard().await;
+        assert!(to.open(&other, 0).await.is_ok());
+        drop(left);
     }
 
     #[tokio::test]

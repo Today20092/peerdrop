@@ -40,3 +40,24 @@ Old and new binaries alternated, one round each:
 ## Decision
 
 Ship step 1. Defer step 2 (`x-small-batch` wire framing) until #34 measures 10,000 files on real hardware and networks: on loopback, the disk takes three quarters of the time, so batching streams could save at most the last quarter.
+
+## Open files on Linux, 18 December 2026
+
+One Dell Inspiron 3847 (i5-4460, 8 GB, Patriot P210 SATA SSD, ext4), Ubuntu, release build, loopback, both peers in one process, on top of 452775e. Not a real network.
+
+On the SSD with the usual limit of 1,024 open files, `wire` lost files: of 2,000, 198 ended `not_saved` and 33 `not_received`, each time. The cause was `Too many open files`. Small files end faster than the disk keeps them, and each one that waits for its syncs holds its file and its folder open. Nothing limited how many waited. A memory-backed `/tmp` hides it, as a sync costs nothing there.
+
+Now at most 128 files of a process are between their first byte and their name (`IN_FLIGHT` in `folder.rs`; test `only_so_many_files_are_on_their_way_at_once`). A stream whose file waits is not read, which holds the sender back. No change on the wire.
+
+| Run | Limit | Files | `disk` | `wire` | Saved |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Before, SSD | 1,024 | 2,000 | – | 7.5 s | 1,769 of 2,000 |
+| Before, SSD | 32,768 | 2,000 | 4.5 s | 0.61 s | all |
+| After, SSD | 1,024 | 2,000 | 4.3 to 4.9 s | 0.72 to 0.87 s | all |
+| After, SSD | 1,024 | 10,000 | 21.8 s | 3.9 s | all |
+| Before, memory | 1,024 | 10,000 | 0.61 to 0.67 s | 2.6 to 2.7 s | all |
+| After, memory | 1,024 | 10,000 | 0.62 to 0.65 s | 2.6 to 2.8 s | all |
+
+- On a real disk `wire` is several times faster than `disk`: `disk` saves 8 at a time and each waits for its own syncs, while over the wire up to 128 wait together and share them. So `wire` minus `disk` says nothing there about what streams cost.
+- The limit of 128 costs about a fifth against no limit (0.61 s to 0.72 to 0.87 s for 2,000 files). It was not tuned: one value, measured once.
+- Run it on a disk with `TMPDIR=DIR target/release/.../many --bench --files 2000`: the temporary folder is where the files go.

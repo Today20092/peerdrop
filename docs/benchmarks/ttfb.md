@@ -78,3 +78,18 @@ Each phase, median / p95 in ms:
 ## The samples
 
 `ttfb.json` holds `samples`, one for each trial, and `summaries`, one for each kind. A sample has only numbers and words: the kind of peers, the file size, the outcome, and each phase in microseconds (`null` where there is none). It has no ids, addresses, links, tokens or file names.
+
+## Asking for the networks, 18 December 2026
+
+The 25 ms to the first byte on an open connection was mostly not the offer. Whether a path is local (§9.1) asked the system for its network cards, four to five times for each transfer, and each answer read a file or more for each card: 46,000 files opened for 73 transfers on a PC with nine cards (Docker, a VPN). `Lan::now` now keeps an answer for one second. A node looks again each second anyway to keep its sockets on their networks, so a network that goes counts as local for at most one second longer.
+
+`ttfb --perf` (warm, one connection), the same Dell as in [many.md](many.md#open-files-on-linux-18-december-2026), before and after, medians of 40 transfers of 1 KiB and 10 of 32 MiB:
+
+| Temporary folder | 1 KiB first byte | 1 KiB total | 32 MiB rate |
+| --- | ---: | ---: | ---: |
+| Memory, before (two runs) | 22.7 and 41.4 ms | 23.7 and 44.1 ms | 306 and 299 MB/s |
+| Memory, after (three runs) | 1.7 ms | 1.9 to 2.0 ms | 298 to 314 MB/s |
+| SSD, before (two runs) | 67.4 and 68.2 ms | 88.0 and 88.5 ms | 154 and 151 MB/s |
+| SSD, after (two runs) | 17.8 and 18.1 ms | 39.3 and 39.7 ms | 137 and 155 MB/s |
+
+A fourth run in memory, taken while the PC was short of memory, gave 2.6 ms and 39 MB/s and is left out. What is left on the SSD is about ten syncs for each file: two for the record before `accept`, two for the folder of unfinished files, one for the data, two for the intent, one for the name and two for the record after. Whether some can go is a question of what must last through a power cut (§8.4, §9.3), and is not decided here.

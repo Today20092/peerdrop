@@ -128,7 +128,7 @@ async fn wire(home: &Path, files: usize) -> Duration {
         .await
         .unwrap();
     let took = start.elapsed();
-    assert!(report.arrived());
+    assert!(report.arrived(), "{report:?}");
     sender.close().await;
     serving.abort();
     receiver.close().await;
