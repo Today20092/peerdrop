@@ -127,6 +127,12 @@ harness = false
 test = true
 
 [[bench]]
+name = "pair"
+harness = false
+# `cargo test` pairs once by link and once by code, which checks no time.
+test = true
+
+[[bench]]
 name = "retry"
 harness = false
 # Its short run takes a while in a debug build; `cargo bench` runs it.

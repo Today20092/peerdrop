@@ -121,6 +121,7 @@ pub use cancel::{Cancel, CancelReason};
 pub use client::Session;
 #[cfg(not(target_family = "wasm"))]
 pub use client::probe;
+pub(crate) use code::Making;
 pub use code::{BadCode, Code, CodeError};
 pub use complete::Complete;
 pub use data::{DataHeader, Mode};
