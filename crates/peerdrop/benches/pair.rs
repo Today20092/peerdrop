@@ -309,7 +309,13 @@ async fn check() {
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // `cargo bench` says so. `cargo test` does not, and may name one test.
-    if !args.iter().any(|a| a == "--bench") {
+    let full = args.iter().any(|a| a == "--bench");
+    let named = args.iter().find(|a| !a.starts_with('-'));
+    let other = !full && named.is_some_and(|name| !"pair".contains(name.as_str()));
+    if other || args.iter().any(|a| a == "--list") {
+        return;
+    }
+    if !full {
         return check().await;
     }
     let value = |flag: &str| {

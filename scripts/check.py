@@ -183,6 +183,8 @@ def rust(args):
         "many",
         "--bench",
         "compress",
+        "--bench",
+        "pair",
     )
     if args.no_live:
         return ok
