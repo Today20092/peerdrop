@@ -1,0 +1,44 @@
+---
+import { footer } from "@/data/site"
+---
+
+<footer class="mt-24 border-t bg-muted/40" data-pagefind-ignore="all">
+  <div class="mx-auto grid max-w-7xl gap-10 px-4 py-12 sm:px-6 md:grid-cols-[1.4fr_repeat(3,1fr)]">
+    <div class="flex flex-col gap-3">
+      <img
+        src="/brand/wordmark-color.svg"
+        alt="PeerDrop"
+        width="112"
+        height="22"
+        class="h-[22px] w-fit dark:hidden"
+      />
+      <img
+        src="/brand/wordmark-reverse.svg"
+        alt="PeerDrop"
+        width="112"
+        height="22"
+        class="hidden h-[22px] w-fit dark:block"
+      />
+      <p class="max-w-xs text-sm text-muted-foreground">
+        An open file transfer protocol. Code under MIT or Apache 2.0,
+        specification also under CC0.
+      </p>
+    </div>
+    {footer.map((col) => (
+      <div class="flex flex-col gap-3">
+        <h2 class="font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">
+          {col.title}
+        </h2>
+        <ul class="flex flex-col gap-2 text-sm">
+          {col.links.map((link) => (
+            <li>
+              <a href={link.href} class="hover:text-primary">
+                {link.label}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+  </div>
+</footer>

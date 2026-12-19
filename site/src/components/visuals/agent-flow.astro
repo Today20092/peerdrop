@@ -1,0 +1,54 @@
+---
+// One command, one JSON reply, and what the agent does next.
+import { Bot, Braces, RefreshCw, SquareTerminal } from "lucide-react"
+
+import IconTile from "@/components/site/icon-tile.astro"
+
+const steps = [
+  { icon: Bot, title: "Agent", body: "Passes a file name, never the link" },
+  { icon: SquareTerminal, title: "peerdrop", body: "Runs one command" },
+  { icon: Braces, title: "One JSON object", body: "ok, reason, recovery, id" },
+  { icon: RefreshCw, title: "Next step", body: "Chosen by recovery" },
+]
+const outcomes = [
+  { code: "check", body: "Ask the receiver what happened. Sends nothing." },
+  { code: "retry", body: "Retry with the same ID." },
+  {
+    code: "confirm_copy",
+    body: "Stop and ask the owner: another try may make a second copy.",
+  },
+]
+---
+
+<div class="flex flex-col gap-4">
+  <ol class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    {steps.map((s, i) => (
+      <li class="relative flex items-center gap-3 rounded-xl border bg-card p-4">
+        <IconTile icon={s.icon} tone={i === 1 ? "term" : "primary"} />
+        <span class="flex min-w-0 flex-col">
+          <span class="font-semibold">{s.title}</span>
+          <span class="text-sm leading-5 text-muted-foreground">{s.body}</span>
+        </span>
+        {i < steps.length - 1 && (
+          <span
+            class="absolute top-1/2 -right-3 hidden h-0.5 w-3 bg-primary lg:block"
+            aria-hidden="true"
+          />
+        )}
+      </li>
+    ))}
+  </ol>
+  <dl class="grid gap-3 sm:grid-cols-3">
+    {outcomes.map((o) => (
+      <div
+        class:list={[
+          "flex flex-col gap-1 rounded-xl border p-4",
+          o.code === "confirm_copy" && "border-warning/50 bg-warning/5",
+        ]}
+      >
+        <dt class="font-mono text-sm font-semibold">{o.code}</dt>
+        <dd class="text-sm leading-6 text-muted-foreground">{o.body}</dd>
+      </div>
+    ))}
+  </dl>
+</div>

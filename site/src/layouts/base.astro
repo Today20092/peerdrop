@@ -1,0 +1,127 @@
+---
+import "@/styles/global.css"
+
+import Footer from "@/components/site/footer.astro"
+import Header from "@/components/site/header.astro"
+import { site } from "@/data/site"
+
+interface Props {
+  title?: string
+  description?: string
+  /** A plain-text twin of this page for agents, such as /docs/spec.md. */
+  markdown?: string
+  /** Leave the page out of the search index. */
+  noSearch?: boolean
+}
+
+const {
+  title,
+  description = site.description,
+  markdown,
+  noSearch = false,
+} = Astro.props
+const fullTitle = title
+  ? `${title} · PeerDrop`
+  : `PeerDrop: ${site.tagline.toLowerCase()}`
+// build.format "file" makes the build-time pathname end in .html; the served URL has none.
+const servedPath =
+  Astro.url.pathname.replace(/\/index\.html$/, "").replace(/\.html$/, "") ||
+  "/"
+const canonical = Astro.site ? new URL(servedPath, Astro.site).href : undefined
+const ogImage = Astro.site
+  ? new URL("/brand/social.png", Astro.site).href
+  : "/brand/social.png"
+const beacon = import.meta.env.PUBLIC_CF_BEACON_TOKEN
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{fullTitle}</title>
+    <meta name="description" content={description} />
+    {canonical && <link rel="canonical" href={canonical} />}
+    <link rel="icon" href="/brand/favicon.ico" sizes="32x32" />
+    <link rel="icon" href="/brand/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/brand/avatar.png" />
+    <link rel="alternate" type="text/plain" title="llms.txt" href="/llms.txt" />
+    {markdown && <link rel="alternate" type="text/markdown" href={markdown} />}
+    <meta
+      name="theme-color"
+      content="#fafaf8"
+      media="(prefers-color-scheme: light)"
+    />
+    <meta
+      name="theme-color"
+      content="#0b0f1a"
+      media="(prefers-color-scheme: dark)"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="PeerDrop" />
+    <meta property="og:title" content={fullTitle} />
+    <meta property="og:description" content={description} />
+    <meta property="og:image" content={ogImage} />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script is:inline>
+      ;(() => {
+        let theme = null
+        try {
+          theme = localStorage.getItem("theme")
+        } catch {}
+        const dark = theme
+          ? theme === "dark"
+          : matchMedia("(prefers-color-scheme: dark)").matches
+        document.documentElement.classList.toggle("dark", dark)
+      })()
+    </script>
+  </head>
+  <body class="flex min-h-svh flex-col">
+    <a
+      href="#main"
+      class="sr-only z-50 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-3 focus:left-3"
+    >
+      Skip to content
+    </a>
+    <Header />
+    <main
+      id="main"
+      class="flex-1"
+      data-pagefind-body={noSearch ? undefined : ""}
+    >
+      <span hidden data-pagefind-meta={`title:${title ?? "PeerDrop"}`}></span>
+      <slot />
+    </main>
+    <Footer />
+    <script>
+      // Copy buttons on code blocks.
+      for (const pre of document.querySelectorAll<HTMLPreElement>("pre")) {
+        if (pre.closest("[data-no-copy]")) continue
+        const button = document.createElement("button")
+        button.type = "button"
+        button.className = "copy-code"
+        button.textContent = "Copy"
+        button.setAttribute("aria-label", "Copy this code")
+        button.addEventListener("click", async () => {
+          await navigator.clipboard.writeText(
+            pre.querySelector("code")?.innerText ?? pre.innerText
+          )
+          button.textContent = "Copied"
+          setTimeout(() => (button.textContent = "Copy"), 1600)
+        })
+        const wrap = document.createElement("div")
+        wrap.className = "code-wrap"
+        pre.replaceWith(wrap)
+        wrap.append(pre, button)
+      }
+    </script>
+    {beacon && (
+      <script
+        is:inline
+        defer
+        src="https://static.cloudflareinsights.com/beacon.min.js"
+        data-cf-beacon={JSON.stringify({ token: beacon })}
+      />
+    )}
+  </body>
+</html>

@@ -1,0 +1,258 @@
+@layer ui-sdk;
+
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-heading: var(--font-sans);
+  --font-sans: "Geist Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono Variable", ui-monospace, "SF Mono", monospace;
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-foreground: var(--foreground);
+  --color-background: var(--background);
+  --color-sky: var(--sky);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-term: var(--term);
+  --color-term-foreground: var(--term-foreground);
+  --color-term-muted: var(--term-muted);
+  --color-term-border: var(--term-border);
+  --color-term-command: var(--term-command);
+  --color-term-ok: var(--term-ok);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/*
+ * Brand: blue #2453E6 (#5E86FF on dark), sky #7FA8FF (#B3CBFF on dark) for
+ * shapes only, lettering #111827 (#F3F6FF on dark). See brand/README.md.
+ * Text pairs below meet WCAG AA (4.5:1) on their background.
+ */
+:root {
+  --background: #fafaf8;
+  --foreground: #111827;
+  --card: #ffffff;
+  --card-foreground: #111827;
+  --popover: #ffffff;
+  --popover-foreground: #111827;
+  --primary: #2453e6;
+  --primary-foreground: #ffffff;
+  --secondary: #eef2fe;
+  --secondary-foreground: #1a3db0;
+  --muted: #f1f1ed;
+  --muted-foreground: #4b5363;
+  --accent: #eef2fe;
+  --accent-foreground: #1a3db0;
+  --destructive: #c42b1c;
+  --border: #e4e3dd;
+  --input: #d9d8d1;
+  --ring: #2453e6;
+  --sky: #7fa8ff;
+  --success: #15723a;
+  --warning: #9a4a05;
+  --radius: 0.4rem;
+
+  /* Code and terminals stay dark in both themes. */
+  --term: #0b0f1a;
+  --term-foreground: #d5dcf0;
+  --term-muted: #8792b0;
+  --term-border: #1e2638;
+  --term-command: #8fb2ff;
+  --term-ok: #7ee2a8;
+}
+
+.dark {
+  --background: #0b0f1a;
+  --foreground: #f3f6ff;
+  --card: #111726;
+  --card-foreground: #f3f6ff;
+  --popover: #111726;
+  --popover-foreground: #f3f6ff;
+  --primary: #5e86ff;
+  --primary-foreground: #0b0f1a;
+  --secondary: #17213b;
+  --secondary-foreground: #dce6ff;
+  --muted: #141b2b;
+  --muted-foreground: #a3aecb;
+  --accent: #17213b;
+  --accent-foreground: #dce6ff;
+  --destructive: #ff8a7a;
+  --border: #232c42;
+  --input: #2c3650;
+  --ring: #5e86ff;
+  --sky: #b3cbff;
+  --success: #6fdc98;
+  --warning: #f5b94a;
+
+  --term: #070a13;
+  --term-border: #1e2638;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans antialiased;
+    scroll-padding-top: 5rem;
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    @apply bg-background text-foreground;
+    font-feature-settings: "ss01", "cv11";
+  }
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+    letter-spacing: -0.025em;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 28%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Long-form text: docs pages rendered from the repository's Markdown. */
+@layer components {
+  .prose {
+    @apply text-[0.9375rem] leading-7 text-foreground;
+    max-width: 72ch;
+  }
+  .prose > * + * {
+    margin-top: 1.1em;
+  }
+  .prose h2 {
+    @apply mt-12 border-t pt-8 text-2xl font-semibold;
+  }
+  .prose h3 {
+    @apply mt-9 text-lg font-semibold;
+  }
+  .prose h4 {
+    @apply mt-7 font-semibold;
+  }
+  .prose :is(h2, h3, h4) + * {
+    margin-top: 0.6em;
+  }
+  .prose a {
+    @apply font-medium text-primary underline decoration-primary/35 underline-offset-[3px] hover:decoration-primary;
+  }
+  .prose strong {
+    @apply font-semibold;
+  }
+  .prose :is(ul, ol) {
+    @apply pl-5;
+  }
+  .prose ul {
+    list-style: disc;
+  }
+  .prose ol {
+    list-style: decimal;
+  }
+  .prose li + li {
+    margin-top: 0.35em;
+  }
+  .prose li::marker {
+    @apply text-muted-foreground;
+  }
+  .prose blockquote {
+    @apply border-l-2 border-primary/50 pl-4 text-muted-foreground;
+  }
+  .prose :not(pre) > code {
+    @apply rounded-sm bg-muted px-1.5 py-0.5 font-mono text-[0.85em];
+    overflow-wrap: anywhere;
+  }
+  .prose pre {
+    @apply overflow-x-auto rounded-lg border border-term-border p-4 font-mono text-[0.8125rem] leading-6;
+    background: var(--term) !important;
+  }
+  /* A wide table scrolls inside its own box, not the page. */
+  .prose table {
+    @apply block max-w-full overflow-x-auto rounded-lg border text-sm;
+    border-collapse: separate;
+    border-spacing: 0;
+    width: max-content;
+  }
+  .prose th {
+    @apply bg-muted text-left font-semibold;
+  }
+  .prose :is(th, td) {
+    @apply border-b px-3 py-2 align-top;
+    min-width: 7rem;
+  }
+  .prose tr:last-child td {
+    @apply border-b-0;
+  }
+  .prose hr {
+    @apply my-10 border-border;
+  }
+  .prose img {
+    @apply h-auto max-w-full rounded-md;
+  }
+  .prose .heading-anchor {
+    @apply ml-2 text-muted-foreground no-underline opacity-0 transition-opacity;
+  }
+  .prose :is(h2, h3, h4):hover .heading-anchor,
+  .prose .heading-anchor:focus-visible {
+    @apply opacity-100;
+  }
+}
+
+/* Code blocks get a copy button from the base layout. */
+@layer components {
+  .code-wrap {
+    position: relative;
+  }
+  .copy-code {
+    @apply absolute top-2 right-2 rounded-md border border-term-border bg-term px-2 py-1 font-mono text-[0.6875rem] text-term-muted opacity-0 transition-opacity hover:text-term-foreground focus-visible:opacity-100;
+  }
+  .code-wrap:hover .copy-code {
+    opacity: 1;
+  }
+  @media (hover: none) {
+    .copy-code {
+      opacity: 1;
+    }
+  }
+}

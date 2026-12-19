@@ -1,0 +1,65 @@
+---
+/**
+ * A terminal window. Each line is a list of parts; a part is plain text or
+ * [kind, text] where kind is prompt, cmd, dim or ok.
+ */
+export type Part = string | ["prompt" | "cmd" | "dim" | "ok", string]
+export type Line = Part[]
+
+interface Props {
+  title?: string
+  lines: Line[]
+  class?: string
+}
+const { title = "terminal", lines, class: className } = Astro.props
+
+const escape = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+const html = lines
+  .map((line) =>
+    line
+      .map((part) =>
+        typeof part === "string"
+          ? escape(part)
+          : `<span class="t-${part[0]}">${escape(part[1])}</span>`
+      )
+      .join("")
+  )
+  .join("\n")
+---
+
+<figure
+  class:list={[
+    "min-w-0 overflow-hidden rounded-xl border border-term-border bg-term text-term-foreground shadow-[0_24px_60px_-24px_rgb(11_15_26/0.45)]",
+    className,
+  ]}
+>
+  <figcaption class="flex items-center gap-2 border-b border-term-border px-4 py-2.5">
+    <span class="flex gap-1.5" aria-hidden="true">
+      <i class="size-2.5 rounded-full bg-term-border"></i>
+      <i class="size-2.5 rounded-full bg-term-border"></i>
+      <i class="size-2.5 rounded-full bg-term-border"></i>
+    </span>
+    <span class="ml-2 font-mono text-[0.6875rem] text-term-muted">{title}</span>
+  </figcaption>
+  <pre
+    data-no-copy
+    class="overflow-x-auto p-4 font-mono text-[0.8125rem] leading-6 sm:p-5"
+  ><code set:html={html} /></pre>
+</figure>
+
+<style is:global>
+  .t-prompt {
+    color: var(--term-muted);
+    user-select: none;
+  }
+  .t-cmd {
+    color: var(--term-command);
+  }
+  .t-dim {
+    color: var(--term-muted);
+  }
+  .t-ok {
+    color: var(--term-ok);
+  }
+</style>

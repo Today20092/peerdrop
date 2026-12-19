@@ -1,0 +1,28 @@
+---
+// An extension's state as symbol plus words, never colour alone.
+import { Clock, FlaskConical, PowerOff } from "lucide-react"
+
+import { stateLabel, type State } from "@/data/capabilities"
+
+interface Props {
+  state: State
+}
+const { state } = Astro.props
+
+const styles = {
+  off: [PowerOff, "border-warning/40 bg-warning/10 text-warning"],
+  experiment: [FlaskConical, "border-primary/30 bg-secondary text-primary"],
+  deferred: [Clock, "border-border bg-muted text-muted-foreground"],
+} as const
+const [Icon, tone] = styles[state as keyof typeof styles] ?? styles.deferred
+---
+
+<span
+  class:list={[
+    "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium",
+    tone,
+  ]}
+>
+  <Icon className="size-3.5" aria-hidden="true" />
+  {stateLabel[state]}
+</span>

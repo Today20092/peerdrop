@@ -1,0 +1,67 @@
+---
+// Horizontal bars from a zero baseline, one scale per chart. Every value is
+// written beside its bar, so the text is the accessible record and the bar is
+// decorative.
+export interface Bar {
+  label: string
+  value: number
+  /** Upper end of a measured range. */
+  high?: number
+  text: string
+  note?: string
+  muted?: boolean
+}
+
+interface Props {
+  title: string
+  bars: Bar[]
+  conditions: string
+  sources: { label: string; href: string }[]
+}
+const { title, bars, conditions, sources } = Astro.props
+const max = Math.max(...bars.map((b) => b.high ?? b.value))
+const pct = (n: number) => `${(n / max) * 100}%`
+---
+
+<figure class="flex min-w-0 flex-col gap-5 rounded-xl border bg-card p-5 sm:p-6">
+  <figcaption class="font-semibold">{title}</figcaption>
+  <ul class="flex flex-col gap-4">
+    {bars.map((b) => (
+      <li class="flex flex-col gap-1.5">
+        <span class="flex flex-wrap items-baseline justify-between gap-x-4">
+          <span class="text-sm">{b.label}</span>
+          <span class="font-mono text-sm font-semibold tabular-nums">
+            {b.text}
+          </span>
+        </span>
+        <span
+          class="relative block h-3 border-l border-border"
+          aria-hidden="true"
+        >
+          {b.high && (
+            <span
+              class="absolute inset-y-0 left-0 rounded-r bg-primary/35"
+              style={`width:${pct(b.high)}`}
+            />
+          )}
+          <span
+            class:list={[
+              "absolute inset-y-0 left-0 min-w-0.5 rounded-r",
+              b.muted ? "bg-muted-foreground" : "bg-primary",
+            ]}
+            style={`width:${pct(b.value)}`}
+          />
+        </span>
+        {b.note && <span class="text-xs text-muted-foreground">{b.note}</span>}
+      </li>
+    ))}
+  </ul>
+  <p class="mt-auto text-sm leading-6 text-muted-foreground">
+    {conditions}{" "}
+    {sources.map((s) => (
+      <a href={s.href} class="font-mono text-xs text-primary hover:underline">
+        {s.label} ↗{" "}
+      </a>
+    ))}
+  </p>
+</figure>

@@ -1,0 +1,139 @@
+---
+import {
+  AppWindow,
+  FileCode2,
+  Network,
+  Package,
+  Send,
+  Terminal,
+} from "lucide-react"
+
+import IconTile from "@/components/site/icon-tile.astro"
+import SectionHeading from "@/components/site/section-heading.astro"
+
+const layers = [
+  {
+    name: "Your app",
+    tone: "app",
+    icon: AppWindow,
+    items: [
+      "Interface and branding",
+      "Contacts and history",
+      "Which files, and when",
+    ],
+  },
+  {
+    name: "PeerDrop",
+    tone: "peerdrop",
+    icon: Send,
+    items: [
+      "Offers and consent",
+      "BLAKE3 checks and resume",
+      "Limited links and receipts",
+      "Route policy",
+    ],
+  },
+  {
+    name: "iroh",
+    tone: "iroh",
+    icon: Network,
+    items: ["Encrypted QUIC", "Hole punching", "Relays when needed"],
+  },
+]
+
+const ways = [
+  {
+    title: "Run the command",
+    icon: Terminal,
+    body: "Start peerdrop from any language. Every command prints one JSON object, with stable fields, reasons and exit codes.",
+    href: "/docs/commands",
+  },
+  {
+    title: "Link the Rust library",
+    icon: Package,
+    body: "The same engine as the command, inside your program. Other languages reach it through:",
+    chips: ["WebAssembly", "UniFFI", "C ABI"],
+    href: "/docs/rust",
+  },
+  {
+    title: "Write your own peer",
+    icon: FileCode2,
+    body: "The specification is complete on its own. The Python peer was written from it alone, and the verification kit tells you what to fix.",
+    href: "/docs/implement",
+  },
+]
+---
+
+<section class="border-y bg-muted/40">
+  <div class="mx-auto grid max-w-7xl gap-14 px-4 py-20 sm:px-6 sm:py-24 lg:grid-cols-[1fr_1.1fr]">
+    <div class="flex flex-col gap-10">
+      <SectionHeading
+        eyebrow="The foundation layer"
+        title="Your app on top. PeerDrop does the transfer."
+      >
+        Keep your own interface and features. PeerDrop handles the part every
+        file sharing app has to get right, and any other app that speaks it can
+        send to yours.
+      </SectionHeading>
+      <ul class="flex flex-col gap-6">
+        {ways.map((w) => (
+          <li class="flex gap-4">
+            <IconTile icon={w.icon} />
+            <div class="flex flex-col gap-1">
+              <a href={w.href} class="font-semibold hover:text-primary">
+                {w.title} →
+              </a>
+              <p class="leading-7 text-muted-foreground">{w.body}</p>
+              {w.chips && (
+                <ul class="mt-1 flex flex-wrap gap-1.5">
+                  {w.chips.map((c) => (
+                    <li class="rounded-md border bg-background px-2 py-1 font-mono text-xs">
+                      {c}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+    <ol
+      class="flex flex-col gap-2 self-center"
+      aria-label="Three layers: your app on top of PeerDrop, on top of iroh"
+    >
+      {layers.map(({ icon: Icon, ...l }) => (
+        <li
+          class:list={[
+            "grid gap-3 rounded-xl border p-5 sm:grid-cols-[8.5rem_1fr] sm:items-center",
+            l.tone === "peerdrop"
+              ? "border-primary/40 bg-card shadow-[0_0_0_4px_color-mix(in_oklab,var(--primary)_10%,transparent)]"
+              : "bg-background",
+            l.tone === "app" && "border-dashed",
+          ]}
+        >
+          <span
+            class:list={[
+              "flex items-center gap-2 font-mono text-sm font-semibold",
+              l.tone === "peerdrop" && "text-primary",
+            ]}
+          >
+            <Icon
+              className="size-5 shrink-0"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            {l.name}
+          </span>
+          <span class="flex flex-wrap gap-1.5">
+            {l.items.map((i) => (
+              <span class="rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground">
+                {i}
+              </span>
+            ))}
+          </span>
+        </li>
+      ))}
+    </ol>
+  </div>
+</section>
