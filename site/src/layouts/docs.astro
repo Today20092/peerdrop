@@ -1,0 +1,131 @@
+---
+import type { MarkdownHeading } from "astro"
+import { getCollection } from "astro:content"
+import { FileCodeIcon, PencilIcon } from "lucide-react"
+
+import { docGroups, docSources } from "@/data/docs"
+import { repoBlob } from "@/data/site"
+import Base from "@/layouts/base.astro"
+
+interface Props {
+  title: string
+  description: string
+  slug?: string
+  source?: string
+  headings?: MarkdownHeading[]
+}
+const { title, description, slug, source, headings = [] } = Astro.props
+const order = new Map(docSources.map((d, i) => [d.slug, i]))
+const docs = (await getCollection("docs")).sort(
+  (a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)
+)
+const toc = headings.filter((h) => h.depth === 2 || h.depth === 3)
+const current = slug ?? ""
+
+const sidebar = docGroups.map((group) => ({
+  group,
+  items: [
+    ...(group === "Start" ? [{ slug: "", label: "Quick start" }] : []),
+    ...docs
+      .filter((d) => d.data.group === group)
+      .map((d) => ({ slug: d.data.slug, label: d.data.label })),
+  ],
+}))
+---
+
+<Base
+  title={title}
+  description={description}
+  markdown={slug ? `/docs/${slug}.md` : "/docs.md"}
+>
+  <div class="mx-auto grid max-w-7xl gap-10 px-4 sm:px-6 lg:grid-cols-[14rem_minmax(0,1fr)] xl:grid-cols-[14rem_minmax(0,1fr)_13rem]">
+    <aside
+      class="lg:sticky lg:top-14 lg:h-[calc(100svh-3.5rem)] lg:overflow-y-auto lg:py-10"
+      data-pagefind-ignore="all"
+    >
+      <details class="group rounded-lg border mt-6 lg:mt-0 lg:border-0" open>
+        <summary class="cursor-pointer px-4 py-3 text-sm font-medium lg:hidden">
+          Documentation menu
+        </summary>
+        <nav
+          aria-label="Documentation"
+          class="flex flex-col gap-6 px-4 pb-4 lg:px-0 lg:pb-0"
+        >
+          {sidebar.map((s) => (
+            <div class="flex flex-col gap-1.5">
+              <h2 class="font-mono text-[0.6875rem] font-medium tracking-wider text-muted-foreground uppercase">
+                {s.group}
+              </h2>
+              <ul class="flex flex-col">
+                {s.items.map((item) => (
+                  <li>
+                    <a
+                      href={item.slug ? `/docs/${item.slug}` : "/docs"}
+                      aria-current={item.slug === current ? "page" : undefined}
+                      class="-ml-px block border-l py-1 pl-3 text-sm text-muted-foreground hover:border-foreground/40 hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:font-medium aria-[current=page]:text-primary"
+                    >
+                      {item.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </nav>
+      </details>
+    </aside>
+
+    <article class="min-w-0 py-10 lg:py-12">
+      <header class="mb-10 flex flex-col gap-3 border-b pb-8">
+        <h1 class="text-3xl font-semibold sm:text-4xl">{title}</h1>
+        <p class="max-w-2xl text-lg leading-7 text-muted-foreground">
+          {description}
+        </p>
+        <div class="flex flex-wrap gap-4 pt-1 text-sm" data-pagefind-ignore>
+          {source && (
+            <a
+              href={`${repoBlob}/${source}`}
+              class="inline-flex items-center gap-1.5 text-muted-foreground hover:text-primary"
+            >
+              <PencilIcon className="size-3.5" aria-hidden="true" />
+              {source}
+            </a>
+          )}
+          <a
+            href={slug ? `/docs/${slug}.md` : "/docs.md"}
+            class="inline-flex items-center gap-1.5 text-muted-foreground hover:text-primary"
+          >
+            <FileCodeIcon className="size-3.5" aria-hidden="true" />
+            Markdown for agents
+          </a>
+        </div>
+      </header>
+      <slot />
+    </article>
+
+    <aside class="hidden xl:block" data-pagefind-ignore="all">
+      {toc.length > 1 && (
+        <nav
+          aria-label="On this page"
+          class="sticky top-14 flex max-h-[calc(100svh-3.5rem)] flex-col gap-2 overflow-y-auto py-12"
+        >
+          <h2 class="font-mono text-[0.6875rem] font-medium tracking-wider text-muted-foreground uppercase">
+            On this page
+          </h2>
+          <ul class="flex flex-col gap-1.5 text-sm">
+            {toc.map((h) => (
+              <li class:list={[h.depth === 3 && "pl-3"]}>
+                <a
+                  href={`#${h.slug}`}
+                  class="block leading-5 text-muted-foreground hover:text-foreground"
+                >
+                  {h.text}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+      )}
+    </aside>
+  </div>
+</Base>

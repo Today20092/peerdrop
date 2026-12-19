@@ -1,0 +1,24 @@
+---
+import { buttonVariants } from "@/components/ui/button"
+import { cn } from "cn"
+import Base from "@/layouts/base.astro"
+---
+
+<Base title="Page not found" noSearch>
+  <section class="mx-auto flex max-w-2xl flex-col items-start gap-5 px-4 py-28 sm:px-6">
+    <p class="font-mono text-sm text-primary">404</p>
+    <h1 class="text-4xl font-semibold">This page didn't arrive</h1>
+    <p class="text-lg leading-8 text-muted-foreground">
+      The address may be old, or the page moved. Search with Ctrl K, or start
+      from one of these.
+    </p>
+    <div class="flex flex-wrap gap-3">
+      <a href="/" class={cn(buttonVariants())}>
+        Home
+      </a>
+      <a href="/docs" class={cn(buttonVariants({ variant: "outline" }))}>
+        Documentation
+      </a>
+    </div>
+  </section>
+</Base>

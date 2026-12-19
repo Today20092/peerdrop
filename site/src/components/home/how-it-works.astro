@@ -1,0 +1,49 @@
+---
+import SectionHeading from "@/components/site/section-heading.astro"
+
+const steps = [
+  {
+    n: "01",
+    title: "Grant",
+    body: "The receiver makes a link that allows one thing: send into this folder, for a day, from one peer, up to a size. The link is a secret; it never crosses the wire.",
+    link: { href: "/docs/spec#82-tokens", label: "Tokens" },
+  },
+  {
+    n: "02",
+    title: "Connect",
+    body: "The sender dials over iroh. Both keys are proven, the connection is encrypted, and the route policy is settled before the first packet: direct, local or your relays only.",
+    link: { href: "/docs/spec#5-route-policy", label: "Route policy" },
+  },
+  {
+    n: "03",
+    title: "Transfer and check",
+    body: "The receiver approves the offer, checks each file with BLAKE3 before naming it, and answers with what was saved. A cut resumes; only the missing part crosses again.",
+    link: { href: "/docs/spec#6-transfers", label: "Transfers" },
+  },
+]
+---
+
+<section class="mx-auto max-w-7xl px-4 py-20 sm:px-6 sm:py-24">
+  <SectionHeading
+    eyebrow="How it works"
+    title="Three steps between two apps that never met"
+  >
+    Neither app needs the other's software, account or server. They only need to
+    speak PeerDrop.
+  </SectionHeading>
+  <ol class="mt-12 grid gap-px overflow-hidden rounded-xl border bg-border md:grid-cols-3">
+    {steps.map((s) => (
+      <li class="flex flex-col gap-3 bg-card p-6 sm:p-8">
+        <span class="font-mono text-sm text-primary">{s.n}</span>
+        <h3 class="text-xl font-semibold">{s.title}</h3>
+        <p class="leading-7 text-muted-foreground">{s.body}</p>
+        <a
+          href={s.link.href}
+          class="mt-auto pt-2 text-sm font-medium text-primary hover:underline"
+        >
+          {s.link.label} in the specification →
+        </a>
+      </li>
+    ))}
+  </ol>
+</section>

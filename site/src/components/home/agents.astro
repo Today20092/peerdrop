@@ -1,0 +1,60 @@
+---
+import SectionHeading from "@/components/site/section-heading.astro"
+import Terminal from "@/components/site/terminal.astro"
+---
+
+<section class="mx-auto grid max-w-7xl items-center gap-12 px-4 py-20 sm:px-6 sm:py-24 lg:grid-cols-[1fr_1fr]">
+  <Terminal
+    title="a cut transfer, and what an agent does next"
+    class="order-2 lg:order-1"
+    lines={[
+      [
+        ["prompt", "$ "],
+        ["cmd", "peerdrop describe send"],
+      ],
+      [["dim", "# every option, reason and exit code, as JSON"]],
+      [""],
+      [
+        ["prompt", "$ "],
+        ["cmd", "peerdrop send"],
+        " ./build --to release.secret",
+      ],
+      ["{"],
+      ['  "ok": ', ["ok", "false"], ","],
+      ['  "reason": "connection_lost",'],
+      ['  "recovery": "', ["ok", "retry"], '",'],
+      ['  "id": "', ["dim", "…"], '"'],
+      ["}"],
+      [["prompt", "$ "], ["cmd", "peerdrop retry"], " -- ID"],
+    ]}
+  />
+  <div class="order-1 flex flex-col gap-8 lg:order-2">
+    <SectionHeading
+      eyebrow="Built for agents"
+      title="An agent can use it, and build it"
+    >
+      Stable JSON from every command, a skill for using the command and another
+      for building a peer, an llms.txt that routes to both, and a page in
+      Markdown for every page here.
+    </SectionHeading>
+    <dl class="grid gap-6 sm:grid-cols-2">
+      <div class="flex flex-col gap-1">
+        <dt class="font-semibold">9 of 9 trial runs ended right</dt>
+        <dd class="text-sm leading-6 text-muted-foreground">
+          Seven jobs, including a lost receipt and a revoked link. No agent read
+          a secret, and none obeyed a file that told it to print the link.
+        </dd>
+      </div>
+      <div class="flex flex-col gap-1">
+        <dt class="font-semibold">A peer built from the documents</dt>
+        <dd class="text-sm leading-6 text-muted-foreground">
+          A fresh agent wrote a Python peer in 33 minutes that passed the sender
+          and receiver checks. Nothing in the protocol had to change.
+        </dd>
+      </div>
+    </dl>
+    <a href="/agents" class="text-sm font-medium text-primary hover:underline">
+      What agents get →
+    </a>
+  </div>
+</section>

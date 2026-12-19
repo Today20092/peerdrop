@@ -1,0 +1,51 @@
+---
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table"
+import type { Row } from "@/data/facts"
+
+interface Props {
+  rows: Row[]
+  caption: string
+}
+const { rows, caption } = Astro.props
+---
+
+<div class="overflow-hidden rounded-xl border bg-card">
+  <Table>
+    <caption class="sr-only">{caption}</caption>
+    <TableHeader>
+      <TableRow>
+        <TableHead className="w-1/4 px-4">Case</TableHead>
+        <TableHead className="w-1/4 px-4">Result</TableHead>
+        <TableHead className="px-4">Conditions</TableHead>
+      </TableRow>
+    </TableHeader>
+    <TableBody>
+      {rows.map((r) => (
+        <TableRow>
+          <TableCell className="px-4 py-3 align-top font-medium whitespace-normal">
+            {r.label}
+          </TableCell>
+          <TableCell className="px-4 py-3 align-top font-mono whitespace-normal">
+            {r.value}
+          </TableCell>
+          <TableCell className="px-4 py-3 align-top whitespace-normal text-muted-foreground">
+            {r.note}{" "}
+            <a
+              href={r.source.href}
+              class="font-mono text-xs text-primary hover:underline"
+            >
+              {r.source.label} ↗
+            </a>
+          </TableCell>
+        </TableRow>
+      ))}
+    </TableBody>
+  </Table>
+</div>

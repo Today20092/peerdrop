@@ -1,0 +1,50 @@
+---
+import { headline } from "@/data/facts"
+---
+
+<section class="border-y bg-term text-term-foreground">
+  <div class="mx-auto flex max-w-7xl flex-col gap-12 px-4 py-20 sm:px-6 sm:py-24">
+    <div class="flex max-w-2xl flex-col gap-3">
+      <p class="font-mono text-xs font-medium tracking-wider text-term-command uppercase">
+        Measured, not promised
+      </p>
+      <h2 class="text-3xl font-semibold text-white sm:text-4xl">
+        Numbers with their sources
+      </h2>
+      <p class="text-lg leading-7 text-term-muted">
+        Most come from one PC. Measurements on real networks are open work, and
+        each figure links to how it was taken.
+      </p>
+    </div>
+    <dl class="grid gap-px overflow-hidden rounded-xl border border-term-border bg-term-border sm:grid-cols-2 lg:grid-cols-4">
+      {headline.map((m) => (
+        <div class="flex flex-col gap-2 bg-term p-6">
+          <dt class="order-2 text-sm font-medium text-term-foreground">
+            {m.label}
+          </dt>
+          <dd class="order-1 font-mono text-4xl font-semibold tracking-tight text-white">
+            {m.value}
+            {m.unit && (
+              <span class="ml-1 text-lg text-term-command">{m.unit}</span>
+            )}
+          </dd>
+          <dd class="order-3 text-sm leading-6 text-term-muted">{m.detail}</dd>
+          <dd class="order-4 mt-auto pt-2">
+            <a
+              href={m.source.href}
+              class="font-mono text-xs text-term-command hover:underline"
+            >
+              {m.source.label} ↗
+            </a>
+          </dd>
+        </div>
+      ))}
+    </dl>
+    <a
+      href="/performance"
+      class="w-fit text-sm font-medium text-term-command hover:underline"
+    >
+      All measurements →
+    </a>
+  </div>
+</section>

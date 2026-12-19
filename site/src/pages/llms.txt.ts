@@ -1,0 +1,54 @@
+import type { APIRoute } from "astro"
+
+import { docSources } from "@/data/docs"
+import { site } from "@/data/site"
+
+const line = (slug: string) => {
+  const d = docSources.find((x) => x.slug === slug)
+  if (!d) throw new Error(`No doc ${slug}`)
+  return `- [${d.label}](/docs/${d.slug}.md): ${d.description}`
+}
+
+export const GET: APIRoute = () =>
+  new Response(
+    `# PeerDrop
+
+> ${site.description}
+
+Every page of this site is also Markdown: add .md to its address. Links that carry a token are secrets: pass such a file to the program by name and leave it unread.
+
+## Move files
+
+${line("agent-skill")}
+${line("commands")}
+
+## Build it into an app
+
+${line("implement")}
+${line("rust")}
+${line("other-languages")}
+${line("spec")}
+${line("verification-kit")}
+
+## About the project
+
+- [Overview](/index.md): what it does and does not do, how it works, quick start
+- [Features](/features.md): guarantees, the baseline, seven capabilities and experiments
+- [Performance](/performance.md): measured numbers with their sources
+- [Security](/security.md): what is protected and what is not reviewed
+- [Status](/status.md): what is left before v2.0
+
+## Optional
+
+${line("rules-by-role")}
+${line("compatibility")}
+${line("versioning")}
+${line("extensions")}
+${line("agent-trials")}
+${line("agent-build-trial")}
+${line("roadmap")}
+${line("security-policy")}
+${line("report-a-bug")}
+`,
+    { headers: { "Content-Type": "text/plain; charset=utf-8" } }
+  )

@@ -1,0 +1,88 @@
+---
+import { InfoIcon } from "lucide-react"
+
+import MeasureTable from "@/components/site/measure-table.astro"
+import SectionHeading from "@/components/site/section-heading.astro"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { latency, recovery, scale, throughput } from "@/data/facts"
+import { repoBlob } from "@/data/site"
+import Page from "@/layouts/page.astro"
+---
+
+<Page
+  title="Performance"
+  eyebrow="Performance"
+  heading="How fast it is, and how we know"
+  description="Every number here comes from a benchmark in the repository, with the machine and the conditions. Most were taken on one PC. Real-network measurements are still open work."
+  markdown="/performance.md"
+>
+  <Alert>
+    <InfoIcon />
+    <AlertTitle>Read these as one machine's results</AlertTitle>
+    <AlertDescription>
+      Most figures come from one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over
+      loopback. There is one direct test between two computers on a LAN and one
+      to a phone. Measurements on real LAN, WAN and relay paths are tracked in{" "}
+      <a
+        href="https://github.com/Today20092/peerdrop/issues/34"
+        class="font-medium text-primary hover:underline"
+      >
+        #34
+      </a>
+      and block the v2.0 release.
+    </AlertDescription>
+  </Alert>
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="Throughput">
+      Direct paths are limited by the machine; relays and web pages by what sits
+      between.
+    </SectionHeading>
+    <MeasureTable rows={throughput} caption="Throughput" />
+  </section>
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="Time to first byte">
+      A kept connection skips the handshake, which matters most for small files
+      and for agents.
+    </SectionHeading>
+    <MeasureTable rows={latency} caption="Time to first byte" />
+  </section>
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="Many files and large folders" />
+    <MeasureTable rows={scale} caption="Many files and large folders" />
+  </section>
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="Recovery">
+      What crosses the network again after a cut, a crash or damage. Fewer bytes
+      is better.
+    </SectionHeading>
+    <MeasureTable rows={recovery} caption="Recovery" />
+  </section>
+
+  <section class="grid gap-6 rounded-2xl border bg-muted/40 p-6 sm:p-10 md:grid-cols-2">
+    <div class="flex flex-col gap-3">
+      <h2 class="text-2xl font-semibold">Check a change for slowdowns</h2>
+      <p class="leading-7 text-muted-foreground">
+        One command compares a change against its base on the same machine, with
+        tolerances for startup and throughput.
+      </p>
+      <pre class="rounded-lg border border-term-border bg-term p-4 font-mono text-sm text-term-foreground"><code>python scripts/perf.py</code></pre>
+    </div>
+    <div class="flex flex-col gap-3">
+      <h2 class="text-2xl font-semibold">Every benchmark</h2>
+      <p class="leading-7 text-muted-foreground">
+        Methods, raw data and the cases not covered are in the repository,
+        beside each result.
+      </p>
+      <a
+        href={`${repoBlob.replace("/blob/", "/tree/")}/docs/benchmarks`}
+        class="font-medium text-primary hover:underline"
+      >
+        docs/benchmarks ↗
+      </a>
+    </div>
+  </section>
+</Page>

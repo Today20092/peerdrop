@@ -1,0 +1,141 @@
+---
+import { ShieldAlertIcon } from "lucide-react"
+
+import SectionHeading from "@/components/site/section-heading.astro"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { guarantees } from "@/data/capabilities"
+import { repo, repoBlob } from "@/data/site"
+import Page from "@/layouts/page.astro"
+
+const unreviewed = [
+  {
+    title: "Spoken codes and pairing",
+    body: "Built in Rust and Python from RFC 9382 (SPAKE2), off by default. They stay off until an outside cryptographer reviews them. Use a link for anything that matters.",
+  },
+  {
+    title: "Access tokens",
+    body: "Proofs, limits and revocation are tested in both implementations and audited inside the project, but not by anyone outside it.",
+  },
+  {
+    title: "Writing received files",
+    body: "Path checks, name conflicts and operating system quarantine are tested, not reviewed from outside.",
+  },
+  {
+    title: "Local-only during network changes",
+    body: "Staying on the local network while interfaces change is not yet verified on Linux and macOS. On macOS a few encrypted packets may leave by another route for about a tenth of a second.",
+  },
+]
+
+const exposed = [
+  "A link with a token grants what it says to whoever holds it. Treat it like a password.",
+  "With compression on, packed sizes can reveal how well a file compresses.",
+  "With content reuse on, a sender can infer whether its earlier file is still there.",
+  "A relay, and the relay of a web page, sees timing and volume, though not content.",
+  "Archives are not signed. A checksum shows damage, not who made the file.",
+]
+---
+
+<Page
+  title="Security"
+  eyebrow="Security"
+  heading="What is protected, and what nobody has reviewed yet"
+  description="PeerDrop is built to fail closed. It has not had an outside security review. Both are true, and both are on this page."
+  markdown="/security.md"
+>
+  <Alert variant="destructive">
+    <ShieldAlertIcon />
+    <AlertTitle>No outside security review yet</AlertTitle>
+    <AlertDescription>
+      An independent review is planned before version 2.0. Until then, two
+      internal audits are the only review. Read them before you rely on PeerDrop
+      for sensitive files.
+    </AlertDescription>
+  </Alert>
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="What every transfer gets" />
+    <ul class="grid gap-x-10 gap-y-6 md:grid-cols-2">
+      {guarantees.map((g) => (
+        <li class="flex flex-col gap-1 border-t pt-4">
+          <span class="font-semibold">{g.title}</span>
+          <span class="leading-7 text-muted-foreground">{g.body}</span>
+        </li>
+      ))}
+    </ul>
+  </section>
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="Not reviewed from outside">
+      These are built and tested, and waiting for other eyes.
+    </SectionHeading>
+    <div class="grid gap-6 md:grid-cols-2">
+      {unreviewed.map((u) => (
+        <div class="flex flex-col gap-2 rounded-xl border border-dashed p-6">
+          <h3 class="font-semibold">{u.title}</h3>
+          <p class="leading-7 text-muted-foreground">{u.body}</p>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="What stays exposed by design" />
+    <ul class="flex max-w-3xl list-disc flex-col gap-3 pl-5 leading-7 text-muted-foreground marker:text-border">
+      {exposed.map((e) => (
+        <li>{e}</li>
+      ))}
+    </ul>
+  </section>
+
+  <section class="grid gap-8 md:grid-cols-2">
+    <div class="flex flex-col gap-3 rounded-xl border bg-card p-6 sm:p-8">
+      <h2 class="text-xl font-semibold">Internal audits</h2>
+      <ul class="flex flex-col gap-3 text-sm leading-6">
+        <li>
+          <a
+            href={`${repoBlob}/docs/audits/2026-12-15-peerdrop.md`}
+            class="font-medium text-primary hover:underline"
+          >
+            15 December 2026 ↗
+          </a>
+          <span class="block text-muted-foreground">
+            11 findings, 10 fixed with code or tests. No new vulnerability
+            claimed.
+          </span>
+        </li>
+        <li>
+          <a
+            href={`${repoBlob}/docs/audits/2026-12-18-transfer-paths.md`}
+            class="font-medium text-primary hover:underline"
+          >
+            18 December 2026, transfer paths ↗
+          </a>
+          <span class="block text-muted-foreground">
+            Browser, command, quotas, resume, routes and agent commands.
+            Dependency audits clean that day.
+          </span>
+        </li>
+      </ul>
+    </div>
+    <div class="flex flex-col gap-3 rounded-xl border bg-card p-6 sm:p-8">
+      <h2 class="text-xl font-semibold">Report a vulnerability</h2>
+      <p class="leading-7 text-muted-foreground">
+        Use <b class="font-medium text-foreground">Report a vulnerability</b> in
+        the repository's Security tab. Never send a real link, token, code or
+        key. There is no bounty and no guaranteed response time; fixes land on
+        main.
+      </p>
+      <div class="flex flex-wrap gap-4 text-sm font-medium">
+        <a
+          href={`${repo}/security/advisories/new`}
+          class="text-primary hover:underline"
+        >
+          Report privately ↗
+        </a>
+        <a href="/docs/security-policy" class="text-primary hover:underline">
+          Security policy →
+        </a>
+      </div>
+    </div>
+  </section>
+</Page>

@@ -1,0 +1,19 @@
+---
+interface Props {
+  eyebrow: string
+  title: string
+}
+const { eyebrow, title } = Astro.props
+---
+
+<section class="border-b">
+  <div class="mx-auto flex max-w-7xl flex-col gap-4 px-4 pt-16 pb-12 sm:px-6 sm:pt-20">
+    <p class="font-mono text-xs font-medium tracking-wider text-primary uppercase">
+      {eyebrow}
+    </p>
+    <h1 class="max-w-3xl text-4xl font-semibold sm:text-5xl">{title}</h1>
+    <p class="max-w-2xl text-lg leading-8 text-muted-foreground">
+      <slot />
+    </p>
+  </div>
+</section>

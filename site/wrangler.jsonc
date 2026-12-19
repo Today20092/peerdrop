@@ -1,0 +1,11 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // A static site: Workers serves the files in dist/ and runs no code.
+  "name": "peerdrop-site",
+  "compatibility_date": "2026-12-18",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page",
+    "html_handling": "drop-trailing-slash"
+  }
+}

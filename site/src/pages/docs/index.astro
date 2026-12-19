@@ -1,0 +1,131 @@
+---
+import { getCollection } from "astro:content"
+
+import Terminal from "@/components/site/terminal.astro"
+import { docGroups, docSources } from "@/data/docs"
+import Docs from "@/layouts/docs.astro"
+
+const order = new Map(docSources.map((d, i) => [d.slug, i]))
+const docs = (await getCollection("docs")).sort(
+  (a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)
+)
+
+const paths = [
+  {
+    title: "Use the command",
+    body: "From a script, an app in any language or an agent. Every command prints one JSON object.",
+    href: "/docs/commands",
+  },
+  {
+    title: "Link the Rust library",
+    body: "The same engine inside a Rust program, or wrapped for other languages.",
+    href: "/docs/rust",
+  },
+  {
+    title: "Implement a peer",
+    body: "Write PeerDrop in your own language from the specification, step by step, with a check for each step.",
+    href: "/docs/implement",
+  },
+]
+---
+
+<Docs
+  title="Quick start"
+  description="Send a file between two computers in five minutes, then choose how PeerDrop goes into your app."
+>
+  <div class="flex flex-col gap-12">
+    <section class="flex flex-col gap-4">
+      <h2 class="text-2xl font-semibold">1. Install the command</h2>
+      <p class="max-w-2xl leading-7 text-muted-foreground">
+        You need Rust 1.92 or later and a C compiler. The command runs on
+        Windows, macOS and Linux. No archives are published yet.
+      </p>
+      <pre class="overflow-x-auto rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 text-term-foreground"><code>cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli</code></pre>
+    </section>
+
+    <section class="flex flex-col gap-4">
+      <h2 class="text-2xl font-semibold">2. Receive and send</h2>
+      <p class="max-w-2xl leading-7 text-muted-foreground">
+        On the computer that receives, start the server and make a link that
+        allows sending into one folder for a day. The link file works like a
+        password: move it to the sender over a private channel.
+      </p>
+      <Terminal
+        title="receiver, then sender"
+        lines={[
+          [
+            ["prompt", "$ "],
+            ["cmd", "peerdrop serve"],
+          ],
+          [
+            ["prompt", "$ "],
+            ["cmd", "peerdrop token create"],
+            " --into ./inbox --expires 24h --link-file inbox.secret",
+          ],
+          [""],
+          [
+            ["prompt", "$ "],
+            ["cmd", "peerdrop send"],
+            " ./report.pdf ./photos --to inbox.secret",
+          ],
+        ]}
+      />
+      <p class="max-w-2xl leading-7 text-muted-foreground">
+        The reply says{" "}
+        <code class="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-sm">
+          "state": "arrived"
+        </code>{" "}
+        once the receiver has checked and saved every file.
+      </p>
+    </section>
+
+    <section class="flex flex-col gap-4">
+      <h2 class="text-2xl font-semibold">3. Choose your path</h2>
+      <ul class="grid gap-4 md:grid-cols-3">
+        {paths.map((p) => (
+          <li>
+            <a
+              href={p.href}
+              class="flex h-full flex-col gap-2 rounded-xl border bg-card p-5 transition-colors hover:border-primary/50"
+            >
+              <span class="font-semibold">{p.title} →</span>
+              <span class="text-sm leading-6 text-muted-foreground">
+                {p.body}
+              </span>
+            </a>
+          </li>
+        ))}
+      </ul>
+    </section>
+
+    <section class="flex flex-col gap-6">
+      <h2 class="text-2xl font-semibold">All documentation</h2>
+      <div class="grid gap-8 md:grid-cols-2">
+        {docGroups.map((group) => (
+          <div class="flex flex-col gap-3">
+            <h3 class="font-mono text-xs font-medium tracking-wider text-muted-foreground uppercase">
+              {group}
+            </h3>
+            <ul class="flex flex-col gap-3">
+              {docs
+                .filter((d) => d.data.group === group)
+                .map((d) => (
+                  <li>
+                    <a
+                      href={`/docs/${d.data.slug}`}
+                      class="font-medium hover:text-primary"
+                    >
+                      {d.data.label}
+                    </a>
+                    <p class="text-sm leading-6 text-muted-foreground">
+                      {d.data.description}
+                    </p>
+                  </li>
+                ))}
+            </ul>
+          </div>
+        ))}
+      </div>
+    </section>
+  </div>
+</Docs>

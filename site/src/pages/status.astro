@@ -1,0 +1,130 @@
+---
+import { CheckIcon, CircleDashedIcon } from "lucide-react"
+
+import SectionHeading from "@/components/site/section-heading.astro"
+import { Badge } from "@/components/ui/badge"
+import { repo } from "@/data/site"
+import { asOf, blockers, groups } from "@/data/status"
+import Page from "@/layouts/page.astro"
+
+const total = groups.reduce((n, g) => n + g.done.length + g.open.length, 0)
+const done = groups.reduce((n, g) => n + g.done.length, 0)
+---
+
+<Page
+  title="Status"
+  eyebrow="Status"
+  heading="Version 2 is a draft. Here is what's left."
+  description={`Most of version 2 is built and checked in two independent implementations. What remains is review, measurement and release. As of ${asOf}.`}
+  markdown="/status.md"
+>
+  <section class="grid gap-8 lg:grid-cols-[1fr_1.2fr]">
+    <div class="flex flex-col gap-4 rounded-2xl border bg-card p-6 sm:p-8">
+      <p class="font-mono text-5xl font-semibold tracking-tight">
+        {done}
+        <span class="text-2xl text-muted-foreground"> / {total}</span>
+      </p>
+      <p class="text-muted-foreground">work items on the v2 map are done.</p>
+      <div
+        class="h-2 overflow-hidden rounded-full bg-muted"
+        role="presentation"
+      >
+        <div
+          class="h-full rounded-full bg-primary"
+          style={`width:${Math.round((done / total) * 100)}%`}
+        ></div>
+      </div>
+      <a
+        href="/docs/roadmap"
+        class="text-sm font-medium text-primary hover:underline"
+      >
+        The full work map →
+      </a>
+    </div>
+    <div class="flex flex-col gap-4 rounded-2xl border border-dashed p-6 sm:p-8">
+      <h2 class="text-xl font-semibold">Before version 2.0</h2>
+      <ul class="flex flex-col gap-2.5">
+        {blockers.map((b) => (
+          <li class="flex gap-3 leading-6">
+            <CircleDashedIcon
+              className="mt-0.5 size-5 shrink-0 text-warning"
+              aria-hidden="true"
+            />
+            {b}
+          </li>
+        ))}
+      </ul>
+      <p class="text-sm leading-6 text-muted-foreground">
+        Until then a commit may change any rule of the draft, while the name on
+        the wire stays /peerdrop/2.{" "}
+        <a
+          href="/docs/versioning"
+          class="font-medium text-primary hover:underline"
+        >
+          Versions
+        </a>
+      </p>
+    </div>
+  </section>
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="By area" />
+    <div class="grid gap-6 md:grid-cols-2">
+      {groups.map((g) => (
+        <div class="flex flex-col gap-4 rounded-xl border bg-card p-6">
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="text-lg font-semibold">{g.name}</h3>
+            <a
+              href={`${repo}/issues/${g.issue}`}
+              class="font-mono text-xs text-muted-foreground hover:text-primary"
+            >
+              #{g.issue}
+            </a>
+          </div>
+          {g.open.length > 0 && (
+            <ul class="flex flex-col gap-3">
+              {g.open.map((o) => (
+                <li class="flex flex-col gap-1 rounded-lg bg-muted/60 p-3">
+                  <span class="flex flex-wrap items-center gap-2 font-medium">
+                    <CircleDashedIcon
+                      className="size-4 text-warning"
+                      aria-hidden="true"
+                    />
+                    {o.title}
+                    <a
+                      href={`${repo}/issues/${o.issue}`}
+                      class="font-mono text-xs font-normal text-muted-foreground hover:text-primary"
+                    >
+                      #{o.issue}
+                    </a>
+                    {o.blocks ? (
+                      <Badge variant="outline">Blocks 2.0</Badge>
+                    ) : (
+                      <Badge variant="ghost">Post-v2</Badge>
+                    )}
+                  </span>
+                  <span class="text-sm leading-6 text-muted-foreground">
+                    {o.note}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {g.done.length > 0 && (
+            <ul class="flex flex-col gap-1.5 text-sm">
+              {g.done.map((d) => (
+                <li class="flex gap-2 text-muted-foreground">
+                  <CheckIcon
+                    className="mt-0.5 size-4 shrink-0 text-success"
+                    aria-hidden="true"
+                  />
+                  {d}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      ))}
+    </div>
+  </section>
+</Page>

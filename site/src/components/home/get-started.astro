@@ -1,0 +1,44 @@
+---
+import { ArrowRightIcon } from "lucide-react"
+
+import Terminal from "@/components/site/terminal.astro"
+import { buttonVariants } from "@/components/ui/button"
+import { cn } from "cn"
+---
+
+<section class="mx-auto max-w-7xl px-4 pt-20 sm:px-6 sm:pt-24">
+  <div class="grid items-center gap-10 rounded-2xl border bg-card p-6 sm:p-10 lg:grid-cols-[1fr_1.1fr]">
+    <div class="flex flex-col gap-5">
+      <h2 class="text-3xl font-semibold sm:text-4xl">
+        Send your first file in five minutes
+      </h2>
+      <p class="text-lg leading-7 text-muted-foreground">
+        Install the command with Cargo. It runs on Windows, macOS and Linux.
+        Then read the guide for your path.
+      </p>
+      <div class="flex flex-wrap gap-3">
+        <a href="/docs" class={cn(buttonVariants({ size: "lg" }), "h-10 px-4")}>
+          Quick start
+          <ArrowRightIcon data-icon="inline-end" />
+        </a>
+        <a
+          href="/docs/implement"
+          class={cn(
+            buttonVariants({ variant: "outline", size: "lg" }),
+            "h-10 px-4"
+          )}
+        >
+          Implement a peer
+        </a>
+      </div>
+    </div>
+    <Terminal
+      title="install"
+      lines={[
+        [["dim", "# Needs Rust 1.92 or later and a C compiler"]],
+        [["prompt", "$ "], ["cmd", "cargo install"], " --locked --git \\"],
+        ["    https://github.com/Today20092/peerdrop peerdrop-cli"],
+      ]}
+    />
+  </div>
+</section>

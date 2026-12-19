@@ -1,0 +1,116 @@
+---
+import { ArrowUpRightIcon } from "lucide-react"
+
+import SectionHeading from "@/components/site/section-heading.astro"
+import { Badge } from "@/components/ui/badge"
+import {
+  baseline,
+  core,
+  extensions,
+  guarantees,
+  stateLabel,
+} from "@/data/capabilities"
+import Page from "@/layouts/page.astro"
+---
+
+<Page
+  title="Features"
+  eyebrow="Features"
+  heading="What the protocol gives your app"
+  description="A small baseline every peer speaks, seven capabilities two peers can agree on, and guarantees that hold on every path. Each item links to its rule in the specification."
+  markdown="/features.md"
+>
+  <section class="flex flex-col gap-10">
+    <SectionHeading eyebrow="Always" title="Guarantees" />
+    <div class="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+      {guarantees.map((g) => (
+        <div class="flex flex-col gap-2 rounded-xl border bg-card p-6">
+          <h3 class="font-semibold">{g.title}</h3>
+          <p class="leading-7 text-muted-foreground">{g.body}</p>
+          {g.spec && (
+            <a
+              href={`/docs/spec#${g.spec}`}
+              class="mt-auto pt-1 text-sm font-medium text-primary hover:underline"
+            >
+              The rule →
+            </a>
+          )}
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section class="flex flex-col gap-10">
+    <SectionHeading
+      eyebrow="Negotiated"
+      title="The baseline and seven capabilities"
+    >
+      Peers list what they support in their first message and use what both
+      have. Rust and Python peers support all of them today.
+    </SectionHeading>
+    <div class="overflow-hidden rounded-xl border">
+      <div class="flex flex-col gap-2 border-b bg-accent/50 p-6 sm:flex-row sm:items-start sm:gap-8">
+        <div class="flex shrink-0 items-center gap-2 sm:w-64">
+          <h3 class="font-semibold">{baseline.name}</h3>
+          <Badge>{stateLabel.baseline}</Badge>
+        </div>
+        <p class="leading-7 text-muted-foreground">{baseline.summary}</p>
+      </div>
+      <ul class="divide-y">
+        {core.map((c) => (
+          <li class="flex flex-col gap-2 bg-card p-6 sm:flex-row sm:items-start sm:gap-8">
+            <div class="flex shrink-0 flex-col gap-1 sm:w-64">
+              <h3 class="font-semibold">{c.name}</h3>
+              <code class="font-mono text-xs text-muted-foreground">
+                {c.code}
+              </code>
+            </div>
+            <p class="flex-1 leading-7 text-muted-foreground">{c.summary}</p>
+            {c.spec && (
+              <a
+                href={`/docs/spec#${c.spec}`}
+                class="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-primary hover:underline"
+              >
+                Spec{" "}
+                <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
+              </a>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  </section>
+
+  <section class="flex flex-col gap-10">
+    <SectionHeading eyebrow="Optional" title="Extensions and experiments">
+      These stay off until a person turns them on, and never change anything for
+      a peer that lacks them. None holds up version 2.0.
+    </SectionHeading>
+    <div class="grid gap-6 md:grid-cols-2">
+      {extensions.map((e) => (
+        <div class="flex flex-col gap-3 rounded-xl border border-dashed p-6">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="font-semibold">{e.name}</h3>
+            <Badge variant={e.state === "off" ? "destructive" : "outline"}>
+              {stateLabel[e.state]}
+            </Badge>
+          </div>
+          {e.code && (
+            <code class="font-mono text-xs text-muted-foreground">
+              {e.code}
+            </code>
+          )}
+          <p class="leading-7 text-muted-foreground">{e.summary}</p>
+          {e.spec && (
+            <a
+              href={`/docs/spec#${e.spec}`}
+              class="mt-auto text-sm font-medium text-primary hover:underline"
+            >
+              The rule →
+            </a>
+          )}
+        </div>
+      ))}
+    </div>
+  </section>
+</Page>
