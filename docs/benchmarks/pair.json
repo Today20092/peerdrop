@@ -1,0 +1,770 @@
+{
+  "build": "optimised",
+  "network": "loopback",
+  "peak_kb": 89420,
+  "system": "linux",
+  "ways": [
+    {
+      "samples": [
+        {
+          "by": "link",
+          "confirm_us": 1398,
+          "invite_us": 9,
+          "open_us": 1657,
+          "outcome": "ok",
+          "total_us": 3065
+        },
+        {
+          "by": "link",
+          "confirm_us": 843,
+          "invite_us": 9,
+          "open_us": 1514,
+          "outcome": "ok",
+          "total_us": 2367
+        },
+        {
+          "by": "link",
+          "confirm_us": 849,
+          "invite_us": 8,
+          "open_us": 1618,
+          "outcome": "ok",
+          "total_us": 2477
+        },
+        {
+          "by": "link",
+          "confirm_us": 1056,
+          "invite_us": 9,
+          "open_us": 1661,
+          "outcome": "ok",
+          "total_us": 2727
+        },
+        {
+          "by": "link",
+          "confirm_us": 819,
+          "invite_us": 9,
+          "open_us": 1708,
+          "outcome": "ok",
+          "total_us": 2537
+        },
+        {
+          "by": "link",
+          "confirm_us": 1007,
+          "invite_us": 18,
+          "open_us": 1674,
+          "outcome": "ok",
+          "total_us": 2700
+        },
+        {
+          "by": "link",
+          "confirm_us": 773,
+          "invite_us": 8,
+          "open_us": 1760,
+          "outcome": "ok",
+          "total_us": 2542
+        },
+        {
+          "by": "link",
+          "confirm_us": 1154,
+          "invite_us": 9,
+          "open_us": 1657,
+          "outcome": "ok",
+          "total_us": 2821
+        },
+        {
+          "by": "link",
+          "confirm_us": 1149,
+          "invite_us": 11,
+          "open_us": 1615,
+          "outcome": "ok",
+          "total_us": 2777
+        },
+        {
+          "by": "link",
+          "confirm_us": 1123,
+          "invite_us": 9,
+          "open_us": 1677,
+          "outcome": "ok",
+          "total_us": 2811
+        },
+        {
+          "by": "link",
+          "confirm_us": 537,
+          "invite_us": 10,
+          "open_us": 1764,
+          "outcome": "ok",
+          "total_us": 2311
+        },
+        {
+          "by": "link",
+          "confirm_us": 620,
+          "invite_us": 8,
+          "open_us": 1672,
+          "outcome": "ok",
+          "total_us": 2302
+        },
+        {
+          "by": "link",
+          "confirm_us": 875,
+          "invite_us": 8,
+          "open_us": 1719,
+          "outcome": "ok",
+          "total_us": 2603
+        },
+        {
+          "by": "link",
+          "confirm_us": 1361,
+          "invite_us": 18,
+          "open_us": 1709,
+          "outcome": "ok",
+          "total_us": 3089
+        },
+        {
+          "by": "link",
+          "confirm_us": 1050,
+          "invite_us": 9,
+          "open_us": 1645,
+          "outcome": "ok",
+          "total_us": 2704
+        },
+        {
+          "by": "link",
+          "confirm_us": 1400,
+          "invite_us": 8,
+          "open_us": 1700,
+          "outcome": "ok",
+          "total_us": 3110
+        },
+        {
+          "by": "link",
+          "confirm_us": 1041,
+          "invite_us": 9,
+          "open_us": 1697,
+          "outcome": "ok",
+          "total_us": 2748
+        },
+        {
+          "by": "link",
+          "confirm_us": 1173,
+          "invite_us": 10,
+          "open_us": 1584,
+          "outcome": "ok",
+          "total_us": 2768
+        },
+        {
+          "by": "link",
+          "confirm_us": 578,
+          "invite_us": 18,
+          "open_us": 1619,
+          "outcome": "ok",
+          "total_us": 2216
+        },
+        {
+          "by": "link",
+          "confirm_us": 690,
+          "invite_us": 8,
+          "open_us": 1693,
+          "outcome": "ok",
+          "total_us": 2393
+        },
+        {
+          "by": "link",
+          "confirm_us": 1110,
+          "invite_us": 9,
+          "open_us": 1607,
+          "outcome": "ok",
+          "total_us": 2728
+        },
+        {
+          "by": "link",
+          "confirm_us": 1243,
+          "invite_us": 8,
+          "open_us": 1551,
+          "outcome": "ok",
+          "total_us": 2804
+        },
+        {
+          "by": "link",
+          "confirm_us": 670,
+          "invite_us": 19,
+          "open_us": 2165,
+          "outcome": "ok",
+          "total_us": 2856
+        },
+        {
+          "by": "link",
+          "confirm_us": 487,
+          "invite_us": 18,
+          "open_us": 1702,
+          "outcome": "ok",
+          "total_us": 2209
+        },
+        {
+          "by": "link",
+          "confirm_us": 521,
+          "invite_us": 19,
+          "open_us": 1652,
+          "outcome": "ok",
+          "total_us": 2193
+        },
+        {
+          "by": "link",
+          "confirm_us": 641,
+          "invite_us": 18,
+          "open_us": 1668,
+          "outcome": "ok",
+          "total_us": 2329
+        },
+        {
+          "by": "link",
+          "confirm_us": 1001,
+          "invite_us": 10,
+          "open_us": 1518,
+          "outcome": "ok",
+          "total_us": 2529
+        },
+        {
+          "by": "link",
+          "confirm_us": 1099,
+          "invite_us": 8,
+          "open_us": 1563,
+          "outcome": "ok",
+          "total_us": 2671
+        },
+        {
+          "by": "link",
+          "confirm_us": 509,
+          "invite_us": 8,
+          "open_us": 1535,
+          "outcome": "ok",
+          "total_us": 2053
+        },
+        {
+          "by": "link",
+          "confirm_us": 814,
+          "invite_us": 9,
+          "open_us": 1719,
+          "outcome": "ok",
+          "total_us": 2543
+        }
+      ],
+      "summary": {
+        "by": "link",
+        "confirm_median_us": 875,
+        "invite_median_us": 9,
+        "ok": 30,
+        "open_median_us": 1661,
+        "total_median_us": 2603,
+        "total_p95_us": 3089,
+        "trials": 30
+      }
+    },
+    {
+      "samples": [
+        {
+          "by": "both",
+          "confirm_us": 785,
+          "invite_us": 166,
+          "open_us": 1723,
+          "outcome": "ok",
+          "total_us": 2675
+        },
+        {
+          "by": "both",
+          "confirm_us": 597,
+          "invite_us": 167,
+          "open_us": 1580,
+          "outcome": "ok",
+          "total_us": 2345
+        },
+        {
+          "by": "both",
+          "confirm_us": 887,
+          "invite_us": 194,
+          "open_us": 1979,
+          "outcome": "ok",
+          "total_us": 3061
+        },
+        {
+          "by": "both",
+          "confirm_us": 1040,
+          "invite_us": 189,
+          "open_us": 1642,
+          "outcome": "ok",
+          "total_us": 2872
+        },
+        {
+          "by": "both",
+          "confirm_us": 1152,
+          "invite_us": 166,
+          "open_us": 1911,
+          "outcome": "ok",
+          "total_us": 3230
+        },
+        {
+          "by": "both",
+          "confirm_us": 907,
+          "invite_us": 164,
+          "open_us": 2274,
+          "outcome": "ok",
+          "total_us": 3347
+        },
+        {
+          "by": "both",
+          "confirm_us": 666,
+          "invite_us": 420,
+          "open_us": 2557,
+          "outcome": "ok",
+          "total_us": 3644
+        },
+        {
+          "by": "both",
+          "confirm_us": 416,
+          "invite_us": 183,
+          "open_us": 5320,
+          "outcome": "ok",
+          "total_us": 5921
+        },
+        {
+          "by": "both",
+          "confirm_us": 543,
+          "invite_us": 217,
+          "open_us": 1883,
+          "outcome": "ok",
+          "total_us": 2644
+        },
+        {
+          "by": "both",
+          "confirm_us": 408,
+          "invite_us": 182,
+          "open_us": 1673,
+          "outcome": "ok",
+          "total_us": 2263
+        },
+        {
+          "by": "both",
+          "confirm_us": 481,
+          "invite_us": 157,
+          "open_us": 1777,
+          "outcome": "ok",
+          "total_us": 2416
+        },
+        {
+          "by": "both",
+          "confirm_us": 621,
+          "invite_us": 200,
+          "open_us": 2082,
+          "outcome": "ok",
+          "total_us": 2904
+        },
+        {
+          "by": "both",
+          "confirm_us": 975,
+          "invite_us": 169,
+          "open_us": 1625,
+          "outcome": "ok",
+          "total_us": 2771
+        },
+        {
+          "by": "both",
+          "confirm_us": 553,
+          "invite_us": 182,
+          "open_us": 1716,
+          "outcome": "ok",
+          "total_us": 2452
+        },
+        {
+          "by": "both",
+          "confirm_us": 731,
+          "invite_us": 177,
+          "open_us": 2176,
+          "outcome": "ok",
+          "total_us": 3087
+        },
+        {
+          "by": "both",
+          "confirm_us": 909,
+          "invite_us": 321,
+          "open_us": 26323,
+          "outcome": "ok",
+          "total_us": 27554
+        },
+        {
+          "by": "both",
+          "confirm_us": 1158,
+          "invite_us": 170,
+          "open_us": 1659,
+          "outcome": "ok",
+          "total_us": 2988
+        },
+        {
+          "by": "both",
+          "confirm_us": 515,
+          "invite_us": 186,
+          "open_us": 1683,
+          "outcome": "ok",
+          "total_us": 2385
+        },
+        {
+          "by": "both",
+          "confirm_us": 379,
+          "invite_us": 181,
+          "open_us": 5035,
+          "outcome": "ok",
+          "total_us": 5597
+        },
+        {
+          "by": "both",
+          "confirm_us": 723,
+          "invite_us": 373,
+          "open_us": 2534,
+          "outcome": "ok",
+          "total_us": 3632
+        },
+        {
+          "by": "both",
+          "confirm_us": 920,
+          "invite_us": 163,
+          "open_us": 2218,
+          "outcome": "ok",
+          "total_us": 3302
+        },
+        {
+          "by": "both",
+          "confirm_us": 980,
+          "invite_us": 185,
+          "open_us": 1694,
+          "outcome": "ok",
+          "total_us": 2860
+        },
+        {
+          "by": "both",
+          "confirm_us": 1181,
+          "invite_us": 170,
+          "open_us": 1679,
+          "outcome": "ok",
+          "total_us": 3032
+        },
+        {
+          "by": "both",
+          "confirm_us": 455,
+          "invite_us": 174,
+          "open_us": 1778,
+          "outcome": "ok",
+          "total_us": 2408
+        },
+        {
+          "by": "both",
+          "confirm_us": 448,
+          "invite_us": 168,
+          "open_us": 1805,
+          "outcome": "ok",
+          "total_us": 2422
+        },
+        {
+          "by": "both",
+          "confirm_us": 891,
+          "invite_us": 181,
+          "open_us": 1771,
+          "outcome": "ok",
+          "total_us": 2844
+        },
+        {
+          "by": "both",
+          "confirm_us": 509,
+          "invite_us": 150,
+          "open_us": 1855,
+          "outcome": "ok",
+          "total_us": 2516
+        },
+        {
+          "by": "both",
+          "confirm_us": 1091,
+          "invite_us": 514,
+          "open_us": 1644,
+          "outcome": "ok",
+          "total_us": 3250
+        },
+        {
+          "by": "both",
+          "confirm_us": 809,
+          "invite_us": 171,
+          "open_us": 2069,
+          "outcome": "ok",
+          "total_us": 3050
+        },
+        {
+          "by": "both",
+          "confirm_us": 722,
+          "invite_us": 166,
+          "open_us": 1668,
+          "outcome": "ok",
+          "total_us": 2557
+        }
+      ],
+      "summary": {
+        "by": "both",
+        "confirm_median_us": 723,
+        "invite_median_us": 177,
+        "ok": 30,
+        "open_median_us": 1778,
+        "total_median_us": 2872,
+        "total_p95_us": 5921,
+        "trials": 30
+      }
+    },
+    {
+      "samples": [
+        {
+          "by": "code",
+          "confirm_us": 422,
+          "invite_us": 181,
+          "open_us": 81690,
+          "outcome": "ok",
+          "total_us": 82294
+        },
+        {
+          "by": "code",
+          "confirm_us": 347,
+          "invite_us": 171,
+          "open_us": 81393,
+          "outcome": "ok",
+          "total_us": 81912
+        },
+        {
+          "by": "code",
+          "confirm_us": 350,
+          "invite_us": 180,
+          "open_us": 81290,
+          "outcome": "ok",
+          "total_us": 81822
+        },
+        {
+          "by": "code",
+          "confirm_us": 395,
+          "invite_us": 176,
+          "open_us": 80645,
+          "outcome": "ok",
+          "total_us": 81217
+        },
+        {
+          "by": "code",
+          "confirm_us": 354,
+          "invite_us": 156,
+          "open_us": 80732,
+          "outcome": "ok",
+          "total_us": 81244
+        },
+        {
+          "by": "code",
+          "confirm_us": 364,
+          "invite_us": 167,
+          "open_us": 80889,
+          "outcome": "ok",
+          "total_us": 81421
+        },
+        {
+          "by": "code",
+          "confirm_us": 348,
+          "invite_us": 225,
+          "open_us": 81235,
+          "outcome": "ok",
+          "total_us": 81810
+        },
+        {
+          "by": "code",
+          "confirm_us": 352,
+          "invite_us": 202,
+          "open_us": 80692,
+          "outcome": "ok",
+          "total_us": 81247
+        },
+        {
+          "by": "code",
+          "confirm_us": 395,
+          "invite_us": 161,
+          "open_us": 81153,
+          "outcome": "ok",
+          "total_us": 81711
+        },
+        {
+          "by": "code",
+          "confirm_us": 320,
+          "invite_us": 174,
+          "open_us": 80194,
+          "outcome": "ok",
+          "total_us": 80690
+        },
+        {
+          "by": "code",
+          "confirm_us": 391,
+          "invite_us": 181,
+          "open_us": 80417,
+          "outcome": "ok",
+          "total_us": 80990
+        },
+        {
+          "by": "code",
+          "confirm_us": 349,
+          "invite_us": 168,
+          "open_us": 82446,
+          "outcome": "ok",
+          "total_us": 82965
+        },
+        {
+          "by": "code",
+          "confirm_us": 336,
+          "invite_us": 138,
+          "open_us": 80356,
+          "outcome": "ok",
+          "total_us": 80831
+        },
+        {
+          "by": "code",
+          "confirm_us": 315,
+          "invite_us": 193,
+          "open_us": 81249,
+          "outcome": "ok",
+          "total_us": 81758
+        },
+        {
+          "by": "code",
+          "confirm_us": 329,
+          "invite_us": 179,
+          "open_us": 80835,
+          "outcome": "ok",
+          "total_us": 81344
+        },
+        {
+          "by": "code",
+          "confirm_us": 359,
+          "invite_us": 151,
+          "open_us": 81443,
+          "outcome": "ok",
+          "total_us": 81954
+        },
+        {
+          "by": "code",
+          "confirm_us": 372,
+          "invite_us": 180,
+          "open_us": 81646,
+          "outcome": "ok",
+          "total_us": 82199
+        },
+        {
+          "by": "code",
+          "confirm_us": 393,
+          "invite_us": 181,
+          "open_us": 81082,
+          "outcome": "ok",
+          "total_us": 81657
+        },
+        {
+          "by": "code",
+          "confirm_us": 382,
+          "invite_us": 160,
+          "open_us": 81357,
+          "outcome": "ok",
+          "total_us": 81900
+        },
+        {
+          "by": "code",
+          "confirm_us": 348,
+          "invite_us": 176,
+          "open_us": 80977,
+          "outcome": "ok",
+          "total_us": 81502
+        },
+        {
+          "by": "code",
+          "confirm_us": 350,
+          "invite_us": 205,
+          "open_us": 81260,
+          "outcome": "ok",
+          "total_us": 81816
+        },
+        {
+          "by": "code",
+          "confirm_us": 349,
+          "invite_us": 173,
+          "open_us": 81221,
+          "outcome": "ok",
+          "total_us": 81743
+        },
+        {
+          "by": "code",
+          "confirm_us": 417,
+          "invite_us": 174,
+          "open_us": 81576,
+          "outcome": "ok",
+          "total_us": 82168
+        },
+        {
+          "by": "code",
+          "confirm_us": 346,
+          "invite_us": 171,
+          "open_us": 84616,
+          "outcome": "ok",
+          "total_us": 85134
+        },
+        {
+          "by": "code",
+          "confirm_us": 355,
+          "invite_us": 191,
+          "open_us": 80740,
+          "outcome": "ok",
+          "total_us": 81286
+        },
+        {
+          "by": "code",
+          "confirm_us": 331,
+          "invite_us": 172,
+          "open_us": 80277,
+          "outcome": "ok",
+          "total_us": 80781
+        },
+        {
+          "by": "code",
+          "confirm_us": 407,
+          "invite_us": 186,
+          "open_us": 80210,
+          "outcome": "ok",
+          "total_us": 80805
+        },
+        {
+          "by": "code",
+          "confirm_us": 377,
+          "invite_us": 188,
+          "open_us": 80775,
+          "outcome": "ok",
+          "total_us": 81341
+        },
+        {
+          "by": "code",
+          "confirm_us": 344,
+          "invite_us": 173,
+          "open_us": 80937,
+          "outcome": "ok",
+          "total_us": 81455
+        },
+        {
+          "by": "code",
+          "confirm_us": 405,
+          "invite_us": 162,
+          "open_us": 80400,
+          "outcome": "ok",
+          "total_us": 80968
+        }
+      ],
+      "summary": {
+        "by": "code",
+        "confirm_median_us": 352,
+        "invite_median_us": 174,
+        "ok": 30,
+        "open_median_us": 80977,
+        "total_median_us": 81502,
+        "total_p95_us": 82965,
+        "trials": 30
+      }
+    }
+  ]
+}

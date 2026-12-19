@@ -26,6 +26,12 @@ const N: [u8; 32] = [
 ];
 const AAD: &[u8] = b"peerdrop/pake/v2";
 
+#[cfg(test)]
+thread_local! {
+    /// How many passwords this thread made: each is a tenth of a second.
+    pub(crate) static DERIVED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// The number `w` that a code stands for.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Password(Scalar);
@@ -35,6 +41,8 @@ impl Password {
     /// not give the code away for free. `extension` keeps codes for one
     /// purpose from working for another.
     pub(crate) fn derive(extension: &str, code: &str) -> Self {
+        #[cfg(test)]
+        DERIVED.with(|made| made.set(made.get() + 1));
         let salt = [b"peerdrop/pake/v2\0", extension.as_bytes()].concat();
         let params = scrypt::Params::new(15, 8, 1).expect("the parameters are in range");
         let mut long = Zeroizing::new([0; 64]);

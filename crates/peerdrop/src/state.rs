@@ -186,7 +186,7 @@ impl Storage for Files {
 
 /// A peer's memory, shared by all its connections.
 pub struct State {
-    storage: Box<dyn Storage>,
+    storage: Arc<dyn Storage>,
     /// The deliveries an attempt is running for (§3.7).
     pub(crate) running: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The attempt that has each turn, which its files on their way keep.
@@ -205,8 +205,9 @@ pub struct State {
     /// may.
     pub(crate) pages_of_strangers: std::sync::atomic::AtomicUsize,
     pub(crate) most_pages_of_strangers: usize,
-    /// Held while a guess at a spoken code is counted (v2 §11.2).
-    pub(crate) codes: Mutex<()>,
+    /// Held while a guess at a spoken code is counted (v2 §11.2). In it are
+    /// the codes whose password is not made yet, by slot.
+    pub(crate) codes: Arc<Mutex<crate::v2::Making>>,
     /// Held while it changes who is paired (v2 §11.3).
     pub(crate) peers: Mutex<()>,
 }
@@ -237,7 +238,7 @@ impl std::fmt::Debug for State {
 impl State {
     pub fn new(storage: impl Storage) -> Self {
         let state = Self {
-            storage: Box::new(storage),
+            storage: Arc::new(storage),
             running: Mutex::default(),
             attempts: Mutex::default(),
             reserved: Mutex::default(),
@@ -245,7 +246,7 @@ impl State {
             manifests_of_strangers: tokio::sync::Semaphore::new(MANIFESTS_OF_STRANGERS),
             pages_of_strangers: std::sync::atomic::AtomicUsize::default(),
             most_pages_of_strangers: most_pages_of_strangers(),
-            codes: Mutex::default(),
+            codes: Arc::default(),
             peers: Mutex::default(),
         };
         // They hold names, so they go also if no large offer ever comes again.
@@ -255,6 +256,12 @@ impl State {
 
     pub(crate) fn storage(&self) -> &dyn Storage {
         &*self.storage
+    }
+
+    /// The same store, for work that outlives a borrow of this state.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn shared_storage(&self) -> Arc<dyn Storage> {
+        self.storage.clone()
     }
 
     pub(crate) fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {

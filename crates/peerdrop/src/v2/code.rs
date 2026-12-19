@@ -1,8 +1,8 @@
 //! Codes that people say to each other (§11.2), and what both sides keep so
 //! that nobody can try many of them.
 
-use std::collections::HashSet;
-use std::sync::LazyLock;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::pake::Password;
 use crate::now_ms;
-use crate::state::{Result, State, StateError, lock};
+use crate::state::{Result, State, StateError, Storage, lock};
 use crate::token::random;
 
 /// The words of a code, the same for every peer: `code-words-v2.txt`.
@@ -113,6 +113,52 @@ struct Slot {
     redeemed: bool,
 }
 
+/// A code whose `w` is on its way. Making `w` takes a tenth of a second and
+/// more on a small device, and the person who asked for the code should not
+/// wait for it: nobody can have typed the code by then.
+pub(crate) struct Pending {
+    code: Code,
+    extension: String,
+    expires_ms: u64,
+    password: OnceLock<Password>,
+}
+
+impl Pending {
+    /// Waits if another thread makes it at the moment.
+    fn password(&self) -> &Password {
+        let make = || self.code.password(&self.extension);
+        self.password.get_or_init(make)
+    }
+}
+
+/// The codes whose `w` is on its way, by slot. Only this process knows them:
+/// one that starts in that tenth of a second finds a code that never worked.
+pub(crate) type Making = HashMap<u16, Arc<Pending>>;
+
+/// Makes `w` and keeps it, unless the code ended or was tried meanwhile.
+fn make(storage: &dyn Storage, codes: &Mutex<Making>, slot: u16, pending: &Arc<Pending>) {
+    let password = HEXLOWER.encode(&*pending.password().to_bytes());
+    let mut codes = lock(codes);
+    if !codes
+        .get(&slot)
+        .is_some_and(|now| Arc::ptr_eq(now, pending))
+    {
+        return;
+    }
+    codes.remove(&slot);
+    let key = slot_key(slot);
+    let kept = storage.load(&key).ok().flatten();
+    let kept = kept.and_then(|json| serde_json::from_str::<Slot>(&json).ok());
+    let Some(mut record) = kept.filter(|kept| kept.expires_ms == pending.expires_ms) else {
+        return;
+    };
+    record.password = Some(password);
+    if let Ok(json) = serde_json::to_string(&record) {
+        // Without it, the code ends with this process.
+        let _ = storage.save(&key, &json);
+    }
+}
+
 /// What a joiner keeps of a code it tried.
 #[derive(Serialize, Deserialize)]
 struct Tried {
@@ -143,6 +189,11 @@ impl State {
     /// Makes a code for one meeting, that works for `lifetime` but at most an
     /// hour. `taken` are the slots that others show on this network.
     ///
+    /// It comes back at once. What this side keeps of it (`w`, v2 §11.2) is
+    /// made on a thread of its own meanwhile, and whoever tries the code
+    /// before that waits for it. In a browser, which has no threads, it is
+    /// made here: that takes 32 MiB and a tenth of a second or more.
+    ///
     /// Experimental: the cryptography has had no outside review.
     pub fn open_code(
         &self,
@@ -150,36 +201,67 @@ impl State {
         lifetime: Duration,
         taken: &HashSet<u16>,
     ) -> std::result::Result<Code, CodeError> {
-        let _codes = lock(&self.codes);
+        let mut codes = lock(&self.codes);
         let now = now_ms();
-        let mut free = Vec::new();
-        for slot in SLOTS.filter(|slot| !taken.contains(slot)) {
-            let old: Option<Slot> = self.get(&slot_key(slot))?;
-            if old.is_none_or(|old| old.expires_ms <= now) {
-                free.push(slot);
+        // Only the slots that hold something are read: there are 999.
+        let mut held: HashSet<u16> = HashSet::new();
+        for key in self.storage().list("code-")? {
+            let old: Option<Slot> = self.get(&key)?;
+            let slot = key.strip_prefix("code-").and_then(|slot| slot.parse().ok());
+            if let (Some(old), Some(slot)) = (old, slot)
+                && old.expires_ms > now
+            {
+                held.insert(slot);
             }
         }
+        let free: Vec<u16> = SLOTS
+            .filter(|slot| !taken.contains(slot) && !held.contains(slot))
+            .collect();
         if free.is_empty() {
             return Err(CodeError::NoSlot);
         }
         let pick = u32::from_le_bytes(random()) as usize % free.len();
         let code = Code::generate(free[pick]);
-        let password = code.password(extension).to_bytes();
         let slot = Slot {
             extension: extension.to_owned(),
-            password: Some(HEXLOWER.encode(&*password)),
-            // From here on: making the password took its time.
-            expires_ms: now_ms() + lifetime.min(LONGEST).as_millis() as u64,
+            // Until it is made. A crash meanwhile leaves a code that is over.
+            password: None,
+            expires_ms: now + lifetime.min(LONGEST).as_millis() as u64,
             guesses: 0,
             redeemed: false,
         };
         self.put(&slot_key(code.slot), &slot)?;
+        let pending = Arc::new(Pending {
+            code: code.clone(),
+            extension: slot.extension,
+            expires_ms: slot.expires_ms,
+            password: OnceLock::new(),
+        });
+        codes.insert(code.slot, pending.clone());
+        drop(codes);
+        let slot = code.slot;
+        #[cfg(not(target_family = "wasm"))]
+        let on_its_way = {
+            let (storage, codes) = (self.shared_storage(), self.codes.clone());
+            let making = pending.clone();
+            let work = move || make(&*storage, &codes, slot, &making);
+            let thread = std::thread::Builder::new().name("peerdrop-code".into());
+            thread.spawn(work).is_ok()
+        };
+        // A browser has no threads.
+        #[cfg(target_family = "wasm")]
+        let on_its_way = false;
+        if !on_its_way {
+            // As slow as it once was, and as good.
+            make(self.storage(), &self.codes, slot, &pending);
+        }
         Ok(code)
     }
 
     /// Ends every code of `extension` that still works.
     pub fn close_codes(&self, extension: &str) -> Result<()> {
-        let _codes = lock(&self.codes);
+        let mut codes = lock(&self.codes);
+        codes.retain(|_, pending| pending.extension != extension);
         for key in self.storage().list("code-")? {
             let Some(mut slot) = self.get::<Slot>(&key)? else {
                 continue;
@@ -200,19 +282,29 @@ impl State {
     /// Counts a guess, durably, before anything of the exchange happens.
     /// `None` if this slot has no code that may be tried.
     pub(crate) fn admit(&self, slot: u16) -> Result<Option<Admitted>> {
-        let _codes = lock(&self.codes);
+        let mut codes = lock(&self.codes);
         let Some(mut record) = self.get::<Slot>(&slot_key(slot))? else {
             return Ok(None);
         };
         if record.redeemed || record.guesses >= GUESSES || record.expires_ms <= now_ms() {
             return Ok(None);
         }
-        let Some(password) = &record.password else {
-            return Ok(None);
+        let pending = codes.remove(&slot);
+        let pending = pending.filter(|pending| pending.expires_ms == record.expires_ms);
+        let password = if let Some(pending) = pending {
+            // Somebody was faster than the thread that makes it. It finds the
+            // code gone from `codes`, and leaves the record to this guess.
+            let password = pending.password().clone();
+            record.password = Some(HEXLOWER.encode(&*password.to_bytes()));
+            password
+        } else {
+            let Some(password) = &record.password else {
+                return Ok(None);
+            };
+            let password = HEXLOWER.decode(password.as_bytes()).ok();
+            let password = password.and_then(|bytes| Password::from_bytes(bytes.try_into().ok()?));
+            password.ok_or_else(|| StateError::new("a damaged code"))?
         };
-        let password = HEXLOWER.decode(password.as_bytes()).ok();
-        let password = password.and_then(|bytes| Password::from_bytes(bytes.try_into().ok()?));
-        let password = password.ok_or_else(|| StateError::new("a damaged code"))?;
         record.guesses += 1;
         if record.guesses == GUESSES {
             record.password = None;
@@ -293,6 +385,69 @@ mod tests {
         state.open_code(FOR, lifetime, &HashSet::new()).unwrap()
     }
 
+    /// Waits until the password of every code of `state` is made and kept.
+    fn made(state: &State) {
+        let start = std::time::Instant::now();
+        while !lock(&state.codes).is_empty() {
+            assert!(start.elapsed() < MINUTE, "a password is never made");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn kept(state: &State, slot: u16) -> Slot {
+        state.get(&slot_key(slot)).unwrap().unwrap()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_code_is_there_before_its_password_and_works_at_once() {
+        use crate::v2::pake::DERIVED;
+        let state = State::new(Memory::default());
+        let before = DERIVED.get();
+        let code = open(&state, MINUTE);
+        // A tenth of a second that the person who asked for it does not wait.
+        assert_eq!(DERIVED.get(), before, "the password is made elsewhere");
+        // Who is faster than the password waits for it, and gets the right one.
+        let admitted = state.admit(code.slot()).unwrap().unwrap();
+        assert!(admitted.password == code.password(FOR));
+        let record = kept(&state, code.slot());
+        assert_eq!(record.guesses, 1);
+        assert!(record.password.is_some(), "kept with the guess");
+        made(&state);
+        assert_eq!(kept(&state, code.slot()).guesses, 1, "the guess stays");
+    }
+
+    #[test]
+    fn a_password_is_kept_once_made_and_never_for_a_closed_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = || State::new(Files::open(dir.path()).unwrap());
+        let state = start();
+        let code = open(&state, MINUTE);
+        made(&state);
+        assert!(kept(&state, code.slot()).password.is_some());
+        let admitted = start().admit(code.slot()).unwrap().unwrap();
+        assert!(
+            admitted.password == code.password(FOR),
+            "also after a restart"
+        );
+
+        let closed = open(&state, MINUTE);
+        let making = lock(&state.codes).get(&closed.slot()).cloned();
+        state.close_codes(FOR).unwrap();
+        assert!(state.admit(closed.slot()).unwrap().is_none());
+        // Until the thread that makes the password let go of the code: it
+        // must not bring the password back.
+        let making = making.expect("closed before its password was made");
+        let start = std::time::Instant::now();
+        while Arc::strong_count(&making) > 1 {
+            assert!(start.elapsed() < MINUTE, "a password is never made");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let record = kept(&state, closed.slot());
+        assert!(record.password.is_none() && record.redeemed);
+        assert!(state.admit(closed.slot()).unwrap().is_none());
+    }
+
     #[test]
     fn codes_are_read_as_people_type_them() {
         let file = concat!(
@@ -340,12 +495,20 @@ mod tests {
     fn a_restart_gives_no_guess_back_and_no_second_use() {
         let dir = tempfile::tempdir().unwrap();
         let start = || State::new(Files::open(dir.path()).unwrap());
-        let burnt = open(&start(), MINUTE).slot();
+        // A process that ends before the password is made leaves a code that
+        // is over, so each one here lives until that.
+        let open = |lifetime| {
+            let state = start();
+            let code = open(&state, lifetime);
+            made(&state);
+            code
+        };
+        let burnt = open(MINUTE).slot();
         for _ in 0..3 {
             assert!(start().admit(burnt).unwrap().is_some());
         }
         assert!(start().admit(burnt).unwrap().is_none());
-        let used = open(&start(), MINUTE);
+        let used = open(MINUTE);
         assert_ne!(used.slot(), burnt, "a burnt code keeps its slot");
         let admitted = start().admit(used.slot()).unwrap().unwrap();
         assert!(admitted.password == used.password(FOR));
