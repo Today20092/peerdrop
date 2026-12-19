@@ -218,6 +218,7 @@ def main():
 
     start = time.monotonic()
     ok = step("format", "cargo", "fmt", "--check")
+    ok &= step("benchmark helpers", sys.executable, "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py")
     if markers := subprocess.run(
         ["git", "grep", "-nE", "^(<{7}|>{7}) "], cwd=ROOT, text=True, capture_output=True
     ).stdout:

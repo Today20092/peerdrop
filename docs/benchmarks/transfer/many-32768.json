@@ -1,0 +1,66 @@
+{
+  "case": "many",
+  "files": 10000,
+  "bytes_per_file": 1024,
+  "planned_bytes": 20480000,
+  "policy": "local_only",
+  "sender_os": "Linux",
+  "remote": false,
+  "samples": [
+    {
+      "pair": 1,
+      "build": "base",
+      "ok": true,
+      "seconds": 3.2925104510031815,
+      "bytes": 10240000,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 1,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 5.053465130000404,
+      "bytes": 10240000,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    }
+  ],
+  "sha256": {
+    "base": "1e6fbd1074b3a1c393abcbe59b721f047fc07e7b8f0cfc7e65cf4461f37f2321",
+    "candidate": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e"
+  },
+  "summary": {
+    "pairs": 1,
+    "complete_pairs": [
+      1
+    ],
+    "failed_pairs": [],
+    "missing_pairs": [],
+    "builds": {
+      "base": {
+        "median_seconds": 3.2925104510031815,
+        "median_mib_s": 2.966011845770923,
+        "min_seconds": 3.2925104510031815,
+        "max_seconds": 3.2925104510031815
+      },
+      "candidate": {
+        "median_seconds": 5.053465130000404,
+        "median_mib_s": 1.9324611427563603,
+        "min_seconds": 5.053465130000404,
+        "max_seconds": 5.053465130000404
+      }
+    },
+    "seconds_change": 0.5348364736278012,
+    "mib_s_change": -0.34846479271087444,
+    "base_span": 0.0,
+    "regression": true,
+    "noisy": false,
+    "verdict": "smoke",
+    "passed": false
+  }
+}

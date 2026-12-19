@@ -4,6 +4,10 @@ Snapshot for [#95](https://github.com/Today20092/peerdrop/issues/95) at [048c957
 
 ## Controls for the next comparison
 
+Choose a [device and test sequence](device-tests.md) before starting a new trial.
+
+Use the [paired CLI runner](transfer.md) for cold direct transfers with a fixed receiver.
+
 Use these investigation thresholds for #34 and experiments #35–#38. They do not change CI tolerances or promise performance on other hardware.
 
 - Alternate base and candidate on the same idle host for five paired runs per workload and route. Reverse which build goes first on each pair. Keep inputs, disk, build profile and peer versions fixed. Record each sample, including failures. Separate cold connections from reused ones and report wire, save and total time independently.

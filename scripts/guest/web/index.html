@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>PeerDrop · Join a test</title>
+<link rel="stylesheet" href="./guest.css">
+<main>
+<strong>PeerDrop</strong>
+<h1>Join a Quick test</h1>
+<p>Use the invitation from your host. No account or installation needed.</p>
+<label for="invite">Private invitation file</label>
+<input id="invite" type="file" aria-describedby="hint">
+<p id="hint">Choose only a PeerDrop invitation from someone you trust. Your browser reads it locally.</p>
+<button disabled>Send 1 MiB test sample</button>
+<output aria-live="polite"></output>
+<p>The browser downloads the test software and a generated sample, then sends the sample through a relay. Keep this tab open until you see a receipt.</p>
+<noscript>Enable JavaScript to run PeerDrop in this browser.</noscript>
+</main>
+<script type="module" src="join.js"></script>
+</html>

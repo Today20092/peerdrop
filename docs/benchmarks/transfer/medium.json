@@ -1,0 +1,158 @@
+{
+  "case": "medium",
+  "files": 1,
+  "bytes_per_file": 1048576,
+  "planned_bytes": 10485760,
+  "policy": "local_only",
+  "sender_os": "Linux",
+  "remote": false,
+  "samples": [
+    {
+      "pair": 1,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.11411773100189748,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 1,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.11318507000032696,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 2,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.11435235099997954,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 2,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.11453749200154562,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 3,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.11942317400098545,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 3,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.11479695800153422,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 4,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.10870738099765731,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 4,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.1151033850001113,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 5,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.1201572860009037,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    },
+    {
+      "pair": 5,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.10854945199753274,
+      "bytes": 1048576,
+      "stage": "complete",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux",
+      "path": "direct"
+    }
+  ],
+  "sha256": {
+    "base": "1e6fbd1074b3a1c393abcbe59b721f047fc07e7b8f0cfc7e65cf4461f37f2321",
+    "candidate": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e"
+  },
+  "summary": {
+    "pairs": 5,
+    "complete_pairs": [
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "failed_pairs": [],
+    "missing_pairs": [],
+    "builds": {
+      "base": {
+        "median_seconds": 0.1151033850001113,
+        "median_mib_s": 8.687841804122728,
+        "min_seconds": 0.11411773100189748,
+        "max_seconds": 0.1201572860009037
+      },
+      "candidate": {
+        "median_seconds": 0.11318507000032696,
+        "median_mib_s": 8.8350875252108,
+        "min_seconds": 0.10854945199753274,
+        "max_seconds": 0.11479695800153422
+      }
+    },
+    "seconds_change": -0.0166660172486021,
+    "mib_s_change": 0.016948480924019436,
+    "base_span": 0.05247069839866459,
+    "regression": false,
+    "noisy": false,
+    "verdict": "pass",
+    "passed": true
+  }
+}

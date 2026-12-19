@@ -9,6 +9,13 @@ on:
     paths:
       - .github/workflows/package.yml
       - scripts/package.py
+      - scripts/portable/**
+      - scripts/portable*.py
+      - scripts/test_portable*.py
+      - scripts/edge-test/**
+      - scripts/guest/**
+      - scripts/guest*.py
+      - scripts/bench_data.py
       - scripts/peerdrop-clean-room.sh
       # What goes in the archives.
       - crates/**
@@ -57,3 +64,82 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: scripts/peerdrop-clean-room.sh "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA" dist/peerdrop-*[pz]
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - name: Package the portable test receiver separately
+        shell: bash
+        run: uv run --no-project --python 3.13 python scripts/portable_pack.py dist/peerdrop-*[pz]
+      - name: Verify the extracted native kit on loopback
+        shell: bash
+        run: uv run --no-project --python 3.13 python scripts/portable_verify.py dist/receivers/peerdrop-*[pz]
+      - name: Verify receiver and browser controls
+        if: matrix.os == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          go test scripts/portable/main.go scripts/portable/main_test.go
+          go test scripts/guest/main.go scripts/guest/main_test.go
+          node --test scripts/edge-test/worker.test.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: portable-test-${{ matrix.os }}
+          path: dist/receivers/
+          if-no-files-found: error
+      - name: Build and test the account-free guest kit
+        shell: bash
+        run: |
+          uv run --no-project --python 3.13 python scripts/guest_pack.py dist/peerdrop-*[pz]
+          uv run --no-project --python 3.13 python scripts/guest_verify.py dist/guest/PeerDrop-Check-*[pz]
+          npx --offline --yes ./dist/guest/peerdrop-guest-check-0.1.0.tgz self standard
+          npx --offline --yes ./dist/guest/peerdrop-guest-check-0.1.0.tgz self
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-check-${{ matrix.os }}
+          path: dist/guest/
+          if-no-files-found: error
+
+  guest-universal:
+    needs: package
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: peerdrop-*
+          path: inputs
+          merge-multiple: true
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.27.5"
+          cache: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - run: uv run --no-project --python 3.13 python scripts/guest_pack.py --release inputs/peerdrop-*[pz]
+      - run: npm publish --dry-run --ignore-scripts --access public dist/guest/peerdrop-check-*.tgz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: guest-universal
+          path: dist/guest/peerdrop-check-*.tgz*
+          if-no-files-found: error
+
+  guest-native:
+    needs: guest-universal
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-22.04, ubuntu-22.04-arm, macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: guest-universal
+      - name: Check the same offline package on each platform
+        shell: bash
+        run: |
+          npx --offline --yes ./peerdrop-check-*.tgz self
+          npx --offline --yes ./peerdrop-check-*.tgz self standard
+          npx --offline --yes ./peerdrop-check-*.tgz self extended

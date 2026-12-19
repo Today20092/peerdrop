@@ -1,0 +1,130 @@
+{
+  "candidate_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+  "base_sha256": "1e6fbd1074b3a1c393abcbe59b721f047fc07e7b8f0cfc7e65cf4461f37f2321",
+  "samples": [
+    {
+      "bytes": 1048576,
+      "pair": 1,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.15611808500034385,
+      "route": "tailscale",
+      "mib_s": 6.405407803956841
+    },
+    {
+      "bytes": 1048576,
+      "pair": 1,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.13121781800145982,
+      "route": "tailscale",
+      "mib_s": 7.620916238592497
+    },
+    {
+      "bytes": 1048576,
+      "pair": 2,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.13116889899902162,
+      "route": "tailscale",
+      "mib_s": 7.623758433830103
+    },
+    {
+      "bytes": 1048576,
+      "pair": 2,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.16180382399761584,
+      "route": "tailscale",
+      "mib_s": 6.180323649302225
+    },
+    {
+      "bytes": 1048576,
+      "pair": 3,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.15696818599826656,
+      "route": "tailscale",
+      "mib_s": 6.370717694418939
+    },
+    {
+      "bytes": 1048576,
+      "pair": 3,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.13501877799717477,
+      "route": "tailscale",
+      "mib_s": 7.40637720792381
+    },
+    {
+      "bytes": 1048576,
+      "pair": 4,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.13083548299982795,
+      "route": "tailscale",
+      "mib_s": 7.643186519984911
+    },
+    {
+      "bytes": 1048576,
+      "pair": 4,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.15220902799774194,
+      "route": "tailscale",
+      "mib_s": 6.569912528544859
+    },
+    {
+      "bytes": 1048576,
+      "pair": 5,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.15216271199824405,
+      "route": "tailscale",
+      "mib_s": 6.5719123093149125
+    },
+    {
+      "bytes": 1048576,
+      "pair": 5,
+      "build": "candidate",
+      "ok": false,
+      "stage": "send"
+    }
+  ],
+  "summary": {
+    "1": {
+      "pairs": 5,
+      "complete_pairs": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "failed_pairs": [
+        5
+      ],
+      "missing_pairs": [],
+      "builds": {
+        "base": {
+          "median_seconds": 0.1565431354993052,
+          "median_mib_s": 6.38806274918789,
+          "min_seconds": 0.15220902799774194,
+          "max_seconds": 0.16180382399761584
+        },
+        "candidate": {
+          "median_seconds": 0.13119335850024072,
+          "median_mib_s": 7.6223373362113005,
+          "min_seconds": 0.13083548299982795,
+          "max_seconds": 0.13501877799717477
+        }
+      },
+      "seconds_change": -0.16193477227991898,
+      "mib_s_change": 0.1932157894316744,
+      "base_span": 0.06129170703825899,
+      "regression": false,
+      "noisy": false,
+      "verdict": "incomplete",
+      "passed": false
+    }
+  }
+}

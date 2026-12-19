@@ -1,0 +1,54 @@
+{
+  "case": "many",
+  "files": 10000,
+  "bytes_per_file": 1024,
+  "planned_bytes": 20480000,
+  "policy": "local_only",
+  "sender_os": "Linux",
+  "remote": false,
+  "samples": [
+    {
+      "pair": 1,
+      "build": "base",
+      "ok": false,
+      "seconds": 0.0,
+      "bytes": 10240000,
+      "stage": "send",
+      "receiver_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+      "receiver_os": "Linux"
+    }
+  ],
+  "sha256": {
+    "base": "1e6fbd1074b3a1c393abcbe59b721f047fc07e7b8f0cfc7e65cf4461f37f2321",
+    "candidate": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e"
+  },
+  "summary": {
+    "pairs": 1,
+    "complete_pairs": [],
+    "failed_pairs": [],
+    "missing_pairs": [
+      1
+    ],
+    "builds": {
+      "base": {
+        "median_seconds": null,
+        "median_mib_s": null,
+        "min_seconds": null,
+        "max_seconds": null
+      },
+      "candidate": {
+        "median_seconds": null,
+        "median_mib_s": null,
+        "min_seconds": null,
+        "max_seconds": null
+      }
+    },
+    "seconds_change": null,
+    "mib_s_change": null,
+    "base_span": null,
+    "regression": false,
+    "noisy": false,
+    "verdict": "incomplete",
+    "passed": false
+  }
+}

@@ -1,0 +1,16 @@
+body { background:#f2f6f5; color:#102f35; font:1.075rem/1.5 system-ui; margin:clamp(1.5rem,7vh,5rem) auto; padding:0 1.25rem; max-width:29rem }
+h1 { line-height:1.1; font-size:2rem; margin:.5rem 0 }
+strong { color:#006958 }
+label,output { display:block; font-weight:650; margin-top:1.5rem }
+input,button { font:inherit; max-width:100%; margin-top:.6rem }
+input::file-selector-button { border:1px solid #536864; background:white; color:#102f35; border-radius:.5rem; padding:.8rem; font:inherit; cursor:pointer }
+button { padding:.85rem 1rem; color:white; background:#006958; border:0; border-radius:.6rem; width:100%; cursor:pointer; font-weight:650 }
+button:disabled { background:#536864; cursor:default }
+:focus-visible { outline:3px solid #164ca1; outline-offset:4px }
+#hint,output+p { color:#3b5757; font-size:.95rem }
+output:empty { margin:0 }
+details { margin:1.5rem 0; border-top:1px solid #9fb6b0 }
+summary { padding:1rem 0; font-weight:650; cursor:pointer }
+code { display:block; overflow-wrap:anywhere; user-select:all; background:#deebe7; padding:.8rem; border-radius:.4rem }
+a { color:#005a4a; display:inline-block; padding:.4rem 0 }
+ul { padding-left:1.2rem }

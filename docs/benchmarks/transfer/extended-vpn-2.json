@@ -1,0 +1,48 @@
+{
+  "candidate_sha256": "bf26f3800109f3793a3ada2f49217f1841f16b022f1327578bfc5f552e03b88e",
+  "base_sha256": "1e6fbd1074b3a1c393abcbe59b721f047fc07e7b8f0cfc7e65cf4461f37f2321",
+  "samples": [
+    {
+      "bytes": 1048576,
+      "pair": 1,
+      "build": "base",
+      "ok": true,
+      "seconds": 0.21428736699817819,
+      "route": "tailscale",
+      "mib_s": 4.666630674539492
+    },
+    {
+      "bytes": 1048576,
+      "pair": 1,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.13609249699948123,
+      "route": "tailscale",
+      "mib_s": 7.347943656319363
+    },
+    {
+      "bytes": 1048576,
+      "pair": 2,
+      "build": "candidate",
+      "ok": true,
+      "seconds": 0.16447048600093694,
+      "route": "tailscale",
+      "mib_s": 6.080118228593933
+    },
+    {
+      "bytes": 1048576,
+      "pair": 2,
+      "build": "base",
+      "ok": true,
+      "seconds": 6.947722503999103,
+      "route": "tailscale",
+      "mib_s": 0.14393205822834762
+    },
+    {
+      "bytes": 1048576,
+      "pair": 3,
+      "build": "base",
+      "ok": false
+    }
+  ]
+}
