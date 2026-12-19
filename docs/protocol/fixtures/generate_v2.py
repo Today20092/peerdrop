@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["blake3==1.0.8"]
+# dependencies = ["blake3==1.0.8", "pynacl==1.6.2"]
 # ///
 """Writes the PeerDrop v2 test vectors, the `*-v2.json` files next to this one.
 
@@ -21,6 +21,7 @@ import zlib
 from urllib.parse import quote
 
 from blake3 import blake3
+from nacl.signing import SigningKey
 
 HERE = pathlib.Path(__file__).parent
 ID = "0194f1c2-8a7b-7e10-9c3d-123456789abc"
@@ -2017,6 +2018,235 @@ FILES["compress-v2.json"] = {
             ("flags 3", header(0, 5, flags=3)),
         )
     ],
+}
+
+
+# --- §11.8 x-relay-list -------------------------------------------------------
+
+NOW = 1766102400
+ENTRY_PREFIX = b"peerdrop x-relay-list entry v1\0"
+RELAY_KEYS = [SigningKey(hashlib.sha256(f"peerdrop relay {n}".encode()).digest()) for n in (1, 2, 3)]
+RELAY_KEYS.sort(key=lambda k: k.verify_key.encode())
+R1, R2, R3 = RELAY_KEYS
+
+
+def key_of(signer):
+    return signer.verify_key.encode().hex()
+
+
+def b64u(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def relay_body(signer=R1, **fields):
+    body = {"key": key_of(signer), "url": "https://relay.example/", "signed": NOW - 60, "expires": NOW + 21540}
+    body.update(fields)
+    return {k: v for k, v in body.items() if v is not ...}
+
+
+def relay_entry(body=None, signer=R1, text=None, prefix=ENTRY_PREFIX):
+    """An entry over `text`, or over `body` as JSON. `signer` signs, whatever key the body names."""
+    raw = text if text is not None else compact(relay_body(signer) if body is None else body)
+    return {"body": b64u(raw), "sig": signer.sign(prefix + raw).signature.hex()}
+
+
+def good_entry(name, body, now=NOW):
+    return {"name": name, "now": now, "entry": relay_entry(body), "valid": True, "reads": body}
+
+
+def bad_entry(name, entry, now=NOW):
+    return {"name": name, "now": now, "entry": entry, "valid": False}
+
+
+def bad_body(name, **fields):
+    return bad_entry(name, relay_entry(relay_body(**fields)))
+
+
+plain_body = relay_body(limits={"device_rate": 1048576, "total_rate": 5242880, "cap_left": 10737418240})
+plain = relay_entry(plain_body)
+plain_text = compact(plain_body)
+flipped = dict(plain, sig=plain["sig"][:-1] + ("0" if plain["sig"][-1] != "0" else "1"))
+twice = b'{"key":"' + key_of(R1).encode() + b'",' + compact(relay_body())[1:]
+as_float = compact(relay_body()).replace(str(NOW - 60).encode(), str(NOW - 60).encode() + b".0")
+long_body = relay_body(note="n" * 1024)
+
+older = relay_entry(relay_body(signed=NOW - 3600, expires=NOW + 60))
+newer = relay_entry(relay_body(signed=NOW - 60, expires=NOW + 60))
+longer = relay_entry(relay_body(signed=NOW - 60, expires=NOW + 120))
+greater = relay_entry(relay_body(signed=NOW - 60, expires=NOW + 120, url="https://z.example/"))
+second = relay_entry(relay_body(R2, url="https://two.example:7443/"), R2)
+third = relay_entry(relay_body(R3, url="https://three.example/"), R3)
+ended = relay_entry(relay_body(R3, signed=NOW - 21600, expires=NOW), R3)
+newer_forged = dict(relay_entry(relay_body(signed=NOW, url="https://evil.example/")), sig=second["sig"])
+
+
+def by_key(*entries):
+    return sorted(entries, key=lambda e: json.loads(base64.urlsafe_b64decode(e["body"] + "==="))["key"])
+
+
+def merged(name, copies, result):
+    return {"name": name, "now": NOW, "copies": copies, "result": by_key(*result)}
+
+
+def copy_text(entries, **more):
+    return compact({"type": "x-relay-list", "version": 1, "entries": entries} | more).decode()
+
+
+seed = {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": NOW,
+    "files": ["https://example.org/peerdrop/relays.json"],
+    "relays": ["https://relay.example/", "https://two.example:7443/"],
+}
+have = {"type": "x-relay-list_have", "have": {key_of(R1): NOW - 60}}
+answer_entries = {"type": "x-relay-list_entries", "entries": [second], "want": [key_of(R1)]}
+taken = {"type": "x-relay-list_taken", "taken": [key_of(R1)], "refused": {key_of(R2): "closed"}}
+
+FILES["relay-list-v2.json"] = {
+    "about": "The list of volunteer relays (§11.8), an experiment that is off unless a person turns it on. `keys` are three relays with the secret seeds of their Ed25519 keys, for a test that signs. `entries` are entries with whether each is valid at the time `now`, and, if so, the object that its body `reads` as. `merges` take `copies`, each a list of entries, and give `result` at `now`, whatever the order of the copies. `copies` are whole copies as text: `entries` is how many of its entries are valid at `now`, or `refused` says that the copy is refused whole. A copy with `repeat` is `start`, then `item` `count` times with commas between, then `end`. `differences` are what a relay that holds `held` answers to `have`. `seeds` are seeds to take and to refuse, with whether their relays are still used at `now`. `messages` are well formed or malformed.",
+    "prefix_hex": ENTRY_PREFIX.hex(),
+    "keys": [{"secret_seed": k.encode().hex(), "key": key_of(k)} for k in RELAY_KEYS],
+    "entries": [
+        good_entry("an entry with its limits", plain_body),
+        good_entry("an entry without limits", relay_body()),
+        good_entry("a port", relay_body(url="https://relay.example:7443/")),
+        good_entry("a name of one label", relay_body(url="https://relay/")),
+        good_entry("a field that this version does not know", relay_body(region="eu", later={"a": [1, 2]})),
+        good_entry("limits that are null", relay_body(limits=None)),
+        good_entry("one limit that is null, and one unknown", relay_body(limits={"device_rate": None, "burst": 7})),
+        good_entry("signed 600 s after now", relay_body(signed=NOW + 600, expires=NOW + 700)),
+        good_entry("its last second", relay_body(signed=NOW - 100, expires=NOW + 1)),
+        good_entry("six hours exactly", relay_body(signed=NOW, expires=NOW + 21600)),
+        good_entry("the greatest integer as a limit", relay_body(limits={"cap_left": MAX_INT})),
+        bad_entry("a signature with one bit changed", flipped),
+        bad_entry("signed by another key than it names", relay_entry(relay_body(R1), R2)),
+        bad_entry("a signature over the body without the prefix", relay_entry(relay_body(), prefix=b"")),
+        bad_entry("a signature over the base64 text, not the bytes", dict(plain, sig=R1.sign(ENTRY_PREFIX + plain["body"].encode()).signature.hex())),
+        bad_entry("a body changed after it was signed", dict(plain, body=b64u(plain_text.replace(b"relay.example", b"other.example")))),
+        bad_body("ended at this second", signed=NOW - 100, expires=NOW),
+        bad_body("ended an hour ago", signed=NOW - 7200, expires=NOW - 3600),
+        bad_body("six hours and one second", signed=NOW, expires=NOW + 21601),
+        bad_body("ends when it was signed", signed=NOW, expires=NOW),
+        bad_body("ends before it was signed", signed=NOW, expires=NOW - 1),
+        bad_body("signed 601 s after now", signed=NOW + 601, expires=NOW + 700),
+        bad_body("http", url="http://relay.example/"),
+        bad_body("an IPv4 address", url="https://192.0.2.7/"),
+        bad_body("an IPv6 address", url="https://[2001:db8::1]/"),
+        bad_body("a last label that starts with a digit", url="https://relay.1example/"),
+        bad_body("a path", url="https://relay.example/relay"),
+        bad_body("no path", url="https://relay.example"),
+        bad_body("a query", url="https://relay.example/?a=1"),
+        bad_body("a capital letter in the name", url="https://Relay.example/"),
+        bad_body("a user name", url="https://user@relay.example/"),
+        bad_body("port 0", url="https://relay.example:0/"),
+        bad_body("port 65536", url="https://relay.example:65536/"),
+        bad_body("a port with a leading zero", url="https://relay.example:0443/"),
+        bad_body("an empty port", url="https://relay.example:/"),
+        bad_body("a label that starts with a hyphen", url="https://-relay.example/"),
+        bad_body("an empty label", url="https://relay..example/"),
+        bad_body("a label of 64 characters", url="https://" + "a" * 64 + ".example/"),
+        bad_body("a url of more than 255 characters", url="https://" + ".".join(["a" * 60] * 4) + ".example:7443/"),
+        bad_body("a key in capitals", key=key_of(R1).upper()),
+        bad_body("a key that is short", key=key_of(R1)[:-2]),
+        bad_body("no key", key=...),
+        bad_body("no url", url=...),
+        bad_body("no signed", signed=...),
+        bad_body("no expires", expires=...),
+        bad_body("a required field that is null", expires=None),
+        bad_body("signed as text", signed=str(NOW)),
+        bad_body("limits that are a list", limits=[]),
+        bad_body("a limit as text", limits={"total_rate": "fast"}),
+        bad_body("a limit over the greatest integer", limits={"cap_left": MAX_INT + 1}),
+        bad_entry("an integer written with a point", relay_entry(text=as_float)),
+        bad_entry("a field given twice", relay_entry(text=twice)),
+        bad_entry("a body that is a list", relay_entry(text=b"[]")),
+        bad_entry("a body that is not JSON", relay_entry(text=b"relay")),
+        bad_entry("a byte order mark", relay_entry(text=b"\xef\xbb\xbf" + plain_text)),
+        bad_entry("a body of more than 1024 bytes", relay_entry(long_body)),
+        bad_entry("base64 with padding", dict(relay_entry(text=plain_text + b" "), body=b64u(plain_text + b" ") + "=")),
+        bad_entry("base64 with bits after its bytes", dict(plain, body=stray_bits(base64.b64encode(plain_text + b" ").decode()).rstrip("="))),
+        bad_entry("the standard alphabet of base64", {"body": "eyJrIjoi+/8ifQ", "sig": R1.sign(ENTRY_PREFIX + base64.b64decode("eyJrIjoi+/8ifQ==")).signature.hex()}),
+        bad_entry("an empty body", {"body": "", "sig": R1.sign(ENTRY_PREFIX).signature.hex()}),
+        bad_entry("a signature in capitals", dict(plain, sig=plain["sig"].upper())),
+        bad_entry("a signature that is short", dict(plain, sig=plain["sig"][:-2])),
+        bad_entry("no signature", {"body": plain["body"]}),
+        bad_entry("a body that is no text", {"body": 7, "sig": plain["sig"]}),
+    ],
+    "merges": [
+        merged("nothing", [], []),
+        merged("empty copies", [[], []], []),
+        merged("one copy", [[newer]], [newer]),
+        merged("the same copy twice", [[newer, second], [newer, second]], [newer, second]),
+        merged("the entry signed later wins", [[older], [newer]], [newer]),
+        merged("of two signed at once, the one that ends later wins", [[newer], [longer]], [longer]),
+        merged("of two equal in both, the greater body wins", [[longer], [greater]], [greater]),
+        merged("two relays, in the order of their keys", [[third], [second]], [second, third]),
+        merged("three copies that overlap", [[older, second], [second, third], [third, newer]], [newer, second, third]),
+        merged("an entry that has ended is dropped", [[newer, ended], [ended]], [newer]),
+        merged("a forged later entry does not replace the true one", [[newer_forged], [older]], [older]),
+        merged("an entry that is no object is passed over", [[7, {"body": "e30"}, newer]], [newer]),
+    ],
+    "copies": [
+        {"name": "a copy", "now": NOW, "text": copy_text([newer, second]), "entries": 2},
+        {"name": "an empty copy", "now": NOW, "text": copy_text([]), "entries": 0},
+        {"name": "a field that this version does not know", "now": NOW, "text": copy_text([newer], made=NOW), "entries": 1},
+        {"name": "an entry that is not valid, among others", "now": NOW, "text": copy_text([flipped, ended, second]), "entries": 1},
+        {"name": "2048 entries", "now": NOW, "repeat": {"start": '{"type":"x-relay-list","version":1,"entries":[', "item": '{"body":"e30","sig":""}', "count": 2048, "end": "]}"}, "entries": 0},
+        {"name": "2049 entries", "now": NOW, "repeat": {"start": '{"type":"x-relay-list","version":1,"entries":[', "item": '{"body":"e30","sig":""}', "count": 2049, "end": "]}"}, "refused": True},
+        {"name": "more than 1048576 bytes", "now": NOW, "repeat": {"start": '{"type":"x-relay-list","version":1,"entries":[],"pad":[', "item": "0", "count": 524288, "end": "]}"}, "refused": True},
+        {"name": "version 2", "now": NOW, "text": copy_text([newer]).replace('"version":1', '"version":2'), "refused": True},
+        {"name": "no version", "now": NOW, "text": compact({"type": "x-relay-list", "entries": [newer]}).decode(), "refused": True},
+        {"name": "another type", "now": NOW, "text": copy_text([newer]).replace('"x-relay-list"', '"x-relay-seed"'), "refused": True},
+        {"name": "entries that are an object", "now": NOW, "text": compact({"type": "x-relay-list", "version": 1, "entries": {}}).decode(), "refused": True},
+        {"name": "a list, not an object", "now": NOW, "text": "[]", "refused": True},
+        {"name": "not JSON", "now": NOW, "text": "<html>", "refused": True},
+    ],
+    "differences": [
+        {"name": "nothing held on either side", "held": [], "have": {}, "entries": [], "want": []},
+        {"name": "a peer that holds nothing gets all", "held": by_key(newer, second), "have": {}, "entries": by_key(newer, second), "want": []},
+        {"name": "the same on both sides", "held": [newer], "have": {key_of(R1): NOW - 60}, "entries": [], "want": []},
+        {"name": "the relay holds a later one", "held": [newer], "have": {key_of(R1): NOW - 3600}, "entries": [newer], "want": []},
+        {"name": "the peer holds a later one", "held": [older], "have": {key_of(R1): NOW - 60}, "entries": [], "want": [key_of(R1)]},
+        {"name": "each holds one that the other lacks", "held": [second], "have": {key_of(R3): NOW - 60}, "entries": [second], "want": [key_of(R3)]},
+    ],
+    "seeds": [
+        {"name": "a seed", "now": NOW, "seed": seed, "valid": True, "relays_used": True},
+        {"name": "the last second of its relays", "now": NOW + 15551999, "seed": seed, "valid": True, "relays_used": True},
+        {"name": "after 180 days", "now": NOW + 15552000, "seed": seed, "valid": True, "relays_used": False},
+        {"name": "files only", "now": NOW, "seed": change(seed, "relays", ...), "valid": True, "relays_used": True},
+        {"name": "a field that this version does not know", "now": NOW, "seed": seed | {"note": "x"}, "valid": True, "relays_used": True},
+        {"name": "version 2", "now": NOW, "seed": change(seed, "version", 2), "valid": False},
+        {"name": "no made", "now": NOW, "seed": change(seed, "made", ...), "valid": False},
+        {"name": "17 files", "now": NOW, "seed": change(seed, "files", [f"https://example.org/{n}.json" for n in range(17)]), "valid": False},
+        {"name": "a file by http", "now": NOW, "seed": change(seed, "files", ["http://example.org/relays.json"]), "valid": False},
+        {"name": "a relay with a path", "now": NOW, "seed": change(seed, "relays", ["https://relay.example/a"]), "valid": False},
+        {"name": "a relay by its address", "now": NOW, "seed": change(seed, "relays", ["https://192.0.2.7/"]), "valid": False},
+    ],
+    "messages": {
+        "valid": [
+            {"name": "what a peer holds", "message": have},
+            {"name": "a peer that holds nothing", "message": change(have, "have", {})},
+            {"name": "the difference", "message": answer_entries},
+            {"name": "entries without want", "message": change(answer_entries, "want", ...)},
+            {"name": "what a relay took", "message": taken},
+            {"name": "nothing taken and nothing refused", "message": {"type": "x-relay-list_taken"}},
+            {"name": "a reason that this version does not know", "message": change(taken, "refused", {key_of(R2): "later_reason"})},
+        ],
+        "malformed": [
+            {"name": "have that is a list", "message": change(have, "have", [])},
+            {"name": "no have", "message": change(have, "have", ...)},
+            {"name": "a key in capitals", "message": change(have, "have", {key_of(R1).upper(): NOW})},
+            {"name": "a time as text", "message": change(have, "have", {key_of(R1): "now"})},
+            {"name": "more than 512 keys", "message": change(have, "have", {f"{n:064x}": NOW for n in range(513)})},
+            {"name": "no entries", "message": change(answer_entries, "entries", ...)},
+            {"name": "an entry without its signature", "message": change(answer_entries, "entries", [{"body": plain["body"]}])},
+            {"name": "want with a short key", "message": change(answer_entries, "want", ["ab"])},
+            {"name": "want with a key twice", "message": change(answer_entries, "want", [key_of(R1), key_of(R1)])},
+            {"name": "taken that is an object", "message": change(taken, "taken", {})},
+            {"name": "a reason with a space", "message": change(taken, "refused", {key_of(R2): "not now"})},
+        ],
+    },
 }
 
 

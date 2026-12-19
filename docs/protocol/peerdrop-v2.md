@@ -275,6 +275,7 @@ The columns are four separate permissions: `public_lookup`, `signaling_relay`, `
 
 - **Lookup** is asking a service on the network where a peer is: DNS, pkarr or the DHT. mDNS on the local network, and addresses inside a link, are not lookup and are always allowed. Resolving an `h=` name (§10.1) with DNS is lookup.
 - **Private** means a relay or lookup service that this peer's owner put on its list. Everything else is public. Each peer judges by its own list. A list may hold relays, pkarr servers, DNS servers, and the DHT if the owner accepts that strangers run it.
+- A relay that a peer took from a list of volunteer relays (§11.8) is public, and fetching that list is lookup.
 - **Local network** is defined in §9.1.
 - A policy **permits**. It does not require that a permitted path is used. A `direct_only` peer without any relay obeys its policy.
 
@@ -1152,7 +1153,7 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.1 Reserved experiments
 
-`x-small-batch`, `x-content-reuse`. They have no wire format yet. `x-exec-mode` and `x-symlink` have one in §11.4, `x-preview` in §11.5 and `x-compress-zstd` in §11.6. `x-content-reuse` needs none for what §9.6 allows. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-small-batch`, `x-content-reuse`. They have no wire format yet. `x-exec-mode` and `x-symlink` have one in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6 and `x-relay-list` in §11.8. `x-content-reuse` needs none for what §9.6 allows. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1437,6 +1438,130 @@ An app that carries its own messages beside files, such as whether a contact is 
 
 Two apps that choose the same name do not know of each other: an app puts its own name in it, such as `x-myapp-presence`. An app's experiment never becomes part of this document unless it is promoted (§11.1).
 
+### 11.8 Volunteer relays: `x-relay-list`
+
+Anybody may run a relay for others. This experiment is how a peer learns which relays there are: a list of entries, each signed by the relay that it names. It needs no server that must stay up, because two copies of the list merge to the same result in any order. A link already names its relay (§10.1), so only the peer that chooses a relay needs the list. The other peer reads the link.
+
+Off by default: a peer fetches no list, and dials no relay from one, unless its person turned the experiment on. It is no capability of a `hello`, because two peers never speak of it to each other.
+
+**Where these relays stand (§5.1).** A relay from the list is public, also for a person who runs one: only the owner's own list of §5.1 makes a relay private. So a `private_only`, `direct_only` or `local_only` peer never dials one. Fetching a copy is public lookup: whoever serves it sees the address of the peer. So `local_only` and `private_only` peers fetch none.
+
+**An entry.**
+
+```json
+{ "body": "eyJrZXkiOiI...", "sig": "5f3a..." }
+```
+
+`body` is the base64url, without padding, of a JSON object in UTF-8 of at most 1,024 bytes. The bits that the last character leaves over are 0: a `body` that decodes to the same bytes in another way is invalid. The object follows §3.2 and holds:
+
+| Field | Rule |
+| --- | --- |
+| `key` | The relay's Ed25519 public key, 64 lowercase hex characters |
+| `url` | Where the relay is: `https://<name>/` or `https://<name>:<port>/`, at most 255 characters. `<name>` is a host name as in §10.1, in lowercase. An IP address is refused: a peer could trust its certificate only by an exception that the entry itself asks for |
+| `signed` | When the relay signed it, in seconds since 1970 |
+| `expires` | When it ends, in seconds since 1970: after `signed`, and at most 21,600 s (6 h) after it |
+| `limits` | Optional object. `device_rate` and `total_rate` are bytes per second, for one device and for all together. `cap_left` is the bytes that the relay still carries in its current day or month. Each is optional; one that is left out says nothing. They are what the relay claims: a peer measures (§11.8, "Choosing") |
+
+`sig` is the Ed25519 signature (RFC 8032) by `key`, 128 lowercase hex characters, over these bytes:
+
+```text
+"peerdrop x-relay-list entry v1" | 0x00 | the bytes that `body` decodes to
+```
+
+The signature covers the bytes as they are, so no peer has to write JSON in one exact form. A peer keeps `body` and `sig` as it got them, and passes them on unchanged. That keeps the fields that it does not know.
+
+**A valid entry.** At a time `now`, in seconds since 1970, an entry is valid when all of these hold: `body` and `sig` have the forms above; the object has the four required fields, each by its rule; `expires` is greater than `signed` and at most 21,600 more; `signed` is at most `now` + 600; `now` is less than `expires`; and the signature verifies. A peer MUST NOT use, keep or pass on an entry that is not valid. A relay signs a new entry before the old one ends (recommended: every hour, with `expires` 6 h later). A relay that stops leaves the list by itself.
+
+**A signature proves who wrote an entry, not that the relay works**, nor that it is honest. See "Reaching a relay" and "Choosing".
+
+**The merge.** `merge(copies, now)` takes any number of copies and gives one list:
+
+1. Take every valid entry of every copy.
+2. For each `key` keep one entry: the one with the greatest `signed`; of several, the one with the greatest `expires`; of several still, the one whose decoded `body` is greatest, compared byte by byte.
+3. If more than 512 are left, keep the 512 with the greatest `signed`; of equal ones, those with the smallest `key`.
+4. Write them in the order of `key`.
+
+Merging is commutative, associative and idempotent: for one `now`, any order and any grouping of the copies gives the same list, and merging a list with itself changes nothing. A peer may therefore take copies from anywhere and need not trust the place.
+
+**A copy.**
+
+```json
+{ "type": "x-relay-list", "version": 1, "entries": [ { "body": "...", "sig": "..." } ] }
+```
+
+A copy has at most 1,048,576 bytes and at most 2,048 entries. A larger one is refused whole, before it is parsed. Another `version` is refused. An entry that is not valid is passed over; the others still count. A peer keeps its own merged list, of at most 512 entries, and merges each copy into it.
+
+**Fetching a copy.** Two sources, both by `https` with the certificates that the system trusts, and without following a redirect:
+
+- **A published file.** `GET` its URL. The answer is a copy.
+- **A relay of the list.** `GET https://<relay>/.well-known/peerdrop/relays` gives the relay's merged list as a copy.
+
+For less traffic, a peer that holds a list sends a summary and gets the difference:
+
+```text
+POST https://<relay>/.well-known/peerdrop/relays
+```
+
+```json
+{ "type": "x-relay-list_have", "have": { "<key>": 1766102400 } }
+```
+
+`have` maps at most 512 keys to the `signed` of the entry that the peer holds. The answer is:
+
+```json
+{ "type": "x-relay-list_entries", "entries": [ ... ], "want": ["<key>"] }
+```
+
+`entries` are the relay's valid entries whose key is not in `have`, or whose `signed` is greater. `want` names the keys of `have` that the relay lacks or holds older; a relay MAY leave it empty. The peer MAY then send those, in a second `POST` to the same address:
+
+```json
+{ "type": "x-relay-list_entries", "entries": [ ... ] }
+```
+
+```json
+{ "type": "x-relay-list_taken", "taken": ["<key>"], "refused": { "<key>": "closed" } }
+```
+
+The relay answers for each entry that was valid. `taken`: it reached that relay (below) and will pass the entry on. `refused` gives the reason: `"closed"` (no connection), `"certificate"` (the system does not trust it, or it is for another name), `"not_relay"` (it does not answer as a relay), `"wrong_key"` (it does not serve this entry's key), `"private"` (the name leads to an address that is not public), or `"busy"` (the fallback for an unknown code: ask later). A body of a `POST` has at most 1,048,576 bytes. This is also how a new relay announces itself, and how its owner learns whether it can be reached from outside.
+
+**Reaching a relay.** A peer has reached a relay when, from another network than the relay's:
+
+1. Its name leads only to public addresses: none that is loopback, link-local, private (RFC 1918, RFC 4193), shared (RFC 6598) or multicast. The check dials no other.
+2. `GET https://<relay>/.well-known/peerdrop/relay` answers, with a certificate that the system trusts, with one valid entry whose `key` and `url` are those of the entry in question. So the owner of the name agrees to the key: nobody can list a relay of somebody else.
+3. It answers as a relay: with iroh, `GET /ping` gives status 200, and a relay client can connect.
+
+Anybody may run this check. **A relay MUST run it before it passes on an entry that it got in a `POST`**, and again at least once a day while it passes the entry on. **Whoever publishes a file MUST run it for each entry before each publication.** An entry in a file or in a relay's copy has thus been reached by somebody, once. A peer that will use the relay still probes it itself. A relay that checks for others bounds the work: one check at a time for one caller, a deadline (recommended: 10 s), and no more entries than its list holds.
+
+**The first copy: a seed.**
+
+```json
+{ "type": "x-relay-seed", "version": 1, "made": 1766102400,
+  "files": ["https://example.org/relays.json"],
+  "relays": ["https://relay.example/"] }
+```
+
+A program ships a seed, so that a new peer has somewhere to ask. `files` are published files and `relays` are relays to fetch a copy from, at most 16 of each, each an `https` URL by the rule for `url`, a file's with any path. A seed holds no entry and no key: a seed relay carries no traffic for the peer until the peer holds a valid entry for it, which the relay itself serves. `relays` are used while `now` is less than `made` + 15,552,000 (180 days), because a home relay does not stay. `files` are used as long as the program has no newer seed.
+
+**Choosing.** A peer gives its transport a few relays of the list, not all (recommended: at most 8). It SHOULD take some at random, so that no party chooses for it, and some that worked before. It takes at most two whose names lead into one IPv4 `/24` or one IPv6 `/48`. It uses a relay only after a probe reached it, and it measures: a relay that was slow with file bytes is ranked down, whatever its entry claims.
+
+**Threats, and what answers each.**
+
+| Threat | Answer |
+| --- | --- |
+| A forged or changed entry | The signature, over the exact bytes |
+| An old entry sent again | It loses the merge against a newer one, and ends at `expires`, 6 h at most |
+| An entry for a relay of somebody else, or for one that is not there | The reach check: the relay itself serves the entry under its name |
+| One party with many keys, to be chosen often | A name and a trusted certificate for each; at most two relays in one address range; choice at random; the peer's own measurements |
+| A list too big to hold | The bounds on a copy, on the list and on a body, checked before parsing |
+| A relay that reads or changes file bytes | It cannot: a relay carries bytes that are encrypted between the two peers (§2.1). It sees both addresses, both endpoint ids, how much is sent and when |
+| A relay that drops or slows traffic | A direct path where one exists; another relay; the peer's measurements. A transfer can be retried (§9.4) |
+| A clock that is wrong | That peer finds every entry invalid, and has no volunteer relay. It still has the relays of its program |
+| A check that is made to dial inside a network | Rule 1 of the reach check |
+
+What the list does not hide: every relay on it, and every place that serves a copy, sees the address of a peer that asks.
+
+**Schema and vectors.** [`x-relay-list.schema.json`](schema/x-relay-list.schema.json) holds the entry, its body, the copy, the seed and the messages. [`relay-list-v2.json`](fixtures/relay-list-v2.json) holds entries to take and to refuse, among them a bad signature, an expired entry and an entry signed by another key, and merges with their result for every order of the copies.
+
 ## 12. Vectors
 
 | File | Proves |
@@ -1458,6 +1583,7 @@ Two apps that choose the same name do not know of each other: an app puts its ow
 | [`metadata-v2.json`](fixtures/metadata-v2.json) | The experiments of §11.4: link targets to take and refuse, malformed items, execute bits. Not part of v2.0 |
 | [`compress-v2.json`](fixtures/compress-v2.json) | The experiment of §11.6: packed streams, a zip bomb and frames to refuse. Not part of v2.0 |
 | [`preview-v2.json`](fixtures/preview-v2.json) | The experiment of §11.5: pictures to take and to refuse, and its messages. Not part of v2.0 |
+| [`relay-list-v2.json`](fixtures/relay-list-v2.json) | The experiment of §11.8: entries to take and to refuse, and merges in every order. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

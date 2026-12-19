@@ -34,7 +34,8 @@ async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["bundle", wasm, out] => bundle(wasm, Path::new(out)),
-        ["relay"] => relay().await,
+        ["relay"] => relay("127.0.0.1:0").await,
+        ["relay", at] => relay(at).await,
         ["send", relay, peer, file] => send(relay, peer, file).await,
         ["relay-speed", relay, mib] => relay_speed(relay, mib.parse().unwrap()).await,
         _ => panic!(
@@ -54,9 +55,10 @@ fn bundle(wasm: &str, out: &Path) {
     bindgen.input_path(wasm).generate(out).unwrap();
 }
 
-async fn relay() {
+async fn relay(at: &str) {
+    let at: std::net::SocketAddr = at.parse().unwrap();
     let mut config = ServerConfig::default();
-    config.relay = Some(RelayConfig::new(([127, 0, 0, 1], 0)));
+    config.relay = Some(RelayConfig::new(at));
     let server = Server::spawn(config).await.unwrap();
     println!("http://{}/", server.http_addr().unwrap());
     let _ = tokio::io::stdin().read_to_end(&mut Vec::new()).await;

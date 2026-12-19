@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/x-relay-list.schema.json",
+  "title": "PeerDrop v2 §11.8: the list of volunteer relays, x-relay-list",
+  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. `$defs/body` is the object that the `body` of an entry decodes to. Whether a signature verifies, whether an entry has ended, and which entry wins a merge is beyond a schema: relay-list-v2.json holds them.",
+  "type": "object",
+  "required": ["type"],
+  "properties": {"type": {"enum": ["x-relay-list", "x-relay-seed", "x-relay-list_have", "x-relay-list_entries", "x-relay-list_taken"]}},
+  "allOf": [
+    {"if": {"properties": {"type": {"const": "x-relay-list"}}}, "then": {"$ref": "#/$defs/copy"}},
+    {"if": {"properties": {"type": {"const": "x-relay-seed"}}}, "then": {"$ref": "#/$defs/seed"}},
+    {"if": {"properties": {"type": {"const": "x-relay-list_have"}}}, "then": {"$ref": "#/$defs/have"}},
+    {"if": {"properties": {"type": {"const": "x-relay-list_entries"}}}, "then": {"$ref": "#/$defs/entries"}},
+    {"if": {"properties": {"type": {"const": "x-relay-list_taken"}}}, "then": {"$ref": "#/$defs/taken"}}
+  ],
+  "$defs": {
+    "integer": {"type": "integer", "minimum": 0, "maximum": 9007199254740991},
+    "key": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "code": {"type": "string", "minLength": 1, "maxLength": 64, "not": {"pattern": "[^a-z0-9_-]"}},
+    "relay_url": {
+      "description": "https, a host name in lowercase whose last label starts with a letter, an optional port of 1 to 65535, and the path `/`.",
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?(:[1-9][0-9]{0,4})?/$"
+    },
+    "file_url": {
+      "description": "As relay_url, with any path in printable ASCII.",
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z]([a-z0-9-]{0,61}[a-z0-9])?(:[1-9][0-9]{0,4})?/[!-~]*$"
+    },
+    "entry": {
+      "type": "object",
+      "required": ["body", "sig"],
+      "properties": {
+        "body": {"description": "base64url without padding of at most 1,024 bytes.", "type": "string", "minLength": 1, "maxLength": 1366, "pattern": "^[A-Za-z0-9_-]+$"},
+        "sig": {"type": "string", "pattern": "^[0-9a-f]{128}$"}
+      }
+    },
+    "body": {
+      "type": "object",
+      "required": ["key", "url", "signed", "expires"],
+      "properties": {
+        "key": {"$ref": "#/$defs/key"},
+        "url": {"$ref": "#/$defs/relay_url"},
+        "signed": {"$ref": "#/$defs/integer"},
+        "expires": {"$ref": "#/$defs/integer"},
+        "limits": {
+          "type": ["object", "null"],
+          "properties": {
+            "device_rate": {"anyOf": [{"$ref": "#/$defs/integer"}, {"type": "null"}]},
+            "total_rate": {"anyOf": [{"$ref": "#/$defs/integer"}, {"type": "null"}]},
+            "cap_left": {"anyOf": [{"$ref": "#/$defs/integer"}, {"type": "null"}]}
+          }
+        }
+      }
+    },
+    "copy": {
+      "description": "At most 1,048,576 bytes as a whole.",
+      "type": "object",
+      "required": ["type", "version", "entries"],
+      "properties": {
+        "type": {"const": "x-relay-list"},
+        "version": {"const": 1},
+        "entries": {"description": "Each is an entry, checked alone: one that is not valid is passed over, and the copy stands.", "type": "array", "maxItems": 2048}
+      }
+    },
+    "seed": {
+      "type": "object",
+      "required": ["type", "version", "made"],
+      "properties": {
+        "type": {"const": "x-relay-seed"},
+        "version": {"const": 1},
+        "made": {"$ref": "#/$defs/integer"},
+        "files": {"type": ["array", "null"], "maxItems": 16, "items": {"$ref": "#/$defs/file_url"}},
+        "relays": {"type": ["array", "null"], "maxItems": 16, "items": {"$ref": "#/$defs/relay_url"}}
+      }
+    },
+    "have": {
+      "type": "object",
+      "required": ["type", "have"],
+      "properties": {
+        "type": {"const": "x-relay-list_have"},
+        "have": {"type": "object", "maxProperties": 512, "propertyNames": {"$ref": "#/$defs/key"}, "additionalProperties": {"$ref": "#/$defs/integer"}}
+      }
+    },
+    "entries": {
+      "type": "object",
+      "required": ["type", "entries"],
+      "properties": {
+        "type": {"const": "x-relay-list_entries"},
+        "entries": {"type": "array", "maxItems": 512, "items": {"$ref": "#/$defs/entry"}},
+        "want": {"type": ["array", "null"], "maxItems": 512, "uniqueItems": true, "items": {"$ref": "#/$defs/key"}}
+      }
+    },
+    "taken": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": {"const": "x-relay-list_taken"},
+        "taken": {"type": ["array", "null"], "maxItems": 512, "uniqueItems": true, "items": {"$ref": "#/$defs/key"}},
+        "refused": {"type": ["object", "null"], "maxProperties": 512, "propertyNames": {"$ref": "#/$defs/key"}, "additionalProperties": {"$ref": "#/$defs/code"}}
+      }
+    }
+  }
+}

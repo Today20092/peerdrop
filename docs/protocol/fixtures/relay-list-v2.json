@@ -1,0 +1,2086 @@
+{
+ "about": "The list of volunteer relays (\u00a711.8), an experiment that is off unless a person turns it on. `keys` are three relays with the secret seeds of their Ed25519 keys, for a test that signs. `entries` are entries with whether each is valid at the time `now`, and, if so, the object that its body `reads` as. `merges` take `copies`, each a list of entries, and give `result` at `now`, whatever the order of the copies. `copies` are whole copies as text: `entries` is how many of its entries are valid at `now`, or `refused` says that the copy is refused whole. A copy with `repeat` is `start`, then `item` `count` times with commas between, then `end`. `differences` are what a relay that holds `held` answers to `have`. `seeds` are seeds to take and to refuse, with whether their relays are still used at `now`. `messages` are well formed or malformed.",
+ "prefix_hex": "7065657264726f7020782d72656c61792d6c69737420656e74727920763100",
+ "keys": [
+  {
+   "secret_seed": "53dfddb03dafc8b37c22e511aa6297033b8a175adbbcf58e8d65646cd94c76d8",
+   "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"
+  },
+  {
+   "secret_seed": "83e91a92a17ad6bda9d349b4fa923c6f3e3aea85f47a257c49be55bcdb00a096",
+   "key": "a2cb6bf3dd9b3e056a99bddcab0549e1aedb1c5e39cacaa14ee1d99d04ad6149"
+  },
+  {
+   "secret_seed": "e7c612652231aa68c33d2d111f13910720ce41a4e0adc28093b24074be6ca63b",
+   "key": "ad4074a473410434d7f9fe836ee6ec1b1e16f5ccc16e3a4600d27b8b2a1fd6b2"
+  }
+ ],
+ "entries": [
+  {
+   "name": "an entry with its limits",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ",
+    "sig": "d7fbaa014f2e8ed26f8651850f120ede3eb603e85334a03e9e419a6986c89ffe891580b1b2d5d1f44c3d34a42a03287329d527054154ba7d5a0e8f6d3f01d90d"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example/",
+    "signed": 1766102340,
+    "expires": 1766123940,
+    "limits": {
+     "device_rate": 1048576,
+     "total_rate": 5242880,
+     "cap_left": 10737418240
+    }
+   }
+  },
+  {
+   "name": "an entry without limits",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+    "sig": "658fddd5ec6737b48146a6480934429f2b9a229caea28b370d71ed955e97dfcd1e5ac24fa6afaea726f874cf79b7d7dde3ed2cf28501d02ca428d99128993d07"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example/",
+    "signed": 1766102340,
+    "expires": 1766123940
+   }
+  },
+  {
+   "name": "a port",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlOjc0NDMvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "dbd785bed1b3ab7aeb1f38c11bb0712bd683ad774482207ab65197fff60ed48f5808ac3d43a7d35b190a9505718be33d958b38b6682854dc479f4c1b52be4806"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example:7443/",
+    "signed": 1766102340,
+    "expires": 1766123940
+   }
+  },
+  {
+   "name": "a name of one label",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS8iLCJzaWduZWQiOjE3NjYxMDIzNDAsImV4cGlyZXMiOjE3NjYxMjM5NDB9",
+    "sig": "f742a146c33ceb924d0a0f3ed93b805ca69121ffcc90beb56c906a1581f7e74fd7b7976142d27cfde37093f3ec7218c8309445ad6a8b54699d789d3c80db1607"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay/",
+    "signed": 1766102340,
+    "expires": 1766123940
+   }
+  },
+  {
+   "name": "a field that this version does not know",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwicmVnaW9uIjoiZXUiLCJsYXRlciI6eyJhIjpbMSwyXX19",
+    "sig": "78a8195c495b53c715fc866b3e9818f3451c0ea2f14eee30711121eccac941d57da6596525ed3ae679808471d2c9e8472b5975ebb21a385765e462f77283b00c"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example/",
+    "signed": 1766102340,
+    "expires": 1766123940,
+    "region": "eu",
+    "later": {
+     "a": [
+      1,
+      2
+     ]
+    }
+   }
+  },
+  {
+   "name": "limits that are null",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjpudWxsfQ",
+    "sig": "a7cd191644660e483cc9620f83f1a0034d28655b87d0e819a1b257ec27d381965a5287badef6c895643facc970a5755925313d156d576d7ce30d3ee293249802"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example/",
+    "signed": 1766102340,
+    "expires": 1766123940,
+    "limits": null
+   }
+  },
+  {
+   "name": "one limit that is null, and one unknown",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjpudWxsLCJidXJzdCI6N319",
+    "sig": "237c1e2052ccc938efff385ddae6fe9290e049b56b52ed7575403e5d5d6b7172aaf7842d371ca1558dfdf6a8722614cb884733fd6011b5406ae97689302ac80e"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example/",
+    "signed": 1766102340,
+    "expires": 1766123940,
+    "limits": {
+     "device_rate": null,
+     "burst": 7
+    }
+   }
+  },
+  {
+   "name": "signed 600 s after now",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMzAwMCwiZXhwaXJlcyI6MTc2NjEwMzEwMH0",
+    "sig": "f314df31fbbe4b1b75df7ada3cabfb717c5f6eb1c30432cd8cbafced9a197a77227028f55be93b1331d63878ee429508c9dfa109a99d94203780db6c35faeb06"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example/",
+    "signed": 1766103000,
+    "expires": 1766103100
+   }
+  },
+  {
+   "name": "its last second",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjMwMCwiZXhwaXJlcyI6MTc2NjEwMjQwMX0",
+    "sig": "02809123f0a9066c8bd8957807d958df0a350cc0332d1ae6c85ff77a5789b4f4bb88cd2adba0b79e825dd43f003868c0db45c7ef646c6627e17d41b08f43c60a"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example/",
+    "signed": 1766102300,
+    "expires": 1766102401
+   }
+  },
+  {
+   "name": "six hours exactly",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjQwMCwiZXhwaXJlcyI6MTc2NjEyNDAwMH0",
+    "sig": "30e7c24067969ad9767768af147f77d6d4c61972efc6f965804ee2c7bc7a86f3927c7b41fa001846958119100bae40b11b13959b7f15936a648a77fd60a56907"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example/",
+    "signed": 1766102400,
+    "expires": 1766124000
+   }
+  },
+  {
+   "name": "the greatest integer as a limit",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImNhcF9sZWZ0Ijo5MDA3MTk5MjU0NzQwOTkxfX0",
+    "sig": "743dfcac35721d6deda63939d38a49252dbab3a8bc87e8b21576baa35f066f814f492d424b9f7f25f09c3c50c210fa542bfbfd0e26e6d5a1d54af8f83673a30a"
+   },
+   "valid": true,
+   "reads": {
+    "key": "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+    "url": "https://relay.example/",
+    "signed": 1766102340,
+    "expires": 1766123940,
+    "limits": {
+     "cap_left": 9007199254740991
+    }
+   }
+  },
+  {
+   "name": "a signature with one bit changed",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ",
+    "sig": "d7fbaa014f2e8ed26f8651850f120ede3eb603e85334a03e9e419a6986c89ffe891580b1b2d5d1f44c3d34a42a03287329d527054154ba7d5a0e8f6d3f01d900"
+   },
+   "valid": false
+  },
+  {
+   "name": "signed by another key than it names",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+    "sig": "98c558286c0c3ddf46a88019ccd30159d04b03d70e146f7c6ebf5fd6f1b391357a873bcfb13dc0009c18edc5af283fcfcf03e1db1279cd0beb6682d5a810670b"
+   },
+   "valid": false
+  },
+  {
+   "name": "a signature over the body without the prefix",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+    "sig": "cb6f149529624d8a87399d226823c2de8c92a6552122f944889dfcff40a1d26e5325ee03a1c28dfffd63fd250907822ec8fd9618d1e5a383d4089c7d0b124403"
+   },
+   "valid": false
+  },
+  {
+   "name": "a signature over the base64 text, not the bytes",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ",
+    "sig": "37e3c47b623e804931969f803eb191b0717cf21d4034559737c47b9649918b8efb2cd600911de444d16103fd8a782297badd9b776bc261ffff5b18d458124801"
+   },
+   "valid": false
+  },
+  {
+   "name": "a body changed after it was signed",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9vdGhlci5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ",
+    "sig": "d7fbaa014f2e8ed26f8651850f120ede3eb603e85334a03e9e419a6986c89ffe891580b1b2d5d1f44c3d34a42a03287329d527054154ba7d5a0e8f6d3f01d90d"
+   },
+   "valid": false
+  },
+  {
+   "name": "ended at this second",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjMwMCwiZXhwaXJlcyI6MTc2NjEwMjQwMH0",
+    "sig": "f81faaf905b5fe49ce09f8ac633f6a52447187ee4a0b6f1ce9137d9c1baaa60fd518abcff7c270a189f8fd0197d40aa2e51f5603adaff76770da23c61e69f909"
+   },
+   "valid": false
+  },
+  {
+   "name": "ended an hour ago",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjA5NTIwMCwiZXhwaXJlcyI6MTc2NjA5ODgwMH0",
+    "sig": "b9b591162a0b366e037e2644d9fb47118aedb73c03b6962e1b51aebeb74e9a760a8f7c6257a6d9d9a8d7d0bd6874f7070459d952f1a7e640214acdc97b06000c"
+   },
+   "valid": false
+  },
+  {
+   "name": "six hours and one second",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjQwMCwiZXhwaXJlcyI6MTc2NjEyNDAwMX0",
+    "sig": "d497cf1662e758cff9d67dc196ea0ad55fb21f75cbd17ade86f267864a0342ea556803a5a5207672a538757aae1282f15a99a954064633e045b656283525df06"
+   },
+   "valid": false
+  },
+  {
+   "name": "ends when it was signed",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjQwMCwiZXhwaXJlcyI6MTc2NjEwMjQwMH0",
+    "sig": "1f4cdfbee012baddd4a196f37ece2b9f2ca3c7e5b4e8aa377955b78ea92c6c5f09093afb6280c084aa825aae1cf2473f2afc283df04fe9132ee0b60263d3cb0e"
+   },
+   "valid": false
+  },
+  {
+   "name": "ends before it was signed",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjQwMCwiZXhwaXJlcyI6MTc2NjEwMjM5OX0",
+    "sig": "0a53bb3a95eb4f3f081c4cbd0b1d507e624cabd3d80dabdd9f256daed20be6368aac78a9fd046c22778f8a18d408e8105e19f29fcee304c9518640734140c30c"
+   },
+   "valid": false
+  },
+  {
+   "name": "signed 601 s after now",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMzAwMSwiZXhwaXJlcyI6MTc2NjEwMzEwMH0",
+    "sig": "3553d8a52e8d8bc81b636ce02dd8997416e58b2b319a93675a90757fc533b290e2fcc1094784cc88b64938f9236bc4ec804baf36cb111c286bb25756bd0b2002"
+   },
+   "valid": false
+  },
+  {
+   "name": "http",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cDovL3JlbGF5LmV4YW1wbGUvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "088d0a1c27f99536630d0fb1abad69db6bd7e25cfd8e70f638feb7bc0fcfb23eef7188afb99555d976d325ec0b26b76edac5ca3df64eee65b3ba978f0c78c70f"
+   },
+   "valid": false
+  },
+  {
+   "name": "an IPv4 address",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly8xOTIuMC4yLjcvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "2c3abfeeebeeef2f4c936ac68ff6292e90383f1d13e6ccd2cd74da4baa1fb07e9c3b724bb57df33ebcf0eaf54089a84ed43b52a9e923ae7e7fea47e1fd18b707"
+   },
+   "valid": false
+  },
+  {
+   "name": "an IPv6 address",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9bMjAwMTpkYjg6OjFdLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+    "sig": "5c32d4b19975ae55d5348ff12430be6e7eec0cb9cf27a9c4dd70119eb58619e58b8c07740ebfd49fecc161616282d343a6388e8877ae15b6b5f34b0713daf006"
+   },
+   "valid": false
+  },
+  {
+   "name": "a last label that starts with a digit",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS4xZXhhbXBsZS8iLCJzaWduZWQiOjE3NjYxMDIzNDAsImV4cGlyZXMiOjE3NjYxMjM5NDB9",
+    "sig": "7240e935ce23aa6d24aa506d7ee2bab4c42b4b639dc2a1a6baeab70dceffcec3f2f2d21b2594b4faf9ddc0c3cbecd7ffd51b9fa003de179f421cffc8d198f903"
+   },
+   "valid": false
+  },
+  {
+   "name": "a path",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlL3JlbGF5Iiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "8bdd33e65049ebb5e2c18d1572ba6bd723cba8a8e2185d02e36a408f620213432d09c89804ee4591514b669b4c87365b8e256bf995d5b10ba6bc6bc895d28f05"
+   },
+   "valid": false
+  },
+  {
+   "name": "no path",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "d18837e32129718e8362c82befaab7b3f30c62d5270fa7773c4d97430c781cbd73040f5225fcb928039d23b1d9710396d7192de90e91f8bf6de529d659ff7000"
+   },
+   "valid": false
+  },
+  {
+   "name": "a query",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLz9hPTEiLCJzaWduZWQiOjE3NjYxMDIzNDAsImV4cGlyZXMiOjE3NjYxMjM5NDB9",
+    "sig": "8bb8a5dc2194746e339cb98d30279321be914e2e620cc1aa6f753fb4e4548876c829e39168e4d4a4b9040605a92f145badf23c13648006d9794a43981985290b"
+   },
+   "valid": false
+  },
+  {
+   "name": "a capital letter in the name",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9SZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+    "sig": "0461bacb2fef73f6db7471af15d958cc63353a47496e224ef59a4658b676912d854f32cc6da49e7ad57d17926dd8e24a51d8ef771d8ba13840ab0db4c1d6250b"
+   },
+   "valid": false
+  },
+  {
+   "name": "a user name",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly91c2VyQHJlbGF5LmV4YW1wbGUvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "ae14fd8d1eba1d89375717f0b751c40139c595b190db0803e00c53b31cd3df5539c0f56f374e1fb4b8ce7db88761aa659877ae07a5018515092c4c0a72066400"
+   },
+   "valid": false
+  },
+  {
+   "name": "port 0",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlOjAvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "4f13967c443429fc52feeba099ac7745118ed0cb1e9deff020bb7ae77019fca2c93cbb585d5423650ab89ea2bd772d782d03aa20354e3db5eb86721946868106"
+   },
+   "valid": false
+  },
+  {
+   "name": "port 65536",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlOjY1NTM2LyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+    "sig": "a0545148141a9e82b521d23e8c2ed7ecf06e8a36d1cac78c02eb1d20db84d9eb1f7945f2e472046f32592e97d2bf0c6bf4c269ac5e0163d22b56b090e545d805"
+   },
+   "valid": false
+  },
+  {
+   "name": "a port with a leading zero",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlOjA0NDMvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "f6f636b2146b8cfa353e4e5b42007ef1506717f8935f6d4a57482efe795f54b92aeacc32004de1fbdc8bdea0c4d0b5d063db3f2477f471c1f7ce88939e97c80b"
+   },
+   "valid": false
+  },
+  {
+   "name": "an empty port",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlOi8iLCJzaWduZWQiOjE3NjYxMDIzNDAsImV4cGlyZXMiOjE3NjYxMjM5NDB9",
+    "sig": "c2b72933a69d1b3b8813a8236578b9d70a21c96285b92b3baced10a913686cce85ea7803ca49dea7e656168cc3f0b07626e6e4936a6f45bdc75dab3972780e07"
+   },
+   "valid": false
+  },
+  {
+   "name": "a label that starts with a hyphen",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly8tcmVsYXkuZXhhbXBsZS8iLCJzaWduZWQiOjE3NjYxMDIzNDAsImV4cGlyZXMiOjE3NjYxMjM5NDB9",
+    "sig": "dca91399283e23b40db5dd8e62e81082696f123409bea5c187034189426ef3d756709a8d86ecefdc7a4b848a429e64ad49f4a050d11def5c4f8a086adcd4bf03"
+   },
+   "valid": false
+  },
+  {
+   "name": "an empty label",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS4uZXhhbXBsZS8iLCJzaWduZWQiOjE3NjYxMDIzNDAsImV4cGlyZXMiOjE3NjYxMjM5NDB9",
+    "sig": "c1a4691489bc9f8ee6f01063c7a848d2657792a3d8012df8eb62e22f6976e8317468a0429741db78f2467166eebecd4a013795c349782f3ba1d0d8cb3706b108"
+   },
+   "valid": false
+  },
+  {
+   "name": "a label of 64 characters",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhLmV4YW1wbGUvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "9c6204a28a2de8c8628faacbe8f121e2205befa447dd581b602caa35b84b3c480f77e34e58325f987269df46a6d0c4f63d78e1e6e64ab895258b56ee41479203"
+   },
+   "valid": false
+  },
+  {
+   "name": "a url of more than 255 characters",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEuYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhLmFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYS5hYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEuZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+    "sig": "437dda0f94e0743bd1bda19f04ce4f1bd38b86174c46b20835714c5b807351968195744c9fcaa00c57436d6f1b617bcf0cc4062d5afe046d91e6fa18888c2f0e"
+   },
+   "valid": false
+  },
+  {
+   "name": "a key in capitals",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVERjY1NDlDMDY1QkQwODc1MzIyQTcwOTE2MjE5OTAwODcyRjg2ODRGNzQ5NjY1NEZEMjY1MjIyNzU1MUVEIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+    "sig": "1389700c7f5c99b114b943c4b77d20c971f493f8810ae7dbd6de2b269f805c1fad5848317d0a4d6394fe55951cf24f8c10da1f414caa12ed87522ff2b0f6ca0d"
+   },
+   "valid": false
+  },
+  {
+   "name": "a key that is short",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MSIsInVybCI6Imh0dHBzOi8vcmVsYXkuZXhhbXBsZS8iLCJzaWduZWQiOjE3NjYxMDIzNDAsImV4cGlyZXMiOjE3NjYxMjM5NDB9",
+    "sig": "49874832798f0899f1c712468fa9b7002c5e1f197abfbd33f1d8dc36f152825805671010858edf9e7c017a2b7bd8fe0fef0a467a57544f7e174ed318fdc11402"
+   },
+   "valid": false
+  },
+  {
+   "name": "no key",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJ1cmwiOiJodHRwczovL3JlbGF5LmV4YW1wbGUvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "3fa4a9bf112024cefc58c5c5b2d050a74232c1bcde6fd0575706d8d6fe972d9f26698765cc54cd0a19e27c5583550f0345ee655d73cec880485d13a82c2a4c03"
+   },
+   "valid": false
+  },
+  {
+   "name": "no url",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "ebc5eb914eb20d7635df6b229f2231516cb083525f54fdecba6ee3b353f7c7ad6ab248554792b64a9163aeaf314f53c099472c0e8fca8d7c0733fb45fb76f609"
+   },
+   "valid": false
+  },
+  {
+   "name": "no signed",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsImV4cGlyZXMiOjE3NjYxMjM5NDB9",
+    "sig": "6f62fae03f790ce8f71f5084330ed49fe15102b6a2d28fec2f43e5cfac3fcec146846fec671a1995b96f4edc2efd6fbc3f27145df87085daf3d4168b976f1b0d"
+   },
+   "valid": false
+  },
+  {
+   "name": "no expires",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MH0",
+    "sig": "73aa77b6792517bbf02f562ab905026995cb1ddc8f24972514c38092afc52c633f83bf6595a87ae275dc4eeb0703dccc590e316423fda7688aa15278f58de800"
+   },
+   "valid": false
+  },
+  {
+   "name": "a required field that is null",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6bnVsbH0",
+    "sig": "fd4e0e58517e1cebbbc6c692fa0a573b8f08f5d29bbb1d2b126d373dde28df83c80b1b812dfeecadd853e548abd8f2e0a31f0bbe63a0c1acb21428ddba7a9903"
+   },
+   "valid": false
+  },
+  {
+   "name": "signed as text",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6IjE3NjYxMDI0MDAiLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "e19eced56116764faa162b427c33e901b3e20b30fba39139da901c7b20ce6d2353f33674ef075610bfad08a8baf1b88a229846c360c1f9574ad80d6a0b48720a"
+   },
+   "valid": false
+  },
+  {
+   "name": "limits that are a list",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjpbXX0",
+    "sig": "bc534ece6b2bcead9df13f84494f0e7c5b15dc54bad6c5c020139c3731eb92974040a0a750e6bdd8ea02ab33c1de137cb763fe4d80c03daad305ee4f83b14a0d"
+   },
+   "valid": false
+  },
+  {
+   "name": "a limit as text",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7InRvdGFsX3JhdGUiOiJmYXN0In19",
+    "sig": "07fdbed37fb74f603188bd2ecd46744891a053ef91361c85ecc1db11924e3e4b43f9e0c4252c7c10eed2f023ba7e79cc5f457dc3618f28b2a0f42f1496f9a80c"
+   },
+   "valid": false
+  },
+  {
+   "name": "a limit over the greatest integer",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImNhcF9sZWZ0Ijo5MDA3MTk5MjU0NzQwOTkyfX0",
+    "sig": "41e76d1195b3618cdf4d6c3c58839a9bb6b4d178bebec57a6eaf2b248d58a1b6dd64c45bd38798a2db21cad0c89638c181363283f86a8cbab76c38b79920950d"
+   },
+   "valid": false
+  },
+  {
+   "name": "an integer written with a point",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MC4wLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+    "sig": "252d9e31346e240b902dc7eabf4353c64ef9cbf70686cbcc55de74b8463d86a1c0baaa60f9f437c5c7045dbd3f5fcf2878d1bfdeccac3aabcc75a5e7e0ccbd04"
+   },
+   "valid": false
+  },
+  {
+   "name": "a field given twice",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwia2V5IjoiODU1ZGY2NTQ5YzA2NWJkMDg3NTMyMmE3MDkxNjIxOTkwMDg3MmY4Njg0Zjc0OTY2NTRmZDI2NTIyMjc1NTFlZCIsInVybCI6Imh0dHBzOi8vcmVsYXkuZXhhbXBsZS8iLCJzaWduZWQiOjE3NjYxMDIzNDAsImV4cGlyZXMiOjE3NjYxMjM5NDB9",
+    "sig": "4c35ee75b0385870ddf585ccba515b0fe7aa95bd616799763298479050bed483972351f7e667bcf3e51a8720343d13a544878ad637cb2d7bd7e547a1c5d1bd00"
+   },
+   "valid": false
+  },
+  {
+   "name": "a body that is a list",
+   "now": 1766102400,
+   "entry": {
+    "body": "W10",
+    "sig": "eeaf9b829c5ecabc76e20af10f8c93be568f3e42c2cd0adc3ed4ada7b9258ad63f5a599e8dfa8c21363b376158452759bf1c6b9290cfbb30c36da9c1cff27208"
+   },
+   "valid": false
+  },
+  {
+   "name": "a body that is not JSON",
+   "now": 1766102400,
+   "entry": {
+    "body": "cmVsYXk",
+    "sig": "5712362258791de89918bd6b86affd220d6514d78fe555190f081b247dcf805ac9d837f4ede63e4ed2f391a6ef6069182c8b479fed8250397da353d7210ffc0d"
+   },
+   "valid": false
+  },
+  {
+   "name": "a byte order mark",
+   "now": 1766102400,
+   "entry": {
+    "body": "77u_eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ",
+    "sig": "e0606f7fce685fceaf6842ac18479dc55caadfd2ad3a85ab7d6278245677ace4b2a33e209e5b8f11af1d800115f0e0c5e4c182ac3f3712bb0f8bbde8bad94f04"
+   },
+   "valid": false
+  },
+  {
+   "name": "a body of more than 1024 bytes",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibm90ZSI6Im5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm4ifQ",
+    "sig": "5138e27cb3ecb10a5cb4f2a45dff41b5a1950c04c5ddd841fe62d7bb23076079b5a6ab38b2d4a81016374a5e8ded0ecb596e47d977f2e058edce17fbb118da0f"
+   },
+   "valid": false
+  },
+  {
+   "name": "base64 with padding",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fSA=",
+    "sig": "92f01b4045fdf018e26e2b9d9a94fdb08d2070b0ab69468de1ce6124ecf77db66a7217dd419ae31ac7d6f62b993411385c1a4ac04f0295e7d5b52c9eaf40af04"
+   },
+   "valid": false
+  },
+  {
+   "name": "base64 with bits after its bytes",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fSB",
+    "sig": "d7fbaa014f2e8ed26f8651850f120ede3eb603e85334a03e9e419a6986c89ffe891580b1b2d5d1f44c3d34a42a03287329d527054154ba7d5a0e8f6d3f01d90d"
+   },
+   "valid": false
+  },
+  {
+   "name": "the standard alphabet of base64",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrIjoi+/8ifQ",
+    "sig": "4b6a076ae1aa2e26788f63b5b41aa29f839a6d23e46faa610df9d67be6af4c8f81f59964985f0e0329081cd61697fdf5415bd9d1e83d1df70bfa71114a844b09"
+   },
+   "valid": false
+  },
+  {
+   "name": "an empty body",
+   "now": 1766102400,
+   "entry": {
+    "body": "",
+    "sig": "e8b0ff5918df8091dc08bec3f9b57db5f21bd2289b4d47410d7995d4f1c5fc56774abf5d428f65352ccaa48a39ef1436f1966e1acbd5a5708e7e609308dfd805"
+   },
+   "valid": false
+  },
+  {
+   "name": "a signature in capitals",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ",
+    "sig": "D7FBAA014F2E8ED26F8651850F120EDE3EB603E85334A03E9E419A6986C89FFE891580B1B2D5D1F44C3D34A42A03287329D527054154BA7D5A0E8F6D3F01D90D"
+   },
+   "valid": false
+  },
+  {
+   "name": "a signature that is short",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ",
+    "sig": "d7fbaa014f2e8ed26f8651850f120ede3eb603e85334a03e9e419a6986c89ffe891580b1b2d5d1f44c3d34a42a03287329d527054154ba7d5a0e8f6d3f01d9"
+   },
+   "valid": false
+  },
+  {
+   "name": "no signature",
+   "now": 1766102400,
+   "entry": {
+    "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ"
+   },
+   "valid": false
+  },
+  {
+   "name": "a body that is no text",
+   "now": 1766102400,
+   "entry": {
+    "body": 7,
+    "sig": "d7fbaa014f2e8ed26f8651850f120ede3eb603e85334a03e9e419a6986c89ffe891580b1b2d5d1f44c3d34a42a03287329d527054154ba7d5a0e8f6d3f01d90d"
+   },
+   "valid": false
+  }
+ ],
+ "merges": [
+  {
+   "name": "nothing",
+   "now": 1766102400,
+   "copies": [],
+   "result": []
+  },
+  {
+   "name": "empty copies",
+   "now": 1766102400,
+   "copies": [
+    [],
+    []
+   ],
+   "result": []
+  },
+  {
+   "name": "one copy",
+   "now": 1766102400,
+   "copies": [
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    }
+   ]
+  },
+  {
+   "name": "the same copy twice",
+   "now": 1766102400,
+   "copies": [
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+     },
+     {
+      "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+      "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+     }
+    ],
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+     },
+     {
+      "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+      "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    },
+    {
+     "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+     "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+    }
+   ]
+  },
+  {
+   "name": "the entry signed later wins",
+   "now": 1766102400,
+   "copies": [
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjA5ODgwMCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "083b43ba0114bf61d7d827b2d5c98d8431b5cbf745658d574f1930a1d1286b20db020bcca8d77cfb364117dc652a06fd6b860f7a7139f9ad045fa70d93a3ed07"
+     }
+    ],
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    }
+   ]
+  },
+  {
+   "name": "of two signed at once, the one that ends later wins",
+   "now": 1766102400,
+   "copies": [
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+     }
+    ],
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjUyMH0",
+      "sig": "ce885b1facc20fa2ddc99a64e56e987d358d7484da69cec025b05b627ccd7b94f46a1b84d7ec8b5c79ecaf8bf66e5119bc18c1f866aaf5015eca076244cc0708"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjUyMH0",
+     "sig": "ce885b1facc20fa2ddc99a64e56e987d358d7484da69cec025b05b627ccd7b94f46a1b84d7ec8b5c79ecaf8bf66e5119bc18c1f866aaf5015eca076244cc0708"
+    }
+   ]
+  },
+  {
+   "name": "of two equal in both, the greater body wins",
+   "now": 1766102400,
+   "copies": [
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjUyMH0",
+      "sig": "ce885b1facc20fa2ddc99a64e56e987d358d7484da69cec025b05b627ccd7b94f46a1b84d7ec8b5c79ecaf8bf66e5119bc18c1f866aaf5015eca076244cc0708"
+     }
+    ],
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly96LmV4YW1wbGUvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTAyNTIwfQ",
+      "sig": "d624a9e4efb876c33e7e3cba1564a1ed82d32b442362f49ae5fb25b1b685db94cac762fd7d6e55968d57b17b96dc4211fedeeeff0691cdbd8afc5d725a72520e"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly96LmV4YW1wbGUvIiwic2lnbmVkIjoxNzY2MTAyMzQwLCJleHBpcmVzIjoxNzY2MTAyNTIwfQ",
+     "sig": "d624a9e4efb876c33e7e3cba1564a1ed82d32b442362f49ae5fb25b1b685db94cac762fd7d6e55968d57b17b96dc4211fedeeeff0691cdbd8afc5d725a72520e"
+    }
+   ]
+  },
+  {
+   "name": "two relays, in the order of their keys",
+   "now": 1766102400,
+   "copies": [
+    [
+     {
+      "body": "eyJrZXkiOiJhZDQwNzRhNDczNDEwNDM0ZDdmOWZlODM2ZWU2ZWMxYjFlMTZmNWNjYzE2ZTNhNDYwMGQyN2I4YjJhMWZkNmIyIiwidXJsIjoiaHR0cHM6Ly90aHJlZS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+      "sig": "4dd337e358c117d5ea7212a3e97572714065e9da0e03236454c03e1be743261e13c5b84c8aeb75906dc499bc80fdd7f9d830317c0b4a9af237555e89ba82e20e"
+     }
+    ],
+    [
+     {
+      "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+      "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+     "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+    },
+    {
+     "body": "eyJrZXkiOiJhZDQwNzRhNDczNDEwNDM0ZDdmOWZlODM2ZWU2ZWMxYjFlMTZmNWNjYzE2ZTNhNDYwMGQyN2I4YjJhMWZkNmIyIiwidXJsIjoiaHR0cHM6Ly90aHJlZS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+     "sig": "4dd337e358c117d5ea7212a3e97572714065e9da0e03236454c03e1be743261e13c5b84c8aeb75906dc499bc80fdd7f9d830317c0b4a9af237555e89ba82e20e"
+    }
+   ]
+  },
+  {
+   "name": "three copies that overlap",
+   "now": 1766102400,
+   "copies": [
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjA5ODgwMCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "083b43ba0114bf61d7d827b2d5c98d8431b5cbf745658d574f1930a1d1286b20db020bcca8d77cfb364117dc652a06fd6b860f7a7139f9ad045fa70d93a3ed07"
+     },
+     {
+      "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+      "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+     }
+    ],
+    [
+     {
+      "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+      "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+     },
+     {
+      "body": "eyJrZXkiOiJhZDQwNzRhNDczNDEwNDM0ZDdmOWZlODM2ZWU2ZWMxYjFlMTZmNWNjYzE2ZTNhNDYwMGQyN2I4YjJhMWZkNmIyIiwidXJsIjoiaHR0cHM6Ly90aHJlZS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+      "sig": "4dd337e358c117d5ea7212a3e97572714065e9da0e03236454c03e1be743261e13c5b84c8aeb75906dc499bc80fdd7f9d830317c0b4a9af237555e89ba82e20e"
+     }
+    ],
+    [
+     {
+      "body": "eyJrZXkiOiJhZDQwNzRhNDczNDEwNDM0ZDdmOWZlODM2ZWU2ZWMxYjFlMTZmNWNjYzE2ZTNhNDYwMGQyN2I4YjJhMWZkNmIyIiwidXJsIjoiaHR0cHM6Ly90aHJlZS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+      "sig": "4dd337e358c117d5ea7212a3e97572714065e9da0e03236454c03e1be743261e13c5b84c8aeb75906dc499bc80fdd7f9d830317c0b4a9af237555e89ba82e20e"
+     },
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    },
+    {
+     "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+     "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+    },
+    {
+     "body": "eyJrZXkiOiJhZDQwNzRhNDczNDEwNDM0ZDdmOWZlODM2ZWU2ZWMxYjFlMTZmNWNjYzE2ZTNhNDYwMGQyN2I4YjJhMWZkNmIyIiwidXJsIjoiaHR0cHM6Ly90aHJlZS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+     "sig": "4dd337e358c117d5ea7212a3e97572714065e9da0e03236454c03e1be743261e13c5b84c8aeb75906dc499bc80fdd7f9d830317c0b4a9af237555e89ba82e20e"
+    }
+   ]
+  },
+  {
+   "name": "an entry that has ended is dropped",
+   "now": 1766102400,
+   "copies": [
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+     },
+     {
+      "body": "eyJrZXkiOiJhZDQwNzRhNDczNDEwNDM0ZDdmOWZlODM2ZWU2ZWMxYjFlMTZmNWNjYzE2ZTNhNDYwMGQyN2I4YjJhMWZkNmIyIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjA4MDgwMCwiZXhwaXJlcyI6MTc2NjEwMjQwMH0",
+      "sig": "a3f710f03b0f4bb67bdb6d683e53ab84dfcd9853df392b2f7f74d1cc6ef8a2ebb36094ca421ff06aa4d6175d520bc98f8cd8aacea8efe7e012efaca2c6cdd508"
+     }
+    ],
+    [
+     {
+      "body": "eyJrZXkiOiJhZDQwNzRhNDczNDEwNDM0ZDdmOWZlODM2ZWU2ZWMxYjFlMTZmNWNjYzE2ZTNhNDYwMGQyN2I4YjJhMWZkNmIyIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjA4MDgwMCwiZXhwaXJlcyI6MTc2NjEwMjQwMH0",
+      "sig": "a3f710f03b0f4bb67bdb6d683e53ab84dfcd9853df392b2f7f74d1cc6ef8a2ebb36094ca421ff06aa4d6175d520bc98f8cd8aacea8efe7e012efaca2c6cdd508"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    }
+   ]
+  },
+  {
+   "name": "a forged later entry does not replace the true one",
+   "now": 1766102400,
+   "copies": [
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9ldmlsLmV4YW1wbGUvIiwic2lnbmVkIjoxNzY2MTAyNDAwLCJleHBpcmVzIjoxNzY2MTIzOTQwfQ",
+      "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+     }
+    ],
+    [
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjA5ODgwMCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "083b43ba0114bf61d7d827b2d5c98d8431b5cbf745658d574f1930a1d1286b20db020bcca8d77cfb364117dc652a06fd6b860f7a7139f9ad045fa70d93a3ed07"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjA5ODgwMCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "083b43ba0114bf61d7d827b2d5c98d8431b5cbf745658d574f1930a1d1286b20db020bcca8d77cfb364117dc652a06fd6b860f7a7139f9ad045fa70d93a3ed07"
+    }
+   ]
+  },
+  {
+   "name": "an entry that is no object is passed over",
+   "now": 1766102400,
+   "copies": [
+    [
+     7,
+     {
+      "body": "e30"
+     },
+     {
+      "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+      "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+     }
+    ]
+   ],
+   "result": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    }
+   ]
+  }
+ ],
+ "copies": [
+  {
+   "name": "a copy",
+   "now": 1766102400,
+   "text": "{\"type\":\"x-relay-list\",\"version\":1,\"entries\":[{\"body\":\"eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0\",\"sig\":\"09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401\"},{\"body\":\"eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0\",\"sig\":\"60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509\"}]}",
+   "entries": 2
+  },
+  {
+   "name": "an empty copy",
+   "now": 1766102400,
+   "text": "{\"type\":\"x-relay-list\",\"version\":1,\"entries\":[]}",
+   "entries": 0
+  },
+  {
+   "name": "a field that this version does not know",
+   "now": 1766102400,
+   "text": "{\"type\":\"x-relay-list\",\"version\":1,\"entries\":[{\"body\":\"eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0\",\"sig\":\"09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401\"}],\"made\":1766102400}",
+   "entries": 1
+  },
+  {
+   "name": "an entry that is not valid, among others",
+   "now": 1766102400,
+   "text": "{\"type\":\"x-relay-list\",\"version\":1,\"entries\":[{\"body\":\"eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ\",\"sig\":\"d7fbaa014f2e8ed26f8651850f120ede3eb603e85334a03e9e419a6986c89ffe891580b1b2d5d1f44c3d34a42a03287329d527054154ba7d5a0e8f6d3f01d900\"},{\"body\":\"eyJrZXkiOiJhZDQwNzRhNDczNDEwNDM0ZDdmOWZlODM2ZWU2ZWMxYjFlMTZmNWNjYzE2ZTNhNDYwMGQyN2I4YjJhMWZkNmIyIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjA4MDgwMCwiZXhwaXJlcyI6MTc2NjEwMjQwMH0\",\"sig\":\"a3f710f03b0f4bb67bdb6d683e53ab84dfcd9853df392b2f7f74d1cc6ef8a2ebb36094ca421ff06aa4d6175d520bc98f8cd8aacea8efe7e012efaca2c6cdd508\"},{\"body\":\"eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0\",\"sig\":\"60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509\"}]}",
+   "entries": 1
+  },
+  {
+   "name": "2048 entries",
+   "now": 1766102400,
+   "repeat": {
+    "start": "{\"type\":\"x-relay-list\",\"version\":1,\"entries\":[",
+    "item": "{\"body\":\"e30\",\"sig\":\"\"}",
+    "count": 2048,
+    "end": "]}"
+   },
+   "entries": 0
+  },
+  {
+   "name": "2049 entries",
+   "now": 1766102400,
+   "repeat": {
+    "start": "{\"type\":\"x-relay-list\",\"version\":1,\"entries\":[",
+    "item": "{\"body\":\"e30\",\"sig\":\"\"}",
+    "count": 2049,
+    "end": "]}"
+   },
+   "refused": true
+  },
+  {
+   "name": "more than 1048576 bytes",
+   "now": 1766102400,
+   "repeat": {
+    "start": "{\"type\":\"x-relay-list\",\"version\":1,\"entries\":[],\"pad\":[",
+    "item": "0",
+    "count": 524288,
+    "end": "]}"
+   },
+   "refused": true
+  },
+  {
+   "name": "version 2",
+   "now": 1766102400,
+   "text": "{\"type\":\"x-relay-list\",\"version\":2,\"entries\":[{\"body\":\"eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0\",\"sig\":\"09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401\"}]}",
+   "refused": true
+  },
+  {
+   "name": "no version",
+   "now": 1766102400,
+   "text": "{\"type\":\"x-relay-list\",\"entries\":[{\"body\":\"eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0\",\"sig\":\"09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401\"}]}",
+   "refused": true
+  },
+  {
+   "name": "another type",
+   "now": 1766102400,
+   "text": "{\"type\":\"x-relay-seed\",\"version\":1,\"entries\":[{\"body\":\"eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0\",\"sig\":\"09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401\"}]}",
+   "refused": true
+  },
+  {
+   "name": "entries that are an object",
+   "now": 1766102400,
+   "text": "{\"type\":\"x-relay-list\",\"version\":1,\"entries\":{}}",
+   "refused": true
+  },
+  {
+   "name": "a list, not an object",
+   "now": 1766102400,
+   "text": "[]",
+   "refused": true
+  },
+  {
+   "name": "not JSON",
+   "now": 1766102400,
+   "text": "<html>",
+   "refused": true
+  }
+ ],
+ "differences": [
+  {
+   "name": "nothing held on either side",
+   "held": [],
+   "have": {},
+   "entries": [],
+   "want": []
+  },
+  {
+   "name": "a peer that holds nothing gets all",
+   "held": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    },
+    {
+     "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+     "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+    }
+   ],
+   "have": {},
+   "entries": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    },
+    {
+     "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+     "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+    }
+   ],
+   "want": []
+  },
+  {
+   "name": "the same on both sides",
+   "held": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    }
+   ],
+   "have": {
+    "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed": 1766102340
+   },
+   "entries": [],
+   "want": []
+  },
+  {
+   "name": "the relay holds a later one",
+   "held": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    }
+   ],
+   "have": {
+    "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed": 1766098800
+   },
+   "entries": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "09eb499846aa744e4b943ef09b884075fc61926b0c9df5148436a956e4ea1e78338fa5dbbe1245cc1837b05244bd2e2b5e1bf418c6e129400bc1b202f8e0d401"
+    }
+   ],
+   "want": []
+  },
+  {
+   "name": "the peer holds a later one",
+   "held": [
+    {
+     "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjA5ODgwMCwiZXhwaXJlcyI6MTc2NjEwMjQ2MH0",
+     "sig": "083b43ba0114bf61d7d827b2d5c98d8431b5cbf745658d574f1930a1d1286b20db020bcca8d77cfb364117dc652a06fd6b860f7a7139f9ad045fa70d93a3ed07"
+    }
+   ],
+   "have": {
+    "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed": 1766102340
+   },
+   "entries": [],
+   "want": [
+    "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"
+   ]
+  },
+  {
+   "name": "each holds one that the other lacks",
+   "held": [
+    {
+     "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+     "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+    }
+   ],
+   "have": {
+    "ad4074a473410434d7f9fe836ee6ec1b1e16f5ccc16e3a4600d27b8b2a1fd6b2": 1766102340
+   },
+   "entries": [
+    {
+     "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+     "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+    }
+   ],
+   "want": [
+    "ad4074a473410434d7f9fe836ee6ec1b1e16f5ccc16e3a4600d27b8b2a1fd6b2"
+   ]
+  }
+ ],
+ "seeds": [
+  {
+   "name": "a seed",
+   "now": 1766102400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": 1766102400,
+    "files": [
+     "https://example.org/peerdrop/relays.json"
+    ],
+    "relays": [
+     "https://relay.example/",
+     "https://two.example:7443/"
+    ]
+   },
+   "valid": true,
+   "relays_used": true
+  },
+  {
+   "name": "the last second of its relays",
+   "now": 1781654399,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": 1766102400,
+    "files": [
+     "https://example.org/peerdrop/relays.json"
+    ],
+    "relays": [
+     "https://relay.example/",
+     "https://two.example:7443/"
+    ]
+   },
+   "valid": true,
+   "relays_used": true
+  },
+  {
+   "name": "after 180 days",
+   "now": 1781654400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": 1766102400,
+    "files": [
+     "https://example.org/peerdrop/relays.json"
+    ],
+    "relays": [
+     "https://relay.example/",
+     "https://two.example:7443/"
+    ]
+   },
+   "valid": true,
+   "relays_used": false
+  },
+  {
+   "name": "files only",
+   "now": 1766102400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": 1766102400,
+    "files": [
+     "https://example.org/peerdrop/relays.json"
+    ]
+   },
+   "valid": true,
+   "relays_used": true
+  },
+  {
+   "name": "a field that this version does not know",
+   "now": 1766102400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": 1766102400,
+    "files": [
+     "https://example.org/peerdrop/relays.json"
+    ],
+    "relays": [
+     "https://relay.example/",
+     "https://two.example:7443/"
+    ],
+    "note": "x"
+   },
+   "valid": true,
+   "relays_used": true
+  },
+  {
+   "name": "version 2",
+   "now": 1766102400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 2,
+    "made": 1766102400,
+    "files": [
+     "https://example.org/peerdrop/relays.json"
+    ],
+    "relays": [
+     "https://relay.example/",
+     "https://two.example:7443/"
+    ]
+   },
+   "valid": false
+  },
+  {
+   "name": "no made",
+   "now": 1766102400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "files": [
+     "https://example.org/peerdrop/relays.json"
+    ],
+    "relays": [
+     "https://relay.example/",
+     "https://two.example:7443/"
+    ]
+   },
+   "valid": false
+  },
+  {
+   "name": "17 files",
+   "now": 1766102400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": 1766102400,
+    "files": [
+     "https://example.org/0.json",
+     "https://example.org/1.json",
+     "https://example.org/2.json",
+     "https://example.org/3.json",
+     "https://example.org/4.json",
+     "https://example.org/5.json",
+     "https://example.org/6.json",
+     "https://example.org/7.json",
+     "https://example.org/8.json",
+     "https://example.org/9.json",
+     "https://example.org/10.json",
+     "https://example.org/11.json",
+     "https://example.org/12.json",
+     "https://example.org/13.json",
+     "https://example.org/14.json",
+     "https://example.org/15.json",
+     "https://example.org/16.json"
+    ],
+    "relays": [
+     "https://relay.example/",
+     "https://two.example:7443/"
+    ]
+   },
+   "valid": false
+  },
+  {
+   "name": "a file by http",
+   "now": 1766102400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": 1766102400,
+    "files": [
+     "http://example.org/relays.json"
+    ],
+    "relays": [
+     "https://relay.example/",
+     "https://two.example:7443/"
+    ]
+   },
+   "valid": false
+  },
+  {
+   "name": "a relay with a path",
+   "now": 1766102400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": 1766102400,
+    "files": [
+     "https://example.org/peerdrop/relays.json"
+    ],
+    "relays": [
+     "https://relay.example/a"
+    ]
+   },
+   "valid": false
+  },
+  {
+   "name": "a relay by its address",
+   "now": 1766102400,
+   "seed": {
+    "type": "x-relay-seed",
+    "version": 1,
+    "made": 1766102400,
+    "files": [
+     "https://example.org/peerdrop/relays.json"
+    ],
+    "relays": [
+     "https://192.0.2.7/"
+    ]
+   },
+   "valid": false
+  }
+ ],
+ "messages": {
+  "valid": [
+   {
+    "name": "what a peer holds",
+    "message": {
+     "type": "x-relay-list_have",
+     "have": {
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed": 1766102340
+     }
+    }
+   },
+   {
+    "name": "a peer that holds nothing",
+    "message": {
+     "type": "x-relay-list_have",
+     "have": {}
+    }
+   },
+   {
+    "name": "the difference",
+    "message": {
+     "type": "x-relay-list_entries",
+     "entries": [
+      {
+       "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+       "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+      }
+     ],
+     "want": [
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"
+     ]
+    }
+   },
+   {
+    "name": "entries without want",
+    "message": {
+     "type": "x-relay-list_entries",
+     "entries": [
+      {
+       "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+       "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+      }
+     ]
+    }
+   },
+   {
+    "name": "what a relay took",
+    "message": {
+     "type": "x-relay-list_taken",
+     "taken": [
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"
+     ],
+     "refused": {
+      "a2cb6bf3dd9b3e056a99bddcab0549e1aedb1c5e39cacaa14ee1d99d04ad6149": "closed"
+     }
+    }
+   },
+   {
+    "name": "nothing taken and nothing refused",
+    "message": {
+     "type": "x-relay-list_taken"
+    }
+   },
+   {
+    "name": "a reason that this version does not know",
+    "message": {
+     "type": "x-relay-list_taken",
+     "taken": [
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"
+     ],
+     "refused": {
+      "a2cb6bf3dd9b3e056a99bddcab0549e1aedb1c5e39cacaa14ee1d99d04ad6149": "later_reason"
+     }
+    }
+   }
+  ],
+  "malformed": [
+   {
+    "name": "have that is a list",
+    "message": {
+     "type": "x-relay-list_have",
+     "have": []
+    }
+   },
+   {
+    "name": "no have",
+    "message": {
+     "type": "x-relay-list_have"
+    }
+   },
+   {
+    "name": "a key in capitals",
+    "message": {
+     "type": "x-relay-list_have",
+     "have": {
+      "855DF6549C065BD0875322A70916219900872F8684F7496654FD2652227551ED": 1766102400
+     }
+    }
+   },
+   {
+    "name": "a time as text",
+    "message": {
+     "type": "x-relay-list_have",
+     "have": {
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed": "now"
+     }
+    }
+   },
+   {
+    "name": "more than 512 keys",
+    "message": {
+     "type": "x-relay-list_have",
+     "have": {
+      "0000000000000000000000000000000000000000000000000000000000000000": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000001": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000002": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000003": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000004": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000005": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000006": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000007": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000008": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000009": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000000a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000000b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000000c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000000d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000000e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000000f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000010": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000011": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000012": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000013": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000014": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000015": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000016": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000017": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000018": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000019": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000001a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000001b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000001c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000001d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000001e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000001f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000020": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000021": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000022": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000023": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000024": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000025": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000026": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000027": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000028": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000029": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000002a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000002b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000002c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000002d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000002e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000002f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000030": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000031": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000032": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000033": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000034": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000035": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000036": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000037": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000038": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000039": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000003a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000003b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000003c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000003d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000003e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000003f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000040": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000041": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000042": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000043": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000044": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000045": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000046": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000047": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000048": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000049": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000004a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000004b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000004c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000004d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000004e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000004f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000050": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000051": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000052": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000053": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000054": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000055": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000056": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000057": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000058": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000059": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000005a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000005b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000005c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000005d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000005e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000005f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000060": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000061": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000062": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000063": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000064": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000065": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000066": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000067": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000068": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000069": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000006a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000006b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000006c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000006d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000006e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000006f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000070": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000071": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000072": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000073": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000074": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000075": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000076": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000077": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000078": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000079": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000007a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000007b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000007c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000007d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000007e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000007f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000080": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000081": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000082": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000083": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000084": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000085": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000086": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000087": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000088": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000089": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000008a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000008b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000008c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000008d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000008e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000008f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000090": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000091": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000092": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000093": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000094": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000095": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000096": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000097": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000098": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000099": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000009a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000009b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000009c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000009d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000009e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000009f": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000a9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000aa": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ab": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ac": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ad": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ae": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000af": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000b9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ba": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000bb": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000bc": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000bd": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000be": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000bf": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000c9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ca": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000cb": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000cc": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000cd": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ce": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000cf": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000d9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000da": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000db": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000dc": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000dd": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000de": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000df": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000e9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ea": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000eb": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ec": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ed": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ee": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ef": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000f9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000fa": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000fb": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000fc": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000fd": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000fe": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000000ff": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000100": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000101": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000102": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000103": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000104": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000105": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000106": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000107": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000108": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000109": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000010a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000010b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000010c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000010d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000010e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000010f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000110": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000111": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000112": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000113": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000114": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000115": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000116": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000117": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000118": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000119": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000011a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000011b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000011c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000011d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000011e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000011f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000120": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000121": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000122": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000123": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000124": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000125": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000126": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000127": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000128": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000129": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000012a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000012b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000012c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000012d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000012e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000012f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000130": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000131": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000132": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000133": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000134": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000135": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000136": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000137": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000138": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000139": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000013a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000013b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000013c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000013d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000013e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000013f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000140": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000141": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000142": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000143": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000144": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000145": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000146": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000147": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000148": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000149": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000014a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000014b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000014c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000014d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000014e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000014f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000150": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000151": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000152": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000153": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000154": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000155": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000156": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000157": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000158": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000159": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000015a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000015b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000015c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000015d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000015e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000015f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000160": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000161": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000162": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000163": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000164": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000165": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000166": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000167": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000168": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000169": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000016a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000016b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000016c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000016d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000016e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000016f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000170": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000171": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000172": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000173": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000174": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000175": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000176": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000177": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000178": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000179": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000017a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000017b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000017c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000017d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000017e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000017f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000180": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000181": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000182": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000183": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000184": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000185": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000186": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000187": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000188": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000189": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000018a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000018b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000018c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000018d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000018e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000018f": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000190": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000191": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000192": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000193": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000194": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000195": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000196": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000197": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000198": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000199": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000019a": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000019b": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000019c": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000019d": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000019e": 1766102400,
+      "000000000000000000000000000000000000000000000000000000000000019f": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001a9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001aa": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ab": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ac": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ad": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ae": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001af": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001b9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ba": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001bb": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001bc": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001bd": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001be": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001bf": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001c9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ca": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001cb": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001cc": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001cd": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ce": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001cf": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001d9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001da": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001db": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001dc": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001dd": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001de": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001df": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001e9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ea": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001eb": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ec": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ed": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ee": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ef": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f0": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f1": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f2": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f3": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f4": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f5": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f6": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f7": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f8": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001f9": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001fa": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001fb": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001fc": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001fd": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001fe": 1766102400,
+      "00000000000000000000000000000000000000000000000000000000000001ff": 1766102400,
+      "0000000000000000000000000000000000000000000000000000000000000200": 1766102400
+     }
+    }
+   },
+   {
+    "name": "no entries",
+    "message": {
+     "type": "x-relay-list_entries",
+     "want": [
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"
+     ]
+    }
+   },
+   {
+    "name": "an entry without its signature",
+    "message": {
+     "type": "x-relay-list_entries",
+     "entries": [
+      {
+       "body": "eyJrZXkiOiI4NTVkZjY1NDljMDY1YmQwODc1MzIyYTcwOTE2MjE5OTAwODcyZjg2ODRmNzQ5NjY1NGZkMjY1MjIyNzU1MWVkIiwidXJsIjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MCwibGltaXRzIjp7ImRldmljZV9yYXRlIjoxMDQ4NTc2LCJ0b3RhbF9yYXRlIjo1MjQyODgwLCJjYXBfbGVmdCI6MTA3Mzc0MTgyNDB9fQ"
+      }
+     ],
+     "want": [
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"
+     ]
+    }
+   },
+   {
+    "name": "want with a short key",
+    "message": {
+     "type": "x-relay-list_entries",
+     "entries": [
+      {
+       "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+       "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+      }
+     ],
+     "want": [
+      "ab"
+     ]
+    }
+   },
+   {
+    "name": "want with a key twice",
+    "message": {
+     "type": "x-relay-list_entries",
+     "entries": [
+      {
+       "body": "eyJrZXkiOiJhMmNiNmJmM2RkOWIzZTA1NmE5OWJkZGNhYjA1NDllMWFlZGIxYzVlMzljYWNhYTE0ZWUxZDk5ZDA0YWQ2MTQ5IiwidXJsIjoiaHR0cHM6Ly90d28uZXhhbXBsZTo3NDQzLyIsInNpZ25lZCI6MTc2NjEwMjM0MCwiZXhwaXJlcyI6MTc2NjEyMzk0MH0",
+       "sig": "60399e0a43c325fc6ae0354d2996cbee2a1141c6f0ca59a955c6cfd22e5ba6f327cd1f6cb51a4a1dfef5bf5d39cc2fca28cccb798c41d96b47611688517f6509"
+      }
+     ],
+     "want": [
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed",
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"
+     ]
+    }
+   },
+   {
+    "name": "taken that is an object",
+    "message": {
+     "type": "x-relay-list_taken",
+     "taken": {},
+     "refused": {
+      "a2cb6bf3dd9b3e056a99bddcab0549e1aedb1c5e39cacaa14ee1d99d04ad6149": "closed"
+     }
+    }
+   },
+   {
+    "name": "a reason with a space",
+    "message": {
+     "type": "x-relay-list_taken",
+     "taken": [
+      "855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"
+     ],
+     "refused": {
+      "a2cb6bf3dd9b3e056a99bddcab0549e1aedb1c5e39cacaa14ee1d99d04ad6149": "not now"
+     }
+    }
+   }
+  ]
+ }
+}
