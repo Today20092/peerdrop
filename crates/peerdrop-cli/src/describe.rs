@@ -8,7 +8,7 @@ use crate::reply::{DECLINES, EXITS, Exit, REASONS, Recovery, Reply, Result, decl
 
 /// The commands that print a line for each event, and the `event`s of theirs.
 /// Every other command prints one line.
-const STREAMS: [(&str, &[&str]); 3] = [
+const STREAMS: [(&str, &[&str]); 4] = [
     (
         "peerdrop serve",
         &[
@@ -26,6 +26,7 @@ const STREAMS: [(&str, &[&str]); 3] = [
         &["ready", "code", "number", "asked", "ended"],
     ),
     ("peerdrop pair join", &["asked", "ended"]),
+    ("peerdrop relay run", &["ready", "stopped"]),
 ];
 
 /// All of it, or the one command whose name is `only`.

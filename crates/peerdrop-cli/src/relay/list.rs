@@ -1,0 +1,440 @@
+//! The relay's part in the list of volunteer relays (§11.8): its own signed
+//! entry, the list it holds, the check that it reaches a relay before it
+//! passes its entry on, and announcing itself to others.
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use iroh::SecretKey;
+use iroh_relay::tls::{CaTlsConfig, default_provider};
+use peerdrop::v2::relays::{self, Body, Entry, Limits, Message, Seed};
+use rustls::pki_types::CertificateDer;
+use tokio::sync::Semaphore;
+
+use super::limits::Clock;
+
+/// How long one check of another relay may take.
+const DEADLINE: Duration = Duration::from_secs(10);
+/// A relay signs a new entry this long after the last one, in seconds.
+const SIGN_EVERY: u64 = 3600;
+/// An entry that was reached is reached again after this long, in seconds.
+const REACH_EVERY: u64 = 86_400;
+/// The relays that are checked for one `POST`; the others are `busy`.
+const CHECKS_A_POST: usize = 4;
+/// The checks that run at once, for all callers.
+const CHECKS_AT_ONCE: usize = 2;
+/// The most bytes of an answer that is read.
+const MAX_ANSWER: usize = relays::MAX_COPY_BYTES;
+/// The relays that one round of announcing asks.
+const ASK_A_ROUND: usize = 8;
+
+/// What the checks of other relays may reach. A release has one of these: the
+/// system's certificates, public names and public addresses only.
+#[derive(Clone, Default)]
+pub struct World {
+    /// Certificates to trust beside the system's. Only tests have some.
+    pub roots: Vec<CertificateDer<'static>>,
+    /// Where a name is, in place of DNS. Only tests have some.
+    pub hosts: HashMap<String, SocketAddr>,
+    /// Whether an address that is not public may be dialled. Only in tests.
+    pub private: bool,
+}
+
+/// What this relay says of its limits, for its entry.
+pub type Claims = Box<dyn Fn() -> Limits + Send + Sync>;
+
+pub struct Book {
+    key: SecretKey,
+    /// The address of this relay as an entry may name it. `None`: a relay by
+    /// address or without TLS, which has no entry.
+    url: Option<String>,
+    claims: Claims,
+    clock: Clock,
+    world: World,
+    /// The merged list, without this relay's own entry.
+    held: Mutex<Vec<Entry>>,
+    own: Mutex<Option<Entry>>,
+    /// When each key was last reached from here.
+    reached: Mutex<HashMap<String, u64>>,
+    checks: Semaphore,
+    /// Whether another relay took this relay's entry.
+    pub announced: AtomicBool,
+    file: PathBuf,
+}
+
+/// Whether a peer outside may be sent to this address.
+pub fn public(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let shared = matches!(ip.octets(), [100, 64..=127, ..]);
+            let reserved = ip.octets()[0] >= 240 || ip.octets()[0] == 0;
+            !(ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_multicast()
+                || ip.is_broadcast()
+                || ip.is_documentation()
+                || shared
+                || reserved)
+        }
+        IpAddr::V6(ip) => {
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local())
+        }
+    }
+}
+
+/// The name and port of a relay's `url`, which has the form of §11.8.
+fn host_of(url: &str) -> Option<(&str, u16)> {
+    let middle = url.strip_prefix("https://")?.strip_suffix('/')?;
+    match middle.split_once(':') {
+        Some((name, port)) => Some((name, port.parse().ok()?)),
+        None => Some((middle, 443)),
+    }
+}
+
+impl World {
+    /// Where `url` is, if every address of its name may be dialled.
+    async fn find(&self, url: &str) -> Result<(String, SocketAddr), &'static str> {
+        let (name, port) = host_of(url).ok_or("not_relay")?;
+        if let Some(at) = self.hosts.get(name) {
+            return Ok((name.to_owned(), SocketAddr::new(at.ip(), port)));
+        }
+        let found = tokio::time::timeout(DEADLINE, tokio::net::lookup_host((name, port))).await;
+        let all: Vec<SocketAddr> = match found {
+            Ok(Ok(all)) => all.collect(),
+            _ => return Err("closed"),
+        };
+        if !self.private && !all.iter().all(|at| public(at.ip())) {
+            return Err("private");
+        }
+        let first = all.first().copied().ok_or("closed")?;
+        Ok((name.to_owned(), first))
+    }
+
+    /// A client that reaches `name` only at `at`, follows no redirect, and
+    /// trusts the system's certificates.
+    fn client(&self, name: &str, at: SocketAddr) -> Result<reqwest::Client, &'static str> {
+        let tls = CaTlsConfig::default().with_extra_roots(self.roots.clone());
+        let tls = tls.client_config(default_provider()).map_err(|_| "busy")?;
+        let client = reqwest::Client::builder()
+            .use_preconfigured_tls(tls)
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve(name, at)
+            .timeout(DEADLINE)
+            .no_proxy();
+        client.build().map_err(|_| "busy")
+    }
+
+    /// The body of an answer with status 200, if it is short enough.
+    async fn body(answer: reqwest::Response) -> Option<Vec<u8>> {
+        let mut answer = answer.error_for_status().ok()?;
+        if answer.status() != reqwest::StatusCode::OK {
+            return None;
+        }
+        let mut all = Vec::new();
+        while let Some(part) = answer.chunk().await.ok()? {
+            all.extend_from_slice(&part);
+            if all.len() > MAX_ANSWER {
+                return None;
+            }
+        }
+        Some(all)
+    }
+
+    /// The reach check of §11.8 for the relay at `url`: its own entry, which
+    /// names `key` if one is given, and its answer as a relay. Gives the entry.
+    pub async fn reach(&self, url: &str, key: Option<&str>, now: u64) -> Result<Entry, &'static str> {
+        let (name, at) = self.find(url).await?;
+        let client = self.client(&name, at)?;
+        let get = |path: &str| client.get(format!("{url}{}", &path[1..])).send();
+        let answer = get(relays::ENTRY_PATH).await.map_err(|error| why(&error))?;
+        let text = Self::body(answer).await.ok_or("not_relay")?;
+        let entry: Entry = serde_json::from_slice(&text).map_err(|_| "not_relay")?;
+        let body = entry.read(now).map_err(|_| "wrong_key")?;
+        if body.url != url || key.is_some_and(|key| key != body.key) {
+            return Err("wrong_key");
+        }
+        let ping = get("/ping").await.map_err(|error| why(&error))?;
+        if ping.status() != reqwest::StatusCode::OK {
+            return Err("not_relay");
+        }
+        Ok(entry)
+    }
+
+    /// Sends a message of §11.8 to the relay at `url` and reads its answer.
+    pub async fn post(&self, url: &str, message: &Message) -> Result<Message, &'static str> {
+        let (name, at) = self.find(url).await?;
+        let client = self.client(&name, at)?;
+        let text = serde_json::to_vec(message).map_err(|_| "busy")?;
+        let to = format!("{url}{}", &relays::LIST_PATH[1..]);
+        let sending = client.post(to).header("content-type", "application/json");
+        let answer = sending.body(text).send().await.map_err(|e| why(&e))?;
+        let text = Self::body(answer).await.ok_or("not_relay")?;
+        Message::parse(&text).map_err(|_| "not_relay")
+    }
+}
+
+/// Why a request failed, in the words of §11.8.
+fn why(error: &reqwest::Error) -> &'static str {
+    let mut source: Option<&dyn std::error::Error> = Some(error);
+    while let Some(error) = source {
+        if error.downcast_ref::<rustls::Error>().is_some() {
+            return "certificate";
+        }
+        let text = error.to_string();
+        if text.contains("certificate") || text.contains("UnknownIssuer") {
+            return "certificate";
+        }
+        source = error.source();
+    }
+    "closed"
+}
+
+impl Book {
+    pub fn new(
+        key: SecretKey,
+        url: Option<String>,
+        claims: Claims,
+        clock: Clock,
+        world: World,
+        file: PathBuf,
+    ) -> Self {
+        let kept = std::fs::read(&file).ok();
+        let kept = kept.and_then(|text| relays::copy_entries(&text).ok());
+        let held = relays::merge(kept.unwrap_or_default(), clock());
+        Self {
+            key,
+            url,
+            claims,
+            clock,
+            world,
+            held: Mutex::new(held),
+            own: Mutex::new(None),
+            reached: Mutex::default(),
+            checks: Semaphore::new(CHECKS_AT_ONCE),
+            announced: AtomicBool::new(false),
+            file,
+        }
+    }
+
+    pub fn key(&self) -> String {
+        self.key.public().to_string()
+    }
+
+    fn now(&self) -> u64 {
+        (self.clock)()
+    }
+
+    /// This relay's entry, signed again when the last one is an hour old.
+    pub fn own(&self) -> Option<Entry> {
+        let url = self.url.clone()?;
+        let now = self.now();
+        let mut own = self.own.lock().unwrap_or_else(|e| e.into_inner());
+        let fresh = |entry: &Entry| {
+            let read = entry.read(now).ok();
+            read.is_some_and(|body| now < body.signed + SIGN_EVERY)
+        };
+        if !own.as_ref().is_some_and(fresh) {
+            let body = Body {
+                key: self.key(),
+                url,
+                signed: now,
+                expires: now + relays::MAX_LIFE,
+                limits: Some((self.claims)()),
+            };
+            *own = Some(Entry::sign(&self.key, &body));
+        }
+        own.clone()
+    }
+
+    /// The entries that are still valid, without this relay's own.
+    fn held(&self) -> Vec<Entry> {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        *held = relays::merge(std::mem::take(&mut *held), self.now());
+        held.clone()
+    }
+
+    /// How many entries of other relays this one holds.
+    pub fn count(&self) -> usize {
+        self.held().len()
+    }
+
+    /// What this relay serves as its list: the others, and itself once it
+    /// announces.
+    pub fn list(&self) -> Vec<Entry> {
+        let own = self.own().filter(|_| self.announced.load(Ordering::Relaxed));
+        relays::merge(self.held().into_iter().chain(own), self.now())
+    }
+
+    /// The addresses of the relays in the list.
+    pub fn urls(&self) -> Vec<String> {
+        let now = self.now();
+        let read = self.held().into_iter().filter_map(|e| e.read(now).ok());
+        read.map(|body| body.url).collect()
+    }
+
+    fn keep(&self, entries: Vec<Entry>) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = self.key();
+        let now = self.now();
+        let all = std::mem::take(&mut *held).into_iter().chain(entries);
+        let others = all.filter(|e| e.read(now).is_ok_and(|body| body.key != mine));
+        *held = relays::merge(others, now);
+        let text = relays::write_copy(&held);
+        let temporary = self.file.with_extension("tmp");
+        if std::fs::write(&temporary, text).is_ok() {
+            let _ = std::fs::rename(temporary, &self.file);
+        }
+    }
+
+    /// Whether `body` needs no new check: this relay holds an entry of that
+    /// key and reached it within a day.
+    fn known(&self, body: &Body) -> bool {
+        let reached = self.reached.lock().unwrap_or_else(|e| e.into_inner());
+        let lately = |at: &u64| self.now() < at + REACH_EVERY;
+        reached.get(&body.key).is_some_and(lately)
+    }
+
+    /// Takes the entries of a `POST`: each valid one is reached first, and
+    /// kept only then.
+    async fn take(&self, entries: Vec<Entry>) -> Message {
+        let now = self.now();
+        let (mut taken, mut refused) = (Vec::new(), BTreeMap::new());
+        let mut fresh = Vec::new();
+        let mut checked = 0;
+        // One entry for each key: the merge chooses it.
+        for entry in relays::merge(entries, now) {
+            let Ok(body) = entry.read(now) else {
+                continue;
+            };
+            if body.key == self.key() || self.known(&body) {
+                taken.push(body.key);
+                fresh.push(entry);
+                continue;
+            }
+            if checked == CHECKS_A_POST {
+                refused.insert(body.key, "busy".to_owned());
+                continue;
+            }
+            checked += 1;
+            let Ok(_permit) = self.checks.try_acquire() else {
+                refused.insert(body.key, "busy".to_owned());
+                continue;
+            };
+            match self.world.reach(&body.url, Some(&body.key), now).await {
+                Ok(_) => {
+                    let mut reached = self.reached.lock().unwrap_or_else(|e| e.into_inner());
+                    reached.insert(body.key.clone(), now);
+                    taken.push(body.key);
+                    fresh.push(entry);
+                }
+                Err(reason) => {
+                    refused.insert(body.key, reason.to_owned());
+                }
+            }
+        }
+        self.keep(fresh);
+        Message::Taken {
+            taken: Some(taken),
+            refused: Some(refused),
+        }
+    }
+
+    /// The answer to the body of a `POST`. `None`: it is no message of §11.8.
+    pub async fn answer(&self, text: &[u8]) -> Option<Message> {
+        match Message::parse(text).ok()? {
+            Message::Have { have } => {
+                let (entries, want) = relays::difference(&self.list(), &have, self.now());
+                Some(Message::Entries {
+                    entries,
+                    want: Some(want),
+                })
+            }
+            Message::Entries { entries, .. } => Some(self.take(entries).await),
+            _ => None,
+        }
+    }
+
+    /// Drops the entries that were not reached again within a day and no
+    /// longer answer.
+    pub async fn look_again(&self) {
+        let now = self.now();
+        for entry in self.held() {
+            let Ok(body) = entry.read(now) else {
+                continue;
+            };
+            if self.known(&body) {
+                continue;
+            }
+            let reached = self.world.reach(&body.url, Some(&body.key), now).await;
+            let mut all = self.reached.lock().unwrap_or_else(|e| e.into_inner());
+            match reached {
+                Ok(_) => {
+                    all.insert(body.key, now);
+                }
+                Err(_) => {
+                    all.remove(&body.key);
+                    drop(all);
+                    let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+                    held.retain(|kept| *kept != entry);
+                }
+            }
+        }
+    }
+
+    /// Asks other relays for their lists and sends them this relay's entry.
+    /// Gives how many took it.
+    pub async fn announce(&self, seed: &Seed) -> usize {
+        let Some(own) = self.own() else {
+            return 0;
+        };
+        let mine = self.url.clone().unwrap_or_default();
+        let mut to: Vec<String> = seed.relays_at(self.now()).to_vec();
+        to.extend(self.urls());
+        to.sort();
+        to.dedup();
+        to.retain(|url| *url != mine);
+        // Not always the same ones: start at another place each hour.
+        let start = (self.now() / SIGN_EVERY) as usize % to.len().max(1);
+        to.rotate_left(start);
+        let mut took = 0;
+        for url in to.into_iter().take(ASK_A_ROUND) {
+            let now = self.now();
+            let held = self.list();
+            let read = held.iter().filter_map(|e| e.read(now).ok());
+            let have = read.map(|body| (body.key, body.signed)).collect();
+            let wanted = match self.world.post(&url, &Message::Have { have }).await {
+                Ok(Message::Entries { entries, want }) => {
+                    // A copy of a relay's list: its entries were reached by it.
+                    self.keep(entries);
+                    want.unwrap_or_default()
+                }
+                _ => continue,
+            };
+            let mut entries = vec![own.clone()];
+            let held = held.into_iter();
+            entries.extend(held.filter(|e| e.read(now).is_ok_and(|b| wanted.contains(&b.key))));
+            let sent = Message::Entries {
+                entries,
+                want: None,
+            };
+            if let Ok(Message::Taken { taken, .. }) = self.world.post(&url, &sent).await
+                && taken.unwrap_or_default().contains(&self.key())
+            {
+                took += 1;
+            }
+        }
+        if took > 0 {
+            self.announced.store(true, Ordering::Relaxed);
+        }
+        took
+    }
+}

@@ -2297,3 +2297,115 @@ fn one_command_can_be_described_alone() {
     let (code, reply) = a.run(&["describe", "teleport"]);
     assert_eq!((code, &reply["next"][0]), (2, &"peerdrop describe".into()));
 }
+
+#[test]
+fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
+    let (r, a, b) = (Machine::new(), Machine::new(), Machine::new());
+    // Nothing is set up yet, and each command says so.
+    let (code, reply) = r.run(&["relay", "status"]);
+    assert_eq!((code, &reply["running"], &reply["set_up"]), (0, &false.into(), &false.into()));
+    for command in ["check", "install"] {
+        let (code, reply) = r.run(&["relay", command]);
+        assert_eq!((code, &reply["reason"]), (1, &"relay_not_set_up".into()), "{reply}");
+    }
+    let (code, reply) = r.run(&["relay", "run"]);
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+    let (code, reply) = r.run(&["relay", "run", "--address", "2001:db8::1"]);
+    assert_eq!((code, &reply["reason"]), (2, &"ipv6_literal".into()), "{reply}");
+    let (code, reply) = r.run(&["relay", "run", "--address", "192.0.2.1", "--insecure-http", "--announce"]);
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+
+    let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    std::fs::write(r.path("cert.pem"), made.cert.pem()).unwrap();
+    std::fs::write(r.path("key.pem"), made.signing_key.serialize_pem()).unwrap();
+    for machine in [&a, &b] {
+        std::fs::write(machine.path("ca.pem"), made.cert.pem()).unwrap();
+    }
+    let run = [
+        "relay",
+        "run",
+        "--address",
+        "127.0.0.1",
+        "--cert",
+        "cert.pem",
+        "--cert-key",
+        "key.pem",
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        "0",
+        "--total-rate",
+        "8M",
+        "--cap",
+        "1G",
+        "--cap-period",
+        "day",
+        "--save",
+    ];
+    let mut relay = r.stream(&run);
+    let ready = relay.until("ready");
+    let url = ready["url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with("https://127.0.0.1:"), "{ready}");
+    assert_eq!(ready["reached_by"], "address");
+    assert_eq!(ready["port_mapping"], "by_hand");
+    assert_eq!(ready["limits"]["total_rate"], 8 << 20);
+    assert_eq!(ready["limits"]["device_rate"], 2 << 20);
+    assert_eq!(ready["announces"], false);
+    // Its port is taken now.
+    let port = ready["port"].to_string();
+    let again = ["relay", "run", "--address", "127.0.0.1", "--insecure-http", "--bind", "127.0.0.1"];
+    let (code, reply) = r.run(&[&again[..], &["--port", &port]].concat());
+    assert_eq!((code, &reply["reason"]), (1, &"port_in_use".into()), "{reply}");
+
+    let private = ["--route-policy", "private_only", "--ca", "ca.pem", "--relay", &url];
+    let mut serve = a.serve_on(&[&private[..], &["--inbox", "inbox"]].concat());
+    std::fs::write(b.path("a.bin"), noise(300_000)).unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let full = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    let peer = full.split('?').next().unwrap();
+    // The relay alone: no address of the receiver is in the link.
+    let over = format!("{peer}?m=push&r={}", url.replace(':', "%3A"));
+    std::fs::write(b.path("over.link"), over).unwrap();
+    let send = ["send", "a.bin", "--protocol", "2", "--to", "over.link"];
+    let sending = b
+        .command(&[&send[..], &private[..]].concat())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let offer = serve.until("asked");
+    a.run(&["approve", offer["id"].as_str().unwrap()]);
+    let (code, reply) = ended(&sending.wait_with_output().unwrap());
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(std::fs::read(a.path("inbox/a.bin")).unwrap(), noise(300_000));
+
+    // The note is written every few seconds: numbers and fixed words only.
+    let mut status = Value::Null;
+    for _ in 0..40 {
+        status = r.run(&["relay", "status"]).1;
+        if status["bytes"].as_u64().is_some_and(|bytes| bytes > 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    assert_eq!(status["running"], true, "{status}");
+    assert_eq!(status["set_up"], true);
+    assert!(status["bytes"].as_u64().unwrap() > 0, "{status}");
+    assert_eq!(status["limits"]["cap"], 1u64 << 30);
+    assert_eq!(status["limits"]["cap_period"], "day");
+    assert!(status["cap_left"].as_u64().unwrap() < 1 << 30);
+    assert_eq!(status["carries"], true);
+    let text = status.to_string();
+    assert!(!text.contains("127.0.0.1") && !text.contains(peer.trim_start_matches("peerdrop:")));
+    // A relay by address has no entry, so no other relay could check it.
+    let (code, reply) = r.run(&["relay", "check"]);
+    assert_eq!((code, &reply["reason"]), (1, &"no_checker".into()), "{reply}");
+    // The saved settings are enough to run it again.
+    drop(relay);
+    drop(serve);
+    let mut relay = r.stream(&["relay", "run", "--port", "0"]);
+    let ready = relay.until("ready");
+    assert_eq!(ready["limits"]["total_rate"], 8 << 20, "{ready}");
+    // What it carried in this period is still counted.
+    let (_, status) = r.run(&["relay", "status"]);
+    assert_eq!(status["set_up"], true);
+}

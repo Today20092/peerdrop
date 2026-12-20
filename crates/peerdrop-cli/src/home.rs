@@ -198,9 +198,23 @@ impl Home {
             "say",
             "serving.json",
             "outboards",
+            "relay",
         ];
         let all = all.iter().map(|name| self.0.join(name));
         all.filter(|path| path.exists()).collect()
+    }
+
+    /// Where this home is.
+    pub fn folder(&self) -> &Path {
+        &self.0
+    }
+
+    /// The folder of the relay that runs from this home: its key, settings,
+    /// count and list. Made on first use.
+    pub fn relay(&self) -> Result<PathBuf> {
+        let dir = self.0.join("relay");
+        owner_only::create_dir(&dir)?;
+        Ok(dir)
     }
 
     pub fn state(&self) -> Result<Arc<State>> {

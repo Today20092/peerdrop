@@ -9,6 +9,7 @@ mod home;
 mod links;
 mod network;
 mod pair;
+mod relay;
 mod reply;
 mod serve;
 mod tokens;
@@ -167,6 +168,10 @@ enum Command {
         #[command(flatten)]
         network: network::Network,
     },
+    /// Run a volunteer relay for other people's transfers: `relay run`,
+    /// `relay check`, `relay status`, `relay install`, `relay uninstall`
+    #[command(subcommand)]
+    Relay(relay::RelayCommand),
     /// Show this machine's id, and whether it serves
     Id,
     /// Print the skill that teaches an agent to use this version, or install it
@@ -277,6 +282,7 @@ async fn run(cli: Cli) -> Result<Reply> {
         } => pair::unpair(&home, &peer, revoke_tokens),
         Command::Doctor { network } => doctor::doctor(&home, &network).await,
         Command::Discover { time } => transfer::discover(&home, time).await,
+        Command::Relay(command) => relay::run(&home, command).await,
         Command::Id => {
             let peer = peer_id(&home.key()?);
             let serving = home.serving()?.is_some();
