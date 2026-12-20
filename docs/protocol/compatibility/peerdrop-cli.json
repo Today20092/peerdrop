@@ -65,9 +65,9 @@
  ],
  "role": "agent-cli",
  "summary": {
-  "pass": 780,
+  "pass": 880,
   "fail": 0,
-  "unsupported": 2
+  "unsupported": 0
  },
  "peer": {
   "name": "peerdrop",
@@ -76,7 +76,8 @@
   "experiments": [
    "x-exec-mode",
    "x-symlink",
-   "x-preview"
+   "x-preview",
+   "x-relay-list"
   ],
   "capabilities": [
    "bao_ranges",
@@ -93,21 +94,21 @@
    "target/debug/peerdrop",
    "target/debug/examples/kit_vectors"
   ],
-  "commit": "867a37e7992bcc0a25ae2bb8442bba1ce7f87870"
+  "commit": "e8ae911833dc02a14a5a9da86e7600f8c0476921"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "f20cc9bb59d57d3c211de2bb39a738514c8654deef855cf99f9380d8feb5fef3"
+  "contract_blake3": "116b3a139d2a81cb417d3ce8f88159cca6a400122f2bd32b323b280938cb391b"
  },
  "environment": {
-  "system": "Windows",
-  "release": "11",
-  "machine": "AMD64",
-  "started": "2026-12-18T03:47:30Z"
+  "system": "Linux",
+  "release": "7.0.0-48-generic",
+  "machine": "x86_64",
+  "started": "2026-12-19T23:59:46Z"
  },
  "tools": {
-  "python": "3.14.0",
+  "python": "3.14.4",
   "iroh": "1.2.0",
   "blake3": "1.0.12",
   "jsonschema": "4.26.0"
@@ -207,8 +208,7 @@
    "id": "hello.meeting",
    "spec_section": "§4.1",
    "level": "optional",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "hello.declined",
@@ -279,6 +279,12 @@
   {
    "id": "experiment.preview",
    "spec_section": "§11.5",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "experiment.relay_list",
+   "spec_section": "§11.8",
    "level": "optional",
    "status": "pass"
   },
@@ -409,8 +415,7 @@
    "id": "answer.some_items",
    "spec_section": "§6.4",
    "level": "optional",
-   "status": "unsupported",
-   "reason": "see its checks"
+   "status": "pass"
   },
   {
    "id": "answer.decline_heard",
@@ -768,18 +773,6 @@
  ],
  "checks": [
   {
-   "test_id": "scenario.only_some_items_are_taken",
-   "status": "unsupported",
-   "spec_section": "§6.4",
-   "reason": "`peerdrop approve` takes an offer as a whole"
-  },
-  {
-   "test_id": "scenario.a_meeting_shows_no_labels",
-   "status": "unsupported",
-   "spec_section": "§4.1",
-   "reason": "`peerdrop send` has no meeting by code, so it always names itself"
-  },
-  {
    "test_id": "scenario.a_file_arrives",
    "status": "pass",
    "spec_section": "§1.1"
@@ -798,6 +791,11 @@
    "test_id": "scenario.a_length_nobody_knows",
    "status": "pass",
    "spec_section": "§7.2"
+  },
+  {
+   "test_id": "scenario.only_some_items_are_taken",
+   "status": "pass",
+   "spec_section": "§6.4"
   },
   {
    "test_id": "scenario.a_bad_path_loses_only_that_item",
@@ -1268,6 +1266,11 @@
    "test_id": "scenario.a_token_is_not_dropped_for_a_richer_peer",
    "status": "pass",
    "spec_section": "§4.4"
+  },
+  {
+   "test_id": "scenario.a_meeting_shows_no_labels",
+   "status": "pass",
+   "spec_section": "§4.1"
   },
   {
    "test_id": "scenario.a_receiver_that_stays_on_the_local_network",
@@ -4678,6 +4681,496 @@
    "test_id": "experiment.preview.a_jpeg_whose_frame_segment_is_too_short_for_its_size",
    "status": "pass",
    "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.an_entry_with_its_limits",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.an_entry_without_limits",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_port",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_name_of_one_label",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_field_that_this_version_does_not_know",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.limits_that_are_null",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.one_limit_that_is_null_and_one_unknown",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.signed_600_s_after_now",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.its_last_second",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.six_hours_exactly",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.the_greatest_integer_as_a_limit",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_signature_with_one_bit_changed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.signed_by_another_key_than_it_names",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_signature_over_the_body_without_the_prefix",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_signature_over_the_base64_text_not_the_bytes",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_body_changed_after_it_was_signed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.ended_at_this_second",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.ended_an_hour_ago",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.six_hours_and_one_second",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.ends_when_it_was_signed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.ends_before_it_was_signed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.signed_601_s_after_now",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.http",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.an_ipv4_address",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.an_ipv6_address",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_last_label_that_starts_with_a_digit",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_path",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.no_path",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_query",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_capital_letter_in_the_name",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_user_name",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.port_0",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.port_65536",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_port_with_a_leading_zero",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.an_empty_port",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_label_that_starts_with_a_hyphen",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.an_empty_label",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_label_of_64_characters",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_url_of_more_than_255_characters",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_key_in_capitals",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_key_that_is_short",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.no_key",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.no_url",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.no_signed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.no_expires",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_required_field_that_is_null",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.signed_as_text",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.limits_that_are_a_list",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_limit_as_text",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_limit_over_the_greatest_integer",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.an_integer_written_with_a_point",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_field_given_twice",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_body_that_is_a_list",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_body_that_is_not_json",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_byte_order_mark",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_body_of_more_than_1024_bytes",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.base64_with_padding",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.base64_with_bits_after_its_bytes",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.the_standard_alphabet_of_base64",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.an_empty_body",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_signature_in_capitals",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_signature_that_is_short",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.no_signature",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.entry.a_body_that_is_no_text",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.nothing",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.nothing_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.empty_copies",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.empty_copies_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.one_copy",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.one_copy_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.the_same_copy_twice",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.the_same_copy_twice_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.the_entry_signed_later_wins",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.the_entry_signed_later_wins_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.of_two_signed_at_once_the_one_that_ends_later_wins",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.of_two_signed_at_once_the_one_that_ends_later_wins_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.of_two_equal_in_both_the_greater_body_wins",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.of_two_equal_in_both_the_greater_body_wins_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.two_relays_in_the_order_of_their_keys",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.two_relays_in_the_order_of_their_keys_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.three_copies_that_overlap",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.three_copies_that_overlap_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.an_entry_that_has_ended_is_dropped",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.an_entry_that_has_ended_is_dropped_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.a_forged_later_entry_does_not_replace_the_true_one",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.a_forged_later_entry_does_not_replace_the_true_one_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.an_entry_that_is_no_object_is_passed_over",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.merge.an_entry_that_is_no_object_is_passed_over_reversed",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.a_copy",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.an_empty_copy",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.a_field_that_this_version_does_not_know",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.an_entry_that_is_not_valid_among_others",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.version_2",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.no_version",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.another_type",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.entries_that_are_an_object",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.a_list_not_an_object",
+   "status": "pass",
+   "spec_section": "§11.8"
+  },
+  {
+   "test_id": "experiment.relay_list.copy.not_json",
+   "status": "pass",
+   "spec_section": "§11.8"
   }
  ]
 }

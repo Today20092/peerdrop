@@ -1495,7 +1495,7 @@ The body of this entry decodes to `{"key":"855df6549c065bd0875322a70916219900872
 
 A copy has at most 1,048,576 bytes and at most 2,048 entries. A larger one is refused whole, before it is parsed. Another `version` is refused. An entry that is not valid is passed over; the others still count. A peer keeps its own merged list, of at most 512 entries, and merges each copy into it.
 
-**Fetching a copy.** Two sources, both by `https` with the certificates that the system trusts, and without following a redirect:
+**Fetching a copy.** Two sources, both by `https` with the certificate authorities that the peer trusts for the web, and without following a redirect:
 
 - **A published file.** `GET` its URL. The answer is a copy.
 - **A relay of the list.** `GET https://<relay>/.well-known/peerdrop/relays` gives the relay's merged list as a copy.
@@ -1528,13 +1528,13 @@ POST https://<relay>/.well-known/peerdrop/relays
 { "type": "x-relay-list_taken", "taken": ["855df6549c065bd0875322a70916219900872f8684f7496654fd2652227551ed"], "refused": { "a2cb6bf3dd9b3e056a99bddcab0549e1aedb1c5e39cacaa14ee1d99d04ad6149": "closed" } }
 ```
 
-The relay answers for each entry that was valid. `taken`: it reached that relay (below) and will pass the entry on. `refused` gives the reason: `"closed"` (no connection), `"certificate"` (the system does not trust it, or it is for another name), `"not_relay"` (it does not answer as a relay), `"wrong_key"` (it does not serve this entry's key), `"private"` (the name leads to an address that is not public), or `"busy"` (the fallback for an unknown code: ask later). A body of a `POST` has at most 1,048,576 bytes. This is also how a new relay announces itself, and how its owner learns whether it can be reached from outside.
+The relay answers for each entry that was valid. `taken`: it reached that relay (below) and will pass the entry on. `refused` gives the reason: `"closed"` (no connection), `"certificate"` (the checker does not trust it, or it is for another name), `"not_relay"` (it does not answer as a relay), `"wrong_key"` (it does not serve this entry's key), `"private"` (the name leads to an address that is not public), or `"busy"` (the fallback for an unknown code: ask later). A body of a `POST` has at most 1,048,576 bytes. This is also how a new relay announces itself, and how its owner learns whether it can be reached from outside.
 
 **Reaching a relay.** A peer has reached a relay when, from another network than the relay's:
 
 1. Its name leads only to public addresses: none that is loopback, link-local, private (RFC 1918, RFC 4193), shared (RFC 6598) or multicast. The check dials no other.
-2. `GET https://<relay>/.well-known/peerdrop/relay` answers, with a certificate that the system trusts, with one valid entry whose `key` and `url` are those of the entry in question. So the owner of the name agrees to the key: nobody can list a relay of somebody else.
-3. It answers as a relay: with iroh, `GET /ping` gives status 200, and a relay client can connect.
+2. `GET https://<relay>/.well-known/peerdrop/relay` answers, with a certificate that the checker trusts for the web, with one valid entry whose `key` and `url` are those of the entry in question. So the owner of the name agrees to the key: nobody can list a relay of somebody else.
+3. It answers as a relay: with iroh, `GET /ping` gives status 200. A checker MAY also connect as a relay client.
 
 Anybody may run this check. **A relay MUST run it before it passes on an entry that it got in a `POST`**, and again at least once a day while it passes the entry on. **Whoever publishes a file MUST run it for each entry before each publication.** An entry in a file or in a relay's copy has thus been reached by somebody, once. A peer that will use the relay still probes it itself. A relay that checks for others bounds the work: one check at a time for one caller, a deadline (recommended: 10 s), and no more entries than its list holds.
 
