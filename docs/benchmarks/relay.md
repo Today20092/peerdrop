@@ -30,6 +30,8 @@ RELAY=http://IPV4:7443/ scripts/relay-speed.sh          # native peers
 RELAY=http://IPV4:7443/ scripts/relay-speed.sh --page   # and the page, which needs target/web
 ```
 
+When `RELAY` is set, the script first runs `peerdrop relay check` on it and prints only whether it passed.
+
 Without `RELAY` it measures loopback and the public relay only. `PLAIN` names a 64 MiB file on the relay's host for the plain download.
 
 From a hosted runner, run the workflow [relay speed](../../.github/workflows/relay-speed.yml) by hand. It takes the relay from the secrets `RELAY_URL` and `RELAY_PLAIN_URL`, so a volunteer's address is not in a public log. The script prints no address either: it names each relay by its step.
@@ -64,6 +66,24 @@ The first run with `peerdrop relay`. Native peers only: the page was not measure
 - **The count is right.** After three runs of 64 MiB the relay had counted 424,287,515 bytes: each byte once in and once out is 402,653,184, and the rest is the protocol around it.
 - **The public relay's rate holds.** 0.12 MB/s again, the fourth and fifth time on this day, from the same home line. A TCP connection to it took 42 to 61 ms.
 
+### 2026-12-20, a hosted runner (Linux) and a home relay with a name and a trusted certificate
+
+The first run of the workflow, and the first with a relay that anyone could use: `peerdrop relay run --name NAME --cert FILE --cert-key FILE --announce` on the same home PC, port 7443, with the limits it has when nobody sets them (2 MiB/s a device, 4 MiB/s in all, 100 GiB a month). The certificate is from Let's Encrypt, proved by DNS, because ports 80 and 443 of that home go to another machine. The port answered from four countries in 0.14 to 0.34 s.
+
+| Relay | Native, 64 MiB | Native, 256 MiB | Page receives, 64 MiB |
+| --- | --- | --- | --- |
+| `peerdrop relay run` on the runner, no limits | 53.6, 54.8, 58.1 | not run | 5.5, 5.7, 5.8 |
+| iroh's test relay on the runner | not run | not run | 5.8, 6.0, 6.1 |
+| Home PC, `peerdrop relay`, default limits, TLS | 1.91, 1.91, 1.91 | 1.92 | 1.9, 1.9, 1.9 |
+| Public, `use1-1.relay.n0.iroh.link` | not done in 240 s, twice | not run | not done in 600 s |
+
+- **`peerdrop relay check URL` from the runner said `ok`.** The runner reached the relay by its name, with a certificate from the usual authorities, and got the key and the address that the relay's entry names.
+- **The limit is the speed.** 64 MiB took 35.1 s three times and 256 MiB took 139.7 s: 1.91 MB/s is 1.82 MiB/s, under the 2 MiB/s that a device gets. The same line gave 9 to 11 MB/s without a limit the day before, so the limit holds and the line has room for it.
+- **The page gets the same.** Chromium opened `wss://` to the relay with no exception for its certificate, and received at 1.9 MB/s. The page itself came from `localhost` on the runner, not from an HTTPS site.
+- **A volunteer's default is 16 times the public relay.** The public relay carried 8 MiB in 72.5 s again: 0.12 MB/s.
+- **The relay counted 1,909,598,652 bytes** for 832 MiB of files, each byte once in and once out (1,744,830,464) and the protocol around it.
+- **The page on the runner was slower than a day before** (5.5 to 6.1 MB/s on loopback, against 10.3 to 11.5), with both relays alike: another runner, not the relay.
+
 ## What a volunteer can offer
 
 | The volunteer has | Works for | How |
@@ -77,8 +97,9 @@ The first run with `peerdrop relay`. Native peers only: the page was not measure
 
 ## Not done yet
 
-- **The page through a relay with a trusted certificate.** A page loaded over HTTPS may only open `wss://` connections, so it needs a relay with a name and a certificate that browsers trust. All page figures here used plain HTTP from a page on `localhost`. This needs a domain that leads to the relay.
+- **The page from an HTTPS site through a volunteer relay.** The page has used `wss://` to a relay with a trusted certificate, but was itself loaded from `localhost`.
+- **The relay's own Let's Encrypt (`--name` alone).** It needs port 443 of the home's address, which the home that was measured gives to another machine.
+- **A whole transfer from the command through a relay it found in the list**, between two networks.
 - **Let's Encrypt for an IP address.** Whether iroh's ACME client can get one is not tested.
-- **A second place and a second day.** One runner, one home and one day so far.
+- **A second place.** Hosted runners and one home so far, on two days.
 - **A second router** for the finding that a home's public address does not lead back inside.
-- **`relay-speed.sh --page` and the workflow** have not run since they were written for `peerdrop relay`.
