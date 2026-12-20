@@ -31,7 +31,7 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 | `#106` | Run a volunteer relay | `#14` | Post-v2 · Agent | `peerdrop relay run`, `check`, `status`, `install` and `uninstall`: iroh's relay in the command, with a rate for each device, a rate for all traffic, a data cap for a day or a month, a router port mapping and a background service. [Guide](commands.md#run-a-relay-for-others). Not yet shown: a certificate from Let's Encrypt on a real name, and a router that answers the mapping. |
 | `#107` | List volunteer relays | `#106` | Post-v2 · Agent | The experiment `x-relay-list` (§11.8): entries that each relay signs, a merge that gives every peer the same list, and a reach check before a relay passes an entry on. Off by default: nobody outside the project has reviewed the signing. |
 | `#108` | Use volunteer relays | `#106`, `#107` | Post-v2 · Agent | A peer that opts in takes a few relays from the list, probes them and lets the transport choose. |
-| `#109` | Measure volunteer relays | `#106` | Post-v2 · Hardware | A repeatable comparison of a home relay, a loopback relay and the public relay, from more than one place and day, and the web page through a relay with a trusted certificate. [First measurements](research-volunteer-relays.md). |
+| `#109` | Measure volunteer relays | `#106` | Post-v2 · Hardware | A repeatable comparison of a home relay, a loopback relay and the public relay, from more than one place and day, and the web page through a relay with a trusted certificate. [Procedure and results](benchmarks/relay.md). |
 
 ## Recovery (`#3`)
 

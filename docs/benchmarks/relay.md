@@ -1,0 +1,84 @@
+# How fast is a relay?
+
+Bytes go through a relay when two devices find no direct way, and always for the web page. This page says how to measure a relay from outside, and what was measured. The reasons and sources are in the [research note](../research-volunteer-relays.md).
+
+## The procedure
+
+One machine outside the relay's network runs all steps, so that the figures compare:
+
+| Step | What it measures | Time limit |
+| --- | --- | --- |
+| The command's relay on this machine | `peerdrop relay run` without limits, on loopback: what the relay itself costs | 120 s a run |
+| iroh's relay on this machine | The page's own limit, with the relay that the tests use | 600 s |
+| A plain download from the relay's host | The line, without a relay | 300 s a run |
+| Two native peers through the relay elsewhere | 64 MiB three times, then 256 MiB | 600 s a run |
+| The page through the relay elsewhere | 64 MiB three times in Chromium, into OPFS | 600 s |
+| The public relay | 8 MiB, then 64 MiB twice, then the page | 240 s a run, 600 s for the page |
+
+On the relay's machine:
+
+```sh
+peerdrop relay run --address IPV4 --insecure-http --no-port-mapping
+```
+
+Plain HTTP by address is enough to measure speed, and needs no name. A browser page that was loaded over HTTPS cannot use such a relay: see [below](#not-done-yet).
+
+On the machine outside, after `cargo build --release -p peerdrop-cli` and `cargo build --release -p peerdrop-web --example web`:
+
+```sh
+RELAY=http://IPV4:7443/ scripts/relay-speed.sh          # native peers
+RELAY=http://IPV4:7443/ scripts/relay-speed.sh --page   # and the page, which needs target/web
+```
+
+Without `RELAY` it measures loopback and the public relay only. `PLAIN` names a 64 MiB file on the relay's host for the plain download.
+
+From a hosted runner, run the workflow [relay speed](../../.github/workflows/relay-speed.yml) by hand. It takes the relay from the secrets `RELAY_URL` and `RELAY_PLAIN_URL`, so a volunteer's address is not in a public log. The script prints no address either: it names each relay by its step.
+
+## Results
+
+Speeds are in MB/s (10^6 bytes), computed from the bytes and seconds that the tools print.
+
+### 2026-12-19, a hosted runner (Linux) and a home line
+
+The first run, before `peerdrop relay` existed: the home relay was iroh's test relay (`web relay`) on a ten-year-old PC behind fibre, over plain HTTP. A TCP connection from the runner to the home took 52 to 63 ms.
+
+| Relay | Native, 64 MiB | Native, 256 MiB | Page receives |
+| --- | --- | --- | --- |
+| On the runner, iroh's test relay | 77.9, 78.4, 79.0 | not run | 10.3, 11.2, 11.5 |
+| Home PC | 9.3, 9.6, 10.9 | 10.6 | 8.2, 8.5, 8.7 |
+| Public, `use1-1.relay.n0.iroh.link` | not done in 240 s, three times | not run | not done in 600 s |
+
+- The public relay carried 8 MiB in 67.9 s: 0.12 MB/s. From the home line, 8 MiB took 69.0 s through `use1-1` and 74.9 s through `usw1-1`: 0.12 and 0.11 MB/s.
+- A plain download of 64 MiB from the home PC ran at 12.3, 9.0 and 6.9 MB/s: the relay cost nothing that this could show.
+
+### 2026-12-19, evening, the home PC itself (Linux, i5-4460), with `scripts/relay-speed.sh`
+
+The first run with `peerdrop relay`. Native peers only: the page was not measured.
+
+| Relay | Native, 8 MiB | Native, 64 MiB |
+| --- | --- | --- |
+| `peerdrop relay run` on the same machine, no limits | not run | 60.9, 77.0, 77.5; an earlier run 62.7, 72.0, 78.1 |
+| Public, `use1-1.relay.n0.iroh.link` | 0.12 (69.7 s; an hour before, 69.6 s) | not done in 240 s, twice |
+
+- **The command's relay costs little.** Its own hop for the total rate and the data cap sits in front of iroh's relay, and 64 MiB still pass at 61 to 78 MB/s on a ten-year-old processor. iroh's test relay alone gave 78 to 79 MB/s on a hosted runner, which is another machine, so the two do not compare exactly.
+- **The count is right.** After three runs of 64 MiB the relay had counted 424,287,515 bytes: each byte once in and once out is 402,653,184, and the rest is the protocol around it.
+- **The public relay's rate holds.** 0.12 MB/s again, the fourth and fifth time on this day, from the same home line. A TCP connection to it took 42 to 61 ms.
+
+## What a volunteer can offer
+
+| The volunteer has | Works for | How |
+| --- | --- | --- |
+| A domain name, and port 443 of the home's address free | Every device and the web page | `--name NAME`: Let's Encrypt, by TLS-ALPN-01 on port 443 |
+| A domain name, but ports 80 and 443 go to another machine | Every device and the web page | A certificate from an ACME client that proves the name by DNS (DNS-01), then `--name NAME --cert FILE --cert-key FILE` on any port. Let's Encrypt's two other proofs need port 80 or 443 |
+| No domain name | The volunteer's own devices | `--address IPV4 --cert FILE --cert-key FILE`, and `--relay` with `--ca` on each device. Such a relay is never listed: an entry of the list names a relay by a name |
+| A provider that shares one address among customers (`carrier_nat`) | Nothing | Nothing outside reaches the machine |
+
+**Devices in the relay's own home.** Many routers do not lead the home's public address back inside. A device at home then cannot reach the home relay by its public name. Two devices in one home rarely need it: they find each other directly. A device at home that talks to one outside still needs a relay, and takes another one. To use the home relay from inside, give the router a local DNS record for the name that leads to the relay's local address.
+
+## Not done yet
+
+- **The page through a relay with a trusted certificate.** A page loaded over HTTPS may only open `wss://` connections, so it needs a relay with a name and a certificate that browsers trust. All page figures here used plain HTTP from a page on `localhost`. This needs a domain that leads to the relay.
+- **Let's Encrypt for an IP address.** Whether iroh's ACME client can get one is not tested.
+- **A second place and a second day.** One runner, one home and one day so far.
+- **A second router** for the finding that a home's public address does not lead back inside.
+- **`relay-speed.sh --page` and the workflow** have not run since they were written for `peerdrop relay`.
