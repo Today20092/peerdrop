@@ -68,7 +68,9 @@ impl Tls {
             .with_no_client_auth()
             .with_single_cert(chain, key)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        Ok(Self::Files(tokio_rustls::TlsAcceptor::from(Arc::new(config))))
+        Ok(Self::Files(tokio_rustls::TlsAcceptor::from(Arc::new(
+            config,
+        ))))
     }
 
     /// Asks Let's Encrypt for a certificate of `name` by TLS-ALPN-01, which
@@ -76,9 +78,10 @@ impl Tls {
     /// `cache`.
     pub fn acme(name: &str, cache: &Path, staging: bool) -> std::io::Result<Self> {
         let client = CaTlsConfig::default().client_config(default_provider())?;
-        let config = tokio_rustls_acme::AcmeConfig::new_with_client_tls_config([name], Arc::new(client))
-            .directory_lets_encrypt(!staging)
-            .cache(DirCache::new(cache.to_owned()));
+        let config =
+            tokio_rustls_acme::AcmeConfig::new_with_client_tls_config([name], Arc::new(client))
+                .directory_lets_encrypt(!staging)
+                .cache(DirCache::new(cache.to_owned()));
         let mut state = config.state();
         let server = server_config()
             .with_no_client_auth()
@@ -123,7 +126,10 @@ fn full(status: StatusCode, kind: &'static str, body: impl Into<Bytes>) -> Respo
     let mut response = Response::new(body);
     *response.status_mut() = status;
     let headers = response.headers_mut();
-    headers.insert(ACCESS_CONTROL_ALLOW_ORIGIN, http::HeaderValue::from_static("*"));
+    headers.insert(
+        ACCESS_CONTROL_ALLOW_ORIGIN,
+        http::HeaderValue::from_static("*"),
+    );
     if !kind.is_empty() {
         headers.insert(CONTENT_TYPE, http::HeaderValue::from_static(kind));
     }
@@ -241,7 +247,8 @@ fn no_content(headers: &HeaderMap) -> Response<BytesBody> {
     let mut response = empty(StatusCode::NO_CONTENT);
     let fine = |c: u8| c.is_ascii_alphanumeric() || b".-_".contains(&c);
     let challenge = headers.get(CHALLENGE).map(|c| c.as_bytes());
-    let challenge = challenge.filter(|c| !c.is_empty() && c.len() < 64 && c.iter().all(|c| fine(*c)));
+    let challenge =
+        challenge.filter(|c| !c.is_empty() && c.len() < 64 && c.iter().all(|c| fine(*c)));
     if let Some(challenge) = challenge.and_then(|c| std::str::from_utf8(c).ok())
         && let Ok(value) = http::HeaderValue::from_str(&format!("response {challenge}"))
     {

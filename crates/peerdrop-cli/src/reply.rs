@@ -56,19 +56,10 @@ pub const EXITS: [(Exit, &str); 9] = [
 
 /// The reasons this program gives itself. Those a peer gives when it declines
 /// come on top, named as in the protocol.
-pub const REASONS: [(&str, &str); 37] = [
-    (
-        "already_serving",
-        "another `serve` runs in this home",
-    ),
-    (
-        "busy",
-        "this transfer is running already",
-    ),
-    (
-        "cancelled",
-        "the transfer was cancelled",
-    ),
+pub const REASONS: [(&str, &str); 38] = [
+    ("already_serving", "another `serve` runs in this home"),
+    ("busy", "this transfer is running already"),
+    ("cancelled", "the transfer was cancelled"),
     (
         "carrier_nat",
         "the provider shares one public address among customers, so nothing outside reaches this machine",
@@ -77,50 +68,26 @@ pub const REASONS: [(&str, &str); 37] = [
         "certificate",
         "a relay's certificate is not trusted, or is for another name",
     ),
-    (
-        "closed",
-        "nothing answered at a relay's address and port",
-    ),
-    (
-        "code_damaged",
-        "the text is not a code",
-    ),
-    (
-        "connection_lost",
-        "the connection broke",
-    ),
+    ("closed", "nothing answered at a relay's address and port"),
+    ("code_damaged", "the text is not a code"),
+    ("connection_lost", "the connection broke"),
     (
         "delivery_gone",
         "the share changed, so that delivery is over",
     ),
-    (
-        "id_in_use",
-        "that id belongs to another transfer",
-    ),
-    (
-        "io",
-        "a file or folder could not be read or written",
-    ),
+    ("id_in_use", "that id belongs to another transfer"),
+    ("io", "a file or folder could not be read or written"),
     (
         "ipv6_literal",
         "a relay cannot be served by an IPv6 address; give it a name",
     ),
-    (
-        "items_failed",
-        "some items did not arrive",
-    ),
+    ("items_failed", "some items did not arrive"),
     (
         "key_changed",
         "a paired device has another key now; only a person can check it",
     ),
-    (
-        "link_damaged",
-        "the text is not a usable PeerDrop link",
-    ),
-    (
-        "link_file_exists",
-        "the file for the link is there already",
-    ),
+    ("link_damaged", "the text is not a usable PeerDrop link"),
+    ("link_file_exists", "the file for the link is there already"),
     (
         "no_checker",
         "no other relay could be asked to reach this one from outside",
@@ -133,10 +100,7 @@ pub const REASONS: [(&str, &str); 37] = [
         "no_route",
         "the route policies leave no way to go, or none any more",
     ),
-    (
-        "not_found",
-        "nothing here has that id",
-    ),
+    ("not_found", "nothing here has that id"),
     (
         "not_pausable",
         "it speaks PeerDrop 1, which cannot pause, nor stop single items",
@@ -149,38 +113,18 @@ pub const REASONS: [(&str, &str); 37] = [
         "not_repeatable",
         "it came from stdin, which cannot be read twice, or went by a code, which works once",
     ),
-    (
-        "not_serving",
-        "no `serve` runs in this home",
-    ),
-    (
-        "nothing_to_send",
-        "no file was found",
-    ),
-    (
-        "paused",
-        "it was paused; what arrived is kept",
-    ),
-    (
-        "port_in_use",
-        "the relay's port is taken on this machine",
-    ),
+    ("not_serving", "no `serve` runs in this home"),
+    ("nothing_to_send", "no file was found"),
+    ("paused", "it was paused; what arrived is kept"),
+    ("port_in_use", "the relay's port is taken on this machine"),
     (
         "private",
         "a relay's name leads to an address that is not public",
     ),
-    (
-        "protocol",
-        "the other peer broke the protocol",
-    ),
-    (
-        "relay_not_running",
-        "no relay runs in this home",
-    ),
-    (
-        "relay_not_set_up",
-        "this home has no saved relay settings",
-    ),
+    ("protocol", "the other peer broke the protocol"),
+    ("relay_not_running", "no relay runs in this home"),
+    ("relay_running", "a relay runs in this home already"),
+    ("relay_not_set_up", "this home has no saved relay settings"),
     (
         "secret_on_command_line",
         "a link with a token was passed as an argument, where others can read it",
@@ -189,18 +133,9 @@ pub const REASONS: [(&str, &str); 37] = [
         "service_failed",
         "the system did not start or stop the background relay",
     ),
-    (
-        "source_changed",
-        "a file changed since the first attempt",
-    ),
-    (
-        "timeout",
-        "the time given was up",
-    ),
-    (
-        "unconfirmed",
-        "the other peer did not say that it arrived",
-    ),
+    ("source_changed", "a file changed since the first attempt"),
+    ("timeout", "the time given was up"),
+    ("unconfirmed", "the other peer did not say that it arrived"),
     (
         "wrong_key",
         "a relay does not serve a valid entry of its own for its address",

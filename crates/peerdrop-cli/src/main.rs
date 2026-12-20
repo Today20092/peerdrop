@@ -30,8 +30,8 @@ use crate::transfer::{FetchArgs, SendArgs, Trying};
 
 /// Sends and receives files directly between two machines.
 ///
-/// Every command prints one JSON object on stdout (`serve` and `pair` print one
-/// per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
+/// Every command prints one JSON object on stdout (`serve`, `pair` and `relay run`
+/// print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
 /// code to act on, and `next` holds the commands that go on from there.
 /// `peerdrop describe` lists every command, reason and exit code.
 #[derive(Debug, Parser)]
@@ -169,7 +169,7 @@ enum Command {
         network: network::Network,
     },
     /// Run a volunteer relay for other people's transfers: `relay run`,
-    /// `relay check`, `relay status`, `relay install`, `relay uninstall`
+    /// `relay check`, `relay status`, `relay stop`, `relay install`, `relay uninstall`
     #[command(subcommand)]
     Relay(relay::RelayCommand),
     /// Show this machine's id, and whether it serves

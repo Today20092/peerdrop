@@ -83,22 +83,24 @@ pub fn task(program: &Path, home: &Path) -> String {
 }
 
 fn user_folder(rest: &str) -> Result<PathBuf> {
-    let home = std::env::home_dir().ok_or_else(|| {
-        Reply::fail(Exit::Failed, "io", "this user has no home folder")
-    })?;
+    let home = std::env::home_dir()
+        .ok_or_else(|| Reply::fail(Exit::Failed, "io", "this user has no home folder"))?;
     Ok(home.join(rest))
 }
 
 /// Runs a system tool and gives what it said if it failed.
 fn tool(name: &str, args: &[&str]) -> Result<()> {
-    let failed = |why: String| Reply::fail(Exit::Failed, "service_failed", format!("{name}: {why}"));
+    let failed =
+        |why: String| Reply::fail(Exit::Failed, "service_failed", format!("{name}: {why}"));
     let output = Command::new(name).args(args).output();
     let output = output.map_err(|e| failed(e.to_string()))?;
     if output.status.success() {
         return Ok(());
     }
     let said = String::from_utf8_lossy(&output.stderr);
-    Err(failed(said.lines().next().unwrap_or("it failed").to_owned()))
+    Err(failed(
+        said.lines().next().unwrap_or("it failed").to_owned(),
+    ))
 }
 
 /// Starts the relay now and with each start of the machine or the session.
@@ -188,7 +190,10 @@ mod tests {
 
     #[test]
     fn a_unit_runs_the_relay_of_one_home() {
-        let unit = unit(Path::new("/opt/my apps/peerdrop"), Path::new("/home/a/100%.peerdrop"));
+        let unit = unit(
+            Path::new("/opt/my apps/peerdrop"),
+            Path::new("/home/a/100%.peerdrop"),
+        );
         assert!(unit.contains(
             "ExecStart=\"/opt/my apps/peerdrop\" --home \"/home/a/100%%.peerdrop\" relay run\n"
         ));
@@ -197,7 +202,10 @@ mod tests {
 
     #[test]
     fn an_agent_keeps_the_relay_running() {
-        let agent = agent(Path::new("/Applications/a&b/peerdrop"), Path::new("/Users/a/.peerdrop"));
+        let agent = agent(
+            Path::new("/Applications/a&b/peerdrop"),
+            Path::new("/Users/a/.peerdrop"),
+        );
         assert!(agent.contains("<string>/Applications/a&amp;b/peerdrop</string>"));
         assert!(agent.contains("<string>/Users/a/.peerdrop</string>"));
         assert!(agent.contains("<key>RunAtLoad</key>") && agent.contains(LABEL));
@@ -207,7 +215,10 @@ mod tests {
 
     #[test]
     fn a_task_quotes_its_paths() {
-        let task = task(Path::new(r"C:\Program Files\peerdrop.exe"), Path::new(r"C:\Users\a\.peerdrop"));
+        let task = task(
+            Path::new(r"C:\Program Files\peerdrop.exe"),
+            Path::new(r"C:\Users\a\.peerdrop"),
+        );
         assert_eq!(
             task,
             r#""C:\Program Files\peerdrop.exe" --home "C:\Users\a\.peerdrop" relay run"#

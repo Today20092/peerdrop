@@ -268,7 +268,7 @@ peerdrop relay check
 peerdrop relay install
 ```
 
-`relay run` prints one `ready` line with the relay's `url`, then runs until you stop it. `--save` keeps the options, so that `relay run` without options and `relay install` use them. `relay install` runs the relay in the background, now and after every start: as a systemd user service on Linux, a launch agent on macOS and a scheduled task on Windows. `relay uninstall` takes it out again.
+`relay run` prints one `ready` line with the relay's `url`, then runs until you stop it. `--save` keeps the options, so that `relay run` without options and `relay install` use them. `relay install` runs the relay in the background, now and after every start: as a systemd user service on Linux, a launch agent on macOS and a scheduled task on Windows. It takes the place of a relay that you started by hand in the same home. `relay stop` stops the running relay, and `relay uninstall` takes it out of the start again.
 
 **What the relay needs.** One TCP port that the outside can reach, and a way for devices to trust it:
 
@@ -281,7 +281,7 @@ peerdrop relay install
 
 The relay listens on port 7443 (`--port`). At start it asks the router to open that port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand; then run it with `--no-port-mapping`. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers: such a line cannot hold a relay. An IPv6 address without a name is refused with `ipv6_literal`.
 
-**Limits.** All of them count bytes per second or bytes, with `K`, `M` or `G`, and take `none`:
+**Limits.** All of them count bytes per second or bytes. `K`, `M` and `G` are steps of 1024, a plain number is bytes, and `none` takes the limit away:
 
 | Option | Default | What it bounds |
 | --- | --- | --- |

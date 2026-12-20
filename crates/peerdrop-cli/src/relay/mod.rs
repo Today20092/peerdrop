@@ -42,8 +42,8 @@ const TOTAL_RATE: u64 = 4 << 20;
 const CAP: u64 = 100 << 30;
 /// How long the router has to answer.
 const MAPPING: Duration = Duration::from_secs(8);
-/// How often the running relay writes down what it carried.
-const NOTE_EVERY: Duration = Duration::from_secs(5);
+/// How often the running relay writes down what it carried, in seconds.
+const NOTE_EVERY: u64 = 5;
 /// A note older than this is of a relay that no longer runs, in seconds.
 const STALE: u64 = 30;
 const BUILT_IN_SEED: &str = include_str!("seed.json");
@@ -74,6 +74,9 @@ pub enum RelayCommand {
     Install,
     /// Stop the background relay and take it out of the start
     Uninstall,
+    /// Stop the relay that runs in this home. One that `relay install` keeps
+    /// running starts again with the machine: `relay uninstall` ends that
+    Stop,
 }
 
 #[derive(Debug, clap::Args)]
@@ -128,7 +131,7 @@ pub struct Settings {
     #[arg(long)]
     pub no_port_mapping: bool,
     /// The most one device may send through the relay, in bytes per second,
-    /// such as 500K or 2M, or `none` [default: 2M]
+    /// such as 500K, 2M or 2000000, or `none` [default: 2M]
     #[arg(long, value_name = "RATE", value_parser = limit)]
     pub device_rate: Option<u64>,
     /// The most all traffic together may take, counted in and out as your
@@ -153,14 +156,20 @@ pub struct Settings {
     pub seed: Option<PathBuf>,
 }
 
-/// A rate or a size with K, M or G after it, or `none`, which is kept as 0.
+/// A rate or a size in bytes, with K, M or G after it for steps of 1024, or
+/// `none`, which is kept as 0.
 fn limit(text: &str) -> std::result::Result<u64, String> {
     if text == "none" {
         return Ok(0);
     }
-    crate::rate(text).map(std::num::NonZeroU64::get).map_err(|_| {
-        format!("{text} is not a limit; write it like 500K, 2M or 20G, or none")
-    })
+    if let Ok(bytes) = text.parse::<u64>()
+        && bytes > 0
+    {
+        return Ok(bytes);
+    }
+    crate::rate(text)
+        .map(std::num::NonZeroU64::get)
+        .map_err(|_| format!("{text} is not a limit; write it like 500K, 2M or 20G, or none"))
 }
 
 impl Settings {
@@ -168,8 +177,14 @@ impl Settings {
     fn over(self, saved: Self) -> Self {
         Self {
             // A name replaces a saved address, and the other way round.
-            name: self.name.clone().or(saved.name.filter(|_| self.address.is_none())),
-            address: self.address.clone().or(saved.address.filter(|_| self.name.is_none())),
+            name: self
+                .name
+                .clone()
+                .or(saved.name.filter(|_| self.address.is_none())),
+            address: self
+                .address
+                .clone()
+                .or(saved.address.filter(|_| self.name.is_none())),
             cert: self.cert.or(saved.cert),
             cert_key: self.cert_key.or(saved.cert_key),
             insecure_http: self.insecure_http || saved.insecure_http,
@@ -188,7 +203,8 @@ impl Settings {
     }
 
     fn limits(&self) -> Chosen {
-        let or = |given: Option<u64>, default: u64| Some(given.unwrap_or(default)).filter(|n| *n > 0);
+        let or =
+            |given: Option<u64>, default: u64| Some(given.unwrap_or(default)).filter(|n| *n > 0);
         Chosen {
             device_rate: or(self.device_rate, DEVICE_RATE),
             total_rate: or(self.total_rate, TOTAL_RATE),
@@ -275,7 +291,12 @@ fn reach(settings: &Settings) -> Result<Reach> {
             "{name} is not a host name in lowercase, such as relay.example.org"
         )));
     }
-    let reach = match (&settings.name, address, settings.insecure_http, &settings.cert) {
+    let reach = match (
+        &settings.name,
+        address,
+        settings.insecure_http,
+        &settings.cert,
+    ) {
         (Some(name), _, true, _) => Reach::Plain(name.clone()),
         (None, Some(ip), true, _) => Reach::Plain(ip.to_string()),
         (Some(name), _, false, Some(_)) => Reach::Named(name.clone()),
@@ -320,7 +341,9 @@ impl Files {
             Ok(text) => {
                 let read = serde_json::from_slice(&text);
                 let damaged = "the saved relay settings are damaged; run `relay run --save` again";
-                Ok(Some(read.map_err(|_| Reply::fail(Exit::Failed, "io", damaged))?))
+                Ok(Some(
+                    read.map_err(|_| Reply::fail(Exit::Failed, "io", damaged))?,
+                ))
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
@@ -352,6 +375,29 @@ impl Files {
             None => BUILT_IN_SEED.into(),
         };
         Seed::parse(&text).map_err(|_| usage("the seed file is not a seed of x-relay-list"))
+    }
+
+    /// Holds the right to run the relay of this home; `None` if one runs.
+    fn claim(&self) -> Result<Option<std::fs::File>> {
+        let file = std::fs::File::create(self.0.join("run.lock"))?;
+        Ok(file.try_lock().is_ok().then_some(file))
+    }
+
+    /// Asks the relay that runs in this home to stop, and waits for it.
+    /// Whether one ran, and whether it stopped.
+    async fn stop(&self) -> Result<(bool, bool)> {
+        if self.claim()?.is_some() {
+            return Ok((false, true));
+        }
+        std::fs::write(self.0.join("stop"), "")?;
+        for _ in 0..40 {
+            tokio::time::sleep(crate::home::POLL).await;
+            if self.claim()?.is_some() {
+                return Ok((true, true));
+            }
+        }
+        let _ = std::fs::remove_file(self.0.join("stop"));
+        Ok((true, false))
     }
 
     fn note(&self) -> Option<Value> {
@@ -394,18 +440,27 @@ impl Running {
         let url = start.reach.url(start.public_port);
         let inner = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let metrics = Arc::new(Metrics::default());
-        let relay_url = url.parse().map_err(|_| usage("the relay's address is no URL"))?;
+        let relay_url = url
+            .parse()
+            .map_err(|_| usage("the relay's address is no URL"))?;
         let urls = RelayUrls::new([relay_url]).map_err(|e| usage(e.to_string()))?;
         let mut relay = RelayService::builder()
             .metrics(metrics.clone())
             .relay_urls(urls);
-        let per_device = start.limits.device_rate.map(|rate| rate.min(u32::MAX.into()) as u32);
+        let per_device = start
+            .limits
+            .device_rate
+            .map(|rate| rate.min(u32::MAX.into()) as u32);
         if let Some(rate) = per_device.and_then(NonZeroU32::new) {
             relay = relay.client_rx_ratelimit(ClientRateLimit::new(rate));
         }
         let relay = relay.build().map_err(|e| usage(e.to_string()))?;
         let usage_file = dir.join("usage.json");
-        let usage = Arc::new(Usage::new(start.limits.cap, start.limits.period, start.clock.clone()));
+        let usage = Arc::new(Usage::new(
+            start.limits.cap,
+            start.limits.period,
+            start.clock.clone(),
+        ));
         usage.load(&usage_file);
         let front = Arc::new(Front {
             usage: usage.clone(),
@@ -420,7 +475,14 @@ impl Running {
             cap_left: usage.state().2,
         });
         let listed = start.reach.listable().then(|| url.clone());
-        let book = Book::new(start.key, listed, claims, start.clock, start.world, dir.join("list.json"));
+        let book = Book::new(
+            start.key,
+            listed,
+            claims,
+            start.clock,
+            start.world,
+            dir.join("list.json"),
+        );
         let book = Arc::new(book);
         let (stop, stopped) = watch::channel(false);
         let server = Arc::new(Server {
@@ -443,7 +505,10 @@ impl Running {
     /// The devices that are connected as relay clients now.
     fn devices(&self) -> u64 {
         let server = &self.metrics;
-        server.accepts.get().saturating_sub(server.disconnects.get())
+        server
+            .accepts
+            .get()
+            .saturating_sub(server.disconnects.get())
     }
 
     /// Ends every connection with the relay's close, so that devices move on.
@@ -509,11 +574,17 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     let settings = args.settings.over(files.settings()?.unwrap_or_default());
     let reach = reach(&settings)?;
     let seed = files.seed(&settings)?;
+    let Some(_running_here) = files.claim()? else {
+        return Err(running_already());
+    };
+    // A wish that no relay heard is not for this one.
+    let _ = std::fs::remove_file(files.0.join("stop"));
     let tls = match (&reach, &settings.cert, &settings.cert_key) {
         (Reach::Plain(_), ..) => Tls::None,
         (Reach::Acme(name), ..) => Tls::acme(name, &files.0.join("acme"), settings.acme_staging)?,
-        (_, Some(cert), Some(key)) => Tls::files(cert, key)
-            .map_err(|e| Reply::fail(Exit::Usage, "io", e.to_string()))?,
+        (_, Some(cert), Some(key)) => {
+            Tls::files(cert, key).map_err(|e| Reply::fail(Exit::Usage, "io", e.to_string()))?
+        }
         _ => return Err(usage("--cert needs --cert-key")),
     };
     if args.save {
@@ -527,7 +598,9 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         reply.next("peerdrop relay run --port 7444")
     })?;
     let port = listener.local_addr()?.port();
-    let fixed = settings.public_port.or(matches!(reach, Reach::Acme(_)).then_some(443));
+    let fixed = settings
+        .public_port
+        .or(matches!(reach, Reach::Acme(_)).then_some(443));
     let mut public_port = fixed.unwrap_or(port);
     let mut mapped = "by_hand";
     // The mapping lasts while this client lives.
@@ -587,14 +660,22 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
 
     let stopping = asked_to_stop();
     tokio::pin!(stopping);
-    let mut note = tokio::time::interval(NOTE_EVERY);
-    let (mut next_round, mut next_look) = (0, 0);
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    let (mut next_round, mut next_look, mut next_note) = (0, 0, 0);
     loop {
         tokio::select! {
             () = &mut stopping => break,
-            _ = note.tick() => {}
+            _ = tick.tick() => {}
+        }
+        // `relay stop` and `relay install` ask this way.
+        if std::fs::remove_file(files.0.join("stop")).is_ok() {
+            break;
         }
         let now = crate::home::now_ms() / 1000;
+        if now < next_note {
+            continue;
+        }
+        next_note = now + NOTE_EVERY;
         let _ = running.front.usage.save(&files.0.join("usage.json"));
         let (bytes, ends, left) = running.front.usage.state();
         files.write_note(&json!({
@@ -628,18 +709,32 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     Ok(Reply::ok(json!({})).with("event", "stopped"))
 }
 
+fn running_already() -> Reply {
+    let message = "a relay runs in this home already";
+    let reply = Reply::fail(Exit::Failed, "relay_running", message);
+    reply
+        .next("peerdrop relay status")
+        .next("peerdrop relay stop")
+}
+
 /// A sentence for each reason of a reach check.
 fn unreached(reason: &str) -> Reply {
     let message = match reason {
-        "closed" => "nothing answered at the relay's address and port. Is the relay running, \
-                     and does the router send the port to it?",
+        "closed" => {
+            "nothing answered at the relay's address and port. Is the relay running, \
+                     and does the router send the port to it?"
+        }
         "certificate" => "the relay's certificate is not trusted, or is for another name",
         "not_relay" => "the address answers, but not as a PeerDrop relay",
         "wrong_key" => "the relay does not serve a valid entry of its own for that address",
         "private" => "the relay's name leads to an address that is not public",
         _ => "the relay that was asked is busy; ask again later",
     };
-    let reason = if message.contains("busy") { "busy" } else { reason };
+    let reason = if message.contains("busy") {
+        "busy"
+    } else {
+        reason
+    };
     Reply::fail(Exit::Unreachable, reason, message)
 }
 
@@ -647,9 +742,16 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
     let world = World::default();
     let now = crate::home::now_ms() / 1000;
     let form = |url: String| {
-        let url = if url.ends_with('/') { url } else { format!("{url}/") };
-        let wrong = format!("{url} is not the address of a relay, such as https://relay.example.org/");
-        relays::relay_url(&url).then_some(url).ok_or_else(|| usage(wrong))
+        let url = if url.ends_with('/') {
+            url
+        } else {
+            format!("{url}/")
+        };
+        let wrong =
+            format!("{url} is not the address of a relay, such as https://relay.example.org/");
+        relays::relay_url(&url)
+            .then_some(url)
+            .ok_or_else(|| usage(wrong))
     };
     if let Some(url) = url {
         let url = form(url)?;
@@ -673,13 +775,19 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         return Err(reply.next("peerdrop relay run --name relay.example.org --save"));
     };
     let reach = reach(&settings)?;
-    let note = files.note().filter(|note| now < note["at"].as_u64().unwrap_or(0) + STALE);
+    let note = files
+        .note()
+        .filter(|note| now < note["at"].as_u64().unwrap_or(0) + STALE);
     if note.is_none() {
         let message = "no relay runs in this home";
         let reply = Reply::fail(Exit::Failed, "relay_not_running", message);
-        return Err(reply.next("peerdrop relay run").next("peerdrop relay install"));
+        return Err(reply
+            .next("peerdrop relay run")
+            .next("peerdrop relay install"));
     }
-    let fixed = settings.public_port.or(matches!(reach, Reach::Acme(_)).then_some(443));
+    let fixed = settings
+        .public_port
+        .or(matches!(reach, Reach::Acme(_)).then_some(443));
     let mine = reach.url(fixed.unwrap_or(settings.port.unwrap_or(PORT)));
     let none = |why: &str| {
         let message = format!(
@@ -689,7 +797,9 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         Reply::fail(Exit::Failed, "no_checker", message)
     };
     if !reach.listable() {
-        return Err(none("a relay by address or without TLS has no entry that another relay could check"));
+        return Err(none(
+            "a relay by address or without TLS has no entry that another relay could check",
+        ));
     }
     let askable = match via {
         Some(url) => vec![form(url)?],
@@ -705,12 +815,14 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         }
     };
     if askable.is_empty() {
-        return Err(none("no other relay is known yet that could reach this one from outside"));
+        return Err(none(
+            "no other relay is known yet that could reach this one from outside",
+        ));
     }
     let key = files.key()?;
     let body = Body {
         key: key.public().to_string(),
-        url: mine,
+        url: mine.clone(),
         signed: now,
         expires: now + 600,
         limits: None,
@@ -724,7 +836,9 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
         match world.post(url, &sent).await {
             Ok(Message::Taken { taken, refused }) => {
                 if taken.unwrap_or_default().contains(&body.key) {
-                    return Ok(Reply::ok(json!({ "reached": true, "from": "another_relay" })));
+                    return Ok(Reply::ok(
+                        json!({ "reached": true, "from": "another_relay" }),
+                    ));
                 }
                 let refused = refused.unwrap_or_default();
                 let reason = refused.get(&body.key).map(String::as_str).unwrap_or("busy");
@@ -735,13 +849,17 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
             Err(reason) => last = reason,
         }
     }
-    Err(none(&format!("the relays that were asked did not answer ({last})")))
+    Err(none(&format!(
+        "the relays that were asked did not answer ({last})"
+    )))
 }
 
 fn status(home: &Home) -> Result<Reply> {
     let files = Files::of(home)?;
     let now = crate::home::now_ms() / 1000;
-    let note = files.note().filter(|note| now < note["at"].as_u64().unwrap_or(0) + STALE);
+    let note = files
+        .note()
+        .filter(|note| now < note["at"].as_u64().unwrap_or(0) + STALE);
     let set_up = files.settings()?.is_some();
     let Some(Value::Object(mut note)) = note else {
         let reply = Reply::ok(json!({ "running": false, "set_up": set_up }));
@@ -767,10 +885,22 @@ pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
                 return Err(reply.next("peerdrop relay run --name relay.example.org --save"));
             };
             reach(&settings)?;
+            // The background relay takes the place of one started by hand.
+            if let (true, false) = files.stop().await? {
+                return Err(running_already());
+            }
             let program = std::env::current_exe()?;
             service::install(&program, &std::path::absolute(home.folder())?)
         }
         RelayCommand::Uninstall => service::uninstall(),
+        RelayCommand::Stop => match Files::of(home)?.stop().await? {
+            (true, true) => Ok(Reply::ok(json!({ "stopped": true }))),
+            (true, false) => Err(running_already()),
+            (false, _) => {
+                let message = "no relay runs in this home";
+                Err(Reply::fail(Exit::Failed, "relay_not_running", message))
+            }
+        },
     }
 }
 
@@ -882,10 +1012,16 @@ mod tests {
         let world = world(&[&a]);
         let entry = world.reach(&a.running.url, None, now()).await.unwrap();
         let body = entry.read(now()).unwrap();
-        assert_eq!((body.key, body.url), (a.running.book.key(), a.running.url.clone()));
+        assert_eq!(
+            (body.key, body.url),
+            (a.running.book.key(), a.running.url.clone())
+        );
         // No limit is claimed where none is set.
         let limits = body.limits.unwrap();
-        assert_eq!((limits.device_rate, limits.total_rate, limits.cap_left), (None, None, None));
+        assert_eq!(
+            (limits.device_rate, limits.total_rate, limits.cap_left),
+            (None, None, None)
+        );
         // Another key than the one it serves.
         let other = SecretKey::from_bytes(&[7; 32]).public().to_string();
         let reached = world.reach(&a.running.url, Some(&other), now()).await;
@@ -903,12 +1039,18 @@ mod tests {
         assert_eq!(reached.unwrap_err(), "certificate");
         // Nothing listens there.
         let mut moved = world(&[&a]);
-        let nobody = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+        let nobody = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
         moved.hosts.insert("a.test".into(), nobody);
         let gone = format!("https://a.test:{}/", nobody.port());
         assert_eq!(moved.reach(&gone, None, now()).await.unwrap_err(), "closed");
         // A name that leads into this machine, for a checker of a release.
-        let reached = World::default().reach("https://localhost:9/", None, now()).await;
+        let reached = World::default()
+            .reach("https://localhost:9/", None, now())
+            .await;
         assert_eq!(reached.unwrap_err(), "private");
         a.running.stop().await;
     }
@@ -927,7 +1069,14 @@ mod tests {
             });
             let file = relay._dir.path().join("other.json");
             let url = Some(relay.running.url.clone());
-            Book::new(SecretKey::from_bytes(&key), url, claims, limits::system_clock(), both.clone(), file)
+            Book::new(
+                SecretKey::from_bytes(&key),
+                url,
+                claims,
+                limits::system_clock(),
+                both.clone(),
+                file,
+            )
         };
         // A stranger's entry for b's address: b does not serve that key.
         let thief = book(&b, [9; 32]);
@@ -955,9 +1104,12 @@ mod tests {
             panic!("an answer to entries");
         };
         assert_eq!(taken.unwrap(), [b.running.book.key()]);
-        assert_eq!(a_checks.urls(), [b.running.url.clone()]);
+        assert_eq!(a_checks.urls(), std::slice::from_ref(&b.running.url));
         // One who has nothing gets it, and is asked for nothing.
-        let have = serde_json::to_vec(&Message::Have { have: Default::default() }).unwrap();
+        let have = serde_json::to_vec(&Message::Have {
+            have: Default::default(),
+        })
+        .unwrap();
         let Some(Message::Entries { entries, want }) = a_checks.answer(&have).await else {
             panic!("an answer to have");
         };
@@ -976,9 +1128,11 @@ mod tests {
         let took = b.running.book.announce(&seed(&[&a.running.url])).await;
         assert_eq!(took, 1);
         assert!(b.running.book.announced.load(Ordering::Relaxed));
-        assert_eq!(a.running.book.urls(), [b.running.url.clone()]);
+        assert_eq!(a.running.book.urls(), std::slice::from_ref(&b.running.url));
         // What a serves to anybody now holds b, as a signed entry.
-        let have = Message::Have { have: Default::default() };
+        let have = Message::Have {
+            have: Default::default(),
+        };
         let Ok(Message::Entries { entries, .. }) = both.post(&a.running.url, &have).await else {
             panic!("a list");
         };
@@ -986,7 +1140,7 @@ mod tests {
         assert_eq!(keys, [b.running.book.key()]);
         // And the other way round: b hears of a when a announces itself.
         assert_eq!(a.running.book.announce(&seed(&[&b.running.url])).await, 1);
-        assert_eq!(b.running.book.urls(), [a.running.url.clone()]);
+        assert_eq!(b.running.book.urls(), std::slice::from_ref(&a.running.url));
         a.running.stop().await;
         b.running.stop().await;
     }

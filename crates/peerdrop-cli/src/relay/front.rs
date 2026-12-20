@@ -168,9 +168,15 @@ mod tests {
         };
         let (at, front) = front(None, Some(100 * 1024), clock).await;
         there_and_back(at, 16 * 1024).await.unwrap();
-        assert!(there_and_back(at, 256 * 1024).await.is_err(), "over the cap");
+        assert!(
+            there_and_back(at, 256 * 1024).await.is_err(),
+            "over the cap"
+        );
         assert!(!front.usage.open());
-        assert!(there_and_back(at, 1024).await.is_err(), "still the same day");
+        assert!(
+            there_and_back(at, 1024).await.is_err(),
+            "still the same day"
+        );
         now.store(1000 + 86_400, Ordering::Relaxed);
         there_and_back(at, 16 * 1024).await.unwrap();
         assert_eq!(front.usage.state().0, 32 * 1024);

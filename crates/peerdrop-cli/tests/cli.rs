@@ -2275,7 +2275,12 @@ fn the_interface_describes_itself() {
     let streams: Vec<_> = (commands.iter().filter(|c| c["events"].is_array()))
         .map(|c| c["command"].as_str().unwrap())
         .collect();
-    let wanted = ["peerdrop serve", "peerdrop pair open", "peerdrop pair join"];
+    let wanted = [
+        "peerdrop serve",
+        "peerdrop pair open",
+        "peerdrop pair join",
+        "peerdrop relay run",
+    ];
     assert_eq!(streams, wanted);
     let (_, installed) = a.run(&["skill", "--into", "skills"]);
     let file = installed["installed"].as_str().unwrap();
@@ -2303,16 +2308,34 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     let (r, a, b) = (Machine::new(), Machine::new(), Machine::new());
     // Nothing is set up yet, and each command says so.
     let (code, reply) = r.run(&["relay", "status"]);
-    assert_eq!((code, &reply["running"], &reply["set_up"]), (0, &false.into(), &false.into()));
+    assert_eq!(
+        (code, &reply["running"], &reply["set_up"]),
+        (0, &false.into(), &false.into())
+    );
     for command in ["check", "install"] {
         let (code, reply) = r.run(&["relay", command]);
-        assert_eq!((code, &reply["reason"]), (1, &"relay_not_set_up".into()), "{reply}");
+        assert_eq!(
+            (code, &reply["reason"]),
+            (1, &"relay_not_set_up".into()),
+            "{reply}"
+        );
     }
     let (code, reply) = r.run(&["relay", "run"]);
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
     let (code, reply) = r.run(&["relay", "run", "--address", "2001:db8::1"]);
-    assert_eq!((code, &reply["reason"]), (2, &"ipv6_literal".into()), "{reply}");
-    let (code, reply) = r.run(&["relay", "run", "--address", "192.0.2.1", "--insecure-http", "--announce"]);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (2, &"ipv6_literal".into()),
+        "{reply}"
+    );
+    let (code, reply) = r.run(&[
+        "relay",
+        "run",
+        "--address",
+        "192.0.2.1",
+        "--insecure-http",
+        "--announce",
+    ]);
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
 
     let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
@@ -2353,11 +2376,30 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert_eq!(ready["announces"], false);
     // Its port is taken now.
     let port = ready["port"].to_string();
-    let again = ["relay", "run", "--address", "127.0.0.1", "--insecure-http", "--bind", "127.0.0.1"];
-    let (code, reply) = r.run(&[&again[..], &["--port", &port]].concat());
-    assert_eq!((code, &reply["reason"]), (1, &"port_in_use".into()), "{reply}");
+    let again = [
+        "relay",
+        "run",
+        "--address",
+        "127.0.0.1",
+        "--insecure-http",
+        "--bind",
+        "127.0.0.1",
+    ];
+    let (code, reply) = b.run(&[&again[..], &["--port", &port]].concat());
+    assert_eq!(
+        (code, &reply["reason"]),
+        (1, &"port_in_use".into()),
+        "{reply}"
+    );
 
-    let private = ["--route-policy", "private_only", "--ca", "ca.pem", "--relay", &url];
+    let private = [
+        "--route-policy",
+        "private_only",
+        "--ca",
+        "ca.pem",
+        "--relay",
+        &url,
+    ];
     let mut serve = a.serve_on(&[&private[..], &["--inbox", "inbox"]].concat());
     std::fs::write(b.path("a.bin"), noise(300_000)).unwrap();
     link(&a, &b, &["--into", "inbox"]);
@@ -2376,7 +2418,10 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     a.run(&["approve", offer["id"].as_str().unwrap()]);
     let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!(code, 0, "{reply}");
-    assert_eq!(std::fs::read(a.path("inbox/a.bin")).unwrap(), noise(300_000));
+    assert_eq!(
+        std::fs::read(a.path("inbox/a.bin")).unwrap(),
+        noise(300_000)
+    );
 
     // The note is written every few seconds: numbers and fixed words only.
     let mut status = Value::Null;
@@ -2395,17 +2440,34 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
     assert!(status["cap_left"].as_u64().unwrap() < 1 << 30);
     assert_eq!(status["carries"], true);
     let text = status.to_string();
-    assert!(!text.contains("127.0.0.1") && !text.contains(peer.trim_start_matches("peerdrop:")));
+    assert!(
+        !text.contains("127.0.0.1") && !text.contains("://"),
+        "{text}"
+    );
     // A relay by address has no entry, so no other relay could check it.
     let (code, reply) = r.run(&["relay", "check"]);
-    assert_eq!((code, &reply["reason"]), (1, &"no_checker".into()), "{reply}");
+    assert_eq!(
+        (code, &reply["reason"]),
+        (1, &"no_checker".into()),
+        "{reply}"
+    );
     // The saved settings are enough to run it again.
     drop(relay);
     drop(serve);
     let mut relay = r.stream(&["relay", "run", "--port", "0"]);
     let ready = relay.until("ready");
     assert_eq!(ready["limits"]["total_rate"], 8 << 20, "{ready}");
-    // What it carried in this period is still counted.
-    let (_, status) = r.run(&["relay", "status"]);
-    assert_eq!(status["set_up"], true);
+    // Asked to stop, it says so and ends well.
+    #[cfg(unix)]
+    {
+        let pid = relay.child.id().to_string();
+        assert!(Command::new("kill").arg(&pid).status().unwrap().success());
+        assert_eq!(relay.until("stopped")["ok"], true);
+        assert!(relay.child.wait().unwrap().success());
+        let (_, status) = r.run(&["relay", "status"]);
+        assert_eq!(
+            (&status["running"], &status["set_up"]),
+            (&false.into(), &true.into())
+        );
+    }
 }

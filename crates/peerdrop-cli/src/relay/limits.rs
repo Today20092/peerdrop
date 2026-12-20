@@ -28,7 +28,11 @@ pub enum Period {
 /// Days since 1970 of the first day of a month. Months count from 0.
 fn first_day(year: i64, month: i64) -> i64 {
     // Howard Hinnant's days_from_civil, for the first of a month.
-    let (y, m) = if month < 2 { (year - 1, month + 10) } else { (year, month - 2) };
+    let (y, m) = if month < 2 {
+        (year - 1, month + 10)
+    } else {
+        (year, month - 2)
+    };
     let era = y.div_euclid(400);
     let of_era = y.rem_euclid(400);
     let of_year = (153 * m + 2) / 5;
@@ -211,14 +215,20 @@ mod tests {
         assert_eq!(Period::Month.at(MAR_2024 - 1).1, MAR_2024);
         assert_eq!(Period::Month.at(DEC_2026).1, DEC_2026 + 31 * 86_400);
         assert_eq!(Period::Month.at(JAN_2026 - 1).1, JAN_2026);
-        let (december, january) = (Period::Month.at(JAN_2026 - 1).0, Period::Month.at(JAN_2026).0);
+        let (december, january) = (
+            Period::Month.at(JAN_2026 - 1).0,
+            Period::Month.at(JAN_2026).0,
+        );
         assert_eq!(december + 1, january);
         assert_eq!(Period::Month.at(0), (1970 * 12, 31 * 86_400));
     }
 
     #[test]
     fn a_day_ends_at_midnight() {
-        assert_eq!(Period::Day.at(JAN_2026 + 5), (JAN_2026 / 86_400, JAN_2026 + 86_400));
+        assert_eq!(
+            Period::Day.at(JAN_2026 + 5),
+            (JAN_2026 / 86_400, JAN_2026 + 86_400)
+        );
     }
 
     #[tokio::test(start_paused = true)]

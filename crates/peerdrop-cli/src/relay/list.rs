@@ -151,7 +151,12 @@ impl World {
 
     /// The reach check of §11.8 for the relay at `url`: its own entry, which
     /// names `key` if one is given, and its answer as a relay. Gives the entry.
-    pub async fn reach(&self, url: &str, key: Option<&str>, now: u64) -> Result<Entry, &'static str> {
+    pub async fn reach(
+        &self,
+        url: &str,
+        key: Option<&str>,
+        now: u64,
+    ) -> Result<Entry, &'static str> {
         let (name, at) = self.find(url).await?;
         let client = self.client(&name, at)?;
         let get = |path: &str| client.get(format!("{url}{}", &path[1..])).send();
@@ -270,7 +275,9 @@ impl Book {
     /// What this relay serves as its list: the others, and itself once it
     /// announces.
     pub fn list(&self) -> Vec<Entry> {
-        let own = self.own().filter(|_| self.announced.load(Ordering::Relaxed));
+        let own = self
+            .own()
+            .filter(|_| self.announced.load(Ordering::Relaxed));
         relays::merge(self.held().into_iter().chain(own), self.now())
     }
 
