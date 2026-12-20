@@ -43,6 +43,7 @@ def validator(name=None):
 
 MESSAGE = validator()
 PREVIEW = Draft202012Validator(json.loads((FOLDER / "../schema/x-preview.schema.json").read_text("utf-8")))
+RELAYS = Draft202012Validator(json.loads((FOLDER / "../schema/x-relay-list.schema.json").read_text("utf-8")))
 
 
 def codes(name):
@@ -234,7 +235,12 @@ def test_every_code_has_a_vector():
 @pytest.mark.parametrize("text", re.findall(r"```json\n(.*?)```", SPEC, re.S), ids=lambda t: t[:40])
 def test_spec_examples(text):
     message = parse(text.encode())
-    (PREVIEW if message["type"].startswith("x-preview") else MESSAGE).validate(message)
+    kind = message["type"]
+    apart = PREVIEW if kind.startswith("x-preview") else RELAYS if kind.startswith("x-relay") else MESSAGE
+    apart.validate(message)
+    if kind in ("x-relay-list", "x-relay-list_entries"):  # §11.8: its example is an entry of the vectors
+        vectors = json.loads((FOLDER / "relay-list-v2.json").read_text("utf-8"))["entries"]
+        assert all(entry in [case["entry"] for case in vectors if case["valid"]] for entry in message["entries"])
 
 
 def test_spec_names_everything():

@@ -49,6 +49,7 @@
 //! | `trust` | §11.3 the peers that are paired, and those that were |
 //! | `preview` | §11.5 previews: messages and the header rules of a picture |
 //! | `packed` | §11.6 files packed with zstd, and the limits of unpacking |
+//! | `relays` | §11.8 the list of volunteer relays: entries, copies and their merge |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -104,6 +105,7 @@ mod progress;
 mod pull;
 pub mod ranges;
 mod receive;
+pub mod relays;
 pub(crate) mod route;
 mod send;
 pub(crate) mod serve;

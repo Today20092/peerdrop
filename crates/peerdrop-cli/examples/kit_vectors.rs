@@ -101,6 +101,27 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
                 Err(reason) => json!({"reason": reason}),
             }
         }
+        // §11.8, the list of volunteer relays.
+        "relay_entry" => {
+            let entry = serde_json::from_value::<v2::relays::Entry>(v["entry"].clone()).ok();
+            match entry.and_then(|entry| entry.read(v["now"].as_u64()?).ok()) {
+                Some(body) => json!({
+                    "valid": true, "key": body.key, "url": body.url,
+                    "signed": body.signed, "expires": body.expires,
+                }),
+                None => json!({"valid": false}),
+            }
+        }
+        "relay_merge" => {
+            let copies = v["copies"].as_array()?.iter().filter_map(Value::as_array);
+            let entries = copies.flatten().cloned();
+            let entries = entries.filter_map(|entry| serde_json::from_value(entry).ok());
+            json!({"entries": v2::relays::merge(entries, v["now"].as_u64()?)})
+        }
+        "relay_copy" => match v2::relays::copy_entries(text("text")?.as_bytes()) {
+            Ok(entries) => json!({"entries": v2::relays::merge(entries, v["now"].as_u64()?).len()}),
+            Err(_) => json!({"refused": true}),
+        },
         _ => return None,
     })
 }

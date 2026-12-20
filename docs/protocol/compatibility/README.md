@@ -123,21 +123,18 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `f20cc9bb59d5`. Commit `867a37e7992b`, Windows 11, 2026-12-18.
+Kit 1.1.0, rules 2.0-draft.1, contract `d6b2613b49a0`. Commit `ad485443f853`, Linux 7.0.0-48-generic, 2026-12-20.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **pass** | 780 | 0 | 2 | 92 | 0 | 2 | 11 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 782 | 0 | 0 | 94 | 0 | 0 | 11 |
-| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 1 | 84 | 40 | 1 | 12 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 172 | 55 | 1 | 19 | 10 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **pass** | 880 | 0 | 0 | 95 | 0 | 0 | 11 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 880 | 0 | 0 | 95 | 0 | 0 | 11 |
+| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 1 | 182 | 40 | 1 | 13 | 5 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 270 | 55 | 1 | 20 | 10 |
 
 ### What peerdrop-cli did not show
 
-| Rule | What it says | Level | Result | Checks passed | Why |
-| --- | --- | --- | --- | --- | --- |
-| `hello.meeting` | In a meeting by code the initiator leaves its labels out too | optional | **unsupported** | 0 of 1 | `peerdrop send` has no meeting by code, so it always names itself |
-| `answer.some_items` | The person can take some items and leave others | optional | **unsupported** | 0 of 1 | `peerdrop approve` takes an offer as a whole |
+Nothing, but for the rules below.
 
 ### What peerdrop-py did not show
 
@@ -148,6 +145,7 @@ Nothing, but for the rules below.
 | Rule | What it says | Level | Result | Checks passed | Why |
 | --- | --- | --- | --- | --- | --- |
 | `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 41 of 42 | `malformed.initiator.progress_with_both_forms` |
+| `experiment.relay_list` | With x-relay-list, an entry counts only if its body and signature have their forms, its times hold at this moment and the signature of its key verifies over the exact bytes; a copy is refused whole when it is too large or of another version; and a merge gives the same list for any order of the copies. Checked only of a peer whose describe lists the experiment | optional | **unsupported** | 0 of 98 | the peer does not implement x-relay-list |
 
 It has no support for these optional capabilities, so their rules were not checked:
 
@@ -165,6 +163,7 @@ It has no support for these optional capabilities, so their rules were not check
 | `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 47 of 48 | `malformed.acceptor.progress_with_both_forms` |
 | `experiment.not_negotiated` | A peer that implements x-exec-mode or x-symlink reads its fields and its item kind as malformed when that capability is not negotiated. Checked only of a peer whose describe lists the experiment: one without it ignores them by the core rules | optional | **unsupported** | 0 of 2 | the peer does not implement x-exec-mode; the peer does not implement x-symlink |
 | `experiment.preview` | With x-preview, a picture is sent or shown only if its header passes: JPEG, PNG or WebP by its first bytes, at most 40,960 bytes, 8,192 pixels a side, 4,194,304 pixels and one frame. SVG, HTML and everything else are refused. Checked only of a peer whose describe lists the experiment | optional | **unsupported** | 0 of 39 | the peer does not implement x-preview |
+| `experiment.relay_list` | With x-relay-list, an entry counts only if its body and signature have their forms, its times hold at this moment and the signature of its key verifies over the exact bytes; a copy is refused whole when it is too large or of another version; and a merge gives the same list for any order of the copies. Checked only of a peer whose describe lists the experiment | optional | **unsupported** | 0 of 98 | the peer does not implement x-relay-list |
 
 It has no support for these optional capabilities, so their rules were not checked:
 

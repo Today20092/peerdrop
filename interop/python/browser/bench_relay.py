@@ -266,9 +266,14 @@ async def main(args):
     small.write_text("x")
     big = folder / "big.bin"
     big.write_bytes(os.urandom(args.mib << 20))
-    relaying = subprocess.Popen([args.tool, "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    assert relaying.stdin and relaying.stdout  # both are pipes
-    relay = relaying.stdout.readline().strip()
+    relaying = None
+    relay = args.relay
+    if relay is None:
+        relaying = subprocess.Popen([args.tool, "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        assert relaying.stdin and relaying.stdout  # both are pipes
+        relay = relaying.stdout.readline().strip()
+    else:
+        result["note"] = "a relay elsewhere: browser and sender on this machine"
     try:
         async with async_playwright() as playwright:
             for kind in args.storage or ["opfs", "downloads"]:
@@ -281,8 +286,9 @@ async def main(args):
                 control.append(said["bytes"] / said["seconds"])
             result["native_relay_mb_per_s"] = sorted(round(s / 1e6, 1) for s in control)
     finally:
-        relaying.stdin.close()
-        relaying.wait()
+        if relaying is not None and relaying.stdin:
+            relaying.stdin.close()
+            relaying.wait()
     print(json.dumps(result, indent=1))
 
 
@@ -298,5 +304,6 @@ if __name__ == "__main__":
         choices=["opfs", "downloads"],
         help="which store of the page; both if not given, OPFS first",
     )
+    parser.add_argument("--relay", help="a relay that runs elsewhere, in place of one started here")
     parser.add_argument("--profile", action="store_true", help="one more transfer under the profiler")
     asyncio.run(main(parser.parse_args()))

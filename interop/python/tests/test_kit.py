@@ -275,7 +275,7 @@ def test_an_experiment_is_checked_only_of_a_peer_that_implements_it(tmp_path):
     from kit import Kit
 
     ours = [c for c in checks.ALL if c.experiment]
-    assert {c.experiment for c in ours} == {"x-exec-mode", "x-symlink", "x-preview"}
+    assert {c.experiment for c in ours} == {"x-exec-mode", "x-symlink", "x-preview", "x-relay-list"}
     assert all(c.id.startswith("experiment.") for c in ours)
     assert not [c for c in checks.ALL if c.id.startswith("unagreed.") and "_x-" in c.id]
     kit = Kit(["nothing"], "full-peer", tmp_path)
