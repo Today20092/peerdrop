@@ -10,7 +10,7 @@ use iroh::endpoint::{
     BindOpts, Builder, ConnectError, ConnectingError, Connection, ConnectionError, IncomingAddr,
     PortmapperConfig, presets,
 };
-use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, SecretKey, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, SecretKey, TransportAddr};
 use n0_future::{StreamExt, join_all};
 
 use crate::ALPN;
@@ -48,6 +48,12 @@ pub struct NodeOptions {
     /// The relays and lookup services for `private_only`. Any other policy
     /// would use public ones beside them, so it refuses a list.
     pub private: Private,
+    /// Relays of volunteers (v2 §11.8), such as `https://relay.example/`, in
+    /// place of the public ones of n0. Only under `auto`: every other policy
+    /// refuses them. The caller chose them from a list and reached each one.
+    /// They count as public relays, and lookup stays as it is. `private`
+    /// may then hold `authorities` for them, and nothing else.
+    pub volunteers: Vec<String>,
     /// The UDP port to listen on; `None` takes any.
     pub port: Option<u16>,
     /// Lists `x-compress-zstd` over v2 (§11.6): files that shrink go packed to
@@ -63,6 +69,7 @@ impl std::fmt::Debug for NodeOptions {
             .field("internet", &self.internet)
             .field("route_policy", &self.route_policy)
             .field("private", &self.private)
+            .field("volunteers", &self.volunteers.len())
             .field("port", &self.port)
             .field("compress", &self.compress)
             .finish_non_exhaustive()
@@ -74,7 +81,20 @@ impl NodeOptions {
     /// checks it too.
     pub fn check(&self) -> Result<(), Error> {
         let keeps = self.internet && self.route_policy == RoutePolicy::PrivateOnly;
-        if !keeps && !self.private.is_empty() {
+        let auto = self.internet && self.route_policy == RoutePolicy::Auto;
+        if !self.volunteers.is_empty() && !auto {
+            return Err(Error::Invalid(
+                "relays of volunteers take the route policy `auto`: any other one names its \
+                 own relays or has none"
+                    .into(),
+            ));
+        }
+        self.volunteers()?;
+        // Authorities alone may go with them: a group's own, or a test's.
+        let for_volunteers = !self.volunteers.is_empty()
+            && self.private.relays.is_empty()
+            && self.private.lookup.is_empty();
+        if !keeps && !for_volunteers && !self.private.is_empty() {
             return Err(Error::Invalid(
                 "a list of relays and lookup services takes the route policy `private_only`, \
                  and can't go with only the addresses in a link"
@@ -84,6 +104,15 @@ impl NodeOptions {
         self.private.relays()?;
         self.private.certificates()?;
         Ok(())
+    }
+
+    fn volunteers(&self) -> Result<Vec<iroh::RelayUrl>, Error> {
+        let parse = |text: &String| {
+            let url = text.parse::<iroh::RelayUrl>().ok();
+            let url = url.filter(|url| url.scheme() == "https" && url.host().is_some());
+            url.ok_or_else(|| Error::Invalid(format!("{text} is not the https address of a relay")))
+        };
+        self.volunteers.iter().map(parse).collect()
     }
 }
 
@@ -113,6 +142,7 @@ impl Node {
                 RoutePolicy::PrivateOnly => relays.is_empty(),
                 RoutePolicy::DirectOnly | RoutePolicy::LocalOnly => true,
             };
+        let volunteers = options.volunteers()?;
         // Built up from nothing, so that what a policy forbids was never there.
         let mut builder = if relayless || private_only {
             Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled)
@@ -130,6 +160,13 @@ impl Node {
                 .portmapper_config(PortmapperConfig::Disabled);
         } else if private_only {
             builder = private.apply(builder, &relays)?;
+        } else if !volunteers.is_empty() {
+            let authorities = private.certificates()?;
+            builder = builder.relay_mode(RelayMode::Custom(RelayMap::from_iter(volunteers)));
+            if !authorities.is_empty() {
+                let trusted = iroh::tls::CaTlsConfig::embedded().with_extra_roots(authorities);
+                builder = builder.ca_tls_config(trusted);
+            }
         } else if policy == RoutePolicy::DirectOnly {
             // It asks, and does not publish its own IP addresses there: a link
             // has them.

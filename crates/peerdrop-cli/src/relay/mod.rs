@@ -4,7 +4,7 @@
 
 mod front;
 mod limits;
-mod list;
+pub(crate) mod list;
 mod server;
 mod service;
 
@@ -46,7 +46,7 @@ const MAPPING: Duration = Duration::from_secs(8);
 const NOTE_EVERY: u64 = 5;
 /// A note older than this is of a relay that no longer runs, in seconds.
 const STALE: u64 = 30;
-const BUILT_IN_SEED: &str = include_str!("seed.json");
+pub(crate) const BUILT_IN_SEED: &str = include_str!("seed.json");
 
 #[derive(Debug, clap::Subcommand)]
 pub enum RelayCommand {
@@ -1151,6 +1151,214 @@ mod tests {
         assert_eq!(b.running.book.urls(), std::slice::from_ref(&a.running.url));
         a.running.stop().await;
         b.running.stop().await;
+    }
+
+    /// A peer under `auto` that uses these relays of volunteers.
+    async fn peer(relays: &[&Named]) -> peerdrop::Node {
+        let pem = |relay: &&Named| {
+            let der = data_encoding::BASE64.encode(&relay.root);
+            format!("-----BEGIN CERTIFICATE-----\n{der}\n-----END CERTIFICATE-----\n")
+        };
+        let options = peerdrop::NodeOptions {
+            internet: true,
+            volunteers: relays
+                .iter()
+                .map(|relay| relay.running.url.clone())
+                .collect(),
+            private: peerdrop::Private {
+                authorities: relays.iter().map(pem).collect::<String>().into_bytes(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        peerdrop::Node::start(options).await.unwrap()
+    }
+
+    /// The relay that a peer is at home on, once it has one.
+    async fn home_relay(node: &peerdrop::Node, within: Duration) -> Option<String> {
+        let found = async {
+            loop {
+                let link = node.link(peerdrop::link::Mode::Push, None).await;
+                if let Some(relay) = link.relays.first() {
+                    return relay.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(within, found).await.ok()
+    }
+
+    fn store(dir: &Path, world: &World, relays: &[&str]) -> crate::volunteer::Store {
+        crate::volunteer::Store::new(dir.to_owned(), world.clone(), seed(relays))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_peer_takes_a_relay_from_the_list_and_is_at_home_on_it() {
+        let place = place("localhost").await;
+        let world = around(&[&place]);
+        let relay = open(place, world.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(dir.path(), &world, &[&relay.running.url]);
+        // From the seed alone: the relay's list holds the relay itself.
+        let chosen = store.candidates(now()).await;
+        assert_eq!(chosen, std::slice::from_ref(&relay.running.url));
+        assert!(dir.path().join("list.json").exists());
+        // The copy is used again without asking: the relay may be gone.
+        let other = tempfile::tempdir().unwrap();
+        std::fs::copy(dir.path().join("list.json"), other.path().join("list.json")).unwrap();
+        std::fs::copy(
+            dir.path().join("notes.json"),
+            other.path().join("notes.json"),
+        )
+        .unwrap();
+        let kept = crate::volunteer::Store::new(other.path().to_owned(), world.clone(), seed(&[]));
+        assert_eq!(kept.candidates(now()).await, chosen);
+
+        let (a, b) = (peer(&[&relay]).await, peer(&[&relay]).await);
+        for node in [&a, &b] {
+            let home = home_relay(node, Duration::from_secs(20))
+                .await
+                .expect("a home relay");
+            assert!(crate::volunteer::same(&relay.running.url, &home), "{home}");
+        }
+        assert_eq!(relay.running.devices(), 2);
+        // Any other policy refuses such relays, before anything is dialled.
+        for route_policy in [
+            peerdrop::v2::RoutePolicy::DirectOnly,
+            peerdrop::v2::RoutePolicy::LocalOnly,
+            peerdrop::v2::RoutePolicy::PrivateOnly,
+        ] {
+            let options = peerdrop::NodeOptions {
+                internet: true,
+                route_policy,
+                volunteers: vec![relay.running.url.clone()],
+                ..Default::default()
+            };
+            assert!(options.check().is_err(), "{route_policy:?}");
+        }
+        relay.running.stop().await;
+    }
+
+    /// A list of one relay that works and many that do not: closed ports,
+    /// and servers that take a connection and never answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time() {
+        let place = place("localhost").await;
+        let mut world = around(&[&place]);
+        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let silent_at = silent.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = silent.accept().await {
+                held.push(stream);
+            }
+        });
+        let closed = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut entries = Vec::new();
+        for n in 0..10u8 {
+            let at = if n % 2 == 0 { silent_at } else { closed };
+            let name = format!("bad{n}.test");
+            world.hosts.insert(name.clone(), at);
+            let key = SecretKey::from_bytes(&[n + 1; 32]);
+            let body = Body {
+                key: key.public().to_string(),
+                url: format!("https://{name}:{}/", at.port()),
+                signed: now(),
+                expires: now() + 3600,
+                limits: None,
+            };
+            entries.push(Entry::sign(&key, &body));
+        }
+        let relay = open(place, world.clone()).await;
+        entries.push(relay.running.book.own().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let copy = relays::write_copy(&relays::merge(entries, now()));
+        std::fs::write(dir.path().join("list.json"), copy).unwrap();
+        let notes = json!({ "fetched": now() }).to_string();
+        std::fs::write(dir.path().join("notes.json"), notes).unwrap();
+        let store = store(dir.path(), &world, &[]);
+        let begun = std::time::Instant::now();
+        let chosen = store.candidates(now()).await;
+        let took = begun.elapsed();
+        assert_eq!(chosen, std::slice::from_ref(&relay.running.url));
+        let bound = crate::volunteer::PROBE + Duration::from_millis(500);
+        assert!(took <= bound, "{took:?}");
+        // Nothing of the list answers at all: the same bound, and no relay.
+        relay.running.stop().await;
+        let begun = std::time::Instant::now();
+        assert!(store.candidates(now()).await.is_empty());
+        assert!(begun.elapsed() <= bound, "{:?}", begun.elapsed());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_peer_moves_to_another_relay_when_its_own_stops() {
+        let (first, second) = (place("localhost").await, place("localhost").await);
+        let world = around(&[&first]);
+        let (first, second) = (open(first, world.clone()).await, open(second, world).await);
+        let node = peer(&[&first, &second]).await;
+        let home = home_relay(&node, Duration::from_secs(20))
+            .await
+            .expect("a home relay");
+        let (gone, left) = if crate::volunteer::same(&first.running.url, &home) {
+            (&first, &second)
+        } else {
+            (&second, &first)
+        };
+        gone.running.stop().await;
+        let moved = async {
+            loop {
+                let link = node.link(peerdrop::link::Mode::Push, None).await;
+                let at_home = |relay: &String| crate::volunteer::same(&left.running.url, relay);
+                if link.relays.iter().any(at_home) {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        };
+        let begun = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(150), moved)
+            .await
+            .expect("another home relay");
+        eprintln!("moved to the other relay after {:?}", begun.elapsed());
+        left.running.stop().await;
+    }
+
+    /// How long a peer takes to be at home on a relay, by the number of relays
+    /// it was given. Run it with `--ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "a measurement"]
+    async fn measure_the_time_to_a_home_relay_by_the_number_of_relays() {
+        for count in [1, 5, 20, 50] {
+            let mut relays = Vec::new();
+            for _ in 0..count {
+                let place = place("localhost").await;
+                let world = around(&[&place]);
+                relays.push(open(place, world).await);
+            }
+            let all: Vec<&Named> = relays.iter().collect();
+            let mut times = Vec::new();
+            for _ in 0..5 {
+                let begun = std::time::Instant::now();
+                let node = peer(&all).await;
+                home_relay(&node, Duration::from_secs(60))
+                    .await
+                    .expect("a home relay");
+                times.push(begun.elapsed().as_millis());
+                node.endpoint().close().await;
+            }
+            times.sort_unstable();
+            let asked: u64 = relays.iter().map(|r| r.running.metrics.accepts.get()).sum();
+            eprintln!(
+                "{count} relays: {times:?} ms to a home relay, {asked} relay connections in 5 starts"
+            );
+            for relay in &relays {
+                relay.running.stop().await;
+            }
+        }
     }
 
     #[test]

@@ -75,6 +75,10 @@ pub fn network(network: &Network) -> Facts {
         ("relays_given", network.relays.len().into()),
         ("lookups_given", network.lookup.len().into()),
         ("own_authority", network.ca.is_some().into()),
+        (
+            "volunteer_relays",
+            network.experimental_volunteer_relays.into(),
+        ),
     ])
 }
 
@@ -112,6 +116,7 @@ pub fn kind(addr: &SocketAddr) -> &'static str {
 
 fn way(path: &ActivePath) -> &'static str {
     match path {
+        ActivePath::Relay(_) if crate::volunteer::is_volunteer(path) => "volunteer_relay",
         ActivePath::Relay(_) => "relay",
         ActivePath::Direct(addr) => kind(addr),
         _ => "other",
@@ -260,7 +265,13 @@ impl Trace {
         }
         if let Some(path) = reply.get("path") {
             let direct = path["direct"].as_str().and_then(|a| a.parse().ok());
-            let relayed = path["relay"].is_string().then_some("relay");
+            let volunteer = reply.get("volunteer_relay").is_some();
+            let relayed = if volunteer {
+                "volunteer_relay"
+            } else {
+                "relay"
+            };
+            let relayed = path["relay"].is_string().then_some(relayed);
             let way = direct.map(|addr| kind(&addr)).or(relayed);
             facts.extend(way.map(|way| ("way", way.into())));
         }
