@@ -1,0 +1,47 @@
+name: relay speed
+
+# How fast is a relay from a hosted runner? Run by hand: docs/benchmarks/relay.md.
+# RELAY_URL and RELAY_PLAIN_URL are secrets, so that a volunteer's address stays out of the log.
+on:
+  workflow_dispatch:
+    inputs:
+      page:
+        description: Also measure the web page in Chromium
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    # Two optimised builds, then steps that each stop themselves.
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      RELAY: ${{ secrets.RELAY_URL }}
+      PLAIN: ${{ secrets.RELAY_PLAIN_URL }}
+      CC_wasm32_unknown_unknown: clang
+      AR_wasm32_unknown_unknown: llvm-ar
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
+      - if: inputs.page
+        run: uv run --frozen playwright install --with-deps chromium
+        working-directory: interop/python
+      - name: Build
+        run: |
+          cargo build --locked --release -p peerdrop-cli
+          cargo build --locked --release -p peerdrop-web --example web
+          cargo build --locked --release -p peerdrop-web --target wasm32-unknown-unknown
+          target/release/examples/web bundle target/wasm32-unknown-unknown/release/peerdrop_web.wasm target/web
+      - name: Measure
+        env:
+          PAGE: ${{ inputs.page && '--page' || '' }}
+        run: scripts/relay-speed.sh $PAGE | tee -a "$GITHUB_STEP_SUMMARY"
