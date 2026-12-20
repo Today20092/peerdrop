@@ -238,7 +238,9 @@ async fn run(cli: Cli) -> Result<Reply> {
     }
     let home = Home::open(cli.home)?;
     let _ = volunteer::DIR.set(home.folder().join("relays"));
-    let reply = dispatch(&home, cli.command).await;
+    // On the heap: the commands together are too large for the 1 MiB of a
+    // main thread on Windows, once this function holds them a second time.
+    let reply = Box::pin(dispatch(&home, cli.command)).await;
     // The relay that carried the last bytes is measured too.
     volunteer::ended();
     reply

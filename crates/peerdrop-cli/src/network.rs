@@ -191,7 +191,8 @@ pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Resul
             None => crate::relay::BUILT_IN_SEED.into(),
         };
         let store = crate::volunteer::Store::open(dir, &authorities, &seed)?;
-        let chosen = store.candidates(crate::home::now_ms() / 1000).await;
+        // On the heap, so that every command that starts a peer stays small.
+        let chosen = Box::pin(store.candidates(crate::home::now_ms() / 1000)).await;
         if !chosen.is_empty() {
             options.volunteers.clone_from(&chosen);
             options.private.authorities = authorities;
