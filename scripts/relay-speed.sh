@@ -64,6 +64,10 @@ if [ -n "${RELAY:-}" ]; then
         || echo "elsewhere plain download: failed, or not done in 300 s"
     done
   fi
+  # Is it a relay of this program, with a certificate a browser trusts, as its entry says?
+  timeout 60 "$program" --home "$(mktemp -d)" relay check "$RELAY" 2>/dev/null \
+    | python3 -c 'import json,sys; r=json.loads(sys.stdin.readline() or "{}"); print("elsewhere relay check:", {k: r[k] for k in ("ok", "reason", "reached_by", "carries") if k in r})' \
+    || echo "elsewhere relay check: no answer in 60 s"
   for mib in 64 64 64 256; do native "elsewhere" "$RELAY" "$mib" 600; done
   browser "elsewhere" "$RELAY"
 fi
