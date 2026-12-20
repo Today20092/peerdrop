@@ -123,7 +123,7 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `116b3a139d2a`. Commit `e8ae911833dc`, Linux 7.0.0-48-generic, 2026-12-19.
+Kit 1.1.0, rules 2.0-draft.1, contract `d6b2613b49a0`. Commit `ad485443f853`, Linux 7.0.0-48-generic, 2026-12-20.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
