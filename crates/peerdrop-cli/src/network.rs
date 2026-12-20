@@ -79,6 +79,19 @@ pub struct Network {
     #[arg(long, value_name = "FILE", value_parser = file)]
     #[serde(default)]
     pub ca: Option<PathBuf>,
+    /// Use relays that volunteers run, in place of the public ones, when there
+    /// is no direct way. Only with `--route-policy auto`. Such a relay sees
+    /// this device's IP address, its id and how much it sends, never what is
+    /// in a file. An experiment (x-relay-list): its signing has had no outside
+    /// review
+    #[arg(long)]
+    #[serde(default)]
+    pub experimental_volunteer_relays: bool,
+    /// The relays and files to ask first for the list of volunteer relays, in
+    /// place of those built in
+    #[arg(long, value_name = "FILE", value_parser = file, requires = "experimental_volunteer_relays")]
+    #[serde(default)]
+    pub relay_seed: Option<PathBuf>,
 }
 
 impl Network {
@@ -89,13 +102,16 @@ impl Network {
             && self.route == RoutePolicy::Auto
             && self.relays.is_empty()
             && self.lookup.is_empty()
-            && self.ca.is_none();
+            && self.ca.is_none()
+            && !self.experimental_volunteer_relays;
         unspecified
             || (self.local == saved.local
                 && self.route == saved.route
                 && self.relays == saved.relays
                 && self.lookup == saved.lookup
-                && self.ca == saved.ca)
+                && self.ca == saved.ca
+                && self.experimental_volunteer_relays == saved.experimental_volunteer_relays
+                && self.relay_seed == saved.relay_seed)
     }
 
     fn options(&self, key: [u8; 32], port: Option<u16>) -> Result<NodeOptions> {
@@ -106,6 +122,12 @@ impl Network {
                 .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))?,
             None => Vec::new(),
         };
+        let volunteers = self.experimental_volunteer_relays;
+        if volunteers && (self.local || self.route != RoutePolicy::Auto) {
+            let message = "relays of volunteers go with `--route-policy auto` only: any other \
+                           policy names its own relays or has none";
+            return Err(Reply::fail(Exit::Usage, "usage", message));
+        }
         let options = NodeOptions {
             key: Some(key),
             internet: !self.local,
@@ -116,9 +138,11 @@ impl Network {
                 lookup: lookup
                     .collect::<std::result::Result<_, _>>()
                     .map_err(invalid)?,
-                authorities,
+                // With volunteers they are for the relays that get chosen.
+                authorities: if volunteers { Vec::new() } else { authorities },
             },
             compress: self.compress,
+            volunteers: Vec::new(),
         };
         options.check().map_err(invalid)?;
         Ok(options)
@@ -145,7 +169,35 @@ fn route(text: &str) -> std::result::Result<RoutePolicy, String> {
         .map_err(|_| "one of auto, direct_only, local_only, private_only".into())
 }
 
-/// Starts a peer.
+/// Starts a peer. One that uses relays of volunteers first chooses and
+/// reaches some; if none answers, it starts as any other peer.
 pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Result<Node> {
-    Ok(Node::start(network.options(key, port)?).await?)
+    let mut options = network.options(key, port)?;
+    if network.experimental_volunteer_relays
+        && let Some(dir) = crate::volunteer::DIR.get()
+    {
+        let read = |path: &PathBuf| {
+            std::fs::read(path)
+                .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))
+        };
+        let authorities = network
+            .ca
+            .as_ref()
+            .map(read)
+            .transpose()?
+            .unwrap_or_default();
+        let seed = match &network.relay_seed {
+            Some(file) => read(file)?,
+            None => crate::relay::BUILT_IN_SEED.into(),
+        };
+        let store = crate::volunteer::Store::open(dir, &authorities, &seed)?;
+        // On the heap, so that every command that starts a peer stays small.
+        let chosen = Box::pin(store.candidates(crate::home::now_ms() / 1000)).await;
+        if !chosen.is_empty() {
+            options.volunteers.clone_from(&chosen);
+            options.private.authorities = authorities;
+        }
+        crate::volunteer::chose(store, chosen);
+    }
+    Ok(Node::start(options).await?)
 }

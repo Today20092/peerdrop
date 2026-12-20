@@ -295,6 +295,16 @@ The relay listens on port 7443 (`--port`). At start it asks the router to open t
 
 **Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and devices do not use the list yet. `--seed FILE` names the first relays to ask.
 
+**Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
+
+```sh
+peerdrop send ./report.pdf --to inbox.secret --experimental-volunteer-relays --relay-seed seed.json
+```
+
+It works with `--route-policy auto` only; every other policy refuses it, and then nothing is fetched. The device fetches the list at most once an hour and keeps it in `relays` of the home. It tries at most 12 relays, at once and for at most 3 seconds, and gives its transport at most 8 that answered: first those that carried a transfer well before, then others by chance, and at most two from one address range. A relay that carried a megabyte or more at less than 128 KiB/s comes last for a day. If no relay answers, the device uses the public relays as before. The reply then has `"volunteer_relay": true` beside `path`.
+
+The program has no seed built in yet, so name one with `--relay-seed FILE`: `{"type":"x-relay-seed","version":1,"made":SECONDS,"relays":["https://relay.example.org/"]}`. The other device needs nothing: it reads the relay from the link. When a relay stops, a running device moves to another of its relays; in a test on one machine that took 50 seconds. A transfer that loses its way in that time ends with `connection_lost` or `no_route`, and `peerdrop retry ID` goes on from what arrived. [Measurements](benchmarks/relay-candidates.md).
+
 **What a relay sees.** Which device ids connect, from which IP addresses, when and how many bytes. It never sees file names or content: those are encrypted between the two devices. A relay that misbehaves can drop or delay traffic, and nothing more. The relay's own key is in `relay/key` of the home: a secret.
 
 ## Pause or cancel

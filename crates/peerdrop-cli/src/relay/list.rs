@@ -103,11 +103,16 @@ fn host_of(url: &str) -> Option<(&str, u16)> {
 }
 
 impl World {
-    /// Where `url` is, if every address of its name may be dialled.
+    /// Where the relay at `url` is, if every address of its name may be
+    /// dialled.
     async fn find(&self, url: &str) -> Result<(String, SocketAddr), &'static str> {
         let (name, port) = host_of(url).ok_or("not_relay")?;
+        Ok((name.to_owned(), self.at(name, port).await?))
+    }
+
+    async fn at(&self, name: &str, port: u16) -> Result<SocketAddr, &'static str> {
         if let Some(at) = self.hosts.get(name) {
-            return Ok((name.to_owned(), SocketAddr::new(at.ip(), port)));
+            return Ok(SocketAddr::new(at.ip(), port));
         }
         let found = tokio::time::timeout(DEADLINE, tokio::net::lookup_host((name, port))).await;
         let all: Vec<SocketAddr> = match found {
@@ -117,8 +122,23 @@ impl World {
         if !self.private && !all.iter().all(|at| public(at.ip())) {
             return Err("private");
         }
-        let first = all.first().copied().ok_or("closed")?;
-        Ok((name.to_owned(), first))
+        all.first().copied().ok_or("closed")
+    }
+
+    /// The body of `GET url`: a published file, or the list of a relay.
+    pub async fn get(&self, url: &str) -> Result<Vec<u8>, &'static str> {
+        let parsed = reqwest::Url::parse(url).map_err(|_| "not_relay")?;
+        let name = parsed.host_str().ok_or("not_relay")?;
+        let at = self
+            .at(name, parsed.port_or_known_default().unwrap_or(443))
+            .await?;
+        let client = self.client(name, at)?;
+        let answer = client
+            .get(parsed.clone())
+            .send()
+            .await
+            .map_err(|e| why(&e))?;
+        Self::body(answer).await.ok_or("not_relay")
     }
 
     /// A client that reaches `name` only at `at`, follows no redirect, and
@@ -152,13 +172,14 @@ impl World {
     }
 
     /// The reach check of §11.8 for the relay at `url`: its own entry, which
-    /// names `key` if one is given, and its answer as a relay. Gives the entry.
-    pub async fn reach(
+    /// names `key` if one is given, and its answer as a relay. Gives the entry,
+    /// and the address that answered.
+    pub async fn reach_at(
         &self,
         url: &str,
         key: Option<&str>,
         now: u64,
-    ) -> Result<Entry, &'static str> {
+    ) -> Result<(Entry, SocketAddr), &'static str> {
         let (name, at) = self.find(url).await?;
         let client = self.client(&name, at)?;
         let get = |path: &str| client.get(format!("{url}{}", &path[1..])).send();
@@ -173,7 +194,17 @@ impl World {
         if ping.status() != reqwest::StatusCode::OK {
             return Err("not_relay");
         }
-        Ok(entry)
+        Ok((entry, at))
+    }
+
+    /// [`reach_at`](Self::reach_at), for the entry alone.
+    pub async fn reach(
+        &self,
+        url: &str,
+        key: Option<&str>,
+        now: u64,
+    ) -> Result<Entry, &'static str> {
+        Ok(self.reach_at(url, key, now).await?.0)
     }
 
     /// Sends a message of §11.8 to the relay at `url` and reads its answer.

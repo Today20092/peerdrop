@@ -15,6 +15,7 @@ mod serve;
 mod tokens;
 mod trace;
 mod transfer;
+mod volunteer;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -236,7 +237,18 @@ async fn run(cli: Cli) -> Result<Reply> {
         let _ = reply::HOME_FLAG.set(home);
     }
     let home = Home::open(cli.home)?;
-    match cli.command {
+    let _ = volunteer::DIR.set(home.folder().join("relays"));
+    // On the heap: the commands together are too large for the 1 MiB of a
+    // main thread on Windows, once this function holds them a second time.
+    let reply = Box::pin(dispatch(&home, cli.command)).await;
+    // The relay that carried the last bytes is measured too.
+    volunteer::ended();
+    reply
+}
+
+async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
+    let home = home.clone();
+    match command {
         Command::Send(args) => transfer::send(&home, args).await,
         Command::Fetch(args) => transfer::fetch(&home, args).await,
         Command::Check { id } => transfer::check(&home, &id).await,

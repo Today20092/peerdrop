@@ -2471,3 +2471,45 @@ fn a_relay_of_this_program_carries_a_transfer_and_counts_it() {
         );
     }
 }
+
+#[test]
+fn relays_of_volunteers_go_with_the_policy_auto_only() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(b.path("a.txt"), "x").unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let send = [
+        "send",
+        "a.txt",
+        "--to",
+        "peer.link",
+        "--experimental-volunteer-relays",
+    ];
+    for other in [
+        &["--local"][..],
+        &["--route-policy", "direct_only"],
+        &["--route-policy", "local_only"],
+        &["--route-policy", "private_only"],
+    ] {
+        let (code, reply) = b.run(&[&send[..], other].concat());
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+    }
+    // Nothing was fetched or kept for a command that was refused.
+    assert!(!b.path("home/relays").exists());
+    // A seed goes with the switch, and has to be one.
+    let (code, reply) = b.run(&[
+        "send",
+        "a.txt",
+        "--to",
+        "peer.link",
+        "--relay-seed",
+        "a.txt",
+    ]);
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+    let (code, reply) = b.run(&[&send[..], &["--relay-seed", "a.txt"]].concat());
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()), "{reply}");
+    // Off unless asked for: the option is there, and no command has it on.
+    let (_, described) = b.run(&["describe", "send"]);
+    let text = described.to_string();
+    assert!(text.contains("--experimental-volunteer-relays") && text.contains("--relay-seed"));
+}

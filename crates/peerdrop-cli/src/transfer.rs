@@ -1369,6 +1369,10 @@ pub fn sent_reply(report: SendReport) -> Reply {
 /// Says which way it went at last: straight to an address, or over a relay.
 fn with_path(reply: Reply, path: Option<&ActivePath>) -> Reply {
     match path {
+        // A word of this program beside the address: the trace takes the word.
+        Some(path) if crate::volunteer::is_volunteer(path) => reply
+            .with("path", json!(path))
+            .with("volunteer_relay", true),
         Some(path) => reply.with("path", json!(path)),
         None => reply,
     }
@@ -1517,6 +1521,7 @@ fn progress(wanted: bool, peer: &Peer) -> impl Fn(Event) + Send + Sync + use<> {
     let (kept, trace) = (peer.kept.clone(), peer.trace.clone());
     let last = Mutex::new(None::<Instant>);
     move |event| {
+        crate::volunteer::saw(&event);
         trace.event(&event);
         match event {
             Event::Accepted => kept.store(0, Ordering::Relaxed),
