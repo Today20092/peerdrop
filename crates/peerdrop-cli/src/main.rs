@@ -9,6 +9,7 @@ mod home;
 mod links;
 mod network;
 mod pair;
+mod relay;
 mod reply;
 mod serve;
 mod tokens;
@@ -29,8 +30,8 @@ use crate::transfer::{FetchArgs, SendArgs, Trying};
 
 /// Sends and receives files directly between two machines.
 ///
-/// Every command prints one JSON object on stdout (`serve` and `pair` print one
-/// per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
+/// Every command prints one JSON object on stdout (`serve`, `pair` and `relay run`
+/// print one per event) and says the rest on stderr. `ok` tells success, `reason` is a stable
 /// code to act on, and `next` holds the commands that go on from there.
 /// `peerdrop describe` lists every command, reason and exit code.
 #[derive(Debug, Parser)]
@@ -167,6 +168,10 @@ enum Command {
         #[command(flatten)]
         network: network::Network,
     },
+    /// Run a volunteer relay for other people's transfers: `relay run`,
+    /// `relay check`, `relay status`, `relay stop`, `relay install`, `relay uninstall`
+    #[command(subcommand)]
+    Relay(relay::RelayCommand),
     /// Show this machine's id, and whether it serves
     Id,
     /// Print the skill that teaches an agent to use this version, or install it
@@ -277,6 +282,7 @@ async fn run(cli: Cli) -> Result<Reply> {
         } => pair::unpair(&home, &peer, revoke_tokens),
         Command::Doctor { network } => doctor::doctor(&home, &network).await,
         Command::Discover { time } => transfer::discover(&home, time).await,
+        Command::Relay(command) => relay::run(&home, command).await,
         Command::Id => {
             let peer = peer_id(&home.key()?);
             let serving = home.serving()?.is_some();

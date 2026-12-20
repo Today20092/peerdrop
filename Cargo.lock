@@ -2544,19 +2544,28 @@ dependencies = [
 name = "peerdrop-cli"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "clap",
  "data-encoding",
  "getrandom 0.3.4",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "iroh",
  "iroh-relay",
  "n0-future",
  "peerdrop",
+ "portmapper",
  "rcgen",
+ "reqwest",
  "rustls",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
+ "tokio-rustls-acme",
 ]
 
 [[package]]

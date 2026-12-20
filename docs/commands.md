@@ -258,6 +258,45 @@ All three are optional, and the first two can be given more than once. Without a
 
 In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
 
+## Run a relay for others
+
+When two devices find no direct way, their encrypted bytes pass through a relay. Anybody can run one, on a home computer or a server, and set how much of the line it may take:
+
+```sh
+peerdrop relay run --name relay.example.org --save
+peerdrop relay check
+peerdrop relay install
+```
+
+`relay run` prints one `ready` line with the relay's `url`, then runs until you stop it. `--save` keeps the options, so that `relay run` without options and `relay install` use them. `relay install` runs the relay in the background, now and after every start: as a systemd user service on Linux, a launch agent on macOS and a scheduled task on Windows. It takes the place of a relay that you started by hand in the same home. `relay stop` stops the running relay, and `relay uninstall` takes it out of the start again.
+
+**What the relay needs.** One TCP port that the outside can reach, and a way for devices to trust it:
+
+| You have | Options | Who can use it |
+| --- | --- | --- |
+| A domain name that leads to this machine | `--name NAME` | Every device and browser. Let's Encrypt gives the certificate, and for that the name's port 443 must arrive at the relay |
+| A name and your own certificate | `--name NAME --cert FILE --cert-key FILE` | Every device that trusts the certificate. Any port |
+| Only an IPv4 address | `--address IPV4 --cert FILE --cert-key FILE` | Your own devices, with `--relay` and `--ca` ([above](#use-only-your-own-servers)) |
+| Nothing | `--address IPV4 --insecure-http` | Tests. Everyone on the way can see which devices talk |
+
+The relay listens on port 7443 (`--port`). At start it asks the router to open that port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand; then run it with `--no-port-mapping`. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers: such a line cannot hold a relay. An IPv6 address without a name is refused with `ipv6_literal`.
+
+**Limits.** All of them count bytes per second or bytes. `K`, `M` and `G` are steps of 1024, a plain number is bytes, and `none` takes the limit away:
+
+| Option | Default | What it bounds |
+| --- | --- | --- |
+| `--device-rate` | `2M` | What one device may send through the relay |
+| `--total-rate` | `4M` | All traffic together, counted in and out as your line counts it |
+| `--cap` and `--cap-period day` or `month` | `100G` a month | The bytes of one period, in UTC. Once reached, the relay carries nothing until the next period |
+
+`relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on.
+
+**Whether it works.** `relay check URL` reaches any relay from the machine it runs on. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
+
+**Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and devices do not use the list yet. `--seed FILE` names the first relays to ask.
+
+**What a relay sees.** Which device ids connect, from which IP addresses, when and how many bytes. It never sees file names or content: those are encrypted between the two devices. A relay that misbehaves can drop or delay traffic, and nothing more. The relay's own key is in `relay/key` of the home: a secret.
+
 ## Pause or cancel
 
 While a transfer runs, use another terminal, on either device:
