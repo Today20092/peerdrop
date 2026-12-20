@@ -433,6 +433,8 @@ struct Start {
     key: SecretKey,
     clock: Clock,
     world: World,
+    /// Whether it lists itself and tells other relays of itself.
+    announce: bool,
 }
 
 impl Running {
@@ -482,6 +484,7 @@ impl Running {
             start.clock,
             start.world,
             dir.join("list.json"),
+            start.announce,
         );
         let book = Arc::new(book);
         let (stop, stopped) = watch::channel(false);
@@ -645,6 +648,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         key: files.key()?,
         clock: limits::system_clock(),
         world: World::default(),
+        announce: settings.announce,
     };
     let running = Running::start(start, &files.0).await?;
     let ready = json!({
@@ -971,6 +975,7 @@ mod tests {
             key: SecretKey::from_bytes(&crate::home::parse_key(&crate::home::new_key()).unwrap()),
             clock: limits::system_clock(),
             world,
+            announce: true,
         };
         Named {
             running: Running::start(start, place.dir.path()).await.unwrap(),
@@ -1076,6 +1081,7 @@ mod tests {
                 limits::system_clock(),
                 both.clone(),
                 file,
+                false,
             )
         };
         // A stranger's entry for b's address: b does not serve that key.
@@ -1123,8 +1129,8 @@ mod tests {
         let (a, b) = (place("a.test").await, place("b.test").await);
         let both = around(&[&a, &b]);
         let (a, b) = (open(a, both.clone()).await, open(b, both.clone()).await);
-        // Before anybody took its entry, a relay does not list itself.
-        assert!(b.running.book.list().is_empty());
+        // A relay that announces lists itself: who reads its list reached it.
+        assert_eq!(b.running.book.list(), [b.running.book.own().unwrap()]);
         let took = b.running.book.announce(&seed(&[&a.running.url])).await;
         assert_eq!(took, 1);
         assert!(b.running.book.announced.load(Ordering::Relaxed));
@@ -1137,7 +1143,9 @@ mod tests {
             panic!("a list");
         };
         let keys: Vec<_> = entries.iter().map(|e| e.read(now()).unwrap().key).collect();
-        assert_eq!(keys, [b.running.book.key()]);
+        let mut both_keys = [a.running.book.key(), b.running.book.key()];
+        both_keys.sort();
+        assert_eq!(keys, both_keys);
         // And the other way round: b hears of a when a announces itself.
         assert_eq!(a.running.book.announce(&seed(&[&b.running.url])).await, 1);
         assert_eq!(b.running.book.urls(), std::slice::from_ref(&a.running.url));

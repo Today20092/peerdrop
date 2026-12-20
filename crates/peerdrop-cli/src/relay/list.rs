@@ -61,6 +61,8 @@ pub struct Book {
     /// When each key was last reached from here.
     reached: Mutex<HashMap<String, u64>>,
     checks: Semaphore,
+    /// Whether this relay tells others of itself, and lists itself.
+    announces: bool,
     /// Whether another relay took this relay's entry.
     pub announced: AtomicBool,
     file: PathBuf,
@@ -211,6 +213,7 @@ impl Book {
         clock: Clock,
         world: World,
         file: PathBuf,
+        announces: bool,
     ) -> Self {
         let kept = std::fs::read(&file).ok();
         let kept = kept.and_then(|text| relays::copy_entries(&text).ok());
@@ -225,6 +228,7 @@ impl Book {
             own: Mutex::new(None),
             reached: Mutex::default(),
             checks: Semaphore::new(CHECKS_AT_ONCE),
+            announces,
             announced: AtomicBool::new(false),
             file,
         }
@@ -272,12 +276,10 @@ impl Book {
         self.held().len()
     }
 
-    /// What this relay serves as its list: the others, and itself once it
-    /// announces.
+    /// What this relay serves as its list: the others, and itself if it
+    /// announces. Whoever got the list from this relay has reached it.
     pub fn list(&self) -> Vec<Entry> {
-        let own = self
-            .own()
-            .filter(|_| self.announced.load(Ordering::Relaxed));
+        let own = self.own().filter(|_| self.announces);
         relays::merge(self.held().into_iter().chain(own), self.now())
     }
 
