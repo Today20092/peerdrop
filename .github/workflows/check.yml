@@ -19,7 +19,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Without a cache, the check alone took 41 minutes on Linux once the command had a relay in it.
+    timeout-minutes: 75
     env:
       CARGO_INCREMENTAL: "0"
     steps:
