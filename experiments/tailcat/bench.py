@@ -185,7 +185,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--role", choices=["listen", "dial"], default="dial")
     parser.add_argument("--ssh")
-    parser.add_argument("--ip", default="127.0.0.1")
+    parser.add_argument("--ip")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--sizes", type=int, nargs="+", default=[1, 100])
     parser.add_argument(
@@ -203,8 +203,10 @@ def main():
         print(
             "Remote command (started automatically via SSH): cd peerdrop && python3 experiments/tailcat/bench.py --role listen"
         )
-        if args.ip == "127.0.0.1":
+        if not args.ip:
             parser.error("set --ip to the listener's reachable IPv4")
+    else:
+        args.ip = "127.0.0.1"
     rows = []
     for size in args.sizes:
         data = os.urandom(size << 20)

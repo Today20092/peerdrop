@@ -18,6 +18,8 @@ print(
     "Setup and first byte are marker and payload observations for pipes. For PeerDrop they are sender path and first observed receiver staging write. See [method](../README.md).\n"
 )
 for group, modes in [("Transport pipes", ["tailcat", "iroh"]), ("Full transfer", ["peerdrop"])]:
+    if group == "Full transfer":
+        print()
     print(f"## {group}\n")
     print("| Mode | MiB | Setup ms | First ms | Verified ms | Range ms | MB/s | CPU ms | RSS MiB |")
     print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
@@ -34,4 +36,3 @@ for group, modes in [("Transport pipes", ["tailcat", "iroh"]), ("Full transfer",
                     " / ".join(f"{median(r[side][k] for r in samples):.1f}" for side in ("sender", "receiver"))
                 )
             print(f"| {mode} | {size} | " + " | ".join(values) + " |")
-    print()
