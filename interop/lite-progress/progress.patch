@@ -1,0 +1,7 @@
+--- a/peerdrop_lite/wire.py
++++ b/peerdrop_lite/wire.py
+@@ -239,3 +239,3 @@
+     fields(m, {"transfer_id": is_id}, {"phase": lambda v: v == "waiting_consent", "items": is_list})
+-    need(m.get("phase") is not None or m.get("items") is not None, "progress of nothing")
++    need((m.get("phase") is not None) != (m.get("items") is not None), "expected one form of progress")
+     if m.get("items") is not None:

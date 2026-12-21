@@ -40,10 +40,28 @@ For the Firefox sample, add `--firefox` to the browser adapter arguments. Select
 
 The first durable Chromium run ran out of disk after the kit retained hundreds of profiles. All 26 affected checks passed on retry. A fresh run produced the numbers above. The kit now releases each profile after recording the result. Its cleanup regression and an 88-case Chromium subset passed separately.
 
-The archived clean-room peer accepts both forms of progress together in both roles.
-Its files remain as submitted for the build trial.
-
 We made these reports ourselves, with our own kit. No outside party has checked them. The kit runs over loopback on one computer, so a report says nothing about real networks or other systems.
+
+## Progress in the archived client
+
+The original [build trial](../agent-build-trial.md) passed the checks available that day.
+At `80127dc` we reproduced both failures in the reports below. The archived client accepts
+a `progress` message with both `phase: waiting_consent` and `items`. [Section 6.6](../peerdrop-v2.md#66-progress-and-pause)
+requires exactly one form. Both roles should close the connection with code 1.
+
+The [correction](../../../interop/lite-progress/progress.patch) checks for exactly one non-null field.
+Run these commands from the repository root. Each tests a temporary copy and leaves the original
+client and its reports unchanged.
+
+```sh
+python3 interop/lite-progress/check.py
+python3 interop/lite-progress/check.py --full
+```
+
+On macOS, the corrected copy passed both malformed-message checks. The full loopback run
+passed 261 sender checks and 367 receiver checks with zero failures. Another 182 sender
+and 270 receiver checks were unsupported. Manual checks still apply. This retest measures
+the correction separately from the independent build trial.
 
 ## How to read a result
 
