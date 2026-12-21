@@ -160,12 +160,25 @@ async fn local_only_is_on_the_local_network_and_nowhere_else() {
 /// stays bound there, but is no longer on it.
 #[tokio::test]
 async fn local_only_ignores_a_call_from_outside_and_answers_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let networks = dir.path().join("networks");
+    // Simulating a network change affects the entire process. Isolate it even
+    // when cargo test runs the other route tests in parallel.
+    if std::env::var_os("PEERDROP_NETWORK_CHANGE_CHILD").is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "local_only_ignores_a_call_from_outside_and_answers_nothing",
+            ])
+            .env("PEERDROP_NETWORK_CHANGE_CHILD", "1")
+            .env("PEERDROP_TEST_NETWORKS", dir.path().join("networks"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let networks = std::env::var_os("PEERDROP_TEST_NETWORKS").unwrap();
+    std::fs::File::create_new(&networks).unwrap();
     std::fs::write(&networks, "127.0.0.1/8").unwrap();
-    // SAFETY: nextest runs each test in its own process, and this one sets it
-    // before it starts a thread or reads it.
-    unsafe { std::env::set_var("PEERDROP_TEST_NETWORKS", &networks) };
     let receiver = receiver(RoutePolicy::LocalOnly).await;
     let link = receiver.link(Mode::Push, None).await;
     let calls = async |within| {
@@ -207,6 +220,30 @@ async fn local_only_closes_a_connection_with_a_path_outside_at_once() {
 
     peerdrop::v2::see_paths_as(id, None);
     assert!(sender.connect_v2(&link, SOON, None).await.is_ok());
+}
+
+#[tokio::test]
+async fn direct_only_reports_missing_direct_hints() {
+    let sender = node(RoutePolicy::DirectOnly).await;
+    let link = Link::new(common::node(None).await.id(), Mode::Push);
+    let failed = sender.connect_v2(&link, Duration::from_secs(1), None).await;
+    let failed = failed.err().unwrap();
+    assert!(matches!(failed, Error::NoRoute(_)), "{failed}");
+    assert!(failed.to_string().contains("no direct address"), "{failed}");
+}
+
+#[tokio::test]
+async fn direct_only_can_use_a_later_hint_when_the_first_is_silent() {
+    let receiver = receiver(RoutePolicy::Auto).await;
+    let mut link = receiver.link(Mode::Push, None).await;
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    link.addrs.insert(0, silent.local_addr().unwrap());
+    let link = peerdrop::v2::link::parse(&peerdrop::v2::link::expose(&link)).unwrap();
+    node(RoutePolicy::DirectOnly)
+        .await
+        .connect_v2(&link, SOON, None)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

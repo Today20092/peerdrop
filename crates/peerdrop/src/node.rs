@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
-    BindOpts, Builder, ConnectError, ConnectingError, Connection, ConnectionError, IncomingAddr,
-    PortmapperConfig, presets,
+    BindOpts, Builder, ConnectError, ConnectWithOptsError, ConnectingError, Connection,
+    ConnectionError, IncomingAddr, PortmapperConfig, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, SecretKey, TransportAddr};
 use n0_future::{StreamExt, join_all};
@@ -450,18 +450,24 @@ impl Node {
         }
         // Nothing of the link is left, so what fails is at most the lookup.
         let nowhere = policy == RoutePolicy::PrivateOnly && addr.is_empty();
+        let no_direct_hint = policy == RoutePolicy::DirectOnly && addr.is_empty();
         let connecting = self.endpoint.connect(addr, alpn);
         let conn = match tokio::time::timeout(within, connecting).await {
             Ok(Ok(conn)) => conn,
+            Ok(Err(ConnectError::Connect {
+                source: ConnectWithOptsError::NoAddress { .. },
+                ..
+            })) if no_direct_hint => return Err(NO_DIRECT_HINT),
             Ok(Err(error)) if !nowhere && !unanswered(&error) => {
                 return Err(Error::connection(error));
             }
             _ => {
                 return Err(match policy {
+                    RoutePolicy::DirectOnly if no_direct_hint => NO_DIRECT_HINT,
                     RoutePolicy::DirectOnly => Error::NoRoute(
                         "`direct_only` uses no relay, and the other device did not answer \
-                         directly. Two devices behind routers need the same network, IPv6 or a \
-                         forwarded port",
+                         directly. Check that a supplied address and UDP port are reachable \
+                         from this network",
                     ),
                     RoutePolicy::PrivateOnly => NOT_BY_THE_LIST,
                     _ => Error::Timeout,
@@ -576,6 +582,11 @@ fn unanswered(error: &ConnectError) -> bool {
         }
     )
 }
+
+const NO_DIRECT_HINT: Error = Error::NoRoute(
+    "`direct_only` uses no relay. The link yielded no direct address to dial and the peer could not \
+     be reached. Ask for a fresh link after the other device is ready to receive connections",
+);
 
 const NOT_BY_THE_LIST: Error = Error::NoRoute(
     "`private_only` uses only the relays and lookup services on this device's list, and the other \

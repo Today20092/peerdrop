@@ -349,6 +349,10 @@ peerdrop send ./backup.tar --to inbox.secret --trace-out trace.jsonl
 
 `doctor` checks this computer and its network, and says what is wrong. `--trace-out` writes what happens in one transfer to a new file; `fetch`, `retry` and `serve` have it too. Both hold only numbers and words from a fixed list. Peers and transfers are numbered. There is no name, address, id, link, token or file name in them, so you can put them in a [bug report](https://github.com/Today20092/peerdrop/blob/main/docs/report-a-bug.md). Don't post other output: it names your files and devices.
 
+For a `direct_only` transfer to a link, find `dial_hints` in the trace. It counts IP addresses, host names and relays supplied before lookup and route filtering. The `shared` count includes addresses in `100.64.0.0/10`, which some VPNs use. These counts describe the inputs. They cannot tell you which addresses received packets.
+
+If both `ips` and `hosts` are zero, ask the other person to create a fresh link after `peerdrop serve` reports `ready`. A link made earlier does not pick up addresses later. If a direct address was supplied, check that the receiving UDP port is reachable from the sending network. A successful VPN ping alone cannot confirm that.
+
 ## Take access away
 
 Give less in the first place. When you create a token, add `--uses 1`, `--max-total-bytes 1000000000`, `--first-peer` (a copy of the link is of no use once somebody used it) or `--peer PEER_ID`. The `peerdrop` command has a new id for each transfer. So from it, `--first-peer` allows one transfer and its retries, and `--peer` is for other programs.

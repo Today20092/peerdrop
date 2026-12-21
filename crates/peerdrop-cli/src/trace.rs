@@ -213,6 +213,23 @@ impl Trace {
         }
     }
 
+    /// What the dialler was given, before any lookup or route filtering.
+    pub fn hints(&self, link: &peerdrop::link::Link) {
+        if self.0.is_none() {
+            return;
+        }
+        let mut facts = Facts::from([
+            ("ips", link.addrs.len().into()),
+            ("hosts", link.hosts.len().into()),
+            ("relays", link.relays.len().into()),
+        ]);
+        for name in ["loopback", "private", "shared", "public"] {
+            let count = link.addrs.iter().filter(|addr| kind(addr) == name).count();
+            facts.insert(name, count.into());
+        }
+        self.note("dial_hints", facts);
+    }
+
     /// What a transfer says while it runs.
     pub fn event(&self, event: &Event) {
         let (name, facts) = match event {
@@ -362,6 +379,35 @@ mod tests {
         assert!(owner_only::is_private(&file).unwrap());
         // A file of the user's is never written over.
         assert!(Trace::open(Some(&file), &Network::default()).is_err());
+    }
+
+    #[test]
+    fn dial_hints_count_shared_addresses_without_recording_them() {
+        use peerdrop::link::{Link, Mode};
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("trace");
+        let trace = Trace::open(Some(&file), &Network::default()).unwrap();
+        let mut link = Link::new("private-id".into(), Mode::Push);
+        trace.hints(&link);
+        link.addrs.push("100.80.1.2:9876".parse().unwrap());
+        link.hosts.push("private.example:9876".into());
+        link.relays.push("https://relay.example/".into());
+        trace.hints(&link);
+        let written = std::fs::read_to_string(&file).unwrap();
+        for secret in ["private-id", "100.80", "9876", "example"] {
+            assert!(!written.contains(secret));
+        }
+        let mut hints = written
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let empty = hints.next().unwrap();
+        let supplied = hints.next().unwrap();
+        for key in ["ips", "shared", "hosts", "relays"] {
+            assert_eq!(empty[key], 0);
+            assert_eq!(supplied[key], 1);
+        }
     }
 
     #[test]

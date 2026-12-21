@@ -802,6 +802,7 @@ impl Peer {
         if link.addrs.is_empty() {
             link.addrs.clone_from(&self.seen);
         }
+        self.trace.hints(&link);
         link
     }
 
