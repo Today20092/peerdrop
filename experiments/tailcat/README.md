@@ -46,3 +46,37 @@ cd peerdrop && python3 experiments/tailcat/bench.py --role listen
 SCP copies the temporary PeerDrop grant directly between files. Tailcat uses its normal DERP bootstrap remotely. Its ephemeral address appears in the client argument list, so use trusted hosts. Raw iroh needs UDP reachability to the ephemeral listener port. PeerDrop uses --local addresses from its grant, which may include VPN addresses. The IP argument selects only raw iroh's destination. A tailnet test does not establish direct WAN reachability.
 
 Remote timing starts on receipt of the SSH start message to avoid cross-host clock subtraction. Control latency can bias it low. PeerDrop setup still uses its own trace. Remove the size and run overrides only when data budget permits. The full remote matrix sends 1,515 MiB before overhead. No remote measurements, tuned QUIC, NAT success rates or relay upgrades are included here.
+
+## Manual handoff over an existing tailnet
+
+This mode needs no SSH. Use trusted machines on the same tailnet with TCP access to the listener's ephemeral control port and UDP access for raw iroh. It does not change Tailscale or network settings. Both ends need Python 3.11+, tar, and the release builds above. On Linux x86_64 with Git, curl, a native Rust build environment and rustup installed, install Go under your account and build from a fresh checkout.
+
+```sh
+set -eu
+umask 077
+export PATH="$HOME/.cargo/bin:$HOME/.local/go1.27.5/go/bin:$PATH"
+mkdir -p "$HOME/.local/go1.27.5"
+cd "$HOME/.local/go1.27.5"
+curl -fLO https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+echo '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  go1.27.5.linux-amd64.tar.gz' | sha256sum -c -
+tar -xzf go1.27.5.linux-amd64.tar.gz
+GOBIN="$HOME/go/bin" go install github.com/tailscale/tailcat/cmd/tailcat@v0.8.0
+rustup toolchain install 1.94.0 --profile minimal
+cd "$HOME"
+git clone --branch experiment/97-tailcat --single-branch https://github.com/Today20092/peerdrop.git peerdrop-97
+cd peerdrop-97
+cargo +1.94.0 build --locked --release -p peerdrop-cli
+cargo +1.94.0 build --locked --release --manifest-path experiments/tailcat/Cargo.toml --target-dir target
+python3 experiments/tailcat/bench.py --role listen --info-out "$HOME/bench97.info" --sizes 1 20 --runs 3
+```
+
+Wait for the ready message, leave the process running and privately transfer the new file to the Mac. The file is a 0600 tar bundle containing a session secret, endpoint addresses and inbox grants. Do not inspect, publish or commit it. On the Mac, from this checkout, with the received file at ~/bench97.info:
+
+```sh
+chmod 600 "$HOME/bench97.info"
+python3 experiments/tailcat/bench.py --role dial --info-in "$HOME/bench97.info" --sizes 1 20 --runs 3 --out hotel-home.json
+```
+
+Delete both copies after use. Restart with a fresh bundle if interrupted. The listener uses the IPv4 from tailscale ip -4, or an explicit --ip. For local testing set TS_DEBUG_TAILCAT_LOCAL_DERP=true on both sides and pass --ip 127.0.0.1 to listen.
+
+The 18 transfers send 189 MiB (198.2 MB) of payload before overhead and retransmissions. This is not a hard traffic cap. Use identical sizes, runs and modes on both sides. One file covers the whole plan by prestarting one receiver per sample (up to 30). Allow memory for all receivers. They wait up to an hour including startup. CPU includes their idle work. Tailcat uses normal DERP discovery remotely and may relay. The control socket binds to the tailnet address, relies on Tailscale for encryption and authenticates the dialer with the bundle secret. As with SSH, the start signal travels separately from payload, so network delay affects receiver timing. These results belong in a separate series from the Mac run.

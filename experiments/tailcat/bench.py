@@ -1,6 +1,10 @@
 """Run from the checkout root. The listener's stdio is a private control channel."""
 
 import argparse
+import ipaddress
+import secrets
+import socket
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 import os
@@ -47,6 +51,8 @@ def listen(root):
     if sys.stdin.isatty() or sys.stdout.isatty():
         sys.exit("Start via dial over SSH")
     mode, size, expected, remote = json.loads(input())
+    if expected is None:
+        signal.alarm(3600)
     if not remote:
         os.environ["TS_DEBUG_TAILCAT_LOCAL_DERP"] = "true"
     inbox = root / "in"
@@ -74,6 +80,9 @@ def listen(root):
             else:
                 target = line.decode().strip()
             emit(target)
+            if expected is None:
+                expected = json.loads(input())
+                signal.alarm(180)
             input()
             ready = clock()
             if mode == "peerdrop":
@@ -120,25 +129,139 @@ def listen(root):
                 server.kill()
 
 
-def trial(root, mode, data, args):
-    remote = args.ssh is not None
+def send(pipe, value):
+    pipe.write(json.dumps(value).encode() + b"\n")
+    pipe.flush()
+
+
+def receive(pipe):
+    line = pipe.readline(65536)
+    if not line.endswith(b"\n"):
+        raise RuntimeError("control channel closed")
+    return json.loads(line)
+
+
+def matrix(args):
+    return [
+        [size, mode]
+        for size in args.sizes
+        for run in range(args.runs)
+        for mode in args.modes[:: 1 if run % 2 == 0 else -1]
+    ]
+
+
+def address(value):
+    ip = ipaddress.IPv4Address(value)
+    if not (ip.is_loopback or ip in ipaddress.IPv4Network("100.64.0.0/10")):
+        raise ValueError("manual mode requires a tailnet or loopback address")
+    return str(ip)
+
+
+def manual_listen(args):
+    # Prepare one-shot listeners before packing the private rendezvous file.
+    signal.alarm(3600)
+    ip = address(args.ip or sp.check_output(["tailscale", "ip", "-4"], text=True).strip())
+    plan = matrix(args)
+    if not 1 <= len(plan) <= 30:
+        raise ValueError("expected 1 to 30 samples")
+    with ExitStack() as stack:
+        tmp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        sock = stack.enter_context(socket.socket())
+        sock.bind((ip, 0))
+        sock.listen()
+        key = secrets.token_hex(32)
+        targets, children = [], []
+        for i, (size, mode) in enumerate(plan):
+            child = stack.enter_context(launch([sys.executable, __file__, "--role", "listen"], sp.PIPE))
+            stack.callback(child.stdin.close)
+            children.append(child)
+            send(child.stdin, [mode, size << 20, None, True])
+            target = receive(child.stdout)
+            if mode == "peerdrop":
+                # Only the archiver and PeerDrop handle grant contents.
+                os.link(target, tmp / str(i))
+                target = str(i)
+            targets.append(target)
+        (tmp / "manifest").write_text(json.dumps([ip, sock.getsockname()[1], key, plan, targets]))
+        with args.info_out.open("xb") as out:
+            sp.run(["tar", "-cf", "-", "-C", tmp, "."], stdout=out, check=True)
+        print("Private info file ready. Waiting for dialer.", flush=True)
+        while True:
+            conn, peer = sock.accept()
+            with conn:
+                conn.settimeout(10)
+                with conn.makefile("rwb") as wire:
+                    try:
+                        address(peer[0])
+                        if not secrets.compare_digest(key, receive(wire)):
+                            continue
+                    except (OSError, ValueError, TypeError, RuntimeError):
+                        continue
+                    conn.settimeout(200)
+                    send(wire, "ready")
+                    for child, (_, mode) in zip(children, plan, strict=True):
+                        send(child.stdin, receive(wire))
+                        send(child.stdin, receive(wire))
+                        if mode == "peerdrop":
+                            send(child.stdin, receive(wire))
+                        result = receive(child.stdout)
+                        if child.wait():
+                            raise RuntimeError("listener failed")
+                        send(wire, result)
+                    return
+
+
+def manual_dial(args, stack):
+    with args.info_in.open("rb") as bundle:
+        if os.fstat(bundle.fileno()).st_mode & 0o077:
+            raise ValueError("set the info file permissions to 0600")
+        manifest = sp.check_output(["tar", "-xOf", "-", "./manifest"], stdin=bundle)
+    ip, port, key, plan, targets = json.loads(manifest)
+    if plan != matrix(args) or len(targets) != len(plan):
+        raise ValueError("listener and dialer settings differ")
+    args.ip = address(ip)
+    conn = stack.enter_context(socket.create_connection((args.ip, port), timeout=15))
+    wire = stack.enter_context(conn.makefile("rwb"))
+    send(wire, key)
+    if receive(wire) != "ready":
+        raise RuntimeError("listener unavailable")
+    conn.settimeout(200)
+    args.manual = wire, iter(enumerate(targets))
+
+
+@contextmanager
+def channel(root, mode, data, args):
+    digest = hashlib.sha256(data).hexdigest()
+    if args.info_in:
+        wire, targets = args.manual
+        i, target = next(targets)
+        if mode == "peerdrop":
+            target = root / "grant"
+            with target.open("xb") as out:
+                sp.run(["tar", "-xOf", args.info_in, f"./{i}"], stdout=out, check=True)
+        send(wire, digest)
+        yield target, wire, wire
+        return
     cmd = [sys.executable, __file__, "--role", "listen"]
-    if remote:
+    if args.ssh:
         cmd = ["ssh", "-T", args.ssh, "cd peerdrop && python3 experiments/tailcat/bench.py --role listen"]
     with launch(cmd, sp.PIPE) as control:
+        send(control.stdin, [mode, len(data), digest, bool(args.ssh)])
+        target = receive(control.stdout)
+        if args.ssh and mode == "peerdrop":
+            sp.run(["scp", "-q", f"{args.ssh}:{target}", root / "grant"], check=True)
+            target = root / "grant"
+        yield target, control.stdin, control.stdout
+        if control.wait():
+            raise RuntimeError("listener failed")
 
-        def send(value):
-            control.stdin.write(json.dumps(value).encode() + b"\n")
-            control.stdin.flush()
 
-        send([mode, len(data), hashlib.sha256(data).hexdigest(), remote])
-        target = json.loads(control.stdout.readline())
+def trial(root, mode, data, args):
+    remote = bool(args.ssh or args.info_in)
+    with channel(root, mode, data, args) as (target, writer, reader):
         src = root / "payload"
         trace = root / "trace"
         if mode == "peerdrop":
-            if remote:
-                sp.run(["scp", "-q", f"{args.ssh}:{target}", root / "grant"], check=True)
-                target = root / "grant"
             src.write_bytes(data)
             command = [PD, "--home", root / "client", "send", src, "--to", target, "--local", "--trace-out", trace]
         else:
@@ -148,16 +271,16 @@ def trial(root, mode, data, args):
             command = [RAW if mode == "iroh" else TC, target]
             src.write_bytes(b"!" + data)
         with src.open("rb") as f:
-            send("go")
+            send(writer, "go")
             start = clock()
             with launch(command, f, home=root) as client:
                 client.stdout.read()
                 sender = finish(client)
         if mode == "peerdrop":
-            send("receipt")
-        ready, setup, first, end, receiver, digest = json.loads(control.stdout.readline())
-        if control.wait():
-            raise RuntimeError("listener failed")
+            send(writer, "receipt")
+        ready, setup, first, end, receiver, digest = receive(reader)
+        if digest != hashlib.sha256(data).hexdigest():
+            raise RuntimeError("receiver digest mismatch")
         origin = ready if remote else start
         if mode == "peerdrop":
             events = [json.loads(line) for line in trace.read_text().splitlines()]
@@ -184,7 +307,10 @@ def trial(root, mode, data, args):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--role", choices=["listen", "dial"], default="dial")
-    parser.add_argument("--ssh")
+    transport = parser.add_mutually_exclusive_group()
+    transport.add_argument("--ssh")
+    transport.add_argument("--info-in", type=Path)
+    transport.add_argument("--info-out", type=Path)
     parser.add_argument("--ip")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--sizes", type=int, nargs="+", default=[1, 100])
@@ -194,7 +320,13 @@ def main():
     parser.add_argument("--out", type=Path, default=Path("samples.json"))
     args = parser.parse_args()
     signal.signal(signal.SIGALRM, lambda *_: sys.exit("timeout"))
+    if args.info_out:
+        if args.role != "listen":
+            parser.error("--info-out requires --role listen")
+        return manual_listen(args)
     if args.role == "listen":
+        if args.info_in:
+            parser.error("--info-in requires --role dial")
         signal.alarm(180)
         with tempfile.TemporaryDirectory() as tmp:
             listen(Path(tmp))
@@ -207,6 +339,13 @@ def main():
             parser.error("set --ip to the listener's reachable IPv4")
     else:
         args.ip = "127.0.0.1"
+    with ExitStack() as stack:
+        if args.info_in:
+            manual_dial(args, stack)
+        run_trials(args)
+
+
+def run_trials(args):
     rows = []
     for size in args.sizes:
         data = os.urandom(size << 20)
