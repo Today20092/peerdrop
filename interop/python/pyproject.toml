@@ -12,6 +12,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "ifaddr>=0.2.0",
     "jsonschema>=4.23",
     "playwright==1.65.2",
     "pytest>=9.2.0",
