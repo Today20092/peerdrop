@@ -1529,6 +1529,13 @@ fn what_is_passed_on_for_help_holds_nothing_of_the_user() {
             .collect();
         assert_eq!(lines.first().unwrap()["event"], "start", "{file}");
         assert_eq!(lines.last().unwrap()["event"], "ended", "{file}");
+        let hints = lines
+            .iter()
+            .find(|line| line["event"] == "dial_hints")
+            .unwrap();
+        assert!(hints["ips"].as_u64().unwrap() > 0);
+        assert_eq!(hints["hosts"], 0);
+        assert_eq!(hints["relays"], 0);
         shown.extend(lines);
     }
     let lines = std::fs::read_to_string(a.path("serve.trace")).unwrap();

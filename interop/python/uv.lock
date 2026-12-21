@@ -351,6 +351,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "ifaddr" },
     { name = "jsonschema" },
     { name = "playwright" },
     { name = "pytest" },
@@ -369,6 +370,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "ifaddr", specifier = ">=0.2.0" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "playwright", specifier = "==1.65.2" },
     { name = "pytest", specifier = ">=9.2.0" },

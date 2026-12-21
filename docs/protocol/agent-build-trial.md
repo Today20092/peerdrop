@@ -1,6 +1,8 @@
 # Can an agent build a peer from the documents alone?
 
-**Yes, on the second attempt.** A fresh agent got the specification, the schema, the skill and the verification kit, and no PeerDrop program or source. Its client passes the kit as `minimal-sender` and `minimal-receiver`, and exchanges files in both directions with the `peerdrop` program and the Python peer. [The client](../../interop/clean-room/README.md) is in this repository as the agent left it.
+**Yes, on the second attempt.** A fresh agent got the specification, the schema, the skill and the verification kit, and no PeerDrop program or source. Its client passed the kit of that day as `minimal-sender` and `minimal-receiver`, and exchanged files in both directions with the `peerdrop` program and the Python peer. [The client](../../interop/clean-room/README.md) is in this repository as the agent left it.
+
+The archived client fails a later check in both roles. See [the progress correction and retest](compatibility/README.md#progress-in-the-archived-client).
 
 The first attempt does not count, but it found a fault in the kit that no peer without capabilities could get past.
 
