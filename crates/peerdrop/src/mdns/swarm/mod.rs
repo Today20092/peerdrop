@@ -348,6 +348,7 @@ impl Discoverer {
     /// Changing the configuration is done by stopping the discovery and starting a new one.
     pub fn spawn(self, handle: &Handle) -> Result<DropGuard, SpawnError> {
         let _entered = handle.enter();
+        #[cfg_attr(not(windows), allow(unused_mut))]
         let mut interfaces = self.multicast_interfaces.clone();
         // Added by Waft: see `all_interfaces_v4`.
         #[cfg(windows)]
