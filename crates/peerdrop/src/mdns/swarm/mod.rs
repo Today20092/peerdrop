@@ -348,7 +348,14 @@ impl Discoverer {
     /// Changing the configuration is done by stopping the discovery and starting a new one.
     pub fn spawn(self, handle: &Handle) -> Result<DropGuard, SpawnError> {
         let _entered = handle.enter();
-        let sockets = Sockets::new(self.class, self.multicast_interfaces.clone())?;
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut interfaces = self.multicast_interfaces.clone();
+        // Added by Waft: see `all_interfaces_v4`.
+        #[cfg(windows)]
+        if interfaces.is_empty() && !matches!(self.class, IpClass::V6Only) {
+            interfaces = all_interfaces_v4();
+        }
+        let sockets = Sockets::new(self.class, interfaces)?;
         tracing::trace!(?sockets, "created new sockets");
 
         let service_name = Name::from_str(&format!("_{}.{}.local.", self.name, self.protocol))
@@ -380,6 +387,19 @@ impl Discoverer {
             _rt: rt,
         })
     }
+}
+
+/// Added by Waft: every network this device is on. Windows sends multicast to,
+/// and joins the group on, only the interface with the lowest metric. A VPN such
+/// as Tailscale or a virtual switch takes that place, and then nothing on the
+/// Wi-Fi is heard or found.
+#[cfg(windows)]
+fn all_interfaces_v4() -> Vec<Ipv4Addr> {
+    netdev::get_interfaces()
+        .into_iter()
+        .filter(|i| i.is_up() && !i.is_loopback())
+        .flat_map(|i| i.ipv4.into_iter().map(|net| net.addr()))
+        .collect()
 }
 
 /// A guard which will keep the discovery running until it is dropped.
