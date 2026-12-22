@@ -58,6 +58,18 @@ fn jitter() -> Duration {
     rng().random_range(STARTUP_JITTER)
 }
 
+/// Added by Waft: who answered a query. On several networks the same answer
+/// arrives once from each, and counted twice it would silence this device.
+#[derive(Default)]
+struct Heard(std::collections::BTreeSet<String>);
+
+impl Heard {
+    fn add<'a>(&mut self, peers: impl Iterator<Item = &'a String>) -> u32 {
+        self.0.extend(peers.cloned());
+        self.0.len() as u32
+    }
+}
+
 /// Debounces and rate-limits unsolicited announcements of our own records.
 #[derive(Debug, Default)]
 struct Announcer {
@@ -190,15 +202,15 @@ pub async fn sender(
             me.send(MdnsMsg::Timeout(timeout_count));
         });
 
-        let mut response_count = 0;
+        let mut heard = Heard::default();
         has_responded = false;
         loop {
             if let ActoInput::Message(msg) = ctx.recv().await {
                 match msg {
                     MdnsMsg::Response(resp) => {
-                        response_count += resp.len() as u32;
+                        let answered = heard.add(resp.keys());
                         updater.send(updater::Input::Peers(resp));
-                        if response_count >= cutoff {
+                        if answered >= cutoff {
                             timeout.abort();
                             break;
                         }
@@ -431,6 +443,15 @@ fn update_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_heard_on_two_networks_counts_once() {
+        let mut heard = Heard::default();
+        let (a, b) = ("a".to_owned(), "b".to_owned());
+        assert_eq!(heard.add([&a].into_iter()), 1);
+        assert_eq!(heard.add([&a].into_iter()), 1);
+        assert_eq!(heard.add([&b].into_iter()), 2);
+    }
 
     const J: Duration = Duration::from_millis(20);
 
