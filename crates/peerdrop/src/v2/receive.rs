@@ -331,6 +331,11 @@ impl<'a> Run<'a> {
         let mut pieces = FuturesUnordered::new();
         let mut batch_headers = FuturesUnordered::new();
         let mut batch_bodies = FuturesUnordered::new();
+        let mut batch_drains = FuturesUnordered::new();
+        // Eligible batch items stopped by name before their record arrived:
+        // maps `item_id` -> offered `size` so one in-flight record can be
+        // drained cleanly without aborting the rest of the batch (§11.9).
+        let mut stopped_batch: HashMap<String, u64> = HashMap::new();
         // What each running stream moves, and each one that starts or ends,
         // breaks the silence.
         let mut turns = 0;
@@ -345,7 +350,8 @@ impl<'a> Run<'a> {
             let idle = jobs.is_empty()
                 && pieces.is_empty()
                 && batch_headers.is_empty()
-                && batch_bodies.is_empty();
+                && batch_bodies.is_empty()
+                && batch_drains.is_empty();
             if idle && (!open || waiting.is_empty() && fetches.is_empty()) {
                 return stopped;
             }
@@ -468,6 +474,13 @@ impl<'a> Run<'a> {
                                     ));
                                     continue;
                                 }
+                            } else if let Some(expected_size) = stopped_batch.remove(&item_id) {
+                                if file_len == expected_size {
+                                    batch_drains.push(drain_batch_item(reader, stops.token()));
+                                } else {
+                                    reader.stop();
+                                }
+                                continue;
                             } else if fetches.contains(&item_id) {
                                 reader.stop();
                                 if fetches.halt(&item_id) {
@@ -511,6 +524,15 @@ impl<'a> Run<'a> {
                         }
                     }
                 },
+                Some((reader, drained)) = batch_drains.next() => {
+                    turns += 1;
+                    if drained && open {
+                        batch_headers.push(read_batch_header(reader, stops.token()));
+                    } else {
+                        reader.stop();
+                    }
+                    continue;
+                },
                 Some(ended) = jobs.next() => {
                     turns += 1;
                     board.ended(&ended.id);
@@ -547,7 +569,7 @@ impl<'a> Run<'a> {
                         continue;
                     }
                     Ok(stop) => match control::Stop::heard(stop, &self.offer.transfer_id, &offered) {
-                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches), &mut settle).await {
+                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch), &mut settle).await {
                             Ok(None) => continue,
                             Ok(Some(stop)) => stop,
                             Err(error) => Stop::Lost(error),
@@ -568,7 +590,7 @@ impl<'a> Run<'a> {
                         let saying = n0_future::time::timeout(LAST_WORD, saying).await;
                         said = saying.map(drop).map_err(|_| Error::Timeout);
                     }
-                    match self.halt(stop, (&mut waiting, &mut fetches), &mut settle).await {
+                    match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch), &mut settle).await {
                         Err(error) => Stop::Lost(error),
                         Ok(Some(Stop::Paused)) if !can_pause => Stop::Left,
                         Ok(Some(stop)) => stop,
@@ -627,7 +649,11 @@ impl<'a> Run<'a> {
     async fn halt(
         &mut self,
         stop: control::Stop,
-        (waiting, fetches): (&mut HashMap<String, Plan<'a>>, &mut Fetches<'a>),
+        (waiting, fetches, stopped_batch): (
+            &mut HashMap<String, Plan<'a>>,
+            &mut Fetches<'a>,
+            &mut HashMap<String, u64>,
+        ),
         settle: &mut Settle<'_, 'a>,
     ) -> Result<Option<Stop>, Error> {
         let Some(ids) = stop.items.clone() else {
@@ -643,7 +669,15 @@ impl<'a> Run<'a> {
                 .results
                 .get(id)
                 .is_some_and(|r| r.status == Status::Paused);
-            if waiting.remove(id).is_some() || fetches.halt(id) || paused {
+            if let Some(plan) = waiting.remove(id) {
+                let is_prove = matches!(plan.way, Way::Prove(_));
+                if batch::eligible_receive(plan.item, plan.offset, is_prove)
+                    && let Some(size) = plan.item.size
+                {
+                    stopped_batch.insert(id.clone(), size);
+                }
+                self.halted(id, settle).await?;
+            } else if fetches.halt(id) || paused {
                 self.halted(id, settle).await?;
             }
         }
@@ -825,10 +859,23 @@ async fn receive_file(
 async fn read_batch_header(mut reader: BatchReader, stop: Cancel) -> (BatchReader, BatchNext) {
     let next = tokio::select! {
         biased;
-        () = stop.cancelled() => BatchNext::Truncated,
+        () = stop.halted_all() => BatchNext::Truncated,
         next = reader.next_header() => next,
     };
     (reader, next)
+}
+
+async fn drain_record_unless(reader: &mut BatchReader, stop: &Cancel) -> bool {
+    tokio::select! {
+        biased;
+        () = stop.halted_all() => false,
+        ok = reader.drain_record() => ok,
+    }
+}
+
+async fn drain_batch_item(mut reader: BatchReader, stop: Cancel) -> (BatchReader, bool) {
+    let drained = drain_record_unless(&mut reader, &stop).await;
+    (reader, drained)
 }
 
 /// Receives, verifies, and commits one item record from a `mode = 2` batch
@@ -852,9 +899,16 @@ async fn receive_batch_item(
     let Way::Save { to, .. } = plan.way else {
         return (reader, failed(FailReason::NotReceived), false);
     };
+    if stop.halt_of(&item.id).is_some() {
+        let cont = drain_record_unless(&mut reader, &stop).await;
+        return (reader, ended(None, None), cont);
+    }
     let mut writer = match to.open(item, 0).await {
         Ok(writer) => writer,
-        Err(reason) => return (reader, failed(reason), false),
+        Err(reason) => {
+            let cont = drain_record_unless(&mut reader, &stop).await;
+            return (reader, failed(reason), cont);
+        }
     };
     let here = AtomicU64::new(0);
     let moved = |len| {
@@ -873,8 +927,8 @@ async fn receive_batch_item(
                 let intent = intents.of(&item.id, digest);
                 let mut result = writer.commit(intent).await;
                 result.id.clone_from(&item.id);
-                let ok = result.arrived();
-                return (reader, ended(Some(result), Some(digest)), ok);
+                let digest = result.arrived().then_some(digest);
+                return (reader, ended(Some(result), digest), true);
             }
             writer.discard().await;
             (reader, failed(FailReason::HashMismatch), true)
@@ -883,9 +937,9 @@ async fn receive_batch_item(
             writer.discard().await;
             (reader, failed(FailReason::HashMismatch), true)
         }
-        Err(Some(BatchBodyError::Storage(reason))) => {
+        Err(Some(BatchBodyError::Storage { reason, drained })) => {
             writer.discard().await;
-            (reader, failed(reason), false)
+            (reader, failed(reason), drained)
         }
         Err(Some(BatchBodyError::Truncated)) => {
             // Batch items keep no partial file (§11.9 rule 6).
@@ -899,7 +953,12 @@ async fn receive_batch_item(
         }
         Err(None) => {
             writer.discard().await;
-            (reader, ended(None, None), false)
+            let cont = if stop.halt().is_some() {
+                false
+            } else {
+                drain_record_unless(&mut reader, &stop).await
+            };
+            (reader, ended(None, None), cont)
         }
     }
 }

@@ -249,9 +249,11 @@ pub(super) async fn take(
     let (mut data, mut pairs) = (BytesMut::new(), Vec::new());
     // Groups that are checked, and those of them that are written.
     let (mut checked, mut written) = (range.0, range.0);
+    let mut end = None;
     loop {
-        let mut end = None;
-        while let Some(part) = walk.next().filter(|part| part.len() <= came.len()) {
+        while end.is_none()
+            && let Some(part) = walk.next().filter(|part| part.len() <= came.len())
+        {
             let bytes = came.split_to(part.len());
             if walk.take(&bytes).is_err() {
                 end = Some(Err(Torn::Differs));
@@ -317,19 +319,6 @@ pub(super) async fn take(
                 Ok(_) => None,
             },
         };
-        if let Some(end) = end {
-            if !data.is_empty() || !pairs.is_empty() {
-                let bytes = data.split().freeze();
-                let len = bytes.len() as u64;
-                let pairs = std::mem::take(&mut pairs);
-                if let Err(reason) = file.write(written * GROUP, bytes, pairs).await {
-                    return (written, Err(Torn::Storage(reason)));
-                }
-                written = checked;
-                meter.add(len);
-            }
-            return (written, end);
-        }
     }
 }
 

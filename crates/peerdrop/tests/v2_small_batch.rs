@@ -14,19 +14,28 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use common::{Receiver, SOON, node, noise, partials};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
+use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
+use peerdrop::state::{Files, State};
 use peerdrop::v2::batch::{MAX_BATCH_ITEM, SENTINEL};
-use peerdrop::v2::capability::{BAO_RANGES, MULTI_TRANSFER, X_SMALL_BATCH};
+use peerdrop::v2::capability::{BAO_RANGES, MULTI_TRANSFER, PAUSE, X_SMALL_BATCH};
 use peerdrop::v2::{
-    self, Complete, DataHeader, FrameLimits, Frames, Hello, Limits, Message, Mode as DataMode,
-    Offer,
+    self, CancelReason, Complete, DataHeader, FrameLimits, Frames, Hello, Limits, Message,
+    Mode as DataMode, Offer,
 };
-use peerdrop::wire::{FailReason, Item, ItemKind, Status};
-use peerdrop::{FolderOptions, Node, NodeOptions, Outgoing, SendOptions, Source, SourceReader};
+use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Profile, Status};
+use peerdrop::{
+    Accepted, Canceller, Destination, Folder, FolderOptions, Host, Incoming, Intent, ItemWriter,
+    Node, NodeOptions, Outgoing, ReceiveReport, SendEnd, SendOptions, Source, SourceReader,
+};
 use serde_json::Value;
+use tokio::sync::Notify;
 
 fn fixture() -> Value {
     let file = concat!(
@@ -166,8 +175,12 @@ fn results_map(complete: &Complete) -> HashMap<String, String> {
         .map(|item| {
             let label = match (item.status, item.reason) {
                 (Status::Saved, None) => "saved".to_owned(),
+                (Status::Cancelled, None) => "cancelled".to_owned(),
+                (Status::Paused, None) => "paused".to_owned(),
                 (Status::Failed, Some(FailReason::NotReceived)) => "not_received".to_owned(),
                 (Status::Failed, Some(FailReason::HashMismatch)) => "hash_mismatch".to_owned(),
+                (Status::Failed, Some(FailReason::NotSaved)) => "not_saved".to_owned(),
+                (Status::Failed, Some(FailReason::StorageFull)) => "storage_full".to_owned(),
                 other => format!("{other:?}"),
             };
             (item.id.clone(), label)
@@ -281,15 +294,20 @@ async fn live_receiver_handles_small_batch_fixture_cases() {
             continue;
         }
         let receiver = batching(true).await;
-        let mut raw = Raw::dial(&receiver, &[X_SMALL_BATCH]).await;
+        let mut raw = Raw::dial(&receiver, &[X_SMALL_BATCH, PAUSE]).await;
         let offer_items: Vec<v2::Item> = items_json
             .iter()
             .map(|i| {
                 let id = i["id"].as_str().unwrap();
+                let path = if i["save_error"].as_str() == Some("not_saved") {
+                    format!(".peerdrop-partial/case{idx}_{id}.bin")
+                } else {
+                    format!("case{idx}_{id}.bin")
+                };
                 let mut obj = serde_json::json!({
                     "id": id,
                     "kind": i["kind"],
-                    "path": format!("case{idx}_{id}.bin"),
+                    "path": path,
                 });
                 if let Some(sz) = i["size"].as_u64() {
                     obj["size"] = serde_json::json!(sz);
@@ -301,6 +319,32 @@ async fn live_receiver_handles_small_batch_fixture_cases() {
             })
             .collect();
         raw.offer_and_accept(transfer, offer_items).await;
+        let mut sent_stop = false;
+        for i in items_json {
+            let id = i["id"].as_str().unwrap();
+            match i["stopped"].as_str() {
+                Some("cancelled") => {
+                    let mut cancel = v2::Cancel::new(transfer, CancelReason::UserCancelled);
+                    cancel.item_ids = Some(vec![id.to_owned()]);
+                    raw.say(&Message::Cancel(cancel)).await;
+                    sent_stop = true;
+                }
+                Some("paused") => {
+                    let pause: v2::Pause = serde_json::from_value(serde_json::json!({
+                        "transfer_id": transfer,
+                        "item_ids": [id],
+                        "reason": "user_paused",
+                    }))
+                    .unwrap();
+                    raw.say(&Message::Pause(pause)).await;
+                    sent_stop = true;
+                }
+                _ => {}
+            }
+        }
+        if sent_stop {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         raw.send_uni(&hex(&case["stream_hex"])).await;
 
         let outcome = case["stream_outcome"].as_str().unwrap();
@@ -315,20 +359,24 @@ async fn live_receiver_handles_small_batch_fixture_cases() {
             continue;
         }
 
-        // For `stopped` cases that leave an unseen item (e.g. item 3) pending,
-        // wait briefly for the batch stream to settle and verify zero partials
-        // were left by the batch, then send a short mode 0 stream for unseen
-        // items so `complete` arrives at once without waiting out the 60s stall
-        // deadline.
+        // Only true fail-closed `stopped` cases (duplicate, unknown, length
+        // mismatch, truncation) legitimately leave unseen items pending on
+        // the wire (§11.9 rules 5 & 6). `ok` cases — including hash mismatch,
+        // save error, and stopped items mid-batch — MUST settle cleanly from
+        // the single batch stream with zero extra streams.
         let mut used_short_mode0 = false;
-        if outcome == "stopped" && items_json.len() > 1 {
-            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-            let left = partials(&receiver.home().join("inbox"));
-            assert!(left.is_empty(), "{name}: batch left partials {left:?}");
-            used_short_mode0 = true;
-            for i in items_json {
-                let id = i["id"].as_str().unwrap();
-                if case["expected"][id] == "not_received" {
+        if outcome == "stopped" {
+            let unseen: Vec<_> = items_json
+                .iter()
+                .filter(|i| case["expected"][i["id"].as_str().unwrap()] == "not_received")
+                .collect();
+            if !unseen.is_empty() && items_json.len() > 1 {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let left = partials(&receiver.home().join("inbox"));
+                assert!(left.is_empty(), "{name}: batch left partials {left:?}");
+                used_short_mode0 = true;
+                for i in unseen {
+                    let id = i["id"].as_str().unwrap();
                     let hdr = DataHeader {
                         mode: DataMode::Whole,
                         zstd: false,
@@ -785,4 +833,414 @@ async fn rust_sender_emits_spec_compliant_mode_2_batch_streams() {
     let report = sending.await.unwrap();
     assert!(report.arrived(), "{report:?}");
     acceptor.close().await;
+}
+
+/// Regression test (Finding 1 & 2): 100 files in a single `x-small-batch`
+/// where 1 item is unsavable (`.peerdrop-partial/unsavable.txt` fails commit
+/// with `NotSaved`). Must save all other 99 files and complete fast with zero
+/// 60 s stall and no manual resending.
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_of_100_with_1_unsavable_commit_saves_99_without_stalling() {
+    let receiver = batching(true).await;
+    let sender = Node::start(NodeOptions {
+        small_batch: true,
+        ..NodeOptions::default()
+    })
+    .await
+    .unwrap();
+    let link = receiver.link(Mode::Push, None).await;
+
+    let mut outgoing = Vec::with_capacity(100);
+    let mut want_saved: HashMap<String, Vec<u8>> = HashMap::new();
+    for i in 0..100usize {
+        let data = format!("batch-item-{i:03}-payload").into_bytes();
+        let path = if i == 37 {
+            ".peerdrop-partial/unsavable.txt".to_owned()
+        } else {
+            let name = format!("ok/f{i:03}.txt");
+            want_saved.insert(name.clone(), data.clone());
+            name
+        };
+        outgoing.push(file_outgoing(i, &path, data));
+    }
+
+    let start = Instant::now();
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    assert!(session.negotiated().has(X_SMALL_BATCH));
+    let report = tokio::time::timeout(
+        Duration::from_secs(10),
+        session.send(outgoing, None, SendOptions::default()),
+    )
+    .await
+    .expect("batch with 1 unsavable file must not stall")
+    .unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        start.elapsed()
+    );
+
+    let mut saved_count = 0usize;
+    let mut bad = None;
+    for sent in &report.items {
+        if sent.id == "0037" {
+            bad = Some(sent.end);
+        } else {
+            assert_eq!(sent.end, SendEnd::Saved, "{sent:?}");
+            saved_count += 1;
+        }
+    }
+    assert_eq!(saved_count, 99);
+    assert_eq!(bad, Some(SendEnd::Failed(FailReason::NotSaved)));
+
+    let got: HashMap<String, Vec<u8>> = receiver.files().into_iter().collect();
+    assert_eq!(got, want_saved);
+    assert!(partials(&receiver.home().join("inbox")).is_empty());
+    sender.close().await;
+}
+
+/// Regression test (Finding 1 & 2): 100 files in a single `x-small-batch`
+/// where `Destination::open` fails for 1 item (`NotSaved`) and
+/// `ItemWriter::write` fails mid-record for another item (`StorageFull`).
+/// The receiver must drain both items' bounded unread bytes and save all 98
+/// other files cleanly with zero stall.
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_of_100_with_open_and_write_storage_errors_drains_and_saves_98() {
+    struct FailWriteWriter(FailReason);
+    impl ItemWriter for FailWriteWriter {
+        fn write(&mut self, _bytes: Bytes) -> BoxFuture<Result<(), FailReason>> {
+            let reason = self.0;
+            Box::pin(async move { Err(reason) })
+        }
+        fn commit(self: Box<Self>, _intent: Intent) -> BoxFuture<ItemResult> {
+            Box::pin(async { ItemResult::failed("", FailReason::NotSaved) })
+        }
+        fn keep(self: Box<Self>) -> BoxFuture<()> {
+            Box::pin(async {})
+        }
+        fn discard(self: Box<Self>) -> BoxFuture<()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct FaultyDest {
+        inner: Box<dyn Destination>,
+        fail_open: &'static str,
+        fail_write: &'static str,
+    }
+    impl Destination for FaultyDest {
+        fn prepare(&self, items: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+            self.inner.prepare(items)
+        }
+        fn partial(&self, item: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+            self.inner.partial(item)
+        }
+        fn open(
+            &self,
+            item: &Item,
+            offset: u64,
+        ) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+            if item.id == self.fail_open {
+                return Box::pin(async { Err(FailReason::NotSaved) });
+            }
+            if item.id == self.fail_write {
+                return Box::pin(async {
+                    let w: Box<dyn ItemWriter> = Box::new(FailWriteWriter(FailReason::StorageFull));
+                    Ok(w)
+                });
+            }
+            self.inner.open(item, offset)
+        }
+        fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+            self.inner.dir(item)
+        }
+        fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+            self.inner.text(item)
+        }
+        fn discard_partials(&self) -> BoxFuture<()> {
+            self.inner.discard_partials()
+        }
+    }
+
+    struct FaultyHost {
+        state: Arc<State>,
+        inbox: PathBuf,
+    }
+    impl Host for FaultyHost {
+        fn state(&self) -> &Arc<State> {
+            &self.state
+        }
+        fn profile(&self, _: &str, _: bool) -> Option<Profile> {
+            Some(Profile {
+                app: "test".into(),
+                device_name: "faulty".into(),
+                ..Profile::default()
+            })
+        }
+        fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>> {
+            let folder = Folder::open(&self.inbox, FolderOptions::default()).unwrap();
+            let dest = Box::new(FaultyDest {
+                inner: Box::new(folder.delivery(&offer.peer, &offer.delivery_id)),
+                fail_open: "0020",
+                fail_write: "0060",
+            });
+            Box::pin(async move { Ok(Accepted::new(dest, peerdrop::Cancel::never())) })
+        }
+        fn received(&self, _: ReceiveReport) {}
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let inbox = home.path().join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
+    let state = Arc::new(State::new(Files::open(home.path()).unwrap()));
+    let receiver_node = Node::start(NodeOptions {
+        small_batch: true,
+        ..NodeOptions::default()
+    })
+    .await
+    .unwrap();
+    let link = receiver_node.link(Mode::Push, None).await;
+    let host = Arc::new(FaultyHost {
+        state,
+        inbox: inbox.clone(),
+    });
+    let serve = tokio::spawn({
+        let n = receiver_node.clone();
+        async move {
+            let _ = n.serve(host).await;
+        }
+    });
+
+    let sender = Node::start(NodeOptions {
+        small_batch: true,
+        ..NodeOptions::default()
+    })
+    .await
+    .unwrap();
+    let mut outgoing = Vec::with_capacity(100);
+    let mut want_saved: HashMap<String, Vec<u8>> = HashMap::new();
+    for i in 0..100usize {
+        // 8 KiB each so draining unread body bytes is exercised thoroughly.
+        let mut data = vec![(i as u8).wrapping_mul(31); 8 * 1024];
+        data[0] = i as u8;
+        let path = format!("f{i:03}.bin");
+        if i != 20 && i != 60 {
+            want_saved.insert(path.clone(), data.clone());
+        }
+        outgoing.push(file_outgoing(i, &path, data));
+    }
+
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    assert!(session.negotiated().has(X_SMALL_BATCH));
+    let report = tokio::time::timeout(
+        Duration::from_secs(10),
+        session.send(outgoing, None, SendOptions::default()),
+    )
+    .await
+    .expect("batch with open/write storage errors must not stall")
+    .unwrap();
+
+    for sent in &report.items {
+        match sent.id.as_str() {
+            "0020" => assert_eq!(sent.end, SendEnd::Failed(FailReason::NotSaved)),
+            "0060" => assert_eq!(sent.end, SendEnd::Failed(FailReason::StorageFull)),
+            _ => assert_eq!(sent.end, SendEnd::Saved, "{sent:?}"),
+        }
+    }
+    for (name, data) in &want_saved {
+        assert_eq!(std::fs::read(inbox.join(name)).unwrap(), *data);
+    }
+    assert!(!inbox.join("f020.bin").exists());
+    assert!(!inbox.join("f060.bin").exists());
+    assert!(partials(&inbox).is_empty());
+
+    sender.close().await;
+    receiver_node.close().await;
+    let _ = serve.await;
+}
+
+/// Regression test (Finding 1 & 2): 100 files in a single `x-small-batch`
+/// stream where 1 item is cancelled (or paused) while its record is already in
+/// flight on the batch stream. The receiver drains that record and saves all
+/// other 99 files cleanly with zero stall and zero dropped earlier files.
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_of_100_with_1_stopped_in_flight_saves_99_without_stalling() {
+    for is_pause in [false, true] {
+        let receiver = batching(true).await;
+        let mut raw = Raw::dial(&receiver, &[X_SMALL_BATCH, PAUSE]).await;
+        let transfer = if is_pause {
+            "t-100-pause"
+        } else {
+            "t-100-cancel"
+        };
+
+        let mut offer_items = Vec::with_capacity(100);
+        let mut want_saved: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut payload = DataHeader {
+            mode: DataMode::SmallBatch,
+            zstd: false,
+            transfer_id: transfer.into(),
+            item_id: "batch-0".into(),
+            offset: 0,
+            body_len: None,
+        }
+        .encode();
+        for i in 0..100usize {
+            let id = format!("{i:04}");
+            let path = format!("item{i:03}.bin");
+            let data = vec![(i as u8).wrapping_mul(17); 2048];
+            offer_items.push(
+                serde_json::from_value(serde_json::json!({
+                    "id": id,
+                    "kind": "file",
+                    "path": path,
+                    "size": data.len(),
+                }))
+                .unwrap(),
+            );
+            payload.extend_from_slice(&encode_record(&id, &data, None));
+            if i != 50 {
+                want_saved.insert(path, data);
+            }
+        }
+        payload.extend_from_slice(&SENTINEL);
+
+        raw.offer_and_accept(transfer, offer_items).await;
+        if is_pause {
+            let pause: v2::Pause = serde_json::from_value(serde_json::json!({
+                "transfer_id": transfer,
+                "item_ids": ["0050"],
+                "reason": "user_paused",
+            }))
+            .unwrap();
+            raw.say(&Message::Pause(pause)).await;
+        } else {
+            let mut cancel = v2::Cancel::new(transfer, CancelReason::UserCancelled);
+            cancel.item_ids = Some(vec!["0050".into()]);
+            raw.say(&Message::Cancel(cancel)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // Send the full 100-item batch stream INCLUDING the already-stopped
+        // item 0050 (simulating a record already in flight when stop arrived).
+        raw.send_uni(&payload).await;
+
+        let complete = tokio::time::timeout(Duration::from_secs(10), raw.complete())
+            .await
+            .expect("100-item batch with 1 stopped item must not stall");
+        let results = results_map(&complete);
+        let expected_stop = if is_pause { "paused" } else { "cancelled" };
+        for i in 0..100usize {
+            let id = format!("{i:04}");
+            let want = if i == 50 { expected_stop } else { "saved" };
+            assert_eq!(
+                results.get(&id).map(String::as_str),
+                Some(want),
+                "item {id}"
+            );
+        }
+        let got: HashMap<String, Vec<u8>> = receiver.files().into_iter().collect();
+        assert_eq!(got, want_saved);
+        assert!(partials(&receiver.home().join("inbox")).is_empty());
+    }
+}
+
+/// Regression test (Finding 1 & 2): 1 of 40 files cancelled mid-stream while
+/// the Rust sender is sending a `mode = 2` batch stream. The sender must NOT
+/// reset the batch stream (which would drop earlier files still in QUIC
+/// buffers), and the remaining 39 files must all arrive saved cleanly.
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_1_of_40_files_mid_batch_saves_remaining_39_cleanly() {
+    let receiver = batching(true).await;
+    let sender = Node::start(NodeOptions {
+        small_batch: true,
+        ..NodeOptions::default()
+    })
+    .await
+    .unwrap();
+    let link = receiver.link(Mode::Push, None).await;
+
+    let reached_15 = Arc::new(Notify::new());
+    let release_15 = Arc::new(Notify::new());
+    let mut outgoing = Vec::with_capacity(40);
+    let mut want_saved: HashMap<String, Vec<u8>> = HashMap::new();
+    for i in 0..40usize {
+        let name = format!("f{i:02}.bin");
+        let data = vec![(i as u8).wrapping_add(1); 16 * 1024];
+        if i != 15 {
+            want_saved.insert(name.clone(), data.clone());
+        }
+        let item = Item {
+            id: format!("{i:04}"),
+            kind: ItemKind::File,
+            path: Some(name),
+            size: Some(data.len() as u64),
+            ..Item::default()
+        };
+        let source = if i == 15 {
+            let reached = reached_15.clone();
+            let release = release_15.clone();
+            Source::new(move || {
+                let reached = reached.clone();
+                let release = release.clone();
+                let data = data.clone();
+                Box::pin(async move {
+                    reached.notify_one();
+                    release.notified().await;
+                    let reader: SourceReader = Box::pin(std::io::Cursor::new(data));
+                    Ok(reader)
+                })
+            })
+        } else {
+            Source::new(move || {
+                let reader: SourceReader = Box::pin(std::io::Cursor::new(data.clone()));
+                Box::pin(async { Ok(reader) })
+            })
+        };
+        outgoing.push(Outgoing {
+            item,
+            source: Some(source),
+        });
+    }
+
+    let canceller = Canceller::default();
+    let cancel_task = tokio::spawn({
+        let canceller = canceller.clone();
+        let reached = reached_15.clone();
+        let release = release_15.clone();
+        async move {
+            reached.notified().await;
+            canceller.cancel_items(vec!["0015".into()]);
+            release.notify_one();
+        }
+    });
+
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    assert!(session.negotiated().has(X_SMALL_BATCH));
+    let report = tokio::time::timeout(
+        Duration::from_secs(10),
+        session.send(
+            outgoing,
+            None,
+            SendOptions {
+                cancel: canceller.token(),
+                ..SendOptions::default()
+            },
+        ),
+    )
+    .await
+    .expect("mid-batch cancel of 1 of 40 files must not stall")
+    .unwrap();
+    cancel_task.await.unwrap();
+
+    for sent in &report.items {
+        if sent.id == "0015" {
+            assert_eq!(sent.end, SendEnd::Cancelled, "{sent:?}");
+        } else {
+            assert_eq!(sent.end, SendEnd::Saved, "{sent:?}");
+        }
+    }
+    let got: HashMap<String, Vec<u8>> = receiver.files().into_iter().collect();
+    assert_eq!(got, want_saved);
+    assert!(partials(&receiver.home().join("inbox")).is_empty());
+    sender.close().await;
 }

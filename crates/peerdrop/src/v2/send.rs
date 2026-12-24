@@ -129,20 +129,6 @@ fn frame_offer_into(
     Ok(())
 }
 
-/// Counts serialized bytes without allocating.
-struct CountWriter(usize);
-
-impl std::io::Write for CountWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 += bytes.len();
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// Whether the worst-case single-frame `complete` reply for `offer` fits inside
 /// `frames.list`, measured without allocating a fake result vector.
 fn reply_fits(offer: &Offer, frames: FrameLimits) -> bool {
@@ -182,7 +168,7 @@ fn reply_fits(offer: &Offer, frames: FrameLimits) -> bool {
         Complete(WorstComplete<'a>),
     }
 
-    let mut count = CountWriter(0);
+    let mut count = super::manifest::Length(0);
     let msg = BorrowedComplete::Complete(WorstComplete {
         transfer_id: &offer.transfer_id,
         items: WorstItems(&offer.items),
@@ -1205,7 +1191,7 @@ async fn send_file(
         let mut start = start;
         let mut pack = None;
         if let (Ok(source), Some(len), true) = (&mut start, body_len, way.packs)
-            && len >= MIN_PACK
+            && len >= super::packed::MIN_PACK as u64
             && super::packed::sample_name(&item.path)
         {
             let mut sample_buf = bytes::BytesMut::new();
@@ -1355,9 +1341,9 @@ async fn send_batch(
     let mut stream = Unfinished(None);
     let mut body = bytes::BytesMut::new();
     let mut record = bytes::BytesMut::new();
-    let mut suffix = 0usize;
     for (item, source) in items {
         if way.stop.halt().is_some() {
+            stream = Unfinished(None);
             break;
         }
         if way.stop.halt_of(&item.id).is_some() {
@@ -1381,6 +1367,10 @@ async fn send_batch(
             Ok(()) => {}
             Err(None) => {
                 way.board.ended(&item.id);
+                if way.stop.halt().is_some() {
+                    stream = Unfinished(None);
+                    break;
+                }
                 continue;
             }
             Err(Some(_)) => {
@@ -1409,54 +1399,47 @@ async fn send_batch(
                 outcomes.push((item.id, false));
                 break;
             };
-            let id = if suffix == 0 {
-                batch_id.to_owned()
-            } else {
-                format!("{batch_id}-{suffix}")
-            };
             let header = DataHeader {
                 mode: Mode::SmallBatch,
                 zstd: false,
                 transfer_id: transfer_id.to_owned(),
-                item_id: id,
+                item_id: batch_id.to_owned(),
                 offset: 0,
                 body_len: None,
             };
             let encoded = header.encode();
             let wrote_hdr = tokio::select! {
                 biased;
-                () = way.stop.halted(&item.id) => Err(true),
+                () = way.stop.halted_all() => Err(true),
                 res = out.write_all(&encoded) => res.map_err(|_| false),
             };
             if let Err(stopped) = wrote_hdr {
                 let _ = out.reset(Close::Done.into());
                 way.board.ended(&item.id);
-                if stopped && way.stop.halt().is_none() {
-                    suffix += 1;
-                    continue;
+                if !stopped {
+                    outcomes.push((item.id, false));
                 }
-                outcomes.push((item.id, false));
                 break;
             }
             stream.0 = Some(out);
         }
         let out = stream.0.as_mut().expect("batch stream opened above");
         let chunk = record.split().freeze();
+        // On a per-item pause/cancel, finish writing this bounded record
+        // (<= 256 KiB + header/trailer) so the batch stream stays framed and
+        // earlier/later unstopped files are never lost (§11.9 rule 7).
+        // Only a whole-transfer stop resets the batch stream.
         let wrote = tokio::select! {
             biased;
-            () = way.stop.halted(&item.id) => Err(true),
+            () = way.stop.halted_all() => Err(true),
             res = way.meter.write_as(out, chunk, size) => res.map_err(|_| false),
         };
         way.board.ended(&item.id);
         match wrote {
             Ok(()) => outcomes.push((item.id, true)),
             Err(true) => {
-                // Mid-record stop breaks framing on this batch stream.
                 stream = Unfinished(None);
-                if way.stop.halt().is_some() {
-                    break;
-                }
-                suffix += 1;
+                break;
             }
             Err(false) => {
                 stream = Unfinished(None);
@@ -1471,9 +1454,6 @@ async fn send_batch(
     }
     outcomes
 }
-
-/// Smaller files skip zstd probing and framing overhead.
-const MIN_PACK: u64 = 4 * 1024;
 
 /// Runs the zstd compression probe and encoder setup off Tokio's async worker
 /// threads so heavy CPU work does not stall QUIC ACKs.
@@ -1516,31 +1496,6 @@ async fn hash_and_pack_bytes(
         hasher.update(&bytes);
         let packed = pack.push(&bytes).map_err(|_| NotSent)?;
         Ok((pack, hasher, packed.into()))
-    }
-}
-
-async fn hash_and_pack_buf(
-    mut pack: Pack,
-    mut hasher: blake3::Hasher,
-    mut buf: bytes::BytesMut,
-) -> Result<(Pack, blake3::Hasher, Bytes, bytes::BytesMut), NotSent> {
-    #[cfg(not(target_family = "wasm"))]
-    {
-        tokio::task::spawn_blocking(move || {
-            hasher.update(&buf);
-            let packed = pack.push(&buf).map_err(|_| NotSent)?;
-            buf.clear();
-            Ok((pack, hasher, packed.into(), buf))
-        })
-        .await
-        .map_err(|_| NotSent)?
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        hasher.update(&buf);
-        let packed = pack.push(&buf).map_err(|_| NotSent)?;
-        buf.clear();
-        Ok((pack, hasher, packed.into(), buf))
     }
 }
 
@@ -1645,18 +1600,8 @@ impl BodyPrep {
         if self.size.is_some_and(|size| self.sent > size) {
             return Err(NotSent);
         }
-        if let Some(pack) = self.pack.take() {
-            let hasher = self.hasher.take().ok_or(NotSent)?;
-            let buf = std::mem::take(&mut self.buf);
-            let (pack, hasher, wire, buf) = hash_and_pack_buf(pack, hasher, buf).await?;
-            self.pack = Some(pack);
-            self.hasher = Some(hasher);
-            self.buf = buf;
-            return Ok(Some((wire, len)));
-        }
-        self.hasher.as_mut().ok_or(NotSent)?.update(&self.buf);
-        let wire = self.buf.split().freeze();
-        Ok(Some((wire, len)))
+        let bytes = self.buf.split().freeze();
+        self.encode_bytes(bytes, len).await
     }
 
     async fn encode_bytes(
@@ -1895,7 +1840,7 @@ async fn body_prep_small_file_single_pass_growth_and_off_thread_zstd() {
     assert!(prep.next(Some(Bytes::new())).await.is_err());
 
     // 3. Tiny files skip zstd probing; larger compressible files pack off-thread.
-    let tiny = Bytes::from(vec![b'a'; (MIN_PACK as usize) - 1]);
+    let tiny = Bytes::from(vec![b'a'; super::packed::MIN_PACK - 1]);
     assert!(
         probe_pack("tiny.txt", tiny.clone(), tiny.len() as u64)
             .await

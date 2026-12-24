@@ -48,14 +48,6 @@ const PIPE: &str = ".pipe";
 const PIPE_FOR: Duration = Duration::from_secs(60 * 60);
 /// How much room a file of unknown length takes at a time.
 const STEP: u64 = 8 << 20;
-/// Maximum hash pairs buffered in memory before spilling to `.tree`
-/// (1,024 pairs = 64 KiB, covering up to 16 MiB of file data).
-const OUTBOARD_BUF_PAIRS: usize = 1024;
-/// Files up to this size buffer `.tree` pairs in memory so completed transfers
-/// never create, write, or delete a `.tree` file on disk. Larger files write
-/// `.tree` eagerly so a hard kill mid-transfer still leaves the outboard on
-/// disk for Bao range recovery.
-const OUTBOARD_BUF_MAX_FILE: u64 = 16 << 20;
 
 /// A folder to receive into.
 #[derive(Debug, Clone)]
@@ -942,10 +934,6 @@ impl Destination for FolderDelivery {
                 file.sparse(true);
                 let has_outboard = outboard.is_some();
                 let pairs = outboard.as_ref().map_or(0, here);
-                let outboard = match outboard {
-                    Some(file) => Outboard::File(file),
-                    None => Outboard::Buffered(Vec::new()),
-                };
                 let held = Held {
                     file: item.size.unwrap_or(0).saturating_sub(disk),
                     pairs: outboard_room(&item).saturating_sub(pairs),
@@ -1107,21 +1095,10 @@ impl ItemWriter for Writer {
 /// An unfinished file that is written in any order, and its outboard.
 struct Parts(Arc<PartsOf>);
 
-enum Outboard {
-    /// Pairs buffered in memory until flushed to `.tree`, or discarded on
-    /// commit/discard without touching the disk.
-    Buffered(Vec<Pair>),
-    /// Open `.tree` file on disk.
-    File(Unpublished),
-    /// Committed or discarded: `Drop` must not flush anything.
-    Done,
-}
-
 struct PartsOf {
     file: Unpublished,
-    /// Buffered in memory for small/medium files, spilled to `.tree` when
-    /// needed or on non-committed drop.
-    outboard: Mutex<Outboard>,
+    /// Made with the first pair.
+    outboard: Mutex<Option<Unpublished>>,
     held: Mutex<Held>,
     item: Item,
     delivery: Arc<Delivery>,
@@ -1177,29 +1154,24 @@ impl PartsOf {
         self.delivery.room.give_back(held.file + held.pairs);
     }
 
-    fn write_outboard_locked(&self, outboard: &mut Outboard, pairs: &[Pair]) -> io::Result<()> {
-        if pairs.is_empty() {
-            return Ok(());
-        }
+    fn write_pairs(&self, pairs: &[Pair]) -> io::Result<()> {
         let bytes: u64 = pairs.iter().map(|(_, pair)| pair.len() as u64).sum();
         let room = &self.delivery.room;
         // Without a digest nobody needs the outboard yet, and `prepare` did
         // not count it. The file goes first.
         let extra = outboard_room(&self.item) == 0;
-        if extra && !room.take(bytes) {
+        if pairs.is_empty() || extra && !room.take(bytes) {
             return Ok(());
         }
+        let mut outboard = lock(&self.outboard);
         let mut write = || -> io::Result<()> {
-            if !matches!(outboard, Outboard::File(_)) {
-                let file = {
-                    let _folders = lock(&FOLDERS);
-                    let partials = self.delivery.partials(true)?;
-                    partials.write(&outboard_name(&self.item), true)?
-                };
-                *outboard = Outboard::File(file);
+            if outboard.is_none() {
+                let _folders = lock(&FOLDERS);
+                let partials = self.delivery.partials(true)?;
+                *outboard = Some(partials.write(&outboard_name(&self.item), true)?);
             }
-            if let Outboard::File(file) = outboard {
-                write_pairs(&file.file, 0, pairs)?;
+            if let Some(outboard) = &*outboard {
+                write_pairs(&outboard.file, 0, pairs)?;
             }
             Ok(())
         };
@@ -1216,61 +1188,9 @@ impl PartsOf {
         Ok(())
     }
 
-    fn write_pairs(&self, pairs: &[Pair]) -> io::Result<()> {
-        if pairs.is_empty() {
-            return Ok(());
-        }
-        let mut outboard = lock(&self.outboard);
-        match &mut *outboard {
-            Outboard::Buffered(buf) => {
-                let eager = self
-                    .item
-                    .size
-                    .is_none_or(|size| size > OUTBOARD_BUF_MAX_FILE);
-                if !eager && buf.len() + pairs.len() <= OUTBOARD_BUF_PAIRS {
-                    buf.extend_from_slice(pairs);
-                    return Ok(());
-                }
-                let mut pending = std::mem::take(buf);
-                pending.extend_from_slice(pairs);
-                self.write_outboard_locked(&mut outboard, &pending)
-            }
-            Outboard::File(_) => self.write_outboard_locked(&mut outboard, pairs),
-            Outboard::Done => Ok(()),
-        }
-    }
-
-    fn read_outboard(&self, at: u64, len: usize) -> io::Result<Bytes> {
-        let mut outboard = lock(&self.outboard);
-        if let Outboard::Buffered(buf) = &mut *outboard {
-            if buf.is_empty() {
-                return Ok(Bytes::new());
-            }
-            let pending = std::mem::take(buf);
-            self.write_outboard_locked(&mut outboard, &pending)?;
-        }
-        match &*outboard {
-            Outboard::File(file) => read_at(&file.file, at, len),
-            Outboard::Buffered(_) | Outboard::Done => Ok(Bytes::new()),
-        }
-    }
-
     fn clean(&self) {
-        let previous = std::mem::replace(&mut *lock(&self.outboard), Outboard::Done);
-        if let Outboard::File(outboard) = previous {
+        if let Some(outboard) = lock(&self.outboard).take() {
             let _ = outboard.remove();
-        }
-    }
-}
-
-impl Drop for PartsOf {
-    fn drop(&mut self) {
-        let mut outboard = lock(&self.outboard);
-        if let Outboard::Buffered(buf) = &mut *outboard
-            && !buf.is_empty()
-        {
-            let pending = std::mem::take(buf);
-            let _ = self.write_outboard_locked(&mut outboard, &pending);
         }
     }
 }
@@ -1280,7 +1200,10 @@ impl PartReader for Parts {
         let this = self.0.clone();
         Box::pin(blocking(move || match from {
             Stored::File => read_at(&this.file.file, at, len),
-            Stored::Outboard => this.read_outboard(at, len),
+            Stored::Outboard => match &*lock(&this.outboard) {
+                Some(outboard) => read_at(&outboard.file, at, len),
+                None => Ok(Bytes::new()),
+            },
         }))
     }
 }
@@ -1735,7 +1658,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sequential_parts_skip_on_disk_and_buffer_outboard_until_needed() {
+    async fn sequential_parts_skip_on_disk_and_sparse_writes_fall_back() {
         let size = GROUP * 4;
         let (_dir, folder, free) = changing(size * 2);
         let to = folder.delivery("p", "seq");
@@ -1747,7 +1670,7 @@ mod tests {
         let pair: Pair = (0, [9u8; 64]);
         let pair2: Pair = (64, [8u8; 64]);
 
-        // Sequential writes from 0 skip on_disk and keep pairs buffered in RAM.
+        // Sequential writes from 0 skip on_disk and write pairs directly to .tree.
         opened
             .file
             .write(0, chunk.clone(), vec![pair])
@@ -1764,10 +1687,7 @@ mod tests {
             .join(PARTIALS)
             .join(&to.0.key)
             .join(outboard_name(&item));
-        assert!(
-            !tree_path.exists(),
-            "small completed file should not create .tree on disk"
-        );
+        assert!(tree_path.exists(), ".tree is written directly on disk");
         // Room was updated sequentially: 2 * GROUP written, 2 * GROUP still held.
         free.store(size * 2 - GROUP * 2, Ordering::Relaxed);
         assert!(fits(&folder, size * 2 - GROUP * 4).await);
@@ -1780,7 +1700,6 @@ mod tests {
             .unwrap();
         opened.file.write(GROUP * 3, chunk, vec![]).await.unwrap();
         assert_eq!(to.0.on_disk_calls.load(Ordering::Relaxed), 0);
-        assert!(!tree_path.exists());
 
         assert_eq!(
             opened.file.commit(Intent::default()).await.status,
@@ -1791,56 +1710,17 @@ mod tests {
             fs::read(folder.root().join("small.bin")).unwrap().len(),
             size as usize
         );
-    }
 
-    #[tokio::test]
-    async fn interrupted_parts_flushes_buffered_outboard_and_sparse_writes_use_on_disk() {
-        let size = GROUP * 4;
-        let (_dir, folder) = folder(size * 4, None);
-        let to = folder.delivery("p", "interrupted");
-        let item = file("1", "half.bin", Some(size));
-
-        // 1. Drop without committing: buffered pairs flush to `.tree`.
-        let opened = to.parts(&item, false).await.unwrap();
-        let pair: Pair = (0, [0xab; 64]);
-        opened
-            .file
-            .write(0, Bytes::from(vec![1u8; GROUP as usize]), vec![pair])
-            .await
-            .unwrap();
-        let tree_path = folder
-            .root()
-            .join(PARTIALS)
-            .join(&to.0.key)
-            .join(outboard_name(&item));
-        assert!(!tree_path.exists(), "still buffered while open");
-        assert_eq!(to.0.on_disk_calls.load(Ordering::Relaxed), 0);
-        drop(opened);
-        assert!(
-            tree_path.exists(),
-            "drop must flush buffered pairs to .tree"
-        );
-        assert_eq!(fs::read(&tree_path).unwrap(), [0xab; 64]);
-
-        // Reopening sees the flushed outboard and reads it back.
-        let reopened = to.parts(&item, true).await.unwrap();
-        assert!(reopened.outboard);
-        let read_back = reopened.file.read(Stored::Outboard, 0, 64).await.unwrap();
-        assert_eq!(&read_back[..], &[0xab; 64]);
-        reopened.file.discard().await;
-        assert!(!tree_path.exists());
-
-        // 2. Reading outboard while buffered flushes and returns the pairs;
-        //    an out-of-order write falls back to on_disk.
+        // Out-of-order writes fall back to on_disk and persist .tree across reopen.
         let sparse_item = file("2", "sparse.bin", Some(size));
         let opened = to.parts(&sparse_item, false).await.unwrap();
-        let pair2: Pair = (0, [0xcd; 64]);
+        let pair3: Pair = (0, [0xcd; 64]);
         opened
             .file
             .write(
                 GROUP * 2,
                 Bytes::from(vec![2u8; GROUP as usize]),
-                vec![pair2],
+                vec![pair3],
             )
             .await
             .unwrap();
@@ -1849,9 +1729,13 @@ mod tests {
             1,
             "out-of-order write must fall back to on_disk"
         );
-        let read_back = opened.file.read(Stored::Outboard, 0, 64).await.unwrap();
+        drop(opened);
+
+        let reopened = to.parts(&sparse_item, true).await.unwrap();
+        assert!(reopened.outboard);
+        let read_back = reopened.file.read(Stored::Outboard, 0, 64).await.unwrap();
         assert_eq!(&read_back[..], &[0xcd; 64]);
-        opened.file.discard().await;
+        reopened.file.discard().await;
     }
 
     #[tokio::test]

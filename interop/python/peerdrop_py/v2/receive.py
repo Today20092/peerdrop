@@ -618,6 +618,8 @@ class Serving:
         # The files that still wait for their stream, and the work on the others.
         proofs = {i["id"]: i for i in offer["items"] if i["id"] in prove}
         waiting = {id: i for id, i in (files | proofs).items() if id not in fetches}
+        stopped_batch: dict[str, int] = {}
+        in_batch: set[str] = set()
         jobs = {}
         # The sender hashes what is there of these first, and tells how far it is.
         hashes = {id: have for id, (have, _) in starts.items()}
@@ -640,7 +642,11 @@ class Serving:
                 fetches[id].halt()
             await end_jobs(stop.ids)
             for id in stop.ids & (files.keys() | prove.keys()):
-                waiting.pop(id, None)
+                item = waiting.pop(id, None)
+                if item is not None and id not in starts and id not in prove and batch.eligible(item):
+                    stopped_batch[id] = item["size"]
+                if id in in_batch:
+                    continue
                 if results.get(id, {}).get("status") not in (None, "paused"):
                     continue
                 if stop.halt == "pause":
@@ -690,7 +696,7 @@ class Serving:
                         self.negotiated.routes.payload_on,
                         (self.negotiated.routes, wishes) if can_pause else None,
                     ),
-                    "never": self._take_streams(inc, waiting, prove, fetches, jobs, board),
+                    "never": self._take_streams(inc, waiting, prove, fetches, jobs, board, stopped_batch, in_batch),
                     "silent": stalled(lambda: (self.moved, board.changes), lambda: self.told.total, patience),
                 }
                 works = {name: asyncio.create_task(work) for name, work in works.items()}
@@ -801,13 +807,13 @@ class Serving:
         board.ended(id)
         return work.result()
 
-    async def _take_streams(self, inc, waiting, prove, fetches, jobs, board):
+    async def _take_streams(self, inc, waiting, prove, fetches, jobs, board, stopped_batch, in_batch):
         """Hands each stream to the file it fits, and stops the others (§7.1)."""
         broken = asyncio.get_running_loop().create_future()
 
         async def run_batch(stream):
             try:
-                await self._take_batch(inc, waiting, prove, fetches, stream, board)
+                await self._take_batch(inc, waiting, prove, fetches, stream, board, stopped_batch, in_batch)
             except Malformed as e:
                 if self.negotiated.has("multi_transfer"):
                     self.conn.close(frames.PROTOCOL_ERROR, b"protocol error")
@@ -855,8 +861,11 @@ class Serving:
                 work = self._take(inc, item, header, stream, board)
             jobs[item["id"]] = [asyncio.create_task(work)]
 
-    async def _take_batch(self, inc, waiting, prove, fetches, stream, board):
+    async def _take_batch(self, inc, waiting, prove, fetches, stream, board, stopped_batch, in_batch):
         """Takes one mode 2 small-file batch stream (§11.9)."""
+
+        class _ItemStopped(Exception):
+            pass
 
         def claim(item_id: str, file_len: int) -> dict | None:
             if item_id in waiting:
@@ -872,7 +881,13 @@ class Serving:
                     inc.settle(item_id, "failed", "not_received")
                     return None
                 self.told.forget(item_id)
+                in_batch.add(item_id)
                 return item
+            if item_id in stopped_batch:
+                expected_size = stopped_batch.pop(item_id)
+                if file_len == expected_size:
+                    return {"_drain_id": item_id}
+                return None
             if item_id in fetches and not fetches[item_id].over:
                 fetches[item_id].halt()
                 fetches[item_id].over = True
@@ -880,37 +895,83 @@ class Serving:
             return None
 
         async def take(item: dict, file_len: int) -> bool:
+            remaining = file_len + 32
+
+            async def read_rec(n: int) -> bytes:
+                nonlocal remaining
+                data = await stream.read(n)
+                remaining -= len(data)
+                return data
+
+            async def drain_rest() -> bool:
+                try:
+                    ok = await batch.drain_bytes(read_rec, remaining)
+                except iroh.IrohError:
+                    return False
+                if ok:
+                    self.moved += 1
+                return ok
+
+            if "_drain_id" in item:
+                return await drain_rest()
+
             id = item["id"]
             partial = inc.partials[id]
+
+            def settle_stopped():
+                if self.stops.halt() is not None:
+                    return
+                halt_kind = self.stops.halt_by_name(id)
+                if halt_kind == "pause":
+                    inc.settle(id, "paused")
+                elif halt_kind == "cancel":
+                    inc.settle(id, "cancelled", dropped=True)
+
             try:
+                if self.stops.halt_of(id):
+                    raise _ItemStopped
                 shared.partials_in(inc.root)
                 inc.held[id] = file_len
                 with open(partial, "wb", buffering=0) as f:
                     save = self.peer._writer(f, inc, item)
 
                     def write(data: bytes):
+                        if self.stops.halt_of(id):
+                            raise _ItemStopped
                         save(data)
                         self.moved += 1
                         board.moved(id, f.tell())
 
-                    computed, trailer = await batch.read_record_body(stream.read, file_len, write)
+                    computed, trailer = await batch.read_record_body(read_rec, file_len, write)
                     if computed != trailer or item.get("blake3") not in (None, trailer.hex()):
                         raise ItemFailed("hash_mismatch")
                     await asyncio.to_thread(os.fsync, f.fileno())
+                    if self.stops.halt_of(id):
+                        raise _ItemStopped
                     rules.may_run(f.fileno(), item)
                 digest = computed.hex()
                 self.peer._move(partial, inc.root, inc.names[id], self.peer._intend(inc, id, digest))
                 inc.settle(id, "saved", digest=digest)
                 return True
+            except _ItemStopped:
+                with suppress(OSError):
+                    partial.unlink(missing_ok=True)
+                if self.stops.halt() is not None:
+                    return False
+                drained = await drain_rest()
+                settle_stopped()
+                return drained
             except ItemFailed as e:
                 with suppress(OSError):
                     partial.unlink(missing_ok=True)
                 inc.settle(id, "failed", e.reason)
-                return e.reason == "hash_mismatch"
+                return await drain_rest()
             except (EOFError, iroh.IrohError):
                 with suppress(OSError):
                     partial.unlink(missing_ok=True)
-                if self.conn.close_reason() is None:
+                if self.stops.halt_by_name(id):
+                    settle_stopped()
+                elif self.conn.close_reason() is None:
                     inc.settle(id, "failed", "not_received")
                 return False
             except OSError as e:
@@ -918,7 +979,9 @@ class Serving:
                     partial.unlink(missing_ok=True)
                 reason = "storage_full" if e.errno == errno.ENOSPC else "not_saved"
                 inc.settle(id, "failed", reason)
-                return False
+                return await drain_rest()
+            finally:
+                in_batch.discard(id)
 
         try:
             await batch.read_batch(stream.read, claim, take)

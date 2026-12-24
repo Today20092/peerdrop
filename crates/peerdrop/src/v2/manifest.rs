@@ -119,7 +119,7 @@ pub(crate) fn cut<T: Serialize>(items: &[T], limits: &Limits) -> Option<Vec<Rang
 }
 
 /// Counts what is written.
-struct Length(usize);
+pub(super) struct Length(pub(super) usize);
 
 impl std::io::Write for Length {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {

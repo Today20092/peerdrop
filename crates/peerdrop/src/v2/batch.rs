@@ -98,7 +98,12 @@ pub(crate) enum BatchNext {
 pub(crate) enum BatchBodyError {
     Truncated,
     HashMismatch,
-    Storage(FailReason),
+    /// Writing to storage failed; `drained` is `true` when the remaining bytes
+    /// of this record were discarded cleanly so the next record stays aligned.
+    Storage {
+        reason: FailReason,
+        drained: bool,
+    },
 }
 
 /// Stateful reader for a `mode = 2` batch stream after its `PDD2` header.
@@ -106,6 +111,8 @@ pub(crate) struct BatchReader {
     stream: RecvStream,
     buf: BytesMut,
     records: u64,
+    /// Unread bytes (`file_bytes + 32-byte trailer`) left in the current record.
+    record_left: u64,
 }
 
 impl BatchReader {
@@ -114,6 +121,7 @@ impl BatchReader {
             stream,
             buf: BytesMut::from(first),
             records: 0,
+            record_left: 0,
         }
     }
 
@@ -141,6 +149,7 @@ impl BatchReader {
     /// Reads the next record header (`iid_len | item_id | file_len`) or the
     /// `0x0000` end-of-batch sentinel + immediate EOF check.
     pub(crate) async fn next_header(&mut self) -> BatchNext {
+        debug_assert_eq!(self.record_left, 0);
         if !self.fill(2).await {
             return BatchNext::Truncated;
         }
@@ -186,11 +195,36 @@ impl BatchReader {
             raw_file_len[7],
         ]);
         self.records += 1;
+        self.record_left = file_len.saturating_add(TRAILER as u64);
         BatchNext::Record { item_id, file_len }
     }
 
+    /// Consumes and discards any unread bytes (`file_bytes + 32-byte trailer`)
+    /// remaining in the current record (§11.9 rules 3 & 5). Returns `false` on
+    /// premature EOF or stream error.
+    pub(crate) async fn drain_record(&mut self) -> bool {
+        while self.record_left > 0 {
+            if !self.buf.is_empty() {
+                let take = (self.record_left as usize).min(self.buf.len());
+                let _ = self.buf.split_to(take);
+                self.record_left -= take as u64;
+                continue;
+            }
+            let want = self.record_left.min(CHUNK as u64) as usize;
+            self.buf.reserve(want);
+            match self.stream.read_buf(&mut self.buf).await {
+                Ok(0) | Err(_) => return false,
+                Ok(_) => {}
+            }
+        }
+        true
+    }
+
     /// Streams `file_len` bytes into `writer` while hashing with BLAKE3, then
-    /// reads and verifies the 32-byte BLAKE3 trailer.
+    /// reads and verifies the 32-byte BLAKE3 trailer. On a storage write error,
+    /// drains the remaining bytes of this record so the next record stays
+    /// framed. Cancel-safe with respect to `drain_record()`: `self.record_left`
+    /// always equals the unread bytes left in this record.
     pub(crate) async fn read_body(
         &mut self,
         file_len: u64,
@@ -210,8 +244,12 @@ impl BatchReader {
             }
             let take = (left as usize).min(self.buf.len());
             let chunk = self.buf.split_to(take).freeze();
+            self.record_left -= take as u64;
             hasher.update(&chunk);
-            writer.write(chunk).await.map_err(BatchBodyError::Storage)?;
+            if let Err(reason) = writer.write(chunk).await {
+                let drained = self.drain_record().await;
+                return Err(BatchBodyError::Storage { reason, drained });
+            }
             on_bytes(take as u64);
             left -= take as u64;
         }
@@ -219,6 +257,7 @@ impl BatchReader {
             return Err(BatchBodyError::Truncated);
         }
         let trailer = self.buf.split_to(TRAILER);
+        self.record_left -= TRAILER as u64;
         let digest = hasher.finalize();
         if digest.as_bytes()[..] != trailer[..] {
             return Err(BatchBodyError::HashMismatch);
@@ -329,12 +368,21 @@ mod tests {
             let mut reader = BatchReader::new(stream, Bytes::new());
 
             let items = case["items"].as_array().unwrap();
-            let mut waiting: HashMap<String, &Value> = items
-                .iter()
-                .map(|i| (i["id"].as_str().unwrap().to_owned(), i))
-                .collect();
+            let mut waiting: HashMap<String, &Value> = HashMap::new();
+            let mut stopped: HashMap<String, u64> = HashMap::new();
             let mut results: HashMap<String, String> = HashMap::new();
             let mut saved: HashMap<String, Vec<u8>> = HashMap::new();
+            for item in items {
+                let id = item["id"].as_str().unwrap().to_owned();
+                if let Some(state) = item["stopped"].as_str() {
+                    results.insert(id.clone(), state.to_owned());
+                    if let Some(sz) = item["size"].as_u64() {
+                        stopped.insert(id, sz);
+                    }
+                } else {
+                    waiting.insert(id, item);
+                }
+            }
 
             let outcome = loop {
                 match reader.next_header().await {
@@ -348,6 +396,17 @@ mod tests {
                         break "protocol_error";
                     }
                     BatchNext::Record { item_id, file_len } => {
+                        if let Some(expected_size) = stopped.remove(&item_id) {
+                            if file_len != expected_size {
+                                reader.stop();
+                                break "stopped";
+                            }
+                            if !reader.drain_record().await {
+                                reader.stop();
+                                break "stopped";
+                            }
+                            continue;
+                        }
                         let Some(item_val) = waiting.remove(&item_id) else {
                             reader.stop();
                             break "stopped";
@@ -373,6 +432,14 @@ mod tests {
                             reader.stop();
                             break "stopped";
                         }
+                        if let Some(err) = item_val["save_error"].as_str() {
+                            results.insert(item_id, err.to_owned());
+                            if !reader.drain_record().await {
+                                reader.stop();
+                                break "stopped";
+                            }
+                            continue;
+                        }
                         let mut writer = MemWriter { buf: Vec::new() };
                         match reader.read_body(file_len, &mut writer, &|_| {}).await {
                             Ok(digest) => {
@@ -390,7 +457,21 @@ mod tests {
                             Err(BatchBodyError::HashMismatch) => {
                                 results.insert(item_id, "hash_mismatch".into());
                             }
-                            Err(BatchBodyError::Truncated | BatchBodyError::Storage(_)) => {
+                            Err(BatchBodyError::Storage { reason, drained }) => {
+                                results.insert(
+                                    item_id,
+                                    match reason {
+                                        FailReason::StorageFull => "storage_full",
+                                        _ => "not_saved",
+                                    }
+                                    .into(),
+                                );
+                                if !drained {
+                                    reader.stop();
+                                    break "stopped";
+                                }
+                            }
+                            Err(BatchBodyError::Truncated) => {
                                 results.insert(item_id, "not_received".into());
                                 reader.stop();
                                 break "stopped";

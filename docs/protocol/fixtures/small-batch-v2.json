@@ -209,6 +209,164 @@
    }
   },
   {
+   "name": "save error mid-batch is drained and keeps the others",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 6,
+     "save_error": "not_saved"
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001320000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "ok",
+   "expected": {
+    "1": "saved",
+    "2": "not_saved",
+    "3": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f",
+    "3": "776f726c6421"
+   }
+  },
+  {
+   "name": "cancelled item mid-batch is drained and keeps the others",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 6,
+     "stopped": "cancelled"
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001320000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "ok",
+   "expected": {
+    "1": "saved",
+    "2": "cancelled",
+    "3": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f",
+    "3": "776f726c6421"
+   }
+  },
+  {
+   "name": "paused item mid-batch is drained and keeps the others",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 6,
+     "stopped": "paused"
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001320000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "ok",
+   "expected": {
+    "1": "saved",
+    "2": "paused",
+    "3": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f",
+    "3": "776f726c6421"
+   }
+  },
+  {
+   "name": "duplicate stopped item stops the batch fail-closed",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 6,
+     "stopped": "cancelled"
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001320000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200001320000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "saved",
+    "2": "cancelled",
+    "3": "not_received"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "stopped item with wrong file_len stops the batch fail-closed",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 6,
+     "stopped": "cancelled"
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001320000000000000007776f726c6421218bafa24d36bc2aa6edc0d041e763cb59ebadb71b6e63ab4ac9314de95e9a0de70001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "saved",
+    "2": "cancelled",
+    "3": "not_received"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
    "name": "truncated mid-file keeps already-committed items",
    "items": [
     {

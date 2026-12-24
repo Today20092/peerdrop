@@ -2402,7 +2402,17 @@ def batch_record(iid, data, file_len=None, trailer=None):
     return lp(raw_id) + struct.pack(">Q", length) + data + digest
 
 
-def batch_item(iid, size, *, blake3_hex=None, accepted_offset=0, ranged=False, kind="file"):
+def batch_item(
+    iid,
+    size,
+    *,
+    blake3_hex=None,
+    accepted_offset=0,
+    ranged=False,
+    kind="file",
+    stopped=None,
+    save_error=None,
+):
     item = {"id": iid, "kind": kind, "size": size}
     if blake3_hex is not None:
         item["blake3"] = blake3_hex
@@ -2410,6 +2420,10 @@ def batch_item(iid, size, *, blake3_hex=None, accepted_offset=0, ranged=False, k
         item["accepted_offset"] = accepted_offset
     if ranged:
         item["ranged"] = True
+    if stopped is not None:
+        item["stopped"] = stopped
+    if save_error is not None:
+        item["save_error"] = save_error
     return item
 
 
@@ -2486,6 +2500,53 @@ FILES["small-batch-v2.json"] = {
             {"1": "hash_mismatch", "3": "saved"},
             "ok",
             {"3": b3},
+        ),
+        batch_case(
+            "save error mid-batch is drained and keeps the others",
+            [i1, batch_item("2", len(b3), save_error="not_saved"), i3],
+            r1 + batch_record("2", b3) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "not_saved", "3": "saved"},
+            "ok",
+            {"1": b1, "3": b3},
+        ),
+        batch_case(
+            "cancelled item mid-batch is drained and keeps the others",
+            [i1, batch_item("2", len(b3), stopped="cancelled"), i3],
+            r1 + batch_record("2", b3) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "cancelled", "3": "saved"},
+            "ok",
+            {"1": b1, "3": b3},
+        ),
+        batch_case(
+            "paused item mid-batch is drained and keeps the others",
+            [i1, batch_item("2", len(b3), stopped="paused"), i3],
+            r1 + batch_record("2", b3) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "paused", "3": "saved"},
+            "ok",
+            {"1": b1, "3": b3},
+        ),
+        batch_case(
+            "duplicate stopped item stops the batch fail-closed",
+            [i1, batch_item("2", len(b3), stopped="cancelled"), i3],
+            r1 + batch_record("2", b3) + batch_record("2", b3) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "cancelled", "3": "not_received"},
+            "stopped",
+            {"1": b1},
+        ),
+        batch_case(
+            "stopped item with wrong file_len stops the batch fail-closed",
+            [i1, batch_item("2", len(b3), stopped="cancelled"), i3],
+            r1
+            + lp(b"2")
+            + struct.pack(">Q", len(b3) + 1)
+            + b3
+            + b"!"
+            + blake3(b3 + b"!").digest()
+            + r3
+            + BATCH_SENTINEL,
+            {"1": "saved", "2": "cancelled", "3": "not_received"},
+            "stopped",
+            {"1": b1},
         ),
         batch_case(
             "truncated mid-file keeps already-committed items",

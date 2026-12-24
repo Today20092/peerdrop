@@ -172,6 +172,7 @@ mod packed {
     pub(crate) enum Unpack {}
     pub(crate) enum Pack {}
     pub(crate) const SAMPLE: usize = 0;
+    pub(crate) const MIN_PACK: usize = 0;
 
     pub(crate) fn sample_name(_: &str) -> bool {
         false

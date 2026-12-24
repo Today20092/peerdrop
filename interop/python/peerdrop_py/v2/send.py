@@ -596,15 +596,12 @@ class Sending:
                     chunk = [(i, w) for i, w in chunk if not self.stops.halt_of(i["id"])]
                     if not chunk:
                         continue
-                    ids = [i["id"] for i, _ in chunk]
                     job = asyncio.create_task(self._send_batch(batch_id, chunk))
-                    for id in ids:
-                        jobs.setdefault(id, set()).add(job)
+                    jobs.setdefault(None, set()).add(job)
                     await asyncio.wait({job})
-                    for id in ids:
-                        jobs[id].discard(job)
-                        if not jobs[id]:
-                            del jobs[id]
+                    jobs[None].discard(job)
+                    if not jobs[None]:
+                        del jobs[None]
                     continue
                 item, want = work_item
                 if self.stops.halt_of(id := item["id"]):
@@ -660,7 +657,12 @@ class Sending:
                     return
                 if who == "wish" and not await self._wish(deadline is not None):
                     return
-                await end_jobs([id for id in jobs if self.stops.halt_of(id)])
+                to_end = (
+                    list(jobs)
+                    if self.stops.halt()
+                    else [id for id in jobs if id is not None and self.stops.halt_of(id)]
+                )
+                await end_jobs(to_end)
                 if self.stops.halt() and not deadline:
                     deadline = time.monotonic() + frames.LAST_WORD
         finally:
@@ -752,6 +754,16 @@ class Sending:
         except iroh.IrohError:
             self.ranged[item["id"]] -= 1  # the receiver stopped it, or the connection is gone
 
+    async def _send_short_whole(self, item: dict):
+        """Sends a header-only mode 0 stream so the receiver settles a skipped/unreadable item (§7.6)."""
+        try:
+            short = await self.conn.open_uni()
+            header = Header(self.transfer, item["id"], 0, item.get("size"))
+            await short.write_all(header.encode())
+            await short.finish()
+        except iroh.IrohError:
+            pass
+
     async def _send_batch(self, batch_id: str, chunk: list[tuple[dict, dict]]):
         """Sends a batch of small whole files on one mode 2 data stream (§11.9)."""
         stream = None
@@ -765,12 +777,33 @@ class Sending:
 
         try:
             for item, _want in chunk:
-                if self.stops.halt_of(item["id"]) or self.skips.halt_of(item["id"]):
+                if self.stops.halt():
+                    if stream is not None:
+                        with suppress(iroh.IrohError):
+                            await stream.reset(frames.DONE)
+                        stream = None
+                    break
+                if self.stops.halt_of(item["id"]):
+                    continue
+                if self.skips.halt_of(item["id"]):
+                    await self._send_short_whole(item)
                     continue
                 try:
                     data = await asyncio.to_thread(read_small, item)
                 except OSError as e:
                     self.peer.report({"event": "not_sent", "path": item["path"], "what": str(e)})
+                    await self._send_short_whole(item)
+                    continue
+                if self.stops.halt():
+                    if stream is not None:
+                        with suppress(iroh.IrohError):
+                            await stream.reset(frames.DONE)
+                        stream = None
+                    break
+                if self.stops.halt_of(item["id"]):
+                    continue
+                if self.skips.halt_of(item["id"]):
+                    await self._send_short_whole(item)
                     continue
                 if stream is None:
                     stream = await self.conn.open_uni()

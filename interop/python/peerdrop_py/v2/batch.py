@@ -64,6 +64,17 @@ async def _read_up_to(read: Callable[[int], Awaitable[bytes]], n: int) -> bytes:
     return bytes(out)
 
 
+async def drain_bytes(read: Callable[[int], Awaitable[bytes]], count: int) -> bool:
+    """Consumes and discards exactly `count` bytes from `read`. Returns `False` on premature EOF."""
+    left = count
+    while left > 0:
+        data = await read(min(left, CHUNK))
+        if not data:
+            return False
+        left -= len(data)
+    return True
+
+
 async def read_record_body(
     read: Callable[[int], Awaitable[bytes]],
     file_len: int,
