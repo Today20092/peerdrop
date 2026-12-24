@@ -405,6 +405,9 @@ class Peer:
         # Whether files that shrink go packed with zstd over v2, to a peer that wants that too
         # (v2 §11.6). An experiment: only a person turns it on.
         self.compress = False
+        # Whether small files travel together on mode 2 batch streams over v2 (v2 §11.9). An
+        # experiment: off unless a person turns it on.
+        self.small_batch = False
         self.codes = Codes(store.home)
         self.trust = Trust(store.home)  # who is paired (v2 §11.3)
         self.contacts_only = False  # whether only they may offer without a token

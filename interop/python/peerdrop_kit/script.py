@@ -132,6 +132,7 @@ class Run:
         self.tokens = {}
         self.endpoints, self.connections = {}, {}
         self.offered = set()  # the peers that made an offer
+        self.pipelining = set()  # transfer_ids that already sent a later page (§6.5)
         self.times_asked, self.yes = 0, asyncio.Event()
         self.person = scenario["setup"].get("person", "yes")
         self.serving = self.work = None
@@ -541,9 +542,20 @@ class Run:
                     raise Mismatch("message", arg, f"the end: {await self.why_closed(on)}")
                 if arg.get("type") not in (None, "*", message["type"]):
                     raise Mismatch("message", arg, message)
+                if message["type"] == "offer" and message.get("page_index"):
+                    self.pipelining.add(message.get("transfer_id"))
                 await self.check(arg, message, on)
             case "closed" if arg is not True:
-                if message := await self.hear(on):
+                message = await self.hear(on)
+                while (
+                    arg == 1
+                    and message
+                    and message["type"] == "offer"
+                    and message.get("page_index")
+                    and message.get("transfer_id") in self.pipelining
+                ):
+                    message = await self.hear(on)
+                if message:
                     want = f"the end, with code {arg}, and no message before it"
                     raise Mismatch("the connection", want, message)
                 async with asyncio.timeout(PATIENCE):

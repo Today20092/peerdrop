@@ -14,7 +14,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import UNKNOWN_LENGTH, Declined, ItemFailed, Lost, Malformed
-from . import capability, frames, hello, meet, packed, pair, preview, route, share
+from . import batch, capability, frames, hello, meet, packed, pair, preview, route, share
 from . import token as proofs
 from .fetch import Fetch, outboard_of
 from .manifest import Intake, Invalid, answer
@@ -171,7 +171,11 @@ class Serving:
             raise Malformed("no hello")
         no_route = {"type": "decline", "reason": "route_policy"}
         # Without labels: who wants them sends a probe (§4.1).
-        ours = hello.ours(route_policy=self.peer.route_policy, compress=self.peer.compress)
+        ours = hello.ours(
+            route_policy=self.peer.route_policy,
+            compress=self.peer.compress,
+            small_batch=self.peer.small_batch,
+        )
         if self.peer.short_code:
             ours = meet.greeting(ours)
         if self.peer.pairing:
@@ -239,7 +243,7 @@ class Serving:
     async def single(self):
         """A session that carries one transfer, on control stream 0 (§4.2)."""
         over, first = await self.first()
-        seen, last, checks = set(), None, 0
+        seen, last, last_paged, checks = set(), None, None, 0
         while not over and len(seen) + checks < OFFERS:
             message, first = first or await self._heard(), None
             if not message:
@@ -251,15 +255,21 @@ class Serving:
             transfer = message.get("transfer_id")
             if message["type"] in ("cancel", "progress") and transfer == last:
                 continue  # late word on what was just declined (§6.2)
+            if message["type"] == "offer" and message.get("page_index") and transfer == last_paged:
+                continue  # pipelined page that crossed a decline (§6.5)
             if opens(message) in seen:
                 raise Malformed("an old one")
             seen.add(transfer)
             last = transfer
+            is_paged = message["type"] == "offer" and "manifest" in message
             over, reason = await self.operate(message)
             if reason:
+                last_paged = transfer if is_paged else None
                 self.peer.report({"event": "declined", "from": self.from_id, "reason": reason})
                 no = {"type": "decline", "transfer_id": transfer, "reason": reason}
                 await self.control.say(no)
+            else:
+                last_paged = None
 
     async def operate(self, message) -> tuple[bool, str | None]:
         """Runs the operation that `message` starts. Returns whether it ran to its end, and why it
@@ -541,7 +551,11 @@ class Serving:
 
     async def _refuse_streams(self):
         while True:
-            _, stream = await self.streams.next()
+            header, stream = await self.streams.next()
+            if header.mode == 2 and not self.negotiated.has(capability.X_SMALL_BATCH):
+                raise Malformed("a batch stream without x-small-batch")
+            if header.zstd and not self.negotiated.has(capability.X_COMPRESS_ZSTD):
+                raise Malformed("a packed stream without x-compress-zstd")
             await stop(stream)
 
     async def _receive(self, answering, take, first) -> str | None:
@@ -714,6 +728,10 @@ class Serving:
                 if stop.ids is None:
                     break
                 await halt(stop)
+            if who == "done" and (batches := [t for t in jobs.get(None, ()) if not t.done()]):
+                done_batches, _ = await asyncio.wait(batches, timeout=0.5)
+                for task in done_batches:
+                    task.result()
             if who == "no_route":
                 raise Lost  # what arrived stays (§5.2, step 3)
         finally:
@@ -785,10 +803,34 @@ class Serving:
 
     async def _take_streams(self, inc, waiting, prove, fetches, jobs, board):
         """Hands each stream to the file it fits, and stops the others (§7.1)."""
+        broken = asyncio.get_running_loop().create_future()
+
+        async def run_batch(stream):
+            try:
+                await self._take_batch(inc, waiting, prove, fetches, stream, board)
+            except Malformed as e:
+                if self.negotiated.has("multi_transfer"):
+                    self.conn.close(frames.PROTOCOL_ERROR, b"protocol error")
+                if not broken.done():
+                    broken.set_exception(e)
+                raise
+
         while True:
-            header, stream = await self.streams.next()
+            who, value = await race(next=self.streams.next(), broken=asyncio.shield(broken))
+            if who == "broken":
+                return
+            header, stream = value
             if header.zstd and not self.negotiated.has(capability.X_COMPRESS_ZSTD):
                 raise Malformed("a packed stream without x-compress-zstd")
+            if header.mode == 2:
+                if not self.negotiated.has(capability.X_SMALL_BATCH):
+                    raise Malformed("a batch stream without x-small-batch")
+                if header.transfer != inc.transfer:
+                    await stop(stream)
+                    continue
+                self.moved += 1
+                jobs.setdefault(None, []).append(asyncio.create_task(run_batch(stream)))
+                continue
             if header.transfer == inc.transfer and header.mode == 1:
                 fetch = fetches.get(header.item)
                 range_ = fetch and fetch.arrived(header)
@@ -812,6 +854,78 @@ class Serving:
             else:
                 work = self._take(inc, item, header, stream, board)
             jobs[item["id"]] = [asyncio.create_task(work)]
+
+    async def _take_batch(self, inc, waiting, prove, fetches, stream, board):
+        """Takes one mode 2 small-file batch stream (§11.9)."""
+
+        def claim(item_id: str, file_len: int) -> dict | None:
+            if item_id in waiting:
+                item = waiting[item_id]
+                ok = (
+                    batch.eligible(item)
+                    and item_id not in inc.starts
+                    and item_id not in prove
+                    and file_len == item["size"]
+                )
+                waiting.pop(item_id)
+                if not ok:
+                    inc.settle(item_id, "failed", "not_received")
+                    return None
+                self.told.forget(item_id)
+                return item
+            if item_id in fetches and not fetches[item_id].over:
+                fetches[item_id].halt()
+                fetches[item_id].over = True
+                inc.settle(item_id, "failed", "not_received")
+            return None
+
+        async def take(item: dict, file_len: int) -> bool:
+            id = item["id"]
+            partial = inc.partials[id]
+            try:
+                shared.partials_in(inc.root)
+                inc.held[id] = file_len
+                with open(partial, "wb", buffering=0) as f:
+                    save = self.peer._writer(f, inc, item)
+
+                    def write(data: bytes):
+                        save(data)
+                        self.moved += 1
+                        board.moved(id, f.tell())
+
+                    computed, trailer = await batch.read_record_body(stream.read, file_len, write)
+                    if computed != trailer or item.get("blake3") not in (None, trailer.hex()):
+                        raise ItemFailed("hash_mismatch")
+                    await asyncio.to_thread(os.fsync, f.fileno())
+                    rules.may_run(f.fileno(), item)
+                digest = computed.hex()
+                self.peer._move(partial, inc.root, inc.names[id], self.peer._intend(inc, id, digest))
+                inc.settle(id, "saved", digest=digest)
+                return True
+            except ItemFailed as e:
+                with suppress(OSError):
+                    partial.unlink(missing_ok=True)
+                inc.settle(id, "failed", e.reason)
+                return e.reason == "hash_mismatch"
+            except (EOFError, iroh.IrohError):
+                with suppress(OSError):
+                    partial.unlink(missing_ok=True)
+                if self.conn.close_reason() is None:
+                    inc.settle(id, "failed", "not_received")
+                return False
+            except OSError as e:
+                with suppress(OSError):
+                    partial.unlink(missing_ok=True)
+                reason = "storage_full" if e.errno == errno.ENOSPC else "not_saved"
+                inc.settle(id, "failed", reason)
+                return False
+
+        try:
+            await batch.read_batch(stream.read, claim, take)
+        except iroh.IrohError:
+            pass
+        finally:
+            await stop(stream)
 
     async def _ask_ranges(self, inc, fetch):
         if ranges := fetch.more():

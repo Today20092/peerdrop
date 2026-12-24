@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager, suppress
 from iroh import iroh_ffi as iroh
 
 from ..rules import Lost, Malformed
-from . import frames, preview
+from . import capability, frames, preview
 from .data import read_header
 from .session import Control, stop
 
@@ -29,7 +29,7 @@ async def connect(peer, link, about=None, takes=True) -> "Session":
     conn = await peer._connect(reachable, frames.ALPN)
     try:
         control = Control(await conn.open_bi())
-        ours = hello.ours(shared.ABOUT if about is None else about, peer.route_policy, peer.compress)
+        ours = hello.ours(shared.ABOUT if about is None else about, peer.route_policy, peer.compress, peer.small_batch)
         ours["capabilities"] += capability.metadata(peer.metadata)
         negotiated = await greet(conn, control, ours)
         negotiated.require("multi_transfer")
@@ -193,6 +193,10 @@ class Session:
             except Malformed as e:  # it could be for any of them
                 if not broken.done():
                     broken.set_exception(e)
+                return
+            if header.mode == 2 and not self.negotiated.has(capability.X_SMALL_BATCH):
+                if not broken.done():
+                    broken.set_exception(Malformed("a batch stream without x-small-batch"))
                 return
             if inbox := self._inboxes.get(header.transfer):
                 inbox.put((header, stream))

@@ -147,8 +147,8 @@ def test_every_section_with_a_must_has_a_rule():
     others = {"3", "4", "5", "6", "8", "9", "10", "12", "1", "1.1", "2"}
     sections = set(re.findall(r"^#+ ([\d.]+?)\.? ", SPEC, re.M)) - others
     covered = {r["section"][1:] for r in matrix.RULES}
-    # §11.1 to §11.4, §11.6 and §11.7 are outside v2.0: the rule of §11 is that they stay off.
-    assert covered == sections - {"11.1", "11.2", "11.3", "11.4", "11.6", "11.7"}
+    # §11.1 to §11.4, §11.6, §11.7 and §11.9 are outside v2.0: the rule of §11 is that they stay off.
+    assert covered == sections - {"11.1", "11.2", "11.3", "11.4", "11.6", "11.7", "11.9"}
 
 
 def test_every_check_shows_a_rule_and_every_pattern_finds_a_check():
