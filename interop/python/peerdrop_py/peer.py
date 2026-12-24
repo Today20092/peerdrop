@@ -22,6 +22,7 @@ from iroh import iroh_ffi as iroh
 from . import rules
 from .rules import Declined, ItemFailed, Lost, Malformed
 from .v2 import frames as v2
+from .v2 import route
 from .v2.code import Codes
 from .v2.session import race
 from .v2.trust import Trust
@@ -52,6 +53,18 @@ def _fast_write(self, value):
 
 
 iroh._UniffiRustBufferBuilder.write = _fast_write
+
+
+class PathWatch(iroh.PathEventCallback):
+    """Calls `found` for each local path, also one that is closed again at once."""
+
+    def __init__(self, found):
+        self.found = found
+
+    async def on_event(self, event):
+        address = getattr(event, "remote_addr", None)  # none when some events were missed
+        if address and route.kind(address, "://" not in address) == "lan_direct":
+            self.found()
 
 
 class AskPerson(Exception):
@@ -417,6 +430,7 @@ class Peer:
         self._stops = {}  # token id -> set when that token is revoked
         self._room_held = {}  # transfer -> its drive, and `held` of `Incoming`
         self._nearby = {}  # peer -> when it was last on a local path
+        self._local = weakref.WeakSet()  # the connections that had one, open or closed again
         self._uses_held = {}  # token id -> how many attempts rely on each reserved use
         self._bytes_held = {}
         self._manifests = asyncio.Semaphore(4)  # paged offers that may be read at once
@@ -506,12 +520,22 @@ class Peer:
             return False
         # iroh may move the next connection of a peer to another path at once, and looks for a
         # local one only every 5 s: so a local path counts for 6 s.
-        if time.monotonic() - self._nearby.get(peer, -LOCAL_PATH) < LOCAL_PATH:
+        if conn in self._local or time.monotonic() - self._nearby.get(peer, -LOCAL_PATH) < LOCAL_PATH:
             return True
         within = LOCAL_PATH if within is None else within
-        if near := await reached(conn, within, lambda path: path == "lan_direct"):
-            self._nearby[peer] = time.monotonic()
+        near = await reached(conn, within, lambda path: path == "lan_direct" or conn in self._local)
+        if near:
+            self._was_local(conn, peer)
         return near
+
+    def _was_local(self, conn, peer: str):
+        self._local.add(conn)
+        self._nearby[peer] = time.monotonic()
+
+    def _watch(self, conn, peer: str):
+        """Notes when `conn` has a local path. It has to run from the start: iroh may keep another
+        path, such as a VPN's, and close the local one within a millisecond (v2 §9.1)."""
+        return conn.watch_path_events(PathWatch(lambda: self._was_local(conn, peer)))
 
     async def connected(self, session, first):
         """Runs a v2 session that can carry several transfers (v2 §4.2) to its end. An app that
@@ -581,10 +605,11 @@ class Peer:
             task.add_done_callback(self.serving.discard)
 
     async def _serve_one(self, incoming):
-        conn = None
+        conn = watch = None
         try:
             async with asyncio.timeout(FIRST_MESSAGE):
                 conn = await (await incoming.accept()).connect()
+                watch = self._watch(conn, conn.remote_id().to_bytes().hex())
                 conn.set_max_concurrent_uni_streams(32)  # 4 for each of 8 transfers of v2
                 if conn.alpn() != v2.ALPN:
                     control = Control(await conn.accept_bi())
@@ -598,6 +623,8 @@ class Peer:
         finally:
             if conn:
                 conn.close(0, b"")
+            if watch:
+                await watch.stop()
 
     async def _answer(self, conn, peer, control):
         caps, challenge = None, None
