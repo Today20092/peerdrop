@@ -18,8 +18,12 @@ use crate::wire::{DeclineReason, DeliveryState, Item, ItemKind, ItemResult, Stat
 /// limited token's use is kept as long as the token (§3.4).
 const KEEP: usize = 500;
 const KEEP_MS: u64 = 30 * 24 * 60 * 60 * 1000;
-/// With more items than this, results are written at most once a second.
+/// With more items than this, results without a durable [`Intent`] are written
+/// at most once a second.
 const WRITE_EACH: usize = 200;
+/// Results already backed by a durable [`Intent`] in a multi-item delivery are
+/// batched up to this interval, and always flushed in [`Journal::finish`].
+const NOTE_BATCH: Duration = Duration::from_millis(250);
 /// How much a file of unknown length books ahead of what arrived.
 const STEP: u64 = 16 << 20;
 
@@ -316,14 +320,7 @@ impl Intents {
             (std::mem::take(&mut waiting.0), waiting.1)
         };
         let text = lines.join("\n");
-        let storage = self.state.storage();
-        let done = storage.append(&self.key, &text).or_else(|error| {
-            // The first ones make the value. Never over others.
-            match storage.load(&self.key)? {
-                None => storage.save(&self.key, &text),
-                Some(_) => Err(error),
-            }
-        });
+        let done = self.state.storage().append_or_create(&self.key, &text);
         match done {
             Ok(()) => *written = count,
             Err(_) => drop(lock(&self.waiting).0.splice(0..0, lines)),
@@ -388,12 +385,16 @@ pub(crate) struct Journal {
     pub(crate) record: Record,
     /// What is not on disk yet.
     unwritten: Vec<Noted>,
-    written: Instant,
+    /// Value of `record.answered` as of the last write to disk.
+    written_answered: bool,
+    /// When the last incremental [`write`](Self::write) happened, if any.
+    written: Option<Instant>,
 }
 
 impl Journal {
     fn new(state: &Arc<State>, key: &Key, record: Record) -> Self {
         let places = record.items.iter().filter_map(|kept| kept.place.clone());
+        let answered = record.answered;
         Self {
             state: state.clone(),
             key: key.clone(),
@@ -408,35 +409,39 @@ impl Journal {
             }),
             record,
             unwritten: Vec::new(),
-            written: Instant::now(),
+            written_answered: answered,
+            written: None,
         }
     }
 
     /// Remembers how an item ended. One that arrived keeps that end.
     pub(crate) fn note(&mut self, result: &ItemResult) -> Result<()> {
-        if !self.keep(result) {
+        let Some(has_intent) = self.keep(result) else {
+            return Ok(());
+        };
+        let recent = |every| self.written.is_some_and(|at| at.elapsed() < every);
+        if self.record.items.len() > WRITE_EACH && recent(Duration::from_secs(1)) {
             return Ok(());
         }
-        let recent = self.written.elapsed() < Duration::from_secs(1);
-        if self.record.items.len() > WRITE_EACH && recent {
+        if has_intent && self.record.items.len() > 1 && recent(NOTE_BATCH) {
             return Ok(());
         }
         self.write()
     }
 
-    /// [`note`](Self::note), and the next write brings it to the disk. Whether
-    /// there is something to write.
-    fn keep(&mut self, result: &ItemResult) -> bool {
-        let Some(kept) = self.record.kept_mut(&result.id) else {
-            return false;
-        };
+    /// [`note`](Self::note), and the next write brings it to the disk. Returns
+    /// `Some(has_intent)` when there is something to write, where `has_intent`
+    /// is whether a durable [`Intent`] already backs this item on disk.
+    fn keep(&mut self, result: &ItemResult) -> Option<bool> {
+        let kept = self.record.kept_mut(&result.id)?;
         if kept.result.as_ref().is_some_and(ItemResult::arrived) {
-            return false;
+            return None;
         }
         kept.result = Some(result.clone());
         kept.place = lock(&self.intents.now)
             .remove(&result.id)
             .filter(|_| result.arrived());
+        let has_intent = kept.place.is_some();
         self.unwritten.push(Noted {
             place: kept.place.clone(),
             id: result.id.clone(),
@@ -444,7 +449,7 @@ impl Journal {
             blake3: kept.blake3.clone(),
             dropped: kept.dropped,
         });
-        true
+        Some(has_intent)
     }
 
     /// [`note`](Self::note) for a file that arrived with this digest. A later
@@ -462,7 +467,10 @@ impl Journal {
         if let Some(kept) = self.record.kept_mut(id) {
             kept.dropped = true;
         }
-        self.note(&ItemResult::new(id, Status::Cancelled))
+        if self.keep(&ItemResult::new(id, Status::Cancelled)).is_some() {
+            self.write()?;
+        }
+        Ok(())
     }
 
     /// Takes back an item's arrival: its destination never handed it over.
@@ -487,7 +495,9 @@ impl Journal {
     /// The last [`write`](Self::write) of an attempt, once none of its files is
     /// on its way any more: nothing is left to find out after a crash.
     pub(crate) fn finish(&mut self) -> Result<()> {
-        self.write()?;
+        if !self.unwritten.is_empty() || self.record.answered != self.written_answered {
+            self.write()?;
+        }
         self.state.storage().remove(&self.key.intents())
     }
 
@@ -503,7 +513,8 @@ impl Journal {
         if self.state.storage().append(&self.key.0, &line).is_err() {
             self.state.put(&self.key.0, &self.record)?;
         }
-        self.written = Instant::now();
+        self.written_answered = self.record.answered;
+        self.written = Some(Instant::now());
         Ok(())
     }
 }
@@ -1400,5 +1411,149 @@ mod tests {
             state.journal(&key, "p", &id, &items, None).unwrap();
         }
         assert!(state.storage().list("use-").unwrap().is_empty());
+    }
+
+    #[test]
+    fn journal_finish_skips_redundant_write_and_batches_intent_backed_notes() {
+        use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+        #[derive(Default)]
+        struct Counting {
+            inner: Memory,
+            appends: AtomicUsize,
+            removes: AtomicUsize,
+        }
+
+        impl Storage for Counting {
+            fn load(&self, key: &str) -> Result<Option<String>> {
+                self.inner.load(key)
+            }
+            fn save(&self, key: &str, value: &str) -> Result<()> {
+                self.inner.save(key, value)
+            }
+            fn append(&self, key: &str, line: &str) -> Result<()> {
+                if !key.starts_with("will-") {
+                    self.appends.fetch_add(1, Relaxed);
+                }
+                self.inner.append(key, line)
+            }
+            fn remove(&self, key: &str) -> Result<()> {
+                self.removes.fetch_add(1, Relaxed);
+                self.inner.remove(key)
+            }
+            fn list(&self, prefix: &str) -> Result<Vec<String>> {
+                self.inner.list(prefix)
+            }
+        }
+
+        struct Ref(Arc<Counting>);
+        impl Storage for Ref {
+            fn load(&self, key: &str) -> Result<Option<String>> {
+                self.0.load(key)
+            }
+            fn save(&self, key: &str, value: &str) -> Result<()> {
+                self.0.save(key, value)
+            }
+            fn append(&self, key: &str, line: &str) -> Result<()> {
+                self.0.append(key, line)
+            }
+            fn remove(&self, key: &str) -> Result<()> {
+                self.0.remove(key)
+            }
+            fn list(&self, prefix: &str) -> Result<Vec<String>> {
+                self.0.list(prefix)
+            }
+        }
+
+        // 1. Single item: note writes once, finish skips redundant append.
+        let counting = Arc::new(Counting::default());
+        let state = Arc::new(State::new(Ref(counting.clone())));
+        let key = Key::new(Side::Receiver, "p", "one");
+        let items = [file("1", "a.txt")];
+        let mut journal = state.journal(&key, "p", "one", &items, None).unwrap();
+        journal.note(&ItemResult::new("1", Status::Saved)).unwrap();
+        assert_eq!(counting.appends.load(Relaxed), 1);
+        journal.finish().unwrap();
+        assert_eq!(
+            counting.appends.load(Relaxed),
+            1,
+            "finish must skip write when unwritten is empty"
+        );
+        assert_eq!(counting.removes.load(Relaxed), 1);
+
+        // 2. Changing `answered` still flushes in `finish`.
+        let mut journal = state.journal(&key, "p", "one", &items, None).unwrap();
+        journal.record.answered = true;
+        journal.finish().unwrap();
+        assert_eq!(counting.appends.load(Relaxed), 2);
+        assert!(state.record(&key).unwrap().unwrap().answered);
+
+        // 3. Multi-item delivery with Intents batches notes until finish.
+        let dir = tempfile::tempdir().unwrap();
+        let counting = Arc::new(Counting::default());
+        let state = Arc::new(State::new(Ref(counting.clone())));
+        let key = Key::new(Side::Receiver, "p", "many");
+        let items: Vec<Item> = (0..10)
+            .map(|n| file(&n.to_string(), &format!("{n}.txt")))
+            .collect();
+        let mut journal = state.journal(&key, "p", "many", &items, None).unwrap();
+        let digest = blake3::hash(b"abc");
+        for item in &items {
+            let intent = journal.intents.of(&item.id, digest);
+            intent.publish_as(&dir.path().join(&item.id)).unwrap();
+            journal
+                .note_file(&ItemResult::new(&item.id, Status::Saved), &digest)
+                .unwrap();
+        }
+        assert_eq!(
+            counting.appends.load(Relaxed),
+            1,
+            "first item writes once, remaining intent-backed multi-item notes batch"
+        );
+        journal.finish().unwrap();
+        assert_eq!(counting.appends.load(Relaxed), 2);
+        let record = state.record(&key).unwrap().unwrap();
+        for item in &items {
+            assert_eq!(record.result(&item.id).unwrap().status, Status::Saved);
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn intents_create_private_file_in_one_pass() {
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("state");
+        let state = Arc::new(State::new(crate::state::Files::open(&state_dir).unwrap()));
+        let key = Key::new(Side::Receiver, "p", "d");
+        let items = [file("1", "a.txt"), file("2", "b.txt")];
+        let journal = state.journal(&key, "p", "d", &items, None).unwrap();
+        let digest = blake3::hash(b"hello");
+        journal
+            .intents
+            .of("1", digest)
+            .publish_as(&dir.path().join("a.txt"))
+            .unwrap();
+        let intent_path = state_dir.join(format!("{}.json", key.intents()));
+        assert!(intent_path.exists());
+        assert!(crate::owner_only::is_private(&intent_path).unwrap());
+        journal
+            .intents
+            .of("2", digest)
+            .publish_as(&dir.path().join("b.txt"))
+            .unwrap();
+        let raw = state.storage().load(&key.intents()).unwrap().unwrap();
+        let parsed: Vec<Intended> = raw
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].id, "1");
+        assert_eq!(parsed[1].id, "2");
+        assert!(
+            std::fs::read_dir(&state_dir)
+                .unwrap()
+                .flatten()
+                .all(|e| e.path().extension().is_none_or(|ext| ext != "tmp"))
+        );
     }
 }
