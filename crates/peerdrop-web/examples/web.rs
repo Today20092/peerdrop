@@ -33,18 +33,19 @@ use tokio::io::AsyncReadExt;
 async fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["bundle", wasm, out] => bundle(wasm, Path::new(out)),
+        ["bundle", wasm, out] => bundle(wasm, Path::new(out), false),
+        ["bundle", "--strip", wasm, out] => bundle(wasm, Path::new(out), true),
         ["relay"] => relay("127.0.0.1:0").await,
         ["relay", at] => relay(at).await,
         ["send", relay, peer, file] => send(relay, peer, file).await,
         ["relay-speed", relay, mib] => relay_speed(relay, mib.parse().unwrap()).await,
         _ => panic!(
-            "needs `bundle WASM OUT`, `relay`, `send RELAY PEER FILE` or `relay-speed RELAY MIB`"
+            "needs `bundle [--strip] WASM OUT`, `relay`, `send RELAY PEER FILE` or `relay-speed RELAY MIB`"
         ),
     }
 }
 
-fn bundle(wasm: &str, out: &Path) {
+fn bundle(wasm: &str, out: &Path, strip: bool) {
     let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/web/peer");
     std::fs::create_dir_all(out).unwrap();
     for file in std::fs::read_dir(page).unwrap().flatten() {
@@ -52,7 +53,23 @@ fn bundle(wasm: &str, out: &Path) {
     }
     let mut bindgen = wasm_bindgen_cli_support::Bindgen::new();
     bindgen.web(true).unwrap().typescript(false);
+    bindgen.remove_producers_section(true);
+    if strip {
+        bindgen.remove_name_section(true);
+    }
     bindgen.input_path(wasm).generate(out).unwrap();
+    if strip {
+        let bg = out.join("peerdrop_web_bg.wasm");
+        if let Ok(status) = std::process::Command::new("wasm-opt")
+            .args(["-Oz", "--enable-simd", "--enable-bulk-memory"])
+            .arg(&bg)
+            .arg("-o")
+            .arg(&bg)
+            .status()
+        {
+            assert!(status.success(), "wasm-opt failed");
+        }
+    }
 }
 
 async fn relay(at: &str) {

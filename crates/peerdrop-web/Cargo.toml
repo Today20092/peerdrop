@@ -16,7 +16,7 @@ kit-vectors = []
 
 # Empty on any other target, so that the workspace builds as one.
 [target.'cfg(target_family = "wasm")'.dependencies]
-blake3 = "1"
+blake3 = { version = "1", features = ["wasm32_simd"] }
 bytes = "1"
 iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
 js-sys = "0.3"
