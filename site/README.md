@@ -12,7 +12,7 @@ pnpm install
 pnpm dev        # http://localhost:4321, search is off in dev
 pnpm build      # dist/, with the search index
 pnpm preview    # serves dist/ the way Cloudflare will
-pnpm check      # types, lint and build
+pnpm check      # types, format, lint and build
 ```
 
 ## Where things live

@@ -41,6 +41,7 @@ jobs:
           cache-dependency-path: site/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - run: pnpm format:check
       - run: pnpm lint
       - run: pnpm build
         env:
