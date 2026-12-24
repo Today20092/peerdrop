@@ -1294,21 +1294,34 @@ async fn send_range(
 
 /// Sends a short `mode = 0` stream (header + FIN) so the receiver learns at
 /// once that `item` could not be read (§7.6, §11.9 rule 7).
-async fn send_short_whole(conn: &Connection, transfer_id: &str, item: &Item) {
-    let Ok(mut out) = conn.open_uni().await else {
-        return;
-    };
-    let header = DataHeader {
-        mode: Mode::Whole,
-        zstd: false,
-        transfer_id: transfer_id.to_owned(),
-        item_id: item.id.clone(),
-        offset: 0,
-        body_len: item.size,
-    };
-    if out.write_all(&header.encode()).await.is_ok() {
+async fn send_short_whole(
+    conn: &Connection,
+    transfer_id: &str,
+    item: &Item,
+    stop: &control::Cancel,
+) {
+    let mut stream = Unfinished(None);
+    let sending = async {
+        let opened = conn.open_uni().await.ok()?;
+        let out = stream.0.insert(opened);
+        let header = DataHeader {
+            mode: Mode::Whole,
+            zstd: false,
+            transfer_id: transfer_id.to_owned(),
+            item_id: item.id.clone(),
+            offset: 0,
+            body_len: item.size,
+        };
+        out.write_all(&header.encode()).await.ok()?;
         let _ = out.finish();
+        Some(())
+    };
+    tokio::select! {
+        biased;
+        () = stop.halted_all() => return,
+        _ = sending => {}
     }
+    stream.0.take();
 }
 
 /// Reads an entire small file (exact offered `size`, `<= MAX_BATCH_ITEM`) into
@@ -1338,6 +1351,7 @@ async fn send_batch(
     way: &Way<'_>,
 ) -> Vec<(String, bool)> {
     let mut outcomes = Vec::with_capacity(items.len());
+    let mut short_failures: Vec<Item> = Vec::new();
     let mut stream = Unfinished(None);
     let mut body = bytes::BytesMut::new();
     let mut record = bytes::BytesMut::new();
@@ -1351,9 +1365,9 @@ async fn send_batch(
             continue;
         }
         if way.skip.halt_of(&item.id).is_some() {
-            send_short_whole(conn, transfer_id, &item).await;
             way.board.ended(&item.id);
-            outcomes.push((item.id, false));
+            outcomes.push((item.id.clone(), false));
+            short_failures.push(item);
             continue;
         }
         let size = item.size.unwrap_or(0);
@@ -1374,9 +1388,9 @@ async fn send_batch(
                 continue;
             }
             Err(Some(_)) => {
-                send_short_whole(conn, transfer_id, &item).await;
                 way.board.ended(&item.id);
-                outcomes.push((item.id, false));
+                outcomes.push((item.id.clone(), false));
+                short_failures.push(item);
                 continue;
             }
         }
@@ -1448,9 +1462,20 @@ async fn send_batch(
             }
         }
     }
+    // Finish and drop the batch stream before opening any short mode-0 failure
+    // streams so this slot never holds more than one open stream (§11.9 rule 7).
     if let Some(mut out) = stream.0.take() {
         let _ = out.write_all(&batch::SENTINEL).await;
         let _ = out.finish();
+    }
+    for item in short_failures {
+        if way.stop.halt().is_some() {
+            break;
+        }
+        if way.stop.halt_of(&item.id).is_some() {
+            continue;
+        }
+        send_short_whole(conn, transfer_id, &item, &way.stop).await;
     }
     outcomes
 }

@@ -756,17 +756,24 @@ class Sending:
 
     async def _send_short_whole(self, item: dict):
         """Sends a header-only mode 0 stream so the receiver settles a skipped/unreadable item (§7.6)."""
+        short = None
         try:
             short = await self.conn.open_uni()
             header = Header(self.transfer, item["id"], 0, item.get("size"))
             await short.write_all(header.encode())
             await short.finish()
+        except asyncio.CancelledError:
+            if short is not None:
+                with suppress(iroh.IrohError):
+                    await short.reset(frames.DONE)
+            raise
         except iroh.IrohError:
             pass
 
     async def _send_batch(self, batch_id: str, chunk: list[tuple[dict, dict]]):
         """Sends a batch of small whole files on one mode 2 data stream (§11.9)."""
         stream = None
+        failed_items: list[dict] = []
 
         def read_small(item: dict) -> bytes:
             with self.sources[item["id"]]() as f:
@@ -776,53 +783,64 @@ class Sending:
             return data
 
         try:
-            for item, _want in chunk:
+            try:
+                for item, _want in chunk:
+                    if self.stops.halt():
+                        if stream is not None:
+                            with suppress(iroh.IrohError):
+                                await stream.reset(frames.DONE)
+                            stream = None
+                        break
+                    if self.stops.halt_of(item["id"]):
+                        continue
+                    if self.skips.halt_of(item["id"]):
+                        failed_items.append(item)
+                        continue
+                    try:
+                        data = await asyncio.to_thread(read_small, item)
+                    except OSError as e:
+                        self.peer.report({"event": "not_sent", "path": item["path"], "what": str(e)})
+                        failed_items.append(item)
+                        continue
+                    if self.stops.halt():
+                        if stream is not None:
+                            with suppress(iroh.IrohError):
+                                await stream.reset(frames.DONE)
+                            stream = None
+                        break
+                    if self.stops.halt_of(item["id"]):
+                        continue
+                    if self.skips.halt_of(item["id"]):
+                        failed_items.append(item)
+                        continue
+                    if stream is None:
+                        stream = await self.conn.open_uni()
+                        header = Header(self.transfer, batch_id, 0, None, mode=2)
+                        await stream.write_all(header.encode())
+                    record = batch.encode_record(item["id"], data)
+                    self.whole[item["id"]] = True
+                    await stream.write_all(record)
+                    self.moved += 1
+                if stream is not None:
+                    await stream.write_all(batch.SENTINEL)
+                    await stream.finish()
+                    stream = None
+            except iroh.IrohError:
+                stream = None  # the receiver stopped this batch stream, or the connection is gone
+            # Open short mode-0 failure streams only after the batch stream is finished so
+            # this slot never exceeds `max_concurrent_streams` (§11.9 rule 7).
+            for item in failed_items:
                 if self.stops.halt():
-                    if stream is not None:
-                        with suppress(iroh.IrohError):
-                            await stream.reset(frames.DONE)
-                        stream = None
                     break
                 if self.stops.halt_of(item["id"]):
                     continue
-                if self.skips.halt_of(item["id"]):
-                    await self._send_short_whole(item)
-                    continue
-                try:
-                    data = await asyncio.to_thread(read_small, item)
-                except OSError as e:
-                    self.peer.report({"event": "not_sent", "path": item["path"], "what": str(e)})
-                    await self._send_short_whole(item)
-                    continue
-                if self.stops.halt():
-                    if stream is not None:
-                        with suppress(iroh.IrohError):
-                            await stream.reset(frames.DONE)
-                        stream = None
-                    break
-                if self.stops.halt_of(item["id"]):
-                    continue
-                if self.skips.halt_of(item["id"]):
-                    await self._send_short_whole(item)
-                    continue
-                if stream is None:
-                    stream = await self.conn.open_uni()
-                    header = Header(self.transfer, batch_id, 0, None, mode=2)
-                    await stream.write_all(header.encode())
-                record = batch.encode_record(item["id"], data)
-                self.whole[item["id"]] = True
-                await stream.write_all(record)
+                await self._send_short_whole(item)
                 self.moved += 1
-            if stream is not None:
-                await stream.write_all(batch.SENTINEL)
-                await stream.finish()
         except asyncio.CancelledError:
             if stream is not None:
                 with suppress(iroh.IrohError):
                     await stream.reset(frames.DONE)
             raise
-        except iroh.IrohError:
-            pass  # the receiver stopped this batch stream, or the connection is gone
 
     async def _send_file(self, item, want):
         stream = source = None

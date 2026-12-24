@@ -535,3 +535,227 @@ def test_live_batch_40_files_cancel_one_mid_stream_saves_39(tmp_path, monkeypatc
                     assert (tmp_path / "in" / name).read_bytes() == data
 
     run(go())
+
+
+def test_live_batch_unreadable_item_respects_max_concurrent_streams_of_1(tmp_path, monkeypatch):
+    """Regression (§11.9 rule 7): sending 3 small files with `max_concurrent_streams = 1` where
+    file 2 changed size after the offer. Peak concurrent unidirectional streams must stay at 1,
+    files 1 & 3 save cleanly, and file 2 fails without stalling."""
+    orig_ours = hello.ours
+
+    def one_stream_ours(*args, **kwargs):
+        msg = orig_ours(*args, **kwargs)
+        msg["limits"] = dict(msg["limits"], max_concurrent_streams=1)
+        return msg
+
+    monkeypatch.setattr(hello, "ours", one_stream_ours)
+
+    active = 0
+    peak = 0
+    opened = 0
+    seen_limits: list[int] = []
+
+    class _TrackedStream:
+        def __init__(self, inner):
+            self._inner = inner
+            self._closed = False
+
+        def _close(self):
+            nonlocal active
+            if not self._closed:
+                self._closed = True
+                active -= 1
+
+        async def write_all(self, data):
+            return await self._inner.write_all(data)
+
+        async def finish(self):
+            try:
+                return await self._inner.finish()
+            finally:
+                self._close()
+
+        async def reset(self, code):
+            try:
+                return await self._inner.reset(code)
+            finally:
+                self._close()
+
+    class _TrackedConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        async def open_uni(self):
+            nonlocal active, peak, opened
+            raw = await self._inner.open_uni()
+            opened += 1
+            active += 1
+            peak = max(peak, active)
+            return _TrackedStream(raw)
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
+
+    orig_use = send.Sending.use
+
+    def tracked_use(self, conn, negotiated, initiator):
+        orig_use(self, _TrackedConn(conn), negotiated, initiator)
+
+    orig_send_batch = send.Sending._send_batch
+
+    async def mutate_second_before_batch(self, batch_id, chunk):
+        seen_limits.append(self.limits["max_concurrent_streams"])
+        (tmp_path / "src" / "b.txt").write_bytes(b"changed-size!")
+        return await orig_send_batch(self, batch_id, chunk)
+
+    monkeypatch.setattr(send.Sending, "use", tracked_use)
+    monkeypatch.setattr(send.Sending, "_send_batch", mutate_second_before_batch)
+
+    async def go():
+        async with Devices(tmp_path) as d:
+            (tmp_path / "src" / "a.txt").write_bytes(b"alpha")
+            (tmp_path / "src" / "b.txt").write_bytes(b"bravo")
+            (tmp_path / "src" / "c.txt").write_bytes(b"gamma")
+            d.a.small_batch = d.b.small_batch = True
+
+            started = time.monotonic()
+            async with asyncio.timeout(10):
+                out = await send.push(
+                    d.b,
+                    d.link,
+                    [tmp_path / "src" / name for name in ("a.txt", "b.txt", "c.txt")],
+                )
+            assert time.monotonic() - started < 10
+
+            by_path = {item["path"]: item for item in out["items"]}
+            assert by_path["a.txt"]["status"] == "saved"
+            assert by_path["b.txt"]["status"] == "failed"
+            assert by_path["b.txt"]["reason"] == "not_received"
+            assert by_path["c.txt"]["status"] == "saved"
+            assert (tmp_path / "in" / "a.txt").read_bytes() == b"alpha"
+            assert not (tmp_path / "in" / "b.txt").exists()
+            assert (tmp_path / "in" / "c.txt").read_bytes() == b"gamma"
+
+    run(go())
+    assert seen_limits == [1]
+    assert opened == 2  # 1 batch stream + 1 short mode-0 failure stream after batch closed
+    assert peak == 1
+    assert active == 0
+
+
+def test_live_batch_truncated_item_cancelled_by_name_survives_whole_pause(tmp_path):
+    """Regression (§6.7 rules 1 & 8): if a batch record for item 2 is cut off mid-record, item 2 is
+    cancelled by name, and then the whole transfer is paused, item 2 must settle as `cancelled`
+    with `dropped=True` (not `paused`), and a retry with the same `delivery_id` must not bring
+    item 2 back."""
+
+    async def go():
+        async with Devices(tmp_path) as d:
+            d.a.small_batch = True
+            delivery_id = "d-cancel-over-pause"
+            items = [
+                {
+                    "id": "1",
+                    "kind": "file",
+                    "path": "c1.txt",
+                    "size": 5,
+                    "blake3": blake3(b"hello").hexdigest(),
+                },
+                {"id": "2", "kind": "file", "path": "c2.txt", "size": 100},
+                {"id": "3", "kind": "file", "path": "c3.txt", "size": 5},
+            ]
+
+            # Attempt 1: commit item 1, cut item 2 mid-record, cancel item 2 by name, then pause all.
+            conn, control = await _raw_session(d, [capability.X_SMALL_BATCH, "pause"])
+            try:
+                await control.say(
+                    {"type": "offer", "transfer_id": "t-cap-1", "delivery_id": delivery_id, "items": items}
+                )
+                acc = await control.hear(frames.FIRST_MESSAGE)
+                assert acc["type"] == "accept"
+
+                uni = await conn.open_uni()
+                partial_payload = (
+                    Header("t-cap-1", "batch-0", 0, None, mode=2).encode()
+                    + batch.encode_record("1", b"hello")
+                    + struct.pack(">H", 1)
+                    + b"2"
+                    + struct.pack(">Q", 100)
+                    + b"0123456789"
+                )
+                await uni.write_all(partial_payload)
+
+                # Wait until item 1 is committed and item 2 is actively mid-record (`in_batch`).
+                partials_dir = tmp_path / "in" / ".peerdrop-partial"
+                async with asyncio.timeout(3):
+                    while not (
+                        (tmp_path / "in" / "c1.txt").exists() and partials_dir.exists() and any(partials_dir.iterdir())
+                    ):
+                        await asyncio.sleep(0.01)
+
+                # Cancel item 2 by name while it is still mid-record, then pause the whole transfer.
+                await control.say(
+                    {
+                        "type": "cancel",
+                        "transfer_id": "t-cap-1",
+                        "item_ids": ["2"],
+                        "reason": "user_cancelled",
+                    }
+                )
+                await asyncio.sleep(0.05)
+                await control.say({"type": "pause", "transfer_id": "t-cap-1", "reason": "user_paused"})
+                try:
+                    await uni.finish()
+                except Exception:
+                    pass
+
+                async with asyncio.timeout(5):
+                    while (comp := await control.hear(frames.FIRST_MESSAGE))["type"] == "progress":
+                        pass
+                assert comp["type"] == "complete"
+                by_id = {i["id"]: i for i in comp["items"]}
+                assert by_id["1"]["status"] == "saved"
+                assert by_id["2"] == {"id": "2", "status": "cancelled"}
+                assert by_id["3"] == {"id": "3", "status": "paused"}
+                assert (tmp_path / "in" / "c1.txt").read_bytes() == b"hello"
+                assert not (tmp_path / "in" / "c2.txt").exists()
+                assert not partials_dir.exists() or not any(partials_dir.iterdir())
+            finally:
+                control.drop()
+                conn.close(frames.DONE, b"")
+
+            # Verify the journal recorded `dropped=True` for item 2.
+            known, _ = d.a._remembered(d.b.id, delivery_id)
+            assert "2" in known.get("dropped", set())
+
+            # Attempt 2 (retry with same delivery_id): item 2 must NOT be re-accepted or revived.
+            conn2, control2 = await _raw_session(d, [capability.X_SMALL_BATCH, "pause"])
+            try:
+                await control2.say(
+                    {"type": "offer", "transfer_id": "t-cap-2", "delivery_id": delivery_id, "items": items}
+                )
+                acc2 = await control2.hear(frames.FIRST_MESSAGE)
+                assert acc2["type"] == "accept"
+                assert [i["id"] for i in acc2["items"]] == ["3"]
+
+                uni2 = await conn2.open_uni()
+                await uni2.write_all(
+                    Header("t-cap-2", "3", 0, 5, mode=0).encode() + b"world" + blake3(b"world").digest()
+                )
+                await uni2.finish()
+
+                async with asyncio.timeout(5):
+                    while (comp2 := await control2.hear(frames.FIRST_MESSAGE))["type"] == "progress":
+                        pass
+                assert comp2["type"] == "complete"
+                by_id2 = {i["id"]: i for i in comp2["items"]}
+                assert by_id2["1"]["status"] == "saved"
+                assert by_id2["2"] == {"id": "2", "status": "cancelled"}
+                assert by_id2["3"]["status"] == "saved"
+                assert (tmp_path / "in" / "c3.txt").read_bytes() == b"world"
+                assert not (tmp_path / "in" / "c2.txt").exists()
+            finally:
+                control2.drop()
+                conn2.close(frames.DONE, b"")
+
+    run(go())

@@ -748,18 +748,21 @@ class Serving:
             del peer._room_held[key]
             for id, partial in partials.items():
                 # What is left of a pipe can't be used again.
-                if "size" not in files[id] or stops.halt() == "cancel":
+                if "size" not in files[id] or stops.halt_of(id) == "cancel":
                     partial.unlink(missing_ok=True)
                 if not partial.exists():
                     outboard_of(partial).unlink(missing_ok=True)
             with suppress(OSError):  # others are in there, or it is gone
                 (root / rules.PARTIALS).rmdir()
         for id in files.keys() | prove.keys():
-            # A cancel of it all wins over an earlier pause (§6.7, rule 1).
+            # A cancel wins over a pause (§6.7, rule 1), and a cancel by name is final (§6.7, rule 8).
             paused = results.get(id, {}).get("status") == "paused"
-            if id not in results or paused and stops.halt() == "cancel":
-                end = {"cancel": ["cancelled"], "pause": ["paused"]}
-                settle(id, *end.get(stops.halt(), ["failed", "not_received"]))
+            if id not in results or paused and stops.halt_of(id) == "cancel":
+                if stops.halt_by_name(id) == "cancel":
+                    settle(id, "cancelled", dropped=True)
+                else:
+                    end = {"cancel": ["cancelled"], "pause": ["paused"]}
+                    settle(id, *end.get(stops.halt_of(id), ["failed", "not_received"]))
         if who == "wish" and stops.halt() == "pause" and not can_pause:
             raise Lost  # the sender only sees that the connection ends (§4.3)
         event = None
@@ -953,6 +956,10 @@ class Serving:
                 self.peer._move(partial, inc.root, inc.names[id], self.peer._intend(inc, id, digest))
                 inc.settle(id, "saved", digest=digest)
                 return True
+            except asyncio.CancelledError:
+                with suppress(OSError):
+                    partial.unlink(missing_ok=True)
+                raise
             except _ItemStopped:
                 with suppress(OSError):
                     partial.unlink(missing_ok=True)

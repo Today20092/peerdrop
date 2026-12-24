@@ -1244,3 +1244,263 @@ async fn cancelling_1_of_40_files_mid_batch_saves_remaining_39_cleanly() {
     assert!(partials(&receiver.home().join("inbox")).is_empty());
     sender.close().await;
 }
+
+/// Regression test (§11.9 rule 7): sending 3 small files with
+/// `max_concurrent_streams = 1` where file 2 changed size after the offer.
+/// The sender must finish and close (`0x0000` + FIN) the batch stream BEFORE
+/// opening the short `mode = 0` failure stream for file 2, so peak concurrent
+/// unidirectional streams never exceeds 1, while files 1 & 3 save cleanly and
+/// file 2 fails without stalling.
+#[tokio::test(flavor = "multi_thread")]
+async fn batch_unreadable_item_respects_max_concurrent_streams_of_1() {
+    // Part 1: Wire-level proof with negotiated `max_concurrent_streams = 1`.
+    let acceptor = node(None).await;
+    let link = acceptor.link(Mode::Push, None).await;
+    let sender = Node::start(NodeOptions {
+        small_batch: true,
+        ..NodeOptions::default()
+    })
+    .await
+    .unwrap();
+
+    let reached_file3 = Arc::new(Notify::new());
+    let allow_file3 = Arc::new(Notify::new());
+    let make_three = |gate: Option<(Arc<Notify>, Arc<Notify>)>| {
+        let mut items = vec![file_outgoing(0, "a.txt", b"alpha".to_vec())];
+        // File 2 offers 5 bytes, but its source yields 13 bytes (size changed).
+        items.push(Outgoing {
+            item: Item {
+                id: "0001".into(),
+                kind: ItemKind::File,
+                path: Some("b.txt".into()),
+                size: Some(5),
+                ..Item::default()
+            },
+            source: Some(Source::new(|| {
+                let reader: SourceReader =
+                    Box::pin(std::io::Cursor::new(b"changed-size!".to_vec()));
+                Box::pin(async { Ok(reader) })
+            })),
+        });
+        let file3_source = if let Some((reached, allow)) = gate {
+            Source::new(move || {
+                let reached = reached.clone();
+                let allow = allow.clone();
+                Box::pin(async move {
+                    reached.notify_one();
+                    allow.notified().await;
+                    let reader: SourceReader = Box::pin(std::io::Cursor::new(b"gamma".to_vec()));
+                    Ok(reader)
+                })
+            })
+        } else {
+            Source::new(|| {
+                let reader: SourceReader = Box::pin(std::io::Cursor::new(b"gamma".to_vec()));
+                Box::pin(async { Ok(reader) })
+            })
+        };
+        items.push(Outgoing {
+            item: Item {
+                id: "0002".into(),
+                kind: ItemKind::File,
+                path: Some("c.txt".into()),
+                size: Some(5),
+                ..Item::default()
+            },
+            source: Some(file3_source),
+        });
+        items
+    };
+
+    let outgoing = make_three(Some((reached_file3.clone(), allow_file3.clone())));
+    let sending = tokio::spawn(async move {
+        let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+        assert!(session.negotiated().has(X_SMALL_BATCH));
+        assert_eq!(session.negotiated().limits().max_concurrent_streams, 1);
+        let report = session
+            .send(outgoing, None, SendOptions::default())
+            .await
+            .unwrap();
+        sender.close().await;
+        report
+    });
+
+    let conn = acceptor.endpoint().accept().await.unwrap().await.unwrap();
+    let (mut send, mut recv) = conn.accept_bi().await.unwrap();
+    let mut frames = Frames::default();
+    let limits = FrameLimits::of(&Limits::OURS);
+    let mut hear = async || loop {
+        if let Some(msg) = frames.next(limits).unwrap() {
+            return msg;
+        }
+        let chunk = recv.read_chunk(1 << 16).await.unwrap().unwrap();
+        frames.push(&chunk);
+    };
+    assert!(matches!(hear().await, Message::Hello(_)));
+    let mut ours = Hello::ours(None);
+    ours.capabilities = vec![X_SMALL_BATCH.into()];
+    ours.limits.max_concurrent_streams = 1;
+    send.write_all(&Message::Hello(ours).frame(limits).unwrap())
+        .await
+        .unwrap();
+
+    let Message::Offer(offer) = hear().await else {
+        panic!("expected offer");
+    };
+    let wants: Vec<v2::AcceptItem> = offer
+        .items
+        .iter()
+        .map(|i| v2::AcceptItem::whole(&i.id))
+        .collect();
+    send.write_all(
+        &Message::Accept(v2::Accept::new(&offer.transfer_id, wants))
+            .frame(limits)
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let mut active_streams = 0usize;
+    let mut peak_streams = 0usize;
+
+    // Stream 1: the mode-2 batch stream.
+    let mut batch_uni = tokio::time::timeout(SOON, conn.accept_uni())
+        .await
+        .unwrap()
+        .unwrap();
+    active_streams += 1;
+    peak_streams = peak_streams.max(active_streams);
+
+    // Wait until sender has written file 1, hit the size mismatch on file 2,
+    // and paused at file 3 while the batch stream is still open.
+    tokio::time::timeout(SOON, reached_file3.notified())
+        .await
+        .expect("sender must reach file 3 after file 2 fails");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), conn.accept_uni())
+            .await
+            .is_err(),
+        "short failure stream opened while batch stream was still open (exceeded max_concurrent_streams = 1)"
+    );
+
+    // Let file 3 proceed and read the batch stream to EOF (0x0000 + FIN).
+    allow_file3.notify_one();
+    let batch_raw = tokio::time::timeout(SOON, batch_uni.read_to_end(1 << 20))
+        .await
+        .unwrap()
+        .unwrap();
+    active_streams -= 1;
+
+    let (hdr, mut pos) = DataHeader::parse(&batch_raw).unwrap().unwrap();
+    assert_eq!(hdr.mode, DataMode::SmallBatch);
+    let mut batch_items = Vec::new();
+    loop {
+        let iid_len = u16::from_be_bytes([batch_raw[pos], batch_raw[pos + 1]]) as usize;
+        pos += 2;
+        if iid_len == 0 {
+            assert_eq!(pos, batch_raw.len(), "no trailing bytes after sentinel");
+            break;
+        }
+        let id = std::str::from_utf8(&batch_raw[pos..pos + iid_len])
+            .unwrap()
+            .to_owned();
+        pos += iid_len;
+        let flen = u64::from_be_bytes(batch_raw[pos..pos + 8].try_into().unwrap()) as usize;
+        pos += 8;
+        let body = batch_raw[pos..pos + flen].to_vec();
+        pos += flen;
+        let trailer = &batch_raw[pos..pos + 32];
+        pos += 32;
+        assert_eq!(blake3::hash(&body).as_bytes(), trailer);
+        batch_items.push((id, body));
+    }
+    assert_eq!(
+        batch_items,
+        vec![
+            ("0000".to_owned(), b"alpha".to_vec()),
+            ("0002".to_owned(), b"gamma".to_vec()),
+        ]
+    );
+
+    // Stream 2: ONLY after the batch stream ended does the short mode-0 failure
+    // stream for file 2 arrive.
+    let mut short_uni = tokio::time::timeout(SOON, conn.accept_uni())
+        .await
+        .unwrap()
+        .unwrap();
+    active_streams += 1;
+    peak_streams = peak_streams.max(active_streams);
+    let short_raw = tokio::time::timeout(SOON, short_uni.read_to_end(1 << 16))
+        .await
+        .unwrap()
+        .unwrap();
+    active_streams -= 1;
+    assert_eq!(peak_streams, 1);
+    assert_eq!(active_streams, 0);
+
+    let (short_hdr, short_len) = DataHeader::parse(&short_raw).unwrap().unwrap();
+    assert_eq!(short_hdr.mode, DataMode::Whole);
+    assert_eq!(short_hdr.item_id, "0001");
+    assert_eq!(short_hdr.body_len, Some(5));
+    assert_eq!(
+        short_raw.len(),
+        short_len,
+        "short failure stream is header-only"
+    );
+
+    let complete = Complete::new(
+        &offer.transfer_id,
+        vec![
+            ItemResult::new("0000", Status::Saved),
+            ItemResult::failed("0001", FailReason::NotReceived),
+            ItemResult::new("0002", Status::Saved),
+        ],
+    );
+    send.write_all(&Message::Complete(complete).frame(limits).unwrap())
+        .await
+        .unwrap();
+    let report = sending.await.unwrap();
+    assert_eq!(report.items[0].end, SendEnd::Saved);
+    assert_eq!(
+        report.items[1].end,
+        SendEnd::Failed(FailReason::NotReceived)
+    );
+    assert_eq!(report.items[2].end, SendEnd::Saved);
+    acceptor.close().await;
+
+    // Part 2: End-to-end against a real Rust receiver — files 1 & 3 save
+    // cleanly while file 2 fails without stalling.
+    let receiver = batching(true).await;
+    let sender = Node::start(NodeOptions {
+        small_batch: true,
+        ..NodeOptions::default()
+    })
+    .await
+    .unwrap();
+    let link = receiver.link(Mode::Push, None).await;
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    assert!(session.negotiated().has(X_SMALL_BATCH));
+    let report = tokio::time::timeout(
+        Duration::from_secs(10),
+        session.send(make_three(None), None, SendOptions::default()),
+    )
+    .await
+    .expect("batch with size-changed file must not stall")
+    .unwrap();
+    assert_eq!(report.items[0].end, SendEnd::Saved);
+    assert_eq!(
+        report.items[1].end,
+        SendEnd::Failed(FailReason::NotReceived)
+    );
+    assert_eq!(report.items[2].end, SendEnd::Saved);
+
+    let got: HashMap<String, Vec<u8>> = receiver.files().into_iter().collect();
+    assert_eq!(
+        got,
+        HashMap::from([
+            ("a.txt".to_owned(), b"alpha".to_vec()),
+            ("c.txt".to_owned(), b"gamma".to_vec()),
+        ])
+    );
+    sender.close().await;
+}
