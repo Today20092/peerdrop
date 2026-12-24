@@ -94,16 +94,32 @@ async fn a_file_goes_by_the_private_relay_and_the_private_lookup() {
     assert_eq!(report.path.as_ref(), paths.last());
     let received = receiver.report().await;
     assert!(received.path.is_some());
+}
 
-    // The relay alone, as to a device behind a router: the way is told as it is.
-    let mut over = link.clone();
-    over.addrs.clear();
-    let before = servers.relayed();
+#[tokio::test]
+async fn a_private_relay_connects_the_peers_even_if_the_transfer_goes_direct() {
+    let servers = servers().await;
     let mut private = list(&servers);
     private.lookup.clear();
-    let (_, paths) = send(&node(private).await, &over).await.unwrap();
-    assert_eq!(paths[0], ActivePath::Relay(servers.relay.clone()));
+    let receiver = receiver(private.clone()).await;
+    let mut link = receiver.link(Mode::Push, None).await;
+    assert_eq!(link.relays, std::slice::from_ref(&servers.relay));
+    link.addrs.clear();
+
+    // Only the relay can introduce these peers. By the time send starts
+    // reporting paths, the connection may already have gone direct.
+    let before = servers.relayed();
+    let (report, paths) = send(&node(private).await, &link).await.unwrap();
     assert!(servers.relayed() > before);
+    assert!(!paths.is_empty());
+    assert_eq!(report.path.as_ref(), paths.last());
+    for path in paths {
+        match path {
+            ActivePath::Direct(_) => {}
+            ActivePath::Relay(url) => assert_eq!(url, servers.relay),
+            _ => panic!("unexpected path"),
+        }
+    }
 }
 
 #[tokio::test]
