@@ -5,7 +5,6 @@ import base64
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,16 +12,11 @@ from pathlib import Path
 
 import pytest
 from peerdrop_py.v2 import link as links
+from playwright.sync_api import sync_playwright
 from test_fixtures import FOLDER
 
 PAGE = (Path(__file__).parents[2] / "web" / "receive.html").read_text("utf-8")
 WRAPPED = json.loads((FOLDER / "links-v2.json").read_text("utf-8"))["wrapped"]
-BROWSERS = (
-    "msedge", "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome",
-    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-    "C:/Program Files/Google/Chrome/Application/chrome.exe",
-    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-)  # fmt: skip
 # Opens each address in a frame, looks while the page is still loading, lets the server send the
 # rest with `/go`, and then puts another fragment into the address of the loaded page.
 WATCH = """<!doctype html><iframe></iframe><script>
@@ -75,9 +69,10 @@ def test_the_page_names_every_script_and_style_it_runs():
 
 
 def test_a_page_opens_the_link_in_its_fragment(tmp_path):
-    browser = next(filter(None, map(shutil.which, BROWSERS)), None)
-    if not browser:
-        pytest.skip("no Chromium browser is installed")
+    with sync_playwright() as playwright:
+        browser = Path(playwright.chromium.executable_path)
+    if not browser.exists():
+        pytest.skip("no Chromium: uv run playwright install chromium, in interop/python")
     good = [case["page"].partition("#")[2] for case in WRAPPED]
     bad = ["", "%E0%A4%A", "javascript%3Aalert(1)", "peerdrop%3A%2F%2Fv1%2F" + "ab" * 32]
     watch = WATCH.replace("FRAGMENTS", json.dumps(good + bad))
@@ -115,7 +110,8 @@ def test_a_page_opens_the_link_in_its_fragment(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     home = f"http://127.0.0.1:{server.server_port}"
-    options = ["--headless=new", "--disable-gpu", "--no-first-run", f"--user-data-dir={tmp_path}"]
+    # Playwright starts it without the sandbox too: on Windows the sandbox cannot run from its folder.
+    options = ["--headless=new", "--disable-gpu", "--no-first-run", "--no-sandbox", f"--user-data-dir={tmp_path}"]
     running = subprocess.Popen([browser, *options, home + "/"], stderr=subprocess.DEVNULL)
     try:
         assert done.wait(60), "the page did not answer"
