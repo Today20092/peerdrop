@@ -5,7 +5,6 @@ import base64
 import hashlib
 import json
 import re
-import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -68,11 +67,7 @@ def test_the_page_names_every_script_and_style_it_runs():
     assert not re.search(r"\b(src|srcset|action)=|https?://|@import|url\(", PAGE)
 
 
-def test_a_page_opens_the_link_in_its_fragment(tmp_path):
-    with sync_playwright() as playwright:
-        browser = Path(playwright.chromium.executable_path)
-    if not browser.exists():
-        pytest.skip("no Chromium: uv run playwright install chromium, in interop/python")
+def test_a_page_opens_the_link_in_its_fragment():
     good = [case["page"].partition("#")[2] for case in WRAPPED]
     bad = ["", "%E0%A4%A", "javascript%3Aalert(1)", "peerdrop%3A%2F%2Fv1%2F" + "ab" * 32]
     watch = WATCH.replace("FRAGMENTS", json.dumps(good + bad))
@@ -110,14 +105,15 @@ def test_a_page_opens_the_link_in_its_fragment(tmp_path):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     home = f"http://127.0.0.1:{server.server_port}"
-    # Playwright starts it without the sandbox too: on Windows the sandbox cannot run from its folder.
-    options = ["--headless=new", "--disable-gpu", "--no-first-run", "--no-sandbox", f"--user-data-dir={tmp_path}"]
-    running = subprocess.Popen([browser, *options, home + "/"], stderr=subprocess.DEVNULL)
     try:
-        assert done.wait(60), "the page did not answer"
+        with sync_playwright() as playwright:
+            if not Path(playwright.chromium.executable_path).exists():
+                pytest.skip("no Chromium: uv run playwright install chromium, in interop/python")
+            browser = playwright.chromium.launch()  # the headless shell
+            browser.new_page().goto(home + "/", wait_until="commit")
+            assert done.wait(60), "the page did not answer"
+            browser.close()
     finally:
-        running.kill()
-        running.wait()
         server.shutdown()
         server.server_close()
 
