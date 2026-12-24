@@ -133,8 +133,8 @@ impl Control {
                 }
                 return Ok(message);
             }
-            // A long frame is read in small steps.
-            let chunk = self.recv.read_chunk(16 * 1024).await;
+            // A long frame is read in bounded chunks.
+            let chunk = self.recv.read_chunk(64 * 1024).await;
             match chunk.map_err(Error::connection)? {
                 Some(bytes) => self.frames.push(&bytes),
                 None if self.frames.is_empty() => {
@@ -180,7 +180,7 @@ impl Control {
     /// Waits until the other peer finished its side, and drops what it still
     /// says.
     pub(super) async fn drained(&mut self) {
-        while let Ok(Some(_)) = self.recv.read_chunk(16 * 1024).await {}
+        while let Ok(Some(_)) = self.recv.read_chunk(64 * 1024).await {}
     }
 
     /// Waits until the other peer finishes its side, and it may say nothing

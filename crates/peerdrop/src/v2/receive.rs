@@ -114,8 +114,10 @@ impl<'a> Run<'a> {
         let board = Board::new(&self.offer.transfer_id);
         let mut fetches = Fetches::new(&self.offer.transfer_id, self.negotiated.limits());
         let (plans, wants) = self.plan(&mut fetches, &board).await;
-        let mut results = HashMap::new();
-        let stop = match self.accept(wants).await {
+        // Send and drop `wants` before allocating the results map.
+        let accepted = self.accept(wants).await;
+        let mut results = HashMap::with_capacity(self.take.len() + self.prove.len());
+        let stop = match accepted {
             Ok(()) => {
                 self.events.emit(Event::Accepted);
                 match self.folders(&mut results).await {
@@ -201,9 +203,13 @@ impl<'a> Run<'a> {
         board: &Board,
     ) -> (HashMap<String, Plan<'a>>, Vec<AcceptItem>) {
         let record = self.negotiated.has(capability::BAO_RANGES);
-        let ids = self.take.iter().map(|item| &item.id);
-        let ids = ids.chain(self.prove.iter().map(|(item, _)| &item.id));
-        let mut wants: Vec<_> = ids.map(|id| AcceptItem::whole(id)).collect();
+        let mut wants = Vec::with_capacity(self.take.len() + self.prove.len());
+        wants.extend(self.take.iter().map(|item| AcceptItem::whole(&item.id)));
+        wants.extend(
+            self.prove
+                .iter()
+                .map(|(item, _)| AcceptItem::whole(&item.id)),
+        );
         let mut plans = HashMap::new();
         for (item, want) in self.take.iter().zip(wants.iter_mut()) {
             let Some(to) = self.destination.filter(|_| item.kind == ItemKind::File) else {
