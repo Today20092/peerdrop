@@ -217,7 +217,7 @@ class Part {
   }
 
   size() {
-    return this.#open.handle.getSize();
+    return (this.#open.size ??= this.#open.handle.getSize());
   }
 
   read(at, length) {
@@ -226,11 +226,26 @@ class Part {
   }
 
   write(at, bytes) {
-    writeAll(this.#open.handle, bytes, at);
+    try {
+      writeAll(this.#open.handle, bytes, at);
+    } catch (error) {
+      this.#open.size = undefined;
+      throw error;
+    }
+    if (this.#open.size !== undefined) {
+      const end = at + bytes.length;
+      if (end > this.#open.size) this.#open.size = end;
+    }
   }
 
   truncate(length) {
-    this.#open.handle.truncate(length);
+    try {
+      this.#open.handle.truncate(length);
+    } catch (error) {
+      this.#open.size = undefined;
+      throw error;
+    }
+    this.#open.size = length;
   }
 
   flush() {
@@ -371,12 +386,15 @@ export class Opfs {
     const file = this.#log.files.get(name);
     if (!file || file.folder) return undefined;
     const handle = await lock(await this.#folder.getFileHandle(name));
-    return new Part({ handle, count: 0, shut: () => handle.close() });
+    return new Part({ handle, count: 0, size: undefined, shut: () => handle.close() });
   }
 
   async #size(exact) {
     const open = this.#open.get(exact);
-    if (open) return (await open).handle.getSize();
+    if (open) {
+      const state = await open;
+      return (state.size ??= state.handle.getSize());
+    }
     if (!this.#parts.has(exact)) return undefined;
     try {
       return (await this.file(exact)).size;
@@ -407,7 +425,7 @@ export class Opfs {
             handle.close();
             if (this.#open.get(exact) === opening) this.#open.delete(exact);
           };
-          return { handle, count: 0, shut };
+          return { handle, count: 0, size: undefined, shut };
         });
       this.#open.set(exact, opening);
     }
