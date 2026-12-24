@@ -2,12 +2,12 @@
 //! current bytes, but can reuse an index with the same root. Outboards cost
 //! 64 bytes per 16 KiB, about 0.4% of the files, so the folder has a limit.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime};
 
 use bytes::Bytes;
@@ -25,6 +25,9 @@ use crate::token::new_id;
 /// The digest comes first in each file, and the pairs behind it.
 const HEAD: u64 = 32;
 const WRITER: &str = ".writer";
+/// How many 64-byte hash pairs to buffer before sorting and flushing to disk:
+/// 4096 pairs = 256 KiB on disk, covering 64 MiB of input.
+const PAIR_BATCH: usize = 4096;
 
 /// A cache of outboards.
 #[derive(Clone)]
@@ -34,9 +37,45 @@ struct Cache {
     dir: PathBuf,
     max_bytes: u64,
     free: Box<Free>,
-    /// One is made at a time, so that they fit together, and that ranges of
-    /// one file do not each make it.
+    /// Guards the folder's size ledger and publication. Never held while
+    /// reading and hashing a file, so cache hits and other files do not stall.
     making: Mutex<Ledger>,
+    /// Paths currently being built by this handle, so concurrent requests for
+    /// the same file share one build instead of hashing it twice.
+    inflight: Mutex<HashMap<PathBuf, Arc<Inflight>>>,
+}
+
+#[derive(Default)]
+struct Inflight {
+    done: Mutex<bool>,
+    ready: Condvar,
+}
+
+/// Removes an in-flight entry and wakes waiters when its build ends or unwinds.
+struct InflightGuard<'a> {
+    cache: &'a Cache,
+    path: PathBuf,
+    state: Arc<Inflight>,
+}
+
+impl Drop for InflightGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.cache.inflight).remove(&self.path);
+        *lock(&self.state.done) = true;
+        self.state.ready.notify_all();
+    }
+}
+
+/// Unregisters a draft path from `ledger.drafts` when the build ends.
+struct DraftGuard<'a> {
+    cache: &'a Cache,
+    draft: PathBuf,
+}
+
+impl Drop for DraftGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.cache.making).drafts.remove(&self.draft);
+    }
 }
 
 /// What this handle knows of the folder, so that it does not count the whole
@@ -50,6 +89,8 @@ struct Ledger {
     writer: String,
     /// How often the folder was counted.
     counts: usize,
+    /// Draft files currently being written by this handle.
+    drafts: HashSet<PathBuf>,
 }
 
 type Free = dyn Fn(&Path) -> Option<u64> + Send + Sync;
@@ -95,6 +136,7 @@ impl Outboards {
                 writer: new_id(),
                 ..Ledger::default()
             }),
+            inflight: Mutex::default(),
         })))
     }
 
@@ -292,15 +334,47 @@ impl Cache {
         // These fields identify a candidate index. They do not prove its root.
         let key = format!("{:?}\0{size}\0{modified:?}", on_disk.path);
         let path = self.dir.join(&blake3::hash(key.as_bytes()).to_hex()[..32]);
-        let mut ledger = lock(&self.making);
-        let (outboard, built) = match File::options().read(true).write(true).open(&path) {
-            Ok(outboard) => (outboard, false),
-            Err(_) => match self.make(&mut ledger, &file, size, &path, gone)? {
-                Some(outboard) => outboard,
-                None => return Ok(None),
-            },
+        let (outboard, built) = loop {
+            abandoned(gone)?;
+            // Fast path: cache hits never wait behind another file's hashing.
+            if let Ok(outboard) = File::options().read(true).write(true).open(&path) {
+                break (outboard, false);
+            }
+            let claim = {
+                let mut inflight = lock(&self.inflight);
+                if let Ok(outboard) = File::options().read(true).write(true).open(&path) {
+                    break (outboard, false);
+                }
+                if let Some(waiter) = inflight.get(&path) {
+                    Err(waiter.clone())
+                } else {
+                    let state = Arc::new(Inflight::default());
+                    inflight.insert(path.clone(), state.clone());
+                    Ok(InflightGuard {
+                        cache: self,
+                        path: path.clone(),
+                        state,
+                    })
+                }
+            };
+            match claim {
+                Ok(_guard) => match self.make(&file, size, &path, gone)? {
+                    Some(outboard) => break outboard,
+                    None => return Ok(None),
+                },
+                Err(waiter) => {
+                    let mut done = lock(&waiter.done);
+                    while !*done {
+                        abandoned(gone)?;
+                        let (guard, _) = waiter
+                            .ready
+                            .wait_timeout(done, Duration::from_millis(10))
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        done = guard;
+                    }
+                }
+            }
         };
-        drop(ledger);
         // The one used longest ago goes first.
         let _ = outboard.set_modified(SystemTime::now());
         let root = read_at(&outboard, 0, HEAD as usize)?;
@@ -309,18 +383,9 @@ impl Cache {
         Ok(Some((Parts { root, files, path }, built)))
     }
 
-    fn make(
-        &self,
-        ledger: &mut Ledger,
-        mut file: &File,
-        size: u64,
-        path: &Path,
-        gone: &AtomicBool,
-    ) -> io::Result<Option<(File, bool)>> {
-        abandoned(gone)?;
-        let len = HEAD + outboard_len(size);
-        // Hold the lock through publication. A different writer invalidates
-        // our count, including when it died leaving a partial draft.
+    /// Acquires the inter-process `.writer` file lock and reconciles `ledger`
+    /// if a different handle wrote since our last turn.
+    fn lock_writer(&self, ledger: &mut Ledger, gone: &AtomicBool) -> io::Result<File> {
         let writer = File::options()
             .read(true)
             .write(true)
@@ -343,58 +408,95 @@ impl Cache {
             ledger.used = None;
             write_at(&writer, 0, id)?;
         }
-        // A concurrent writer may have just finished this very file.
-        if let Ok(existing) = File::options().read(true).write(true).open(path) {
-            return Ok(Some((existing, false)));
-        }
-        if !self.make_room(ledger, len)? {
+        Ok(writer)
+    }
+
+    fn make(
+        &self,
+        file: &File,
+        size: u64,
+        path: &Path,
+        gone: &AtomicBool,
+    ) -> io::Result<Option<(File, bool)>> {
+        abandoned(gone)?;
+        let len = HEAD + outboard_len(size);
+        if len > self.max_bytes {
             return Ok(None);
         }
-        // Under another name until it is whole.
+        // Phase 1 (brief lock): check room and create a locked draft before
+        // releasing `making` and `WRITER` for the slow file hashing pass.
         let draft = path.with_extension(new_id());
-        let made = (|| {
+        let (outboard, _draft_guard) = {
+            let mut ledger = lock(&self.making);
+            let _writer = self.lock_writer(&mut ledger, gone)?;
+            // A concurrent writer may have just finished this very file.
+            if let Ok(existing) = File::options().read(true).write(true).open(path) {
+                return Ok(Some((existing, false)));
+            }
+            if !self.make_room(&mut ledger, len)? {
+                return Ok(None);
+            }
             let outboard = File::options()
                 .read(true)
                 .write(true)
                 .create_new(true)
                 .open(&draft)?;
-            let mut tree = Builder::new(size);
-            let mut buf = vec![0; 256 * 1024];
-            let mut pairs = Vec::new();
-            let grew = |_| io::Error::other("the file changed");
-            loop {
-                abandoned(gone)?;
-                let len = file.read(&mut buf)?;
-                tree.push(&buf[..len], &mut pairs).map_err(grew)?;
-                // Tree order is not disk order. A batch of 256 pairs (16 KiB
-                // on disk) normally covers 4 MiB of input, with few gaps.
-                if pairs.len() >= 256 || len == 0 {
-                    pairs.sort_unstable_by_key(|p| p.0);
-                    write_pairs(&outboard, HEAD, &pairs)?;
-                    pairs.clear();
-                }
-                if len == 0 {
-                    break;
-                }
+            // Hold a file lock on the draft while hashing so another handle's
+            // `make_room` recognizes it as live and does not evict it.
+            if let Err(error) = outboard.try_lock() {
+                drop(outboard);
+                let _ = fs::remove_file(&draft);
+                return Err(io::Error::other(error));
             }
-            let root = tree.finish();
-            let root = root.ok_or_else(|| io::Error::other("the file changed"))?;
-            write_at(&outboard, 0, root.as_bytes())?;
-            Ok(outboard)
-        })();
-        let made = made.and_then(|outboard| {
-            abandoned(gone)?;
-            fs::rename(&draft, path).map(|()| outboard)
-        });
-        if made.is_err() {
+            ledger.drafts.insert(draft.clone());
+            (
+                outboard,
+                DraftGuard {
+                    cache: self,
+                    draft: draft.clone(),
+                },
+            )
+        };
+
+        // Phase 2 (unlocked): stream the file and write batched hash pairs.
+        let built = write_outboard(file, &outboard, size, PAIR_BATCH, gone);
+        if let Err(error) = built {
+            drop(outboard);
             if fs::remove_file(&draft).is_err() {
-                ledger.used = None;
+                lock(&self.making).used = None;
             }
-            return made.map(|file| Some((file, true)));
+            return Err(error);
         }
-        // Only what was made counts.
-        ledger.used = ledger.used.map(|used| used.saturating_add(len));
-        made.map(|file| Some((file, true)))
+
+        // Phase 3 (brief lock): enforce budget and publish the draft atomically.
+        let mut ledger = lock(&self.making);
+        let published = (|| -> io::Result<Option<(File, bool)>> {
+            let _writer = self.lock_writer(&mut ledger, gone)?;
+            if let Ok(existing) = File::options().read(true).write(true).open(path) {
+                drop(outboard);
+                if fs::remove_file(&draft).is_err() {
+                    ledger.used = None;
+                }
+                return Ok(Some((existing, false)));
+            }
+            if !self.make_room(&mut ledger, len)? {
+                drop(outboard);
+                if fs::remove_file(&draft).is_err() {
+                    ledger.used = None;
+                }
+                return Ok(None);
+            }
+            abandoned(gone)?;
+            outboard.unlock()?;
+            fs::rename(&draft, path)?;
+            // Only what was made counts.
+            ledger.used = ledger.used.map(|used| used.saturating_add(len));
+            Ok(Some((outboard, true)))
+        })();
+        if published.is_err() && fs::remove_file(&draft).is_err() {
+            ledger.used = None;
+        }
+        published
     }
 
     /// Makes room for `len` more bytes. Counts the folder only the first time,
@@ -422,11 +524,20 @@ impl Cache {
             if entry.file_name() == WRITER {
                 continue;
             }
+            let entry_path = entry.path();
+            if entry_path.extension().is_some() {
+                if ledger.drafts.contains(&entry_path) || is_live_draft(&entry_path) {
+                    continue;
+                }
+                // Orphan draft from a crashed writer: drop it now.
+                let _ = fs::remove_file(&entry_path);
+                continue;
+            }
             let meta = match entry.metadata() {
                 Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
                 result => result?,
             };
-            all.push((meta.modified().ok(), entry.path(), meta.len()));
+            all.push((meta.modified().ok(), entry_path, meta.len()));
         }
         let mut total: u64 = all.iter().map(|(_, _, len)| len).sum();
         if fits(total, (self.free)(&self.dir)) {
@@ -455,6 +566,52 @@ impl Cache {
         ledger.used = Some(total);
         Ok(room)
     }
+}
+
+/// Streams `file` into `outboard`, buffering up to `batch` hash pairs before
+/// sorting and flushing them to disk.
+fn write_outboard(
+    mut file: &File,
+    outboard: &File,
+    size: u64,
+    batch: usize,
+    gone: &AtomicBool,
+) -> io::Result<()> {
+    let mut tree = Builder::new(size);
+    let mut buf = vec![0; 256 * 1024];
+    let cap = (outboard_len(size) as usize / 64).min(batch);
+    let mut pairs = Vec::with_capacity(cap);
+    let grew = |_| io::Error::other("the file changed");
+    loop {
+        abandoned(gone)?;
+        let n = file.read(&mut buf)?;
+        tree.push(&buf[..n], &mut pairs).map_err(grew)?;
+        // Tree order is not disk order. Batching 4096 pairs (256 KiB on disk)
+        // covers ~64 MiB of input and writes mostly contiguous runs.
+        if pairs.len() >= batch || (n == 0 && !pairs.is_empty()) {
+            pairs.sort_unstable_by_key(|p| p.0);
+            write_pairs(outboard, HEAD, &pairs)?;
+            pairs.clear();
+        }
+        if n == 0 {
+            break;
+        }
+    }
+    let root = tree.finish();
+    let root = root.ok_or_else(|| io::Error::other("the file changed"))?;
+    write_at(outboard, 0, root.as_bytes())?;
+    Ok(())
+}
+
+/// Whether a draft file in the cache directory is held locked by an active
+/// writer (in another handle or process).
+fn is_live_draft(path: &Path) -> bool {
+    let file = match File::options().read(true).write(true).open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
 }
 
 /// A file, and its outboard from the cache.
@@ -744,5 +901,99 @@ mod tests {
         // Where the disk lets a file in use go, the second one was made.
         assert_eq!(made, kept(&cache) == len && !parts.path.exists());
         assert_eq!(parts.read(Stored::Outboard, 0, 64).await.unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn batched_pair_writing_matches_reference_outboard() {
+        let dir = tempfile::tempdir().unwrap();
+        let len = 5 * (1 << 20) + 123;
+        let mut data = vec![0u8; len];
+        blake3::Hasher::new().finalize_xof().fill(&mut data);
+        let src_path = dir.path().join("input.bin");
+        fs::write(&src_path, &data).unwrap();
+
+        // Build reference outboard in memory.
+        let (mut builder, mut ref_pairs) = (Builder::new(len as u64), Vec::new());
+        builder.push(&data, &mut ref_pairs).unwrap();
+        let ref_root = builder.finish().unwrap();
+        let mut expected = vec![0u8; (HEAD + outboard_len(len as u64)) as usize];
+        expected[..HEAD as usize].copy_from_slice(ref_root.as_bytes());
+        for (at, pair) in ref_pairs {
+            expected[HEAD as usize + at as usize..][..64].copy_from_slice(&pair);
+        }
+
+        // Test multi-batch flushing (small batch) and production PAIR_BATCH.
+        let gone = AtomicBool::new(false);
+        for batch in [16, PAIR_BATCH] {
+            let out_path = dir.path().join(format!("out-{batch}"));
+            let src = File::open(&src_path).unwrap();
+            let dst = File::options()
+                .read(true)
+                .write(true)
+                .create_new(true)
+                .open(&out_path)
+                .unwrap();
+            write_outboard(&src, &dst, len as u64, batch, &gone).unwrap();
+            drop(dst);
+            assert_eq!(fs::read(&out_path).unwrap(), expected, "batch {batch}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_lookups_and_singleflight_do_not_stall_unrelated_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let outboards = Outboards::open(&cache, 1 << 30).unwrap();
+        let mut items = files(dir.path(), 3, 256 << 10);
+
+        // Pre-cache item 0.
+        assert!(outboards.digest(&mut items[0]).await.unwrap());
+
+        // Simulate item 1 being mid-build in `inflight` without holding `making`.
+        let on_disk_1 = items[1].source.as_ref().unwrap().on_disk.clone().unwrap();
+        let meta_1 = fs::metadata(&on_disk_1.path).unwrap();
+        let modified_1 = meta_1
+            .modified()
+            .ok()
+            .and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+        let key_1 = format!("{:?}\0{}\0{modified_1:?}", on_disk_1.path, meta_1.len());
+        let path_1 = cache.join(&blake3::hash(key_1.as_bytes()).to_hex()[..32]);
+        let inflight_1 = Arc::new(Inflight::default());
+        lock(&outboards.0.inflight).insert(path_1.clone(), inflight_1.clone());
+
+        // Cached lookup for item 0 AND fresh build for item 2 both complete
+        // immediately while item 1 is in flight.
+        let on_disk_0 = items[0].source.as_ref().unwrap().on_disk.clone().unwrap();
+        let cached = tokio::time::timeout(
+            Duration::from_secs(2),
+            outboards.parts(&on_disk_0, meta_1.len(), None),
+        )
+        .await
+        .expect("cached lookup must not block")
+        .unwrap();
+        assert!(cached.is_some());
+
+        let built_2 = tokio::time::timeout(Duration::from_secs(2), outboards.digest(&mut items[2]))
+            .await
+            .expect("unrelated file build must not block")
+            .unwrap();
+        assert!(built_2);
+
+        // Meanwhile, a request for item 1 itself waits on singleflight until
+        // item 1's inflight guard releases, then builds/opens cleanly.
+        let outboards_wait = outboards.clone();
+        let waiting =
+            tokio::spawn(async move { outboards_wait.parts(&on_disk_1, meta_1.len(), None).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "same-path request should wait");
+        lock(&outboards.0.inflight).remove(&path_1);
+        *lock(&inflight_1.done) = true;
+        inflight_1.ready.notify_all();
+        let got = tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .expect("waiter should wake up")
+            .unwrap()
+            .unwrap();
+        assert!(got.is_some());
     }
 }

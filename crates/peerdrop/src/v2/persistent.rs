@@ -42,7 +42,15 @@ const FAREWELL: Duration = Duration::from_secs(5);
 /// is not safe (n0-computer/noq#891). It allows 20 MiB/s at 100 ms.
 const WINDOW: u32 = 2 << 20;
 /// How many data streams one transfer has at once.
+/// Kept at 4 (matching `Limits::OURS.max_concurrent_streams` and
+/// `streams::UNFINISHED = 8`): raising it would also change tests and interop
+/// defaults that pin 4 streams and double the persistent `receive_window`.
 const STREAMS: u32 = 4;
+
+/// Aggregate QUIC send window for one transfer, matching `receive_window` so
+/// `STREAMS` parallel streams do not share a single 2 MiB send budget while
+/// `stream_receive_window` stays at `WINDOW` (2 MiB, n0-computer/noq#891).
+const SEND_WINDOW: u64 = (STREAMS * WINDOW) as u64;
 
 /// What an endpoint needs that carries PeerDrop, for a program that makes its
 /// own. A `Node` has it already.
@@ -59,8 +67,9 @@ pub fn transport() -> QuicTransportConfig {
         .stream_receive_window(WINDOW.into())
         // Of one transfer. A session makes more room for more of them (§4.2).
         .receive_window((STREAMS * WINDOW).into())
-        // Keeps peers with larger windows safe too.
-        .send_window(WINDOW.into())
+        // Match the aggregate receive window of one transfer while keeping
+        // peers with larger windows bounded.
+        .send_window(SEND_WINDOW)
         .keep_alive_interval(Duration::from_secs(10))
         .congestion_controller_factory(Arc::new(Bbr3Config::default()))
         .build()
@@ -310,6 +319,10 @@ impl Hub {
     /// Room for every data stream that may be open at once, of both sides'
     /// transfers: files that wait for a slow disk must not hold up the transfers
     /// beside them. A stranger could fill it, and gets none.
+    ///
+    /// `iroh::endpoint::Connection` (1.6) exposes `set_receive_window` and
+    /// `set_max_concurrent_uni_streams`, but not `set_send_window`, so the
+    /// connection's `send_window` stays at `SEND_WINDOW` from `transport()`.
     fn make_room(&self, most: usize) {
         let streams = 2 * STREAMS * most as u32;
         self.conn.set_receive_window((streams * WINDOW).into());
@@ -606,5 +619,47 @@ impl Persistent {
     /// Waits until the connection is closed, by whichever side.
     pub async fn closed(&self) {
         self.hub.conn.closed().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn debug_field(debug: &str, name: &str) -> u64 {
+        let needle = format!(", {name}: ");
+        let start = debug
+            .find(&needle)
+            .unwrap_or_else(|| panic!("missing {name} in {debug}"))
+            + needle.len();
+        let digits: String = debug[start..]
+            .chars()
+            .take_while(char::is_ascii_digit)
+            .collect();
+        digits
+            .parse()
+            .unwrap_or_else(|e| panic!("invalid {name} value {digits:?}: {e}"))
+    }
+
+    #[test]
+    fn transport_scales_send_window_and_keeps_stream_window_bounded() {
+        let cfg = transport();
+        let debug = format!("{cfg:?}");
+        let stream_receive = debug_field(&debug, "stream_receive_window");
+        let receive = debug_field(&debug, "receive_window");
+        let send = debug_field(&debug, "send_window");
+
+        assert!(
+            stream_receive <= 2 << 20,
+            "stream_receive_window {stream_receive} exceeds 2 MiB noq#891 guard"
+        );
+        assert_eq!(stream_receive, u64::from(WINDOW));
+        assert_eq!(receive, u64::from(STREAMS * WINDOW));
+        assert!(
+            send >= u64::from(STREAMS * WINDOW),
+            "send_window {send} is smaller than STREAMS * WINDOW ({})",
+            u64::from(STREAMS * WINDOW)
+        );
+        assert_eq!(send, SEND_WINDOW);
     }
 }
