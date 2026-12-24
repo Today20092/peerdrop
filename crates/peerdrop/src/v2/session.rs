@@ -121,29 +121,35 @@ impl Control {
         self.hear_within(self.limits.without_lists()).await
     }
 
+    /// Splits this control stream into borrowed send and receive halves so
+    /// pipelined offer pages can be written while acknowledgements are read
+    /// concurrently (§6.5).
+    pub(super) fn split_mut(&mut self) -> (ControlWriter<'_>, ControlReader<'_>) {
+        (
+            ControlWriter {
+                send: &mut self.send,
+                limits: self.limits,
+                writing: &mut self.writing,
+            },
+            ControlReader {
+                recv: &mut self.recv,
+                frames: &mut self.frames,
+                limits: self.limits,
+                negotiated: &self.negotiated,
+                finished: &mut self.finished,
+            },
+        )
+    }
+
     async fn hear_within(&mut self, limits: FrameLimits) -> Result<Message, Error> {
-        loop {
-            if let Some(message) = self.frames.next(limits)? {
-                let negotiated = self.negotiated.as_ref();
-                let most = negotiated.map(|n| n.limits().max_items_per_page);
-                let too_many = most.is_some_and(|most| message.listed() as u64 > most);
-                // Never read as if it were not there (§4.3).
-                if too_many || !message.needs().iter().all(|needed| self.has(needed)) {
-                    return Err(WireError::Malformed.into());
-                }
-                return Ok(message);
-            }
-            // A long frame is read in bounded chunks.
-            let chunk = self.recv.read_chunk(64 * 1024).await;
-            match chunk.map_err(Error::connection)? {
-                Some(bytes) => self.frames.push(&bytes),
-                None if self.frames.is_empty() => {
-                    self.finished = true;
-                    return Err(Error::Connection("the other peer hung up".into()));
-                }
-                None => return Err(WireError::Malformed.into()),
-            }
-        }
+        hear_from(
+            &mut self.recv,
+            &mut self.frames,
+            self.negotiated.as_ref(),
+            &mut self.finished,
+            limits,
+        )
+        .await
     }
 
     /// [`hear`](Self::hear), where no person is asked (§3.4).
@@ -190,6 +196,88 @@ impl Control {
         match heard.map_err(Error::connection)? {
             None if self.frames.is_empty() => Ok(()),
             _ => Err(Error::Unexpected),
+        }
+    }
+}
+
+pub(super) struct ControlWriter<'a> {
+    send: &'a mut SendStream,
+    limits: FrameLimits,
+    writing: &'a mut bool,
+}
+
+impl ControlWriter<'_> {
+    pub(super) fn check_offer(&self, frame: &[u8]) -> Result<(), Error> {
+        let len = frame.len().saturating_sub(4);
+        if len > self.limits.list {
+            return Err(crate::wire::WireError::TooLong(len).into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_writing(&mut self, writing: bool) {
+        *self.writing = writing;
+    }
+
+    /// Writes some bytes of an already-checked offer frame. Cancel-safe: the
+    /// caller advances its offset only by the returned count.
+    pub(super) async fn write_some(&mut self, bytes: &[u8]) -> Result<usize, Error> {
+        let written = self.send.write(bytes).await.map_err(Error::connection)?;
+        if written == 0 {
+            return Err(Error::Connection("control stream closed".into()));
+        }
+        Ok(written)
+    }
+}
+
+pub(super) struct ControlReader<'a> {
+    recv: &'a mut RecvStream,
+    frames: &'a mut Frames,
+    limits: FrameLimits,
+    negotiated: &'a Option<Negotiated>,
+    finished: &'a mut bool,
+}
+
+impl ControlReader<'_> {
+    pub(super) async fn hear_short(&mut self) -> Result<Message, Error> {
+        hear_from(
+            self.recv,
+            self.frames,
+            self.negotiated.as_ref(),
+            self.finished,
+            self.limits.without_lists(),
+        )
+        .await
+    }
+}
+
+async fn hear_from(
+    recv: &mut RecvStream,
+    frames: &mut Frames,
+    negotiated: Option<&Negotiated>,
+    finished: &mut bool,
+    limits: FrameLimits,
+) -> Result<Message, Error> {
+    loop {
+        if let Some(message) = frames.next(limits)? {
+            let most = negotiated.map(|n| n.limits().max_items_per_page);
+            let too_many = most.is_some_and(|most| message.listed() as u64 > most);
+            // Never read as if it were not there (§4.3).
+            let has = |needed: &&str| negotiated.is_some_and(|n| n.has(needed));
+            if too_many || !message.needs().iter().all(has) {
+                return Err(WireError::Malformed.into());
+            }
+            return Ok(message);
+        }
+        // A long frame is read in bounded chunks.
+        let chunk = recv.read_chunk(64 * 1024).await;
+        match chunk.map_err(Error::connection)? {
+            Some(bytes) => frames.push(&bytes),
+            None if frames.is_empty() => {
+                *finished = true;
+                return Err(Error::Connection("the other peer hung up".into()));
+            }
+            None => return Err(WireError::Malformed.into()),
         }
     }
 }

@@ -324,6 +324,8 @@ struct Script {
     wires: HashMap<String, Wire>,
     /// The peers that made an offer.
     offered: HashSet<char>,
+    /// Transfer ids that already sent a later offer page (§6.5).
+    pipelining: HashSet<String>,
     receiver: Option<Receiver>,
     initiator: Option<Initiator>,
 }
@@ -351,6 +353,7 @@ impl Script {
             peers: HashMap::new(),
             wires: HashMap::new(),
             offered: HashSet::new(),
+            pipelining: HashSet::new(),
             receiver: None,
             initiator: None,
         };
@@ -472,6 +475,12 @@ impl Script {
                     self.say(on, &ask).await;
                 };
                 // A mismatch deep inside says what came instead.
+                if heard["type"] == "offer"
+                    && heard["page_index"].as_u64().is_some_and(|p| p > 0)
+                    && let Some(tid) = heard["transfer_id"].as_str()
+                {
+                    self.pipelining.insert(tid.to_owned());
+                }
                 self.at = format!("{}, heard {heard}", self.at);
                 self.compare(with, &heard, on);
             }
@@ -488,7 +497,17 @@ impl Script {
                 };
                 let code = closed.error_code.into_inner();
                 assert_eq!(code, with.as_u64().unwrap(), "{}", self.at);
-                let heard = self.hear(on).await;
+                let mut heard = self.hear(on).await;
+                while code == 1
+                    && let Some(msg) = &heard
+                    && msg["type"] == "offer"
+                    && msg["page_index"].as_u64().is_some_and(|p| p > 0)
+                    && msg["transfer_id"]
+                        .as_str()
+                        .is_some_and(|tid| self.pipelining.contains(tid))
+                {
+                    heard = self.hear(on).await;
+                }
                 assert!(heard.is_none(), "{heard:?} at {}", self.at);
             }
             "second" => {

@@ -13,6 +13,7 @@ use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncReadExt;
 
 use super::Pack;
+use super::batch;
 use super::complete::Known;
 use super::frame::{HASHING, NO_CHANGE, data_deadline};
 use super::manifest;
@@ -362,45 +363,146 @@ impl Run<'_> {
             Pages::Manifest(pages) => pages,
         };
         let frames = FrameLimits::of(&self.limits);
+        let tid = &self.offer.transfer_id;
+        let total = self.offer.items.len() as u64;
         let mut frame = Vec::new();
-        let mut index = 0;
-        while let Some(range) = pages.get(index).cloned() {
-            let (first, end) = (range.start as u64, range.end as u64);
-            let page = OfferPage {
-                transfer_id: &self.offer.transfer_id,
-                delivery_id: self.offer.delivery_id.as_deref().filter(|_| index == 0),
-                auth: self.offer.auth.as_ref().filter(|_| index == 0),
-                items: &self.offer.items[range],
-                manifest: self.offer.manifest.as_ref().filter(|_| index == 0),
-                page_index: Some(index as u64),
-                first_item: Some(first),
-            };
-            frame_offer_into(&page, frames, &mut frame)?;
-            let exchange = async {
-                writing.store(true, Ordering::Relaxed);
-                self.control.say_offer(&frame).await?;
-                writing.store(false, Ordering::Relaxed);
-                self.control.hear_short().await
-            };
-            let heard = timeout(data_deadline(), exchange).await;
-            let next = match heard.map_err(|_| Error::Timeout)?? {
-                Message::ManifestAck(ack)
-                    if ack.transfer_id == self.offer.transfer_id
-                        && ack.page_index == index as u64
-                        && (index == 0 || ack.next_item == end)
-                        && (end..=self.offer.items.len() as u64).contains(&ack.next_item) =>
-                {
-                    ack.next_item
-                }
-                Message::Decline(d) if d.transfer_id.as_ref() == Some(&self.offer.transfer_id) => {
-                    return Ok(Some(d.reason));
-                }
-                _ => return Err(Error::Unexpected),
-            };
-            // Past what the receiver has from an earlier attempt.
-            index = pages.partition_point(|page| page.end as u64 <= next);
+
+        // Page 0 is strictly stop-and-wait (§6.5): wait for its `manifest_ack`
+        // (or `decline`) before sending any later page.
+        let Some(first_range) = pages.first().cloned() else {
+            return Ok(None);
+        };
+        let first_end = first_range.end as u64;
+        let page0 = OfferPage {
+            transfer_id: tid,
+            delivery_id: self.offer.delivery_id.as_deref(),
+            auth: self.offer.auth.as_ref(),
+            items: &self.offer.items[first_range],
+            manifest: self.offer.manifest.as_ref(),
+            page_index: Some(0),
+            first_item: Some(0),
+        };
+        frame_offer_into(&page0, frames, &mut frame)?;
+        let exchange0 = async {
+            writing.store(true, Ordering::Relaxed);
+            self.control.say_offer(&frame).await?;
+            writing.store(false, Ordering::Relaxed);
+            self.control.hear_short().await
+        };
+        let heard0 = timeout(data_deadline(), exchange0).await;
+        let next = match heard0.map_err(|_| Error::Timeout)?? {
+            Message::ManifestAck(ack)
+                if ack.transfer_id == *tid
+                    && ack.page_index == 0
+                    && (first_end..=total).contains(&ack.next_item) =>
+            {
+                ack.next_item
+            }
+            Message::Decline(d) if d.transfer_id.as_deref() == Some(tid.as_str()) => {
+                return Ok(Some(d.reason));
+            }
+            _ => return Err(Error::Unexpected),
+        };
+        // Past what the receiver has from an earlier attempt.
+        let mut next_send = pages.partition_point(|page| page.end as u64 <= next);
+        if next_send >= pages.len() {
+            return Ok(None);
         }
-        Ok(None)
+
+        // Pages 1..N pipeline up to `PIPELINE_WINDOW` unacknowledged pages in
+        // strictly ascending `page_index` order (§6.5).
+        let window = manifest::PIPELINE_WINDOW.max(1);
+        let (mut writer, mut reader) = self.control.split_mut();
+        let mut in_flight: VecDeque<(u64, u64)> = VecDeque::with_capacity(window);
+        let mut out_pos = frame.len();
+        let mut write_error: Option<Error> = None;
+        let deadline = sleep(data_deadline());
+        tokio::pin!(deadline);
+
+        while next_send < pages.len() || out_pos < frame.len() || !in_flight.is_empty() {
+            if write_error.is_none()
+                && out_pos == frame.len()
+                && next_send < pages.len()
+                && in_flight.len() < window
+            {
+                let range = pages[next_send].clone();
+                let (first, end) = (range.start as u64, range.end as u64);
+                let page = OfferPage {
+                    transfer_id: tid,
+                    delivery_id: None,
+                    auth: None,
+                    items: &self.offer.items[range],
+                    manifest: None,
+                    page_index: Some(next_send as u64),
+                    first_item: Some(first),
+                };
+                frame_offer_into(&page, frames, &mut frame)?;
+                writer.check_offer(&frame)?;
+                out_pos = 0;
+                in_flight.push_back((next_send as u64, end));
+                next_send += 1;
+            }
+
+            let sending = write_error.is_none() && out_pos < frame.len();
+            let reading = !in_flight.is_empty();
+            tokio::select! {
+                biased;
+                heard = reader.hear_short(), if reading => {
+                    match heard {
+                        Ok(Message::ManifestAck(ack)) => {
+                            let Some((expected_page, expected_end)) = in_flight.pop_front() else {
+                                return Err(Error::Unexpected);
+                            };
+                            if ack.transfer_id != *tid
+                                || ack.page_index != expected_page
+                                || ack.next_item != expected_end
+                            {
+                                return Err(Error::Unexpected);
+                            }
+                            deadline.as_mut().reset(Instant::now() + data_deadline());
+                        }
+                        Ok(Message::Decline(d))
+                            if d.transfer_id.as_deref() == Some(tid.as_str()) =>
+                        {
+                            return Ok(Some(d.reason));
+                        }
+                        Ok(_) => return Err(Error::Unexpected),
+                        Err(error) => return Err(write_error.unwrap_or(error)),
+                    }
+                }
+                wrote = writer.write_some(&frame[out_pos..]), if sending => {
+                    match wrote {
+                        Ok(n) => {
+                            out_pos += n;
+                            let partial = out_pos < frame.len();
+                            writing.store(partial, Ordering::Relaxed);
+                            writer.set_writing(partial);
+                            if !partial {
+                                deadline.as_mut().reset(Instant::now() + data_deadline());
+                            }
+                        }
+                        Err(error) => {
+                            // The receiver may have sent `decline` and closed
+                            // the stream while pipelined pages were in flight:
+                            // drain any pending `decline` briefly before
+                            // reporting the write error.
+                            let partial = out_pos > 0 && out_pos < frame.len();
+                            writing.store(partial, Ordering::Relaxed);
+                            writer.set_writing(partial);
+                            out_pos = frame.len();
+                            next_send = pages.len();
+                            write_error = Some(error);
+                            deadline.as_mut().reset(Instant::now() + CROSSING);
+                        }
+                    }
+                }
+                () = &mut deadline => return Err(write_error.unwrap_or(Error::Timeout)),
+            }
+        }
+        match write_error {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
     }
 
     async fn answered(mut self, answer: Answer) -> SendReport {
@@ -636,6 +738,7 @@ impl Run<'_> {
         let skips = ledger.skips.clone();
         let can_pause = self.control.has(capability::PAUSE);
         let packs = self.control.has(capability::X_COMPRESS_ZSTD);
+        let use_batch = self.control.has(capability::X_SMALL_BATCH);
         let board = Board::new(&self.offer.transfer_id);
         let mut told = Told::of(
             files
@@ -647,22 +750,45 @@ impl Run<'_> {
         // Files that go in ranges: how many are to be sent yet, and whether
         // all of those before were.
         let mut ranged: HashMap<String, (usize, usize, Coverage)> = HashMap::new();
-        // Each file, or range of one, starts only when its turn comes: there
-        // can be very many.
+        // Each file, batch, or range of one starts only when its turn comes:
+        // there can be very many.
         let mut turns = Turns::default();
+        let mut batchable: Vec<(usize, AcceptItem)> = Vec::new();
         for (at, want) in files {
-            let Some(ranges) = want.ranges else {
-                let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
-                turns.push((at, Some(want), None), size);
+            if let Some(ranges) = want.ranges {
+                for range in &ranges {
+                    turns.push(
+                        Turn::Range(at, *range),
+                        items[at].size.map(|size| span(*range, size).1),
+                    );
+                }
+                ranged.insert(want.id, (at, ranges.len(), Coverage::default()));
                 continue;
-            };
-            for range in &ranges {
+            }
+            if use_batch && batch::eligible_send(&items[at], &want) {
+                batchable.push((at, want));
+                continue;
+            }
+            let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
+            turns.push(Turn::File(at, want), size);
+        }
+        if batchable.len() >= 2 {
+            let indices: Vec<usize> = batchable.into_iter().map(|(at, _)| at).collect();
+            for (batch_idx, (chunk, bytes)) in
+                batch::partition(indices, |&at| items[at].size.unwrap_or(0))
+                    .into_iter()
+                    .enumerate()
+            {
                 turns.push(
-                    (at, None, Some(*range)),
-                    items[at].size.map(|size| span(*range, size).1),
+                    Turn::Batch(format!("batch-{batch_idx}"), chunk),
+                    Some(bytes),
                 );
             }
-            ranged.insert(want.id, (at, ranges.len(), Coverage::default()));
+        } else {
+            for (at, want) in batchable {
+                let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
+                turns.push(Turn::File(at, want), size);
+            }
         }
         let mut large = 0;
         let mut jobs = FuturesUnordered::new();
@@ -686,12 +812,10 @@ impl Run<'_> {
         let error = loop {
             let stopping = stops.halt();
             while stopping.is_none() && jobs.len() < slots {
-                let Some(((at, want, range), small)) = turns.next(large, slots) else {
+                let Some((turn, small)) = turns.next(large, slots) else {
                     break;
                 };
                 large += usize::from(!small);
-                let item = self.offer.items[at].clone();
-                let source = self.sources.get(&item.id).cloned();
                 let (conn, transfer_id) = (self.conn, &transfer_id);
                 let way = Way {
                     stop: stops.token(),
@@ -700,18 +824,59 @@ impl Run<'_> {
                     board: &board,
                     packs,
                 };
+                let job = match turn {
+                    Turn::File(at, want) => {
+                        let item = self.offer.items[at].clone();
+                        let source = self.sources.get(&item.id).cloned();
+                        Job::File(item, want, source)
+                    }
+                    Turn::Range(at, range) => {
+                        let item = self.offer.items[at].clone();
+                        let source = self.sources.get(&item.id).cloned();
+                        Job::Range(item, range, source)
+                    }
+                    Turn::Batch(batch_id, chunk) => {
+                        let entries = chunk
+                            .into_iter()
+                            .map(|at| {
+                                let item = self.offer.items[at].clone();
+                                let source = self.sources.get(&item.id).cloned();
+                                (item, source)
+                            })
+                            .collect();
+                        Job::Batch(batch_id, entries)
+                    }
+                };
                 jobs.push(async move {
-                    let sent = match (range, want) {
-                        (Some(range), _) => {
-                            send_range(conn, transfer_id, &item, range, source, &way).await
+                    match job {
+                        Job::File(item, want, source) => {
+                            let sent =
+                                send_file(conn, transfer_id, &item, &want, source, &way).await;
+                            way.board.ended(&item.id);
+                            JobDone::One {
+                                id: item.id,
+                                range: None,
+                                sent: sent.is_ok(),
+                                small,
+                            }
                         }
-                        (None, Some(want)) => {
-                            send_file(conn, transfer_id, &item, &want, source, &way).await
+                        Job::Range(item, range, source) => {
+                            let sent =
+                                send_range(conn, transfer_id, &item, range, source, &way).await;
+                            way.board.ended(&item.id);
+                            JobDone::One {
+                                id: item.id,
+                                range: Some(range),
+                                sent: sent.is_ok(),
+                                small,
+                            }
                         }
-                        (None, None) => Err(NotSent),
-                    };
-                    way.board.ended(&item.id);
-                    (item.id, range, sent.is_ok(), small)
+                        Job::Batch(batch_id, entries) => {
+                            let outcomes =
+                                send_batch(conn, transfer_id, &batch_id, entries, &way).await;
+                            JobDone::Batch { outcomes, small }
+                        }
+                    }
                 });
             }
             tokio::select! {
@@ -757,7 +922,7 @@ impl Run<'_> {
                         ledger.whole.insert(more.item_id, false);
                         let size = self.offer.items[*at].size;
                         for range in more.ranges {
-                            turns.push((*at, None, Some(range)), size.map(|size| span(range, size).1));
+                            turns.push(Turn::Range(*at, range), size.map(|size| span(range, size).1));
                         }
                         sending = true;
                     }
@@ -770,7 +935,7 @@ impl Run<'_> {
                     Err(error) => break Some(error),
                 },
                 done = jobs.next(), if sending => match done {
-                    Some((id, part, mut sent, small)) => {
+                    Some(JobDone::One { id, range: part, mut sent, small }) => {
                         ended += 1;
                         large -= usize::from(!small);
                         if let (Some(range), Some((at, left, coverage))) = (part, ranged.get_mut(&id)) {
@@ -781,6 +946,13 @@ impl Run<'_> {
                             sent = *left == 0 && self.offer.items[*at].size.is_some_and(|size| coverage.whole(size));
                         }
                         ledger.whole.insert(id, sent);
+                    }
+                    Some(JobDone::Batch { outcomes, small }) => {
+                        ended += outcomes.len().max(1) as u64;
+                        large -= usize::from(!small);
+                        for (id, sent) in outcomes {
+                            ledger.whole.insert(id, sent);
+                        }
                     }
                     None => {
                         sending = false;
@@ -816,6 +988,7 @@ impl Run<'_> {
                 }
                 () = &mut deadline, if stopping.is_some() => break Some(Error::Timeout),
                 _ = look.tick(), if stopping.is_none() => {
+                    meter.flush();
                     // A connection that is gone says so itself, after what it
                     // still brought.
                     if matches!(self.control.advise(&board).await, Err(Error::Timeout)) {
@@ -957,6 +1130,34 @@ impl Drop for Unfinished {
             let _ = stream.reset(Close::Done.into());
         }
     }
+}
+
+/// What waits for a stream slot in `Run::stream`.
+enum Turn {
+    File(usize, AcceptItem),
+    Range(usize, GroupRange),
+    Batch(String, Vec<usize>),
+}
+
+/// Owned inputs for one scheduled stream job.
+enum Job {
+    File(Item, AcceptItem, Option<Source>),
+    Range(Item, GroupRange, Option<Source>),
+    Batch(String, Vec<(Item, Option<Source>)>),
+}
+
+/// Outcome of one scheduled stream job.
+enum JobDone {
+    One {
+        id: String,
+        range: Option<GroupRange>,
+        sent: bool,
+        small: bool,
+    },
+    Batch {
+        outcomes: Vec<(String, bool)>,
+        small: bool,
+    },
 }
 
 /// What a file's stream listens to, and what hears of it.
@@ -1103,6 +1304,172 @@ async fn send_range(
     };
     stream.0.take();
     sent
+}
+
+/// Sends a short `mode = 0` stream (header + FIN) so the receiver learns at
+/// once that `item` could not be read (§7.6, §11.9 rule 7).
+async fn send_short_whole(conn: &Connection, transfer_id: &str, item: &Item) {
+    let Ok(mut out) = conn.open_uni().await else {
+        return;
+    };
+    let header = DataHeader {
+        mode: Mode::Whole,
+        zstd: false,
+        transfer_id: transfer_id.to_owned(),
+        item_id: item.id.clone(),
+        offset: 0,
+        body_len: item.size,
+    };
+    if out.write_all(&header.encode()).await.is_ok() {
+        let _ = out.finish();
+    }
+}
+
+/// Reads an entire small file (exact offered `size`, `<= MAX_BATCH_ITEM`) into
+/// `buf`, failing if the file cannot be read or its size changed.
+async fn read_small_file(
+    source: Option<&Source>,
+    size: u64,
+    buf: &mut bytes::BytesMut,
+) -> Result<(), NotSent> {
+    let source = source.ok_or(NotSent)?;
+    let mut reader = source.open().await.map_err(|_| NotSent)?;
+    buf.clear();
+    let want = size as usize + 1;
+    let eof = read_up_to(&mut reader, buf, want).await?;
+    if !eof || buf.len() as u64 != size {
+        return Err(NotSent);
+    }
+    Ok(())
+}
+
+/// Sends a batch of small whole files sequentially on a `mode = 2` stream (§11.9).
+async fn send_batch(
+    conn: &Connection,
+    transfer_id: &str,
+    batch_id: &str,
+    items: Vec<(Item, Option<Source>)>,
+    way: &Way<'_>,
+) -> Vec<(String, bool)> {
+    let mut outcomes = Vec::with_capacity(items.len());
+    let mut stream = Unfinished(None);
+    let mut body = bytes::BytesMut::new();
+    let mut record = bytes::BytesMut::new();
+    let mut suffix = 0usize;
+    for (item, source) in items {
+        if way.stop.halt().is_some() {
+            break;
+        }
+        if way.stop.halt_of(&item.id).is_some() {
+            way.board.ended(&item.id);
+            continue;
+        }
+        if way.skip.halt_of(&item.id).is_some() {
+            send_short_whole(conn, transfer_id, &item).await;
+            way.board.ended(&item.id);
+            outcomes.push((item.id, false));
+            continue;
+        }
+        let size = item.size.unwrap_or(0);
+        let read = tokio::select! {
+            biased;
+            () = way.stop.halted(&item.id) => Err(None),
+            () = way.skip.halted(&item.id) => Err(Some(true)),
+            res = read_small_file(source.as_ref(), size, &mut body) => res.map_err(|_| Some(false)),
+        };
+        match read {
+            Ok(()) => {}
+            Err(None) => {
+                way.board.ended(&item.id);
+                continue;
+            }
+            Err(Some(_)) => {
+                send_short_whole(conn, transfer_id, &item).await;
+                way.board.ended(&item.id);
+                outcomes.push((item.id, false));
+                continue;
+            }
+        }
+        let digest = blake3::hash(&body);
+        batch::encode_record_into(&mut record, &item.id, &body, digest.as_bytes());
+        if stream.0.is_none() {
+            let opened = tokio::select! {
+                biased;
+                () = way.stop.halted(&item.id) => Err(None),
+                opened = conn.open_uni() => opened.map_err(|_| Some(())),
+            };
+            let Ok(mut out) = opened else {
+                way.board.ended(&item.id);
+                if way.stop.halt().is_some() {
+                    break;
+                }
+                if way.stop.halt_of(&item.id).is_some() {
+                    continue;
+                }
+                outcomes.push((item.id, false));
+                break;
+            };
+            let id = if suffix == 0 {
+                batch_id.to_owned()
+            } else {
+                format!("{batch_id}-{suffix}")
+            };
+            let header = DataHeader {
+                mode: Mode::SmallBatch,
+                zstd: false,
+                transfer_id: transfer_id.to_owned(),
+                item_id: id,
+                offset: 0,
+                body_len: None,
+            };
+            let encoded = header.encode();
+            let wrote_hdr = tokio::select! {
+                biased;
+                () = way.stop.halted(&item.id) => Err(true),
+                res = out.write_all(&encoded) => res.map_err(|_| false),
+            };
+            if let Err(stopped) = wrote_hdr {
+                let _ = out.reset(Close::Done.into());
+                way.board.ended(&item.id);
+                if stopped && way.stop.halt().is_none() {
+                    suffix += 1;
+                    continue;
+                }
+                outcomes.push((item.id, false));
+                break;
+            }
+            stream.0 = Some(out);
+        }
+        let out = stream.0.as_mut().expect("batch stream opened above");
+        let chunk = record.split().freeze();
+        let wrote = tokio::select! {
+            biased;
+            () = way.stop.halted(&item.id) => Err(true),
+            res = way.meter.write_as(out, chunk, size) => res.map_err(|_| false),
+        };
+        way.board.ended(&item.id);
+        match wrote {
+            Ok(()) => outcomes.push((item.id, true)),
+            Err(true) => {
+                // Mid-record stop breaks framing on this batch stream.
+                stream = Unfinished(None);
+                if way.stop.halt().is_some() {
+                    break;
+                }
+                suffix += 1;
+            }
+            Err(false) => {
+                stream = Unfinished(None);
+                outcomes.push((item.id, false));
+                break;
+            }
+        }
+    }
+    if let Some(mut out) = stream.0.take() {
+        let _ = out.write_all(&batch::SENTINEL).await;
+        let _ = out.finish();
+    }
+    outcomes
 }
 
 /// Smaller files skip zstd probing and framing overhead.
@@ -1467,6 +1834,7 @@ fn single_frame_fast_rejects_over_item_limit_and_matches_complete_sizing() {
     ));
 }
 
+#[cfg(not(target_family = "wasm"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn body_prep_small_file_single_pass_growth_and_off_thread_zstd() {
     use std::io::Cursor;

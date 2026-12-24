@@ -16,6 +16,8 @@ pub enum Mode {
     Whole = 0,
     /// One verified range.
     Range = 1,
+    /// Several small whole files sequentially (§11.9).
+    SmallBatch = 2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,9 +60,11 @@ impl DataHeader {
         let mode = match mode {
             0 => Mode::Whole,
             1 => Mode::Range,
+            2 => Mode::SmallBatch,
             _ => return Err(WireError::BadHeader),
         };
-        // Whether both peers listed `x-compress-zstd` is the receiver's to check.
+        // Whether both peers listed `x-compress-zstd` or `x-small-batch` is
+        // the receiver's to check.
         if flags > 1 {
             return Err(WireError::BadHeader);
         }
@@ -75,14 +79,25 @@ impl DataHeader {
             return Ok(None);
         };
         let body_len = Some(body_len).filter(|len| *len != UNKNOWN_LENGTH);
-        let possible = match body_len {
-            Some(len) => offset
-                .checked_add(len)
-                .is_some_and(|end| end <= MAX_INTEGER),
-            None => offset == 0 && mode == Mode::Whole,
+        let possible = match mode {
+            Mode::SmallBatch => !zstd && offset == 0 && body_len.is_none(),
+            Mode::Whole => match body_len {
+                Some(len) => offset
+                    .checked_add(len)
+                    .is_some_and(|end| end <= MAX_INTEGER),
+                None => offset == 0 && !zstd,
+            },
+            Mode::Range => {
+                !zstd
+                    && offset % CHUNK_GROUP == 0
+                    && body_len.is_some_and(|len| {
+                        offset
+                            .checked_add(len)
+                            .is_some_and(|end| end <= MAX_INTEGER)
+                    })
+            }
         };
-        let packable = mode == Mode::Whole && body_len.is_some();
-        if !possible || (mode == Mode::Range && offset % CHUNK_GROUP != 0) || (zstd && !packable) {
+        if !possible {
             return Err(WireError::BadHeader);
         }
         let header = Self {

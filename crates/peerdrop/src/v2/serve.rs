@@ -341,6 +341,9 @@ impl Serving<'_> {
         if self.route.compress {
             ours.capabilities.push(capability::X_COMPRESS_ZSTD.into());
         }
+        if self.route.small_batch {
+            ours.capabilities.push(capability::X_SMALL_BATCH.into());
+        }
         let negotiated = Negotiated::new(self.conn.remote_id(), ours.clone(), theirs);
         let routes = negotiated.routes();
         let control_on = |path| routes.control_on(path);
@@ -415,6 +418,7 @@ impl Serving<'_> {
         };
         let mut seen = HashSet::new();
         let mut last = None;
+        let mut last_paged = None;
         let mut checks = 0;
         while seen.len() + checks < OFFERS {
             let heard = match first.take() {
@@ -430,11 +434,19 @@ impl Serving<'_> {
                 Ok(Message::Cancel(c)) if Some(&c.transfer_id) == last.as_ref() => continue,
                 // Late word on what was just declined (§6.2).
                 Ok(Message::Progress(p)) if Some(&p.transfer_id) == last.as_ref() => continue,
+                // Pipelined pages that crossed a decline (§6.5).
+                Ok(Message::Offer(o))
+                    if o.page_index.unwrap_or(0) > 0
+                        && Some(&o.transfer_id) == last_paged.as_ref() =>
+                {
+                    continue;
+                }
                 Ok(message) => message,
                 // It said all it had to, or fell silent.
                 Err(Error::Connection(_) | Error::Timeout) => return Ok(()),
                 Err(error) => return Err(error),
             };
+            let is_paged = matches!(&message, Message::Offer(o) if o.manifest.is_some());
             let id = opens(&message)?.to_owned();
             if !seen.insert(id.clone()) {
                 return Err(Error::Unexpected);
@@ -443,9 +455,13 @@ impl Serving<'_> {
                 Handled::Over | Handled::Lost => return Ok(()),
                 Handled::Declined(reason) => {
                     self.decline(Some(id.clone()), reason).await?;
-                    last = Some(id);
+                    last = Some(id.clone());
+                    last_paged = is_paged.then_some(id);
                 }
-                Handled::Refused => last = Some(id),
+                Handled::Refused => {
+                    last = Some(id);
+                    last_paged = None;
+                }
             }
         }
         Ok(())

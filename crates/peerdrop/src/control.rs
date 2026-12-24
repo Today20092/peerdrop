@@ -239,6 +239,16 @@ impl Cancel {
         self.until(|stops| halt_of(stops, id).is_some()).await;
     }
 
+    /// How the whole transfer was stopped.
+    pub(crate) fn halt(&self) -> Option<Halt> {
+        self.0.borrow().whole
+    }
+
+    /// How this item was stopped, alone or with the whole transfer.
+    pub(crate) fn halt_of(&self, id: &str) -> Option<Halt> {
+        halt_of(&self.0.borrow(), id)
+    }
+
     /// The wish after the first `seen`, which it counts. Safe to drop and call
     /// again.
     pub(crate) async fn next(&self, seen: &mut usize) -> Arc<Stop> {
@@ -383,7 +393,8 @@ pub(crate) type Count<'a> = &'a (dyn Fn(u64) + Sync);
 pub(crate) struct Meter {
     events: Events,
     total: Option<u64>,
-    seen: std::sync::Mutex<(u64, Option<n0_future::time::Instant>)>,
+    /// `(bytes_seen, last_emitted_bytes, last_emitted_at)`
+    seen: std::sync::Mutex<(u64, u64, Option<n0_future::time::Instant>)>,
     pace: Option<Pace>,
 }
 
@@ -491,10 +502,28 @@ impl Meter {
         let mut seen = crate::state::lock(&self.seen);
         seen.0 += bytes;
         let due = seen
-            .1
+            .2
             .is_none_or(|at| at.elapsed() >= Duration::from_millis(200));
         if due || self.total == Some(seen.0) {
-            seen.1 = Some(n0_future::time::Instant::now());
+            seen.1 = seen.0;
+            seen.2 = Some(n0_future::time::Instant::now());
+            self.events.emit(Event::Progress {
+                done: seen.0,
+                total: self.total,
+            });
+        }
+    }
+
+    /// Emits any unreported progress once the throttle window has elapsed, so
+    /// a fast burst that then stalls or pauses still reports its true count.
+    pub(crate) fn flush(&self) {
+        let mut seen = crate::state::lock(&self.seen);
+        let due = seen
+            .2
+            .is_none_or(|at| at.elapsed() >= Duration::from_millis(200));
+        if due && seen.0 > seen.1 {
+            seen.1 = seen.0;
+            seen.2 = Some(n0_future::time::Instant::now());
             self.events.emit(Event::Progress {
                 done: seen.0,
                 total: self.total,

@@ -142,6 +142,7 @@ impl Network {
                 authorities: if volunteers { Vec::new() } else { authorities },
             },
             compress: self.compress,
+            small_batch: false,
             volunteers: Vec::new(),
         };
         options.check().map_err(invalid)?;

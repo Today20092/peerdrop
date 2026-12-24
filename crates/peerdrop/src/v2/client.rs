@@ -440,6 +440,9 @@ pub(super) async fn greet(
     if ours.compress {
         hello.capabilities.push(capability::X_COMPRESS_ZSTD.into());
     }
+    if ours.small_batch {
+        hello.capabilities.push(capability::X_SMALL_BATCH.into());
+    }
     control.say(&Message::Hello(hello.clone())).await?;
     let theirs = match control.reply().await? {
         Message::Hello(theirs) => theirs,

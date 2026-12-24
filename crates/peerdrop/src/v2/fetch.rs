@@ -233,20 +233,18 @@ impl<'a> Fetches<'a> {
         // Worst-case JSON bytes for each additional `,[start,end]` entry.
         let each = 2 * (all.ilog10() as usize + 1) + 4;
         let limit = room.min(MAX_RANGES).min(1 + self.accept_budget / each);
-        // Send an initial batch right in `accept` so parallel streams start
-        // without waiting for a separate `range_request`, while still keeping
-        // ranges sorted and non-overlapping (§7.4) and always including the
-        // last group so the claimed size is verified early (§7.5).
+        // The size is only a claim until the last group is checked (§7.5):
+        // when the last group is still needed, ask for it alone in `accept` so
+        // the sender starts it first (proving size and extending sparse/OPFS
+        // partials early), while `ask()` immediately pipelines the remaining
+        // ranges in a back-to-back `range_request` with zero extra RTT. When
+        // resuming with the last group already verified on disk, batch initial
+        // missing ranges directly into `accept` within the JSON byte budget.
         let has_last = pieces.last().is_some_and(|last| last.1 == all);
-        let open = if pieces.len() <= limit {
+        let open = if has_last {
+            vec![pieces.pop().expect("checked non-empty above")]
+        } else if pieces.len() <= limit {
             std::mem::take(&mut pieces)
-        } else if has_last {
-            let Some(last) = pieces.pop() else {
-                return false;
-            };
-            let mut open: Vec<_> = pieces.drain(..limit - 1).collect();
-            open.push(last);
-            open
         } else {
             pieces.drain(..limit).collect()
         };
@@ -305,6 +303,11 @@ impl<'a> Fetches<'a> {
 
     pub(super) fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// Whether `id` is an unsettled ranged file in this transfer.
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.files.contains_key(id)
     }
 
     /// Starts nothing more of a file that was paused or cancelled. Returns
@@ -602,7 +605,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn plan_sends_sorted_initial_batch_with_last_group_in_accept() {
+    async fn plan_asks_for_last_group_first_and_pipelines_rest_in_ask() {
         let size = 5 * (1 << 20);
         let all = groups(size);
         let item = item("1", size, blake3::hash(b"five-mib"));
@@ -614,16 +617,18 @@ mod tests {
                 .plan(&dest, &item, (false, false), &mut want, &|_| {})
                 .await
         );
-        let ranges = want.ranges.expect("initial ranges in accept");
-        assert!(ranges::valid(&ranges), "must be sorted & non-overlapping");
-        assert_eq!(ranges.len(), 5);
-        assert_eq!(ranges.first(), Some(&(0, 80)));
-        assert_eq!(ranges.last(), Some(&(all - 1, all)));
-        assert!(fetches.ask().is_empty(), "all pieces already in accept");
+        // Last group goes alone in `accept` so the sender verifies file size first.
+        assert_eq!(want.ranges, Some(vec![(all - 1, all)]));
+        // `ask()` immediately pipelines the remaining 4 pieces in one RangeRequest.
+        let reqs = fetches.ask();
+        assert_eq!(reqs.len(), 1);
+        assert!(ranges::valid(&reqs[0].ranges));
+        assert_eq!(reqs[0].ranges.len(), 4);
+        assert_eq!(reqs[0].ranges.first(), Some(&(0, 80)));
     }
 
     #[tokio::test]
-    async fn plan_caps_huge_file_at_max_ranges_and_keeps_last_group_sorted() {
+    async fn plan_caps_huge_file_at_max_ranges_across_accept_and_ask() {
         let size = 100u64 << 30;
         let all = groups(size);
         let item = item("huge", size, blake3::hash(b"hundred-gib"));
@@ -635,12 +640,13 @@ mod tests {
                 .plan(&dest, &item, (false, false), &mut want, &|_| {})
                 .await
         );
-        let ranges = want.ranges.expect("initial ranges in accept");
-        assert!(ranges::valid(&ranges), "must be sorted & non-overlapping");
-        assert_eq!(ranges.len(), MAX_RANGES);
-        assert_eq!(ranges.first(), Some(&(0, PIECE.1)));
-        assert_eq!(ranges.last(), Some(&(all - 1, all)));
-        // Open is already at MAX_RANGES, so ask() waits until half finish.
+        assert_eq!(want.ranges, Some(vec![(all - 1, all)]));
+        let reqs = fetches.ask();
+        let total_open: usize = 1 + reqs.iter().map(|r| r.ranges.len()).sum::<usize>();
+        assert_eq!(total_open, MAX_RANGES);
+        assert!(reqs.iter().all(|r| ranges::valid(&r.ranges)));
+        assert_eq!(reqs[0].ranges.first(), Some(&(0, PIECE.1)));
+        // Open is now at MAX_RANGES, so ask() waits until half finish.
         assert!(fetches.ask().is_empty());
     }
 

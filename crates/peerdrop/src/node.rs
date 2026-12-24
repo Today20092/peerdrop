@@ -60,6 +60,10 @@ pub struct NodeOptions {
     /// a peer that lists it too, and packed files from it are taken. An
     /// experiment, off unless a person turns it on.
     pub compress: bool,
+    /// Lists `x-small-batch` over v2 (§11.9): small whole files (up to 256 KiB)
+    /// travel sequentially on `mode = 2` batch streams between peers that both
+    /// list it. An experiment, off unless a person turns it on.
+    pub small_batch: bool,
 }
 
 /// Without the key, which is a secret.
@@ -72,6 +76,7 @@ impl std::fmt::Debug for NodeOptions {
             .field("volunteers", &self.volunteers.len())
             .field("port", &self.port)
             .field("compress", &self.compress)
+            .field("small_batch", &self.small_batch)
             .finish_non_exhaustive()
     }
 }
@@ -202,6 +207,7 @@ impl Node {
                 relays,
                 dns: private.has_dns(),
                 compress: options.compress && cfg!(not(target_family = "wasm")),
+                small_batch: options.small_batch,
                 strays: route::Strays::default(),
             },
         })

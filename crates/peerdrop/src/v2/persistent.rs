@@ -395,6 +395,13 @@ impl Hub {
                     // A header that breaks the rules could be for any of them.
                     arrived = reader.next() => {
                         let arrived = arrived?;
+                        if (arrived.header.zstd
+                            && !self.negotiated.has(capability::X_COMPRESS_ZSTD))
+                            || (arrived.header.mode == super::Mode::SmallBatch
+                                && !self.negotiated.has(capability::X_SMALL_BATCH))
+                        {
+                            return Err(crate::wire::WireError::BadHeader.into());
+                        }
                         if !roomy && self.slot.kept() {
                             roomy = true;
                             self.make_room(most);

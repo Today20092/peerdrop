@@ -89,6 +89,8 @@ impl Snapshot {
 /// No page of this peer is longer, so that one takes no long time on a slow
 /// connection.
 const PAGE_BYTES: usize = 512 * 1024;
+/// How many unacknowledged pages after page 0 a sender keeps in flight (§6.5).
+pub(crate) const PIPELINE_WINDOW: usize = 8;
 /// For all that is beside the items in a frame.
 const HEAD: usize = 2048;
 
