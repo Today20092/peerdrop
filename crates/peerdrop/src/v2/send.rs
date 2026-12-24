@@ -12,6 +12,8 @@ use n0_future::time::{Instant, sleep, timeout};
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncReadExt;
 
+use super::Pack;
+use super::batch;
 use super::complete::Known;
 use super::frame::{HASHING, NO_CHANGE, data_deadline};
 use super::manifest;
@@ -22,14 +24,15 @@ use super::progress::{Board, Told};
 use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
 use super::route::{Ours, Permissions, lost, why_closed};
 use super::session::{Control, Quiet};
+#[cfg(not(target_family = "wasm"))]
+use super::worth_packing;
 use super::{
-    Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
+    Accept, AcceptItem, Auth, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
     ItemKind, Limits, Message, Mode, Negotiated, Offer, capability,
 };
-use super::{Pack, worth_packing};
 use crate::control::{self, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter, Stop};
 use crate::send::{CHUNK, NotSent, SendEnd, SendReport, Sent, Source, Start};
-use crate::wire::{DeclineReason, FailReason, ItemResult, WireError};
+use crate::wire::{DeclineReason, FailReason, ItemResult, Status, WireError};
 
 /// How long a withdrawn offer keeps its stream for an `accept` that was
 /// already on its way (§6.7, rule 4).
@@ -83,30 +86,130 @@ pub(crate) fn pages(offer: &mut Offer, negotiated: &Negotiated) -> Result<Pages,
     }
 }
 
+/// Borrowed wire shape of [`Offer`] so single and paged offers frame without
+/// cloning their item vectors.
+#[derive(serde::Serialize)]
+struct OfferPage<'a> {
+    transfer_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<&'a Auth>,
+    items: &'a [Item],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manifest: Option<&'a manifest::Manifest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_index: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_item: Option<u64>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum BorrowedOffer<'a> {
+    Offer(OfferPage<'a>),
+}
+
+/// Serializes `page` into `frame` with its 4-byte length prefix, checking
+/// `limits.list` without cloning any items.
+fn frame_offer_into(
+    page: &OfferPage<'_>,
+    limits: FrameLimits,
+    frame: &mut Vec<u8>,
+) -> Result<(), WireError> {
+    frame.clear();
+    frame.resize(4, 0);
+    serde_json::to_writer(&mut *frame, &BorrowedOffer::Offer(OfferPage { ..*page }))
+        .map_err(|_| WireError::Malformed)?;
+    let len = frame.len() - 4;
+    if len > limits.list {
+        return Err(WireError::TooLong(len));
+    }
+    frame[..4].copy_from_slice(&(len as u32).to_be_bytes());
+    Ok(())
+}
+
+/// Whether the worst-case single-frame `complete` reply for `offer` fits inside
+/// `frames.list`, measured without allocating a fake result vector.
+fn reply_fits(offer: &Offer, frames: FrameLimits) -> bool {
+    #[derive(serde::Serialize)]
+    struct WorstResult<'a> {
+        id: &'a str,
+        status: Status,
+        reason: FailReason,
+    }
+
+    struct WorstItems<'a>(&'a [Item]);
+
+    impl serde::Serialize for WorstItems<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+            let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+            for item in self.0 {
+                seq.serialize_element(&WorstResult {
+                    id: &item.id,
+                    status: Status::Failed,
+                    reason: FailReason::HashMismatch,
+                })?;
+            }
+            seq.end()
+        }
+    }
+
+    #[derive(serde::Serialize)]
+    struct WorstComplete<'a> {
+        transfer_id: &'a str,
+        items: WorstItems<'a>,
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum BorrowedComplete<'a> {
+        Complete(WorstComplete<'a>),
+    }
+
+    let mut count = super::manifest::Length(0);
+    let msg = BorrowedComplete::Complete(WorstComplete {
+        transfer_id: &offer.transfer_id,
+        items: WorstItems(&offer.items),
+    });
+    serde_json::to_writer(&mut count, &msg).is_ok() && count.0 <= frames.list
+}
+
 /// Whether `offer` keeps to what the receiver told it can take (§4.5).
 fn single_frame(offer: &Offer, limits: &Limits) -> Result<Vec<u8>, Error> {
     if offer.over_a_cap(limits) {
         return Err(Error::Declined(DeclineReason::TooLarge));
     }
-    let frames = FrameLimits::of(limits);
     let most = limits.max_items_per_page;
-    let reply_fits = || {
-        // The longest answer, which has to fit too.
-        let worst = offer.items.iter();
-        let worst = worst.map(|i| ItemResult::failed(&i.id, FailReason::HashMismatch));
-        let worst = Message::Complete(Complete::new(&offer.transfer_id, worst.collect()));
-        worst.frame(frames).is_ok()
+    let too_many = || {
+        Error::Invalid(format!(
+            "more files than one transfer can list ({most}, fewer with long names): \
+             send them in parts, or as one archive"
+        ))
     };
-    if offer.items.len() as u64 <= most
-        && reply_fits()
-        && let Ok(frame) = Message::Offer(offer.clone()).frame(frames)
-    {
-        return Ok(frame);
+    // Reject over-limit offers before sizing replies or framing any items.
+    if offer.items.len() as u64 > most {
+        return Err(too_many());
     }
-    Err(Error::Invalid(format!(
-        "more files than one transfer can list ({most}, fewer with long names): \
-         send them in parts, or as one archive"
-    )))
+    let frames = FrameLimits::of(limits);
+    if !reply_fits(offer, frames) {
+        return Err(too_many());
+    }
+    let page = OfferPage {
+        transfer_id: &offer.transfer_id,
+        delivery_id: offer.delivery_id.as_deref(),
+        auth: offer.auth.as_ref(),
+        items: &offer.items,
+        manifest: offer.manifest.as_ref(),
+        page_index: offer.page_index,
+        first_item: offer.first_item,
+    };
+    let mut frame = Vec::new();
+    match frame_offer_into(&page, frames, &mut frame) {
+        Ok(()) => Ok(frame),
+        Err(_) => Err(too_many()),
+    }
 }
 
 /// What the receiver said to the offer.
@@ -245,43 +348,147 @@ impl Run<'_> {
             }
             Pages::Manifest(pages) => pages,
         };
-        let mut index = 0;
-        while let Some(range) = pages.get(index).cloned() {
-            let (first, end) = (range.start as u64, range.end as u64);
-            let page = Offer {
-                transfer_id: self.offer.transfer_id.clone(),
-                delivery_id: self.offer.delivery_id.clone().filter(|_| index == 0),
-                auth: self.offer.auth.clone().filter(|_| index == 0),
-                items: self.offer.items[range].to_vec(),
-                manifest: self.offer.manifest.clone().filter(|_| index == 0),
-                page_index: Some(index as u64),
-                first_item: Some(first),
-            };
-            let exchange = async {
-                writing.store(true, Ordering::Relaxed);
-                self.control.say(&Message::Offer(page)).await?;
-                writing.store(false, Ordering::Relaxed);
-                self.control.hear_short().await
-            };
-            let heard = timeout(data_deadline(), exchange).await;
-            let next = match heard.map_err(|_| Error::Timeout)?? {
-                Message::ManifestAck(ack)
-                    if ack.transfer_id == self.offer.transfer_id
-                        && ack.page_index == index as u64
-                        && (index == 0 || ack.next_item == end)
-                        && (end..=self.offer.items.len() as u64).contains(&ack.next_item) =>
-                {
-                    ack.next_item
-                }
-                Message::Decline(d) if d.transfer_id.as_ref() == Some(&self.offer.transfer_id) => {
-                    return Ok(Some(d.reason));
-                }
-                _ => return Err(Error::Unexpected),
-            };
-            // Past what the receiver has from an earlier attempt.
-            index = pages.partition_point(|page| page.end as u64 <= next);
+        let frames = FrameLimits::of(&self.limits);
+        let tid = &self.offer.transfer_id;
+        let total = self.offer.items.len() as u64;
+        let mut frame = Vec::new();
+
+        // Page 0 is strictly stop-and-wait (§6.5): wait for its `manifest_ack`
+        // (or `decline`) before sending any later page.
+        let Some(first_range) = pages.first().cloned() else {
+            return Ok(None);
+        };
+        let first_end = first_range.end as u64;
+        let page0 = OfferPage {
+            transfer_id: tid,
+            delivery_id: self.offer.delivery_id.as_deref(),
+            auth: self.offer.auth.as_ref(),
+            items: &self.offer.items[first_range],
+            manifest: self.offer.manifest.as_ref(),
+            page_index: Some(0),
+            first_item: Some(0),
+        };
+        frame_offer_into(&page0, frames, &mut frame)?;
+        let exchange0 = async {
+            writing.store(true, Ordering::Relaxed);
+            self.control.say_offer(&frame).await?;
+            writing.store(false, Ordering::Relaxed);
+            self.control.hear_short().await
+        };
+        let heard0 = timeout(data_deadline(), exchange0).await;
+        let next = match heard0.map_err(|_| Error::Timeout)?? {
+            Message::ManifestAck(ack)
+                if ack.transfer_id == *tid
+                    && ack.page_index == 0
+                    && (first_end..=total).contains(&ack.next_item) =>
+            {
+                ack.next_item
+            }
+            Message::Decline(d) if d.transfer_id.as_deref() == Some(tid.as_str()) => {
+                return Ok(Some(d.reason));
+            }
+            _ => return Err(Error::Unexpected),
+        };
+        // Past what the receiver has from an earlier attempt.
+        let mut next_send = pages.partition_point(|page| page.end as u64 <= next);
+        if next_send >= pages.len() {
+            return Ok(None);
         }
-        Ok(None)
+
+        // Pages 1..N pipeline up to `PIPELINE_WINDOW` unacknowledged pages in
+        // strictly ascending `page_index` order (§6.5).
+        let window = manifest::PIPELINE_WINDOW.max(1);
+        let (mut writer, mut reader) = self.control.split_mut();
+        let mut in_flight: VecDeque<(u64, u64)> = VecDeque::with_capacity(window);
+        let mut out_pos = frame.len();
+        let mut write_error: Option<Error> = None;
+        let deadline = sleep(data_deadline());
+        tokio::pin!(deadline);
+
+        while next_send < pages.len() || out_pos < frame.len() || !in_flight.is_empty() {
+            if write_error.is_none()
+                && out_pos == frame.len()
+                && next_send < pages.len()
+                && in_flight.len() < window
+            {
+                let range = pages[next_send].clone();
+                let (first, end) = (range.start as u64, range.end as u64);
+                let page = OfferPage {
+                    transfer_id: tid,
+                    delivery_id: None,
+                    auth: None,
+                    items: &self.offer.items[range],
+                    manifest: None,
+                    page_index: Some(next_send as u64),
+                    first_item: Some(first),
+                };
+                frame_offer_into(&page, frames, &mut frame)?;
+                writer.check_offer(&frame)?;
+                out_pos = 0;
+                in_flight.push_back((next_send as u64, end));
+                next_send += 1;
+            }
+
+            let sending = write_error.is_none() && out_pos < frame.len();
+            let reading = !in_flight.is_empty();
+            tokio::select! {
+                biased;
+                heard = reader.hear_short(), if reading => {
+                    match heard {
+                        Ok(Message::ManifestAck(ack)) => {
+                            let Some((expected_page, expected_end)) = in_flight.pop_front() else {
+                                return Err(Error::Unexpected);
+                            };
+                            if ack.transfer_id != *tid
+                                || ack.page_index != expected_page
+                                || ack.next_item != expected_end
+                            {
+                                return Err(Error::Unexpected);
+                            }
+                            deadline.as_mut().reset(Instant::now() + data_deadline());
+                        }
+                        Ok(Message::Decline(d))
+                            if d.transfer_id.as_deref() == Some(tid.as_str()) =>
+                        {
+                            return Ok(Some(d.reason));
+                        }
+                        Ok(_) => return Err(Error::Unexpected),
+                        Err(error) => return Err(write_error.unwrap_or(error)),
+                    }
+                }
+                wrote = writer.write_some(&frame[out_pos..]), if sending => {
+                    match wrote {
+                        Ok(n) => {
+                            out_pos += n;
+                            let partial = out_pos < frame.len();
+                            writing.store(partial, Ordering::Relaxed);
+                            writer.set_writing(partial);
+                            if !partial {
+                                deadline.as_mut().reset(Instant::now() + data_deadline());
+                            }
+                        }
+                        Err(error) => {
+                            // The receiver may have sent `decline` and closed
+                            // the stream while pipelined pages were in flight:
+                            // drain any pending `decline` briefly before
+                            // reporting the write error.
+                            let partial = out_pos > 0 && out_pos < frame.len();
+                            writing.store(partial, Ordering::Relaxed);
+                            writer.set_writing(partial);
+                            out_pos = frame.len();
+                            next_send = pages.len();
+                            write_error = Some(error);
+                            deadline.as_mut().reset(Instant::now() + CROSSING);
+                        }
+                    }
+                }
+                () = &mut deadline => return Err(write_error.unwrap_or(Error::Timeout)),
+            }
+        }
+        match write_error {
+            Some(error) => Err(error),
+            None => Ok(None),
+        }
     }
 
     async fn answered(mut self, answer: Answer) -> SendReport {
@@ -292,7 +499,7 @@ impl Run<'_> {
                     return self.nothing_sent(SendEnd::NotDelivered, Some(error));
                 }
                 self.events.emit(Event::Accepted);
-                self.stream(&accept).await
+                self.stream(accept).await
             }
             Answer::Complete(results) => self.completed(results),
             Answer::Declined(reason) => self.declined(reason),
@@ -492,17 +699,17 @@ impl Run<'_> {
     }
 
     /// Sends the accepted files until the receiver says how they ended.
-    async fn stream(mut self, accept: &[AcceptItem]) -> SendReport {
-        let mut ledger = self.ledger(accept);
+    async fn stream(mut self, accept: Vec<AcceptItem>) -> SendReport {
+        let mut ledger = self.ledger(&accept);
         let offered = super::pause::offered(&self.offer);
         let items = &self.offer.items;
         let files = items.iter().enumerate();
         let files = files.filter(|(_, item)| item.kind == ItemKind::File);
         let files: HashMap<_, _> = files.map(|(at, item)| (&item.id, at)).collect();
         // In the order of `accept` (§6.4).
-        let wanted = accept.iter();
+        let wanted = accept.into_iter();
         let wanted = wanted.filter_map(|want| Some((*files.get(&want.id)?, want)));
-        let files: Vec<(usize, &AcceptItem)> = wanted.collect();
+        let files: Vec<(usize, AcceptItem)> = wanted.collect();
         let total = files.iter().map(|(at, want)| {
             let there = want.offset.unwrap_or(0);
             // The receiver says bit by bit which ranges it lacks.
@@ -517,6 +724,7 @@ impl Run<'_> {
         let skips = ledger.skips.clone();
         let can_pause = self.control.has(capability::PAUSE);
         let packs = self.control.has(capability::X_COMPRESS_ZSTD);
+        let use_batch = self.control.has(capability::X_SMALL_BATCH);
         let board = Board::new(&self.offer.transfer_id);
         let mut told = Told::of(
             files
@@ -528,22 +736,45 @@ impl Run<'_> {
         // Files that go in ranges: how many are to be sent yet, and whether
         // all of those before were.
         let mut ranged: HashMap<String, (usize, usize, Coverage)> = HashMap::new();
-        // Each file, or range of one, starts only when its turn comes: there
-        // can be very many.
+        // Each file, batch, or range of one starts only when its turn comes:
+        // there can be very many.
         let mut turns = Turns::default();
+        let mut batchable: Vec<(usize, AcceptItem)> = Vec::new();
         for (at, want) in files {
-            let Some(ranges) = &want.ranges else {
-                let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
-                turns.push((at, Some(want), None), size);
+            if let Some(ranges) = want.ranges {
+                for range in &ranges {
+                    turns.push(
+                        Turn::Range(at, *range),
+                        items[at].size.map(|size| span(*range, size).1),
+                    );
+                }
+                ranged.insert(want.id, (at, ranges.len(), Coverage::default()));
                 continue;
-            };
-            for range in ranges {
+            }
+            if use_batch && batch::eligible_send(&items[at], &want) {
+                batchable.push((at, want));
+                continue;
+            }
+            let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
+            turns.push(Turn::File(at, want), size);
+        }
+        if batchable.len() >= 2 {
+            let indices: Vec<usize> = batchable.into_iter().map(|(at, _)| at).collect();
+            for (batch_idx, (chunk, bytes)) in
+                batch::partition(indices, |&at| items[at].size.unwrap_or(0))
+                    .into_iter()
+                    .enumerate()
+            {
                 turns.push(
-                    (at, None, Some(*range)),
-                    items[at].size.map(|size| span(*range, size).1),
+                    Turn::Batch(format!("batch-{batch_idx}"), chunk),
+                    Some(bytes),
                 );
             }
-            ranged.insert(want.id.clone(), (at, ranges.len(), Coverage::default()));
+        } else {
+            for (at, want) in batchable {
+                let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
+                turns.push(Turn::File(at, want), size);
+            }
         }
         let mut large = 0;
         let mut jobs = FuturesUnordered::new();
@@ -567,12 +798,10 @@ impl Run<'_> {
         let error = loop {
             let stopping = stops.halt();
             while stopping.is_none() && jobs.len() < slots {
-                let Some(((at, want, range), small)) = turns.next(large, slots) else {
+                let Some((turn, small)) = turns.next(large, slots) else {
                     break;
                 };
                 large += usize::from(!small);
-                let item = self.offer.items[at].clone();
-                let source = self.sources.get(&item.id).cloned();
                 let (conn, transfer_id) = (self.conn, &transfer_id);
                 let way = Way {
                     stop: stops.token(),
@@ -581,18 +810,59 @@ impl Run<'_> {
                     board: &board,
                     packs,
                 };
+                let job = match turn {
+                    Turn::File(at, want) => {
+                        let item = self.offer.items[at].clone();
+                        let source = self.sources.get(&item.id).cloned();
+                        Job::File(item, want, source)
+                    }
+                    Turn::Range(at, range) => {
+                        let item = self.offer.items[at].clone();
+                        let source = self.sources.get(&item.id).cloned();
+                        Job::Range(item, range, source)
+                    }
+                    Turn::Batch(batch_id, chunk) => {
+                        let entries = chunk
+                            .into_iter()
+                            .map(|at| {
+                                let item = self.offer.items[at].clone();
+                                let source = self.sources.get(&item.id).cloned();
+                                (item, source)
+                            })
+                            .collect();
+                        Job::Batch(batch_id, entries)
+                    }
+                };
                 jobs.push(async move {
-                    let sent = match (range, want) {
-                        (Some(range), _) => {
-                            send_range(conn, transfer_id, &item, range, source, &way).await
+                    match job {
+                        Job::File(item, want, source) => {
+                            let sent =
+                                send_file(conn, transfer_id, &item, &want, source, &way).await;
+                            way.board.ended(&item.id);
+                            JobDone::One {
+                                id: item.id,
+                                range: None,
+                                sent: sent.is_ok(),
+                                small,
+                            }
                         }
-                        (None, Some(want)) => {
-                            send_file(conn, transfer_id, &item, want, source, &way).await
+                        Job::Range(item, range, source) => {
+                            let sent =
+                                send_range(conn, transfer_id, &item, range, source, &way).await;
+                            way.board.ended(&item.id);
+                            JobDone::One {
+                                id: item.id,
+                                range: Some(range),
+                                sent: sent.is_ok(),
+                                small,
+                            }
                         }
-                        (None, None) => Err(NotSent),
-                    };
-                    way.board.ended(&item.id);
-                    (item.id, range, sent.is_ok(), small)
+                        Job::Batch(batch_id, entries) => {
+                            let outcomes =
+                                send_batch(conn, transfer_id, &batch_id, entries, &way).await;
+                            JobDone::Batch { outcomes, small }
+                        }
+                    }
                 });
             }
             tokio::select! {
@@ -638,7 +908,7 @@ impl Run<'_> {
                         ledger.whole.insert(more.item_id, false);
                         let size = self.offer.items[*at].size;
                         for range in more.ranges {
-                            turns.push((*at, None, Some(range)), size.map(|size| span(range, size).1));
+                            turns.push(Turn::Range(*at, range), size.map(|size| span(range, size).1));
                         }
                         sending = true;
                     }
@@ -651,7 +921,7 @@ impl Run<'_> {
                     Err(error) => break Some(error),
                 },
                 done = jobs.next(), if sending => match done {
-                    Some((id, part, mut sent, small)) => {
+                    Some(JobDone::One { id, range: part, mut sent, small }) => {
                         ended += 1;
                         large -= usize::from(!small);
                         if let (Some(range), Some((at, left, coverage))) = (part, ranged.get_mut(&id)) {
@@ -662,6 +932,13 @@ impl Run<'_> {
                             sent = *left == 0 && self.offer.items[*at].size.is_some_and(|size| coverage.whole(size));
                         }
                         ledger.whole.insert(id, sent);
+                    }
+                    Some(JobDone::Batch { outcomes, small }) => {
+                        ended += outcomes.len().max(1) as u64;
+                        large -= usize::from(!small);
+                        for (id, sent) in outcomes {
+                            ledger.whole.insert(id, sent);
+                        }
                     }
                     None => {
                         sending = false;
@@ -697,6 +974,7 @@ impl Run<'_> {
                 }
                 () = &mut deadline, if stopping.is_some() => break Some(Error::Timeout),
                 _ = look.tick(), if stopping.is_none() => {
+                    meter.flush();
                     // A connection that is gone says so itself, after what it
                     // still brought.
                     if matches!(self.control.advise(&board).await, Err(Error::Timeout)) {
@@ -840,6 +1118,34 @@ impl Drop for Unfinished {
     }
 }
 
+/// What waits for a stream slot in `Run::stream`.
+enum Turn {
+    File(usize, AcceptItem),
+    Range(usize, GroupRange),
+    Batch(String, Vec<usize>),
+}
+
+/// Owned inputs for one scheduled stream job.
+enum Job {
+    File(Item, AcceptItem, Option<Source>),
+    Range(Item, GroupRange, Option<Source>),
+    Batch(String, Vec<(Item, Option<Source>)>),
+}
+
+/// Outcome of one scheduled stream job.
+enum JobDone {
+    One {
+        id: String,
+        range: Option<GroupRange>,
+        sent: bool,
+        small: bool,
+    },
+    Batch {
+        outcomes: Vec<(String, bool)>,
+        small: bool,
+    },
+}
+
 /// What a file's stream listens to, and what hears of it.
 struct Way<'a> {
     /// Resets it.
@@ -880,18 +1186,23 @@ async fn send_file(
         let offset = start.as_ref().map_or(0, |start| start.offset);
         let body_len = item.size.map(|size| size - offset);
         // Its start tells whether it shrinks, and is sent first (§11.6).
-        let mut first = bytes::BytesMut::new();
+        let mut first = Bytes::new();
+        let mut first_eof = false;
         let mut start = start;
         let mut pack = None;
         if let (Ok(source), Some(len), true) = (&mut start, body_len, way.packs)
+            && len >= super::packed::MIN_PACK as u64
             && super::packed::sample_name(&item.path)
         {
-            let sample = len.min(super::packed::SAMPLE as u64) as usize;
-            match read_up_to(&mut source.reader, &mut first, sample).await {
-                Ok(()) if worth_packing(Some(&item.path), &first) => {
-                    pack = Pack::new(len).ok();
+            let mut sample_buf = bytes::BytesMut::new();
+            let sample = len.saturating_add(1).min(super::packed::SAMPLE as u64) as usize;
+            match read_up_to(&mut source.reader, &mut sample_buf, sample).await {
+                Ok(_) if sample_buf.len() as u64 > len => start = Err(NotSent),
+                Ok(eof) => {
+                    first_eof = eof;
+                    first = sample_buf.freeze();
+                    pack = probe_pack(&item.path, first.clone(), len).await;
                 }
-                Ok(()) => {}
                 Err(not_sent) => start = Err(not_sent),
             }
         }
@@ -912,7 +1223,7 @@ async fn send_file(
                 tokio::select! {
                     biased;
                     () = way.skip.halted(&item.id) => Err(NotSent),
-                    sent = send_body(out, body_len, start, (first, pack), meter) => sent,
+                    sent = send_body(out, body_len, start, (first, first_eof, pack), meter) => sent,
                 }
             }
             Err(not_sent) => Err(not_sent),
@@ -981,19 +1292,358 @@ async fn send_range(
     sent
 }
 
-/// Reads until `into` holds `len` bytes, or the source ends.
+/// Sends a short `mode = 0` stream (header + FIN) so the receiver learns at
+/// once that `item` could not be read (§7.6, §11.9 rule 7).
+async fn send_short_whole(
+    conn: &Connection,
+    transfer_id: &str,
+    item: &Item,
+    stop: &control::Cancel,
+) {
+    let mut stream = Unfinished(None);
+    let sending = async {
+        let opened = conn.open_uni().await.ok()?;
+        let out = stream.0.insert(opened);
+        let header = DataHeader {
+            mode: Mode::Whole,
+            zstd: false,
+            transfer_id: transfer_id.to_owned(),
+            item_id: item.id.clone(),
+            offset: 0,
+            body_len: item.size,
+        };
+        out.write_all(&header.encode()).await.ok()?;
+        let _ = out.finish();
+        Some(())
+    };
+    tokio::select! {
+        biased;
+        () = stop.halted_all() => return,
+        _ = sending => {}
+    }
+    stream.0.take();
+}
+
+/// Reads an entire small file (exact offered `size`, `<= MAX_BATCH_ITEM`) into
+/// `buf`, failing if the file cannot be read or its size changed.
+async fn read_small_file(
+    source: Option<&Source>,
+    size: u64,
+    buf: &mut bytes::BytesMut,
+) -> Result<(), NotSent> {
+    let source = source.ok_or(NotSent)?;
+    let mut reader = source.open().await.map_err(|_| NotSent)?;
+    buf.clear();
+    let want = size as usize + 1;
+    let eof = read_up_to(&mut reader, buf, want).await?;
+    if !eof || buf.len() as u64 != size {
+        return Err(NotSent);
+    }
+    Ok(())
+}
+
+/// Sends a batch of small whole files sequentially on a `mode = 2` stream (§11.9).
+async fn send_batch(
+    conn: &Connection,
+    transfer_id: &str,
+    batch_id: &str,
+    items: Vec<(Item, Option<Source>)>,
+    way: &Way<'_>,
+) -> Vec<(String, bool)> {
+    let mut outcomes = Vec::with_capacity(items.len());
+    let mut short_failures: Vec<Item> = Vec::new();
+    let mut stream = Unfinished(None);
+    let mut body = bytes::BytesMut::new();
+    let mut record = bytes::BytesMut::new();
+    for (item, source) in items {
+        if way.stop.halt().is_some() {
+            stream = Unfinished(None);
+            break;
+        }
+        if way.stop.halt_of(&item.id).is_some() {
+            way.board.ended(&item.id);
+            continue;
+        }
+        if way.skip.halt_of(&item.id).is_some() {
+            way.board.ended(&item.id);
+            outcomes.push((item.id.clone(), false));
+            short_failures.push(item);
+            continue;
+        }
+        let size = item.size.unwrap_or(0);
+        let read = tokio::select! {
+            biased;
+            () = way.stop.halted(&item.id) => Err(None),
+            () = way.skip.halted(&item.id) => Err(Some(true)),
+            res = read_small_file(source.as_ref(), size, &mut body) => res.map_err(|_| Some(false)),
+        };
+        match read {
+            Ok(()) => {}
+            Err(None) => {
+                way.board.ended(&item.id);
+                if way.stop.halt().is_some() {
+                    stream = Unfinished(None);
+                    break;
+                }
+                continue;
+            }
+            Err(Some(_)) => {
+                way.board.ended(&item.id);
+                outcomes.push((item.id.clone(), false));
+                short_failures.push(item);
+                continue;
+            }
+        }
+        let digest = blake3::hash(&body);
+        batch::encode_record_into(&mut record, &item.id, &body, digest.as_bytes());
+        if stream.0.is_none() {
+            let opened = tokio::select! {
+                biased;
+                () = way.stop.halted(&item.id) => Err(None),
+                opened = conn.open_uni() => opened.map_err(|_| Some(())),
+            };
+            let Ok(mut out) = opened else {
+                way.board.ended(&item.id);
+                if way.stop.halt().is_some() {
+                    break;
+                }
+                if way.stop.halt_of(&item.id).is_some() {
+                    continue;
+                }
+                outcomes.push((item.id, false));
+                break;
+            };
+            let header = DataHeader {
+                mode: Mode::SmallBatch,
+                zstd: false,
+                transfer_id: transfer_id.to_owned(),
+                item_id: batch_id.to_owned(),
+                offset: 0,
+                body_len: None,
+            };
+            let encoded = header.encode();
+            let wrote_hdr = tokio::select! {
+                biased;
+                () = way.stop.halted_all() => Err(true),
+                res = out.write_all(&encoded) => res.map_err(|_| false),
+            };
+            if let Err(stopped) = wrote_hdr {
+                let _ = out.reset(Close::Done.into());
+                way.board.ended(&item.id);
+                if !stopped {
+                    outcomes.push((item.id, false));
+                }
+                break;
+            }
+            stream.0 = Some(out);
+        }
+        let out = stream.0.as_mut().expect("batch stream opened above");
+        let chunk = record.split().freeze();
+        // On a per-item pause/cancel, finish writing this bounded record
+        // (<= 256 KiB + header/trailer) so the batch stream stays framed and
+        // earlier/later unstopped files are never lost (§11.9 rule 7).
+        // Only a whole-transfer stop resets the batch stream.
+        let wrote = tokio::select! {
+            biased;
+            () = way.stop.halted_all() => Err(true),
+            res = way.meter.write_as(out, chunk, size) => res.map_err(|_| false),
+        };
+        way.board.ended(&item.id);
+        match wrote {
+            Ok(()) => outcomes.push((item.id, true)),
+            Err(true) => {
+                stream = Unfinished(None);
+                break;
+            }
+            Err(false) => {
+                stream = Unfinished(None);
+                outcomes.push((item.id, false));
+                break;
+            }
+        }
+    }
+    // Finish and drop the batch stream before opening any short mode-0 failure
+    // streams so this slot never holds more than one open stream (§11.9 rule 7).
+    if let Some(mut out) = stream.0.take() {
+        let _ = out.write_all(&batch::SENTINEL).await;
+        let _ = out.finish();
+    }
+    for item in short_failures {
+        if way.stop.halt().is_some() {
+            break;
+        }
+        if way.stop.halt_of(&item.id).is_some() {
+            continue;
+        }
+        send_short_whole(conn, transfer_id, &item, &way.stop).await;
+    }
+    outcomes
+}
+
+/// Runs the zstd compression probe and encoder setup off Tokio's async worker
+/// threads so heavy CPU work does not stall QUIC ACKs.
+async fn probe_pack(path: &str, sample: Bytes, len: u64) -> Option<Pack> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            worth_packing(Some(&path), &sample)
+                .then(|| Pack::new(len).ok())
+                .flatten()
+        })
+        .await
+        .unwrap_or(None)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (path, sample, len);
+        None
+    }
+}
+
+async fn hash_and_pack_bytes(
+    mut pack: Pack,
+    mut hasher: blake3::Hasher,
+    bytes: Bytes,
+) -> Result<(Pack, blake3::Hasher, Bytes), NotSent> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        tokio::task::spawn_blocking(move || {
+            hasher.update(&bytes);
+            let packed = pack.push(&bytes).map_err(|_| NotSent)?;
+            Ok((pack, hasher, packed.into()))
+        })
+        .await
+        .map_err(|_| NotSent)?
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        hasher.update(&bytes);
+        let packed = pack.push(&bytes).map_err(|_| NotSent)?;
+        Ok((pack, hasher, packed.into()))
+    }
+}
+
+async fn finish_pack(pack: Pack) -> Result<Vec<u8>, NotSent> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        tokio::task::spawn_blocking(move || pack.end().map_err(|_| NotSent))
+            .await
+            .map_err(|_| NotSent)?
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        pack.end().map_err(|_| NotSent)
+    }
+}
+
+/// Reads until `into` holds `len` bytes, or the source ends (`Ok(true)`).
 async fn read_up_to(
     reader: &mut crate::send::SourceReader,
     into: &mut bytes::BytesMut,
     len: usize,
-) -> Result<(), NotSent> {
+) -> Result<bool, NotSent> {
     into.reserve(len.saturating_sub(into.len()));
     while into.len() < len {
         if reader.read_buf(into).await.map_err(|_| NotSent)? == 0 {
-            break;
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
+}
+
+/// Reads, hashes, and optionally compresses the next chunk of a body so that
+/// preparing chunk `n + 1` overlaps with transmitting chunk `n`.
+struct BodyPrep {
+    reader: crate::send::SourceReader,
+    size: Option<u64>,
+    sent: u64,
+    eof: bool,
+    hasher: Option<blake3::Hasher>,
+    pack: Option<Pack>,
+    buf: bytes::BytesMut,
+}
+
+impl BodyPrep {
+    async fn next(&mut self, initial: Option<Bytes>) -> Result<Option<(Bytes, u64)>, NotSent> {
+        if let Some(first) = initial.filter(|bytes| !bytes.is_empty()) {
+            let len = first.len() as u64;
+            self.sent += len;
+            if self.size.is_some_and(|size| self.sent > size) {
+                return Err(NotSent);
+            }
+            return self.encode_bytes(first, len).await;
+        }
+        if self.eof {
+            return Ok(None);
+        }
+        // Even after the announced end, read once more to detect a growing file.
+        // For known-size remainders below CHUNK, reserve `remaining + 1` so a
+        // single read captures the tail and confirms EOF or detects growth.
+        let capacity = if self.size.is_none() && self.buf.capacity() > 0 {
+            self.buf.capacity().min(CHUNK)
+        } else {
+            body_capacity(self.size, self.sent)
+        };
+        self.buf.reserve(capacity.saturating_sub(self.buf.len()));
+        // A pipe or interactive producer can wait for the receiver before
+        // it writes again. Forward the first available bytes immediately.
+        let minimum = if self.size.is_none() || self.sent == 0 {
+            1
+        } else {
+            capacity.min(CHUNK / 2)
+        };
+        let mut eof = read_up_to(&mut self.reader, &mut self.buf, minimum).await?;
+        if self.buf.is_empty() {
+            self.eof = true;
+            return Ok(None);
+        }
+        // Coalesce already available fragments without blocking slow producers.
+        // For known-size tails under CHUNK, poll up to `remaining + 1` so
+        // ready/in-memory readers confirm EOF in the same pass.
+        let small_tail = self
+            .size
+            .is_some_and(|n| n.saturating_sub(self.sent) < CHUNK as u64);
+        let goal = if small_tail {
+            capacity
+        } else {
+            capacity.min(16 * 1024)
+        };
+        if !eof
+            && self.buf.len() < goal
+            && let Some(ended) =
+                n0_future::future::poll_once(read_up_to(&mut self.reader, &mut self.buf, goal))
+                    .await
+                    .transpose()?
+        {
+            eof = ended;
+        }
+        self.eof = eof;
+        let len = self.buf.len() as u64;
+        self.sent += len;
+        // The file grew since it was offered.
+        if self.size.is_some_and(|size| self.sent > size) {
+            return Err(NotSent);
+        }
+        let bytes = self.buf.split().freeze();
+        self.encode_bytes(bytes, len).await
+    }
+
+    async fn encode_bytes(
+        &mut self,
+        bytes: Bytes,
+        len: u64,
+    ) -> Result<Option<(Bytes, u64)>, NotSent> {
+        if let Some(pack) = self.pack.take() {
+            let hasher = self.hasher.take().ok_or(NotSent)?;
+            let (pack, hasher, wire) = hash_and_pack_bytes(pack, hasher, bytes).await?;
+            self.pack = Some(pack);
+            self.hasher = Some(hasher);
+            return Ok(Some((wire, len)));
+        }
+        self.hasher.as_mut().ok_or(NotSent)?.update(&bytes);
+        Ok(Some((bytes, len)))
+    }
 }
 
 /// `first` is the start of the file, read already. With `pack`, the stream
@@ -1002,73 +1652,47 @@ async fn send_body(
     out: &mut SendStream,
     size: Option<u64>,
     start: Start,
-    (mut chunk, mut pack): (bytes::BytesMut, Option<Pack>),
+    (first, first_eof, pack): (Bytes, bool, Option<Pack>),
     meter: &Meter,
 ) -> Result<(), NotSent> {
-    let (mut reader, mut hasher) = (start.reader, start.hasher);
-    let mut sent = 0u64;
-    loop {
-        // Even after the announced end, read once more to detect a growing file.
-        // A trickle of small pipe writes can share one allocation in flight.
-        let capacity = if size.is_none() && chunk.capacity() > 0 {
-            chunk.capacity().min(CHUNK)
-        } else {
-            body_capacity(size, sent)
-        };
-        chunk.reserve(capacity.saturating_sub(chunk.len()));
-        // A pipe or interactive producer can wait for the receiver before
-        // it writes again. Forward the first available bytes immediately.
-        let minimum = if size.is_none() || sent == 0 {
-            1
-        } else {
-            capacity.min(CHUNK / 2)
-        };
-        read_up_to(&mut reader, &mut chunk, minimum).await?;
-        if chunk.is_empty() {
+    let mut prep = BodyPrep {
+        reader: start.reader,
+        size,
+        sent: 0,
+        eof: first_eof,
+        hasher: Some(start.hasher),
+        pack,
+        buf: bytes::BytesMut::new(),
+    };
+    let mut current = prep.next(Some(first)).await?;
+    while let Some((wire, len)) = current {
+        if prep.eof {
+            meter.write_as(out, wire, len).await.map_err(|_| NotSent)?;
             break;
         }
-        // Coalesce already available fragments. If the next read is pending,
-        // send what we have without waiting for the rest of the chunk.
-        let goal = capacity.min(16 * 1024);
-        if chunk.len() < goal {
-            n0_future::future::poll_once(read_up_to(&mut reader, &mut chunk, goal))
-                .await
-                .transpose()?;
-        }
-        let len = chunk.len() as u64;
-        sent += len;
-        // The file grew since it was offered.
-        if size.is_some_and(|size| sent > size) {
-            return Err(NotSent);
-        }
-        hasher.update(&chunk);
-        let wire = match &mut pack {
-            Some(pack) => {
-                let packed = pack.push(&chunk).map_err(|_| NotSent)?;
-                chunk.clear();
-                packed.into()
-            }
-            None => chunk.split().freeze(),
-        };
-        meter.write_as(out, wire, len).await.map_err(|_| NotSent)?;
+        let write = async { meter.write_as(out, wire, len).await.map_err(|_| NotSent) };
+        let read_next = prep.next(None);
+        let ((), next) = tokio::try_join!(write, read_next)?;
+        current = next;
     }
-    if size.is_some_and(|size| sent != size) {
+    if size.is_some_and(|size| prep.sent != size) {
         return Err(NotSent);
     }
-    if let Some(pack) = pack {
-        let rest = pack.end().map_err(|_| NotSent)?;
+    if let Some(pack) = prep.pack.take() {
+        let rest = finish_pack(pack).await?;
         meter
             .write_as(out, rest.into(), 0)
             .await
             .map_err(|_| NotSent)?;
     }
+    let hasher = prep.hasher.take().ok_or(NotSent)?;
     let digest = Bytes::copy_from_slice(hasher.finalize().as_bytes());
     out.write_chunk(digest).await.map_err(|_| NotSent)
 }
 
 fn body_capacity(size: Option<u64>, sent: u64) -> usize {
     size.map_or(CHUNK, |n| {
-        n.saturating_sub(sent).clamp(1, CHUNK as u64) as usize
+        n.saturating_sub(sent).saturating_add(1).min(CHUNK as u64) as usize
     })
 }
 
@@ -1100,9 +1724,10 @@ fn checked_offer_preserves_the_wire_bytes_and_negotiated_limits() {
 
 #[test]
 fn small_bodies_reserve_only_the_remaining_bytes_and_still_check_eof() {
-    assert_eq!(body_capacity(Some(1024), 0), 1024);
+    assert_eq!(body_capacity(Some(1024), 0), 1025);
     assert_eq!(body_capacity(Some(1024), 1024), 1);
     assert_eq!(body_capacity(Some(0), 0), 1);
+    assert_eq!(body_capacity(Some(CHUNK as u64 - 1), 0), CHUNK);
     assert_eq!(body_capacity(Some(u64::MAX), 0), CHUNK);
     assert_eq!(body_capacity(None, 0), CHUNK);
 }
@@ -1130,4 +1755,159 @@ fn many_isolated_groups_still_add_up_to_a_whole_file() {
         coverage.record((g, g + 1));
     }
     assert!(coverage.whole(size));
+}
+
+#[test]
+fn single_frame_fast_rejects_over_item_limit_and_matches_complete_sizing() {
+    let items: Vec<Item> = (0..5)
+        .map(|n| {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("id-{n}"),
+                "kind": "dir",
+                "path": format!("d/{n}")
+            }))
+            .unwrap()
+        })
+        .collect();
+    let offer = Offer::new("t".into(), Some("d".into()), items);
+    let mut limits = Limits::OURS;
+    limits.max_items_per_page = 4;
+    assert!(matches!(
+        single_frame(&offer, &limits),
+        Err(Error::Invalid(_))
+    ));
+
+    // Exact boundary check against real Message::Complete framing.
+    let worst: Vec<_> = offer
+        .items
+        .iter()
+        .map(|i| ItemResult::failed(&i.id, FailReason::HashMismatch))
+        .collect();
+    let complete_len = Message::Complete(Complete::new(&offer.transfer_id, worst))
+        .frame(FrameLimits::of(&Limits::OURS))
+        .unwrap()
+        .len()
+        - 4;
+    assert!(reply_fits(
+        &offer,
+        FrameLimits {
+            list: complete_len,
+            control: 4096
+        }
+    ));
+    assert!(!reply_fits(
+        &offer,
+        FrameLimits {
+            list: complete_len - 1,
+            control: 4096
+        }
+    ));
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn body_prep_small_file_single_pass_growth_and_off_thread_zstd() {
+    use std::io::Cursor;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::task::{Context, Poll};
+
+    struct CountingReader {
+        inner: Cursor<Vec<u8>>,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl tokio::io::AsyncRead for CountingReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            self.reads.fetch_add(1, Relaxed);
+            Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    // 1. Small file: one BodyPrep::next call reads the file and confirms EOF.
+    let data = vec![b'x'; 1024];
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut prep = BodyPrep {
+        reader: Box::pin(CountingReader {
+            inner: Cursor::new(data.clone()),
+            reads: Arc::clone(&reads),
+        }),
+        size: Some(data.len() as u64),
+        sent: 0,
+        eof: false,
+        hasher: Some(blake3::Hasher::new()),
+        pack: None,
+        buf: bytes::BytesMut::new(),
+    };
+    let (wire, len) = prep.next(Some(Bytes::new())).await.ok().flatten().unwrap();
+    assert_eq!(len, 1024);
+    assert_eq!(wire.as_ref(), data.as_slice());
+    assert!(prep.eof, "EOF must be confirmed in the same pass");
+    assert_eq!(prep.hasher.unwrap().finalize(), blake3::hash(&data));
+
+    // 2. Growth detection: a file with 1 extra byte fails on the first pass.
+    let mut grown = data.clone();
+    grown.push(b'!');
+    let mut prep = BodyPrep {
+        reader: Box::pin(Cursor::new(grown)),
+        size: Some(data.len() as u64),
+        sent: 0,
+        eof: false,
+        hasher: Some(blake3::Hasher::new()),
+        pack: None,
+        buf: bytes::BytesMut::new(),
+    };
+    assert!(prep.next(Some(Bytes::new())).await.is_err());
+
+    // 3. Tiny files skip zstd probing; larger compressible files pack off-thread.
+    let tiny = Bytes::from(vec![b'a'; super::packed::MIN_PACK - 1]);
+    assert!(
+        probe_pack("tiny.txt", tiny.clone(), tiny.len() as u64)
+            .await
+            .is_none()
+    );
+
+    let bulk: Vec<u8> = b"peerdrop compressible log line 0123456789\n"
+        .iter()
+        .copied()
+        .cycle()
+        .take(3 * CHUNK + 777)
+        .collect();
+    let first = Bytes::copy_from_slice(&bulk[..super::packed::SAMPLE]);
+    let pack = probe_pack("app.log", first.clone(), bulk.len() as u64)
+        .await
+        .expect("compressible bulk file should pack");
+    let rest = bulk[super::packed::SAMPLE..].to_vec();
+    let mut prep = BodyPrep {
+        reader: Box::pin(Cursor::new(rest)),
+        size: Some(bulk.len() as u64),
+        sent: 0,
+        eof: false,
+        hasher: Some(blake3::Hasher::new()),
+        pack: Some(pack),
+        buf: bytes::BytesMut::new(),
+    };
+    let mut packed_wire = Vec::new();
+    let mut initial = Some(first);
+    while let Some((wire, _)) = prep.next(initial.take()).await.ok().flatten() {
+        packed_wire.extend_from_slice(&wire);
+    }
+    assert_eq!(prep.sent, bulk.len() as u64);
+    packed_wire.extend_from_slice(&finish_pack(prep.pack.take().unwrap()).await.ok().unwrap());
+    assert!(packed_wire.len() < bulk.len() / 5);
+    assert_eq!(prep.hasher.unwrap().finalize(), blake3::hash(&bulk));
+
+    // Unpack and confirm byte-for-byte identity.
+    let mut unpack = super::Unpack::new().unwrap();
+    let (mut out, mut used) = (Vec::new(), 0);
+    while let Some(piece) = unpack.next(&packed_wire, &mut used).unwrap() {
+        out.extend_from_slice(&piece);
+    }
+    assert!(unpack.done());
+    assert_eq!(out, bulk);
 }

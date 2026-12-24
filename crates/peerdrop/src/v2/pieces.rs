@@ -13,8 +13,11 @@ use crate::parts::{PartReader, PartWriter, Stored};
 use crate::send::{CHUNK, NotSent};
 use crate::wire::FailReason;
 
-/// How much of an outboard is read at once: the pairs of 1 MiB.
-const PAGE: usize = 4096;
+/// How much of an outboard is read at once: 128 KiB, the pairs of 32 MiB.
+const PAGE: usize = 128 * 1024;
+/// Extra receive buffer for the hash pairs leading to a short repair range
+/// (up to 64 tree levels = 4 KiB).
+const PROOF_HEADROOM: usize = 4096;
 
 /// What a file should be: its digest and its size.
 pub(super) type Claim = (blake3::Hash, u64);
@@ -242,13 +245,15 @@ pub(super) async fn take(
     // Only reserve a whole chunk for large ranges. A short repair also
     // carries the hash pairs on the way to its first group.
     let capacity = header.body_len.unwrap_or(0).min(CHUNK as u64) as usize;
-    let capacity = (capacity + PAGE).min(CHUNK);
+    let capacity = (capacity + PROOF_HEADROOM).min(CHUNK);
     let (mut data, mut pairs) = (BytesMut::new(), Vec::new());
     // Groups that are checked, and those of them that are written.
     let (mut checked, mut written) = (range.0, range.0);
+    let mut end = None;
     loop {
-        let mut end = None;
-        while let Some(part) = walk.next().filter(|part| part.len() <= came.len()) {
+        while end.is_none()
+            && let Some(part) = walk.next().filter(|part| part.len() <= came.len())
+        {
             let bytes = came.split_to(part.len());
             if walk.take(&bytes).is_err() {
                 end = Some(Err(Torn::Differs));
@@ -274,22 +279,21 @@ pub(super) async fn take(
         if end.is_none() && walk.next().is_none() && !came.is_empty() {
             end = Some(Err(Torn::Length));
         }
-        if end.is_none() {
+        let mut flush = data.len() >= CHUNK || end.is_some();
+        if end.is_none() && !flush && !data.is_empty() {
             if came.capacity() - came.len() < capacity.min(GROUP as usize) {
                 came.reserve(capacity);
             }
-            end = tokio::select! {
-                biased;
-                () = stop[0].halted(id) => Some(Err(Torn::Stopped)),
-                () = stop[1].halted(id) => Some(Err(Torn::Stopped)),
-                read = stream.read_buf(&mut came) => match read {
-                    Ok(0) if walk.next().is_none() => Some(Ok(())),
-                    Ok(0) | Err(_) => Some(Err(Torn::Length)),
-                    Ok(_) => None,
-                },
-            };
+            // Coalesce bytes already queued in QUIC up to `CHUNK`, but flush
+            // verified groups to disk once the stream pauses.
+            match n0_future::future::poll_once(stream.read_buf(&mut came)).await {
+                Some(Ok(0)) if walk.next().is_none() => end = Some(Ok(())),
+                Some(Ok(0) | Err(_)) => end = Some(Err(Torn::Length)),
+                Some(Ok(_)) => continue,
+                None => flush = true,
+            }
         }
-        if data.len() >= CHUNK || end.is_some() {
+        if (flush || end.is_some()) && (!data.is_empty() || !pairs.is_empty()) {
             let bytes = data.split().freeze();
             let len = bytes.len() as u64;
             let pairs = std::mem::take(&mut pairs);
@@ -302,6 +306,19 @@ pub(super) async fn take(
         if let Some(end) = end {
             return (written, end);
         }
+        if came.capacity() - came.len() < capacity.min(GROUP as usize) {
+            came.reserve(capacity);
+        }
+        end = tokio::select! {
+            biased;
+            () = stop[0].halted(id) => Some(Err(Torn::Stopped)),
+            () = stop[1].halted(id) => Some(Err(Torn::Stopped)),
+            read = stream.read_buf(&mut came) => match read {
+                Ok(0) if walk.next().is_none() => Some(Ok(())),
+                Ok(0) | Err(_) => Some(Err(Torn::Length)),
+                Ok(_) => None,
+            },
+        };
     }
 }
 
@@ -482,6 +499,57 @@ mod tests {
         assert!(
             read <= 2 * new.len() as u64 + 64 * GROUP,
             "{read} bytes read"
+        );
+    }
+
+    #[tokio::test]
+    async fn outboard_window_reads_ahead_in_128_kib_pages() {
+        struct CountedOutboard {
+            file: Vec<u8>,
+            outboard: Vec<u8>,
+            outboard_reads: std::sync::atomic::AtomicUsize,
+        }
+
+        impl PartReader for CountedOutboard {
+            fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<std::io::Result<Bytes>> {
+                let src = match from {
+                    Stored::File => &self.file,
+                    Stored::Outboard => {
+                        self.outboard_reads
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        &self.outboard
+                    }
+                };
+                let at = (at as usize).min(src.len());
+                let bytes = Bytes::copy_from_slice(&src[at..src.len().min(at + len)]);
+                Box::pin(async { Ok(bytes) })
+            }
+        }
+
+        // 16 MiB file -> 1024 groups -> 1023 * 64 = ~64 KiB outboard, fitting in
+        // a single 128 KiB read-ahead page instead of 16 x 4 KiB reads.
+        let data = noise(1024 * GROUP as usize, 9);
+        let (root, outboard) = tree(&data);
+        assert_eq!(PAGE, 128 * 1024);
+        let reader = CountedOutboard {
+            file: data,
+            outboard,
+            outboard_reads: 0.into(),
+        };
+        let found = missing(
+            &reader,
+            (root, reader.file.len() as u64),
+            (0, 1024),
+            &|_| {},
+            (false, false),
+        )
+        .await;
+        assert_eq!(found, (vec![], vec![]));
+        assert_eq!(
+            reader
+                .outboard_reads
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
         );
     }
 }

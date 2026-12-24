@@ -146,6 +146,8 @@ impl Folder {
             synced: Mutex::new(0),
             #[cfg(test)]
             watch: std::sync::OnceLock::new(),
+            #[cfg(test)]
+            on_disk_calls: AtomicU64::new(0),
         }))
     }
 }
@@ -269,6 +271,9 @@ struct Delivery {
     /// Hears each step of a file, and can fail it.
     #[cfg(test)]
     watch: std::sync::OnceLock<Hook>,
+    /// Counts `on_disk` fallback calls from `PartsOf::wrote`.
+    #[cfg(test)]
+    on_disk_calls: AtomicU64,
 }
 
 #[cfg(test)]
@@ -376,7 +381,9 @@ impl Drop for Delivery {
 impl Delivery {
     /// This delivery's unfinished files. Only while [`FOLDERS`] is held.
     fn partials(&self, make: bool) -> io::Result<Dir> {
-        self.dir.enter(PARTIALS, make)?.enter(&self.key, make)
+        self.dir
+            .enter_temp(PARTIALS, make)?
+            .enter_temp(&self.key, make)
     }
 
     /// The names of `path` on this system, short enough for this place.
@@ -554,6 +561,16 @@ impl Delivery {
         }
         // "Saved" lets the sender delete its copy: it must be on disk.
         self.step(|| format!("data {}", item.id))?;
+        #[cfg(target_os = "linux")]
+        if !item.exec && item.modified_ms.is_none() {
+            // POSIX `fdatasync` flushes both file data and size; when neither
+            // execute bits nor an explicit mtime were set, no extra inode
+            // metadata needs syncing.
+            file.file.sync_data()?;
+        } else {
+            file.file.sync_all()?;
+        }
+        #[cfg(not(target_os = "linux"))]
         file.file.sync_all()?;
         let ticket = self.publish(file, item, path, intent)?;
         self.names_on_disk(ticket);
@@ -891,40 +908,52 @@ impl Destination for FolderDelivery {
 
     fn parts(&self, item: &Item, keep: bool) -> BoxFuture<Option<Opened>> {
         let (delivery, item) = (self.0.clone(), item.clone());
-        Box::pin(blocking(move || {
-            let name = partial_name(&item);
-            let here = |file: &Unpublished| on_disk(&file.file).unwrap_or(0);
-            let old = {
-                let _folders = lock(&FOLDERS);
-                let partials = || delivery.partials(false).ok().filter(|_| keep);
-                let file = partials().and_then(|dir| dir.write(&name, false).ok());
-                let outboard = partials()
-                    .filter(|_| file.is_some())
-                    .and_then(|dir| dir.write(&outboard_name(&item), false).ok());
-                file.map(|file| (file, outboard))
-            };
-            let (file, outboard) = match old {
-                Some(old) => old,
-                None => (delivery.open_partial(&item, 0).ok()?, None),
-            };
-            file.sparse(true);
-            let pairs = outboard.as_ref().map_or(0, here);
-            let held = Held {
-                file: item.size.unwrap_or(0).saturating_sub(here(&file)),
-                pairs: outboard_room(&item).saturating_sub(pairs),
-            };
-            Some(Opened {
-                len: file.file.metadata().ok()?.len(),
-                outboard: outboard.is_some(),
-                file: Arc::new(Parts(Arc::new(PartsOf {
-                    file,
-                    outboard: Mutex::new(outboard),
-                    held: Mutex::new(held),
-                    delivery,
-                    item,
-                }))),
+        Box::pin(async move {
+            // Never closed, so there is always one in the end.
+            let slot = IN_FLIGHT.acquire().await.ok();
+            blocking(move || {
+                let name = partial_name(&item);
+                let here = |file: &Unpublished| on_disk(&file.file).unwrap_or(0);
+                let old = {
+                    let _folders = lock(&FOLDERS);
+                    let partials = || delivery.partials(false).ok().filter(|_| keep);
+                    let file = partials().and_then(|dir| dir.write(&name, false).ok());
+                    let outboard = partials()
+                        .filter(|_| file.is_some())
+                        .and_then(|dir| dir.write(&outboard_name(&item), false).ok());
+                    file.map(|file| (file, outboard))
+                };
+                let (file, outboard, len, disk, sequential_end) = match old {
+                    Some((file, outboard)) => {
+                        let len = file.file.metadata().ok()?.len();
+                        let disk = here(&file);
+                        (file, outboard, len, disk, None)
+                    }
+                    None => (delivery.open_partial(&item, 0).ok()?, None, 0, 0, Some(0)),
+                };
+                file.sparse(true);
+                let has_outboard = outboard.is_some();
+                let pairs = outboard.as_ref().map_or(0, here);
+                let held = Held {
+                    file: item.size.unwrap_or(0).saturating_sub(disk),
+                    pairs: outboard_room(&item).saturating_sub(pairs),
+                    sequential_end,
+                };
+                Some(Opened {
+                    len,
+                    outboard: has_outboard,
+                    file: Arc::new(Parts(Arc::new(PartsOf {
+                        file,
+                        outboard: Mutex::new(outboard),
+                        held: Mutex::new(held),
+                        delivery,
+                        item,
+                        _slot: slot,
+                    }))),
+                })
             })
-        }))
+            .await
+        })
     }
 
     fn reuse(&self, item: &Item) -> BoxFuture<bool> {
@@ -1073,6 +1102,8 @@ struct PartsOf {
     held: Mutex<Held>,
     item: Item,
     delivery: Arc<Delivery>,
+    /// Given back when the file has its name, or is given up.
+    _slot: Option<tokio::sync::SemaphorePermit<'static>>,
 }
 
 /// Their part of the delivery's room. Without a digest there is none for pairs.
@@ -1080,12 +1111,35 @@ struct PartsOf {
 struct Held {
     file: u64,
     pairs: u64,
+    /// End offset of contiguous sequential writes from byte 0 on a fresh file.
+    /// `None` once out-of-order, overlapping, or resumed writes occur.
+    sequential_end: Option<u64>,
 }
 
 impl PartsOf {
-    /// Bytes were written. Those that were here before, and wrong, took no
-    /// room, so the disk is asked.
-    fn wrote(&self) {
+    /// Bytes were written at `at..at + len`. Contiguous sequential writes from
+    /// 0 on a fresh file update `Room` in O(1) without calling `on_disk`;
+    /// sparse, overlapping, or resumed writes ask the disk.
+    fn wrote(&self, at: u64, len: u64) {
+        {
+            let mut held = lock(&self.held);
+            if let Some(end) = held.sequential_end {
+                if at == end {
+                    let new_end = end.saturating_add(len);
+                    held.sequential_end = Some(new_end);
+                    let missing = self.item.size.unwrap_or(0).saturating_sub(new_end);
+                    let done = held.file.saturating_sub(missing);
+                    held.file -= done;
+                    if done > 0 {
+                        self.delivery.room.give_back(done);
+                    }
+                    return;
+                }
+                held.sequential_end = None;
+            }
+        }
+        #[cfg(test)]
+        self.delivery.on_disk_calls.fetch_add(1, Ordering::Relaxed);
         let here = on_disk(&self.file.file).unwrap_or(0);
         let missing = self.item.size.unwrap_or(0).saturating_sub(here);
         let mut held = lock(&self.held);
@@ -1110,13 +1164,22 @@ impl PartsOf {
             return Ok(());
         }
         let mut outboard = lock(&self.outboard);
-        if outboard.is_none() {
-            let _folders = lock(&FOLDERS);
-            let partials = self.delivery.partials(true)?;
-            *outboard = Some(partials.write(&outboard_name(&self.item), true)?);
-        }
-        if let Some(outboard) = &*outboard {
-            write_pairs(&outboard.file, 0, pairs)?;
+        let mut write = || -> io::Result<()> {
+            if outboard.is_none() {
+                let _folders = lock(&FOLDERS);
+                let partials = self.delivery.partials(true)?;
+                *outboard = Some(partials.write(&outboard_name(&self.item), true)?);
+            }
+            if let Some(outboard) = &*outboard {
+                write_pairs(&outboard.file, 0, pairs)?;
+            }
+            Ok(())
+        };
+        if let Err(error) = write() {
+            if extra {
+                room.give_back(bytes);
+            }
+            return Err(error);
         }
         let mut held = lock(&self.held);
         let done = if extra { bytes } else { bytes.min(held.pairs) };
@@ -1137,10 +1200,10 @@ impl PartReader for Parts {
         let this = self.0.clone();
         Box::pin(blocking(move || match from {
             Stored::File => read_at(&this.file.file, at, len),
-            Stored::Outboard => lock(&this.outboard).as_ref().map_or_else(
-                || Ok(Bytes::new()),
-                |outboard| read_at(&outboard.file, at, len),
-            ),
+            Stored::Outboard => match &*lock(&this.outboard) {
+                Some(outboard) => read_at(&outboard.file, at, len),
+                None => Ok(Bytes::new()),
+            },
         }))
     }
 }
@@ -1149,8 +1212,9 @@ impl PartWriter for Parts {
     fn write(&self, at: u64, bytes: Bytes, pairs: Vec<Pair>) -> BoxFuture<Result<(), FailReason>> {
         let this = self.0.clone();
         Box::pin(blocking(move || {
+            let len = bytes.len() as u64;
             write_at(&this.file.file, at, &bytes).map_err(|e| reason(&e))?;
-            this.wrote();
+            this.wrote(at, len);
             this.write_pairs(&pairs).map_err(|e| reason(&e))
         }))
     }
@@ -1533,8 +1597,12 @@ mod tests {
         }
     }
 
+    /// Serializes tests that saturate the process-wide `IN_FLIGHT` semaphore.
+    static IN_FLIGHT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test(flavor = "multi_thread")]
     async fn only_so_many_files_are_on_their_way_at_once() {
+        let _guard = IN_FLIGHT_TEST.lock().await;
         let (_dir, folder) = folder(1 << 20, None);
         let to = folder.delivery("p", "d");
         // As if that many files were on their way, of this test or another.
@@ -1553,6 +1621,121 @@ mod tests {
         first.discard().await;
         assert!(to.open(&other, 0).await.is_ok());
         drop(left);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn parts_enforces_the_in_flight_limit() {
+        let _guard = IN_FLIGHT_TEST.lock().await;
+        let (_dir, folder) = folder(1 << 20, None);
+        let to = folder.delivery("p", "d");
+        let wait = Duration::from_millis(200);
+
+        let all = IN_FLIGHT.acquire_many(MOST_IN_FLIGHT).await.unwrap();
+        let first_item = file("p1", "p1.bin", Some(GROUP * 2));
+        let blocked = tokio::time::timeout(wait, to.parts(&first_item, false)).await;
+        assert!(blocked.is_err(), "parts bypassed IN_FLIGHT");
+        drop(all);
+
+        let opened = to.parts(&first_item, false).await.unwrap();
+        let left = IN_FLIGHT.acquire_many(MOST_IN_FLIGHT - 1).await.unwrap();
+        let second_item = file("p2", "p2.bin", Some(GROUP * 2));
+        let blocked = tokio::time::timeout(wait, to.parts(&second_item, false)).await;
+        assert!(blocked.is_err(), "an open PartsOf did not hold a slot");
+
+        // Dropping an uncommitted PartsOf releases its slot too.
+        drop(opened);
+        let second = to.parts(&second_item, false).await.unwrap();
+        let third_item = file("p3", "p3.bin", Some(GROUP * 2));
+        let blocked = tokio::time::timeout(wait, to.parts(&third_item, false)).await;
+        assert!(blocked.is_err(), "second PartsOf did not hold a slot");
+
+        assert_eq!(
+            second.file.commit(Intent::default()).await.status,
+            Status::Saved
+        );
+        assert!(to.parts(&third_item, false).await.is_some());
+        drop(left);
+    }
+
+    #[tokio::test]
+    async fn sequential_parts_skip_on_disk_and_sparse_writes_fall_back() {
+        let size = GROUP * 4;
+        let (_dir, folder, free) = changing(size * 2);
+        let to = folder.delivery("p", "seq");
+        let item = file("1", "small.bin", Some(size));
+        to.prepare(std::slice::from_ref(&item)).await.unwrap();
+
+        let opened = to.parts(&item, false).await.unwrap();
+        let chunk = Bytes::from(vec![5u8; GROUP as usize]);
+        let pair: Pair = (0, [9u8; 64]);
+        let pair2: Pair = (64, [8u8; 64]);
+
+        // Sequential writes from 0 skip on_disk and write pairs directly to .tree.
+        opened
+            .file
+            .write(0, chunk.clone(), vec![pair])
+            .await
+            .unwrap();
+        opened
+            .file
+            .write(GROUP, chunk.clone(), vec![pair2])
+            .await
+            .unwrap();
+        assert_eq!(to.0.on_disk_calls.load(Ordering::Relaxed), 0);
+        let tree_path = folder
+            .root()
+            .join(PARTIALS)
+            .join(&to.0.key)
+            .join(outboard_name(&item));
+        assert!(tree_path.exists(), ".tree is written directly on disk");
+        // Room was updated sequentially: 2 * GROUP written, 2 * GROUP still held.
+        free.store(size * 2 - GROUP * 2, Ordering::Relaxed);
+        assert!(fits(&folder, size * 2 - GROUP * 4).await);
+        assert!(!fits(&folder, size * 2 - GROUP * 4 + 1).await);
+
+        opened
+            .file
+            .write(GROUP * 2, chunk.clone(), vec![])
+            .await
+            .unwrap();
+        opened.file.write(GROUP * 3, chunk, vec![]).await.unwrap();
+        assert_eq!(to.0.on_disk_calls.load(Ordering::Relaxed), 0);
+
+        assert_eq!(
+            opened.file.commit(Intent::default()).await.status,
+            Status::Saved
+        );
+        assert!(!tree_path.exists());
+        assert_eq!(
+            fs::read(folder.root().join("small.bin")).unwrap().len(),
+            size as usize
+        );
+
+        // Out-of-order writes fall back to on_disk and persist .tree across reopen.
+        let sparse_item = file("2", "sparse.bin", Some(size));
+        let opened = to.parts(&sparse_item, false).await.unwrap();
+        let pair3: Pair = (0, [0xcd; 64]);
+        opened
+            .file
+            .write(
+                GROUP * 2,
+                Bytes::from(vec![2u8; GROUP as usize]),
+                vec![pair3],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            to.0.on_disk_calls.load(Ordering::Relaxed),
+            1,
+            "out-of-order write must fall back to on_disk"
+        );
+        drop(opened);
+
+        let reopened = to.parts(&sparse_item, true).await.unwrap();
+        assert!(reopened.outboard);
+        let read_back = reopened.file.read(Stored::Outboard, 0, 64).await.unwrap();
+        assert_eq!(&read_back[..], &[0xcd; 64]);
+        reopened.file.discard().await;
     }
 
     #[tokio::test]

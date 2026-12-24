@@ -5,6 +5,7 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
 
+use bytes::{Buf, BytesMut};
 use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, Error as _, IntoDeserializer, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -121,7 +122,7 @@ impl Message {
 /// Cuts a control stream's bytes into messages, however they arrive.
 #[derive(Debug, Default)]
 pub struct Frames {
-    buf: Vec<u8>,
+    buf: BytesMut,
 }
 
 impl Frames {
@@ -139,14 +140,17 @@ impl Frames {
         if len > limits.list.max(limits.control) {
             return Err(WireError::TooLong(len));
         }
-        let Some(json) = self.buf.get(4..4 + len) else {
+        let Some(end) = len.checked_add(4) else {
+            return Err(WireError::TooLong(len));
+        };
+        let Some(json) = self.buf.get(4..end) else {
             return Ok(None);
         };
         let message = Message::parse(json)?;
         if len > limits.for_message(&message) {
             return Err(WireError::TooLong(len));
         }
-        self.buf.drain(..4 + len);
+        self.buf.advance(end);
         Ok(Some(message))
     }
 
@@ -268,5 +272,76 @@ pub(crate) fn code_text<'de, D: Deserializer<'de>>(from: D) -> Result<String, D:
         Ok(text)
     } else {
         Err(D::Error::custom("not a code"))
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::v2::{Cancel, CancelReason, Offer};
+
+    #[test]
+    fn frames_parse_split_and_back_to_back_messages() {
+        let limits = FrameLimits::of(&Limits::OURS);
+        let m1 = Message::Probe;
+        let m2 = Message::Cancel(Cancel::new("t1", CancelReason::UserCancelled));
+        let m3 = Message::Probe;
+        let mut wire = m1.frame(limits).unwrap();
+        wire.extend_from_slice(&m2.frame(limits).unwrap());
+        wire.extend_from_slice(&m3.frame(limits).unwrap());
+
+        // Feed byte-by-byte and verify every split boundary.
+        let mut frames = Frames::default();
+        let mut decoded = Vec::new();
+        for &byte in &wire {
+            frames.push(&[byte]);
+            while let Some(msg) = frames.next(limits).unwrap() {
+                decoded.push(msg);
+            }
+        }
+        assert!(frames.is_empty());
+        assert_eq!(decoded, vec![m1.clone(), m2.clone(), m3.clone()]);
+
+        // Feed all back-to-back at once and verify O(1) advancing drains cleanly.
+        let mut frames = Frames::default();
+        frames.push(&wire);
+        let mut decoded = Vec::new();
+        while let Some(msg) = frames.next(limits).unwrap() {
+            decoded.push(msg);
+        }
+        assert!(frames.is_empty());
+        assert_eq!(decoded, vec![m1, m2, m3]);
+    }
+
+    #[test]
+    fn frames_reject_oversized_header_and_control_exceeding_control_limit() {
+        let limits = FrameLimits {
+            list: 1024,
+            control: 32,
+        };
+        // Length prefix exceeds max(list, control) before payload arrives.
+        let mut frames = Frames::default();
+        frames.push(&(1025u32).to_be_bytes());
+        assert_eq!(frames.next(limits), Err(WireError::TooLong(1025)));
+
+        // Non-list message within `list` limit but over `control` limit fails once parsed.
+        let cancel = Message::Cancel(Cancel::new("transfer-with-long-id", CancelReason::Timeout));
+        let raw = cancel.frame(FrameLimits::of(&Limits::OURS)).unwrap();
+        let payload_len = raw.len() - 4;
+        assert!(payload_len > limits.control && payload_len <= limits.list);
+        let mut frames = Frames::default();
+        frames.push(&raw);
+        assert_eq!(frames.next(limits), Err(WireError::TooLong(payload_len)));
+
+        // List message within `list` limit succeeds even though it exceeds `control`.
+        let item: crate::v2::Item =
+            serde_json::from_value(serde_json::json!({"id":"1","kind":"dir","path":"a"})).unwrap();
+        let offer = Message::Offer(Offer::new("t".into(), None, vec![item]));
+        let raw = offer.frame(limits).unwrap();
+        let mut frames = Frames::default();
+        frames.push(&raw);
+        assert_eq!(frames.next(limits).unwrap(), Some(offer));
+        assert!(frames.is_empty());
     }
 }

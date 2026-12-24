@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use serde::{Deserialize, Serialize};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Item, Limits, Offer};
 use crate::control::Error;
@@ -88,6 +89,8 @@ impl Snapshot {
 /// No page of this peer is longer, so that one takes no long time on a slow
 /// connection.
 const PAGE_BYTES: usize = 512 * 1024;
+/// How many unacknowledged pages after page 0 a sender keeps in flight (§6.5).
+pub(crate) const PIPELINE_WINDOW: usize = 8;
 /// For all that is beside the items in a frame.
 const HEAD: usize = 2048;
 
@@ -98,8 +101,9 @@ pub(crate) fn cut<T: Serialize>(items: &[T], limits: &Limits) -> Option<Vec<Rang
     let room = PAGE_BYTES.min(limits.max_list_bytes as usize) - HEAD;
     let mut pages = Vec::new();
     let (mut start, mut bytes) = (0, 0);
+    let mut len = Length(0);
     for (at, item) in items.iter().enumerate() {
-        let mut len = Length(1);
+        len.0 = 1;
         serde_json::to_writer(&mut len, item).ok()?;
         if len.0 > room {
             return None;
@@ -115,7 +119,7 @@ pub(crate) fn cut<T: Serialize>(items: &[T], limits: &Limits) -> Option<Vec<Rang
 }
 
 /// Counts what is written.
-struct Length(usize);
+pub(super) struct Length(pub(super) usize);
 
 impl std::io::Write for Length {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -266,6 +270,89 @@ struct Kept {
     items: Vec<Item>,
 }
 
+/// Borrowed form of [`Kept`] for writing without cloning the page's items.
+#[derive(Serialize)]
+struct KeptRef<'a> {
+    first: u64,
+    items: &'a [Item],
+}
+
+/// Deserializes one [`Kept`] line directly into an existing `Vec<Item>`.
+struct AppendKept<'a>(&'a mut Vec<Item>);
+
+impl<'de> DeserializeSeed<'de> for AppendKept<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct KeptVisitor<'a>(&'a mut Vec<Item>);
+
+        impl<'de> Visitor<'de> for KeptVisitor<'_> {
+            type Value = ();
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a kept page object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                let (mut saw_first, mut saw_items) = (false, false);
+                while let Some(key) = map.next_key::<&str>()? {
+                    match key {
+                        "first" => {
+                            let _: u64 = map.next_value()?;
+                            saw_first = true;
+                        }
+                        "items" => {
+                            map.next_value_seed(AppendItems(self.0))?;
+                            saw_items = true;
+                        }
+                        _ => {
+                            let _: de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                if saw_first && saw_items {
+                    Ok(())
+                } else {
+                    Err(de::Error::missing_field(if !saw_first {
+                        "first"
+                    } else {
+                        "items"
+                    }))
+                }
+            }
+        }
+
+        deserializer.deserialize_map(KeptVisitor(self.0))
+    }
+}
+
+struct AppendItems<'a>(&'a mut Vec<Item>);
+
+impl<'de> DeserializeSeed<'de> for AppendItems<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct ItemsVisitor<'a>(&'a mut Vec<Item>);
+
+        impl<'de> Visitor<'de> for ItemsVisitor<'_> {
+            type Value = ();
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence of items")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while let Some(item) = seq.next_element::<Item>()? {
+                    self.0.push(item);
+                }
+                Ok(())
+            }
+        }
+
+        deserializer.deserialize_seq(ItemsVisitor(self.0))
+    }
+}
+
 /// The pages of one offer in the store: a retry finds what came before it.
 pub(crate) struct Pages {
     state: Arc<State>,
@@ -352,10 +439,7 @@ impl Pages {
             return Ok(());
         }
         let internal = |_| DeclineReason::Internal;
-        let page = Kept {
-            first,
-            items: items.to_vec(),
-        };
+        let page = KeptRef { first, items };
         let line = serde_json::to_string(&page).map_err(|_| DeclineReason::Internal)?;
         self.bytes += line.len();
         if self.bytes > MOST_BYTES {
@@ -370,9 +454,18 @@ impl Pages {
 
     /// Every item, once all of them are here.
     pub(crate) fn items(&self, total: u64) -> Stored<Vec<Item>> {
-        let mut items = Vec::with_capacity(total as usize);
-        let text = self.state.storage().load(&self.key)?.unwrap_or_default();
-        items.extend(lines(&text).flat_map(|page| page.items));
+        let cap = usize::try_from(total).map_err(|_| StateError::new("too many items"))?;
+        let mut items = Vec::with_capacity(cap);
+        {
+            let text = self.state.storage().load(&self.key)?.unwrap_or_default();
+            for line in text.split('\n').filter(|line| !line.is_empty()) {
+                let before = items.len();
+                let mut de = serde_json::Deserializer::from_str(line);
+                if AppendKept(&mut items).deserialize(&mut de).is_err() || de.end().is_err() {
+                    items.truncate(before);
+                }
+            }
+        }
         let whole = items.len() as u64 == total;
         whole
             .then_some(items)
@@ -397,7 +490,9 @@ impl Drop for Pages {
 /// The pages in a value. A line that a crash cut short is passed over: its
 /// page was not acknowledged.
 fn lines(text: &str) -> impl Iterator<Item = Kept> {
-    text.split('\n').flat_map(serde_json::from_str)
+    text.split('\n')
+        .filter(|line| !line.is_empty())
+        .flat_map(serde_json::from_str)
 }
 
 /// Forgets paged offers that nobody came back for.

@@ -2387,6 +2387,301 @@ FILES["relay-list-v2.json"] = {
 }
 
 
+# --- §11.9 x-small-batch ------------------------------------------------------
+
+MAX_BATCH_ITEM = 256 * KIB
+BATCH_ID = "batch-0"
+BATCH_HEADER = header(0, UNKNOWN, iid=BATCH_ID.encode(), mode=2, flags=0)
+BATCH_SENTINEL = b"\x00\x00"
+
+
+def batch_record(iid, data, file_len=None, trailer=None):
+    raw_id = iid.encode() if isinstance(iid, str) else iid
+    length = len(data) if file_len is None else file_len
+    digest = blake3(data).digest() if trailer is None else trailer
+    return lp(raw_id) + struct.pack(">Q", length) + data + digest
+
+
+def batch_item(
+    iid,
+    size,
+    *,
+    blake3_hex=None,
+    accepted_offset=0,
+    ranged=False,
+    kind="file",
+    stopped=None,
+    save_error=None,
+):
+    item = {"id": iid, "kind": kind, "size": size}
+    if blake3_hex is not None:
+        item["blake3"] = blake3_hex
+    if accepted_offset:
+        item["accepted_offset"] = accepted_offset
+    if ranged:
+        item["ranged"] = True
+    if stopped is not None:
+        item["stopped"] = stopped
+    if save_error is not None:
+        item["save_error"] = save_error
+    return item
+
+
+def batch_case(name, offered_items, payload, expected, stream_outcome="ok", saved=None, stream_header=BATCH_HEADER):
+    return {
+        "name": name,
+        "items": offered_items,
+        "stream_hex": (stream_header + payload).hex(),
+        "stream_outcome": stream_outcome,
+        "expected": expected,
+        "saved_hex": {k: v.hex() for k, v in (saved or {}).items()},
+    }
+
+
+b1, b2, b3 = b"hello", b"", b"world!"
+r1, r2, r3 = batch_record("1", b1), batch_record("2", b2), batch_record("3", b3)
+i1, i2, i3 = batch_item("1", len(b1)), batch_item("2", len(b2)), batch_item("3", len(b3))
+
+FILES["small-batch-v2.json"] = {
+    "about": "Small-file batching (§11.9), an experiment that is off unless a person turns it on. Streams with mode 2, flags 0, offset 0 and unknown body_len (2^64 - 1), between peers that both list `x-small-batch`. Each case gives the accepted `items`, the full `stream_hex` from PDD2 header to stream end, the `stream_outcome` (`ok`, `stopped` for fail-closed stream abort or truncation, `protocol_error` for connection close code 1), per-item `expected` outcomes (items never received remain `not_received`), and `saved_hex` for committed files. `bad_headers` are a connection protocol error (code 1) even with `x-small-batch` negotiated.",
+    "transfer_id": ID,
+    "batch_id": BATCH_ID,
+    "max_batch_item": MAX_BATCH_ITEM,
+    "layout": [
+        ["magic", 0, "50444432"],
+        ["mode", 4, "02"],
+        ["flags", 5, "00"],
+        ["tid_len", 6, "0024"],
+        ["transfer_id", 8, ID.encode().hex()],
+        ["iid_len", 44, "0007"],
+        ["item_id", 46, BATCH_ID.encode().hex()],
+        ["offset", 53, "0000000000000000"],
+        ["body_len", 61, "ffffffffffffffff"],
+    ],
+    "header_hex": BATCH_HEADER.hex(),
+    "cases": [
+        batch_case("a single small file", [i1], r1 + BATCH_SENTINEL, {"1": "saved"}, "ok", {"1": b1}),
+        batch_case(
+            "three files including an empty file",
+            [i1, i2, i3],
+            r1 + r2 + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "saved", "3": "saved"},
+            "ok",
+            {"1": b1, "2": b2, "3": b3},
+        ),
+        batch_case(
+            "an offered digest matches",
+            [batch_item("1", len(b1), blake3_hex=DIGEST)],
+            r1 + BATCH_SENTINEL,
+            {"1": "saved"},
+            "ok",
+            {"1": b1},
+        ),
+        batch_case(
+            "hash mismatch on the middle item keeps the others",
+            [i1, batch_item("2", len(b3)), i3],
+            r1 + batch_record("2", b3, trailer=bytes(32)) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "hash_mismatch", "3": "saved"},
+            "ok",
+            {"1": b1, "3": b3},
+        ),
+        batch_case(
+            "changed byte in the middle item keeps the others",
+            [i1, batch_item("2", len(b1)), i3],
+            r1 + batch_record("2", b"hellp", trailer=blake3(b1).digest()) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "hash_mismatch", "3": "saved"},
+            "ok",
+            {"1": b1, "3": b3},
+        ),
+        batch_case(
+            "offered blake3 mismatch fails the item",
+            [batch_item("1", len(b1), blake3_hex=blake3(b"other").hexdigest()), i3],
+            r1 + r3 + BATCH_SENTINEL,
+            {"1": "hash_mismatch", "3": "saved"},
+            "ok",
+            {"3": b3},
+        ),
+        batch_case(
+            "save error mid-batch is drained and keeps the others",
+            [i1, batch_item("2", len(b3), save_error="not_saved"), i3],
+            r1 + batch_record("2", b3) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "not_saved", "3": "saved"},
+            "ok",
+            {"1": b1, "3": b3},
+        ),
+        batch_case(
+            "cancelled item mid-batch is drained and keeps the others",
+            [i1, batch_item("2", len(b3), stopped="cancelled"), i3],
+            r1 + batch_record("2", b3) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "cancelled", "3": "saved"},
+            "ok",
+            {"1": b1, "3": b3},
+        ),
+        batch_case(
+            "paused item mid-batch is drained and keeps the others",
+            [i1, batch_item("2", len(b3), stopped="paused"), i3],
+            r1 + batch_record("2", b3) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "paused", "3": "saved"},
+            "ok",
+            {"1": b1, "3": b3},
+        ),
+        batch_case(
+            "duplicate stopped item stops the batch fail-closed",
+            [i1, batch_item("2", len(b3), stopped="cancelled"), i3],
+            r1 + batch_record("2", b3) + batch_record("2", b3) + r3 + BATCH_SENTINEL,
+            {"1": "saved", "2": "cancelled", "3": "not_received"},
+            "stopped",
+            {"1": b1},
+        ),
+        batch_case(
+            "stopped item with wrong file_len stops the batch fail-closed",
+            [i1, batch_item("2", len(b3), stopped="cancelled"), i3],
+            r1
+            + lp(b"2")
+            + struct.pack(">Q", len(b3) + 1)
+            + b3
+            + b"!"
+            + blake3(b3 + b"!").digest()
+            + r3
+            + BATCH_SENTINEL,
+            {"1": "saved", "2": "cancelled", "3": "not_received"},
+            "stopped",
+            {"1": b1},
+        ),
+        batch_case(
+            "truncated mid-file keeps already-committed items",
+            [i1, batch_item("2", len(b1)), i3],
+            r1 + lp(b"2") + struct.pack(">Q", len(b1)) + b1[:2],
+            {"1": "saved", "2": "not_received", "3": "not_received"},
+            "stopped",
+            {"1": b1},
+        ),
+        batch_case(
+            "truncated inside trailer keeps already-committed items",
+            [i1, batch_item("2", len(b1))],
+            r1 + lp(b"2") + struct.pack(">Q", len(b1)) + b1 + blake3(b1).digest()[:16],
+            {"1": "saved", "2": "not_received"},
+            "stopped",
+            {"1": b1},
+        ),
+        batch_case(
+            "truncated before sentinel keeps already-committed items",
+            [i1],
+            r1,
+            {"1": "saved"},
+            "stopped",
+            {"1": b1},
+        ),
+        batch_case(
+            "truncated inside sentinel keeps already-committed items",
+            [i1],
+            r1 + b"\x00",
+            {"1": "saved"},
+            "stopped",
+            {"1": b1},
+        ),
+        batch_case(
+            "duplicate item_id stops the batch fail-closed",
+            [i1, i3],
+            r1 + r1 + r3 + BATCH_SENTINEL,
+            {"1": "saved", "3": "not_received"},
+            "stopped",
+            {"1": b1},
+        ),
+        batch_case(
+            "unknown item_id stops the batch fail-closed",
+            [i1, i3],
+            r1 + batch_record("99", b"bad") + r3 + BATCH_SENTINEL,
+            {"1": "saved", "3": "not_received"},
+            "stopped",
+            {"1": b1},
+        ),
+        batch_case(
+            "file_len smaller than offered size stops the batch",
+            [i1, i3],
+            lp(b"1") + struct.pack(">Q", 4) + b"hell" + blake3(b"hell").digest() + r3 + BATCH_SENTINEL,
+            {"1": "not_received", "3": "not_received"},
+            "stopped",
+        ),
+        batch_case(
+            "file_len larger than offered size stops the batch",
+            [i1, i3],
+            lp(b"1") + struct.pack(">Q", 6) + b"hello!" + blake3(b"hello!").digest() + r3 + BATCH_SENTINEL,
+            {"1": "not_received", "3": "not_received"},
+            "stopped",
+        ),
+        batch_case(
+            "oversized item over 256 KiB stops before reading body",
+            [batch_item("1", MAX_BATCH_ITEM + 1)],
+            lp(b"1") + struct.pack(">Q", MAX_BATCH_ITEM + 1),
+            {"1": "not_received"},
+            "stopped",
+        ),
+        batch_case(
+            "item accepted with non-zero offset is refused in a batch",
+            [batch_item("1", len(b1), accepted_offset=3)],
+            r1 + BATCH_SENTINEL,
+            {"1": "not_received"},
+            "stopped",
+        ),
+        batch_case(
+            "item accepted with ranges is refused in a batch",
+            [batch_item("1", len(b1), blake3_hex=DIGEST, ranged=True)],
+            r1 + BATCH_SENTINEL,
+            {"1": "not_received"},
+            "stopped",
+        ),
+        batch_case(
+            "item without offered size is refused in a batch",
+            [batch_item("1", None)],
+            r1 + BATCH_SENTINEL,
+            {"1": "not_received"},
+            "stopped",
+        ),
+        batch_case(
+            "empty batch with sentinel immediately is a protocol error",
+            [i1],
+            BATCH_SENTINEL,
+            {"1": "not_received"},
+            "protocol_error",
+        ),
+        batch_case(
+            "trailing byte after sentinel is a protocol error",
+            [i1],
+            r1 + BATCH_SENTINEL + b"\x00",
+            {"1": "saved"},
+            "protocol_error",
+            {"1": b1},
+        ),
+        batch_case(
+            "record iid_len over 64 is a protocol error",
+            [i1],
+            lp(b"x" * 65) + struct.pack(">Q", 0) + blake3(b"").digest() + BATCH_SENTINEL,
+            {"1": "not_received"},
+            "protocol_error",
+        ),
+        batch_case(
+            "record item_id with invalid character is a protocol error",
+            [i1],
+            lp(b"a b") + struct.pack(">Q", 0) + blake3(b"").digest() + BATCH_SENTINEL,
+            {"1": "not_received"},
+            "protocol_error",
+        ),
+    ],
+    "bad_headers": [
+        {"name": n, "stream_hex": s.hex()}
+        for n, s in (
+            ("mode 2 with known body_len", header(0, 5, iid=BATCH_ID.encode(), mode=2)),
+            ("mode 2 with zero body_len", header(0, 0, iid=BATCH_ID.encode(), mode=2)),
+            ("mode 2 with non-zero offset", header(1, UNKNOWN, iid=BATCH_ID.encode(), mode=2)),
+            ("mode 2 with zstd flag 1", header(0, UNKNOWN, iid=BATCH_ID.encode(), mode=2, flags=1)),
+            ("mode 2 with flag 2", header(0, UNKNOWN, iid=BATCH_ID.encode(), mode=2, flags=2)),
+            ("mode 3", header(0, UNKNOWN, iid=BATCH_ID.encode(), mode=3)),
+        )
+    ],
+}
+
+
 def text_of(name):
     return json.dumps(FILES[name], indent=1, ensure_ascii=True) + "\n"
 

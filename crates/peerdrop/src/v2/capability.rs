@@ -45,6 +45,9 @@ pub const X_PREVIEW: &str = "x-preview";
 /// Packed data streams (§11.6), an experiment too.
 pub const X_COMPRESS_ZSTD: &str = "x-compress-zstd";
 
+/// Small-file batching (§11.9), off unless a person turns it on.
+pub const X_SMALL_BATCH: &str = "x-small-batch";
+
 /// The names of §11, and the `x-` message types of this peer: an app's own
 /// experiment may be none of them (§11.7).
 const RESERVED: [&str; 13] = [
@@ -54,7 +57,7 @@ const RESERVED: [&str; 13] = [
     X_SYMLINK,
     X_PREVIEW,
     X_COMPRESS_ZSTD,
-    "x-small-batch",
+    X_SMALL_BATCH,
     "x-content-reuse",
     "x-pake-share",
     "x-pake-confirm",

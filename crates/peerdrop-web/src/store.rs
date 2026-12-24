@@ -3,6 +3,7 @@
 //! One without hands each file to the browser's downloads, remembers nothing,
 //! and only calls it `received` (v2 §6.8).
 
+use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -14,7 +15,7 @@ use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 use peerdrop::path::visible;
 use peerdrop::state::{self, StateError, Storage};
-use peerdrop::v2::tree::{Pair, outboard_len};
+use peerdrop::v2::tree::{PAIR, Pair, outboard_len};
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Status};
 use peerdrop::{
     Destination, Intent, ItemWriter, Opened, PartReader, PartWriter, SourceReader, Stored,
@@ -396,7 +397,7 @@ impl Destination for Kept {
             };
             let part = opening.await.map_err(|e: JsValue| reason(&e))?;
             let writer: Box<dyn ItemWriter> = Box::new(Writing {
-                part: Batched::new(part, this.clone()),
+                part: Batched::new(part, offset, this.clone()),
                 at: offset,
                 item,
                 to: this,
@@ -416,15 +417,19 @@ impl Destination for Kept {
                     this.shared.store.clear(&tree).await?;
                 }
                 let tree = this.open(&tree, false).await?;
-                Ok::<_, JsValue>((file.size()? as u64, file, tree))
+                let tree_len = match &tree {
+                    Some(tree) => tree.size()? as u64,
+                    None => 0,
+                };
+                Ok::<_, JsValue>((file.size()? as u64, file, tree, tree_len))
             };
-            let (len, file, tree) = opening.await.ok()?;
+            let (len, file, tree, tree_len) = opening.await.ok()?;
             Some(Opened {
                 len,
                 outboard: tree.is_some(),
                 file: Arc::new(Parts(Arc::new(PartsOf {
-                    file: Batched::new(file, this.clone()),
-                    tree: tokio::sync::Mutex::new(tree),
+                    file: Batched::new(file, len, this.clone()),
+                    tree: tokio::sync::Mutex::new(TreeState::new(tree, tree_len)),
                     item,
                     to: this,
                 }))),
@@ -495,14 +500,19 @@ struct Batched {
 struct Held {
     /// Where `bytes` go.
     at: u64,
+    /// Known length of `part` on disk, to avoid per-write `getSize` calls.
+    len: u64,
     bytes: Vec<u8>,
     /// A timer will write them.
     due: bool,
 }
 
 impl Batched {
-    fn new(part: Lease, to: Arc<Delivery>) -> Arc<Self> {
-        let held = Mutex::default();
+    fn new(part: Lease, len: u64, to: Arc<Delivery>) -> Arc<Self> {
+        let held = Mutex::new(Held {
+            len,
+            ..Held::default()
+        });
         Arc::new(Self { part, to, held })
     }
 
@@ -549,10 +559,9 @@ impl Batched {
         if held.bytes.is_empty() {
             return Ok(());
         }
-        let grew = grow(&self.part, held.at, &held.bytes)?;
+        write_run(&self.part, &mut held.len, &self.to, held.at, &held.bytes)?;
         held.at += held.bytes.len() as u64;
         held.bytes.clear();
-        self.to.wrote(grew);
         Ok(())
     }
 }
@@ -600,43 +609,196 @@ impl ItemWriter for Writing {
     }
 }
 
+/// Outboard pairs wait in memory until this many accumulate (64 KiB, ~16 MiB of file).
+const TREE_BATCH: usize = 1024;
+/// Flush buffered outboard pairs once no new pairs arrive for this long, so a
+/// reload or crash during a stalled transfer keeps them for resume.
+const TREE_WAIT: Duration = Duration::from_millis(150);
+
 /// A file whose parts come in any order, and its outboard.
 struct Parts(Arc<PartsOf>);
 
+struct TreeState {
+    /// Opened `.tree` file in OPFS, created lazily only when pairs are flushed.
+    part: Option<Lease>,
+    /// Known length of the `.tree` file on disk.
+    len: u64,
+    /// Buffered outboard pairs sorted by byte offset so flushes coalesce runs.
+    pending: BTreeMap<u64, [u8; PAIR]>,
+    /// Incremented on each batch of pairs added, for idle-flush debouncing.
+    generation: u64,
+    /// An idle flush task is already scheduled.
+    due: bool,
+    /// Set on commit or discard so `Drop` never flushes unneeded pairs.
+    closed: bool,
+}
+
+impl TreeState {
+    fn new(part: Option<Lease>, len: u64) -> Self {
+        Self {
+            part,
+            len,
+            pending: BTreeMap::new(),
+            generation: 0,
+            due: false,
+            closed: false,
+        }
+    }
+}
+
 struct PartsOf {
     file: Arc<Batched>,
-    /// Made with the first pair.
-    tree: tokio::sync::Mutex<Option<Lease>>,
+    tree: tokio::sync::Mutex<TreeState>,
     item: Item,
     to: Arc<Delivery>,
 }
 
-/// Writes `bytes` at `at`, and says how much longer `part` got: a write into
-/// one of its holes takes no more room.
-fn grow(part: &Part, at: u64, bytes: &[u8]) -> Result<u64, JsValue> {
-    let before = part.size()? as u64;
+/// Writes `bytes` at `at`, tracking `len` in memory so `getSize` is not called
+/// on every write: a write into a hole takes no more room.
+fn write_run(
+    part: &Part,
+    len: &mut u64,
+    to: &Delivery,
+    at: u64,
+    bytes: &[u8],
+) -> Result<(), JsValue> {
     part.write(at as f64, bytes)?;
-    Ok((at + bytes.len() as u64).saturating_sub(before))
+    let end = at + bytes.len() as u64;
+    let grew = end.saturating_sub(*len);
+    *len = (*len).max(end);
+    to.wrote(grew);
+    Ok(())
+}
+
+/// Writes every buffered pair in `pending` to `part` in sorted contiguous runs.
+/// On error, any runs already written are removed from `pending`.
+fn flush_pairs(
+    part: &Part,
+    len: &mut u64,
+    to: &Delivery,
+    pending: &mut BTreeMap<u64, [u8; PAIR]>,
+) -> Result<(), JsValue> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut buf = Vec::new();
+    let mut run_start = 0u64;
+    let mut run_end = 0u64;
+    let mut flushed_to = None;
+    let mut result = Ok(());
+    for (&at, pair) in pending.iter() {
+        if !buf.is_empty() && at != run_end {
+            if let Err(error) = write_run(part, len, to, run_start, &buf) {
+                result = Err(error);
+                break;
+            }
+            flushed_to = Some(run_end);
+            buf.clear();
+        }
+        if buf.is_empty() {
+            run_start = at;
+        }
+        buf.extend_from_slice(pair);
+        run_end = at + PAIR as u64;
+    }
+    if result.is_ok() && !buf.is_empty() {
+        result = write_run(part, len, to, run_start, &buf);
+        if result.is_ok() {
+            pending.clear();
+            return Ok(());
+        }
+    }
+    if let Some(end) = flushed_to {
+        pending.retain(|&at, _| at >= end);
+    }
+    result
 }
 
 impl PartsOf {
-    async fn write(&self, at: u64, bytes: &[u8], pairs: &[Pair]) -> Result<(), JsValue> {
+    async fn flush_tree_locked(&self, state: &mut TreeState) -> Result<(), JsValue> {
+        if state.pending.is_empty() {
+            return Ok(());
+        }
+        if state.part.is_none() {
+            let name = format!("{}.tree", self.to.name(&self.item));
+            state.part = self.to.open(&name, true).await?;
+            if let Some(part) = &state.part {
+                state.len = part.size()? as u64;
+            }
+        }
+        let part = state.part.as_ref().ok_or("it was not made")?;
+        flush_pairs(part, &mut state.len, &self.to, &mut state.pending)
+    }
+
+    async fn discard_tree(&self) {
+        let mut state = self.tree.lock().await;
+        state.closed = true;
+        state.pending.clear();
+        state.part = None;
+    }
+
+    async fn write(self: &Arc<Self>, at: u64, bytes: &[u8], pairs: &[Pair]) -> Result<(), JsValue> {
         self.file.write(at, bytes)?;
         if pairs.is_empty() {
             return Ok(());
         }
-        let mut tree = self.tree.lock().await;
-        if tree.is_none() {
-            let name = format!("{}.tree", self.to.name(&self.item));
-            *tree = self.to.open(&name, true).await?;
+        let mut state = self.tree.lock().await;
+        for &(offset, pair) in pairs {
+            state.pending.insert(offset, pair);
         }
-        let tree = tree.as_ref().ok_or("it was not made")?;
-        // Neighbours together: each write is a call into the browser.
-        for run in pairs.chunk_by(|one, other| one.0 + one.1.len() as u64 == other.0) {
-            let bytes: Vec<u8> = run.iter().flat_map(|(_, pair)| *pair).collect();
-            self.to.wrote(grow(tree, run[0].0, &bytes)?);
+        state.generation = state.generation.wrapping_add(1);
+        if state.pending.len() >= TREE_BATCH {
+            return self.flush_tree_locked(&mut state).await;
+        }
+        if !state.due {
+            state.due = true;
+            let expected = state.generation;
+            let this = Arc::downgrade(self);
+            wasm_bindgen_futures::spawn_local(async move {
+                let mut expected = expected;
+                loop {
+                    n0_future::time::sleep(TREE_WAIT).await;
+                    let Some(this) = this.upgrade() else {
+                        return;
+                    };
+                    let mut state = this.tree.lock().await;
+                    if state.closed || state.pending.is_empty() {
+                        state.due = false;
+                        return;
+                    }
+                    if state.generation != expected {
+                        expected = state.generation;
+                        continue;
+                    }
+                    state.due = false;
+                    let _ = this.flush_tree_locked(&mut state).await;
+                    return;
+                }
+            });
         }
         Ok(())
+    }
+}
+
+impl Drop for PartsOf {
+    fn drop(&mut self) {
+        let state = self.tree.get_mut();
+        if state.closed || state.pending.is_empty() {
+            return;
+        }
+        if let Some(part) = &state.part {
+            let _ = flush_pairs(part, &mut state.len, &self.to, &mut state.pending);
+            return;
+        }
+        let mut pending = std::mem::take(&mut state.pending);
+        let to = self.to.clone();
+        let name = format!("{}.tree", to.name(&self.item));
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok(Some(part)) = to.open(&name, true).await {
+                let mut len = part.size().map_or(0, |s| s as u64);
+                let _ = flush_pairs(&part, &mut len, &to, &mut pending);
+            }
+        });
     }
 }
 
@@ -649,10 +811,16 @@ impl PartReader for Parts {
                     .file
                     .flush()
                     .and_then(|()| this.file.part.read(at as f64, len)),
-                Stored::Outboard => match &*this.tree.lock().await {
-                    Some(tree) => tree.read(at as f64, len),
-                    None => Ok(Vec::new()),
-                },
+                Stored::Outboard => {
+                    let mut state = this.tree.lock().await;
+                    match this.flush_tree_locked(&mut state).await {
+                        Ok(()) => match &state.part {
+                            Some(tree) => tree.read(at as f64, len),
+                            None => Ok(Vec::new()),
+                        },
+                        Err(error) => Err(error),
+                    }
+                }
             };
             let read = read.map_err(|e| std::io::Error::other(text(&e)))?;
             Ok(read.into())
@@ -671,13 +839,19 @@ impl PartWriter for Parts {
 
     fn commit(self: Arc<Self>, intent: Intent) -> BoxFuture<ItemResult> {
         let this = self.0.clone();
-        Box::pin(async move { this.to.finish(&this.item, &this.file, intent).await })
+        Box::pin(async move {
+            this.discard_tree().await;
+            this.to.finish(&this.item, &this.file, intent).await
+        })
     }
 
     fn discard(self: Arc<Self>) -> BoxFuture<()> {
         let this = self.0.clone();
         this.file.drop_held();
-        Box::pin(async move { this.to.forget(&this.item).await })
+        Box::pin(async move {
+            this.discard_tree().await;
+            this.to.forget(&this.item).await
+        })
     }
 }
 

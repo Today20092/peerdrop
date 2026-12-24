@@ -25,7 +25,14 @@ impl Dir {
     /// so. A link, a file, or (on Windows) the short name of another folder is
     /// [`io::ErrorKind::NotADirectory`].
     pub(crate) fn enter(&self, name: &str, make: bool) -> io::Result<Self> {
-        sys::enter(&self.0, plain(name)?, make).map(Self)
+        sys::enter(&self.0, plain(name)?, make, true).map(Self)
+    }
+
+    /// Like [`enter`](Self::enter), without syncing the parent directory when
+    /// creating a new folder. For temporary staging folders whose entries are
+    /// never reported as saved until published elsewhere.
+    pub(crate) fn enter_temp(&self, name: &str, make: bool) -> io::Result<Self> {
+        sys::enter(&self.0, plain(name)?, make, false).map(Self)
     }
 
     /// Opens the file `name` for reading. A link is an error.
@@ -196,12 +203,13 @@ mod sys {
         file(unsafe { libc::open(path.as_ptr(), FOLDER) })
     }
 
-    pub(super) fn enter(dir: &File, name: &str, make: bool) -> io::Result<File> {
+    pub(super) fn enter(dir: &File, name: &str, make: bool, sync_parent: bool) -> io::Result<File> {
         let name = CString::new(name)?;
         if make {
             // SAFETY: `name` is a C string, and `dir` is open.
             match done(unsafe { libc::mkdirat(dir.as_raw_fd(), name.as_ptr(), 0o777) }) {
-                Ok(_) => sync(dir)?,
+                Ok(_) if sync_parent => sync(dir)?,
+                Ok(_) => {}
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(e) => return Err(e),
             }
@@ -507,7 +515,12 @@ mod sys {
             })
     }
 
-    pub(super) fn enter(dir: &File, name: &str, make: bool) -> io::Result<File> {
+    pub(super) fn enter(
+        dir: &File,
+        name: &str,
+        make: bool,
+        _sync_parent: bool,
+    ) -> io::Result<File> {
         let how = How {
             access: FOLDER,
             share: SHARE_FOLDER,

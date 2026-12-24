@@ -9,6 +9,7 @@ use iroh::endpoint::Connection;
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncReadExt;
 
+use super::batch::{self, BatchBodyError, BatchNext, BatchReader};
 use super::fetch::{Fetches, Next, work};
 use super::frame::{HASHING, data_deadline};
 use super::progress::{Board, Told};
@@ -114,8 +115,10 @@ impl<'a> Run<'a> {
         let board = Board::new(&self.offer.transfer_id);
         let mut fetches = Fetches::new(&self.offer.transfer_id, self.negotiated.limits());
         let (plans, wants) = self.plan(&mut fetches, &board).await;
-        let mut results = HashMap::new();
-        let stop = match self.accept(wants).await {
+        // Send and drop `wants` before allocating the results map.
+        let accepted = self.accept(wants).await;
+        let mut results = HashMap::with_capacity(self.take.len() + self.prove.len());
+        let stop = match accepted {
             Ok(()) => {
                 self.events.emit(Event::Accepted);
                 match self.folders(&mut results).await {
@@ -201,9 +204,13 @@ impl<'a> Run<'a> {
         board: &Board,
     ) -> (HashMap<String, Plan<'a>>, Vec<AcceptItem>) {
         let record = self.negotiated.has(capability::BAO_RANGES);
-        let ids = self.take.iter().map(|item| &item.id);
-        let ids = ids.chain(self.prove.iter().map(|(item, _)| &item.id));
-        let mut wants: Vec<_> = ids.map(|id| AcceptItem::whole(id)).collect();
+        let mut wants = Vec::with_capacity(self.take.len() + self.prove.len());
+        wants.extend(self.take.iter().map(|item| AcceptItem::whole(&item.id)));
+        wants.extend(
+            self.prove
+                .iter()
+                .map(|(item, _)| AcceptItem::whole(&item.id)),
+        );
         let mut plans = HashMap::new();
         for (item, want) in self.take.iter().zip(wants.iter_mut()) {
             let Some(to) = self.destination.filter(|_| item.kind == ItemKind::File) else {
@@ -322,6 +329,13 @@ impl<'a> Run<'a> {
         let intents = self.journal.intents.clone();
         let mut jobs = FuturesUnordered::new();
         let mut pieces = FuturesUnordered::new();
+        let mut batch_headers = FuturesUnordered::new();
+        let mut batch_bodies = FuturesUnordered::new();
+        let mut batch_drains = FuturesUnordered::new();
+        // Eligible batch items stopped by name before their record arrived:
+        // maps `item_id` -> offered `size` so one in-flight record can be
+        // drained cleanly without aborting the rest of the batch (§11.9).
+        let mut stopped_batch: HashMap<String, u64> = HashMap::new();
         // What each running stream moves, and each one that starts or ends,
         // breaks the silence.
         let mut turns = 0;
@@ -333,7 +347,11 @@ impl<'a> Run<'a> {
             let open = stopped.is_none();
             // A cancel still comes through behind a pause.
             let hears = open || matches!(stopped, Some(Stop::Paused));
-            let idle = jobs.is_empty() && pieces.is_empty();
+            let idle = jobs.is_empty()
+                && pieces.is_empty()
+                && batch_headers.is_empty()
+                && batch_bodies.is_empty()
+                && batch_drains.is_empty();
             if idle && (!open || waiting.is_empty() && fetches.is_empty()) {
                 return stopped;
             }
@@ -364,12 +382,25 @@ impl<'a> Run<'a> {
                     }
                 },
                 arrived = self.streams.next(), if open => match arrived {
-                    Ok(arrived) if arrived.header.zstd && !self.negotiated.has(capability::X_COMPRESS_ZSTD) => {
+                    Ok(arrived)
+                        if (arrived.header.zstd
+                            && !self.negotiated.has(capability::X_COMPRESS_ZSTD))
+                            || (arrived.header.mode == Mode::SmallBatch
+                                && !self.negotiated.has(capability::X_SMALL_BATCH)) =>
+                    {
+                        if self.negotiated.has(capability::MULTI_TRANSFER) {
+                            super::client::protocol_error(self.conn);
+                        }
                         Stop::Lost(crate::wire::WireError::BadHeader.into())
                     }
                     Ok(arrived) => {
                         turns += 1;
                         let ours = arrived.header.transfer_id == self.offer.transfer_id;
+                        if ours && arrived.header.mode == Mode::SmallBatch {
+                            let reader = BatchReader::new(arrived.stream, arrived.first);
+                            batch_headers.push(read_batch_header(reader, stops.token()));
+                            continue;
+                        }
                         if ours && arrived.header.mode == Mode::Range {
                             match fetches.arrived(arrived, stops.token()) {
                                 Ok(job) => pieces.push(work(job, &intents, &meter, board)),
@@ -390,6 +421,117 @@ impl<'a> Run<'a> {
                         continue;
                     }
                     Err(error) => Stop::Lost(error),
+                },
+                Some((reader, next)) = batch_headers.next() => {
+                    turns += 1;
+                    match next {
+                        BatchNext::Done => continue,
+                        BatchNext::Truncated => {
+                            reader.stop();
+                            continue;
+                        }
+                        BatchNext::ProtocolError => {
+                            reader.stop();
+                            if self.negotiated.has(capability::MULTI_TRANSFER) {
+                                super::client::protocol_error(self.conn);
+                            }
+                            Stop::Lost(crate::wire::WireError::BadHeader.into())
+                        }
+                        BatchNext::Record { item_id, file_len } => {
+                            if !open {
+                                reader.stop();
+                                continue;
+                            }
+                            if let Some(plan) = waiting.remove(&item_id) {
+                                let is_prove = matches!(plan.way, Way::Prove(_));
+                                let ok = batch::eligible_receive(plan.item, plan.offset, is_prove)
+                                    && plan.item.size == Some(file_len);
+                                if !ok {
+                                    reader.stop();
+                                    let ended = Ended {
+                                        id: item_id.clone(),
+                                        result: Some(ItemResult::failed(
+                                            &item_id,
+                                            FailReason::NotReceived,
+                                        )),
+                                        digest: None,
+                                    };
+                                    match self.note(ended, &mut settle).await {
+                                        Ok(()) => continue,
+                                        Err(error) => Stop::Lost(error),
+                                    }
+                                } else {
+                                    told.forget(&item_id);
+                                    let stop = stops.token();
+                                    batch_bodies.push(receive_batch_item(
+                                        reader,
+                                        plan,
+                                        file_len,
+                                        &intents,
+                                        stop,
+                                        &meter,
+                                        board,
+                                    ));
+                                    continue;
+                                }
+                            } else if let Some(expected_size) = stopped_batch.remove(&item_id) {
+                                if file_len == expected_size {
+                                    batch_drains.push(drain_batch_item(reader, stops.token()));
+                                } else {
+                                    reader.stop();
+                                }
+                                continue;
+                            } else if fetches.contains(&item_id) {
+                                reader.stop();
+                                if fetches.halt(&item_id) {
+                                    let ended = Ended {
+                                        id: item_id.clone(),
+                                        result: Some(ItemResult::failed(
+                                            &item_id,
+                                            FailReason::NotReceived,
+                                        )),
+                                        digest: None,
+                                    };
+                                    match self.note(ended, &mut settle).await {
+                                        Ok(()) => continue,
+                                        Err(error) => Stop::Lost(error),
+                                    }
+                                } else {
+                                    continue;
+                                }
+                            } else {
+                                reader.stop();
+                                continue;
+                            }
+                        }
+                    }
+                },
+                Some((reader, ended, cont)) = batch_bodies.next() => {
+                    turns += 1;
+                    board.ended(&ended.id);
+                    match self.note(ended, &mut settle).await {
+                        Ok(()) => {
+                            if cont && open {
+                                batch_headers.push(read_batch_header(reader, stops.token()));
+                            } else {
+                                reader.stop();
+                            }
+                            continue;
+                        }
+                        Err(error) => {
+                            reader.stop();
+                            Stop::Lost(error)
+                        }
+                    }
+                },
+                Some((reader, drained)) = batch_drains.next() => {
+                    turns += 1;
+                    if drained && open {
+                        batch_headers.push(read_batch_header(reader, stops.token()));
+                    } else {
+                        reader.stop();
+                    }
+                    continue;
                 },
                 Some(ended) = jobs.next() => {
                     turns += 1;
@@ -427,7 +569,7 @@ impl<'a> Run<'a> {
                         continue;
                     }
                     Ok(stop) => match control::Stop::heard(stop, &self.offer.transfer_id, &offered) {
-                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches), &mut settle).await {
+                        Ok(stop) => match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch), &mut settle).await {
                             Ok(None) => continue,
                             Ok(Some(stop)) => stop,
                             Err(error) => Stop::Lost(error),
@@ -448,7 +590,7 @@ impl<'a> Run<'a> {
                         let saying = n0_future::time::timeout(LAST_WORD, saying).await;
                         said = saying.map(drop).map_err(|_| Error::Timeout);
                     }
-                    match self.halt(stop, (&mut waiting, &mut fetches), &mut settle).await {
+                    match self.halt(stop, (&mut waiting, &mut fetches, &mut stopped_batch), &mut settle).await {
                         Err(error) => Stop::Lost(error),
                         Ok(Some(Stop::Paused)) if !can_pause => Stop::Left,
                         Ok(Some(stop)) => stop,
@@ -461,6 +603,7 @@ impl<'a> Run<'a> {
                     }
                 }
                 _ = look.tick(), if open => {
+                    meter.flush();
                     // shortcut: one clock for the whole transfer, so a file
                     // that stalls beside one that moves waits for that one;
                     // give each its own if that keeps anyone waiting.
@@ -506,7 +649,11 @@ impl<'a> Run<'a> {
     async fn halt(
         &mut self,
         stop: control::Stop,
-        (waiting, fetches): (&mut HashMap<String, Plan<'a>>, &mut Fetches<'a>),
+        (waiting, fetches, stopped_batch): (
+            &mut HashMap<String, Plan<'a>>,
+            &mut Fetches<'a>,
+            &mut HashMap<String, u64>,
+        ),
         settle: &mut Settle<'_, 'a>,
     ) -> Result<Option<Stop>, Error> {
         let Some(ids) = stop.items.clone() else {
@@ -522,7 +669,15 @@ impl<'a> Run<'a> {
                 .results
                 .get(id)
                 .is_some_and(|r| r.status == Status::Paused);
-            if waiting.remove(id).is_some() || fetches.halt(id) || paused {
+            if let Some(plan) = waiting.remove(id) {
+                let is_prove = matches!(plan.way, Way::Prove(_));
+                if batch::eligible_receive(plan.item, plan.offset, is_prove)
+                    && let Some(size) = plan.item.size
+                {
+                    stopped_batch.insert(id.clone(), size);
+                }
+                self.halted(id, settle).await?;
+            } else if fetches.halt(id) || paused {
                 self.halted(id, settle).await?;
             }
         }
@@ -699,6 +854,113 @@ async fn receive_file(
     };
     writer.discard().await;
     failed(reason)
+}
+
+async fn read_batch_header(mut reader: BatchReader, stop: Cancel) -> (BatchReader, BatchNext) {
+    let next = tokio::select! {
+        biased;
+        () = stop.halted_all() => BatchNext::Truncated,
+        next = reader.next_header() => next,
+    };
+    (reader, next)
+}
+
+async fn drain_record_unless(reader: &mut BatchReader, stop: &Cancel) -> bool {
+    tokio::select! {
+        biased;
+        () = stop.halted_all() => false,
+        ok = reader.drain_record() => ok,
+    }
+}
+
+async fn drain_batch_item(mut reader: BatchReader, stop: Cancel) -> (BatchReader, bool) {
+    let drained = drain_record_unless(&mut reader, &stop).await;
+    (reader, drained)
+}
+
+/// Receives, verifies, and commits one item record from a `mode = 2` batch
+/// stream (§11.9). Returns `(reader, ended, continue_reading)`.
+async fn receive_batch_item(
+    mut reader: BatchReader,
+    plan: Plan<'_>,
+    file_len: u64,
+    intents: &Arc<Intents>,
+    stop: Cancel,
+    meter: &Meter,
+    board: &Board,
+) -> (BatchReader, Ended, bool) {
+    let item = plan.item;
+    let ended = |result, digest| Ended {
+        id: item.id.clone(),
+        result,
+        digest,
+    };
+    let failed = |reason| ended(Some(ItemResult::failed(&item.id, reason)), None);
+    let Way::Save { to, .. } = plan.way else {
+        return (reader, failed(FailReason::NotReceived), false);
+    };
+    if stop.halt_of(&item.id).is_some() {
+        let cont = drain_record_unless(&mut reader, &stop).await;
+        return (reader, ended(None, None), cont);
+    }
+    let mut writer = match to.open(item, 0).await {
+        Ok(writer) => writer,
+        Err(reason) => {
+            let cont = drain_record_unless(&mut reader, &stop).await;
+            return (reader, failed(reason), cont);
+        }
+    };
+    let here = AtomicU64::new(0);
+    let moved = |len| {
+        meter.add(len);
+        board.moved(&item.id, here.fetch_add(len, Relaxed) + len);
+    };
+    let read = tokio::select! {
+        biased;
+        () = stop.halted(&item.id) => Err(None),
+        read = reader.read_body(file_len, &mut *writer, &moved) => read.map_err(Some),
+    };
+    match read {
+        Ok(digest) => {
+            let offered = item.blake3.as_deref();
+            if offered.is_none_or(|b| b == digest.to_hex().as_str()) {
+                let intent = intents.of(&item.id, digest);
+                let mut result = writer.commit(intent).await;
+                result.id.clone_from(&item.id);
+                let digest = result.arrived().then_some(digest);
+                return (reader, ended(Some(result), digest), true);
+            }
+            writer.discard().await;
+            (reader, failed(FailReason::HashMismatch), true)
+        }
+        Err(Some(BatchBodyError::HashMismatch)) => {
+            writer.discard().await;
+            (reader, failed(FailReason::HashMismatch), true)
+        }
+        Err(Some(BatchBodyError::Storage { reason, drained })) => {
+            writer.discard().await;
+            (reader, failed(reason), drained)
+        }
+        Err(Some(BatchBodyError::Truncated)) => {
+            // Batch items keep no partial file (§11.9 rule 6).
+            writer.discard().await;
+            let why = n0_future::time::timeout(CROSSING, stop.halted(&item.id));
+            if why.await.is_err() {
+                (reader, failed(FailReason::NotReceived), false)
+            } else {
+                (reader, ended(None, None), false)
+            }
+        }
+        Err(None) => {
+            writer.discard().await;
+            let cont = if stop.halt().is_some() {
+                false
+            } else {
+                drain_record_unless(&mut reader, &stop).await
+            };
+            (reader, ended(None, None), cont)
+        }
+    }
 }
 
 /// Whether the sender's file still has `digest`, from a stream with only that

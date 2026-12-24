@@ -498,7 +498,7 @@
       ]
     },
     "manifest_ack": {
-      "description": "Receiver to file sender, after each offer page.",
+      "description": "Receiver to file sender, in order after each offer page; page 0 waits for its ack, later pages may be pipelined (§6.5).",
       "frame_limit": "max_control_bytes",
       "type": "object",
       "required": ["type", "transfer_id", "page_index", "next_item"],

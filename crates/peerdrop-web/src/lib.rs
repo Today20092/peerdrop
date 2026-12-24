@@ -90,7 +90,27 @@ impl Peer {
             }
             None => Endpoint::builder(presets::N0),
         };
+        let mut provider = Arc::unwrap_or_clone(iroh::tls::default_provider());
+        // WebAssembly has no AES hardware instructions, so software AES-GCM is the main CPU
+        // bottleneck. Prefer ChaCha20-Poly1305 first (picked whenever this browser is the TLS
+        // client, e.g. browser sends or browser-to-browser) and drop TLS13_AES_256_GCM_SHA384
+        // (14 rounds) while keeping TLS13_AES_128_GCM_SHA256 (10 rounds, required by QUIC
+        // Initial packets per RFC 9001; iroh 1.6 leaves ServerConfig::ignore_client_order false).
+        const TLS13_AES_128_GCM_SHA256: u16 = 0x1301;
+        const TLS13_AES_256_GCM_SHA384: u16 = 0x1302;
+        const TLS13_CHACHA20_POLY1305_SHA256: u16 = 0x1303;
+        provider
+            .cipher_suites
+            .retain(|cs| u16::from(cs.suite()) != TLS13_AES_256_GCM_SHA384);
+        provider
+            .cipher_suites
+            .sort_by_key(|cs| match u16::from(cs.suite()) {
+                TLS13_CHACHA20_POLY1305_SHA256 => 0u8,
+                TLS13_AES_128_GCM_SHA256 => 1u8,
+                _ => 2u8,
+            });
         let endpoint = builder
+            .crypto_provider(Arc::new(provider))
             .secret_key(SecretKey::from_bytes(&key))
             .alpns(vec![v2::ALPN.to_vec()])
             .transport_config(v2::transport())

@@ -44,6 +44,8 @@ pub(crate) struct Ours {
     pub(crate) dns: bool,
     /// Lists `x-compress-zstd` (§11.6).
     pub(crate) compress: bool,
+    /// Lists `x-small-batch` (§11.9).
+    pub(crate) small_batch: bool,
     /// The connections that left the networks this end allows.
     pub(crate) strays: Strays,
 }

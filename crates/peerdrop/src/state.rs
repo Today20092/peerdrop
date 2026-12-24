@@ -41,6 +41,15 @@ pub trait Storage: Send + Sync + 'static {
         value.push_str(line);
         self.save(key, &value)
     }
+    /// Adds `line` as a new line to a value, creating it if it does not exist,
+    /// on disk like a `save`. A crash may leave a part of the line.
+    fn append_or_create(&self, key: &str, line: &str) -> Result<()> {
+        self.append(key, line)
+            .or_else(|error| match self.load(key)? {
+                None => self.save(key, line),
+                Some(_) => Err(error),
+            })
+    }
     fn remove(&self, key: &str) -> Result<()>;
     /// Every key that starts with `prefix`.
     fn list(&self, prefix: &str) -> Result<Vec<String>>;
@@ -164,6 +173,38 @@ impl Storage for Files {
         written
             .and_then(|()| file.sync_data())
             .map_err(StateError::new)
+    }
+
+    fn append_or_create(&self, key: &str, line: &str) -> Result<()> {
+        use std::io::Write;
+        let path = self.path(key)?;
+        let append = || -> std::io::Result<()> {
+            let mut file = std::fs::OpenOptions::new().append(true).open(&path)?;
+            file.write_all(format!("\n{line}").as_bytes())?;
+            file.sync_data()
+        };
+        match append() {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match crate::owner_only::create_file(&path) {
+                    Ok(mut file) => {
+                        let mut write = || -> std::io::Result<()> {
+                            file.write_all(line.as_bytes())?;
+                            file.sync_data()?;
+                            #[cfg(unix)]
+                            std::fs::File::open(&self.0)?.sync_all()?;
+                            Ok(())
+                        };
+                        write().map_err(StateError::new)
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        append().map_err(StateError::new)
+                    }
+                    Err(e) => Err(StateError::new(e)),
+                }
+            }
+            Err(e) => Err(StateError::new(e)),
+        }
     }
 
     fn remove(&self, key: &str) -> Result<()> {
@@ -302,5 +343,19 @@ mod tests {
         let files = Files::open(dir.path()).unwrap();
         assert!(!old.exists() && new.exists());
         assert_eq!(files.load("kept").unwrap().as_deref(), Some("1"));
+    }
+
+    #[test]
+    fn append_or_create_makes_private_file_and_appends() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = Files::open(dir.path()).unwrap();
+        files.append_or_create("will-test", "first").unwrap();
+        let path = dir.path().join("will-test.json");
+        assert!(crate::owner_only::is_private(&path).unwrap());
+        files.append_or_create("will-test", "second").unwrap();
+        assert_eq!(
+            files.load("will-test").unwrap().as_deref(),
+            Some("first\nsecond")
+        );
     }
 }

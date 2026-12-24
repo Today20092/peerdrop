@@ -20,6 +20,9 @@ use crate::wire::{FailReason, Item, ItemResult};
 
 /// The least and the most groups of one range: 1 MiB and 64 MiB.
 const PIECE: (u64, u64) = (64, 4096);
+/// Matches `manifest::PAGE_BYTES` minus frame overhead so no single paged
+/// `accept` entry exceeds a page.
+const MAX_ACCEPT_RANGES_BYTES: usize = 512 * 1024 - 4096;
 
 /// One file that comes in ranges.
 struct Fetch<'a> {
@@ -151,6 +154,9 @@ pub(super) struct Fetches<'a> {
     limits: FrameLimits,
     /// How many streams run at once.
     streams: u64,
+    /// Remaining JSON byte budget for extra initial ranges across all items in
+    /// `accept`, keeping both unpaged and paged `accept` frames within limits.
+    accept_budget: usize,
     files: HashMap<String, Fetch<'a>>,
     /// Those that may have something to ask for.
     ready: Vec<String>,
@@ -158,10 +164,15 @@ pub(super) struct Fetches<'a> {
 
 impl<'a> Fetches<'a> {
     pub(super) fn new(transfer_id: &'a str, limits: &Limits) -> Self {
+        let list = limits.max_list_bytes as usize;
+        let accept_budget = (list / 4)
+            .min(MAX_ACCEPT_RANGES_BYTES)
+            .min(list.saturating_sub(4096));
         Self {
             transfer_id,
             limits: FrameLimits::of(limits),
             streams: limits.max_concurrent_streams,
+            accept_budget,
             files: HashMap::new(),
             ready: Vec::new(),
         }
@@ -218,13 +229,31 @@ impl<'a> Fetches<'a> {
             missing.push((all - 1, all));
         }
         let mut pieces = self.cut(&missing, all);
-        // The size is only a claim until the last group is checked (§7.5).
-        let first = match pieces.last() {
-            Some(last) if last.1 == all => pieces.len() - 1,
-            _ => 0,
+        let room = RangeRequest::room(self.transfer_id, &item.id, all, self.limits);
+        // Worst-case JSON bytes for each additional `,[start,end]` entry.
+        let each = 2 * (all.ilog10() as usize + 1) + 4;
+        let limit = room.min(MAX_RANGES).min(1 + self.accept_budget / each);
+        // The size is only a claim until the last group is checked (§7.5):
+        // when the last group is still needed, ask for it alone in `accept` so
+        // the sender starts it first (proving size and extending sparse/OPFS
+        // partials early), while `ask()` immediately pipelines the remaining
+        // ranges in a back-to-back `range_request` with zero extra RTT. When
+        // resuming with the last group already verified on disk, batch initial
+        // missing ranges directly into `accept` within the JSON byte budget.
+        let has_last = pieces.last().is_some_and(|last| last.1 == all);
+        let open = if has_last {
+            vec![pieces.pop().expect("checked non-empty above")]
+        } else if pieces.len() <= limit {
+            std::mem::take(&mut pieces)
+        } else {
+            pieces.drain(..limit).collect()
         };
-        let open = vec![pieces.remove(first)];
+        let extra = open.len().saturating_sub(1);
+        self.accept_budget = self
+            .accept_budget
+            .saturating_sub(extra.saturating_mul(each));
         want.ranges = Some(open.clone());
+        let more = !pieces.is_empty();
         let fetch = Fetch {
             item,
             claim,
@@ -241,11 +270,13 @@ impl<'a> Fetches<'a> {
             busy: false,
             halted: false,
             failed: HashMap::new(),
-            room: RangeRequest::room(self.transfer_id, &item.id, all, self.limits),
+            room,
             stop: Canceller::default(),
         };
         self.files.insert(item.id.clone(), fetch);
-        self.ready.push(item.id.clone());
+        if more {
+            self.ready.push(item.id.clone());
+        }
         true
     }
 
@@ -272,6 +303,11 @@ impl<'a> Fetches<'a> {
 
     pub(super) fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// Whether `id` is an unsettled ranged file in this transfer.
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.files.contains_key(id)
     }
 
     /// Starts nothing more of a file that was paused or cancelled. Returns
@@ -446,5 +482,228 @@ impl<'a> Fetch<'a> {
             true => Next::Work(self.job(Work::Commit)),
             false => Next::Work(self.job(Work::Check(check))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use bytes::Bytes;
+    use n0_future::boxed::BoxFuture;
+
+    use super::*;
+    use crate::delivery::Intent;
+    use crate::parts::{Opened, PartReader, Stored};
+    use crate::receive::ItemWriter;
+    use crate::v2::tree::{Pair, outboard_len};
+    use crate::v2::{Accept, Message};
+    use crate::wire::{DeclineReason, ItemKind, Status};
+
+    struct DummyPart {
+        file: Vec<u8>,
+        outboard: Vec<u8>,
+    }
+
+    impl PartReader for DummyPart {
+        fn read(&self, from: Stored, at: u64, len: usize) -> BoxFuture<std::io::Result<Bytes>> {
+            let src = match from {
+                Stored::File => &self.file,
+                Stored::Outboard => &self.outboard,
+            };
+            let start = (at as usize).min(src.len());
+            let end = src.len().min(start + len);
+            let bytes = Bytes::copy_from_slice(&src[start..end]);
+            Box::pin(async { Ok(bytes) })
+        }
+    }
+
+    impl PartWriter for DummyPart {
+        fn write(&self, _: u64, _: Bytes, _: Vec<Pair>) -> BoxFuture<Result<(), FailReason>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn commit(self: Arc<Self>, _: Intent) -> BoxFuture<ItemResult> {
+            Box::pin(async { ItemResult::new("1", Status::Saved) })
+        }
+
+        fn discard(self: Arc<Self>) -> BoxFuture<()> {
+            Box::pin(async {})
+        }
+    }
+
+    struct MockDest {
+        old: Option<Vec<u8>>,
+    }
+
+    impl Destination for MockDest {
+        fn prepare(&self, _: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+            Box::pin(async { Ok(()) })
+        }
+
+        fn partial(&self, _: &Item) -> BoxFuture<Option<(u64, crate::send::SourceReader)>> {
+            Box::pin(async { None })
+        }
+
+        fn open(&self, _: &Item, _: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+            Box::pin(async { Err(FailReason::NotSaved) })
+        }
+
+        fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+            let id = item.id.clone();
+            Box::pin(async move { ItemResult::new(&id, Status::Saved) })
+        }
+
+        fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+            let id = item.id.clone();
+            Box::pin(async move { ItemResult::new(&id, Status::Saved) })
+        }
+
+        fn discard_partials(&self) -> BoxFuture<()> {
+            Box::pin(async {})
+        }
+
+        fn parts(&self, item: &Item, existing: bool) -> BoxFuture<Option<Opened>> {
+            let size = item.size.unwrap_or(0);
+            let old = self.old.clone();
+            Box::pin(async move {
+                if existing {
+                    let bytes = old?;
+                    let len = bytes.len() as u64;
+                    let part = Arc::new(DummyPart {
+                        file: bytes,
+                        outboard: vec![0; outboard_len(size) as usize],
+                    });
+                    return Some(Opened {
+                        len,
+                        outboard: false,
+                        file: part,
+                    });
+                }
+                let part = Arc::new(DummyPart {
+                    file: Vec::new(),
+                    outboard: Vec::new(),
+                });
+                Some(Opened {
+                    len: 0,
+                    outboard: false,
+                    file: part,
+                })
+            })
+        }
+    }
+
+    fn item(id: &str, size: u64, root: blake3::Hash) -> Item {
+        Item {
+            id: id.into(),
+            kind: ItemKind::File,
+            path: Some(format!("{id}.bin")),
+            size: Some(size),
+            blake3: Some(root.to_hex().to_string()),
+            ..Item::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn plan_asks_for_last_group_first_and_pipelines_rest_in_ask() {
+        let size = 5 * (1 << 20);
+        let all = groups(size);
+        let item = item("1", size, blake3::hash(b"five-mib"));
+        let dest = MockDest { old: None };
+        let mut fetches = Fetches::new("t1", &Limits::OURS);
+        let mut want = AcceptItem::whole(&item.id);
+        assert!(
+            fetches
+                .plan(&dest, &item, (false, false), &mut want, &|_| {})
+                .await
+        );
+        // Last group goes alone in `accept` so the sender verifies file size first.
+        assert_eq!(want.ranges, Some(vec![(all - 1, all)]));
+        // `ask()` immediately pipelines the remaining 4 pieces in one RangeRequest.
+        let reqs = fetches.ask();
+        assert_eq!(reqs.len(), 1);
+        assert!(ranges::valid(&reqs[0].ranges));
+        assert_eq!(reqs[0].ranges.len(), 4);
+        assert_eq!(reqs[0].ranges.first(), Some(&(0, 80)));
+    }
+
+    #[tokio::test]
+    async fn plan_caps_huge_file_at_max_ranges_across_accept_and_ask() {
+        let size = 100u64 << 30;
+        let all = groups(size);
+        let item = item("huge", size, blake3::hash(b"hundred-gib"));
+        let dest = MockDest { old: None };
+        let mut fetches = Fetches::new("t1", &Limits::OURS);
+        let mut want = AcceptItem::whole(&item.id);
+        assert!(
+            fetches
+                .plan(&dest, &item, (false, false), &mut want, &|_| {})
+                .await
+        );
+        assert_eq!(want.ranges, Some(vec![(all - 1, all)]));
+        let reqs = fetches.ask();
+        let total_open: usize = 1 + reqs.iter().map(|r| r.ranges.len()).sum::<usize>();
+        assert_eq!(total_open, MAX_RANGES);
+        assert!(reqs.iter().all(|r| ranges::valid(&r.ranges)));
+        assert_eq!(reqs[0].ranges.first(), Some(&(0, PIECE.1)));
+        // Open is now at MAX_RANGES, so ask() waits until half finish.
+        assert!(fetches.ask().is_empty());
+    }
+
+    #[tokio::test]
+    async fn plan_fits_many_ranged_items_within_max_list_bytes() {
+        let limits = Limits {
+            max_list_bytes: 65_536,
+            ..Limits::OURS
+        };
+        let size = 50u64 << 30;
+        let all = groups(size);
+        let root = blake3::hash(b"fifty-gib");
+        let items: Vec<_> = (0..50)
+            .map(|n| item(&format!("f{n:02}"), size, root))
+            .collect();
+        let dest = MockDest { old: None };
+        let mut fetches = Fetches::new("t1", &limits);
+        let mut wants = Vec::with_capacity(items.len());
+        for item in &items {
+            let mut want = AcceptItem::whole(&item.id);
+            assert!(
+                fetches
+                    .plan(&dest, item, (false, false), &mut want, &|_| {})
+                    .await
+            );
+            let ranges = want.ranges.as_ref().expect("ranges");
+            assert!(ranges::valid(ranges));
+            assert_eq!(ranges.last(), Some(&(all - 1, all)));
+            wants.push(want);
+        }
+        let accept = Message::Accept(Accept::new("t1", wants));
+        assert!(
+            accept.frame(FrameLimits::of(&limits)).is_ok(),
+            "accept frame must fit max_list_bytes"
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_does_not_over_request_during_content_reuse_probing() {
+        let size = 4 * (1 << 20);
+        let all = groups(size);
+        let mut new = vec![0u8; size as usize];
+        blake3::Hasher::new().finalize_xof().fill(&mut new);
+        let mut old = new.clone();
+        old[1 << 20] ^= 0xff;
+        let item = item("reuse", size, blake3::hash(&new));
+        let dest = MockDest { old: Some(old) };
+        let mut fetches = Fetches::new("t1", &Limits::OURS);
+        let mut want = AcceptItem::whole(&item.id);
+        assert!(
+            fetches
+                .plan(&dest, &item, (true, true), &mut want, &|_| {})
+                .await
+        );
+        // Reuse probing must only ask for the final group before inspecting
+        // the returned proof pairs.
+        assert_eq!(want.ranges, Some(vec![(all - 1, all)]));
+        assert!(fetches.ask().is_empty());
     }
 }

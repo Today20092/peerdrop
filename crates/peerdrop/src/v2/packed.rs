@@ -16,6 +16,8 @@ const LEVEL: i32 = 3;
 const MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 /// How much of a file's start is packed to see whether the file shrinks.
 pub(crate) const SAMPLE: usize = 256 * 1024;
+/// Smaller files are sent plain: frame overhead and probing outweigh savings.
+pub(crate) const MIN_PACK: usize = 4 * 1024;
 /// Names of files that are packed already.
 const PACKED: [&str; 32] = [
     "7z", "apk", "avif", "br", "bz2", "dmg", "docx", "epub", "flac", "gif", "gz", "heic", "jar",
@@ -34,7 +36,7 @@ pub(crate) fn worth_packing(path: Option<&str>, start: &[u8]) -> bool {
     let sample = &start[..start.len().min(SAMPLE)];
     let shrinks =
         || zstd::bulk::compress(sample, 1).is_ok_and(|small| small.len() * 8 <= sample.len() * 7);
-    path.is_none_or(sample_name) && !sample.is_empty() && shrinks()
+    path.is_none_or(sample_name) && sample.len() >= MIN_PACK && shrinks()
 }
 
 /// Packs one file as it is read.
@@ -156,6 +158,7 @@ mod tests {
         assert!(worth_packing(Some("a/notes.TXT"), &text));
         assert!(!worth_packing(Some("photo.JPG"), &text));
         assert!(!worth_packing(None, b""));
+        assert!(!worth_packing(Some("tiny.txt"), &vec![b'a'; MIN_PACK - 1]));
         let mut noise = vec![0; 100_000];
         blake3::Hasher::new().finalize_xof().fill(&mut noise);
         assert!(!worth_packing(Some("noise.bin"), &noise));

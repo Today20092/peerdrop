@@ -50,6 +50,7 @@
 //! | `preview` | §11.5 previews: messages and the header rules of a picture |
 //! | `packed` | §11.6 files packed with zstd, and the limits of unpacking |
 //! | `relays` | §11.8 the list of volunteer relays: entries, copies and their merge |
+//! | `batch` | §11.9 small-file batching (`x-small-batch`, `mode = 2`) |
 //!
 //! **To add a capability:** say `true` in its line of `capability::REGISTRY`,
 //! put what it needs in the `hello` in `Hello::ours`, and ask
@@ -72,6 +73,7 @@
 //! go with [`Persistent::extension`], and `Host::extension` answers them.
 
 mod accept;
+pub mod batch;
 mod cancel;
 pub mod capability;
 mod client;
@@ -139,7 +141,9 @@ pub use negotiated::Negotiated;
 pub use offer::{Auth, Item, ItemKind, Offer};
 #[cfg(not(target_family = "wasm"))]
 pub use outboards::Outboards;
-pub(crate) use packed::{Pack, Unpack, worth_packing};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use packed::worth_packing;
+pub(crate) use packed::{Pack, Unpack};
 pub use paging::{Gathered, Paging};
 pub use pair::{LinkProof, Pair, PairBy, PairRequest, Pairing};
 pub use pause::{Pause, PauseReason};
@@ -168,12 +172,9 @@ mod packed {
     pub(crate) enum Unpack {}
     pub(crate) enum Pack {}
     pub(crate) const SAMPLE: usize = 0;
+    pub(crate) const MIN_PACK: usize = 0;
 
     pub(crate) fn sample_name(_: &str) -> bool {
-        false
-    }
-
-    pub(crate) fn worth_packing(_: Option<&str>, _: &[u8]) -> bool {
         false
     }
 
@@ -190,9 +191,6 @@ mod packed {
     }
 
     impl Pack {
-        pub(crate) fn new(_: u64) -> std::io::Result<Self> {
-            Err(std::io::ErrorKind::Unsupported.into())
-        }
         pub(crate) fn push(&mut self, _: &[u8]) -> std::io::Result<Vec<u8>> {
             match *self {}
         }
