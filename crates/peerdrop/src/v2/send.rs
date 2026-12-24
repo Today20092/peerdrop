@@ -12,6 +12,7 @@ use n0_future::time::{Instant, sleep, timeout};
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::AsyncReadExt;
 
+use super::Pack;
 use super::complete::Known;
 use super::frame::{HASHING, NO_CHANGE, data_deadline};
 use super::manifest;
@@ -22,14 +23,15 @@ use super::progress::{Board, Told};
 use super::ranges::{self, GroupRange, MAX_RANGES, RangeRequest, span};
 use super::route::{Ours, Permissions, lost, why_closed};
 use super::session::{Control, Quiet};
+#[cfg(not(target_family = "wasm"))]
+use super::worth_packing;
 use super::{
-    Accept, AcceptItem, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
+    Accept, AcceptItem, Auth, Cancel, CancelReason, Close, Complete, DataHeader, FrameLimits, Item,
     ItemKind, Limits, Message, Mode, Negotiated, Offer, capability,
 };
-use super::{Pack, worth_packing};
 use crate::control::{self, Canceller, Error, Event, Events, Halt, LAST_WORD, Meter, Stop};
 use crate::send::{CHUNK, NotSent, SendEnd, SendReport, Sent, Source, Start};
-use crate::wire::{DeclineReason, FailReason, ItemResult, WireError};
+use crate::wire::{DeclineReason, FailReason, ItemResult, Status, WireError};
 
 /// How long a withdrawn offer keeps its stream for an `accept` that was
 /// already on its way (§6.7, rule 4).
@@ -83,30 +85,144 @@ pub(crate) fn pages(offer: &mut Offer, negotiated: &Negotiated) -> Result<Pages,
     }
 }
 
+/// Borrowed wire shape of [`Offer`] so single and paged offers frame without
+/// cloning their item vectors.
+#[derive(serde::Serialize)]
+struct OfferPage<'a> {
+    transfer_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<&'a Auth>,
+    items: &'a [Item],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manifest: Option<&'a manifest::Manifest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_index: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    first_item: Option<u64>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum BorrowedOffer<'a> {
+    Offer(OfferPage<'a>),
+}
+
+/// Serializes `page` into `frame` with its 4-byte length prefix, checking
+/// `limits.list` without cloning any items.
+fn frame_offer_into(
+    page: &OfferPage<'_>,
+    limits: FrameLimits,
+    frame: &mut Vec<u8>,
+) -> Result<(), WireError> {
+    frame.clear();
+    frame.resize(4, 0);
+    serde_json::to_writer(&mut *frame, &BorrowedOffer::Offer(OfferPage { ..*page }))
+        .map_err(|_| WireError::Malformed)?;
+    let len = frame.len() - 4;
+    if len > limits.list {
+        return Err(WireError::TooLong(len));
+    }
+    frame[..4].copy_from_slice(&(len as u32).to_be_bytes());
+    Ok(())
+}
+
+/// Counts serialized bytes without allocating.
+struct CountWriter(usize);
+
+impl std::io::Write for CountWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether the worst-case single-frame `complete` reply for `offer` fits inside
+/// `frames.list`, measured without allocating a fake result vector.
+fn reply_fits(offer: &Offer, frames: FrameLimits) -> bool {
+    #[derive(serde::Serialize)]
+    struct WorstResult<'a> {
+        id: &'a str,
+        status: Status,
+        reason: FailReason,
+    }
+
+    struct WorstItems<'a>(&'a [Item]);
+
+    impl serde::Serialize for WorstItems<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::SerializeSeq;
+            let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+            for item in self.0 {
+                seq.serialize_element(&WorstResult {
+                    id: &item.id,
+                    status: Status::Failed,
+                    reason: FailReason::HashMismatch,
+                })?;
+            }
+            seq.end()
+        }
+    }
+
+    #[derive(serde::Serialize)]
+    struct WorstComplete<'a> {
+        transfer_id: &'a str,
+        items: WorstItems<'a>,
+    }
+
+    #[derive(serde::Serialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum BorrowedComplete<'a> {
+        Complete(WorstComplete<'a>),
+    }
+
+    let mut count = CountWriter(0);
+    let msg = BorrowedComplete::Complete(WorstComplete {
+        transfer_id: &offer.transfer_id,
+        items: WorstItems(&offer.items),
+    });
+    serde_json::to_writer(&mut count, &msg).is_ok() && count.0 <= frames.list
+}
+
 /// Whether `offer` keeps to what the receiver told it can take (§4.5).
 fn single_frame(offer: &Offer, limits: &Limits) -> Result<Vec<u8>, Error> {
     if offer.over_a_cap(limits) {
         return Err(Error::Declined(DeclineReason::TooLarge));
     }
-    let frames = FrameLimits::of(limits);
     let most = limits.max_items_per_page;
-    let reply_fits = || {
-        // The longest answer, which has to fit too.
-        let worst = offer.items.iter();
-        let worst = worst.map(|i| ItemResult::failed(&i.id, FailReason::HashMismatch));
-        let worst = Message::Complete(Complete::new(&offer.transfer_id, worst.collect()));
-        worst.frame(frames).is_ok()
+    let too_many = || {
+        Error::Invalid(format!(
+            "more files than one transfer can list ({most}, fewer with long names): \
+             send them in parts, or as one archive"
+        ))
     };
-    if offer.items.len() as u64 <= most
-        && reply_fits()
-        && let Ok(frame) = Message::Offer(offer.clone()).frame(frames)
-    {
-        return Ok(frame);
+    // Reject over-limit offers before sizing replies or framing any items.
+    if offer.items.len() as u64 > most {
+        return Err(too_many());
     }
-    Err(Error::Invalid(format!(
-        "more files than one transfer can list ({most}, fewer with long names): \
-         send them in parts, or as one archive"
-    )))
+    let frames = FrameLimits::of(limits);
+    if !reply_fits(offer, frames) {
+        return Err(too_many());
+    }
+    let page = OfferPage {
+        transfer_id: &offer.transfer_id,
+        delivery_id: offer.delivery_id.as_deref(),
+        auth: offer.auth.as_ref(),
+        items: &offer.items,
+        manifest: offer.manifest.as_ref(),
+        page_index: offer.page_index,
+        first_item: offer.first_item,
+    };
+    let mut frame = Vec::new();
+    match frame_offer_into(&page, frames, &mut frame) {
+        Ok(()) => Ok(frame),
+        Err(_) => Err(too_many()),
+    }
 }
 
 /// What the receiver said to the offer.
@@ -245,21 +361,24 @@ impl Run<'_> {
             }
             Pages::Manifest(pages) => pages,
         };
+        let frames = FrameLimits::of(&self.limits);
+        let mut frame = Vec::new();
         let mut index = 0;
         while let Some(range) = pages.get(index).cloned() {
             let (first, end) = (range.start as u64, range.end as u64);
-            let page = Offer {
-                transfer_id: self.offer.transfer_id.clone(),
-                delivery_id: self.offer.delivery_id.clone().filter(|_| index == 0),
-                auth: self.offer.auth.clone().filter(|_| index == 0),
-                items: self.offer.items[range].to_vec(),
-                manifest: self.offer.manifest.clone().filter(|_| index == 0),
+            let page = OfferPage {
+                transfer_id: &self.offer.transfer_id,
+                delivery_id: self.offer.delivery_id.as_deref().filter(|_| index == 0),
+                auth: self.offer.auth.as_ref().filter(|_| index == 0),
+                items: &self.offer.items[range],
+                manifest: self.offer.manifest.as_ref().filter(|_| index == 0),
                 page_index: Some(index as u64),
                 first_item: Some(first),
             };
+            frame_offer_into(&page, frames, &mut frame)?;
             let exchange = async {
                 writing.store(true, Ordering::Relaxed);
-                self.control.say(&Message::Offer(page)).await?;
+                self.control.say_offer(&frame).await?;
                 writing.store(false, Ordering::Relaxed);
                 self.control.hear_short().await
             };
@@ -292,7 +411,7 @@ impl Run<'_> {
                     return self.nothing_sent(SendEnd::NotDelivered, Some(error));
                 }
                 self.events.emit(Event::Accepted);
-                self.stream(&accept).await
+                self.stream(accept).await
             }
             Answer::Complete(results) => self.completed(results),
             Answer::Declined(reason) => self.declined(reason),
@@ -492,17 +611,17 @@ impl Run<'_> {
     }
 
     /// Sends the accepted files until the receiver says how they ended.
-    async fn stream(mut self, accept: &[AcceptItem]) -> SendReport {
-        let mut ledger = self.ledger(accept);
+    async fn stream(mut self, accept: Vec<AcceptItem>) -> SendReport {
+        let mut ledger = self.ledger(&accept);
         let offered = super::pause::offered(&self.offer);
         let items = &self.offer.items;
         let files = items.iter().enumerate();
         let files = files.filter(|(_, item)| item.kind == ItemKind::File);
         let files: HashMap<_, _> = files.map(|(at, item)| (&item.id, at)).collect();
         // In the order of `accept` (§6.4).
-        let wanted = accept.iter();
+        let wanted = accept.into_iter();
         let wanted = wanted.filter_map(|want| Some((*files.get(&want.id)?, want)));
-        let files: Vec<(usize, &AcceptItem)> = wanted.collect();
+        let files: Vec<(usize, AcceptItem)> = wanted.collect();
         let total = files.iter().map(|(at, want)| {
             let there = want.offset.unwrap_or(0);
             // The receiver says bit by bit which ranges it lacks.
@@ -532,18 +651,18 @@ impl Run<'_> {
         // can be very many.
         let mut turns = Turns::default();
         for (at, want) in files {
-            let Some(ranges) = &want.ranges else {
+            let Some(ranges) = want.ranges else {
                 let size = items[at].size.map(|size| size - want.offset.unwrap_or(0));
                 turns.push((at, Some(want), None), size);
                 continue;
             };
-            for range in ranges {
+            for range in &ranges {
                 turns.push(
                     (at, None, Some(*range)),
                     items[at].size.map(|size| span(*range, size).1),
                 );
             }
-            ranged.insert(want.id.clone(), (at, ranges.len(), Coverage::default()));
+            ranged.insert(want.id, (at, ranges.len(), Coverage::default()));
         }
         let mut large = 0;
         let mut jobs = FuturesUnordered::new();
@@ -587,7 +706,7 @@ impl Run<'_> {
                             send_range(conn, transfer_id, &item, range, source, &way).await
                         }
                         (None, Some(want)) => {
-                            send_file(conn, transfer_id, &item, want, source, &way).await
+                            send_file(conn, transfer_id, &item, &want, source, &way).await
                         }
                         (None, None) => Err(NotSent),
                     };
@@ -880,18 +999,23 @@ async fn send_file(
         let offset = start.as_ref().map_or(0, |start| start.offset);
         let body_len = item.size.map(|size| size - offset);
         // Its start tells whether it shrinks, and is sent first (§11.6).
-        let mut first = bytes::BytesMut::new();
+        let mut first = Bytes::new();
+        let mut first_eof = false;
         let mut start = start;
         let mut pack = None;
         if let (Ok(source), Some(len), true) = (&mut start, body_len, way.packs)
+            && len >= MIN_PACK
             && super::packed::sample_name(&item.path)
         {
-            let sample = len.min(super::packed::SAMPLE as u64) as usize;
-            match read_up_to(&mut source.reader, &mut first, sample).await {
-                Ok(()) if worth_packing(Some(&item.path), &first) => {
-                    pack = Pack::new(len).ok();
+            let mut sample_buf = bytes::BytesMut::new();
+            let sample = len.saturating_add(1).min(super::packed::SAMPLE as u64) as usize;
+            match read_up_to(&mut source.reader, &mut sample_buf, sample).await {
+                Ok(_) if sample_buf.len() as u64 > len => start = Err(NotSent),
+                Ok(eof) => {
+                    first_eof = eof;
+                    first = sample_buf.freeze();
+                    pack = probe_pack(&item.path, first.clone(), len).await;
                 }
-                Ok(()) => {}
                 Err(not_sent) => start = Err(not_sent),
             }
         }
@@ -912,7 +1036,7 @@ async fn send_file(
                 tokio::select! {
                     biased;
                     () = way.skip.halted(&item.id) => Err(NotSent),
-                    sent = send_body(out, body_len, start, (first, pack), meter) => sent,
+                    sent = send_body(out, body_len, start, (first, first_eof, pack), meter) => sent,
                 }
             }
             Err(not_sent) => Err(not_sent),
@@ -981,19 +1105,208 @@ async fn send_range(
     sent
 }
 
-/// Reads until `into` holds `len` bytes, or the source ends.
+/// Smaller files skip zstd probing and framing overhead.
+const MIN_PACK: u64 = 4 * 1024;
+
+/// Runs the zstd compression probe and encoder setup off Tokio's async worker
+/// threads so heavy CPU work does not stall QUIC ACKs.
+async fn probe_pack(path: &str, sample: Bytes, len: u64) -> Option<Pack> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            worth_packing(Some(&path), &sample)
+                .then(|| Pack::new(len).ok())
+                .flatten()
+        })
+        .await
+        .unwrap_or(None)
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = (path, sample, len);
+        None
+    }
+}
+
+async fn hash_and_pack_bytes(
+    mut pack: Pack,
+    mut hasher: blake3::Hasher,
+    bytes: Bytes,
+) -> Result<(Pack, blake3::Hasher, Bytes), NotSent> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        tokio::task::spawn_blocking(move || {
+            hasher.update(&bytes);
+            let packed = pack.push(&bytes).map_err(|_| NotSent)?;
+            Ok((pack, hasher, packed.into()))
+        })
+        .await
+        .map_err(|_| NotSent)?
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        hasher.update(&bytes);
+        let packed = pack.push(&bytes).map_err(|_| NotSent)?;
+        Ok((pack, hasher, packed.into()))
+    }
+}
+
+async fn hash_and_pack_buf(
+    mut pack: Pack,
+    mut hasher: blake3::Hasher,
+    mut buf: bytes::BytesMut,
+) -> Result<(Pack, blake3::Hasher, Bytes, bytes::BytesMut), NotSent> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        tokio::task::spawn_blocking(move || {
+            hasher.update(&buf);
+            let packed = pack.push(&buf).map_err(|_| NotSent)?;
+            buf.clear();
+            Ok((pack, hasher, packed.into(), buf))
+        })
+        .await
+        .map_err(|_| NotSent)?
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        hasher.update(&buf);
+        let packed = pack.push(&buf).map_err(|_| NotSent)?;
+        buf.clear();
+        Ok((pack, hasher, packed.into(), buf))
+    }
+}
+
+async fn finish_pack(pack: Pack) -> Result<Vec<u8>, NotSent> {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        tokio::task::spawn_blocking(move || pack.end().map_err(|_| NotSent))
+            .await
+            .map_err(|_| NotSent)?
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        pack.end().map_err(|_| NotSent)
+    }
+}
+
+/// Reads until `into` holds `len` bytes, or the source ends (`Ok(true)`).
 async fn read_up_to(
     reader: &mut crate::send::SourceReader,
     into: &mut bytes::BytesMut,
     len: usize,
-) -> Result<(), NotSent> {
+) -> Result<bool, NotSent> {
     into.reserve(len.saturating_sub(into.len()));
     while into.len() < len {
         if reader.read_buf(into).await.map_err(|_| NotSent)? == 0 {
-            break;
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
+}
+
+/// Reads, hashes, and optionally compresses the next chunk of a body so that
+/// preparing chunk `n + 1` overlaps with transmitting chunk `n`.
+struct BodyPrep {
+    reader: crate::send::SourceReader,
+    size: Option<u64>,
+    sent: u64,
+    eof: bool,
+    hasher: Option<blake3::Hasher>,
+    pack: Option<Pack>,
+    buf: bytes::BytesMut,
+}
+
+impl BodyPrep {
+    async fn next(&mut self, initial: Option<Bytes>) -> Result<Option<(Bytes, u64)>, NotSent> {
+        if let Some(first) = initial.filter(|bytes| !bytes.is_empty()) {
+            let len = first.len() as u64;
+            self.sent += len;
+            if self.size.is_some_and(|size| self.sent > size) {
+                return Err(NotSent);
+            }
+            return self.encode_bytes(first, len).await;
+        }
+        if self.eof {
+            return Ok(None);
+        }
+        // Even after the announced end, read once more to detect a growing file.
+        // For known-size remainders below CHUNK, reserve `remaining + 1` so a
+        // single read captures the tail and confirms EOF or detects growth.
+        let capacity = if self.size.is_none() && self.buf.capacity() > 0 {
+            self.buf.capacity().min(CHUNK)
+        } else {
+            body_capacity(self.size, self.sent)
+        };
+        self.buf.reserve(capacity.saturating_sub(self.buf.len()));
+        // A pipe or interactive producer can wait for the receiver before
+        // it writes again. Forward the first available bytes immediately.
+        let minimum = if self.size.is_none() || self.sent == 0 {
+            1
+        } else {
+            capacity.min(CHUNK / 2)
+        };
+        let mut eof = read_up_to(&mut self.reader, &mut self.buf, minimum).await?;
+        if self.buf.is_empty() {
+            self.eof = true;
+            return Ok(None);
+        }
+        // Coalesce already available fragments without blocking slow producers.
+        // For known-size tails under CHUNK, poll up to `remaining + 1` so
+        // ready/in-memory readers confirm EOF in the same pass.
+        let small_tail = self
+            .size
+            .is_some_and(|n| n.saturating_sub(self.sent) < CHUNK as u64);
+        let goal = if small_tail {
+            capacity
+        } else {
+            capacity.min(16 * 1024)
+        };
+        if !eof
+            && self.buf.len() < goal
+            && let Some(ended) =
+                n0_future::future::poll_once(read_up_to(&mut self.reader, &mut self.buf, goal))
+                    .await
+                    .transpose()?
+        {
+            eof = ended;
+        }
+        self.eof = eof;
+        let len = self.buf.len() as u64;
+        self.sent += len;
+        // The file grew since it was offered.
+        if self.size.is_some_and(|size| self.sent > size) {
+            return Err(NotSent);
+        }
+        if let Some(pack) = self.pack.take() {
+            let hasher = self.hasher.take().ok_or(NotSent)?;
+            let buf = std::mem::take(&mut self.buf);
+            let (pack, hasher, wire, buf) = hash_and_pack_buf(pack, hasher, buf).await?;
+            self.pack = Some(pack);
+            self.hasher = Some(hasher);
+            self.buf = buf;
+            return Ok(Some((wire, len)));
+        }
+        self.hasher.as_mut().ok_or(NotSent)?.update(&self.buf);
+        let wire = self.buf.split().freeze();
+        Ok(Some((wire, len)))
+    }
+
+    async fn encode_bytes(
+        &mut self,
+        bytes: Bytes,
+        len: u64,
+    ) -> Result<Option<(Bytes, u64)>, NotSent> {
+        if let Some(pack) = self.pack.take() {
+            let hasher = self.hasher.take().ok_or(NotSent)?;
+            let (pack, hasher, wire) = hash_and_pack_bytes(pack, hasher, bytes).await?;
+            self.pack = Some(pack);
+            self.hasher = Some(hasher);
+            return Ok(Some((wire, len)));
+        }
+        self.hasher.as_mut().ok_or(NotSent)?.update(&bytes);
+        Ok(Some((bytes, len)))
+    }
 }
 
 /// `first` is the start of the file, read already. With `pack`, the stream
@@ -1002,73 +1315,47 @@ async fn send_body(
     out: &mut SendStream,
     size: Option<u64>,
     start: Start,
-    (mut chunk, mut pack): (bytes::BytesMut, Option<Pack>),
+    (first, first_eof, pack): (Bytes, bool, Option<Pack>),
     meter: &Meter,
 ) -> Result<(), NotSent> {
-    let (mut reader, mut hasher) = (start.reader, start.hasher);
-    let mut sent = 0u64;
-    loop {
-        // Even after the announced end, read once more to detect a growing file.
-        // A trickle of small pipe writes can share one allocation in flight.
-        let capacity = if size.is_none() && chunk.capacity() > 0 {
-            chunk.capacity().min(CHUNK)
-        } else {
-            body_capacity(size, sent)
-        };
-        chunk.reserve(capacity.saturating_sub(chunk.len()));
-        // A pipe or interactive producer can wait for the receiver before
-        // it writes again. Forward the first available bytes immediately.
-        let minimum = if size.is_none() || sent == 0 {
-            1
-        } else {
-            capacity.min(CHUNK / 2)
-        };
-        read_up_to(&mut reader, &mut chunk, minimum).await?;
-        if chunk.is_empty() {
+    let mut prep = BodyPrep {
+        reader: start.reader,
+        size,
+        sent: 0,
+        eof: first_eof,
+        hasher: Some(start.hasher),
+        pack,
+        buf: bytes::BytesMut::new(),
+    };
+    let mut current = prep.next(Some(first)).await?;
+    while let Some((wire, len)) = current {
+        if prep.eof {
+            meter.write_as(out, wire, len).await.map_err(|_| NotSent)?;
             break;
         }
-        // Coalesce already available fragments. If the next read is pending,
-        // send what we have without waiting for the rest of the chunk.
-        let goal = capacity.min(16 * 1024);
-        if chunk.len() < goal {
-            n0_future::future::poll_once(read_up_to(&mut reader, &mut chunk, goal))
-                .await
-                .transpose()?;
-        }
-        let len = chunk.len() as u64;
-        sent += len;
-        // The file grew since it was offered.
-        if size.is_some_and(|size| sent > size) {
-            return Err(NotSent);
-        }
-        hasher.update(&chunk);
-        let wire = match &mut pack {
-            Some(pack) => {
-                let packed = pack.push(&chunk).map_err(|_| NotSent)?;
-                chunk.clear();
-                packed.into()
-            }
-            None => chunk.split().freeze(),
-        };
-        meter.write_as(out, wire, len).await.map_err(|_| NotSent)?;
+        let write = async { meter.write_as(out, wire, len).await.map_err(|_| NotSent) };
+        let read_next = prep.next(None);
+        let ((), next) = tokio::try_join!(write, read_next)?;
+        current = next;
     }
-    if size.is_some_and(|size| sent != size) {
+    if size.is_some_and(|size| prep.sent != size) {
         return Err(NotSent);
     }
-    if let Some(pack) = pack {
-        let rest = pack.end().map_err(|_| NotSent)?;
+    if let Some(pack) = prep.pack.take() {
+        let rest = finish_pack(pack).await?;
         meter
             .write_as(out, rest.into(), 0)
             .await
             .map_err(|_| NotSent)?;
     }
+    let hasher = prep.hasher.take().ok_or(NotSent)?;
     let digest = Bytes::copy_from_slice(hasher.finalize().as_bytes());
     out.write_chunk(digest).await.map_err(|_| NotSent)
 }
 
 fn body_capacity(size: Option<u64>, sent: u64) -> usize {
     size.map_or(CHUNK, |n| {
-        n.saturating_sub(sent).clamp(1, CHUNK as u64) as usize
+        n.saturating_sub(sent).saturating_add(1).min(CHUNK as u64) as usize
     })
 }
 
@@ -1100,9 +1387,10 @@ fn checked_offer_preserves_the_wire_bytes_and_negotiated_limits() {
 
 #[test]
 fn small_bodies_reserve_only_the_remaining_bytes_and_still_check_eof() {
-    assert_eq!(body_capacity(Some(1024), 0), 1024);
+    assert_eq!(body_capacity(Some(1024), 0), 1025);
     assert_eq!(body_capacity(Some(1024), 1024), 1);
     assert_eq!(body_capacity(Some(0), 0), 1);
+    assert_eq!(body_capacity(Some(CHUNK as u64 - 1), 0), CHUNK);
     assert_eq!(body_capacity(Some(u64::MAX), 0), CHUNK);
     assert_eq!(body_capacity(None, 0), CHUNK);
 }
@@ -1130,4 +1418,158 @@ fn many_isolated_groups_still_add_up_to_a_whole_file() {
         coverage.record((g, g + 1));
     }
     assert!(coverage.whole(size));
+}
+
+#[test]
+fn single_frame_fast_rejects_over_item_limit_and_matches_complete_sizing() {
+    let items: Vec<Item> = (0..5)
+        .map(|n| {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("id-{n}"),
+                "kind": "dir",
+                "path": format!("d/{n}")
+            }))
+            .unwrap()
+        })
+        .collect();
+    let offer = Offer::new("t".into(), Some("d".into()), items);
+    let mut limits = Limits::OURS;
+    limits.max_items_per_page = 4;
+    assert!(matches!(
+        single_frame(&offer, &limits),
+        Err(Error::Invalid(_))
+    ));
+
+    // Exact boundary check against real Message::Complete framing.
+    let worst: Vec<_> = offer
+        .items
+        .iter()
+        .map(|i| ItemResult::failed(&i.id, FailReason::HashMismatch))
+        .collect();
+    let complete_len = Message::Complete(Complete::new(&offer.transfer_id, worst))
+        .frame(FrameLimits::of(&Limits::OURS))
+        .unwrap()
+        .len()
+        - 4;
+    assert!(reply_fits(
+        &offer,
+        FrameLimits {
+            list: complete_len,
+            control: 4096
+        }
+    ));
+    assert!(!reply_fits(
+        &offer,
+        FrameLimits {
+            list: complete_len - 1,
+            control: 4096
+        }
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn body_prep_small_file_single_pass_growth_and_off_thread_zstd() {
+    use std::io::Cursor;
+    use std::pin::Pin;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::task::{Context, Poll};
+
+    struct CountingReader {
+        inner: Cursor<Vec<u8>>,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl tokio::io::AsyncRead for CountingReader {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            self.reads.fetch_add(1, Relaxed);
+            Pin::new(&mut self.inner).poll_read(cx, buf)
+        }
+    }
+
+    // 1. Small file: one BodyPrep::next call reads the file and confirms EOF.
+    let data = vec![b'x'; 1024];
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut prep = BodyPrep {
+        reader: Box::pin(CountingReader {
+            inner: Cursor::new(data.clone()),
+            reads: Arc::clone(&reads),
+        }),
+        size: Some(data.len() as u64),
+        sent: 0,
+        eof: false,
+        hasher: Some(blake3::Hasher::new()),
+        pack: None,
+        buf: bytes::BytesMut::new(),
+    };
+    let (wire, len) = prep.next(Some(Bytes::new())).await.ok().flatten().unwrap();
+    assert_eq!(len, 1024);
+    assert_eq!(wire.as_ref(), data.as_slice());
+    assert!(prep.eof, "EOF must be confirmed in the same pass");
+    assert_eq!(prep.hasher.unwrap().finalize(), blake3::hash(&data));
+
+    // 2. Growth detection: a file with 1 extra byte fails on the first pass.
+    let mut grown = data.clone();
+    grown.push(b'!');
+    let mut prep = BodyPrep {
+        reader: Box::pin(Cursor::new(grown)),
+        size: Some(data.len() as u64),
+        sent: 0,
+        eof: false,
+        hasher: Some(blake3::Hasher::new()),
+        pack: None,
+        buf: bytes::BytesMut::new(),
+    };
+    assert!(prep.next(Some(Bytes::new())).await.is_err());
+
+    // 3. Tiny files skip zstd probing; larger compressible files pack off-thread.
+    let tiny = Bytes::from(vec![b'a'; (MIN_PACK as usize) - 1]);
+    assert!(
+        probe_pack("tiny.txt", tiny.clone(), tiny.len() as u64)
+            .await
+            .is_none()
+    );
+
+    let bulk: Vec<u8> = b"peerdrop compressible log line 0123456789\n"
+        .iter()
+        .copied()
+        .cycle()
+        .take(3 * CHUNK + 777)
+        .collect();
+    let first = Bytes::copy_from_slice(&bulk[..super::packed::SAMPLE]);
+    let pack = probe_pack("app.log", first.clone(), bulk.len() as u64)
+        .await
+        .expect("compressible bulk file should pack");
+    let rest = bulk[super::packed::SAMPLE..].to_vec();
+    let mut prep = BodyPrep {
+        reader: Box::pin(Cursor::new(rest)),
+        size: Some(bulk.len() as u64),
+        sent: 0,
+        eof: false,
+        hasher: Some(blake3::Hasher::new()),
+        pack: Some(pack),
+        buf: bytes::BytesMut::new(),
+    };
+    let mut packed_wire = Vec::new();
+    let mut initial = Some(first);
+    while let Some((wire, _)) = prep.next(initial.take()).await.ok().flatten() {
+        packed_wire.extend_from_slice(&wire);
+    }
+    assert_eq!(prep.sent, bulk.len() as u64);
+    packed_wire.extend_from_slice(&finish_pack(prep.pack.take().unwrap()).await.ok().unwrap());
+    assert!(packed_wire.len() < bulk.len() / 5);
+    assert_eq!(prep.hasher.unwrap().finalize(), blake3::hash(&bulk));
+
+    // Unpack and confirm byte-for-byte identity.
+    let mut unpack = super::Unpack::new().unwrap();
+    let (mut out, mut used) = (Vec::new(), 0);
+    while let Some(piece) = unpack.next(&packed_wire, &mut used).unwrap() {
+        out.extend_from_slice(&piece);
+    }
+    assert!(unpack.done());
+    assert_eq!(out, bulk);
 }

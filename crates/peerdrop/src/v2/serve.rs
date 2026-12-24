@@ -191,9 +191,9 @@ struct Here {
 
 impl Here {
     /// `None` when the sender has no way to show that an item is the same.
-    fn of(known: &Record, offer: &Offer, offered: &[wire::Item]) -> Option<Self> {
+    fn of(known: &Record, offer: &Offer) -> Option<Self> {
         let mut here = Self::default();
-        for (item, plain) in offer.items.iter().zip(offered) {
+        for item in &offer.items {
             let result = known.result(&item.id).filter(|r| r.arrived());
             let Some(result) = result else {
                 if known.dropped(&item.id) {
@@ -205,13 +205,13 @@ impl Here {
             let digest = known.digest(&item.id);
             let content = item.kind == ItemKind::File && item.size != Some(0);
             // One that differs is no match (`Record::matches`).
-            let same = digest.is_some() && plain.blake3.is_some();
+            let same = digest.is_some() && item.kind == ItemKind::File && item.blake3.is_some();
             if !content || same {
                 here.settled.insert(item.id.clone(), result.clone());
             } else {
                 let digest = digest.filter(|_| item.seekable())?;
                 here.proved_ids.insert(item.id.clone());
-                here.prove.push((plain.clone(), digest.to_owned()));
+                here.prove.push((wire::Item::from(item), digest.to_owned()));
             }
         }
         Some(here)
@@ -252,6 +252,18 @@ impl Ways<'_> {
             () = state.unpaired(self.paired) => DeclineReason::Unauthorized,
         }
     }
+}
+
+/// Converts the selected items of `offer` into the shared wire form once.
+fn wire_items(items: &[super::Item], indices: &[usize], exec: bool) -> Vec<wire::Item> {
+    let mut out = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        let item = &items[idx];
+        let mut taken = wire::Item::from(item);
+        taken.exec = exec && item.exec == Some(true);
+        out.push(taken);
+    }
+    out
 }
 
 /// How the items of `offer` ended, for the app.
@@ -641,10 +653,12 @@ impl Serving<'_> {
                 return declined(reason);
             }
             let whole = intake.whole();
+            let page_index = page.page_index.unwrap_or(0);
             if whole {
                 if intake.finish() == Err(Invalid) {
                     return declined(DeclineReason::ManifestInvalid);
                 }
+                page.items = Vec::new();
                 offer.items = pages.items(manifest.total_items)?;
                 if offer.contradicts_itself() {
                     return declined(DeclineReason::ManifestInvalid);
@@ -652,7 +666,7 @@ impl Serving<'_> {
             }
             let ack = ManifestAck {
                 transfer_id: offer.transfer_id.clone(),
-                page_index: page.page_index.unwrap_or(0),
+                page_index,
                 next_item: intake.held,
             };
             if self.control.say(&Message::ManifestAck(ack)).await.is_err() {
@@ -706,18 +720,15 @@ impl Serving<'_> {
             negotiated.has(name) && listed.contains(&name) && token.as_ref().is_none_or(granted)
         };
         let (links, exec) = (may(capability::X_SYMLINK), may(capability::X_EXEC_MODE));
-        let mut take: Vec<wire::Item> = offer
+        let mut take_idx: Vec<usize> = offer
             .items
             .iter()
-            .filter(|item| item.acceptable(limits))
-            .filter(|item| links || item.kind != ItemKind::Symlink)
-            .map(|item| {
-                let mut taken = wire::Item::from(item);
-                taken.exec = exec && item.exec == Some(true);
-                taken
-            })
+            .enumerate()
+            .filter(|(_, item)| item.acceptable(limits))
+            .filter(|(_, item)| links || item.kind != ItemKind::Symlink)
+            .map(|(idx, _)| idx)
             .collect();
-        if take.is_empty() {
+        if take_idx.is_empty() {
             return Ok(Handled::Declined(DeclineReason::Unsupported));
         }
         // Nobody is asked about files that have no way to come (§5.2).
@@ -745,11 +756,17 @@ impl Serving<'_> {
         let Some(_turn) = state.attempt(&key, TURN).await else {
             return Ok(Handled::Declined(DeclineReason::Busy));
         };
-        let offered: Vec<wire::Item> = offer.items.iter().map(wire::Item::from).collect();
         if let Some(reason) = self.gone(token.as_ref(), &peer, Operation::Offer)? {
             return Ok(Handled::Declined(reason));
         }
-        let reserved = token.as_ref().map(|t| state.reserve(t, &key, &take));
+        let reserved = token.as_ref().map(|t| {
+            if t.max_uses.is_none() && t.max_total_bytes.is_none() {
+                state.reserve(t, &key, &[])
+            } else {
+                let wire = wire_items(&offer.items, &take_idx, exec);
+                state.reserve(t, &key, &wire)
+            }
+        });
         let mut reserved = match reserved.transpose() {
             Ok(reserved) => reserved,
             Err(reason) => return Ok(Handled::Declined(reason)),
@@ -759,21 +776,26 @@ impl Serving<'_> {
         let scope = token.as_ref().map(|t| t.grant.digest()).or(fetched);
         let known = state.record(&key)?;
         let other = |k: &Record| {
-            let same = k.matches(&offered) && k.is_of(offer.snapshot(), offered.len());
-            k.scope != scope || !same
+            if k.scope != scope || !k.is_of(offer.snapshot(), offer.items.len()) {
+                return true;
+            }
+            !offer.items.iter().all(|item| {
+                let plain = wire::Item::from(item);
+                k.matches(std::iter::once(&plain))
+            })
         };
         if known.as_ref().is_some_and(other) {
             return Ok(Handled::Declined(DeclineReason::DeliveryConflict));
         }
         let here = match &known {
-            Some(known) => Here::of(known, offer, &offered),
+            Some(known) => Here::of(known, offer),
             None => Some(Here::default()),
         };
         let Some(here) = here else {
             return Ok(Handled::Declined(DeclineReason::DeliveryConflict));
         };
-        take.retain(|item| !here.has(&item.id));
-        if take.is_empty() && here.prove.is_empty() {
+        take_idx.retain(|&idx| !here.has(&offer.items[idx].id));
+        if take_idx.is_empty() && here.prove.is_empty() {
             let results = here.results(offer, HashMap::new());
             if self.fetching {
                 self.host.received(report(peer, offer, &results));
@@ -782,8 +804,8 @@ impl Serving<'_> {
             return Ok(Handled::Over);
         }
         // Nobody is asked about a proof: it brings nothing (§9.4).
-        let accepted = if take.is_empty() {
-            None
+        let (accepted, take) = if take_idx.is_empty() {
+            (None, Vec::new())
         } else {
             // Only a stranger may be refused for being elsewhere (§9.1). One holds
             // no place while that is looked up.
@@ -797,22 +819,26 @@ impl Serving<'_> {
                 Ok(question) => question,
                 Err(reason) => return Ok(Handled::Declined(reason)),
             };
-            let taking = self.take(offer, negotiated, ways, nearby, &mut take, &here);
+            let taking = self.take(offer, negotiated, ways, nearby, &mut take_idx, exec, &here);
             let asked = taking.await?;
             drop(question);
             match asked {
-                Asked::Yes(accepted) => Some(accepted),
+                Asked::Yes((accepted, take)) => (Some(accepted), take),
                 Asked::No(reason) => return Ok(Handled::Declined(reason)),
                 Asked::Withdrawn => return Ok(Handled::Over),
                 Asked::Lost => return Ok(Handled::Lost),
             }
         };
+        drop(take_idx);
         // On disk before `accept` leaves, so that after a crash a retry matches
         // and the use stays spent (§8.4, §9.3).
         let snapshot = offer.snapshot().map(str::to_owned);
-        let mut journal =
-            state.journal_of(&key, &peer, offer.delivery(), &offered, scope, snapshot)?;
-        drop(offered);
+        let mut journal = if take.len() == offer.items.len() {
+            state.journal_of(&key, &peer, offer.delivery(), &take, scope, snapshot)?
+        } else {
+            let offered: Vec<wire::Item> = offer.items.iter().map(wire::Item::from).collect();
+            state.journal_of(&key, &peer, offer.delivery(), &offered, scope, snapshot)?
+        };
         if let Some(reserved) = &mut reserved {
             reserved.spend(&take)?;
         }
@@ -849,6 +875,7 @@ impl Serving<'_> {
             ways.over(&state).await;
         };
         let (outcome, path) = unless(&cancel, over, &canceller, running).await;
+        drop(take);
         // Saved, remembered, then told (§9.3).
         let results = here.results(offer, outcome.results);
         let written = journal.close(&results);
@@ -918,20 +945,26 @@ impl Serving<'_> {
         Ok(Ok(seen))
     }
 
-    /// Asks the host about the items in `take`, keeps those it wants, and has
-    /// room made for them.
+    /// Asks the host about the items in `take_idx`, keeps those it wants, and
+    /// has room made for them.
+    #[allow(clippy::too_many_arguments)]
     async fn take(
         &mut self,
         offer: &Offer,
         negotiated: &Negotiated,
         ways: Ways<'_>,
         nearby: bool,
-        take: &mut Vec<wire::Item>,
+        take_idx: &mut Vec<usize>,
+        exec: bool,
         here: &Here,
-    ) -> Result<Asked<Accepted>, Error> {
-        let previews = match self.previews(offer, negotiated, take).await? {
+    ) -> Result<Asked<(Accepted, Vec<wire::Item>)>, Error> {
+        let items = wire_items(&offer.items, take_idx, exec);
+        let previews = match self.previews(offer, negotiated, &items).await? {
             Ok(previews) => previews,
-            Err(gone) => return Ok(gone),
+            Err(Asked::No(reason)) => return Ok(Asked::No(reason)),
+            Err(Asked::Withdrawn) => return Ok(Asked::Withdrawn),
+            Err(Asked::Lost) => return Ok(Asked::Lost),
+            Err(Asked::Yes(_)) => return Err(Error::Unexpected),
         };
         let peer = negotiated.peer().to_string();
         let name = negotiated.labels().device_name.unwrap_or_default();
@@ -941,7 +974,7 @@ impl Serving<'_> {
             peer,
             sender: negotiated.labels().into(),
             delivery_id: offer.delivery().to_owned(),
-            items: take.clone(),
+            items,
             already_here: here.settled.values().filter(|r| r.arrived()).count() + here.prove.len(),
             token: ways.token.cloned(),
             met_by_code: self.number.clone(),
@@ -952,17 +985,23 @@ impl Serving<'_> {
         let asking = self.host.incoming(incoming);
         let accepted = match self.ask(&offer.transfer_id, asking, ways).await? {
             Asked::Yes(accepted) => accepted,
-            no => return Ok(no),
+            Asked::No(reason) => return Ok(Asked::No(reason)),
+            Asked::Withdrawn => return Ok(Asked::Withdrawn),
+            Asked::Lost => return Ok(Asked::Lost),
         };
-        accepted.select(take);
-        if take.is_empty() {
+        if let Some(wanted) = &accepted.items {
+            let selected: HashSet<&str> = wanted.iter().map(String::as_str).collect();
+            take_idx.retain(|&idx| selected.contains(offer.items[idx].id.as_str()));
+        }
+        if take_idx.is_empty() {
             return Ok(Asked::No(DeclineReason::UserDeclined));
         }
-        if let Err(reason) = accepted.destination.prepare(take).await {
+        let take = wire_items(&offer.items, take_idx, exec);
+        if let Err(reason) = accepted.destination.prepare(&take).await {
             self.host.refused(reason);
             return Ok(Asked::No(reason));
         }
-        Ok(Asked::Yes(accepted))
+        Ok(Asked::Yes((accepted, take)))
     }
 
     /// The token that `auth` proves for this one operation (§8.3), if there is
