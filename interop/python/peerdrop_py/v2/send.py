@@ -15,7 +15,7 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import answers, bao, capability, frames, hello, meet, messages, packed, pake, route, token
+from . import answers, bao, batch, capability, frames, hello, manifest, meet, messages, packed, pake, route, token
 from . import link as links
 from .data import Header
 from .manifest import Gathered, Paged
@@ -278,7 +278,7 @@ class Sending:
         return frames.DONE
 
     async def greet(self, conn, about):
-        ours = hello.ours(about, self.peer.route_policy, self.peer.compress)
+        ours = hello.ours(about, self.peer.route_policy, self.peer.compress, self.peer.small_batch)
         ours["capabilities"] += capability.metadata(self.peer.metadata)
         if self.code:
             ours = meet.greeting(ours)
@@ -380,21 +380,79 @@ class Sending:
         self.wishes.add(Stop("cancel"))
 
     async def _propose(self):
-        """Sends the offer, and all its pages."""
-        messages, index = self.pages.messages if self.pages else [self.offer], 0
-        while index < len(messages):
+        """Sends the offer, and all its pages (§6.5). Page 0 waits for its `manifest_ack`; later
+        pages are pipelined up to `manifest.PIPELINE_WINDOW` pages in flight."""
+        if not self.pages:
             try:
                 async with asyncio.timeout(frames.DATA):
-                    await self.control.say(messages[index])
-                    if not self.pages:
-                        return
-                    heard = await self._next()
+                    await self.control.say(self.offer)
             except TimeoutError:
                 raise Lost from None
-            if heard["type"] == "decline":
-                raise Declined(heard["reason"])
-            # Past what the receiver has from an earlier attempt.
-            index = self.pages.after(index, heard)
+            return
+        pages = self.pages
+        try:
+            async with asyncio.timeout(frames.DATA):
+                await self.control.say(pages.messages[0])
+                heard = await self._next()
+        except TimeoutError:
+            raise Lost from None
+        if heard["type"] == "decline":
+            raise Declined(heard["reason"])
+        start = pages.after(0, heard)
+        if start < len(pages.messages):
+            await self._pipeline_pages(pages, start)
+
+    async def _pipeline_pages(self, pages: Paged, start: int, window: int | None = None):
+        """Sends pages `start..len(pages.messages)` with at most `window` unacknowledged pages in
+        flight, reading their `manifest_ack`s (or `decline`) concurrently (§6.5)."""
+        limit = manifest.PIPELINE_WINDOW if window is None else max(1, window)
+        slots = asyncio.Semaphore(limit)
+        sent_count = start
+
+        async def send_rest():
+            nonlocal sent_count
+            for index in range(start, len(pages.messages)):
+                await slots.acquire()
+                sent_count = index + 1
+                await self.control.say(pages.messages[index])
+
+        async def read_acks():
+            for expected in range(start, len(pages.messages)):
+                try:
+                    async with asyncio.timeout(frames.DATA):
+                        heard = await self._next()
+                except TimeoutError:
+                    raise Lost from None
+                if heard["type"] == "decline":
+                    raise Declined(heard["reason"])
+                if expected >= sent_count:
+                    raise Malformed("an acknowledgement before its page was sent")
+                pages.after(expected, heard)
+                slots.release()
+
+        sender = asyncio.create_task(send_rest())
+        reader = asyncio.create_task(read_acks())
+        try:
+            done, _ = await asyncio.wait({sender, reader}, return_when=asyncio.FIRST_COMPLETED)
+            if reader in done:
+                reader.result()
+                await sender
+            else:
+                error = sender.exception()
+                if error is None:
+                    await reader
+                else:
+                    # The receiver may have declined and closed the stream before our last write.
+                    try:
+                        async with asyncio.timeout(1):
+                            await reader
+                    except (TimeoutError, Lost):
+                        raise error from None
+        except BaseException:
+            sender.cancel()
+            reader.cancel()
+            await asyncio.gather(sender, reader, return_exceptions=True)
+            raise
 
     async def _no_answer(self):
         """Returns when the receiver's time is over. What it has already may take it longer to hash
@@ -511,16 +569,44 @@ class Sending:
     async def _stream(self, accept):
         """Sends the accepted files until the receiver says how they ended."""
         items = {i["id"]: i for i in self.offer["items"]}
+        use_batch = self.negotiated.has(capability.X_SMALL_BATCH)
+        small: list[tuple[dict, dict]] = []
         for want in accept["items"]:
+            item = items[want["id"]]
             if "ranges" in want:
-                self._send_ranges(items[want["id"]], want["ranges"])
+                self._send_ranges(item, want["ranges"])
             elif not self.whole[want["id"]]:
-                self.turns.put_nowait((items[want["id"]], want))
+                if use_batch and batch.eligible(item, want):
+                    small.append((item, want))
+                else:
+                    self.turns.put_nowait((item, want))
+        if len(small) >= 2:
+            for index, chunk in enumerate(batch.partition_batches(small)):
+                self.turns.put_nowait(("batch", f"batch-{index}", chunk))
+        else:
+            for pair in small:
+                self.turns.put_nowait(pair)
         jobs = {}  # only those that run, by item: there can be very many files
 
         async def send_some():
             while True:
-                item, want = await self.turns.get()
+                work_item = await self.turns.get()
+                if len(work_item) == 3 and work_item[0] == "batch":
+                    _, batch_id, chunk = work_item
+                    chunk = [(i, w) for i, w in chunk if not self.stops.halt_of(i["id"])]
+                    if not chunk:
+                        continue
+                    ids = [i["id"] for i, _ in chunk]
+                    job = asyncio.create_task(self._send_batch(batch_id, chunk))
+                    for id in ids:
+                        jobs.setdefault(id, set()).add(job)
+                    await asyncio.wait({job})
+                    for id in ids:
+                        jobs[id].discard(job)
+                        if not jobs[id]:
+                            del jobs[id]
+                    continue
+                item, want = work_item
                 if self.stops.halt_of(id := item["id"]):
                     continue
                 send = self._send_range if isinstance(want, tuple) else self._send_file
@@ -665,6 +751,45 @@ class Sending:
             raise
         except iroh.IrohError:
             self.ranged[item["id"]] -= 1  # the receiver stopped it, or the connection is gone
+
+    async def _send_batch(self, batch_id: str, chunk: list[tuple[dict, dict]]):
+        """Sends a batch of small whole files on one mode 2 data stream (§11.9)."""
+        stream = None
+
+        def read_small(item: dict) -> bytes:
+            with self.sources[item["id"]]() as f:
+                data = f.read(item["size"] + 1)
+            if len(data) != item["size"]:
+                raise OSError("the file size changed")
+            return data
+
+        try:
+            for item, _want in chunk:
+                if self.stops.halt_of(item["id"]) or self.skips.halt_of(item["id"]):
+                    continue
+                try:
+                    data = await asyncio.to_thread(read_small, item)
+                except OSError as e:
+                    self.peer.report({"event": "not_sent", "path": item["path"], "what": str(e)})
+                    continue
+                if stream is None:
+                    stream = await self.conn.open_uni()
+                    header = Header(self.transfer, batch_id, 0, None, mode=2)
+                    await stream.write_all(header.encode())
+                record = batch.encode_record(item["id"], data)
+                self.whole[item["id"]] = True
+                await stream.write_all(record)
+                self.moved += 1
+            if stream is not None:
+                await stream.write_all(batch.SENTINEL)
+                await stream.finish()
+        except asyncio.CancelledError:
+            if stream is not None:
+                with suppress(iroh.IrohError):
+                    await stream.reset(frames.DONE)
+            raise
+        except iroh.IrohError:
+            pass  # the receiver stopped this batch stream, or the connection is gone
 
     async def _send_file(self, item, want):
         stream = source = None

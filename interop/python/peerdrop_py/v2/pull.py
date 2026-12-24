@@ -47,7 +47,7 @@ async def fetch(
         reachable = await links.reachable(link, route.POLICIES[peer.route_policy])
         conn = await peer._connect(reachable, frames.ALPN)
         control = Control(await conn.open_bi())
-        ours = hello.ours(about, peer.route_policy, peer.compress)
+        ours = hello.ours(about, peer.route_policy, peer.compress, peer.small_batch)
         if previews:
             ours["capabilities"] = [*ours["capabilities"], capability.X_PREVIEW]
         negotiated = await greet(conn, control, ours)

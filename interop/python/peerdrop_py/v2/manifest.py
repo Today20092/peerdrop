@@ -10,6 +10,7 @@ from ..rules import Malformed
 
 PAGE_BYTES = 512 * 1024  # no page of this peer is longer, so that none takes long
 HEAD = 2048  # for all that is beside the entries in a frame
+PIPELINE_WINDOW = 8  # unacknowledged pages 1..N kept in flight after page 0 (§6.5)
 
 
 class Invalid(Exception):

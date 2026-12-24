@@ -68,7 +68,7 @@ A reliable, ordered, encrypted stream transport that proves both peers' identiti
 - **`peer_id`:** the `EndpointId`, a 32-byte Ed25519 public key, as 64 lowercase hex characters.
 - **ALPN:** `/peerdrop/2`. A peer that also speaks another version offers both names. There is no downgrade inside a connection.
 - **Streams:** control streams are QUIC bidirectional streams, data streams are QUIC unidirectional streams on the same connection.
-- **Flow control:** a receiver SHOULD give one stream at most 2 MiB of window. With `multi_transfer`, the window of the connection SHOULD hold those of all the data streams that the limits allow at once, or a file that waits for a slow disk stops the transfers beside it. Current QUIC stacks end the connection when one stream has more than 1,024 gaps.
+- **Flow control:** on QUIC stacks that end the connection when one stream accumulates more than 1,024 reorder gaps (such as `noq`), a receiver SHOULD cap each stream's receive window at 2 MiB so a single stream's loss bursts cannot reach that disconnect limit. On QUIC stacks without a 1,024-gap disconnect limit, a receiver MAY grant larger per-stream receive windows (for example sized to the link's bandwidth-delay product). In all cases, the connection's aggregate send and receive windows SHOULD scale with `max_concurrent_streams` — and with `max_concurrent_transfers` when `multi_transfer` is negotiated — so that the connection window holds the per-stream windows of all concurrent data streams that the effective limits allow and a file waiting on a slow disk does not stall sibling streams or transfers.
 - **Opening a stream sends nothing.** The other side sees a stream once its first byte arrives, so the opener always speaks first.
 
 ## 3. Control messages
@@ -513,11 +513,12 @@ opt(n) = 0x00 if the field is left out or null, else 0x01 || u64(n)
 }
 ```
 
-- `next_item` is how many items, from the first one, it holds now. For a later page it MUST be the end of this page. For page 0 it is the end of the page, or more when the receiver resumes a manifest (below). Any other `next_item`, or an ack that names another page, is malformed: the sender closes with code `1`.
-- The sender waits for each `manifest_ack`. Then it sends the page that holds item `next_item`, and skips any before it. At `next_item` = `total_items` there are no more pages, and the state is **Offered**.
-- `page_index` names the page in this attempt. After an ack that jumps ahead, the next page is not `page_index` + 1. Only the ack of page 0 may jump.
+- `next_item` is how many items, from the first one, it holds now. For a later page it MUST be the end of this page. For page 0 it is the end of the page, or more when the receiver resumes a manifest (below). Any other `next_item`, or an ack that names another page than the next unacknowledged page in order, is malformed: the sender closes with code `1` (or resets that control stream with code `1` under `multi_transfer`, §3.3).
+- **Page 0 is stop-and-wait.** The sender MUST send page 0 first and wait for its `manifest_ack` (or `decline`) before sending any later page, so manifest resume (`next_item`) and upfront rejections (`"too_large"`, `"busy"`, `"unauthorized"`, `"token_invalid"`) take effect before further pages cross the wire. If page 0's `manifest_ack` has `next_item` = `total_items`, there are no more pages and the state is **Offered**.
+- **Pipelining later pages.** Once page 0's `manifest_ack` arrives, the sender starts from the page that holds item `next_item`, skipping any before it. For those remaining pages, the sender MAY either wait for each `manifest_ack` one by one (stop-and-wait, which remains 100% conformant) or pipeline subsequent pages in strictly ascending `page_index` order with a bounded window of unacknowledged pages in flight (recommended: 4 to 8 pages in flight). The receiver processes pages in stream order and MUST send one `manifest_ack` per received page in order (or `decline` on the first failing page). At `next_item` = `total_items` on the final page's `manifest_ack`, there are no more pages and the state is **Offered**.
+- `page_index` names the page in this attempt. After an ack of page 0 that jumps ahead, the next page is not `page_index` + 1. Only the ack of page 0 may jump.
 - **Resuming a manifest:** a receiver that holds items of the same `peer_id`, `delivery_id`, `snapshot_blake3` and `total_items` from an attempt that broke off MAY answer page 0 with a larger `next_item`. A page may then start before `next_item`, also because the page size changed; the receiver passes over the items it has. The manifest is still checked against the digest as a whole.
-- `decline` is allowed in place of any `manifest_ack`, and `cancel` from the sender at any time.
+- `decline` is allowed in place of any `manifest_ack`, and `cancel` from the sender at any time. A `decline` may cross pipelined pages that are already in flight for the same `transfer_id`. After sending `decline` for a paged offer, the receiver MUST ignore any further non-initial offer pages (`page_index` > 0) for that `transfer_id` on the control stream (in a persistent session it finishes the control stream as usual). The sender stops sending further pages as soon as it reads `decline`.
 
 **Check everything before you ask anyone.** The receiver checks all pages before it asks a person, reserves room or sends `accept`. It keeps pages in bounded temporary storage, not all in memory. On any of these it answers `decline` with `"manifest_invalid"`: ids out of order, a gap or a page out of turn, a file without `size`, more or fewer items, bytes or pages than declared, a path conflict (§6.3), or another digest. Declared totals over a limit are `"too_large"` at once, on page 0.
 
@@ -672,14 +673,14 @@ Every data stream starts with this header. Numbers are big-endian.
 | Offset | Size | Field | Rule |
 | --- | --- | --- | --- |
 | 0 | 4 | `magic` | ASCII `PDD2` (`50 44 44 32`) |
-| 4 | 1 | `mode` | `0` whole file or its rest, `1` Bao range |
-| 5 | 1 | `flags` | `0`. `1` is a zstd body, only with `x-compress-zstd` (§11.6) |
+| 4 | 1 | `mode` | `0` whole file or its rest, `1` Bao range. `2` is a small-file batch, only with `x-small-batch` (§11.9) |
+| 5 | 1 | `flags` | `0`. `1` is a zstd body in mode 0, only with `x-compress-zstd` (§11.6) |
 | 6 | 2 | `tid_len` | 1 to 64 |
 | 8 | `tid_len` = T | `transfer_id` | As in §3.2 |
 | 8 + T | 2 | `iid_len` | 1 to 64 |
-| 10 + T | `iid_len` = I | `item_id` | As in §3.2 |
-| 10 + T + I | 8 | `offset` | Where in the file this stream begins |
-| 18 + T + I | 8 | `body_len` | File bytes in this stream, without digests and proofs. `2^64 - 1`: unknown, until the stream ends |
+| 10 + T | `iid_len` = I | `item_id` | As in §3.2 (in mode 2, a batch identifier; §11.9) |
+| 10 + T + I | 8 | `offset` | Where in the file this stream begins (`0` in mode 2) |
+| 18 + T + I | 8 | `body_len` | File bytes in this stream, without digests and proofs. `2^64 - 1`: unknown, until the stream ends (required in mode 2) |
 
 The header is 26 + T + I bytes. This one is for item `1` of transfer `0194f1c2-8a7b-7e10-9c3d-123456789abc`, mode 0, offset 0, 5 bytes:
 
@@ -688,7 +689,7 @@ The header is 26 + T + I bytes. This one is for item `1` of transfer `0194f1c2-8
 0001 31 0000000000000000 0000000000000005
 ```
 
-A header is a **protocol error** for the whole connection (code `1`) if a field breaks its rule, if the stream ends inside it, if `offset + body_len` is over 2^53 - 1, if `body_len` is unknown and `offset` is not `0` or `mode` is not `0`, or if `mode` is `1` and `offset` is not a multiple of 16,384.
+A header is a **protocol error** for the whole connection (code `1`) if a field breaks its rule, if the stream ends inside it, if `offset + body_len` is over 2^53 - 1, if `body_len` is unknown and `offset` is not `0` or `mode` is `1`, if `mode` is `2` and `flags` is not `0` or `offset` is not `0` or `body_len` is not unknown (or `x-small-batch` is not negotiated), or if `mode` is `1` and `offset` is not a multiple of 16,384.
 
 **One reader for the connection.** A receiver reads all incoming data streams in one place and hands each to its transfer by `transfer_id` and `item_id`. Two transfers never compete for the next stream. Streams come in any order. The reader bounds how many streams may wait with an unfinished header.
 
@@ -1153,7 +1154,7 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.1 Reserved experiments
 
-`x-small-batch`, `x-content-reuse`. They have no wire format yet. `x-exec-mode` and `x-symlink` have one in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6 and `x-relay-list` in §11.8. `x-content-reuse` needs none for what §9.6 allows. One becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8 and `x-small-batch` in §11.9. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1568,6 +1569,66 @@ What the list does not hide: every relay on it, and every place that serves a co
 
 **Schema and vectors.** [`x-relay-list.schema.json`](schema/x-relay-list.schema.json) holds the entry, its body, the copy, the seed and the messages. [`relay-list-v2.json`](fixtures/relay-list-v2.json) holds entries to take and to refuse, among them a bad signature, an expired entry and an entry signed by another key, and merges with their result for every order of the copies.
 
+### 11.9 Small-file batching: `x-small-batch`
+
+Sending thousands of small files one QUIC unidirectional stream at a time pays per-stream creation, header and FIN overhead for each file. `x-small-batch` packs multiple small whole files sequentially onto one data stream (`mode` `2`), while keeping every item's own BLAKE3 verification, durable commit and per-item status in `complete`.
+
+Off by default (§4.4). A peer lists `x-small-batch` in `hello.capabilities` only when its user turned it on, and both peers MUST list it before a `mode` `2` stream is sent. A peer that does not list it behaves as in v2.0.
+
+**Eligibility.** An item MAY travel in a `mode` `2` batch stream only if all of these hold:
+
+1. Its offered `kind` is `"file"` (never a `dir`, `x-symlink` or unknown kind).
+2. Its offered `size` is known and at most **262,144 bytes** (256 KiB, `max_batch_item`). Empty files (`size` `0`) are eligible.
+3. The receiver accepted it as a whole file: `offset` omitted or `0`, no `ranges`, and not a proof-only request (§9.4).
+
+A sender MAY mix `mode` `0`, `mode` `1` and `mode` `2` streams in the same transfer, and MAY split eligible small files across several `mode` `2` batch streams (recommended: at most 4 MiB of file bytes or 256 items per batch stream, bounded by effective `max_concurrent_streams`). Batch streams are never compressed (`flags` is always `0`).
+
+**Stream header.** A batch stream starts with the `PDD2` header of §7.1:
+
+```text
+magic = "PDD2" | mode = 2 | flags = 0 | tid_len | transfer_id | iid_len | batch_id | offset = 0 | body_len = 2^64 - 1
+```
+
+- `item_id` in the header holds a `batch_id`: a valid id of 1 to 64 characters of `A-Z a-z 0-9 _ -` (§3.2), such as `batch-0`. It labels the batch stream for diagnostics only; it does NOT name an offered item and does NOT collide with offered item ids. The receiver routes `mode` `2` streams by `transfer_id` alone.
+- `mode` `2` when `x-small-batch` is not negotiated, or with `flags` != `0`, `offset` != `0`, `body_len` != `2^64 - 1`, or an invalid `transfer_id` or `batch_id`, is a **connection protocol error** (close code `1`, §7.1).
+- A valid `mode` `2` header whose `transfer_id` matches no active transfer is stopped with code `0` and its bytes are dropped (§7.1).
+
+**Batch payload.** After the header come one or more item records, followed by a 2-byte `0x0000` end-of-batch sentinel, followed immediately by end of stream (FIN):
+
+```text
+header | record_1 | record_2 | ... | record_N (N >= 1) | 0x00 0x00 | end of stream
+
+Each record:
+  iid_len:    u16, big-endian (1 to 64; 0x0000 is the end-of-batch sentinel)
+  item_id:    iid_len ASCII bytes, valid id as in §3.2
+  file_len:   u64, big-endian (0 to 262,144; MUST equal the item's offered `size`)
+  file_bytes: file_len raw bytes of the file
+  blake3:     32 bytes, BLAKE3 digest of `file_bytes`
+```
+
+**Receiving and fail-closed rules.** The receiver reads records sequentially, commits each verified file before reading the next record, and gives every offered item its normal per-item status in `complete` (§6.8).
+
+1. **Per-item commit.** For each record, once `file_len` bytes and its 32-byte `blake3` trailer arrive, the receiver checks that the computed BLAKE3 digest equals the trailer and equals the item's offered `blake3` (if any). On success, it applies the download mark (§9.2), applies `x-exec` if allowed (§11.4), flushes, renames to the final path, and settles that item as `"saved"` (or `"received"`). Once committed, a later error or truncation in the same batch stream MUST NOT undo it.
+2. **Hash mismatch.** If the computed digest does not match the 32-byte trailer or the offered `blake3`, the receiver deletes the item's temporary file and settles that item as `"failed"` with `"hash_mismatch"`. Because `file_len` matched the offered `size` and all `file_len + 32` bytes were read, framing stays aligned and the receiver continues reading the remaining records in the batch stream.
+3. **Storage error.** If writing or committing one item fails with a disk error, the receiver deletes its temporary file, settles that item as `"failed"` with `"storage_full"` or `"not_saved"`, and stops reading the batch stream with code `0` (or drains the bounded remaining bytes of that record and continues); already-committed items stay `"saved"`.
+4. **Framing errors (protocol error, code `1`).** Any of these closes the connection with code `1`:
+   - `0x0000` immediately after the header (an empty batch of 0 records);
+   - `iid_len` greater than 64, or `item_id` containing bytes outside `A-Z a-z 0-9 _ -`;
+   - any byte after the `0x0000` end-of-batch sentinel (the stream MUST end with FIN immediately after `0x0000`).
+5. **Item and policy violations (fail-closed stream abort).** Before reading a single byte of `file_bytes`, the receiver validates `item_id` and `file_len`. On any violation below, the receiver MUST stop reading the batch stream immediately and stop it with code `0`, without reading `file_bytes` and without modifying any already-committed item:
+   - `item_id` is not an unsettled accepted item of this transfer (unknown `item_id`, duplicate `item_id` already received in this batch or another stream, or an item already paused/cancelled);
+   - the item is not eligible (not a `file`, offered without `size`, offered `size` > 262,144, or accepted with `offset` > 0, `ranges`, or as a proof-only check);
+   - `file_len` > 262,144 or `file_len` != the item's offered `size`.
+
+   If the offending record named an unsettled accepted item of this transfer (such as a `file_len` mismatch or an ineligible accepted item), that item is settled as `"failed"` with `"not_received"`. Unknown or duplicate `item_id`s change no item's status. Any other accepted items not yet received remain pending for other streams or become `"not_received"` at the deadline (§3.4) or transfer end.
+6. **Truncation or reset.** If the stream ends (EOF) or is reset before `0x0000`:
+   - items already verified and committed stay `"saved"`;
+   - if cut in the middle of an item record (after its `item_id` was claimed), its temporary file is deleted (batch items keep no partial file) and that item is settled as `"failed"` with `"not_received"`;
+   - items not yet seen in any stream remain pending and become `"not_received"` if no other stream delivers them.
+7. **Sender source failure.** If the sender cannot read a source file (or its size changed) before writing its record, it simply omits that item from the batch (or ends the batch cleanly with `0x0000` if at least one record was already written, and lets the receiver settle the missing item as `"not_received"` or opens a short mode 0 stream as in §7.6). If it fails mid-record, it ends the batch stream early with FIN (not reset) so already-sent records stay committed.
+
+**Vectors.** [`small-batch-v2.json`](fixtures/small-batch-v2.json) holds the mode 2 header layout, good multi-file batches, hash mismatches, mid-batch truncations, duplicate and unknown items, length mismatches, oversized and ineligible items, empty batches, trailing bytes after the sentinel, invalid record ids, and bad mode 2 headers.
+
 ## 12. Vectors
 
 | File | Proves |
@@ -1590,6 +1651,7 @@ What the list does not hide: every relay on it, and every place that serves a co
 | [`compress-v2.json`](fixtures/compress-v2.json) | The experiment of §11.6: packed streams, a zip bomb and frames to refuse. Not part of v2.0 |
 | [`preview-v2.json`](fixtures/preview-v2.json) | The experiment of §11.5: pictures to take and to refuse, and its messages. Not part of v2.0 |
 | [`relay-list-v2.json`](fixtures/relay-list-v2.json) | The experiment of §11.8: entries to take and to refuse, and merges in every order. Not part of v2.0 |
+| [`small-batch-v2.json`](fixtures/small-batch-v2.json) | The experiment of §11.9: mode 2 batch headers, multi-file streams, per-item failures, fail-closed rejections and framing errors. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

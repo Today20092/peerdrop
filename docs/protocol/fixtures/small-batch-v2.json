@@ -1,0 +1,553 @@
+{
+ "about": "Small-file batching (\u00a711.9), an experiment that is off unless a person turns it on. Streams with mode 2, flags 0, offset 0 and unknown body_len (2^64 - 1), between peers that both list `x-small-batch`. Each case gives the accepted `items`, the full `stream_hex` from PDD2 header to stream end, the `stream_outcome` (`ok`, `stopped` for fail-closed stream abort or truncation, `protocol_error` for connection close code 1), per-item `expected` outcomes (items never received remain `not_received`), and `saved_hex` for committed files. `bad_headers` are a connection protocol error (code 1) even with `x-small-batch` negotiated.",
+ "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc",
+ "batch_id": "batch-0",
+ "max_batch_item": 262144,
+ "layout": [
+  [
+   "magic",
+   0,
+   "50444432"
+  ],
+  [
+   "mode",
+   4,
+   "02"
+  ],
+  [
+   "flags",
+   5,
+   "00"
+  ],
+  [
+   "tid_len",
+   6,
+   "0024"
+  ],
+  [
+   "transfer_id",
+   8,
+   "30313934663163322d386137622d376531302d396333642d313233343536373839616263"
+  ],
+  [
+   "iid_len",
+   44,
+   "0007"
+  ],
+  [
+   "item_id",
+   46,
+   "62617463682d30"
+  ],
+  [
+   "offset",
+   53,
+   "0000000000000000"
+  ],
+  [
+   "body_len",
+   61,
+   "ffffffffffffffff"
+  ]
+ ],
+ "header_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff",
+ "cases": [
+  {
+   "name": "a single small file",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0000",
+   "stream_outcome": "ok",
+   "expected": {
+    "1": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "three files including an empty file",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 0
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001320000000000000000af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f32620001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "ok",
+   "expected": {
+    "1": "saved",
+    "2": "saved",
+    "3": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f",
+    "2": "",
+    "3": "776f726c6421"
+   }
+  },
+  {
+   "name": "an offered digest matches",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5,
+     "blake3": "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f"
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0000",
+   "stream_outcome": "ok",
+   "expected": {
+    "1": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "hash mismatch on the middle item keeps the others",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 6
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001320000000000000006776f726c642100000000000000000000000000000000000000000000000000000000000000000001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "ok",
+   "expected": {
+    "1": "saved",
+    "2": "hash_mismatch",
+    "3": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f",
+    "3": "776f726c6421"
+   }
+  },
+  {
+   "name": "changed byte in the middle item keeps the others",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f000132000000000000000568656c6c70ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "ok",
+   "expected": {
+    "1": "saved",
+    "2": "hash_mismatch",
+    "3": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f",
+    "3": "776f726c6421"
+   }
+  },
+  {
+   "name": "offered blake3 mismatch fails the item",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5,
+     "blake3": "3f796163ebf94718de1cd7582655c012f995c06f1e6970ea2bdc15bcd88a324a"
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "ok",
+   "expected": {
+    "1": "hash_mismatch",
+    "3": "saved"
+   },
+   "saved_hex": {
+    "3": "776f726c6421"
+   }
+  },
+  {
+   "name": "truncated mid-file keeps already-committed items",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f00013200000000000000056865",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "saved",
+    "2": "not_received",
+    "3": "not_received"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "truncated inside trailer keeps already-committed items",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "2",
+     "kind": "file",
+     "size": 5
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f000132000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "saved",
+    "2": "not_received"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "truncated before sentinel keeps already-committed items",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "truncated inside sentinel keeps already-committed items",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f00",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "duplicate item_id stops the batch fail-closed",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "saved",
+    "3": "not_received"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "unknown item_id stops the batch fail-closed",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f000239390000000000000003626164485216adbab98d719346a0c6755e88ff5f84bdae31063cd986ce730544374bcf0001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "saved",
+    "3": "not_received"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "file_len smaller than offered size stops the batch",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000468656c6cbc2478df41662178217d5b456944ec4e13ea28ec159518d111e72fe466c53b680001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "not_received",
+    "3": "not_received"
+   },
+   "saved_hex": {}
+  },
+  {
+   "name": "file_len larger than offered size stops the batch",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    },
+    {
+     "id": "3",
+     "kind": "file",
+     "size": 6
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000668656c6c6f210cac6414ccb21c104674359e6789bbe644db1db8fd740ed4cabff0e1c9d591f60001330000000000000006776f726c6421dc56981d20540d816f931110ffa281667e632c9f2400d4ebf2e582338bd49e200000",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "not_received",
+    "3": "not_received"
+   },
+   "saved_hex": {}
+  },
+  {
+   "name": "oversized item over 256 KiB stops before reading body",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 262145
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff0001310000000000040001",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "not_received"
+   },
+   "saved_hex": {}
+  },
+  {
+   "name": "item accepted with non-zero offset is refused in a batch",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5,
+     "accepted_offset": 3
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0000",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "not_received"
+   },
+   "saved_hex": {}
+  },
+  {
+   "name": "item accepted with ranges is refused in a batch",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5,
+     "blake3": "ea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f",
+     "ranged": true
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0000",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "not_received"
+   },
+   "saved_hex": {}
+  },
+  {
+   "name": "item without offered size is refused in a batch",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": null
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f0000",
+   "stream_outcome": "stopped",
+   "expected": {
+    "1": "not_received"
+   },
+   "saved_hex": {}
+  },
+  {
+   "name": "empty batch with sentinel immediately is a protocol error",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff0000",
+   "stream_outcome": "protocol_error",
+   "expected": {
+    "1": "not_received"
+   },
+   "saved_hex": {}
+  },
+  {
+   "name": "trailing byte after sentinel is a protocol error",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff000131000000000000000568656c6c6fea8f163db38682925e4491c5e58d4bb3506ef8c14eb78a86e908c5624a67200f000000",
+   "stream_outcome": "protocol_error",
+   "expected": {
+    "1": "saved"
+   },
+   "saved_hex": {
+    "1": "68656c6c6f"
+   }
+  },
+  {
+   "name": "record iid_len over 64 is a protocol error",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff004178787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780000000000000000af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f32620000",
+   "stream_outcome": "protocol_error",
+   "expected": {
+    "1": "not_received"
+   },
+   "saved_hex": {}
+  },
+  {
+   "name": "record item_id with invalid character is a protocol error",
+   "items": [
+    {
+     "id": "1",
+     "kind": "file",
+     "size": 5
+    }
+   ],
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff00036120620000000000000000af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f32620000",
+   "stream_outcome": "protocol_error",
+   "expected": {
+    "1": "not_received"
+   },
+   "saved_hex": {}
+  }
+ ],
+ "bad_headers": [
+  {
+   "name": "mode 2 with known body_len",
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d3000000000000000000000000000000005"
+  },
+  {
+   "name": "mode 2 with zero body_len",
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d3000000000000000000000000000000000"
+  },
+  {
+   "name": "mode 2 with non-zero offset",
+   "stream_hex": "504444320200002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000001ffffffffffffffff"
+  },
+  {
+   "name": "mode 2 with zstd flag 1",
+   "stream_hex": "504444320201002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff"
+  },
+  {
+   "name": "mode 2 with flag 2",
+   "stream_hex": "504444320202002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff"
+  },
+  {
+   "name": "mode 3",
+   "stream_hex": "504444320300002430313934663163322d386137622d376531302d396333642d313233343536373839616263000762617463682d300000000000000000ffffffffffffffff"
+  }
+ ]
+}
