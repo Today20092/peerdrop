@@ -177,7 +177,7 @@ export const doesNot: string[] = [
   "Run accounts, contact lists or a central server of its own.",
   "Decide your interface, history or contacts. That is your app's job.",
   "Go direct from a web page yet. Browsers always use a relay.",
-  "Sign its archives. None are published yet.",
+  "Sign its archives. Each has a checksum.",
 ]
 
 export const does: string[] = [

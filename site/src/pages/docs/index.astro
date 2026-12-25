@@ -18,6 +18,7 @@ import {
 import IconTile from "@/components/site/icon-tile.astro"
 import Terminal from "@/components/site/terminal.astro"
 import { docGroups, docSources } from "@/data/docs"
+import { install } from "@/data/site"
 import Docs from "@/layouts/docs.astro"
 
 const order = new Map(docSources.map((d, i) => [d.slug, i]))
@@ -66,10 +67,18 @@ const paths = [
         1. Install the command
       </h2>
       <p class="max-w-2xl leading-7 text-muted-foreground">
-        You need Rust 1.92 or later and a C compiler. The command runs on
-        Windows, macOS and Linux. No archives are published yet.
+        On Linux and macOS, then on Windows in PowerShell. It needs nothing else
+        and goes into ~/.local/bin. You can also{" "}
+        <a
+          href="/docs/commands#install-the-command"
+          class="text-primary underline underline-offset-4"
+        >
+          build it from source
+        </a>
+        .
       </p>
-      <pre class="overflow-x-auto rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 text-term-foreground"><code>cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli</code></pre>
+      <pre class="overflow-x-auto rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 text-term-foreground"><code>{install.unix}</code></pre>
+      <pre class="overflow-x-auto rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 text-term-foreground"><code>{install.windows}</code></pre>
     </section>
 
     <section class="flex flex-col gap-4">

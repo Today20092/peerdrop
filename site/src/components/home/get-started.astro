@@ -3,6 +3,7 @@ import { ArrowRightIcon, MonitorIcon } from "lucide-react"
 
 import Terminal from "@/components/site/terminal.astro"
 import { buttonVariants } from "@/components/ui/button"
+import { install } from "@/data/site"
 import { cn } from "cn"
 ---
 
@@ -13,7 +14,7 @@ import { cn } from "cn"
         Send your first file in five minutes
       </h2>
       <p class="text-lg leading-7 text-muted-foreground">
-        Install the command with Cargo. Then read the guide for your path.
+        Install the command. Then read the guide for your path.
       </p>
       <ul class="flex flex-wrap gap-2" aria-label="Runs on">
         {["Windows", "macOS", "Linux"].map((os) => (
@@ -46,9 +47,11 @@ import { cn } from "cn"
     <Terminal
       title="install"
       lines={[
-        [["dim", "# Needs Rust 1.92 or later and a C compiler"]],
-        [["prompt", "$ "], ["cmd", "cargo install"], " --locked --git \\"],
-        ["    https://github.com/Today20092/peerdrop peerdrop-cli"],
+        [["dim", "# Linux and macOS"]],
+        [["prompt", "$ "], install.unix],
+        [""],
+        [["dim", "# Windows, in PowerShell"]],
+        [["prompt", "> "], install.windows],
       ]}
     />
   </div>

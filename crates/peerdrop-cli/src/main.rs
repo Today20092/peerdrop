@@ -494,7 +494,50 @@ mod tests {
                     })
             );
             assert!(about.len() <= 1024 && !about.contains('\n'));
+            // Plain YAML: with one of these, the installers of skills skip the file.
+            assert!(!about.contains(": ") && !about.contains(" #"), "{skill}");
+            // `npx skills add` finds only what the manifest names.
+            let folder = skill.strip_suffix("/SKILL.md").unwrap();
+            let manifest = page(".claude-plugin/marketplace.json");
+            let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+            let listed = manifest["plugins"][0]["skills"].as_array().unwrap();
+            assert!(listed.contains(&json!(format!("./{folder}"))), "{folder}");
             assert!(body.contains("Done when"));
+        }
+    }
+
+    /// `docs/README.md` leads to every document, and to nothing that is gone.
+    #[test]
+    fn the_index_of_the_documents_is_whole() {
+        fn pages(folder: &std::path::Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pages(&path, found);
+                } else if path.extension().is_some_and(|e| e == "md") {
+                    found.push(path);
+                }
+            }
+        }
+        let docs = root().join("docs");
+        let text = page("docs/README.md");
+        let links = text
+            .split("](")
+            .skip(1)
+            .map(|l| l.split(')').next().unwrap());
+        let links: Vec<_> = links
+            .filter(|link| !link.starts_with("http"))
+            .map(|link| docs.join(link).canonicalize().expect(link))
+            .collect();
+        let mut found = Vec::new();
+        pages(&docs, &mut found);
+        for path in found {
+            let whole = path.canonicalize().unwrap();
+            assert!(
+                path == docs.join("README.md") || links.contains(&whole),
+                "docs/README.md does not name {}",
+                path.display()
+            );
         }
     }
 }

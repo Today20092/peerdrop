@@ -6,6 +6,8 @@ Take the one line that fits your job. Links that carry a token are secrets: pass
 
 ## Move files
 
+- Install the `peerdrop` command: `curl -fsSL https://github.com/Today20092/peerdrop/releases/latest/download/install.sh | sh`. On Windows, in PowerShell: `irm https://github.com/Today20092/peerdrop/releases/latest/download/install.ps1 | iex`
+- Install both skills: `npx skills add Today20092/peerdrop`
 - [Skill for the `peerdrop` command](crates/peerdrop-cli/skill/SKILL.md): send, fetch, receive, resume and cancel, from a shell
 - [Command guide](docs/commands.md): install the CLI and recover a transfer. Use `peerdrop describe send` for one command's JSON interface
 - [Send fewer bytes](docs/benchmarks/transfer-performance.md) with one session, compression or verified reuse. Choose by workload.
@@ -29,4 +31,5 @@ Take the one line that fits your job. Links that carry a token are secrets: pass
 - [Python peer](interop/python/README.md): a whole implementation to read
 - [Specification of version 1](docs/protocol/peerdrop-v1.md): frozen. The Waft app speaks it
 - [Connect to the Waft app](docs/protocol/README.md): links and limits
+- [Every document by purpose](docs/README.md)
 - [Work on this repository](AGENTS.md): the check command and the conventions

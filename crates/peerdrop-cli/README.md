@@ -4,9 +4,19 @@ Send files directly from one machine to another, from a script or an agent. No a
 
 It speaks PeerDrop, an open protocol, in [version 1](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v1.md) and the draft of [version 2](https://github.com/Today20092/peerdrop/blob/main/docs/protocol/peerdrop-v2.md). Links are of version 2 unless you add `--protocol 1`, which Waft needs.
 
+On Linux and macOS:
+
 ```sh
-cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
+curl -fsSL https://github.com/Today20092/peerdrop/releases/latest/download/install.sh | sh
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/Today20092/peerdrop/releases/latest/download/install.ps1 | iex
+```
+
+Or build it, with Rust and a C compiler: `cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli`.
 
 On the machine that receives:
 

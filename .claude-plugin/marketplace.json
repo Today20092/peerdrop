@@ -1,0 +1,13 @@
+{
+  "name": "peerdrop",
+  "owner": { "name": "PeerDrop" },
+  "plugins": [
+    {
+      "name": "peerdrop",
+      "description": "Send files directly to another machine with the peerdrop command, or build PeerDrop into an app",
+      "source": "./",
+      "strict": false,
+      "skills": ["./crates/peerdrop-cli/skill", "./skills/implement-peerdrop"]
+    }
+  ]
+}
