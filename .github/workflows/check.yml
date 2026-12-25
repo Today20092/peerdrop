@@ -3,7 +3,11 @@ name: check
 on:
   push:
     branches: [main]
+    # The website has its own workflow, and nothing here reads these. Everything else runs it, documents too:
+    # the tests hold their commands, links and fixtures. A check that `main` requires must not be left out like this.
+    paths-ignore: ["site/**", "brand/**"]
   pull_request:
+    paths-ignore: ["site/**", "brand/**"]
 
 permissions:
   contents: read

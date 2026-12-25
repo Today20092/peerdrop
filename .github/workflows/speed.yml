@@ -4,6 +4,8 @@ name: speed
 # docs/benchmarks/perf.md. The same comparison runs locally: python scripts/perf.py
 on:
   pull_request:
+    # See check.yml.
+    paths-ignore: ["site/**", "brand/**"]
 
 permissions:
   contents: read
