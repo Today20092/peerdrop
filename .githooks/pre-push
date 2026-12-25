@@ -1,0 +1,22 @@
+#!/usr/bin/env sh
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+if command -v python3 >/dev/null 2>&1; then
+  py="python3"
+elif command -v python >/dev/null 2>&1; then
+  py="python"
+else
+  echo "FAIL pre-push: python3 (or python) is required to run scripts/check.py --changed." >&2
+  exit 1
+fi
+
+echo "Running fast pre-push checks (python3 scripts/check.py --changed)..."
+if ! "$py" scripts/check.py --changed; then
+  echo "Push blocked: fix the failures above. Run 'python3 scripts/check.py' for full verification." >&2
+  exit 1
+fi
+
+echo "Hint: run 'python3 scripts/check.py' before opening or merging a PR for full verification."

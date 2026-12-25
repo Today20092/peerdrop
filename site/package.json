@@ -18,7 +18,8 @@
     "format:check": "oxfmt --check \"**/*.{ts,tsx,astro,mjs,css}\"",
     "typecheck": "astro sync && tsrs --noEmit --runExternalCode",
     "test": "node --test worker/",
-    "check": "pnpm test && pnpm typecheck && pnpm format:check && pnpm lint && pnpm build"
+    "check:colors": "node scripts/check-raw-colors.mjs",
+    "check": "pnpm test && pnpm typecheck && pnpm format:check && pnpm lint && pnpm check:colors && pnpm build"
   },
   "dependencies": {
     "@astrojs/react": "^7",

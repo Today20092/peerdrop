@@ -1,0 +1,26 @@
+#!/usr/bin/env sh
+set -eu
+
+root="$(git rev-parse --show-toplevel)"
+cd "$root"
+
+if command -v python3 >/dev/null 2>&1; then
+  py="python3"
+elif command -v python >/dev/null 2>&1; then
+  py="python"
+else
+  echo "FAIL pre-commit: python3 (or python) is required to run scripts/check_secrets.py." >&2
+  exit 1
+fi
+
+if ! "$py" scripts/check_secrets.py --staged; then
+  echo "Commit blocked: remove the secret or sensitive file from staged changes and try again." >&2
+  exit 1
+fi
+
+markers="$(git grep --cached -I -nE '^(<{7}|>{7}) ' || true)"
+if [ -n "$markers" ]; then
+  printf 'FAIL pre-commit: merge conflict markers found in staged files:\n%s\n' "$markers" >&2
+  echo "Resolve the conflict markers, re-stage the affected files, and commit again." >&2
+  exit 1
+fi
