@@ -254,7 +254,12 @@ def run_changed(args) -> int:
                     touched_crates.append(crate)
 
     web_touched = any(f.startswith(("crates/peerdrop-web/", "interop/web/", "interop/python/browser/")) for f in files)
-    site_touched = any(f.startswith("site/") for f in files)
+    site_touched = any(
+        f.startswith(("site/", "docs/", "brand/", "skills/", "crates/peerdrop-cli/skill/"))
+        or f == "SECURITY.md"
+        or (f.startswith("crates/") and f.endswith("/README.md") and f.count("/") == 2)
+        for f in files
+    )
 
     areas = ["secrets", "conflicts"]
     if py_touched:
@@ -296,7 +301,7 @@ def run_changed(args) -> int:
             print(f"{'SKIP' if right else 'FAIL'} {web_skip}", flush=True)
             skipped.append(web_skip)
 
-    if site_touched:
+    if site_touched and not args.no_site:
         right, site_skip = site()
         ok &= right
         if site_skip:
@@ -381,6 +386,9 @@ def main():
     parser.add_argument("--force", action="store_true", help="check even if these files passed before")
     parser.add_argument("--real-timeouts", action="store_true", help="wait out the full 60 s deadline, as CI does")
     parser.add_argument("--no-live", action="store_true", help="skip the live exchange, which needs a LAN address")
+    parser.add_argument(
+        "--no-site", action="store_true", help="skip the Astro website check (covered by its own CI job)"
+    )
     args = parser.parse_args()
 
     # Windows gives a redirected stdout the ANSI code page, which cannot print most failure logs.
@@ -407,11 +415,12 @@ def main():
         ok &= rust(args)
         ok &= python.result()
     skipped: list[str] = []
-    right, site_skip = site()
-    ok &= right
-    if site_skip:
-        print(f"{'SKIP' if right else 'FAIL'} {site_skip}", flush=True)
-        skipped.append(site_skip)
+    if not args.no_site:
+        right, site_skip = site()
+        ok &= right
+        if site_skip:
+            print(f"{'SKIP' if right else 'FAIL'} {site_skip}", flush=True)
+            skipped.append(site_skip)
     # Browsers and their deadlines get the computer for themselves.
     right, web_skip = web()
     ok &= right
@@ -426,6 +435,7 @@ def main():
         and clean
         and not skipped
         and not args.no_live
+        and not args.no_site
         and (tree, "") == (git("rev-parse", "HEAD^{tree}"), git("status", "--porcelain"))
     ):
         with passed.open("a") as file:

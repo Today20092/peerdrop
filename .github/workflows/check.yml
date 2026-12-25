@@ -1,9 +1,16 @@
 name: check
 
+# Required status check on main: `ci-ok`.
+# PRs run fast path-filtered checks (secrets + Linux check + site + protocol compatibility when touched).
+# Windows/macOS cross-OS checks run on push to main, nightly, or when a PR carries the `full-ci` label.
 on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "17 7 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -13,12 +20,77 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.summary.outputs.code }}
+      protocol: ${{ steps.summary.outputs.protocol }}
+      site: ${{ steps.summary.outputs.site }}
+    steps:
+      - if: github.event_name == 'push'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: filter
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            code:
+              - '**'
+              - '!site/**'
+              - '!brand/**'
+            protocol:
+              - 'crates/peerdrop/**'
+              - 'crates/peerdrop-web/**'
+              - 'interop/python/**'
+              - 'interop/web/**'
+              - 'docs/protocol/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+            site:
+              - 'site/**'
+              - 'docs/**'
+              - 'brand/**'
+              - 'skills/**'
+              - 'crates/*/README.md'
+              - 'crates/peerdrop-cli/skill/**'
+              - 'SECURITY.md'
+              - '.github/workflows/site.yml'
+              - '.github/workflows/check.yml'
+      - id: summary
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          FILTER_CODE: ${{ steps.filter.outputs.code }}
+          FILTER_PROTOCOL: ${{ steps.filter.outputs.protocol }}
+          FILTER_SITE: ${{ steps.filter.outputs.site }}
+        run: |
+          if [ "$EVENT_NAME" = "schedule" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "protocol=true" >> "$GITHUB_OUTPUT"
+            echo "site=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=${FILTER_CODE:-false}" >> "$GITHUB_OUTPUT"
+            echo "protocol=${FILTER_PROTOCOL:-false}" >> "$GITHUB_OUTPUT"
+            echo "site=${FILTER_SITE:-false}" >> "$GITHUB_OUTPUT"
+          fi
+
+  secrets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 scripts/check_secrets.py
+
+  check-linux:
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
     # Without a cache, the check alone took 41 minutes on Linux once the command had a relay in it.
     timeout-minutes: 75
     env:
@@ -34,14 +106,57 @@ jobs:
       - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: nextest
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
+      - run: uv run --frozen playwright install --with-deps chromium
+        working-directory: interop/python
+      - run: uv run --no-project python scripts/check.py --real-timeouts --no-site
+      - name: Check the registry packages outside the workspace
+        shell: bash
+        run: |
+          cargo package --locked -p peerdrop -p peerdrop-cli
+          root="$(cd "$RUNNER_TEMP" && pwd -P)/packaged"
+          mkdir -p "$root/crates" "$root/docs/protocol/fixtures"
+          cp docs/protocol/fixtures/{metadata,paths}-v2.json "$root/docs/protocol/fixtures/"
+          tar -xzf target/package/peerdrop-[0-9]*.crate -C "$root/crates"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cd "$root"/crates/peerdrop-[0-9]*/
+          test -f src/mdns/swarm/receiver.rs
+          if grep -q '^name = "swarm-discovery"' Cargo.lock; then
+            echo "The packaged crate resolved the unpatched transport"
+            exit 1
+          fi
+          cargo test --locked --lib mdns::swarm::receiver::tests::large_discovery_datagram_arrives_in_full -- --exact
+
+  check-cross-os:
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.code == 'true' &&
+      (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
       # The C code of the web page needs a clang that builds for wasm. Windows has one.
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
       - if: runner.os == 'macOS'
         run: brew list llvm >/dev/null 2>&1 || brew install llvm
       - run: uv run --frozen playwright install --with-deps chromium
         working-directory: interop/python
-      - run: uv run --no-project python scripts/check.py --real-timeouts
+      - run: uv run --no-project python scripts/check.py --real-timeouts --no-site
       - name: Check the registry packages outside the workspace
         shell: bash
         run: |
@@ -62,10 +177,39 @@ jobs:
           fi
           cargo test --locked --lib mdns::swarm::receiver::tests::large_discovery_datagram_arrives_in_full -- --exact
 
+  site:
+    needs: [changes]
+    if: needs.changes.outputs.site == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: site/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: site/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          PUBLIC_CF_BEACON_TOKEN: ${{ vars.CF_BEACON_TOKEN }}
+
   # What the change does to each peer's results, rule by rule, against the base revision (#56).
   # docs/protocol/compatibility/README.md says how to read it and how to run it yourself.
   compatibility:
-    if: github.event_name == 'pull_request'
+    needs: [changes]
+    if: >-
+      github.event_name == 'pull_request' &&
+      (needs.changes.outputs.protocol == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
@@ -108,3 +252,37 @@ jobs:
             ${{ runner.temp }}/base/*.json
             ${{ runner.temp }}/head/*.json
           if-no-files-found: ignore
+
+  ci-ok:
+    name: ci-ok
+    needs: [changes, secrets, check-linux, check-cross-os, site, compatibility]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify required checks
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          SECRETS: ${{ needs.secrets.result }}
+          CHECK_LINUX: ${{ needs.check-linux.result }}
+          CHECK_CROSS_OS: ${{ needs.check-cross-os.result }}
+          SITE: ${{ needs.site.result }}
+          COMPATIBILITY: ${{ needs.compatibility.result }}
+        run: |
+          set -eu
+          echo "changes=$CHANGES secrets=$SECRETS check-linux=$CHECK_LINUX check-cross-os=$CHECK_CROSS_OS site=$SITE compatibility=$COMPATIBILITY"
+          for req in CHANGES SECRETS; do
+            val="$(eval printf '%s' "\$$req")"
+            if [ "$val" != "success" ]; then
+              echo "FAIL: required job $req ended with $val"
+              exit 1
+            fi
+          done
+          for opt in CHECK_LINUX CHECK_CROSS_OS SITE COMPATIBILITY; do
+            val="$(eval printf '%s' "\$$opt")"
+            if [ "$val" != "success" ] && [ "$val" != "skipped" ]; then
+              echo "FAIL: job $opt ended with $val"
+              exit 1
+            fi
+          done
+          echo "ok: all triggered CI jobs passed"
