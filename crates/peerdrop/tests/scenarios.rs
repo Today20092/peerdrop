@@ -14,13 +14,13 @@ use std::time::Duration;
 use bao_tree::io::outboard::PreOrderMemOutboard;
 use bao_tree::io::sync::encode_ranges_validated;
 use bao_tree::{BlockSize, ChunkNum, ChunkRanges};
-use common::{Receiver, SOON, fetch, fetch_v2, node, on_the_lan, partials, profile, until};
+use common::{Receiver, SOON, fetch, fetch_v2, node, on_the_lan, partials, profile, routed, until};
 use data_encoding::HEXLOWER;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
-use peerdrop::v2::{Direction, PathKind, PauseReason, Proof};
+use peerdrop::v2::{Direction, PathKind, PauseReason, Proof, RoutePolicy};
 use peerdrop::wire::{DeclineReason, Profile, Status};
 use peerdrop::{
     Canceller, Error, FetchOptions, FolderOptions, Node, ReceiveReport, SendEnd, SendOptions,
@@ -315,6 +315,13 @@ struct Initiator {
     canceller: Canceller,
 }
 
+/// The script's own endpoint, on the local network only. Otherwise iroh offers
+/// the implementation this PC's VPN address too, and may move the connection
+/// there: for a script that says `local_only`, that is the last path lost (§5.2).
+async fn script_node() -> Node {
+    routed(None, RoutePolicy::LocalOnly).await
+}
+
 struct Script {
     v2: bool,
     at: String,
@@ -364,7 +371,7 @@ impl Script {
             }
             script.initiator = Some(Initiator {
                 node: node(None).await,
-                script: node(None).await,
+                script: script_node().await,
                 state: Arc::new(State::new(Memory::default())),
                 dir,
                 run: None,
@@ -708,7 +715,7 @@ impl Script {
     async fn connect(&mut self, on: &str) {
         let peer = on.chars().next().unwrap();
         if let Entry::Vacant(new) = self.peers.entry(peer) {
-            new.insert(node(None).await);
+            new.insert(script_node().await);
         }
         let link = on_the_lan(self.receiver().link(Mode::Push, None).await);
         let mut to = iroh::EndpointAddr::new(link.peer.parse().unwrap());

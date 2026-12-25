@@ -18,8 +18,10 @@ def test_v2_scenario(scenario, tmp_path):
 
 
 def play_v2(attempt):
-    # A reset can hide the application close on macOS (#89). Like kit.py,
+    # A reset can hide the application close (#89): up to noq-proto 1.7.0, one that comes
+    # while a connection drains replaces a close code that was not read yet. Like kit.py,
     # replay once with fresh endpoints and storage. A wrong code still fails.
+    # Drop this once iroh here has n0-computer/noq#924.
     try:
         attempt()
     except Unheard as error:
