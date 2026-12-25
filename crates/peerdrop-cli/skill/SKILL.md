@@ -73,7 +73,7 @@ Every transfer has an `id`. Continue with that ID to avoid a second copy. `check
 
 Transfers are remembered in `~/.peerdrop`, or the folder in `PEERDROP_HOME`: keep it the same from one command to the next.
 
-**To get help with a failure**, run `peerdrop doctor`, or the command again with `--trace-out trace.jsonl`. Both hold counts and fixed words, and no name, address, id, link or token, so you may show them to others. Everything else that `peerdrop` prints stays with the user.
+**To get help with a failure**, run `peerdrop doctor`, or the command again with `--trace-out trace.jsonl`. Both hold counts and fixed words, and no name, address, id, link or token, so you may show them to others. Everything else that `peerdrop` prints stays with the user. To turn a reproducible bug or slowdown into a PR (complete fix or finishable `repro-only` draft PR), follow `skills/contribute-peerdrop/SKILL.md` in the repository.
 
 Use `--no-labels` with v2 `send` or `fetch` to omit the optional app and device labels. The other peer still sees the peer ID and file names. Repeating the job keeps this choice.
 

@@ -398,6 +398,7 @@ mod tests {
     const TRIALS: &str = "docs/protocol/agent-trials.md";
     const CLI_SKILL: &str = "crates/peerdrop-cli/skill/SKILL.md";
     const BUILD_SKILL: &str = "skills/implement-peerdrop/SKILL.md";
+    const CONTRIBUTE_SKILL: &str = "skills/contribute-peerdrop/SKILL.md";
     const AGENTS: &str = "AGENTS.md";
     const LLMS: &str = "llms.txt";
 
@@ -409,6 +410,7 @@ mod tests {
             (CLI_SKILL, 20),
             (GUIDE, 20),
             (BUILD_SKILL, 3),
+            (CONTRIBUTE_SKILL, 1),
             (LLMS, 1),
             (TRIALS, 0),
             (AGENTS, 0),
@@ -478,7 +480,7 @@ mod tests {
             }
         }
         assert!(page(AGENTS).len() <= 32 * 1024);
-        for skill in [CLI_SKILL, BUILD_SKILL] {
+        for skill in [CLI_SKILL, BUILD_SKILL, CONTRIBUTE_SKILL] {
             let text = page(skill);
             assert!(text.lines().count() < 500);
             // A name and a description that agents can load.

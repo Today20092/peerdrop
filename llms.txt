@@ -25,6 +25,7 @@ Take the one line that fits your job. Links that carry a token are secrets: pass
 
 ## Optional
 
+- [Contribute a fix or `repro-only` PR](CONTRIBUTING.md): step-by-step [contributor skill](skills/contribute-peerdrop/SKILL.md), [verification map](docs/agents/VERIFICATION.md), and [glossary](GLOSSARY.md)
 - [Rules by role](docs/protocol/conformance/rules-v2.md): what each kind of peer must do
 - [Compatibility reports](docs/protocol/compatibility/README.md): what each peer of this repository passes, and what it does not show
 - [Versions](docs/versioning.md), [extensions](docs/extensions.md) (draft RFCs in `docs/protocol/extensions/`), [bug reports](docs/report-a-bug.md) and [security](SECURITY.md): what may change, and how to propose or report

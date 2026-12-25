@@ -106,6 +106,8 @@ A change to the wire format needs the rule, language-neutral fixtures and observ
 
 | You want to | Read |
 | --- | --- |
+| Contribute a fix, benchmark, or finishable `repro-only` draft PR | [Contributing guide](CONTRIBUTING.md) and [contributor skill](skills/contribute-peerdrop/SKILL.md) |
+| Find the exact proof command for a change | [Verification map](docs/agents/VERIFICATION.md) |
 | Report a bug without giving away names or secrets | [Report a bug](docs/report-a-bug.md) |
 | Report a security problem in private | [Security](SECURITY.md) |
 | Know what may change, and when | [Versions and compatibility](docs/versioning.md) |

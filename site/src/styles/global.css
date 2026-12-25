@@ -39,6 +39,11 @@
   --color-term-border: var(--term-border);
   --color-term-command: var(--term-command);
   --color-term-ok: var(--term-ok);
+  --color-photo-sky: var(--photo-sky);
+  --color-photo-sun: var(--photo-sun);
+  --color-photo-hill: var(--photo-hill);
+  --color-badge-success: var(--badge-success);
+  --color-badge-check: var(--badge-check);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -84,6 +89,13 @@
   --term-border: #1e2638;
   --term-command: #8fb2ff;
   --term-ok: #7ee2a8;
+
+  /* Photo thumbnail and arrival badges keep fixed contrast in both themes. */
+  --photo-sky: #7fa8ff;
+  --photo-sun: #ffffff;
+  --photo-hill: #1a3db0;
+  --badge-success: #15723a;
+  --badge-check: #ffffff;
 }
 
 .dark {
