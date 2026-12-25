@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-19",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "PeerDrop has a website",
+      "detail": "What it does, what it does not do, measured speeds with their sources, and all the documentation. Every page also comes as Markdown for agents.",
+      "href": "/docs"
+    }
+  ]
+}

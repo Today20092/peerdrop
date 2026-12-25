@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-15",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Version 2 of the protocol, as a draft",
+      "detail": "The library, the command, a Python peer and a web page all speak it. Version 1 is frozen and keeps working.",
+      "href": "/docs/spec"
+    },
+    {
+      "kind": "new",
+      "title": "A cut transfer carries on",
+      "detail": "After a crash, a restart or a change of network, only the missing or damaged parts cross again.",
+      "href": "/features#verified-ranges"
+    },
+    {
+      "kind": "new",
+      "title": "Links that allow one thing",
+      "detail": "A link lets someone send into one folder, or fetch one share. Limit it by device, time, uses and size, or take it back.",
+      "href": "/features#limited-access-links"
+    }
+  ]
+}

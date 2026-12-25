@@ -1,0 +1,343 @@
+---
+// The updates in one picture, from the drop in the name. Each day is a ripple
+// with one ring for each change, the oldest far away and the newest in front.
+// What is not built yet still hangs in the air.
+import Drop from "@/components/updates/drop.astro"
+import Rings, { ringsRadius } from "@/components/updates/rings.astro"
+import { groups } from "@/data/status"
+import { longDate, updates } from "@/data/updates"
+
+// shortcut: the water holds the last 12 days, the list below holds them all.
+const days = updates.slice(0, 12).reverse()
+const ripples = days.map((day, i) => {
+  const near = days.length > 1 ? i / (days.length - 1) : 1
+  const depth = near ** 1.15
+  return {
+    ...day,
+    x: 50 + 23 * Math.sin(near * 6.9),
+    y: 12 + 58 * depth,
+    scale: 0.25 + 0.75 * depth,
+    newest: i === days.length - 1,
+  }
+})
+const open = groups.flatMap((g) => g.open)
+const air = [
+  {
+    state: "next",
+    label: "before version 2.0",
+    items: open.filter((o) => o.blocks),
+  },
+  { state: "later", label: "later", items: open.filter((o) => !o.blocks) },
+] as const
+const lift = [2.5, 0.5, 3.5, 1.5]
+---
+
+<section class="scene dark bg-term text-foreground">
+  <canvas aria-hidden="true"></canvas>
+  <div class="relative mx-auto grid max-w-7xl gap-x-16 gap-y-6 px-4 pt-10 sm:px-6 sm:pt-14 lg:grid-cols-2">
+    <div class="flex flex-col gap-4">
+      <h1 class="text-4xl leading-[1.1] font-semibold sm:text-5xl">
+        What's new in PeerDrop
+      </h1>
+      <p class="max-w-md text-lg leading-8">
+        Each ripple is a day and each ring is a change. The drops in the air are
+        still to come.
+      </p>
+    </div>
+    <div class="flex items-end gap-8 sm:gap-16 lg:justify-end">
+      {air
+        .filter((a) => a.items.length > 0)
+        .map((a) => (
+          <a
+            href="#next"
+            class="group flex flex-col gap-3 rounded-md text-sm leading-6"
+          >
+            <span class="flex items-end gap-2.5 text-sky sm:gap-5">
+              {a.items.map((_, i) => (
+                <span
+                  class="hanging"
+                  data-state={a.state}
+                  style={`--lift:${lift[i % lift.length]}rem`}
+                >
+                  <Drop state={a.state} class="w-6 sm:w-8" />
+                </span>
+              ))}
+            </span>
+            <span class="underline-offset-4 group-hover:underline">
+              {a.items.length} {a.label}
+            </span>
+          </a>
+        ))}
+    </div>
+  </div>
+
+  <nav aria-label="Updates by day" class="water">
+    <ul>
+      {ripples.map((r, i) => (
+        <li
+          class:list={["ripple", r.newest && "newest"]}
+          data-rings={r.notes.length}
+          style={`left:${r.x.toFixed(1)}%;top:${r.y.toFixed(1)}%;--scale:${r.scale.toFixed(3)};--radius-in-rings:${ringsRadius(r.notes.length)};--order:${i}`}
+        >
+          <Rings count={r.notes.length} class="rings" />
+          {r.newest && (
+            <span class="falling text-primary">
+              <Drop class="w-full" />
+              <Drop class="reflection" />
+            </span>
+          )}
+          <a href={`#${r.date}`}>
+            <time datetime={r.date}>
+              {longDate(r.date).replace(/ (\w{3})\w* \d+$/, " $1")}
+            </time>
+            <span class="sr-only">
+              , {r.notes.length} {r.notes.length === 1 ? "change" : "changes"}
+            </span>
+          </a>
+        </li>
+      ))}
+    </ul>
+  </nav>
+  <button
+    type="button"
+    data-motion
+    hidden
+    class="absolute right-4 bottom-4 min-h-8 rounded-md px-3 text-sm text-muted-foreground hover:text-foreground sm:right-6"
+  >
+    Pause the water
+  </button>
+</section>
+
+<script>
+  import { startWater } from "@/components/updates/water-scene"
+
+  for (const scene of document.querySelectorAll<HTMLElement>(".scene"))
+    startWater(scene)
+</script>
+
+<style>
+  .scene {
+    position: relative;
+    --unit: 3rem;
+    overflow: hidden;
+    background-image: linear-gradient(
+      transparent,
+      color-mix(in oklab, var(--sky) 14%, transparent)
+    );
+    @media (width >= 40rem) {
+      --unit: 5.5rem;
+    }
+  }
+  canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+  }
+  /* Drawn water takes the place of the flat picture. */
+  .scene[data-drawn] {
+    canvas {
+      opacity: 1;
+    }
+    .water,
+    .water::before,
+    .newest::before {
+      background: none;
+    }
+    .hanging,
+    .falling,
+    .ripple :global(.rings) {
+      visibility: hidden;
+    }
+  }
+  .scene :is(a, button):focus-visible {
+    outline: 2px solid var(--sky);
+    outline-offset: 4px;
+  }
+  .hanging {
+    position: relative;
+    margin-bottom: var(--lift);
+    &::before {
+      content: "";
+      position: absolute;
+      bottom: calc(100% + 4px);
+      left: 50%;
+      width: 1px;
+      height: 2rem;
+      background: linear-gradient(transparent, currentColor);
+      opacity: 0.45;
+      @media (width >= 64rem) {
+        height: 9rem;
+      }
+    }
+  }
+  .water {
+    position: relative;
+    height: 29rem;
+    margin-top: 1.5rem;
+    background:
+      radial-gradient(
+        60% 55% at 50% 0%,
+        color-mix(in oklab, var(--sky) 26%, transparent),
+        transparent
+      ),
+      linear-gradient(
+        color-mix(in oklab, var(--sky) 10%, var(--term)),
+        var(--term) 85%
+      );
+    /* The horizon. */
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto;
+      height: 1px;
+      background: linear-gradient(
+        90deg,
+        transparent,
+        var(--sky) 50%,
+        transparent
+      );
+    }
+    @media (width >= 40rem) {
+      height: 38rem;
+      margin-top: 2.5rem;
+    }
+  }
+  .water ul {
+    position: relative;
+    height: 100%;
+    max-width: 80rem;
+    margin-inline: auto;
+  }
+  .ripple {
+    position: absolute;
+    color: var(--sky);
+  }
+  /* :global, because the rings and the drop are components of their own. */
+  .ripple :global(.rings) {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: calc(var(--radius-in-rings) * 2 * var(--unit) * var(--scale));
+    translate: -50% -50%;
+    pointer-events: none;
+    stroke-width: calc(1px + 1px * var(--scale));
+  }
+  .ripple :global(.ring) {
+    transform-box: view-box;
+    transform-origin: 0 0;
+  }
+  .ripple a {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    min-width: 3.25rem;
+    min-height: 1.5rem;
+    translate: -50% -50%;
+    border-radius: var(--radius-sm);
+    color: var(--foreground);
+    font-size: calc(0.75rem + 0.25rem * var(--scale));
+    white-space: nowrap;
+    text-shadow:
+      0 0 6px var(--term),
+      0 0 2px var(--term);
+    &:hover {
+      text-decoration: underline;
+      text-underline-offset: 4px;
+    }
+  }
+  /* A calm, dark patch keeps a date readable when a bright wave passes. */
+  .scene[data-drawn] .ripple a::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: -0.1rem -0.35rem;
+    border-radius: 50%;
+    background: var(--term);
+    opacity: 0.72;
+    filter: blur(7px);
+  }
+  .newest a {
+    margin-top: 3.25rem;
+    font-size: 1.125rem;
+    font-weight: 600;
+  }
+  .newest::before {
+    content: "";
+    position: absolute;
+    width: calc(var(--unit) * 7);
+    aspect-ratio: 1 / 0.3;
+    translate: -50% -50%;
+    background: radial-gradient(
+      closest-side,
+      color-mix(in oklab, var(--primary) 45%, transparent),
+      transparent
+    );
+  }
+  .falling {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    width: 2.5rem;
+    margin-left: -1.25rem;
+    @media (width >= 40rem) {
+      width: 3.5rem;
+      margin-left: -1.75rem;
+    }
+  }
+  .falling :global(.reflection) {
+    position: absolute;
+    top: 100%;
+    width: 100%;
+    scale: 1 -0.45;
+    transform-origin: 50% 31%;
+    opacity: 0.25;
+  }
+
+  /* The one moving moment of the site: the days open towards the reader, then
+     the newest drop lands. It plays once, in under five seconds. */
+  @media (prefers-reduced-motion: no-preference) {
+    .ripple :global(.ring) {
+      --open: open 1.4s cubic-bezier(0.16, 1, 0.3, 1)
+        calc(var(--order) * 110ms + var(--i) * 90ms) backwards;
+      animation: var(--open);
+    }
+    .newest :global(.ring) {
+      --open: open 1.8s cubic-bezier(0.16, 1, 0.3, 1)
+        calc(1.95s + var(--i) * 180ms) backwards;
+    }
+    .falling {
+      animation: fall 0.75s cubic-bezier(0.55, 0, 1, 0.45) 1.2s backwards;
+    }
+    .falling :global(.reflection) {
+      animation: appear 0.6s 1.95s backwards;
+    }
+    .ripple:has(a:is(:hover, :focus-visible)) :global(.ring) {
+      animation:
+        var(--open),
+        again 0.9s cubic-bezier(0.16, 1, 0.3, 1) calc(var(--i) * 70ms);
+    }
+  }
+  @keyframes open {
+    from {
+      transform: scale(0.05);
+      opacity: 0;
+    }
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
+  }
+  @keyframes again {
+    from {
+      transform: scale(0.35);
+    }
+  }
+  @keyframes fall {
+    from {
+      transform: translateY(-38rem);
+    }
+  }
+</style>

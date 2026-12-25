@@ -25,6 +25,7 @@ pnpm check      # types, format, lint and build
 | Change a code example on /build | `src/examples/`. The page shows these files, so run them against a real `peerdrop` first |
 | Change a measured number | `src/data/facts.ts`, only after its source in `docs/benchmarks/` changes |
 | Change a feature or its state | `src/data/capabilities.ts` |
+| Tell users about a change | A new file in `src/data/updates/`, see [What's new](#whats-new) |
 | Change the status page | `src/data/status.ts`, with `docs/roadmap.md` |
 | Publish another repository document under /docs | `src/data/docs.ts` |
 | Change colours, type or spacing | `src/styles/global.css` |
@@ -37,6 +38,32 @@ pnpm check      # types, format, lint and build
 - **Every page has a Markdown twin** for agents (`/features.md`, `/docs/spec.md`), and `/llms.txt` routes to them. A request with `Accept: text/markdown` gets it at the address of the page (`worker/index.js`). A new page adds its twin in `src/lib/page-markdown.ts`.
 - **Brand files come from `brand/`.** `scripts/sync-brand.mjs` copies them into `public/brand/` before each build; don't edit the copies.
 - **React only where something moves.** Search, the theme switch and the phone menu are islands. Everything else renders to static HTML. In `.astro` files, a link that looks like a button is an `<a>` with `buttonVariants`, not `<Button render>`.
+
+## What's new
+
+A pull request that a user can notice adds `src/data/updates/<its number>.json`. The number exists once the draft pull request is open.
+
+```json
+{
+  "date": "2026-12-25",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Know when nobody answered",
+      "detail": "If nobody answers your offer in 10 minutes, you now hear exactly that.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}
+```
+
+- `date` is the day you expect to merge. `kind` is `new`, `improved`, `faster` or `fixed`. `href` is optional: where to read how to use it.
+- Write for somebody who has never seen the code. The title says what they can do now, or what works now. One change is one note, even when it took five pull requests.
+- Say where it works if it is not everywhere, and when it is an experiment or off by default.
+- `faster` needs a measurement. Name the machine.
+- Tests, refactors, CI and documents about them get no note.
+
+`src/lib/updates.ts` owns the format, and a broken or repeated note stops the build. The page, its Markdown twin and the picture come from these files. The drops in the air come from the open items in `src/data/status.ts`. `src/components/updates/water-scene.ts` draws the water with WebGL 2; without it, the flat picture in `water.astro` stays. Merging deploys the site, which publishes the note.
 
 ## Design rules
 
@@ -55,6 +82,7 @@ One look for each job, so that a reader learns it once.
 | /agents | The flow from a command to the next step |
 | /security | "No outside security review yet" |
 | /status | The list of what is left before 2.0 |
+| /whats-new | The newest ripple, in the picture of the water |
 | /docs | The three steps of the quick start |
 
 | Part | Rule |
@@ -69,7 +97,7 @@ One look for each job, so that a reader learns it once.
 | Icon | It names a kind of program to choose, or a state (tick, dashed ring, question mark, triangle). It never decorates a heading, and a state always has words beside it |
 | Link | In a sentence: `text-link`, underlined. On its own line: `action-link`. Where a fact comes from: `source-link`. "→" stays on the site, "↗" leaves it, "↓" and "↑" move on this page |
 | Fold | `<details class="fold">` for detail that does not change the reader's decision. A limit or warning that does stays open |
-| Motion | None, apart from the colour change on hover |
+| Motion | None, apart from the colour change on hover. One exception: the water on /whats-new. It has a pause button, stops out of sight, and is a still picture with a reduced motion setting |
 
 In a picture, each program has its own PeerDrop block and lines run from block to block. Test readers took one joined bar for a server in the middle. To test a picture, hide the words around it and ask two people, or agents that have not seen the site, what it says.
 

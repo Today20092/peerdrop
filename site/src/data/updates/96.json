@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-17",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Apps built on the library find nearby devices",
+      "detail": "The fixes for local discovery now come with the library. Before, they worked only inside this repository."
+    }
+  ]
+}

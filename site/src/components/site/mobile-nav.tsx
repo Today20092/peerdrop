@@ -26,7 +26,7 @@ export function MobileNav({
           <Button
             variant="ghost"
             size="icon"
-            className="min-[1080px]:hidden"
+            className="min-[1180px]:hidden"
             aria-label="Open the menu"
           />
         }

@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-15",
+  "notes": [
+    {
+      "kind": "faster",
+      "title": "Folders of small files save faster",
+      "detail": "10,000 files of 1 KiB take about 25 seconds. It was about 30, on one Windows PC.",
+      "href": "/performance"
+    }
+  ]
+}
