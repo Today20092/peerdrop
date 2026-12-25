@@ -372,8 +372,12 @@ async fn live_receiver_handles_small_batch_fixture_cases() {
                 .collect();
             if !unseen.is_empty() && items_json.len() > 1 {
                 let inbox = receiver.home().join("inbox");
-                let what = format!("{name}: the batch leaves no partials");
-                until(&what, || partials(&inbox).is_empty()).await;
+                let saved = case["saved_hex"].as_object().unwrap().len();
+                let what = format!("{name}: the batch saves its items and leaves no partials");
+                until(&what, || {
+                    receiver.files().len() == saved && partials(&inbox).is_empty()
+                })
+                .await;
                 used_short_mode0 = true;
                 for i in unseen {
                     let id = i["id"].as_str().unwrap();
