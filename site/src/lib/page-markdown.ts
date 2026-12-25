@@ -3,6 +3,16 @@
  * data modules as the pages, so the two say the same thing.
  */
 import {
+  behind,
+  checkedOn,
+  columns,
+  kinds,
+  noRanking,
+  projects,
+  tables,
+  type Source,
+} from "../data/compare"
+import {
   baseline,
   core,
   does,
@@ -26,6 +36,9 @@ const table = (rows: Row[]) =>
         `| ${r.label} | ${r.value} | ${r.note} [Source](${r.source.href}) |`
     ),
   ].join("\n")
+
+const links = (sources: Source[]) =>
+  sources.map((s) => `[${s.label}](${s.href})`).join(", ")
 
 const install =
   "cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli"
@@ -100,26 +113,69 @@ ${quickStart}
 
   why: `# Why PeerDrop
 
-Apps can already show files well. What they lack is a common, safe way to move files between each other. PeerDrop is that layer: one open protocol any app can speak, so a file can go from an editor to a phone, or from a script to an agent, whatever each side runs.
+Many free tools move files well, each in its own way. PeerDrop is an open protocol that any of them could share, so a file can go from an editor to a phone, or from a script to an agent, whatever each side runs.
 
 ## The problem
 
-- Every file sharing app builds its own transfer, and none of them talk to each other.
-- To send to someone, they install your app, or you both upload to a server.
-- Agents need a command with stable output, honest results and secrets they never read.
+- Each app that builds its own transfer solves discovery, consent, resume and checks once more.
+- A file sent with one app usually needs that app, or its web page, at the other end.
+- Agents need stable output, honest results and secrets they never read.
+
+Some projects already share a protocol. [Compare PeerDrop with seven others](/compare.md), and see when to choose one of them instead.
 
 ## Principles
 
 - **A protocol, not a product.** Your app keeps its interface, users and name.
-- **Small enough to build quickly.** The baseline is one verified file with accept, decline and cancel. Everything else is negotiated.
-- **Written so a second team can build it.** The Python peer was written from the specification without the Rust code; a fresh agent built a third peer from the documents.
-- **Honest by default.** Only a checked and written file counts as saved. A missing feature never weakens a request.
-- **Nobody in the middle.** No account, no server of its own. A relay cannot read what it carries, and you can run your own.
+- **Small to start.** The baseline is one verified file with accept, decline and cancel. Peers agree on the rest.
+- **Written for a second team.** The Python peer was built from the specification, without reading the Rust code.
+- **Honest by default.** Only a checked and written file counts as saved. What is not reviewed or measured says so.
+- **Nobody in the middle.** No account. A relay cannot read what it carries, and you can run your own.
 - **Open for anyone.** MIT or Apache 2.0, specification also CC0.
 
 ## Origin
 
 PeerDrop came out of Waft, a file sharing app. Waft speaks version 1 today and moves to version 2 when it is released. You never need Waft to use PeerDrop.
+`,
+
+  compare: `# Compare PeerDrop with other projects
+
+Good tools already move files, each in its own way. LocalSend and Magic Wormhole already let different programs share one protocol. PeerDrop brings that idea to transfers that work across networks, ask first and resume.
+
+Checked on ${checkedOn}, in each project's own documents and code. "Not stated" means we did not find it there. It does not mean no.
+
+## When to choose which
+
+${projects
+  .map(
+    (p) =>
+      `- **[${p.name}](${p.href})** (${kinds[p.kind].title.toLowerCase()}): choose it if ${p.choose} ${p.licence}. ${p.release}. Sources: ${links(p.releaseSources)}`
+  )
+  .join("\n")}
+
+${tables
+  .map((t) =>
+    [
+      `## ${t.title}\n`,
+      `| Project | ${t.columns.map((c) => columns[c]).join(" | ")} |`,
+      `| --- |${" --- |".repeat(t.columns.length)}`,
+      ...projects.map(
+        (p) =>
+          `| ${p.name} | ${t.columns
+            .map((c) => {
+              const f = p.facts[c]
+              return `${f.answer}.${f.note ? ` ${f.note}` : ""} ${links(f.sources)}`
+            })
+            .join(" | ")} |`
+      ),
+    ].join("\n")
+  )
+  .join("\n\n")}
+
+## Where PeerDrop is behind
+
+${behind.map((b) => `- **${b.title}.** ${b.body} ${links(b.sources)}`).join("\n")}
+
+${noRanking}
 `,
 
   features: `# Features

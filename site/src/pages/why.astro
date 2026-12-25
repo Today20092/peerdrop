@@ -19,18 +19,18 @@ import Page from "@/layouts/page.astro"
 const problems = [
   {
     icon: AppWindow,
-    title: "Every app builds its own",
-    body: "Each file sharing app writes its own transfer: discovery, consent, resume, checks. Each one gets a few of these wrong.",
+    title: "Work done again and again",
+    body: "Each app that builds its own transfer solves discovery, consent, resume and checks once more.",
   },
   {
     icon: Download,
-    title: "The other person needs your app",
-    body: "To send from one app, the other person installs the same app, or you both upload to a server and wait. Nothing lets two different apps simply agree.",
+    title: "Both sides need the same tool",
+    body: "A file sent with one app usually needs that app, or its web page, at the other end.",
   },
   {
     icon: Bot,
-    title: "Agents need something they can trust",
-    body: "An agent that moves files needs a command with stable output, honest results and secrets it never has to read. Most tools were made for a person at a screen.",
+    title: "Agents need clear answers",
+    body: "A program that moves files needs stable output, honest results and secrets it never has to read.",
   },
 ]
 
@@ -38,32 +38,32 @@ const principles = [
   {
     icon: Network,
     title: "A protocol, not a product",
-    body: "PeerDrop is the rules on the wire, two implementations that follow them, and a kit that checks yours. Your app keeps its interface, its users and its name.",
+    body: "Your app keeps its interface, its users and its name.",
   },
   {
     icon: Hammer,
-    title: "Small enough to build in a day",
-    body: "The baseline is one verified file with accept, decline and cancel. Everything else is a capability that two peers agree on, so a small app can start small.",
+    title: "Small to start",
+    body: "The baseline is one verified file with accept, decline and cancel. Peers agree on the rest.",
   },
   {
     icon: FileText,
-    title: "Written so a second team can build it",
-    body: "The specification is complete on its own. The Python peer was written from it without reading the Rust code, and a fresh agent built a third peer from the documents.",
+    title: "Written for a second team",
+    body: "The Python peer was built from the specification, without reading the Rust code.",
   },
   {
     icon: ShieldCheck,
     title: "Honest by default",
-    body: "Only a checked and written file counts as saved. A missing feature never weakens a request. What is not reviewed or not measured says so.",
+    body: "Only a checked and written file counts as saved. What is not reviewed or measured says so.",
   },
   {
     icon: EyeOff,
     title: "Nobody in the middle",
-    body: "No account, no server of its own and no central list of users. A relay helps two peers find a path and cannot read what it carries, and you can run your own.",
+    body: "No account. A relay cannot read what it carries, and you can run your own.",
   },
   {
     icon: Scale,
     title: "Open for anyone",
-    body: "Code under MIT or Apache 2.0, the specification also under CC0. Use it, change it and ship it in a commercial app without asking.",
+    body: "Code under MIT or Apache 2.0, the specification also under CC0.",
   },
 ]
 ---
@@ -72,7 +72,7 @@ const principles = [
   title="Why PeerDrop"
   eyebrow="Why PeerDrop"
   heading="File sharing should be a layer, not a walled garden"
-  description="Apps can already show files beautifully. What they lack is a common, safe way to move them between each other. PeerDrop is that layer."
+  description="Many free tools move files well, each in its own way. PeerDrop is an open protocol that any of them could share."
   markdown="/why.md"
 >
   <section class="flex flex-col gap-10">
@@ -87,6 +87,18 @@ const principles = [
         </div>
       ))}
     </div>
+    <a
+      href="/compare"
+      class="flex flex-col gap-1 rounded-xl border-2 border-primary/40 bg-card p-6 hover:bg-accent"
+    >
+      <span class="text-lg font-semibold text-primary">
+        Compare PeerDrop with seven other projects →
+      </span>
+      <span class="leading-7 text-muted-foreground">
+        Some already share a protocol. See what each is best at, and when to
+        choose it instead.
+      </span>
+    </a>
   </section>
 
   <section class="flex flex-col gap-10">
