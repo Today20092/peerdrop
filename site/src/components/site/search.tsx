@@ -109,11 +109,10 @@ export function Search() {
         variant="outline"
         className="w-9 justify-center px-0 text-muted-foreground sm:w-56 sm:justify-between sm:px-2.5"
         onClick={() => setOpen(true)}
-        aria-label="Search the site"
       >
         <span className="flex items-center gap-2">
           <SearchIcon data-icon="inline-start" />
-          <span className="hidden sm:inline">Search docs</span>
+          <span className="sr-only sm:not-sr-only">Search docs</span>
         </span>
         <Kbd className="hidden sm:inline-flex">Ctrl K</Kbd>
       </Button>

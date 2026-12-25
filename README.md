@@ -100,4 +100,4 @@ PeerDrop was extracted from [Waft at 4cb9b155](https://github.com/Today20092/waf
 
 ## Licence
 
-Code is available under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). The v1 specification and conformance fixtures also offer CC0-1.0. The [patched swarm-discovery dependency](crates/peerdrop/src/mdns/swarm/WAFT.md) retains its Apache 2.0 licence.
+Code is available under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE). The specifications (versions 1 and 2) and the version 1 conformance fixtures also offer CC0-1.0. The [patched swarm-discovery dependency](crates/peerdrop/src/mdns/swarm/WAFT.md) retains its Apache 2.0 licence.

@@ -1,6 +1,12 @@
 ---
 // One command, one JSON reply, and what the agent does next.
-import { Bot, Braces, RefreshCw, SquareTerminal } from "lucide-react"
+import {
+  Bot,
+  Braces,
+  RefreshCw,
+  SquareTerminal,
+  TriangleAlert,
+} from "lucide-react"
 
 import IconTile from "@/components/site/icon-tile.astro"
 
@@ -38,15 +44,15 @@ const outcomes = [
       </li>
     ))}
   </ol>
-  <dl class="grid gap-3 sm:grid-cols-3">
+  <dl class="grid gap-x-10 sm:grid-cols-3">
     {outcomes.map((o) => (
-      <div
-        class:list={[
-          "flex flex-col gap-1 rounded-xl border p-4",
-          o.code === "confirm_copy" && "border-warning/50 bg-warning/5",
-        ]}
-      >
-        <dt class="font-mono text-sm font-semibold">{o.code}</dt>
+      <div class="flex flex-col gap-1 border-t py-3">
+        <dt class="flex items-center gap-2 font-mono text-sm font-semibold">
+          {o.code === "confirm_copy" && (
+            <TriangleAlert className="size-4 text-warning" aria-hidden="true" />
+          )}
+          {o.code}
+        </dt>
         <dd class="text-sm leading-6 text-muted-foreground">{o.body}</dd>
       </div>
     ))}

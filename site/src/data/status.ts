@@ -1,8 +1,8 @@
 /**
- * Where v2 stands. From docs/roadmap.md and the GitHub issue states on
- * 18 December 2026. Update with the roadmap.
+ * Where v2 stands, one line for each ticket on the map. From docs/roadmap.md and the GitHub issue states on
+ * 25 December 2026. Update with the roadmap.
  */
-export const asOf = "18 December 2026"
+export const asOf = "25 December 2026"
 
 export type Group = {
   name: string
@@ -31,16 +31,37 @@ export const groups: Group[] = [
       "Offline discovery on the local network",
       "Route policy enforced before dialling",
       "Private relays and address lookup",
-      "Spoken codes and pairing (off by default)",
+      "Spoken codes (off by default)",
+      "Pairing (off by default)",
       "Per-peer grants and quotas",
       "Persistent multi-transfer connections",
-      "Local-only guarantees on Linux, macOS and Windows",
+      "Local-only tests on Linux, macOS and Windows, with stated limits",
+      "Direct browser feasibility (tested, building it is deferred)",
+      "Signed list of volunteer relays (experiment, off by default)",
     ],
     open: [
       {
         title: "Discovery without a router",
         issue: 19,
-        note: "Wi-Fi Direct, BLE or Multipeer on phones. Post-v2.",
+        note: "Wi-Fi Direct, BLE or Multipeer on phones.",
+        blocks: false,
+      },
+      {
+        title: "Run a volunteer relay",
+        issue: 106,
+        note: "The peerdrop relay command is built. Its own Let's Encrypt certificate and the router port mapping are not yet shown to work.",
+        blocks: false,
+      },
+      {
+        title: "Use volunteer relays",
+        issue: 108,
+        note: "Built, off by default. A whole transfer between two networks through a listed relay is still to be shown.",
+        blocks: false,
+      },
+      {
+        title: "Measure volunteer relays",
+        issue: 109,
+        note: "Measured from hosted runners through one home. A second home and a page from an HTTPS site are missing.",
         blocks: false,
       },
     ],
@@ -76,14 +97,18 @@ export const groups: Group[] = [
     name: "Performance",
     issue: 5,
     done: [
-      "Compression, reuse and scheduling experiments",
-      "QUIC flow control under delay and loss",
+      "Shared disk syncs for small files, and batching (off by default)",
+      "Scheduling and rate limits",
+      "Compression (off by default)",
+      "Reuse of earlier content (off by default)",
+      "Cold and warm time to first byte",
+      "Speed check on every pull request",
     ],
     open: [
       {
         title: "Real-network measurements",
         issue: 34,
-        note: "LAN, WAN, lossy and relay benchmarks on real hardware.",
+        note: "LAN, WAN, lossy and relay benchmarks on real hardware. First LAN, phone and relay results exist.",
         blocks: true,
       },
     ],
@@ -92,16 +117,16 @@ export const groups: Group[] = [
     name: "Developer adoption",
     issue: 6,
     done: [
-      "Skills and llms.txt",
-      "Command guide",
-      "Agent build trial",
-      "Bindings guide",
+      "Command, agent skills and safe diagnostics for v2",
+      "Install outside the repository",
+      "A peer built by a fresh agent",
+      "Extension process, security policy and compatibility reports",
     ],
     open: [
       {
         title: "Registry packages",
         issue: 41,
-        note: "crates.io and installers. Package jobs pass; needs human review.",
+        note: "Both crates package and verify together. Nothing is published yet; needs human review.",
         blocks: true,
       },
     ],

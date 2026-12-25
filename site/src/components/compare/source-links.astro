@@ -1,0 +1,20 @@
+---
+import type { Source } from "@/data/compare"
+
+interface Props {
+  sources: Source[]
+  /** The project, so that a link makes sense when read on its own. */
+  about: string
+}
+const { sources, about } = Astro.props
+---
+
+<span class="mt-1 flex flex-wrap gap-x-3">
+  {sources.map((s) => (
+    <a href={s.href} class="source-link">
+      <span class="sr-only">{about}: </span>
+      {s.label}
+      {s.href.startsWith("http") && <span aria-hidden="true">&nbsp;↗</span>}
+    </a>
+  ))}
+</span>

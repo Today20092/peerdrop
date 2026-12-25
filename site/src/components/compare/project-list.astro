@@ -1,0 +1,47 @@
+---
+// Below lg: one block for each project, with its facts folded. The tables show
+// the same facts from lg up, so search reads only the tables.
+import Fact from "@/components/compare/fact.astro"
+import SourceLinks from "@/components/compare/source-links.astro"
+import { columns, projects, slug, tables } from "@/data/compare"
+---
+
+<div class="flex flex-col lg:hidden" data-pagefind-ignore="all">
+  {projects.map((p) => (
+    <section id={slug(p)} class="flex flex-col gap-1 border-t py-5">
+      <h3 class="text-lg font-semibold">
+        <a
+          href={p.href}
+          class="text-primary underline-offset-4 hover:underline"
+        >
+          {p.name} {p.href.startsWith("http") ? "↗" : ""}
+        </a>
+      </h3>
+      <p class="leading-7">
+        <b class="font-medium">Choose it if</b> {p.choose}
+      </p>
+      <details class="fold">
+        <summary>Facts and sources</summary>
+        <dl class="flex flex-col gap-4 text-sm">
+          <div class="grid grid-cols-[6rem_1fr] gap-x-4">
+            <dt class="leading-5 text-muted-foreground">Licence and release</dt>
+            <dd>
+              {p.licence}. {p.release}.
+              <SourceLinks sources={p.releaseSources} about={p.name} />
+            </dd>
+          </div>
+          {tables
+            .flatMap((t) => t.columns)
+            .map((c) => (
+              <div class="grid grid-cols-[6rem_1fr] gap-x-4">
+                <dt class="leading-5 text-muted-foreground">{columns[c]}</dt>
+                <dd>
+                  <Fact fact={p.facts[c]} about={p.name} />
+                </dd>
+              </div>
+            ))}
+        </dl>
+      </details>
+    </section>
+  ))}
+</div>

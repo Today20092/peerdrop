@@ -1,83 +1,114 @@
 ---
-import {
-  AppWindow,
-  CheckIcon,
-  CloudOff,
-  FileCheck2,
-  Globe,
-  Link2,
-  MinusIcon,
-  PackageX,
-  RefreshCwOff,
-  RotateCcw,
-  Route,
-  Send,
-  ServerOff,
-  ShieldCheck,
-} from "lucide-react"
+// What stays yours, what PeerDrop does, and why it may not fit yet.
+import { MinusIcon, TriangleAlert } from "lucide-react"
 
-import IconTile from "@/components/site/icon-tile.astro"
+import SourceLinks from "@/components/compare/source-links.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
 import { does, doesNot } from "@/data/capabilities"
+import { behind } from "@/data/compare"
 
-// In the order of the lists in capabilities.ts.
-const doesIcons = [Send, ShieldCheck, FileCheck2, RotateCcw, Route, Link2]
-const doesNotIcons = [
-  RefreshCwOff,
-  CloudOff,
-  ServerOff,
-  AppWindow,
-  Globe,
-  PackageX,
+const layers = [
+  {
+    name: "Your app",
+    style: "border border-dashed border-muted-foreground",
+    items: [
+      "Interface and branding",
+      "Contacts and history",
+      "Which files, and when",
+    ],
+  },
+  {
+    name: "PeerDrop",
+    style: "bg-primary text-primary-foreground",
+    items: [
+      "Offers and consent",
+      "BLAKE3 checks and resume",
+      "Limited links and receipts",
+      "Route policy",
+    ],
+  },
+  {
+    name: "iroh",
+    style: "border bg-card",
+    items: ["Encrypted QUIC", "Hole punching", "Relays when needed"],
+  },
 ]
 ---
 
-<section class="mx-auto max-w-7xl px-4 py-20 sm:px-6 sm:py-24">
-  <SectionHeading
-    eyebrow="Scope"
-    title="What it does, and what it leaves to you"
-  >
-    A small protocol stays easy to implement and easy to trust.
-  </SectionHeading>
-  <div class="mt-12 grid gap-6 md:grid-cols-2">
-    <div class="rounded-xl border bg-card p-6 sm:p-8">
-      <h3 class="flex items-center gap-2 text-lg font-semibold">
-        <CheckIcon className="size-5 text-success" aria-hidden="true" />
-        PeerDrop does
-      </h3>
-      <ul class="mt-5 flex flex-col gap-4">
-        {does.map((d, i) => (
-          <li class="flex gap-3 leading-6">
-            <IconTile
-              icon={doesIcons[i] ?? CheckIcon}
-              tone="success"
-              size="sm"
-            />
-            {d}
-          </li>
-        ))}
-      </ul>
+<section class="border-y bg-muted/40">
+  <div class="mx-auto flex max-w-7xl flex-col gap-16 px-4 py-16 sm:px-6 sm:py-20">
+    <div class="grid items-center gap-8 lg:grid-cols-[1fr_1.15fr] lg:gap-16">
+      <SectionHeading title="Your app on top. PeerDrop does the transfer.">
+        Keep your own interface and features. PeerDrop handles the part every
+        file sharing app has to get right.
+      </SectionHeading>
+      <div class="flex flex-col gap-3">
+        <ol
+          class="flex flex-col gap-1.5"
+          aria-label="Three layers: your app on top of PeerDrop, on top of iroh"
+        >
+          {layers.map((l) => (
+            <li
+              class:list={[
+                "grid gap-x-4 gap-y-1 rounded-lg px-5 py-4 sm:grid-cols-[6.5rem_1fr] sm:items-baseline",
+                l.style,
+              ]}
+            >
+              <span class="font-semibold">{l.name}</span>
+              <span class="text-sm leading-6">{l.items.join(" · ")}</span>
+            </li>
+          ))}
+        </ol>
+        <details class="fold">
+          <summary>Everything PeerDrop does</summary>
+          <ul class="flex list-disc flex-col gap-1.5 pl-5 leading-7 text-muted-foreground">
+            {does.map((d) => (
+              <li>{d}</li>
+            ))}
+          </ul>
+        </details>
+      </div>
     </div>
-    <div class="rounded-xl border border-dashed p-6 sm:p-8">
-      <h3 class="flex items-center gap-2 text-lg font-semibold">
-        <MinusIcon
-          className="size-5 text-muted-foreground"
-          aria-hidden="true"
-        />
-        PeerDrop does not
-      </h3>
-      <ul class="mt-5 flex flex-col gap-4">
-        {doesNot.map((d, i) => (
-          <li class="flex gap-3 leading-6 text-muted-foreground">
-            <IconTile
-              icon={doesNotIcons[i] ?? MinusIcon}
-              tone="muted"
-              size="sm"
-            />
-            {d}
-          </li>
-        ))}
-      </ul>
+
+    <div class="flex flex-col gap-8">
+      <SectionHeading title="When it does not fit yet" />
+      <div class="grid gap-10 lg:grid-cols-2 lg:gap-16">
+        <div class="flex flex-col gap-5">
+          <h3 class="text-lg font-semibold">It is not finished</h3>
+          <ul class="flex flex-col gap-4">
+            {behind.slice(0, 3).map((b) => (
+              <li class="flex gap-3">
+                <TriangleAlert
+                  className="mt-1 size-5 shrink-0 text-warning"
+                  aria-hidden="true"
+                />
+                <span>
+                  <b class="font-semibold">{b.title}.</b>{" "}
+                  <span class="leading-7 text-muted-foreground">{b.body}</span>
+                  <SourceLinks sources={b.sources} about={b.title} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div class="flex flex-col gap-5">
+          <h3 class="text-lg font-semibold">PeerDrop does not</h3>
+          <ul class="flex flex-col gap-3">
+            {doesNot.map((d) => (
+              <li class="flex gap-3 leading-7">
+                <MinusIcon
+                  className="mt-1 size-5 shrink-0 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                {d}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+      <a href="/compare" class="action-link">
+        See seven other projects, and when to choose them →
+      </a>
     </div>
   </div>
 </section>

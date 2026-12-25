@@ -26,7 +26,7 @@ export function MobileNav({
           <Button
             variant="ghost"
             size="icon"
-            className="md:hidden"
+            className="min-[1080px]:hidden"
             aria-label="Open the menu"
           />
         }
@@ -41,6 +41,7 @@ export function MobileNav({
           {[
             { label: "Home", href: "/" },
             ...items,
+            { label: "Compare", href: "/compare" },
             { label: "Security", href: "/security" },
           ].map((item) => (
             <a

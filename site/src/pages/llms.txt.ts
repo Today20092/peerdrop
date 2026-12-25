@@ -24,6 +24,7 @@ ${line("commands")}
 
 ## Build it into an app
 
+- [Choose your route](/build.md): start here. What to use for a script, Rust, a web page, Android, iOS, C or your own peer, with Node, Python and Rust examples
 ${line("implement")}
 ${line("rust")}
 ${line("other-languages")}
@@ -33,6 +34,7 @@ ${line("verification-kit")}
 ## About the project
 
 - [Overview](/index.md): what it does and does not do, how it works, quick start
+- [Compare](/compare.md): LocalSend, Magic Wormhole, croc, DashBeam, PairDrop, iroh-blobs and Pear, with sources, and when to choose each
 - [Features](/features.md): guarantees, the baseline, seven capabilities and experiments
 - [Performance](/performance.md): measured numbers with their sources
 - [Security](/security.md): what is protected and what is not reviewed

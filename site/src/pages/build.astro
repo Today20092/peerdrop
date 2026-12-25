@@ -1,0 +1,170 @@
+---
+import type { ComponentProps } from "astro/types"
+import { TriangleAlert } from "lucide-react"
+
+import Code from "@/components/build/code.astro"
+import RouteSection from "@/components/build/route.astro"
+import RouteList from "@/components/build/route-list.astro"
+import AgentPrompt from "@/components/site/agent-prompt.astro"
+import Terminal from "@/components/site/terminal.astro"
+import {
+  install,
+  jobNotes,
+  routes,
+  rustDependency,
+  unpublished,
+} from "@/data/build"
+import sendJs from "@/examples/send.mjs?raw"
+import sendPy from "@/examples/send.py?raw"
+import sendRs from "@/examples/send.rs?raw"
+import Page from "@/layouts/page.astro"
+
+const examples = [
+  { name: "Node", file: "send.mjs", lang: "js", code: sendJs },
+  { name: "Python", file: "send.py", lang: "python", code: sendPy },
+] as const
+/** What a person runs or adds first, for the routes that start with code. */
+const first: Record<string, ComponentProps<typeof Code>> = {
+  command: {
+    lang: "sh",
+    title: "install",
+    code: install,
+  },
+  rust: { lang: "toml", title: "Cargo.toml", code: rustDependency },
+}
+const recovery = [
+  { code: "check", body: "Ask the receiver what happened. Sends no files." },
+  { code: "retry", body: "Go on with the same id." },
+  { code: "confirm_copy", body: "Stop. Ask the user first." },
+  { code: "no recovery field", body: "Finished, or read reason." },
+]
+---
+
+<Page
+  title="Build with PeerDrop"
+  heading="Put PeerDrop in your app"
+  description="Pick what you are building. If your app can start a program, take the command: it is the least work."
+  markdown="/build.md"
+>
+  <section id="routes" class="flex flex-col gap-6">
+    <h2 class="sr-only">What are you building?</h2>
+    <RouteList />
+    <p class="flex max-w-4xl items-start gap-3 text-sm leading-6">
+      <TriangleAlert
+        className="mt-0.5 size-5 shrink-0 text-warning"
+        strokeWidth={1.75}
+        aria-hidden="true"
+      />
+      {unpublished}
+    </p>
+    <AgentPrompt intro="Not sure which route? The agent picks one with you, and asks before it writes code." />
+  </section>
+
+  {routes.map((route) => (
+    <RouteSection route={route} first={first[route.id]}>
+      {route.id === "command" && (
+        <>
+          <div class="flex flex-col gap-3">
+            <h3 class="text-lg font-semibold">Send, and act on the reply</h3>
+            <p class="leading-7 text-muted-foreground">
+              If a reply has a <code class="font-mono text-sm">recovery</code>{" "}
+              field, it says what to do next.
+            </p>
+            <dl class="grid gap-x-8 sm:grid-cols-2">
+              {recovery.map((r) => (
+                <div class="flex flex-col gap-0.5 border-t py-3">
+                  <dt class="flex items-center gap-2 font-mono text-sm font-semibold">
+                    {r.code === "confirm_copy" && (
+                      <TriangleAlert
+                        className="size-4 text-warning"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {r.code}
+                  </dt>
+                  <dd class="text-sm leading-6 text-muted-foreground">
+                    {r.body}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+            {examples.map((e) => (
+              <details name="example" class="fold">
+                <summary>The whole example in {e.name}</summary>
+                <Code lang={e.lang} title={e.file} code={e.code} />
+              </details>
+            ))}
+            <details class="fold">
+              <summary>Before you run it every night</summary>
+              <dl class="flex flex-col gap-4">
+                {jobNotes.map((n) => (
+                  <div>
+                    <dt class="font-semibold">{n.title}</dt>
+                    <dd class="leading-7 text-muted-foreground">
+                      {n.body
+                        .split("`")
+                        .map((part, i) =>
+                          i % 2 ? (
+                            <code class="font-mono text-sm text-foreground">
+                              {part}
+                            </code>
+                          ) : (
+                            part
+                          )
+                        )}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
+          </div>
+          <div class="flex flex-col gap-3">
+            <h3 class="text-lg font-semibold">Receive</h3>
+            <p class="leading-7 text-muted-foreground">
+              Keep <code class="font-mono text-sm">serve</code> running, also
+              while the sender runs, and read its output line by line. Each line
+              is one JSON event. The link file is a password: hand it over
+              privately.
+            </p>
+            <Terminal
+              title="receiver"
+              lines={[
+                [
+                  ["prompt", "$ "],
+                  ["cmd", "peerdrop serve"],
+                ],
+                [["dim", '{"event":"ready", …}']],
+                [
+                  ["dim", '{"event":"received", '],
+                  ["ok", '"state":"arrived"'],
+                  ["dim", ', "saved":[…], …}'],
+                ],
+                [""],
+                [["dim", "# In another terminal: allow one folder, for a day"]],
+                [
+                  ["prompt", "$ "],
+                  ["cmd", "peerdrop token create"],
+                  " --into ./inbox --expires 24h \\",
+                ],
+                ["    --link-file inbox.secret"],
+              ]}
+            />
+          </div>
+        </>
+      )}
+      {route.id === "rust" && (
+        <details class="fold">
+          <summary>Send a file from Rust</summary>
+          <Code lang="rust" title="src/main.rs" code={sendRs} />
+        </details>
+      )}
+      {route.id === "peer" && (
+        <Code
+          lang="sh"
+          title="check your peer, from the root of the PeerDrop repository"
+          code="uv run --project interop/python python interop/python/kit.py --role minimal-receiver -- YOUR_ADAPTER"
+        />
+      )}
+    </RouteSection>
+  ))}
+</Page>
