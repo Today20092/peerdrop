@@ -90,8 +90,6 @@ def test_rust_targeted_keeps_busy_deadline_for_core_not_cli_only(monkeypatch):
 
 
 def test_changed_maps_protocol_docs_cli_docs_and_core_dependents(monkeypatch):
-    seen = {}
-
     def stub_run(files, *, lint_only=False):
         ran = []
         rust_crates = []
@@ -117,12 +115,18 @@ def test_changed_maps_protocol_docs_cli_docs_and_core_dependents(monkeypatch):
     ran, crates = stub_run(["AGENTS.md"])
     assert "rust" in ran and crates == [["peerdrop-cli"]]
 
-    # Core crate changes check the whole workspace (including CLI and web dependents).
+    # Core crate and clippy config changes check the whole workspace.
     ran, crates = stub_run(["crates/peerdrop/src/lib.rs"])
     assert crates == [[]]
+    ran, crates = stub_run(["clippy.toml"])
+    assert "rust" in ran and crates == [[]]
+
+    # Script and web asset edits run Python tests (test_perf.py, test_check.py, test_web_page.py).
+    ran, _ = stub_run(["scripts/perf.py"])
+    assert "python tests" in ran
+    ran, _ = stub_run(["interop/web/receive.html"])
+    assert "python tests" in ran
 
     # --lint-only skips tests (so pre-push allows repro-only draft PRs).
     ran, crates = stub_run(["interop/python/tests/test_x.py"], lint_only=True)
     assert "python format" in ran and "python tests" not in ran
-    seen["done"] = True
-    assert seen["done"]

@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: full-ci-${{ github.ref }}
+  group: full-ci-${{ github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
 jobs:

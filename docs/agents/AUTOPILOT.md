@@ -44,9 +44,9 @@ Never pass real credentials, `pdt_...` tokens, `~/.peerdrop`, Cloudflare tokens,
 Check out the PR head into an isolated worktree (never into the main checkout), verify it still matches `HEAD_OID` (so a force-push after review cannot sneak in unreviewed commits), and disable repo-relative git hooks so the fork's `.githooks/*` can never execute:
 
 ```sh
-git -c core.hooksPath=/dev/null fetch origin pull/<number>/head:pr-<number>
-test "$(git rev-parse pr-<number>)" = "$HEAD_OID"   # abort if the PR head changed since review
-git -c core.hooksPath=/dev/null worktree add ../peerdrop-pr-<number> pr-<number>
+git -c core.hooksPath=/dev/null fetch origin pull/<number>/head:pr-<number> && \
+  test "$(git rev-parse pr-<number>)" = "$HEAD_OID" && \
+  git -c core.hooksPath=/dev/null worktree add ../peerdrop-pr-<number> pr-<number>
 ```
 
 Use `git -c core.hooksPath=/dev/null …` for every git command inside `../peerdrop-pr-<number>` (or set `core.hooksPath` to the trusted main checkout's absolute path). Run the exact failing command from the PR's **Proof and verification** / **Handoff** section and confirm it reproduces **red** for the claimed reason. If it already passes on `origin/main` or cannot reproduce, comment with the exact evidence and apply `needs-info` or `ready-for-human`.

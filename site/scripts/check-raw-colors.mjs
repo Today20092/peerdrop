@@ -16,7 +16,7 @@ const THEME_COLOR_META_RE = /<meta\b[^>]*\bname=["']theme-color["'][^>]*>/gis
 // match CSS hex colors (#rgb, #rgba, #rrggbb, #rrggbbaa), CSS color functions,
 // and raw named SVG/CSS colors on fill/stroke attributes.
 const RAW_COLOR_RE =
-  /(?<![&\w/=-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-fA-F-])|(?<![a-zA-Z0-9-])(?:rgba?|hsla?|oklch|oklab|hwb|color)\(|\b(?:fill|stroke)=["'](?:white|black|red|blue|green|gray|grey|yellow|orange|purple|pink|cyan|magenta|silver|navy|teal|maroon|olive|lime|aqua|fuchsia)["']/gi
+  /(?<![&a-zA-Z0-9/-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-fA-F-])|(?<![a-zA-Z0-9-])(?:rgba?|hsla?|oklch|oklab|hwb|color)\(|\b(?:fill|stroke)=["'](?:white|black|red|blue|green|gray|grey|yellow|orange|purple|pink|cyan|magenta|silver|navy|teal|maroon|olive|lime|aqua|fuchsia)["']/gi
 
 async function walk(dir) {
   const entries = await readdir(dir, { withFileTypes: true })

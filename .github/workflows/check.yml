@@ -91,7 +91,7 @@ jobs:
 
   check-linux:
     needs: [changes]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' || contains(github.event.pull_request.labels.*.name, 'full-ci')
     runs-on: ubuntu-latest
     # Without a cache, the check alone took 41 minutes on Linux once the command had a relay in it.
     timeout-minutes: 75

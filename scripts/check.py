@@ -258,10 +258,14 @@ def run_changed(args) -> int:
 
     protocol_touched = any(f.startswith("docs/protocol/") for f in files)
     py_touched = protocol_touched or any(
-        f.endswith(".py") or f.startswith(("interop/python/", "scripts/")) or f in ("ruff.toml", "ty.toml")
+        f.endswith(".py")
+        or f.startswith(("interop/python/", "interop/web/", "scripts/"))
+        or f in ("ruff.toml", "ty.toml")
         for f in files
     )
-    py_full_tests = protocol_touched or any(f.startswith("interop/python/") for f in files)
+    py_full_tests = protocol_touched or any(
+        f.startswith(("interop/python/", "interop/web/", "scripts/")) for f in files
+    )
     script_tests: set[str] = {
         f
         for f in files
@@ -274,15 +278,16 @@ def run_changed(args) -> int:
         script_tests.add("scripts/test_check_secrets.py")
 
     cli_docs_touched = any(f in CLI_DOC_TEST_FILES for f in files)
+    rust_config_files = ("Cargo.toml", "Cargo.lock", "clippy.toml", "rustfmt.toml")
     rust_touched = (
         protocol_touched
         or cli_docs_touched
-        or any(f.endswith(".rs") or f.startswith("crates/") or f in ("Cargo.toml", "Cargo.lock") for f in files)
+        or any(f.endswith(".rs") or f.startswith("crates/") or f in rust_config_files for f in files)
     )
     touched_crates: list[str] = []
     if rust_touched:
         root_or_core = protocol_touched or any(
-            f in ("Cargo.toml", "Cargo.lock") or f.startswith("crates/peerdrop/") for f in files
+            f in rust_config_files or f.startswith("crates/peerdrop/") for f in files
         )
         # Changes to the core `peerdrop` crate (or protocol docs/fixtures) affect
         # `peerdrop-cli` and `peerdrop-web`, so check the whole workspace.
@@ -431,6 +436,8 @@ def main():
         "--no-site", action="store_true", help="skip the Astro website check (covered by its own CI job)"
     )
     args = parser.parse_args()
+    if args.lint_only and args.changed is None:
+        parser.error("--lint-only requires --changed")
 
     # Windows gives a redirected stdout the ANSI code page, which cannot print most failure logs.
     sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[missing-union-attribute]
