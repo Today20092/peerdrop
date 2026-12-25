@@ -142,12 +142,12 @@ export function Search() {
                 !empty
                   ? null
                   : state === "missing"
-                  ? "Search works in the built site. Run pnpm build, then pnpm preview."
-                  : state === "ready"
-                    ? `Nothing matches “${query}”.`
-                    : state === "loading"
-                      ? "Searching…"
-                      : "Try “resume”, “token” or “route policy”."
+                    ? "Search works in the built site. Run pnpm build, then pnpm preview."
+                    : state === "ready"
+                      ? `Nothing matches “${query}”.`
+                      : state === "loading"
+                        ? "Searching…"
+                        : "Try “resume”, “token” or “route policy”."
               }
             </CommandEmpty>
             <CommandList className="max-h-[min(60vh,28rem)]">
