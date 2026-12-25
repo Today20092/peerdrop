@@ -1,6 +1,7 @@
 """Who is on this network (§9.1)."""
 
 import asyncio
+import sys
 from types import SimpleNamespace
 from typing import Any
 
@@ -56,6 +57,13 @@ def test_a_local_path_that_closed_at_once_still_counts(tmp_path, monkeypatch):
 def test_an_offer_whose_local_path_only_flashes_is_not_refused(tmp_path, monkeypatch):
     """iroh keeps the loopback path and closes the others at once. Here only those count as local."""
 
+    seen = []
+
+    class Watch(peer_module.PathWatch):
+        async def on_event(self, event):
+            seen.append(getattr(event, "remote_addr", "missed some"))
+            await super().on_event(event)
+
     def kind(address, is_ip):
         return "other_direct" if address.startswith("127.") else "lan_direct"
 
@@ -64,11 +72,16 @@ def test_an_offer_whose_local_path_only_flashes_is_not_refused(tmp_path, monkeyp
 
     async def go():
         monkeypatch.setattr(route, "kind", kind)
+        monkeypatch.setattr(peer_module, "PathWatch", Watch)
         receiver, sender = await Peer.open(tmp_path / "a", True), await Peer.open(tmp_path / "b")
         receiver.inbox, receiver.ask = tmp_path / "in", yes
         serving = asyncio.create_task(receiver.serve())
         out = await send.push(sender, without_a_token(receiver), text="hi")
-        assert out["items"][0]["status"] == "saved", out
+        # The Macs of GitHub often open no second path, so there is nothing to count.
+        only_loopback = all(path.startswith("127.") for path in seen)
+        if sys.platform == "darwin" and out.get("declined") and only_loopback:
+            pytest.skip(f"iroh opened no local path here: {seen}")
+        assert out["items"][0]["status"] == "saved", (out, seen)
         assert out.get("declined") is None
         serving.cancel()
         await asyncio.gather(serving, *receiver.serving, return_exceptions=True)
