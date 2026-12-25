@@ -53,7 +53,7 @@ Made from [`rules-v2.json`](rules-v2.json) by `kit.py --write-docs`. [The guide]
 | `answer.left_out` | 6.4 | An item that accept leaves out is not sent, and is skipped | **must** | – | **must** | **must** | **must** | `scenario.a_receiver_leaves_one_out` |
 | `answer.order` | 7 | The sender starts the accepted files in the order of accept | may | – | may | may | may | `scenario.the_sender_keeps_the_order_of_accept` |
 | `answer.some_items` | 6.4 | The person can take some items and leave others | – | may | may | may | may | `scenario.only_some_items_are_taken` |
-| `answer.decline_heard` | 6.4 | The sender tells its user the reason of a decline, and an unknown one as internal | **must** | – | **must** | **must** | **must** | `scenario.a_decline_user_declined`, `scenario.a_decline_manifest_invalid`, `scenario.a_decline_gremlins` |
+| `answer.decline_heard` | 6.4 | The sender tells its user the reason of a decline, and an unknown one as internal | **must** | – | **must** | **must** | **must** | `scenario.a_decline_user_declined`, `scenario.a_decline_no_answer`, `scenario.a_decline_manifest_invalid`, `scenario.a_decline_gremlins` |
 | `answer.decline_said` | 6.4 | An offer with nothing to take is declined | – | **must** | **must** | **must** | **must** | `scenario.nothing_in_it_can_be_taken`, `scenario.after_a_no_the_sender_may_offer_again` |
 | `answer.first_reason` | 6.4 | A bad proof is answered before bad items, and items that contradict each other before a cap | – | **must** | **must** | **must** | **must** | `scenario.the_first_reason_is_the_answer` |
 | `manifest.digest` | 6.5 | snapshot_blake3 is the digest of the items in canonical order. Needs `paged_manifest` | may | may | **must** | may | may | `vector.snapshot.*` |

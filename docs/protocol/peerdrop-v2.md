@@ -116,7 +116,8 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | --- | --- |
 | Connection open to `hello`, and any stream open to its first message | 30 s |
 | In a single session (§4.2), the `hello`s, a `decline` or a `delivery_status` to the next operation | 30 s |
-| `offer` to `accept` or `decline`, or `fetch` to `offer` or `decline`: a person decides. No answer is a no: `"user_declined"` | 5 min |
+| `offer` to `accept` or `decline`, or `fetch` to `offer` or `decline`: a person decides. The side of that person then answers `"no_answer"` (§6.4) | 10 min |
+| The same, for the side that waits for this answer. It is longer, so that `"no_answer"` still arrives | 11 min |
 | Hashing of existing bytes on either side, while that side sends no `progress` about it | 5 min |
 | The same, once it sent one: no `progress` that shows more `bytes_verified` than before | 60 s for the file sender, whose stream is due; 5 min for the receiver, before `accept` |
 | Data that should arrive but does not, also the next page of an offer or its `manifest_ack` (§6.5) | 60 s |
@@ -439,6 +440,7 @@ An item that is left out gets no data. It is `"skipped"`, unless an earlier atte
 | Reason | Meaning | Try again without a person? |
 | --- | --- | --- |
 | `"user_declined"` | A person said no | No |
+| `"no_answer"` | The time to answer is over (§3.4), and no person said yes or no | No. Each try asks the person again |
 | `"unauthorized"` | This peer may not do that here | No |
 | `"token_invalid"` | The proof, or the token, is not good. Says nothing more (§8.3) | No |
 | `"token_expired"` | The token was good, and its time is over | No |
@@ -451,6 +453,8 @@ An item that is left out gets no data. It is `"skipped"`, unless an earlier atte
 | `"storage_full"` | Not enough room | No |
 | `"unsupported"` | The peer cannot do this, or can take none of the items | No |
 | `"internal"` | Anything else. The fallback for an unknown code | No |
+
+**No answer is not a no.** A peer whose person did not answer in time says `"no_answer"`, never `"user_declined"`. The other peer SHOULD tell its user that nobody answered yet, and MUST NOT treat it as a refusal, such as by no longer offering later files to that peer. It is no new capability: a peer from before this code reads it as `"internal"`, like every unknown one (§3.2), and the transfer ends in the same way. Such a peer also says `"user_declined"` itself when nobody answered, and nothing shows the difference.
 
 **If several reasons apply to an offer**, the answer is the first of these:
 
@@ -1256,7 +1260,7 @@ A pairing is alone on its connection: after both `hello`s listed `x-pake-pair`, 
 
 **A link with a secret.** The acceptor MAY put a secret of its own in the link that it shows (§10.1), such as one that works once. The initiator's `x-pair` then proves it, as an `offer` proves a token (§8.3): `auth` holds `token_id` and `mac`, with `operation` `"x-pair"`, stream number `0` and an empty `transfer_id`. The secret is never sent. A proof of the wrong form proves nothing, and is not malformed. The acceptor checks the `mac` against the secrets it gave out; a secret is no grant (§8.4), and opens no folder. An acceptor without a person, such as an always-on device, SHOULD take a pairing by QR code only with such a proof, and SHOULD then forget the secret. By code, `x-pair` carries no `auth`.
 
-**A no.** In place of `x-pair`, either side sends `decline` without `transfer_id`. `"user_declined"` is a person's no, also for numbers that differ. The side that hears it closes with code `0`, and nothing is stored. While a person thinks, their device keeps listening: a `decline` or a lost connection ends the question. Waiting for a person takes as long as for an answer to an offer (§3.4). Any other message is malformed.
+**A no.** In place of `x-pair`, either side sends `decline` without `transfer_id`. `"user_declined"` is a person's no, also for numbers that differ. The side that hears it closes with code `0`, and nothing is stored. While a person thinks, their device keeps listening: a `decline` or a lost connection ends the question. Waiting for a person takes as long as for an answer to an offer (§3.4). After it, the acceptor sends `decline` with `"no_answer"`, and an initiator closes with code `0`. Any other message is malformed.
 
 **Half a pairing.** If the last `x-pair` is lost, only the acceptor has stored the peer. That is harmless: each side answers only for what it trusts itself, and the other one can do no more than ask. Pairing again completes it. Two people who start at the same time, each from their own device, run two pairings on two connections. Both end with the same two records.
 

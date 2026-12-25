@@ -10,7 +10,7 @@ from peerdrop_py import rules
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Lost, Malformed
 from peerdrop_kit.script import play
-from peerdrop_py.v2 import hello, route, send
+from peerdrop_py.v2 import frames, hello, route, send
 from peerdrop_py.v2.pull import fetch
 from test_peer import run, tree
 from test_v2_code import without_a_token
@@ -199,6 +199,28 @@ def test_no_route_is_said_after_what_no_new_try_can_mend(tmp_path, monkeypatch):
         ]
     steps = [{"on": "a", **step} for step in steps]
     play({"name": "route", "role": "acceptor", "setup": {}, "steps": steps}, tmp_path, v2=True)
+
+
+def test_an_offer_that_nobody_answers_was_not_declined(tmp_path, monkeypatch):
+    """§6.4: the sender hears `no_answer`, and the same delivery may come again."""
+
+    async def nobody(offer):
+        await asyncio.Event().wait()
+
+    async def go():
+        async with Devices(tmp_path) as both:
+            file = tmp_path / "src" / "a.txt"
+            file.write_text("hello")
+            both.a.ask = nobody
+            with monkeypatch.context() as short:
+                short.setattr(frames, "ANSWER", 0.2)
+                out = await send.push(both.b, both.link, [file], delivery="d")
+            assert out["declined"] == "no_answer"
+            assert not tree(tmp_path / "in")
+            both.a.ask = yes
+            assert await both.push("a.txt") == {"a.txt": "saved"}
+
+    run(go())
 
 
 def test_the_sender_may_ask(tmp_path, monkeypatch):

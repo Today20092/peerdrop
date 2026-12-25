@@ -54,6 +54,8 @@ pub struct TestHost {
     /// Offers wait here until it holds an answer.
     pub answer: watch::Sender<Option<Result<(), DeclineReason>>>,
     /// The paths it wants of an offer; `None` takes all of it.
+    /// How long its person has to answer.
+    pub answer_within: Mutex<Duration>,
     pub takes: Mutex<Option<Vec<String>>>,
     pub offers: Mutex<Vec<Incoming>>,
     pub canceller: Mutex<Canceller>,
@@ -120,6 +122,10 @@ impl Host for TestHost {
             accepted.items = takes;
             Ok(accepted)
         })
+    }
+
+    fn answer_within(&self) -> Duration {
+        *self.answer_within.lock().unwrap()
     }
 
     fn connected(&self, session: Persistent) {
@@ -354,6 +360,7 @@ impl Receiver {
             short_code: AtomicBool::default(),
             hands_on: AtomicBool::default(),
             answer: watch::channel(Some(Ok(()))).0,
+            answer_within: Mutex::new(Duration::from_secs(60)),
             takes: Mutex::default(),
             offers: Mutex::default(),
             canceller: Mutex::default(),

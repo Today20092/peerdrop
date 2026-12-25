@@ -235,6 +235,7 @@ valid = [
 CODES = {
     "decline": [
         "user_declined",
+        "no_answer",
         "unauthorized",
         "token_invalid",
         "token_expired",

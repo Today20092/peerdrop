@@ -29,8 +29,9 @@ use crate::reply::{Exit, Reply, Result};
 use crate::trace::Trace;
 use crate::transfer::{Protocol, lock, profile, received_reply, saved, sent_reply};
 
-/// The time a person has to answer an offer.
-const ANSWER: Duration = Duration::from_secs(270);
+/// The time a person has to answer: less than the library gives them, so that
+/// this program hears how a question ended.
+const ANSWER: Duration = Duration::from_secs(570);
 /// How long a spoken code works.
 pub const CODE: Duration = Duration::from_secs(10 * 60);
 
@@ -445,7 +446,7 @@ impl Host for CliHost {
     }
 
     fn digest(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
-        // The fetch waits for the offer at most 5 minutes (v2 §3.4).
+        // The fetch waits for the offer at most 11 minutes (v2 §3.4).
         self.digests(items, Duration::from_secs(60))
     }
 
@@ -565,7 +566,7 @@ async fn wait_for_answer(
             }
         }
     };
-    let late = Err(DeclineReason::UserDeclined);
+    let late = Err(DeclineReason::NoAnswer);
     tokio::time::timeout(ANSWER, answer).await.unwrap_or(late)
 }
 

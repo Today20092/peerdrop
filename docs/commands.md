@@ -209,7 +209,7 @@ A file there is never written over: the new one gets a number. `--replace` puts 
 peerdrop send ./report.pdf --to waft.secret
 ```
 
-If Waft asks each time, the command waits for the person. `--answer-timeout 2m` sets how long.
+If Waft asks each time, the command waits for the person. It waits up to 11 minutes, and `--answer-timeout 2m` sets another limit.
 
 On the same network you can also offer files with no link, when Waft's discoverability is **Everyone**. Waft shows who asks, and always asks the person first:
 
@@ -329,6 +329,7 @@ The reply has a `reason` that never changes its name, and the `id` of the transf
 - `unconfirmed`: run `peerdrop check ID`. It asks the receiver and sends nothing.
 - `token_invalid`, `token_expired` or `token_used_up`: the link is over. Ask for a new one.
 - `user_declined`: a person said no. Stop.
+- `no_answer`: nobody answered in time, and nobody said no. Ask the person to look, then run `peerdrop retry ID`.
 - `unauthorized`: that device takes nothing without a link, or isn't visible to everyone.
 
 To find a transfer whose id you lost, or to set a limit on the whole transfer:

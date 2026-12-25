@@ -57,7 +57,7 @@ async def probe(peer, link) -> dict | None:
 
 async def _hear(control) -> dict | None:
     """The other side's `x-pair`, once its person decided, or None if that was a no."""
-    message = await control.hear(frames.ANSWER)
+    message = await control.hear(frames.WAIT)
     if message["type"] == "decline" and "transfer_id" not in message:
         return None
     if message["type"] != "x-pair":
@@ -97,7 +97,7 @@ async def pair(peer, link, confirm, code=None) -> dict:
                     await conn.closed()
             raise Declined("user_declined")
         await control.say(ours)
-        message = await control.hear(frames.ANSWER)
+        message = await control.hear(frames.WAIT)
         if message["type"] == "decline" and "transfer_id" not in message:
             raise Declined(message["reason"])
         if message["type"] != "x-pair":
@@ -129,7 +129,9 @@ async def answer(peer, conn, control, number, theirs=None, challenge=None):
             return hmac.compare_digest(mine["mac"], auth["mac"])
 
         request["proves"] = proves
-    who, said = await race(no=_hear(control), said=peer.confirm(request))
+    who, said = await race(no=_hear(control), said=peer.confirm(request), late=asyncio.sleep(frames.ANSWER))
+    if who == "late":
+        return await control.say({"type": "decline", "reason": "no_answer"})
     if who == "no":
         if said:
             raise Malformed("a second x-pair")

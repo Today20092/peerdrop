@@ -139,12 +139,13 @@ impl Decline {
     }
 }
 
-/// v1 does not know two of these codes, so its own reading skips them.
+/// v1 does not know three of these codes, so its own reading skips them.
 fn reason<'de, D: Deserializer<'de>>(from: D) -> Result<DeclineReason, D::Error> {
     let code = code_text(from)?;
     match code.as_str() {
         "manifest_invalid" => Ok(DeclineReason::ManifestInvalid),
         "route_policy" => Ok(DeclineReason::RoutePolicy),
+        "no_answer" => Ok(DeclineReason::NoAnswer),
         code => DeclineReason::deserialize(code.into_deserializer()),
     }
 }

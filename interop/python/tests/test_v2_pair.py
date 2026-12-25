@@ -66,6 +66,8 @@ class Device:
     async def _confirm(self, request):
         self.requests.append(request)
         said = self.answers[request["peer"]]
+        if said == "waits":
+            await asyncio.Event().wait()
         if said and said["replace"]:  # the person was shown the device that this one replaces
             said = said | {"replace": request["key_changed"]["peer"]}
         return said
@@ -455,5 +457,27 @@ def test_a_link_with_a_secret_proves_it(tmp_path):
         assert proves(secret) and not proves(other)
         await host.stop()
         await guest.stop()
+
+    run(go())
+
+
+def test_a_pairing_that_nobody_answers_was_not_declined(tmp_path, monkeypatch):
+    """§11.3: the acceptor says `no_answer`, and nothing is stored."""
+
+    async def go():
+        a, b = [await Device(name, tmp_path / name).start() for name in ("a", "b")]
+        try:
+            a.peer.pairing = "qr"
+            a.answers[b.peer.id] = "waits"
+
+            async def confirm(number, print_):
+                return {"label": None, "replace": False}
+
+            monkeypatch.setattr(frames, "ANSWER", 0.2)
+            with pytest.raises(Declined, match="no_answer"):
+                await pair(b.peer, a.link, confirm)
+            assert not a.trusts() and not b.trusts()
+        finally:
+            await asyncio.gather(a.stop(), b.stop())
 
     run(go())

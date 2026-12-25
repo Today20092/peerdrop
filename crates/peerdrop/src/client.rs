@@ -10,7 +10,7 @@ use crate::control::{Cancel, Control, Error, Events, follow};
 use crate::delivery::{Key, Side};
 use crate::receive::{self, Destination, ReceiveReport};
 use crate::send::{self, Outgoing, SendReport};
-use crate::serve::{PROMPT, TURN};
+use crate::serve::{ANSWER, TURN};
 use crate::state::State;
 use crate::token::{Operation, Secret, new_id};
 use crate::wire::{
@@ -36,7 +36,10 @@ pub struct SendOptions {
     /// The same id for every attempt at these items; a new one when any of
     /// them changed (§3.7). `None` makes one.
     pub delivery_id: Option<String>,
-    /// How long the receiver's person has to answer.
+    /// How long to wait for the receiver's person to answer, 11 minutes by
+    /// default. Say more than the receiver gives them
+    /// ([`Host::answer_within`](crate::Host::answer_within)), to hear
+    /// [`DeclineReason::NoAnswer`] and not end with [`Error::Timeout`].
     pub answer_within: Duration,
     /// The most bytes per second this transfer sends, over all its streams;
     /// `None` sends as fast as the connection takes them.
@@ -49,7 +52,7 @@ impl Default for SendOptions {
     fn default() -> Self {
         Self {
             delivery_id: None,
-            answer_within: PROMPT,
+            answer_within: ANSWER,
             max_rate: None,
             cancel: Cancel::never(),
             events: Events::default(),
@@ -310,7 +313,7 @@ impl Session {
                 _ => return Err(Error::Unexpected),
             },
             () = options.cancel.cancelled() => return Err(Error::Cancelled),
-            () = n0_future::time::sleep(PROMPT) => return Err(Error::Timeout),
+            () = n0_future::time::sleep(ANSWER) => return Err(Error::Timeout),
         };
         offer.check()?;
         let delivery = offer.delivery().to_owned();
@@ -410,7 +413,7 @@ impl Session {
     async fn decline(&mut self, offer: &Offer, reason: DeclineReason) -> Result<(), Error> {
         let decline = Message::Decline {
             transfer_id: Some(offer.transfer_id.clone()),
-            reason,
+            reason: reason.over_v1(),
         };
         self.control.say(&decline).await?;
         self.control.finish();

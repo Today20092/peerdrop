@@ -18,7 +18,7 @@ use super::{Auth, Close, Message, Offer, Session, capability};
 use crate::client::FetchOptions;
 use crate::control::{Cancel, Error, Events};
 use crate::receive::{Destination, ReceiveReport};
-use crate::serve::{Accepted, Host, Incoming, PROMPT};
+use crate::serve::{ANSWER, Accepted, Host, Incoming};
 use crate::state::{State, lock};
 use crate::token::{Operation, Secret, new_id};
 use crate::wire::{DeclineReason, Item, Profile, valid_id};
@@ -141,7 +141,7 @@ impl Hub {
             biased;
             offer = answer(control, &fetch) => offer?,
             () = options.cancel.cancelled() => return Err(Error::Cancelled),
-            () = n0_future::time::sleep(PROMPT) => return Err(Error::Timeout),
+            () = n0_future::time::sleep(ANSWER) => return Err(Error::Timeout),
         };
         let other = wanted.is_some_and(|id| id != offer.delivery());
         let previews = options.previews.clone();
