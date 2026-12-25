@@ -29,7 +29,7 @@
     "@tailwindcss/vite": "^4",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@ui-sdk/core": "0.1.0-beta.25",
+    "@ui-sdk/core": "0.1.0-beta.26",
     "@ui-sdk/react": "0.1.0-beta.25",
     "astro": "^7.5.1",
     "class-variance-authority": "^0.7.1",
