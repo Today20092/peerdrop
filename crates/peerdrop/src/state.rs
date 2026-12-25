@@ -244,7 +244,7 @@ pub struct State {
     pub(crate) manifests_of_strangers: tokio::sync::Semaphore,
     /// Bytes of pages that strangers' offers keep together, and the most they
     /// may.
-    pub(crate) pages_of_strangers: std::sync::atomic::AtomicUsize,
+    pub(crate) pages_of_strangers: Mutex<usize>,
     pub(crate) most_pages_of_strangers: usize,
     /// Held while a guess at a spoken code is counted (v2 §11.2). In it are
     /// the codes whose password is not made yet, by slot.
@@ -285,7 +285,7 @@ impl State {
             reserved: Mutex::default(),
             manifests: Arc::new(tokio::sync::Semaphore::new(MANIFESTS)),
             manifests_of_strangers: tokio::sync::Semaphore::new(MANIFESTS_OF_STRANGERS),
-            pages_of_strangers: std::sync::atomic::AtomicUsize::default(),
+            pages_of_strangers: Mutex::default(),
             most_pages_of_strangers: most_pages_of_strangers(),
             codes: Arc::default(),
             peers: Mutex::default(),
