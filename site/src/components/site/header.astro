@@ -37,7 +37,11 @@ const isCurrent = (href: string) =>
         v2 draft
       </Badge>
     </a>
-    <nav aria-label="Main" class="ml-4 hidden items-center gap-1 md:flex">
+    {/* 1080px: the width where all items fit beside the search. The menu in mobile-nav.tsx takes over below it. */}
+    <nav
+      aria-label="Main"
+      class="ml-4 hidden items-center gap-1 min-[1080px]:flex"
+    >
       {nav.map((item) => (
         <a
           href={item.href}

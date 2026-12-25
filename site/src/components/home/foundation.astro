@@ -1,14 +1,7 @@
 ---
-import {
-  AppWindow,
-  FileCode2,
-  Network,
-  Package,
-  Send,
-  Terminal,
-} from "lucide-react"
+import { AppWindow, Network, Send } from "lucide-react"
 
-import IconTile from "@/components/site/icon-tile.astro"
+import RouteList from "@/components/build/route-list.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
 
 const layers = [
@@ -40,33 +33,11 @@ const layers = [
     items: ["Encrypted QUIC", "Hole punching", "Relays when needed"],
   },
 ]
-
-const ways = [
-  {
-    title: "Run the command",
-    icon: Terminal,
-    body: "Start peerdrop from any language. Every command prints one JSON object, with stable fields, reasons and exit codes.",
-    href: "/docs/commands",
-  },
-  {
-    title: "Link the Rust library",
-    icon: Package,
-    body: "The same engine as the command, inside your program. Other languages reach it through:",
-    chips: ["WebAssembly", "UniFFI", "C ABI"],
-    href: "/docs/rust",
-  },
-  {
-    title: "Write your own peer",
-    icon: FileCode2,
-    body: "The specification is complete on its own. The Python peer was written from it alone, and the verification kit tells you what to fix.",
-    href: "/docs/implement",
-  },
-]
 ---
 
 <section class="border-y bg-muted/40">
   <div class="mx-auto grid max-w-7xl gap-14 px-4 py-20 sm:px-6 sm:py-24 lg:grid-cols-[1fr_1.1fr]">
-    <div class="flex flex-col gap-10">
+    <div class="self-center">
       <SectionHeading
         eyebrow="The foundation layer"
         title="Your app on top. PeerDrop does the transfer."
@@ -75,28 +46,6 @@ const ways = [
         file sharing app has to get right, and any other app that speaks it can
         send to yours.
       </SectionHeading>
-      <ul class="flex flex-col gap-6">
-        {ways.map((w) => (
-          <li class="flex gap-4">
-            <IconTile icon={w.icon} />
-            <div class="flex flex-col gap-1">
-              <a href={w.href} class="font-semibold hover:text-primary">
-                {w.title} →
-              </a>
-              <p class="leading-7 text-muted-foreground">{w.body}</p>
-              {w.chips && (
-                <ul class="mt-1 flex flex-wrap gap-1.5">
-                  {w.chips.map((c) => (
-                    <li class="rounded-md border bg-background px-2 py-1 font-mono text-xs">
-                      {c}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
     </div>
     <ol
       class="flex flex-col gap-2 self-center"
@@ -135,5 +84,9 @@ const ways = [
         </li>
       ))}
     </ol>
+    <div class="flex flex-col gap-5 lg:col-span-2">
+      <h3 class="text-xl font-semibold">What are you building?</h3>
+      <RouteList base="/build" class="sm:grid-cols-2 lg:grid-cols-3" />
+    </div>
   </div>
 </section>

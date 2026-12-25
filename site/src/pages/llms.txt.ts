@@ -24,6 +24,7 @@ ${line("commands")}
 
 ## Build it into an app
 
+- [Choose your route](/build.md): start here. What to use for a script, Rust, a web page, Android, iOS, C or your own peer, with Node, Python and Rust examples
 ${line("implement")}
 ${line("rust")}
 ${line("other-languages")}

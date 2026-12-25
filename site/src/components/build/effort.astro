@@ -1,0 +1,23 @@
+---
+// How much of the work is yours: four steps, with the words beside them.
+import { effortLabel, type Route } from "@/data/build"
+
+interface Props {
+  effort: Route["effort"]
+}
+const { effort } = Astro.props
+---
+
+<span class="inline-flex items-center gap-2 text-sm whitespace-nowrap text-muted-foreground">
+  <span class="flex gap-1" aria-hidden="true">
+    {[1, 2, 3, 4].map((n) => (
+      <i
+        class:list={[
+          "h-1.5 w-4 rounded-full",
+          n <= effort ? "bg-primary" : "bg-border",
+        ]}
+      />
+    ))}
+  </span>
+  {effortLabel[effort]}
+</span>

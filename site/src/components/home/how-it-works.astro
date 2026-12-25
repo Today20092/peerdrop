@@ -10,7 +10,7 @@ const steps = [
     n: "01",
     title: "Grant",
     icon: KeyRound,
-    body: "The receiver makes a link that allows one thing. The link is a secret; it never crosses the wire.",
+    body: "The receiver makes a secret link that allows one thing.",
     chips: [
       "send into this folder",
       "for a day",
@@ -23,7 +23,7 @@ const steps = [
     n: "02",
     title: "Connect",
     icon: Plug,
-    body: "The sender dials over iroh. Both keys are proven and the connection is encrypted. The route policy is settled before the first packet:",
+    body: "Both sides prove their keys on an encrypted connection. You choose the route first:",
     chips: ["direct", "local", "your relays only"],
     link: { href: "/docs/spec#5-route-policy", label: "Route policy" },
   },
@@ -31,7 +31,7 @@ const steps = [
     n: "03",
     title: "Transfer and check",
     icon: FileCheck2,
-    body: "The receiver approves the offer, checks each file with BLAKE3 before naming it, and answers with what was saved.",
+    body: "The receiver checks each file, then answers with what it saved.",
     resume: true,
     link: { href: "/docs/spec#6-transfers", label: "Transfers" },
   },
@@ -42,10 +42,7 @@ const steps = [
   <SectionHeading
     eyebrow="How it works"
     title="Three steps between two apps that never met"
-  >
-    Neither app needs the other's software, account or server. They only need to
-    speak PeerDrop.
-  </SectionHeading>
+  />
   <ol class="mt-12 grid gap-8 md:grid-cols-3">
     {steps.map((s, i) => (
       <li class="relative flex flex-col gap-4 rounded-xl border bg-card p-6 sm:p-8">

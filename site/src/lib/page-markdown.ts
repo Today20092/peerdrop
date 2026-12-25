@@ -3,6 +3,14 @@
  * data modules as the pages, so the two say the same thing.
  */
 import {
+  agentPrompt,
+  effortLabel,
+  install as pinnedInstall,
+  routes,
+  rustDependency,
+  unpublished,
+} from "../data/build"
+import {
   baseline,
   core,
   does,
@@ -15,6 +23,9 @@ import { docGroups, docSources } from "../data/docs"
 import { latency, recovery, scale, throughput, type Row } from "../data/facts"
 import { repo, site } from "../data/site"
 import { asOf, blockers, groups } from "../data/status"
+import sendJs from "../examples/send.mjs?raw"
+import sendPy from "../examples/send.py?raw"
+import sendRs from "../examples/send.rs?raw"
 
 const list = (items: string[]) => items.map((i) => `- ${i}`).join("\n")
 const table = (rows: Row[]) =>
@@ -51,7 +62,7 @@ peerdrop token create --into ./inbox --expires 24h --link-file inbox.secret
 peerdrop send ./report.pdf ./photos --to inbox.secret
 \`\`\`
 
-The reply says \`"state": "arrived"\` once the receiver has checked and saved every file.`
+The reply says \`"state": "arrived"\` once the receiver has checked and saved every file. To put this in an app, [choose your route](/build.md).`
 
 const docsIndex = docGroups
   .map(
@@ -63,6 +74,37 @@ const docsIndex = docGroups
         .join("\n")
   )
   .join("\n\n")
+
+const fence = (lang: string, code: string) =>
+  `\`\`\`${lang}\n${code.trim()}\n\`\`\``
+
+/** A site page's Markdown twin. Links that leave the site stay as they are. */
+const twin = (href: string) =>
+  href.startsWith("/") ? href.replace(/(#|$)/, ".md$1") : href
+
+const examples: Record<string, string> = {
+  command: `Install it, with the commit you tested in place of COMMIT:
+
+${fence("sh", pinnedInstall)}
+
+Send, and act on the reply. \`recovery\` says how to go on: run \`check\` or \`retry\` with the same id. At \`confirm_copy\` stop and ask the user, because sending again may make a second copy. Without the field, read \`ok\`, \`state\` and \`reason\`. Never run the text of \`next\` in a shell.
+
+Node, \`send.mjs\`:
+
+${fence("js", sendJs)}
+
+Python, \`send.py\`:
+
+${fence("python", sendPy)}
+
+To receive, keep \`peerdrop serve\` running and read its output line by line. Each line is one JSON event: \`ready\`, then \`received\` with \`"state":"arrived"\` and the \`saved\` paths. Allow a sender with \`peerdrop token create --into ./inbox --expires 24h --link-file inbox.secret\`. The link file is a password.`,
+  rust: `${fence("toml", rustDependency)}
+
+${fence("rust", sendRs)}`,
+  peer: `Check your peer from the root of the PeerDrop repository:
+
+${fence("sh", "uv run --project interop/python python interop/python/kit.py --role minimal-receiver -- YOUR_ADAPTER")}`,
+}
 
 export const pageMarkdown: Record<string, string> = {
   index: `# PeerDrop
@@ -87,15 +129,43 @@ ${list(doesNot)}
 
 ## Ways in
 
-- [The peerdrop command](/docs/commands.md): one JSON object per command, from any language or agent.
-- [Rust library](/docs/rust.md), and [other languages](/docs/other-languages.md) through WebAssembly, UniFFI or a C ABI.
-- [Implement a peer](/docs/implement.md) from the [specification](/docs/spec.md), checked by the [verification kit](/docs/verification-kit.md).
+[Choose your route](/build.md) by what you are building:
+
+${routes.map((r) => `- ${r.building}: [${r.take}](/build.md#${r.id})`).join("\n")}
 
 ${quickStart}
 
 ## More
 
 - [Why PeerDrop](/why.md), [Features](/features.md), [Performance](/performance.md), [Security](/security.md), [For agents](/agents.md), [Status](/status.md)
+`,
+
+  build: `# Build with PeerDrop
+
+Pick what you are building. If the app can start a program, take the command: it is the least work. ${unpublished}
+
+| You are building | Take | Your work |
+| --- | --- | --- |
+${routes.map((r) => `| ${r.building} | [${r.take}](#${r.id}) | ${effortLabel[r.effort]} |`).join("\n")}
+
+${routes
+  .map((r) =>
+    [
+      `<a id="${r.id}"></a>\n\n## ${r.take}`,
+      `For: ${r.building}. ${r.why}`,
+      `**Your work.** ${r.work}`,
+      `**Limits**\n\n${list(r.limits)}`,
+      examples[r.id],
+      `Go on: ${r.links.map((l) => `[${l.label}](${twin(l.href)})`).join(", ")}`,
+    ]
+      .filter(Boolean)
+      .join("\n\n")
+  )
+  .join("\n\n")}
+
+## Prompt for a coding agent
+
+${fence("text", agentPrompt)}
 `,
 
   why: `# Why PeerDrop
