@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use common::{Receiver, SOON, node, noise, partials};
+use common::{Receiver, SOON, node, noise, partials, until};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::Mode;
@@ -371,9 +371,13 @@ async fn live_receiver_handles_small_batch_fixture_cases() {
                 .filter(|i| case["expected"][i["id"].as_str().unwrap()] == "not_received")
                 .collect();
             if !unseen.is_empty() && items_json.len() > 1 {
-                tokio::time::sleep(Duration::from_millis(120)).await;
-                let left = partials(&receiver.home().join("inbox"));
-                assert!(left.is_empty(), "{name}: batch left partials {left:?}");
+                let inbox = receiver.home().join("inbox");
+                let saved = case["saved_hex"].as_object().unwrap().len();
+                let what = format!("{name}: the batch saves its items and leaves no partials");
+                until(&what, || {
+                    receiver.files().len() == saved && partials(&inbox).is_empty()
+                })
+                .await;
                 used_short_mode0 = true;
                 for i in unseen {
                     let id = i["id"].as_str().unwrap();
@@ -408,8 +412,9 @@ async fn live_receiver_handles_small_batch_fixture_cases() {
         }
         // Truncated or failed batch items must leave no partial files on disk (§11.9 rule 6).
         if !used_short_mode0 {
-            let left = partials(&receiver.home().join("inbox"));
-            assert!(left.is_empty(), "{name}: left partials {left:?}");
+            let inbox = receiver.home().join("inbox");
+            let what = format!("{name}: no partials are left");
+            until(&what, || partials(&inbox).is_empty()).await;
         }
     }
 }
