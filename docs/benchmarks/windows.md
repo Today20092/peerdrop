@@ -19,7 +19,7 @@ The [hosted job](https://github.com/Today20092/peerdrop/actions/runs/50309538471
 | 100 ms | 16.58 | 17.87 | 31.31 |
 | 100 ms, 1% | 10.16 | 17.47 | 22.88 |
 
-At 100 ms without loss, reducing just the single-stream send or stream receive window to 1 MiB cut throughput to 9.64 or 9.27 MiB/s respectively. With four streams, reducing the connection receive window to 1 MiB gave 9.44 MiB/s. Increasing only the aggregate send window helped four streams on delayed paths. Test that case with simultaneous real transfers and track sender memory before changing defaults. A single file on one stream still has the 2 MiB stream limit.
+At 100 ms without loss, reducing just the single-stream send or stream receive window to 1 MiB cut throughput to 9.64 or 9.27 MiB/s respectively. With four streams, reducing the connection receive window to 1 MiB gave 9.44 MiB/s. Increasing only the aggregate send window helped four streams on delayed paths. Test that case with simultaneous real transfers and track sender memory before changing defaults. A single file on one stream still has the 2 MiB stream limit, so [a far peer now gets a large file over several](long-distance.md).
 
 ## Windows loopback, 18 December 2026
 

@@ -121,6 +121,10 @@ impl<'a> Run<'a> {
         let stop = match accepted {
             Ok(()) => {
                 self.events.emit(Event::Accepted);
+                match fetches.there() {
+                    0 => {}
+                    there => self.events.emit(Event::Resumed(there)),
+                }
                 match self.folders(&mut results).await {
                     Ok(()) => self.files(plans, fetches, &board, &mut results).await,
                     Err(error) => Some(Stop::Lost(error)),

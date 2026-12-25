@@ -1,0 +1,46 @@
+# One large file over a long way
+
+Measured on 25 December 2026, for [#34](https://github.com/Today20092/peerdrop/issues/34). Base revision `a83f45e`.
+
+**The limit.** One data stream may hold 2 MiB on its way ([why](windows.md)), so it brings at most 2 MiB for each round trip: 20 MiB/s at 100 ms, whatever the network allows. The first copy of a file had one stream.
+
+**The change.** Nothing in the protocol changed, and older versions work with newer ones.
+
+- A transfer has up to 8 streams, not 4, when the round trip is 20 ms or more. Nearer peers keep 4: with 8, a folder of 10 MiB files took about a sixth longer on loopback.
+- The sender reads a file of 8 MiB or more for its BLAKE3 digest before the first offer, when the round trip is 20 ms or more. The receiver then asks for it in ranges over all streams (§7.4). This takes at most a quarter of the time that one stream would need, and at most 15 s. It is skipped when there are files enough for every stream, and with compression, which ranges do not have.
+
+An offer to a far peer therefore now holds the digest of a large file. A receiver that declines has seen it, beside the name and size.
+
+## Results
+
+The `peerdrop` command on both sides: process start to exit, with the receipt that the file was saved. Linux in Docker on a Ryzen 9 3950X with 8 threads, files on a memory disk, `tc netem` on loopback. Base and new alternated. Every file arrived with the right SHA-256.
+
+| Round trip, loss | Input | Runs of each | Before, median | After, median | Times |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 100 ms | 400 MiB | 5 | 23.3 s | 5.8 s | 4.0 |
+| 200 ms | 200 MiB | 3 | 24.7 s | 5.9 s | 4.2 |
+| 100 ms, 1% each way | 200 MiB | 3 | 18.7 s | 4.5 s | 4.2 |
+| 50 ms | 200 MiB | 3 | 6.1 s | 3.5 s | 1.7 |
+| 24 ms | 200 MiB | 3 | 3.1 s | 2.2 s | 1.4 |
+| 100 ms, 100 Mbit/s | 60 MiB | 2 | 7.8 s | 6.8 s | 1.2 |
+| 100 ms | 24 files of 10 MiB | 3 | 4.7 s | 3.8 s | 1.2 |
+| 100 ms, `fetch` | 200 MiB | 2 | 12.2 s | 3.8 s | 3.2 |
+| 0 ms | 200 MiB | 10 | 1.5 s | 1.5 s | 1.0 |
+| 0 ms | 24 files of 10 MiB | 7 | 2.3 s | 2.4 s | 1.0 |
+
+The last two rows are within the spread of the runs.
+
+**The next limit** is not the windows: 16, 32 and 64 streams were no faster than 8. At 0 ms, both peers and the simulated network on one processor reach about 130 MiB/s.
+
+**Tried and dropped:** 16 to 64 streams, ranges of 4 to 8 MiB, and CUBIC in place of BBR3 (a little faster without loss; not measured with it).
+
+**Not measured:** a real long-distance connection, a relay, a phone, and a slow hard disk. A transfer may now hold 16 MiB in each window, where it held 8.
+
+## Repeat it
+
+```sh
+cargo build --locked --release -p peerdrop-cli --bin peerdrop
+sudo unshare --net scripts/far-copy.sh target/release/peerdrop
+```
+
+[`far-copy.sh`](../../scripts/far-copy.sh) fails when 200 MiB takes 10 s or more at 100 ms, which one stream cannot beat. The base needed 12.2 s and the new version 3.4 s. The [route workflow](../../.github/workflows/routes.yml) runs it when the stream limits change.

@@ -18,6 +18,7 @@ use super::complete::Known;
 use super::frame::{HASHING, NO_CHANGE, data_deadline};
 use super::manifest;
 use super::paging::Gathered;
+use super::persistent::{lanes, round_trip};
 use super::pieces;
 use super::preview;
 use super::progress::{Board, Told};
@@ -246,6 +247,10 @@ impl Coverage {
             end = end.max(b);
         }
         self.0.insert(start, end);
+    }
+
+    fn bytes(&self, size: u64) -> u64 {
+        self.0.iter().map(|(&a, &b)| span((a, b), size).1).sum()
     }
 
     fn whole(&self, size: u64) -> bool {
@@ -731,7 +736,7 @@ impl Run<'_> {
                 .iter()
                 .map(|(at, _)| (items[*at].id.clone(), items[*at].size)),
         );
-        let slots = self.limits.max_concurrent_streams as usize;
+        let slots = lanes(round_trip(self.conn), self.limits.max_concurrent_streams);
         let transfer_id = self.offer.transfer_id.clone();
         // Files that go in ranges: how many are to be sent yet, and whether
         // all of those before were.
@@ -989,6 +994,13 @@ impl Run<'_> {
         };
         // What is still open is reset (`Unfinished`).
         drop(jobs);
+        // Only now is it known what the receiver never asked for.
+        for result in ledger.results.iter().filter(|result| result.arrived()) {
+            if let Some((at, _, coverage)) = ranged.get(&result.id) {
+                let size = self.offer.items[*at].size.unwrap_or(0);
+                meter.resumed(size.saturating_sub(coverage.bytes(size)));
+            }
+        }
         // The read may fail before `lost` hears of the close.
         let error = error.map(|error| why_closed(self.conn, self.ours, error));
         if error.is_some() {

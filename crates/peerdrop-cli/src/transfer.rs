@@ -881,8 +881,8 @@ async fn run_send(
     let mut doubt = HashSet::new();
     let sent_before = home.has_word("sent", &id);
     // Without it, files still go as before.
-    let digests = v2 && (sent_before || record.ranges);
-    let outboards = digests.then(|| home.outboards().ok()).flatten();
+    let outboards = v2.then(|| home.outboards().ok()).flatten();
+    let digests = sent_before || record.ranges;
     if sent_before && !accept_copy {
         doubt.extend(record.files.iter().map(|f| f.id.clone()));
     }
@@ -912,7 +912,7 @@ async fn run_send(
                 items()?,
                 &mut doubt,
                 options,
-                outboards.as_ref(),
+                (outboards.as_ref(), digests),
                 stopped,
             )
             .await)
@@ -1010,7 +1010,7 @@ async fn send_once(
     mut items: Vec<Outgoing>,
     doubt: &mut HashSet<String>,
     options: SendOptions,
-    outboards: Option<&v2::Outboards>,
+    (outboards, digests): (Option<&v2::Outboards>, bool),
     stopped: impl Fn() -> bool,
 ) -> std::result::Result<Tried, Error> {
     let mut session = match peer.protocol {
@@ -1027,10 +1027,14 @@ async fn send_once(
     if let (Some(outboards), Sending::V2(v2)) = (outboards, &session)
         && v2.negotiated().has(v2::capability::BAO_RANGES)
     {
-        let until = tokio::time::Instant::now() + DIGEST_WITHIN;
-        outboards
-            .digest_retry_until(&mut items, &saved, until, stopped)
-            .await;
+        if digests {
+            let until = tokio::time::Instant::now() + DIGEST_WITHIN;
+            outboards
+                .digest_retry_until(&mut items, &saved, until, &stopped)
+                .await;
+        } else if let Some(within) = v2.digests_pay(&items) {
+            outboards.digest_large(&mut items, within, stopped).await;
+        }
     }
     let report = session
         .send(items, peer.link.token.as_ref(), options)

@@ -14,6 +14,7 @@ use bytes::Bytes;
 use n0_future::boxed::BoxFuture;
 use tokio::time::Instant;
 
+use super::persistent::is_large;
 use super::ranges::GROUP;
 use super::tree::{Builder, outboard_len};
 use crate::folder::free_space;
@@ -199,6 +200,21 @@ impl Outboards {
             .await
     }
 
+    /// [`digest`](Self::digest) for each large file of `items` that has none yet,
+    /// for at most `within`: what `Session::digests_pay` or
+    /// `Host::digest_far_offer` allows. The others go as a whole. Returns how
+    /// many it did.
+    pub async fn digest_large(
+        &self,
+        items: &mut [Outgoing],
+        within: Duration,
+        stop: impl Fn() -> bool,
+    ) -> usize {
+        let large = items.iter_mut().filter(|item| is_large(item));
+        let until = Instant::now() + within;
+        self.digest_each(large, false, until, &stop).await.0
+    }
+
     /// Spend one digest budget on the unfinished files first. `saved` holds
     /// item IDs that the same peer reported as saved for this delivery. They
     /// still need proof of the current content (§9.4), but usually no ranges.
@@ -210,35 +226,51 @@ impl Outboards {
         until: Instant,
         stop: impl Fn() -> bool,
     ) -> usize {
+        let mut done = 0;
+        for already in [false, true] {
+            if already && saved.is_empty() {
+                break;
+            }
+            let of = items.iter_mut();
+            let of = of.filter(|i| saved.contains(&i.item.id) == already);
+            let (more, over) = self.digest_each(of, already, until, &stop).await;
+            done += more;
+            if over {
+                break;
+            }
+        }
+        done
+    }
+
+    /// How many it did, and whether `until` or `stop` ended it.
+    async fn digest_each<'a>(
+        &self,
+        items: impl Iterator<Item = &'a mut Outgoing>,
+        already: bool,
+        until: Instant,
+        stop: &impl Fn() -> bool,
+    ) -> (usize, bool) {
         let stopped = async || {
             while !stop() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
         let mut done = 0;
-        for already in [false, true] {
-            if already && saved.is_empty() {
-                break;
+        for item in items {
+            // A digest that is begun starts reading at once, even past its time.
+            if stop() || Instant::now() >= until {
+                return (done, true);
             }
-            for item in items
-                .iter_mut()
-                .filter(|i| saved.contains(&i.item.id) == already)
-            {
-                // A digest that is begun starts reading at once, even past its time.
-                if stop() || Instant::now() >= until {
-                    return done;
-                }
-                tokio::select! {
-                    digest = tokio::time::timeout_at(until, self.prepare(item, already)) => match digest {
-                        Ok(Ok(true)) => done += 1,
-                        Ok(_) => {}
-                        Err(_) => return done,
-                    },
-                    () = stopped() => return done,
-                }
+            tokio::select! {
+                digest = tokio::time::timeout_at(until, self.prepare(item, already)) => match digest {
+                    Ok(Ok(true)) => done += 1,
+                    Ok(_) => {}
+                    Err(_) => return (done, true),
+                },
+                () = stopped() => return (done, true),
             }
         }
-        done
+        (done, false)
     }
 
     async fn parts(

@@ -33,7 +33,7 @@ impl Limits {
         max_list_bytes: 2_097_152,
         max_items_per_page: 10_000,
         max_total_items: 250_000,
-        max_concurrent_streams: 4,
+        max_concurrent_streams: 8,
         max_concurrent_transfers: Some(4),
         max_path_bytes: 1024,
         max_file_bytes: None,

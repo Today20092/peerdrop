@@ -322,6 +322,15 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { items })
     }
 
+    /// The peer is far away: give the large files of a first share offer their
+    /// `blake3`, with [`v2::Outboards::digest_large`], and they arrive over
+    /// several streams, and so faster. Reading them may take up to `within`. By
+    /// default they go straight to the offer.
+    fn digest_far_offer(&self, items: Vec<Outgoing>, within: Duration) -> BoxFuture<Vec<Outgoing>> {
+        let _ = within;
+        Box::pin(async { items })
+    }
+
     /// Gives the files of a share their `blake3` on a retry. The receiver
     /// can then ask only for what it lacks (§7.4).
     fn digest(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {

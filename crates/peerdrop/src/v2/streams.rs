@@ -11,13 +11,14 @@ use n0_future::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;
 
 use super::data::MAX_HEADER;
-use super::{Close, DataHeader};
+use super::{Close, DataHeader, Limits};
 use crate::control::Error;
 use crate::state::lock;
 use crate::wire::WireError;
 
-/// The most streams that may wait with an unfinished header.
-pub(crate) const UNFINISHED: usize = 8;
+/// The most streams that may wait with an unfinished header: twice what one
+/// transfer has at once.
+pub(crate) const UNFINISHED: usize = 2 * Limits::OURS.max_concurrent_streams as usize;
 
 /// A data stream behind its header.
 pub(crate) struct Arrived {
