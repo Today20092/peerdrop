@@ -43,6 +43,8 @@ import {
 } from "../data/facts"
 import { install, repo, site, usePrompt } from "../data/site"
 import { asOf, blockers, groups } from "../data/status"
+import { longDate, updates } from "../data/updates"
+import { noteKinds } from "./updates"
 import sendJs from "../examples/send.mjs?raw"
 import sendPy from "../examples/send.py?raw"
 import sendRs from "../examples/send.rs?raw"
@@ -441,6 +443,26 @@ ${groups
   .join("\n\n")}
 
 The full work map: [/docs/roadmap.md](/docs/roadmap.md)
+`,
+
+  "whats-new": `# What's new in PeerDrop
+
+A date is the day a change joined the main branch. The command you install comes from the newest release, so it can be a few days behind.
+
+${updates
+  .map(
+    (day) =>
+      `## ${longDate(day.date)}\n\n` +
+      day.notes
+        .map(
+          (n) =>
+            `- **${noteKinds[n.kind]}: ${n.title}.** ${n.detail} ${n.href ? `[Read more](${n.href}) ` : ""}[#${n.pr}](${repo}/pull/${n.pr})`
+        )
+        .join("\n")
+  )
+  .join("\n\n")}
+
+What is still open: [Status](/status.md)
 `,
 
   docs: `# PeerDrop documentation

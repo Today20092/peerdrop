@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-19",
+  "notes": [
+    {
+      "kind": "faster",
+      "title": "Spoken codes appear at once",
+      "detail": "The slow part now runs in the background, so an app that shows a link and a code can pair in 2.9 ms instead of 78.9 ms, on one Linux PC. Pairing is off by default.",
+      "href": "/docs/commands#pair-two-devices-experiment"
+    }
+  ]
+}

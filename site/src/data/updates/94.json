@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-17",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Pair from your app's own connection",
+      "detail": "An app that manages its own connections can pair, show a code to nearby devices, and bring along contacts that it paired before. Pairing is off by default.",
+      "href": "/features#spoken-codes-and-pairing"
+    }
+  ]
+}

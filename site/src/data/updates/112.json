@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-20",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Send through a volunteer's relay",
+      "detail": "When no direct path works, your device can choose a relay from a signed list instead of a public one. It is an experiment, off by default, and you name the first relay yourself.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}

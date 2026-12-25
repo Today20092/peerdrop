@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-21",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "A direct link that cannot connect says why",
+      "detail": "If a link holds no address that your computer can use, PeerDrop now tells you how to get a fresh one.",
+      "href": "/docs/commands#ask-for-help"
+    }
+  ]
+}

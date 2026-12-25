@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-24",
+  "notes": [
+    {
+      "kind": "faster",
+      "title": "Transfers start sooner, and big folders take less time",
+      "detail": "Small files, folders of many thousands of items and the web page all do less work for each file. The pull request has the figures, from one Windows PC."
+    }
+  ]
+}

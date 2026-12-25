@@ -5,16 +5,18 @@
   </picture>
 </h1>
 
-<p align="center"><strong>An open protocol for sending files and folders between independent apps.</strong></p>
+<p align="center"><strong>Send files and folders between apps and devices, no account needed. An open, encrypted peer-to-peer protocol.</strong></p>
 
 <p align="center">
+  <a href="https://github.com/Today20092/peerdrop/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Today20092/peerdrop?include_prereleases&amp;style=for-the-badge&amp;label=Release&amp;color=B3CBFF&amp;labelColor=111827"></a>
   <a href="docs/protocol/peerdrop-v1.md"><img alt="Protocol: version 1" src="https://img.shields.io/badge/Protocol-v1-B3CBFF?style=for-the-badge&amp;labelColor=111827"></a>
   <a href="Cargo.toml"><img alt="Rust 1.92 or later" src="https://img.shields.io/badge/Rust-1.92%2B-B3CBFF?style=for-the-badge&amp;logo=rust&amp;labelColor=111827"></a>
   <a href="#licence"><img alt="License: MIT or Apache 2.0" src="https://img.shields.io/badge/License-MIT%20or%20Apache--2.0-DCE6FF?style=for-the-badge&amp;labelColor=111827"></a>
 </p>
 
 <p align="center">
-  <a href="docs/commands.md"><b>Send a file</b></a> ·
+  <a href="#send-a-file"><b>Install</b></a> ·
+  <a href="docs/commands.md">Commands</a> ·
   <a href="crates/peerdrop">Rust library</a> ·
   <a href="interop/python">Python example</a> ·
   <a href="docs/protocol/peerdrop-v1.md">Specification</a> ·
@@ -113,6 +115,10 @@ A change to the wire format needs the rule, language-neutral fixtures and observ
 | Know what may change, and when | [Versions and compatibility](docs/versioning.md) |
 | Propose a new feature of the protocol | [Extensions](docs/extensions.md) |
 | See which rules each peer was shown to keep | [Compatibility reports](docs/protocol/compatibility/README.md) |
+
+## Support the project
+
+PeerDrop is free and open source. You can [sponsor its development](https://github.com/sponsors/Today20092) on GitHub.
 
 ## Origin
 

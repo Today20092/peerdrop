@@ -17,7 +17,7 @@
     "format": "oxfmt \"**/*.{ts,tsx,astro,mjs,css}\"",
     "format:check": "oxfmt --check \"**/*.{ts,tsx,astro,mjs,css}\"",
     "typecheck": "astro sync && tsrs --noEmit --runExternalCode",
-    "test": "node --test worker/",
+    "test": "node --test worker/ src/lib/updates.test.mjs",
     "check:colors": "node scripts/check-raw-colors.mjs",
     "check": "pnpm test && pnpm typecheck && pnpm format:check && pnpm lint && pnpm check:colors && pnpm build"
   },
@@ -29,12 +29,12 @@
     "@tailwindcss/vite": "^4",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@ui-sdk/core": "0.1.0-beta.25",
-    "@ui-sdk/react": "0.1.0-beta.25",
-    "astro": "^7.5.1",
+    "@ui-sdk/core": "0.1.0-beta.26",
+    "@ui-sdk/react": "0.1.0-beta.26",
+    "astro": "^7.5.3",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
-    "lucide-react": "^1.94.0",
+    "lucide-react": "^1.95.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "shadcn": "^4.24.1",
@@ -53,7 +53,7 @@
     "tsrs": "^7.1.0",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8",
-    "wrangler": "^4.176.0"
+    "wrangler": "^4.176.2"
   },
   "packageManager": "pnpm@12.30.1"
 }

@@ -1,0 +1,16 @@
+{
+  "date": "2026-12-19",
+  "notes": [
+    {
+      "kind": "faster",
+      "title": "Small sends take less than half the time",
+      "detail": "A 1 KiB file over a kept connection arrives in 39 ms. It was 88 ms, on one Linux PC with an SSD.",
+      "href": "/performance"
+    },
+    {
+      "kind": "fixed",
+      "title": "Folders of 2,000 small files arrive whole",
+      "detail": "On Linux, a transfer could run out of open files and lose some of them. The receiver now saves a limited number at a time."
+    }
+  ]
+}

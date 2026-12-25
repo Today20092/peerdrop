@@ -38,6 +38,7 @@ impl PrivateServers {
         let cert = rcgen::generate_simple_self_signed(vec![ip.to_string(), "relay.example".into()])
             .unwrap();
         let key = PrivateKeyDer::from(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
+        #[expect(deprecated, reason = "a test server needs no post-quantum algorithms")]
         let crypto = Arc::new(rustls::crypto::ring::default_provider());
         let server_config = rustls::ServerConfig::builder_with_provider(crypto)
             .with_safe_default_protocol_versions()

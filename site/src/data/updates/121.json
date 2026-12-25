@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-22",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Find nearby devices on Windows with a VPN on",
+      "detail": "PeerDrop now looks on every network the computer is on. In a test with Tailscale on, it found the other computer in 3 of 3 tries. Before, it was 0 of 3.",
+      "href": "/docs/commands#stay-on-this-network"
+    }
+  ]
+}

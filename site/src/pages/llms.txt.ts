@@ -41,6 +41,7 @@ ${line("verification-kit")}
 - [Performance](/performance.md): measured numbers with their sources
 - [Security](/security.md): what is protected and what is not reviewed
 - [Status](/status.md): what is left before v2.0
+- [What's new](/whats-new.md): what each day of changes brought
 
 ## Optional
 

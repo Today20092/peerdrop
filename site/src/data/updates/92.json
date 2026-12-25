@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-16",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Your Rust app keeps building as PeerDrop grows",
+      "detail": "New errors, events and fields no longer break an app that uses the library.",
+      "href": "/docs/versioning"
+    }
+  ]
+}

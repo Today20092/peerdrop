@@ -1,0 +1,16 @@
+{
+  "date": "2026-12-15",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Cap the speed of a send",
+      "detail": "Leave room on a slow line for everything else with --max-rate.",
+      "href": "/docs/commands#send-again-and-again"
+    },
+    {
+      "kind": "improved",
+      "title": "Small files no longer wait behind large ones",
+      "detail": "A small file behind four large ones was saved in 0.2 seconds. It was 2.3, on one PC."
+    }
+  ]
+}

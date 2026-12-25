@@ -1,0 +1,32 @@
+---
+// One ring for each change of a day, seen at the angle of still water.
+/** The first ring leaves room for a date inside it. */
+export const ringsRadius = (count: number) => count + 0.8
+
+interface Props {
+  count: number
+  class?: string
+}
+const { count, class: className } = Astro.props
+const step = 100
+const rx = ringsRadius(count) * step
+const flat = 0.3
+---
+
+<svg
+  viewBox={`${-rx} ${-rx * flat} ${rx * 2} ${rx * 2 * flat}`}
+  class:list={["overflow-visible", className]}
+  aria-hidden="true"
+  fill="none"
+  stroke="currentColor"
+>
+  {Array.from({ length: count }, (_, i) => (
+    <ellipse
+      class="ring"
+      rx={ringsRadius(i + 1) * step}
+      ry={ringsRadius(i + 1) * step * flat}
+      vector-effect="non-scaling-stroke"
+      style={`--i:${i};opacity:${1 - (i / count) * 0.7}`}
+    />
+  ))}
+</svg>
