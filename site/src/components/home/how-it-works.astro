@@ -1,36 +1,22 @@
 ---
-import { ArrowRight, FileCheck2, KeyRound, Plug } from "lucide-react"
-
+// Three steps, with the commands that do them beside them.
 import ResumeBar from "@/components/home/visuals/resume-bar.astro"
-import IconTile from "@/components/site/icon-tile.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
+import Terminal from "@/components/site/terminal.astro"
 
 const steps = [
   {
-    n: "01",
     title: "Grant",
-    icon: KeyRound,
-    body: "The receiver makes a secret link that allows one thing.",
-    chips: [
-      "send into this folder",
-      "for a day",
-      "from one peer",
-      "up to a size",
-    ],
+    body: "The receiver makes a secret link that allows one thing, such as sending into this folder for a day. It can also name one peer or a size.",
     link: { href: "/docs/spec#82-tokens", label: "Tokens" },
   },
   {
-    n: "02",
     title: "Connect",
-    icon: Plug,
-    body: "Both sides prove their keys on an encrypted connection. You choose the route first:",
-    chips: ["direct", "local", "your relays only"],
+    body: "Both sides prove their keys on an encrypted connection. You choose the route first: direct, local, or your relays only.",
     link: { href: "/docs/spec#5-route-policy", label: "Route policy" },
   },
   {
-    n: "03",
     title: "Transfer and check",
-    icon: FileCheck2,
     body: "The receiver checks each file, then answers with what it saved.",
     resume: true,
     link: { href: "/docs/spec#6-transfers", label: "Transfers" },
@@ -38,45 +24,61 @@ const steps = [
 ]
 ---
 
-<section class="mx-auto max-w-7xl px-4 py-20 sm:px-6 sm:py-24">
-  <SectionHeading
-    eyebrow="How it works"
-    title="Three steps between two apps that never met"
-  />
-  <ol class="mt-12 grid gap-8 md:grid-cols-3">
-    {steps.map((s, i) => (
-      <li class="relative flex flex-col gap-4 rounded-xl border bg-card p-6 sm:p-8">
-        <div class="flex items-center justify-between">
-          <IconTile icon={s.icon} size="lg" />
-          <span class="font-mono text-sm text-primary">{s.n}</span>
-        </div>
-        <h3 class="text-xl font-semibold">{s.title}</h3>
-        <p class="leading-7 text-muted-foreground">{s.body}</p>
-        {s.chips && (
-          <ul class="flex flex-wrap gap-1.5">
-            {s.chips.map((c) => (
-              <li class="rounded-md border bg-background px-2 py-1 font-mono text-xs">
-                {c}
-              </li>
-            ))}
-          </ul>
-        )}
-        {s.resume && <ResumeBar />}
-        <a
-          href={s.link.href}
-          class="mt-auto pt-2 text-sm font-medium text-primary hover:underline"
-        >
-          {s.link.label} in the specification →
-        </a>
-        {i < steps.length - 1 && (
-          <span
-            aria-hidden="true"
-            class="absolute -bottom-7 left-1/2 z-10 grid size-6 -translate-x-1/2 rotate-90 place-items-center rounded-full border bg-background text-primary md:top-10 md:-right-7 md:bottom-auto md:left-auto md:translate-x-0 md:rotate-0"
-          >
-            <ArrowRight className="size-3.5" aria-hidden="true" />
+<section class="mx-auto flex max-w-7xl flex-col gap-8 px-4 py-16 sm:px-6 sm:py-20">
+  <SectionHeading title="Three steps between two apps that never met" />
+  <div class="grid items-start gap-10 lg:grid-cols-2 lg:gap-16">
+    <ol class="flex flex-col gap-6">
+      {steps.map((s, i) => (
+        <li class="grid grid-cols-[2rem_minmax(0,1fr)] border-t pt-5">
+          <span class="font-mono text-lg font-semibold text-primary">
+            {i + 1}
           </span>
-        )}
-      </li>
-    ))}
-  </ol>
+          <div class="flex flex-col gap-2">
+            <h3 class="text-lg font-semibold">{s.title}</h3>
+            <p class="leading-7 text-muted-foreground">{s.body}</p>
+            {s.resume && <ResumeBar />}
+            <a href={s.link.href} class="action-link">
+              {s.link.label} in the specification →
+            </a>
+          </div>
+        </li>
+      ))}
+    </ol>
+    <div class="flex min-w-0 flex-col gap-4">
+      <Terminal
+        title="on two computers"
+        lines={[
+          [["dim", "# 1. On the computer that receives"]],
+          [
+            ["prompt", "$ "],
+            ["cmd", "peerdrop serve"],
+          ],
+          [["dim", "#    It keeps running."]],
+          [["dim", "#    In another terminal there:"]],
+          [["prompt", "$ "], ["cmd", "peerdrop token create"], " \\"],
+          ["    --into ./inbox --expires 24h \\"],
+          ["    --link-file inbox.secret"],
+          [""],
+          [["dim", "# 2. Move inbox.secret privately,"]],
+          [["dim", "#    then on the sender"]],
+          [
+            ["prompt", "$ "],
+            ["cmd", "peerdrop send"],
+            " ./report.pdf ./photos \\",
+          ],
+          ["    --to inbox.secret"],
+          [""],
+          [["dim", "# 3. Checked and saved"]],
+          ["{"],
+          ['  "ok": ', ["ok", "true"], ","],
+          ['  "state": ', ["ok", '"arrived"'], ","],
+          ["  ", ["dim", "…"]],
+          ["}"],
+        ]}
+      />
+      <a href="/docs" class="action-link">
+        Install the command and try it →
+      </a>
+    </div>
+  </div>
 </section>

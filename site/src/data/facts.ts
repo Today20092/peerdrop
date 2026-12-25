@@ -107,7 +107,7 @@ export const relays: Row[] = [
   {
     label: "Public relay",
     value: "0.12 MB/s",
-    note: "8 MiB in 72.5 s from the same runner on the same day. 64 MiB did not finish in 240 s, twice.",
+    note: "8 MiB in 72.5 s from the same runner on the same day. 64 MiB did not finish in 240 s, twice. A web page did not finish 64 MiB in 600 s.",
     source: src("docs/benchmarks/relay.md"),
   },
   {

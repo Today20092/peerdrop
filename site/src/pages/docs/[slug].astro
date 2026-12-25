@@ -23,3 +23,10 @@ const { Content, headings } = await render(doc)
     <Content />
   </div>
 </Docs>
+
+<script>
+  // A table wider than the page scrolls inside its box. Let the keyboard do it.
+  for (const table of document.querySelectorAll(".prose table"))
+    if (table.scrollWidth > table.clientWidth)
+      table.setAttribute("tabindex", "0")
+</script>

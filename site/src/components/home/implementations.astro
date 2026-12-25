@@ -1,55 +1,43 @@
 ---
-import {
-  AppWindow,
-  Braces,
-  CircleCheck,
-  CircleDashed,
-  Cog,
-  Globe,
-  History,
-} from "lucide-react"
+// The proof that the text is enough: who has built a peer, and how it did.
+import { CircleCheck, CircleDashed, History } from "lucide-react"
 
-import IconTile from "@/components/site/icon-tile.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
-import { Badge } from "@/components/ui/badge"
-import { core } from "@/data/capabilities"
 import { conformance } from "@/data/facts"
 
-const verdictIcons = { Pass: CircleCheck, Partial: CircleDashed, v1: History }
+const verdicts = {
+  pass: [CircleCheck, "text-success"],
+  partial: [CircleDashed, "text-warning"],
+  v1: [History, "text-muted-foreground"],
+} as const
 
 const peers = [
   {
     name: "Rust",
-    icon: Cog,
-    all: true,
     role: "Library and command",
     result: `${conformance.rust.passed} checks pass, ${conformance.rust.failed} fail`,
-    note: "The reference engine behind the peerdrop command.",
-    verdict: "Pass" as const,
+    note: "The reference engine behind the peerdrop command. All seven capabilities.",
+    verdict: "pass" as const,
     href: "/docs/rust",
   },
   {
     name: "Python",
-    icon: Braces,
-    all: true,
     role: "Full peer, from the spec alone",
     result: `${conformance.python.passed} checks pass, ${conformance.python.failed} fail`,
-    note: "Written without reading the Rust code. The second opinion.",
-    verdict: "Pass" as const,
+    note: "Written without reading the Rust code. All seven capabilities.",
+    verdict: "pass" as const,
     href: "/docs/compatibility",
   },
   {
     name: "Web page",
-    icon: Globe,
     role: "WebAssembly, through a relay",
     result: "Chromium checks incomplete",
-    note: "Receives into the browser's own storage at about 6 MB/s. Firefox sampled.",
-    verdict: "Partial" as const,
+    note: "Firefox sampled. Receives at about 6 MB/s through a relay on the same PC. Through n0's public relay, 64 MiB did not finish in 600 s, so run your own.",
+    verdict: "partial" as const,
     href: "/docs/compatibility",
   },
   {
     name: "Waft",
-    icon: AppWindow,
     role: "The app PeerDrop came from",
     result: "Speaks version 1 today",
     note: "Moves to version 2 when it is released.",
@@ -59,64 +47,42 @@ const peers = [
 ]
 ---
 
-<section class="border-t bg-muted/40">
-  <div class="mx-auto max-w-7xl px-4 py-20 sm:px-6 sm:py-24">
-    <SectionHeading
-      eyebrow="Proof it's portable"
-      title="One specification, independent peers"
-    >
-      A protocol is only open if a second team can build it from the text. The
-      verification kit checks each peer against the same rules over loopback,
-      offline.
-    </SectionHeading>
-    <ul class="mt-12 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      {peers.map((p) => {
-        const Verdict = verdictIcons[p.verdict]
-        return (
-          <li>
-            <a
-              href={p.href}
-              class="flex h-full flex-col gap-3 rounded-xl border bg-card p-6 transition-colors hover:border-primary/50"
-            >
-              <span class="flex items-center justify-between gap-2">
-                <IconTile icon={p.icon} />
-                <Badge variant={p.verdict === "Pass" ? "secondary" : "outline"}>
-                  <Verdict data-icon="inline-start" aria-hidden="true" />
-                  {p.verdict}
-                </Badge>
-              </span>
-              <span class="font-mono text-lg font-semibold">{p.name}</span>
-              <span class="text-sm text-muted-foreground">{p.role}</span>
-              <span class="font-medium">{p.result}</span>
-              {p.all && (
-                <span class="flex flex-col gap-1.5">
-                  <span class="flex gap-1" aria-hidden="true">
-                    {core.map(() => (
-                      <i class="h-1.5 flex-1 rounded-full bg-success" />
-                    ))}
-                  </span>
-                  <span class="font-mono text-xs text-muted-foreground">
-                    All seven capabilities
-                  </span>
-                </span>
-              )}
-              <span class="text-sm leading-6 text-muted-foreground">
-                {p.note}
-              </span>
+<section class="mx-auto flex max-w-7xl flex-col gap-8 px-4 pt-16 sm:px-6 sm:pt-20">
+  <SectionHeading title="One specification, independent peers">
+    A protocol is only open if a second team can build it from the text. The
+    verification kit checks each peer against the same rules over loopback,
+    offline.
+  </SectionHeading>
+  <ul class="border-b">
+    {peers.map((p) => {
+      const [Icon, tone] = verdicts[p.verdict]
+      return (
+        <li class="grid gap-x-8 gap-y-1 border-t py-5 md:grid-cols-[14rem_1fr] md:items-baseline lg:grid-cols-[14rem_18rem_1fr]">
+          <span class="flex flex-col">
+            <a href={p.href} class="action-link text-base">
+              {p.name} {p.href.startsWith("http") ? "↗" : "→"}
             </a>
-          </li>
-        )
-      })}
-    </ul>
-    <p class="mt-6 text-sm text-muted-foreground">
-      Rust and Python: kit 1.1.0 against rules 2.0-draft.1, Linux, 20 December
-      2026. The draft has changed since.{" "}
-      <a
-        href={conformance.source.href}
-        class="text-primary underline underline-offset-4"
-      >
-        Compatibility reports ↗
-      </a>
-    </p>
-  </div>
+            <span class="text-sm text-muted-foreground">{p.role}</span>
+          </span>
+          <span class="flex items-start gap-2 text-lg font-semibold">
+            <Icon
+              className={`mt-1 size-5 shrink-0 ${tone}`}
+              aria-hidden="true"
+            />
+            {p.result}
+          </span>
+          <span class="leading-7 text-muted-foreground md:col-start-2 lg:col-start-3">
+            {p.note}
+          </span>
+        </li>
+      )
+    })}
+  </ul>
+  <p class="text-sm leading-6 text-muted-foreground">
+    Rust and Python: kit 1.1.0 against rules 2.0-draft.1, Linux, 20 December
+    2026. The draft has changed since.{" "}
+    <a href={conformance.source.href} class="text-link">
+      Compatibility reports ↗
+    </a>
+  </p>
 </section>

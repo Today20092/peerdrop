@@ -6,6 +6,7 @@ import {
   agentPrompt,
   effortLabel,
   install as pinnedInstall,
+  jobNotes,
   routes,
   rustDependency,
   unpublished,
@@ -31,6 +32,8 @@ import {
 } from "../data/capabilities"
 import { docGroups, docSources } from "../data/docs"
 import {
+  conformance,
+  headline,
   latency,
   recovery,
   relays,
@@ -55,8 +58,16 @@ const table = (rows: Row[]) =>
     ),
   ].join("\n")
 
+/** A site page's Markdown twin. Links that leave the site stay as they are. */
+const twin = (href: string) =>
+  href === "/"
+    ? "/index.md"
+    : href.startsWith("/")
+      ? href.replace(/(#|$)/, ".md$1")
+      : href
+
 const links = (sources: Source[]) =>
-  sources.map((s) => `[${s.label}](${s.href})`).join(", ")
+  sources.map((s) => `[${s.label}](${twin(s.href)})`).join(", ")
 
 const install =
   "cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli"
@@ -73,6 +84,11 @@ On the computer that receives:
 
 \`\`\`sh
 peerdrop serve
+\`\`\`
+
+It keeps running. In another terminal there, make a link:
+
+\`\`\`sh
 peerdrop token create --into ./inbox --expires 24h --link-file inbox.secret
 \`\`\`
 
@@ -98,12 +114,8 @@ const docsIndex = docGroups
 const fence = (lang: string, code: string) =>
   `\`\`\`${lang}\n${code.trim()}\n\`\`\``
 
-/** A site page's Markdown twin. Links that leave the site stay as they are. */
-const twin = (href: string) =>
-  href.startsWith("/") ? href.replace(/(#|$)/, ".md$1") : href
-
 const examples: Record<string, string> = {
-  command: `Install it, with the commit you tested in place of COMMIT:
+  command: `Install it:
 
 ${fence("sh", pinnedInstall)}
 
@@ -116,6 +128,10 @@ ${fence("js", sendJs)}
 Python, \`send.py\`:
 
 ${fence("python", sendPy)}
+
+For a job that runs by itself:
+
+${jobNotes.map((n) => `- **${n.title}.** ${n.body}`).join("\n")}
 
 To receive, keep \`peerdrop serve\` running and read its output line by line. Each line is one JSON event: \`ready\`, then \`received\` with \`"state":"arrived"\` and the \`saved\` paths. Allow a sender with \`peerdrop token create --into ./inbox --expires 24h --link-file inbox.secret\`. The link file is a password.`,
   rust: `${fence("toml", rustDependency)}
@@ -141,10 +157,19 @@ ${list(does)}
 
 ${list(doesNot)}
 
+## What is not finished
+
+${behind
+  .slice(0, 3)
+  .map((b) => `- **${b.title}.** ${b.body}`)
+  .join("\n")}
+
+${unpublished}
+
 ## How it works
 
 1. **Grant.** The receiver makes a link that allows one thing, such as sending into one folder for a day. The link is a secret and never crosses the wire.
-2. **Connect.** The sender dials over iroh. Both keys are proven, the connection is encrypted, and the route policy is settled before dialling.
+2. **Connect.** The sender dials over iroh. Both keys are proven, the connection is encrypted, and the route policy is settled before dialling. When no direct path works, a relay carries bytes it cannot read. A web page always uses one.
 3. **Transfer and check.** The receiver approves the offer, checks each file with BLAKE3 before naming it, and answers with what was saved. A cut transfer resumes and sends only what is missing.
 
 ## Ways in
@@ -155,9 +180,22 @@ ${routes.map((r) => `- ${r.building}: [${r.take}](/build.md#${r.id})`).join("\n"
 
 ${quickStart}
 
+## What has been tested
+
+The verification kit checks each peer against the same rules over loopback, offline. Kit 1.1.0 against rules 2.0-draft.1, Linux, 20 December 2026; the draft has changed since. [Compatibility reports](${conformance.source.href})
+
+- Rust: ${conformance.rust.passed} checks pass, ${conformance.rust.failed} fail.
+- Python, written without reading the Rust code: ${conformance.python.passed} checks pass, ${conformance.python.failed} fail.
+- Web page: Chromium checks incomplete, Firefox sampled.
+- Waft: speaks version 1 today.
+
+Measured on one Windows PC, not on a real network:
+
+${headline.map((m) => `- ${m.value}${m.unit ? ` ${m.unit}` : ""} ${m.label}. ${m.detail} [Source](${m.source.href})`).join("\n")}
+
 ## More
 
-- [Why PeerDrop](/why.md), [Features](/features.md), [Performance](/performance.md), [Security](/security.md), [For agents](/agents.md), [Status](/status.md)
+- [Why PeerDrop](/why.md), [Compare with other projects](/compare.md), [Features](/features.md), [Performance](/performance.md), [Security](/security.md), [For agents](/agents.md), [Status](/status.md)
 `,
 
   build: `# Build with PeerDrop
@@ -185,12 +223,14 @@ ${routes
 
 ## Prompt for a coding agent
 
+If you were given this prompt already, skip this section.
+
 ${fence("text", agentPrompt)}
 `,
 
   why: `# Why PeerDrop
 
-Many free tools move files well, each in its own way. PeerDrop is an open protocol that any of them could share, so a file can go from an editor to a phone, or from a script to an agent, whatever each side runs.
+Many free tools move files well. PeerDrop is an open protocol that any of them could share, so a file can go from an editor to a phone, or from a script to an agent, whatever each side runs.
 
 ## The problem
 
@@ -204,7 +244,7 @@ Some projects already share a protocol. [Compare PeerDrop with seven others](/co
 
 - **A protocol, not a product.** Your app keeps its interface, users and name.
 - **Small to start.** The baseline is one verified file with accept, decline and cancel. Peers agree on the rest.
-- **Written for a second team.** The Python peer was built from the specification, without reading the Rust code.
+- **Written for a second team.** The rules are in one document, and a kit checks your peer against them.
 - **Honest by default.** Only a checked and written file counts as saved. What is not reviewed or measured says so.
 - **Nobody in the middle.** No account. A relay cannot read what it carries, and you can run your own.
 - **Open for anyone.** MIT or Apache 2.0, specification also CC0.
@@ -216,7 +256,7 @@ PeerDrop came out of Waft, a file sharing app. Waft speaks version 1 today and m
 
   compare: `# Compare PeerDrop with other projects
 
-Good tools already move files, each in its own way. LocalSend and Magic Wormhole already let different programs share one protocol. PeerDrop brings that idea to transfers that work across networks, ask first and resume.
+Good tools already move files. LocalSend and Magic Wormhole already let different programs share one protocol. PeerDrop adds verified resume, links that allow only one thing, and a kit that checks your peer.
 
 Checked on ${checkedOn}, in each project's own documents and code. "Not stated" means we did not find it there. It does not mean no.
 
@@ -225,7 +265,7 @@ Checked on ${checkedOn}, in each project's own documents and code. "Not stated" 
 ${projects
   .map(
     (p) =>
-      `- **[${p.name}](${p.href})** (${kinds[p.kind].title.toLowerCase()}): choose it if ${p.choose} ${p.licence}. ${p.release}. Sources: ${links(p.releaseSources)}`
+      `- **[${p.name}](${twin(p.href)})** (${kinds[p.kind].title.toLowerCase()}): choose it if ${p.choose} ${p.licence}. ${p.release}. Sources: ${links(p.releaseSources)}`
   )
   .join("\n")}
 

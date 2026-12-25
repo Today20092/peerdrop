@@ -239,6 +239,28 @@
   }
 }
 
+/* Links and folds. One look for each job, see README.md. */
+@layer components {
+  /* Inside a sentence. */
+  .text-link {
+    @apply font-medium text-primary underline decoration-primary/40 underline-offset-4 hover:decoration-primary;
+  }
+  /* On its own line: where to go next. */
+  .action-link {
+    @apply inline-block w-fit py-0.5 text-sm leading-6 font-medium text-primary underline-offset-4 hover:underline;
+  }
+  /* Where a fact comes from. */
+  .source-link {
+    @apply inline-flex min-h-6 items-center font-mono text-xs text-primary underline-offset-4 hover:underline;
+  }
+  .fold > summary {
+    @apply w-fit cursor-pointer rounded-md py-1.5 leading-6 font-medium text-primary underline-offset-4 hover:underline;
+  }
+  .fold[open] > summary {
+    @apply mb-3;
+  }
+}
+
 /* Code blocks get a copy button from the base layout. */
 @layer components {
   .code-wrap {

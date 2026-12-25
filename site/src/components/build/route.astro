@@ -1,34 +1,59 @@
 ---
-// One route on /build: what to take, the work, the limits and where to go on.
+// One route on /build: what to take, the first step, the work and the limits.
+// `first` is the code a person starts with. Without it, the first link is the start.
+import type { ComponentProps } from "astro/types"
+
+import Code from "@/components/build/code.astro"
 import Effort from "@/components/build/effort.astro"
+import { buttonVariants } from "@/components/ui/button"
 import type { Route } from "@/data/build"
+import { cn } from "cn"
 
 interface Props {
   route: Route
+  first?: ComponentProps<typeof Code>
 }
-const { route } = Astro.props
+const { route, first } = Astro.props
+const links = first ? route.links : route.links.slice(1)
+const arrow = (href: string) => (href.startsWith("http") ? "↗" : "→")
 ---
 
 <section
   id={route.id}
-  class="grid gap-8 border-t pt-10 lg:grid-cols-[22rem_minmax(0,1fr)] lg:gap-12"
+  class="grid gap-6 border-t pt-8 lg:grid-cols-[22rem_minmax(0,1fr)] lg:gap-16"
 >
   <div class="flex flex-col gap-3">
-    <p class="text-sm leading-5 text-muted-foreground">{route.building}</p>
     <h2 class="text-2xl font-semibold sm:text-3xl">{route.take}</h2>
+    <p class="font-medium">{route.building}</p>
     <p class="leading-7 text-muted-foreground">{route.why}</p>
-    <ul class="flex flex-wrap gap-x-6 gap-y-2 pt-1">
-      {route.links.map((l) => (
-        <li>
-          <a href={l.href} class="font-medium text-primary hover:underline">
-            {l.label} {l.href.startsWith("http") ? "↗" : "→"}
-          </a>
-        </li>
-      ))}
-    </ul>
+    {links.length > 0 && (
+      <ul class="flex flex-wrap gap-x-6 gap-y-1">
+        {links.map((l) => (
+          <li>
+            <a href={l.href} class="action-link">
+              {l.label} {arrow(l.href)}
+            </a>
+          </li>
+        ))}
+      </ul>
+    )}
   </div>
-  <div class="flex min-w-0 flex-col gap-6">
-    <dl class="grid gap-6 sm:grid-cols-2">
+  <div class="flex min-w-0 flex-col gap-8">
+    {first ? (
+      <Code {...first} />
+    ) : (
+      <a
+        href={route.links[0].href}
+        class={cn(
+          buttonVariants({ variant: "outline", size: "lg" }),
+          "h-auto min-h-11 w-fit px-4 py-2 whitespace-normal"
+        )}
+      >
+        Start with: {route.links[0].label}
+        <span aria-hidden="true">{arrow(route.links[0].href)}</span>
+      </a>
+    )}
+    <dl class="grid gap-6 sm:grid-cols-2 sm:gap-8">
       <div class="flex flex-col gap-2">
         <dt class="font-semibold">Your work</dt>
         <dd>
@@ -39,7 +64,7 @@ const { route } = Astro.props
       <div class="flex flex-col gap-2">
         <dt class="font-semibold">Limits</dt>
         <dd>
-          <ul class="flex list-disc flex-col gap-1.5 pl-4 leading-7 text-muted-foreground marker:text-primary">
+          <ul class="flex list-disc flex-col gap-1.5 pl-4 leading-7 text-muted-foreground">
             {route.limits.map((l) => (
               <li>{l}</li>
             ))}
@@ -48,5 +73,8 @@ const { route } = Astro.props
       </div>
     </dl>
     <slot />
+    <a href="#routes" class="action-link">
+      ↑ All routes
+    </a>
   </div>
 </section>

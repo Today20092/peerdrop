@@ -1,83 +1,42 @@
 ---
-import { ArrowLeftRight, Files, RotateCcw, Zap } from "lucide-react"
-
-import IconTile from "@/components/site/icon-tile.astro"
-import { headline, latency } from "@/data/facts"
-
-const icons = [ArrowLeftRight, RotateCcw, Files, Zap]
-
-// The kept-connection figure is drawn as two bars from the latency table.
-const kept = "saved by a kept connection"
-const bars = [
-  { name: "cold", value: latency[0].value },
-  { name: "warm", value: latency[1].value },
-]
-const longest = parseFloat(bars[0].value)
+import SectionHeading from "@/components/site/section-heading.astro"
+import { headline } from "@/data/facts"
 ---
 
-<section class="border-y bg-term text-term-foreground">
-  <div class="mx-auto flex max-w-7xl flex-col gap-12 px-4 py-20 sm:px-6 sm:py-24">
-    <div class="flex max-w-2xl flex-col gap-3">
-      <p class="font-mono text-xs font-medium tracking-wider text-term-command uppercase">
-        Measured, not promised
-      </p>
-      <h2 class="text-3xl font-semibold text-white sm:text-4xl">
-        Numbers with their sources
-      </h2>
-      <p class="text-lg leading-7 text-term-muted">
-        These come from one Windows PC. A full set of real-network measurements
-        is open work, and each figure links to how it was taken.
-      </p>
-    </div>
-    <dl class="grid gap-px overflow-hidden rounded-xl border border-term-border bg-term-border sm:grid-cols-2 lg:grid-cols-4">
-      {headline.map((m, i) => (
-        <div class="flex flex-col gap-2 bg-term p-6">
-          <dt class="order-2 text-sm font-medium text-term-foreground">
-            {m.label}
-          </dt>
-          <dd class="order-1 font-mono text-4xl font-semibold tracking-tight text-white">
-            <IconTile icon={icons[i] ?? Zap} tone="term" class="mb-4 grid!" />
-            {m.value}
-            {m.unit && (
-              <span class="ml-1 text-lg text-term-command">{m.unit}</span>
-            )}
-          </dd>
-          <dd class="order-3 text-sm leading-6 text-term-muted">
-            {m.label === kept
-              ? "A 1 KiB file, median of 30 trials, 15 December 2026."
-              : m.detail}
-          </dd>
-          {m.label === kept && (
-            <dd class="order-3 flex flex-col gap-1.5 font-mono text-xs">
-              {bars.map((b) => (
-                <span class="grid grid-cols-[2.5rem_1fr_4.5rem] items-center gap-2">
-                  <span class="text-term-muted">{b.name}</span>
-                  <span aria-hidden="true">
-                    <span
-                      class="block h-2 rounded-full bg-term-command"
-                      style={`width:${(parseFloat(b.value) / longest) * 100}%`}
-                    />
-                  </span>
-                  <span class="text-right">{b.value}</span>
-                </span>
-              ))}
-            </dd>
-          )}
-          <dd class="order-4 mt-auto pt-2">
-            <a
-              href={m.source.href}
-              class="font-mono text-xs text-term-command hover:underline"
-            >
+<section class="mx-auto flex max-w-7xl flex-col gap-8 px-4 pt-16 sm:px-6 sm:pt-20">
+  <SectionHeading title="Numbers with their sources">
+    These come from one Windows PC, not from a real network. A full set of
+    real-network measurements is open work.
+  </SectionHeading>
+  <dl class="grid grid-cols-2 gap-x-6 gap-y-8 lg:grid-cols-4">
+    {headline.map((m) => (
+      <div class="flex flex-col gap-1 border-t pt-4">
+        <dt class="order-2 text-sm leading-6">{m.label}</dt>
+        <dd class="order-1 font-mono text-2xl font-semibold tracking-tight sm:text-3xl">
+          {m.value}
+          {m.unit && <span class="ml-1 text-base">{m.unit}</span>}
+        </dd>
+      </div>
+    ))}
+  </dl>
+  <div class="flex flex-col gap-3">
+    <details class="fold">
+      <summary>How each number was measured</summary>
+      <ul class="flex max-w-3xl flex-col gap-3 leading-7 text-muted-foreground">
+        {headline.map((m) => (
+          <li>
+            <b class="font-semibold text-foreground">
+              {m.value} {m.unit} {m.label}.
+            </b>{" "}
+            {m.detail}{" "}
+            <a href={m.source.href} class="source-link">
               {m.source.label} ↗
             </a>
-          </dd>
-        </div>
-      ))}
-    </dl>
-    <a
-      href="/performance"
-      class="w-fit text-sm font-medium text-term-command hover:underline"
-    >
+          </li>
+        ))}
+      </ul>
+    </details>
+    <a href="/performance" class="action-link">
       All measurements →
     </a>
   </div>

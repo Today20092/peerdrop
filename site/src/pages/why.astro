@@ -1,34 +1,18 @@
 ---
-import {
-  AppWindow,
-  Bot,
-  Download,
-  EyeOff,
-  FileText,
-  Hammer,
-  Network,
-  Scale,
-  ShieldCheck,
-} from "lucide-react"
-
-import IconTile from "@/components/site/icon-tile.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
 import LayerDiagram from "@/components/visuals/layer-diagram.astro"
 import Page from "@/layouts/page.astro"
 
 const problems = [
   {
-    icon: AppWindow,
     title: "Work done again and again",
     body: "Each app that builds its own transfer solves discovery, consent, resume and checks once more.",
   },
   {
-    icon: Download,
     title: "Both sides need the same tool",
     body: "A file sent with one app usually needs that app, or its web page, at the other end.",
   },
   {
-    icon: Bot,
     title: "Agents need clear answers",
     body: "A program that moves files needs stable output, honest results and secrets it never has to read.",
   },
@@ -36,32 +20,26 @@ const problems = [
 
 const principles = [
   {
-    icon: Network,
     title: "A protocol, not a product",
     body: "Your app keeps its interface, its users and its name.",
   },
   {
-    icon: Hammer,
     title: "Small to start",
     body: "The baseline is one verified file with accept, decline and cancel. Peers agree on the rest.",
   },
   {
-    icon: FileText,
     title: "Written for a second team",
-    body: "The Python peer was built from the specification, without reading the Rust code.",
+    body: "The rules are in one document, and a kit checks your peer against them.",
   },
   {
-    icon: ShieldCheck,
     title: "Honest by default",
     body: "Only a checked and written file counts as saved. What is not reviewed or measured says so.",
   },
   {
-    icon: EyeOff,
     title: "Nobody in the middle",
     body: "No account. A relay cannot read what it carries, and you can run your own.",
   },
   {
-    icon: Scale,
     title: "Open for anyone",
     body: "Code under MIT or Apache 2.0, the specification also under CC0.",
   },
@@ -70,70 +48,60 @@ const principles = [
 
 <Page
   title="Why PeerDrop"
-  eyebrow="Why PeerDrop"
   heading="File sharing should be a layer, not a walled garden"
-  description="Many free tools move files well, each in its own way. PeerDrop is an open protocol that any of them could share."
+  description="Many free tools move files well. PeerDrop is an open protocol that any of them could share."
   markdown="/why.md"
 >
-  <section class="flex flex-col gap-10">
-    <SectionHeading title="The problem" />
+  <section class="flex flex-col gap-8">
+    <h2 class="sr-only">The problem</h2>
     <LayerDiagram />
-    <div class="grid gap-6 md:grid-cols-3">
+    <div class="grid gap-x-10 gap-y-6 md:grid-cols-3">
       {problems.map((p) => (
-        <div class="flex flex-col gap-2 rounded-xl border bg-card p-6">
-          <IconTile icon={p.icon} tone="muted" class="mb-1" />
-          <h3 class="text-lg font-semibold">{p.title}</h3>
+        <div class="flex flex-col gap-1 border-t pt-4">
+          <h3 class="font-semibold">{p.title}</h3>
           <p class="leading-7 text-muted-foreground">{p.body}</p>
         </div>
       ))}
     </div>
-    <a
-      href="/compare"
-      class="flex flex-col gap-1 rounded-xl border-2 border-primary/40 bg-card p-6 hover:bg-accent"
-    >
-      <span class="text-lg font-semibold text-primary">
-        Compare PeerDrop with seven other projects →
-      </span>
-      <span class="leading-7 text-muted-foreground">
-        Some already share a protocol. See what each is best at, and when to
-        choose it instead.
-      </span>
-    </a>
+    <p class="max-w-2xl leading-7">
+      Some projects already share a protocol.{" "}
+      <a href="/compare" class="text-link">
+        Compare PeerDrop with seven other projects
+      </a>
+      , and see when to choose one of them instead.
+    </p>
   </section>
 
-  <section class="flex flex-col gap-10">
+  <section class="flex flex-col gap-8">
     <SectionHeading title="What PeerDrop is instead">
       One open protocol that any app can speak, whatever each side runs.
     </SectionHeading>
-    <dl class="grid gap-x-10 gap-y-8 md:grid-cols-2 lg:grid-cols-3">
+    <dl class="grid gap-x-10 gap-y-6 md:grid-cols-2 lg:grid-cols-3">
       {principles.map((p) => (
-        <div class="flex flex-col gap-2 border-t pt-5">
-          <dt class="flex items-center gap-3 font-semibold">
-            <IconTile icon={p.icon} size="sm" />
-            {p.title}
-          </dt>
+        <div class="flex flex-col gap-1 border-t pt-4">
+          <dt class="font-semibold">{p.title}</dt>
           <dd class="leading-7 text-muted-foreground">{p.body}</dd>
         </div>
       ))}
     </dl>
   </section>
 
-  <section class="grid gap-8 rounded-2xl border bg-muted/40 p-6 sm:p-10 lg:grid-cols-[1fr_1fr]">
+  <section class="grid gap-x-10 gap-y-12 lg:grid-cols-2">
     <div class="flex flex-col gap-3">
-      <h2 class="text-2xl font-semibold">Where it came from</h2>
-      <p class="leading-7 text-muted-foreground">
+      <SectionHeading title="Where it came from" />
+      <p class="max-w-2xl leading-7 text-muted-foreground">
         PeerDrop started inside Waft, a file sharing app, and was taken out so
         that any app can use it. Waft speaks the first version today and moves
         to version 2 when it is released. You never need Waft to use PeerDrop.
       </p>
     </div>
     <div class="flex flex-col gap-3">
-      <h2 class="text-2xl font-semibold">Where it is going</h2>
-      <p class="leading-7 text-muted-foreground">
+      <SectionHeading title="Where it is going" />
+      <p class="max-w-2xl leading-7 text-muted-foreground">
         The goal is the best way to move files between programs, and a base
         other people build their file sharing on. Version 2 is a draft until an
         outside security review and real-network measurements are done.{" "}
-        <a href="/status" class="font-medium text-primary hover:underline">
+        <a href="/status" class="text-link">
           See the status
         </a>
         .

@@ -1,15 +1,6 @@
 ---
-import { ArrowUpRightIcon } from "lucide-react"
-
-import IconTile from "@/components/site/icon-tile.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
-import {
-  capabilityIcons,
-  fallbackIcon,
-  guaranteeIcons,
-} from "@/components/visuals/icons"
 import StateChip from "@/components/visuals/state-chip.astro"
-import { Badge } from "@/components/ui/badge"
 import {
   baseline,
   core,
@@ -18,31 +9,80 @@ import {
   stateLabel,
 } from "@/data/capabilities"
 import Page from "@/layouts/page.astro"
+
+const id = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-")
+
+// The page in one picture: what always holds at the bottom, what two peers
+// agree on above it, and what somebody has to turn on at the top.
+const layers = [
+  {
+    name: "Optional",
+    note: "Off until a person turns it on, or only a design",
+    style: "border border-dashed border-muted-foreground",
+    items: extensions.map((e) => e.name),
+  },
+  {
+    name: "Agreed",
+    note: "The baseline, plus what both peers have",
+    style: "border-2 border-primary bg-card",
+    items: [baseline, ...core].map((c) => c.name),
+  },
+  {
+    name: "Always",
+    note: "Holds on every path",
+    style: "bg-primary text-primary-foreground",
+    items: guarantees.map((g) => g.title),
+  },
+]
 ---
 
 <Page
   title="Features"
-  eyebrow="Features"
   heading="What the protocol gives your app"
-  description="A small baseline every peer speaks, seven capabilities two peers can agree on, and guarantees that hold on every path. Each item links to its rule in the specification."
+  description="A small baseline every peer speaks, seven capabilities two peers can agree on, and guarantees that hold on every path."
   markdown="/features.md"
 >
-  <section class="flex flex-col gap-10">
-    <SectionHeading eyebrow="Always" title="Guarantees" />
-    <div class="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+  <nav aria-label="Features">
+    <ul class="flex flex-col gap-1.5">
+      {layers.map((l) => (
+        <li
+          class:list={[
+            "grid gap-x-8 gap-y-3 rounded-lg p-5 sm:p-6 lg:grid-cols-[16rem_1fr]",
+            l.style,
+          ]}
+        >
+          <span class="flex flex-col">
+            <span class="text-2xl font-semibold tracking-tight sm:text-3xl">
+              {l.name}
+            </span>
+            <span class="text-sm leading-6">{l.note}</span>
+          </span>
+          <ul class="grid content-start gap-x-6 sm:grid-cols-2 xl:grid-cols-3">
+            {l.items.map((name) => (
+              <li>
+                <a
+                  href={`#${id(name)}`}
+                  class="inline-block py-1 leading-6 font-medium underline decoration-current/30 underline-offset-4 hover:decoration-current"
+                >
+                  {name}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </li>
+      ))}
+    </ul>
+  </nav>
+
+  <section class="flex flex-col gap-6">
+    <SectionHeading title="Always: six guarantees" />
+    <div class="grid gap-x-10 gap-y-6 md:grid-cols-2 lg:grid-cols-3">
       {guarantees.map((g) => (
-        <div class="flex flex-col gap-2 rounded-xl border bg-card p-6">
-          <IconTile
-            icon={guaranteeIcons[g.title] ?? fallbackIcon}
-            class="mb-1"
-          />
+        <div id={id(g.title)} class="flex flex-col gap-1 border-t pt-4">
           <h3 class="font-semibold">{g.title}</h3>
           <p class="leading-7 text-muted-foreground">{g.body}</p>
           {g.spec && (
-            <a
-              href={`/docs/spec#${g.spec}`}
-              class="mt-auto pt-1 text-sm font-medium text-primary hover:underline"
-            >
+            <a href={`/docs/spec#${g.spec}`} class="action-link">
               The rule →
             </a>
           )}
@@ -51,69 +91,50 @@ import Page from "@/layouts/page.astro"
     </div>
   </section>
 
-  <section class="flex flex-col gap-10">
-    <SectionHeading
-      eyebrow="Negotiated"
-      title="The baseline and seven capabilities"
-    >
+  <section class="flex flex-col gap-6">
+    <SectionHeading title="Agreed: the baseline and seven capabilities">
       Peers list what they support in their first message and use what both
       have. Rust and Python peers support all of them today.
     </SectionHeading>
-    <div class="overflow-hidden rounded-xl border">
-      <div class="flex flex-col gap-2 border-b bg-accent/50 p-6 sm:flex-row sm:items-start sm:gap-8">
-        <div class="flex shrink-0 items-center gap-2 sm:w-64">
-          <IconTile icon={capabilityIcons[baseline.name] ?? fallbackIcon} />
-          <h3 class="font-semibold">{baseline.name}</h3>
-          <Badge>{stateLabel.baseline}</Badge>
-        </div>
-        <p class="leading-7 text-muted-foreground">{baseline.summary}</p>
-      </div>
-      <ul class="divide-y">
-        {core.map((c) => (
-          <li class="flex flex-col gap-2 bg-card p-6 sm:flex-row sm:items-start sm:gap-8">
-            <div class="flex shrink-0 items-start gap-3 sm:w-64">
-              <IconTile
-                icon={capabilityIcons[c.name] ?? fallbackIcon}
-                size="sm"
-              />
-              <div class="flex min-w-0 flex-col gap-1">
-                <h3 class="font-semibold">{c.name}</h3>
-                <code class="font-mono text-xs text-muted-foreground">
-                  {c.code}
-                </code>
-              </div>
-            </div>
-            <p class="flex-1 leading-7 text-muted-foreground">{c.summary}</p>
-            {c.spec && (
-              <a
-                href={`/docs/spec#${c.spec}`}
-                class="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-primary hover:underline"
-              >
-                Spec{" "}
-                <ArrowUpRightIcon className="size-3.5" aria-hidden="true" />
-              </a>
+    <ul class="border-b">
+      {[baseline, ...core].map((c) => (
+        <li
+          id={id(c.name)}
+          class="grid gap-x-8 gap-y-1 border-t py-4 md:grid-cols-[16rem_1fr_5rem]"
+        >
+          <div>
+            <h3 class="leading-7 font-semibold">{c.name}</h3>
+            {c.code ? (
+              <code class="font-mono text-xs text-muted-foreground">
+                {c.code}
+              </code>
+            ) : (
+              <span class="text-sm text-muted-foreground">
+                {stateLabel[c.state]}
+              </span>
             )}
-          </li>
-        ))}
-      </ul>
-    </div>
+          </div>
+          <p class="leading-7 text-muted-foreground">{c.summary}</p>
+          {c.spec && (
+            <a href={`/docs/spec#${c.spec}`} class="action-link">
+              The rule →
+            </a>
+          )}
+        </li>
+      ))}
+    </ul>
   </section>
 
-  <section class="flex flex-col gap-10">
-    <SectionHeading eyebrow="Optional" title="Extensions and experiments">
+  <section class="flex flex-col gap-6">
+    <SectionHeading title="Optional: extensions and experiments">
       The built ones stay off until a person turns them on, and never change
       anything for a peer that lacks them. "Design only" means a document with
       no code. None holds up version 2.0.
     </SectionHeading>
-    <div class="grid gap-6 md:grid-cols-2">
+    <div class="grid gap-x-10 gap-y-6 md:grid-cols-2">
       {extensions.map((e) => (
-        <div class="flex flex-col gap-3 rounded-xl border border-dashed p-6">
+        <div id={id(e.name)} class="flex flex-col gap-1 border-t pt-4">
           <div class="flex flex-wrap items-center gap-3">
-            <IconTile
-              icon={capabilityIcons[e.name] ?? fallbackIcon}
-              tone="muted"
-              size="sm"
-            />
             <h3 class="font-semibold">{e.name}</h3>
             <StateChip state={e.state} />
           </div>
@@ -123,23 +144,18 @@ import Page from "@/layouts/page.astro"
             </code>
           )}
           <p class="leading-7 text-muted-foreground">{e.summary}</p>
-          {(e.spec || e.more) && (
-            <div class="mt-auto flex flex-wrap gap-x-5 gap-y-1 text-sm font-medium">
-              {e.spec && (
-                <a
-                  href={`/docs/spec#${e.spec}`}
-                  class="text-primary hover:underline"
-                >
-                  The rule →
-                </a>
-              )}
-              {e.more && (
-                <a href={e.more.href} class="text-primary hover:underline">
-                  {e.more.label} →
-                </a>
-              )}
-            </div>
-          )}
+          <div class="flex flex-wrap gap-x-5">
+            {e.spec && (
+              <a href={`/docs/spec#${e.spec}`} class="action-link">
+                The rule →
+              </a>
+            )}
+            {e.more && (
+              <a href={e.more.href} class="action-link">
+                {e.more.label} →
+              </a>
+            )}
+          </div>
         </div>
       ))}
     </div>
