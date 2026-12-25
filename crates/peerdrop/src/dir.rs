@@ -622,7 +622,9 @@ mod sys {
             ended => return ended,
         }
         // FAT knows only the older way.
-        let soon = FILE_DISPOSITION_INFO { DeleteFile: true };
+        let soon = FILE_DISPOSITION_INFO {
+            DeleteFile: true.into(),
+        };
         // SAFETY: `soon` is what this class takes, and as large.
         yes(unsafe {
             SetFileInformationByHandle(
@@ -645,7 +647,7 @@ mod sys {
         let mut status = IO_STATUS_BLOCK::default();
         // SAFETY: `buffer` holds the struct and the whole name after it.
         done(unsafe {
-            (*info).Anonymous.ReplaceIfExists = replace;
+            (*info).Anonymous.ReplaceIfExists = replace.into();
             (*info).RootDirectory = to.as_raw_handle();
             (*info).FileNameLength = (name.len() * 2) as u32;
             let place = info.cast::<u8>().add(at).cast::<u16>();
@@ -662,7 +664,9 @@ mod sys {
 
     /// FAT has no sparse files: there the system writes zeros.
     pub(super) fn sparse(file: &File, on: bool) {
-        let wish = FILE_SET_SPARSE_BUFFER { SetSparse: on };
+        let wish = FILE_SET_SPARSE_BUFFER {
+            SetSparse: on.into(),
+        };
         let mut returned = 0;
         // SAFETY: `wish` is what this code takes, and as large.
         unsafe {
