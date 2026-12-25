@@ -398,6 +398,7 @@ mod tests {
     const TRIALS: &str = "docs/protocol/agent-trials.md";
     const CLI_SKILL: &str = "crates/peerdrop-cli/skill/SKILL.md";
     const BUILD_SKILL: &str = "skills/implement-peerdrop/SKILL.md";
+    const CONTRIBUTE_SKILL: &str = "skills/contribute-peerdrop/SKILL.md";
     const AGENTS: &str = "AGENTS.md";
     const LLMS: &str = "llms.txt";
 
@@ -409,6 +410,7 @@ mod tests {
             (CLI_SKILL, 20),
             (GUIDE, 20),
             (BUILD_SKILL, 3),
+            (CONTRIBUTE_SKILL, 1),
             (LLMS, 1),
             (TRIALS, 0),
             (AGENTS, 0),
@@ -424,8 +426,9 @@ mod tests {
             for command in shown {
                 let words = command.trim_end_matches(" &").split_whitespace();
                 if let Err(error) = Cli::command().try_get_matches_from(words) {
-                    let help = clap::error::ErrorKind::DisplayHelp;
-                    assert_eq!(error.kind(), help, "{file}: `{command}`: {error}");
+                    use clap::error::ErrorKind::{DisplayHelp, DisplayVersion};
+                    let shows = matches!(error.kind(), DisplayHelp | DisplayVersion);
+                    assert!(shows, "{file}: `{command}`: {error}");
                 }
             }
         }
@@ -477,7 +480,7 @@ mod tests {
             }
         }
         assert!(page(AGENTS).len() <= 32 * 1024);
-        for skill in [CLI_SKILL, BUILD_SKILL] {
+        for skill in [CLI_SKILL, BUILD_SKILL, CONTRIBUTE_SKILL] {
             let text = page(skill);
             assert!(text.lines().count() < 500);
             // A name and a description that agents can load.
@@ -494,7 +497,50 @@ mod tests {
                     })
             );
             assert!(about.len() <= 1024 && !about.contains('\n'));
+            // Plain YAML: with one of these, the installers of skills skip the file.
+            assert!(!about.contains(": ") && !about.contains(" #"), "{skill}");
+            // `npx skills add` finds only what the manifest names.
+            let folder = skill.strip_suffix("/SKILL.md").unwrap();
+            let manifest = page(".claude-plugin/marketplace.json");
+            let manifest: serde_json::Value = serde_json::from_str(&manifest).unwrap();
+            let listed = manifest["plugins"][0]["skills"].as_array().unwrap();
+            assert!(listed.contains(&json!(format!("./{folder}"))), "{folder}");
             assert!(body.contains("Done when"));
+        }
+    }
+
+    /// `docs/README.md` leads to every document, and to nothing that is gone.
+    #[test]
+    fn the_index_of_the_documents_is_whole() {
+        fn pages(folder: &std::path::Path, found: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pages(&path, found);
+                } else if path.extension().is_some_and(|e| e == "md") {
+                    found.push(path);
+                }
+            }
+        }
+        let docs = root().join("docs");
+        let text = page("docs/README.md");
+        let links = text
+            .split("](")
+            .skip(1)
+            .map(|l| l.split(')').next().unwrap());
+        let links: Vec<_> = links
+            .filter(|link| !link.starts_with("http"))
+            .map(|link| docs.join(link).canonicalize().expect(link))
+            .collect();
+        let mut found = Vec::new();
+        pages(&docs, &mut found);
+        for path in found {
+            let whole = path.canonicalize().unwrap();
+            assert!(
+                path == docs.join("README.md") || links.contains(&whole),
+                "docs/README.md does not name {}",
+                path.display()
+            );
         }
     }
 }

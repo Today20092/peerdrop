@@ -718,8 +718,8 @@ export const behind: { title: string; body: string; sources: Source[] }[] = [
     sources: [{ label: "Security", href: "/security" }],
   },
   {
-    title: "No published packages",
-    body: "You build the library and the command from Git.",
+    title: "No packages in a registry",
+    body: "The command is a preview download on GitHub. The library comes from Git.",
     sources: [{ label: "Registry packages, #41", href: `${repo}/issues/41` }],
   },
   {

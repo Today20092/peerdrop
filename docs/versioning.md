@@ -1,6 +1,6 @@
 # Versions and compatibility
 
-**Nothing is released yet.** There is no package on crates.io, no tag and no GitHub release. The Rust library, the command and the Python peer all say `0.1.0`, and that number does not change with each commit. Until the first release, name the commit that you tested.
+**The command is released as a preview.** [The releases](https://github.com/Today20092/peerdrop/releases) hold it for Windows, Linux and macOS. The Rust library is not on crates.io yet. The version number does not change with each commit, so name the commit if you built it yourself.
 
 Three things have versions of their own. A new version of one does not mean a new version of the others.
 
@@ -8,7 +8,20 @@ Three things have versions of their own. A new version of one does not mean a ne
 | --- | --- | --- |
 | The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 is frozen. 2 is a draft |
 | The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.1.0`, not published |
-| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.1.0`, not published |
+| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.1.0`, a preview |
+
+## Publish a release
+
+A tag on GitHub publishes the command. Nothing goes to crates.io.
+
+1. Raise `version` in `crates/peerdrop-cli/Cargo.toml` by the rules below, and merge it. The first release has the number that is there.
+2. Tag that commit on `main`. The message of the tag becomes the notes: what changed, on the wire too, and what to do about it.
+   ```sh
+   git tag -a v0.1.0 && git push origin v0.1.0
+   ```
+3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view v0.1.0` shows 12 files.
+
+If a release is broken, delete it with `gh release delete`, so that the installers go back to the one before, and publish the fix under a new number.
 
 ## Registry release checklist
 

@@ -1,6 +1,6 @@
 # PeerDrop website
 
-The public site: what PeerDrop is, who it is for, its features, measurements, security and status, and the documentation. Built with Astro 7, shadcn/ui on the UI SDK base, Tailwind CSS 4 and Pagefind, served as static files by Cloudflare Workers.
+The public site: what PeerDrop is, who it is for, its features, measurements, security and status, and the documentation. Built with Astro 7, shadcn/ui on the UI SDK base, Tailwind CSS 4 and Pagefind, served by Cloudflare Workers.
 
 ## Run it
 
@@ -34,7 +34,7 @@ pnpm check      # types, format, lint and build
 
 - **Documents have one home.** Pages under /docs are the repository's own Markdown files, read at build time. Edit the file in the repository, not a copy. Links to files the site does not publish go to GitHub.
 - **Numbers have sources.** Every figure names the benchmark it came from and its conditions. Say when it was one machine or loopback.
-- **Every page has a Markdown twin** for agents (`/features.md`, `/docs/spec.md`), and `/llms.txt` routes to them. A new page adds its twin in `src/lib/page-markdown.ts`.
+- **Every page has a Markdown twin** for agents (`/features.md`, `/docs/spec.md`), and `/llms.txt` routes to them. A request with `Accept: text/markdown` gets it at the address of the page (`worker/index.js`). A new page adds its twin in `src/lib/page-markdown.ts`.
 - **Brand files come from `brand/`.** `scripts/sync-brand.mjs` copies them into `public/brand/` before each build; don't edit the copies.
 - **React only where something moves.** Search, the theme switch and the phone menu are islands. Everything else renders to static HTML. In `.astro` files, a link that looks like a button is an `<a>` with `buttonVariants`, not `<Button render>`.
 

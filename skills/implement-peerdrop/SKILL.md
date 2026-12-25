@@ -20,7 +20,7 @@ Three sources say the same thing. Open the one that fits the question:
 | What are the exact bytes, good and bad? | `docs/protocol/fixtures/`, the files that end in `-v2.json` |
 | Which rules bind the role I build? | `docs/protocol/conformance/rules-v2.md` |
 
-The specification is a draft until v2.0 is released. Note the commit that you build from, and run the kit again when you move to a newer one. Two sources that differ are a bug in the contract: [report it](https://github.com/Today20092/peerdrop/issues) with the section, and do not guess.
+The specification is a draft until v2.0 is released. Note the commit that you build from, and run the kit again when you move to a newer one. Two sources that differ are a bug in the contract: [report it](https://github.com/Today20092/peerdrop/issues) with the section, or open a fix / `repro-only` draft PR using `skills/contribute-peerdrop/SKILL.md`, and do not guess.
 
 ## 1. Choose the way in
 

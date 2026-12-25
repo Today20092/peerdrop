@@ -17,8 +17,8 @@ body:
   - type: input
     id: commit
     attributes:
-      label: Which commit did you build?
-      description: There is no release yet, so the version does not say it.
+      label: Which version, or which commit did you build?
+      description: What `peerdrop --version` says. If you built it yourself, name the commit too.
     validations:
       required: true
   - type: textarea

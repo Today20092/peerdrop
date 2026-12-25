@@ -10,7 +10,21 @@
 
 ## Install the command
 
-You need [Rust](https://rustup.rs) and a C compiler. Then:
+On Linux and macOS:
+
+```sh
+curl -fsSL https://github.com/Today20092/peerdrop/releases/latest/download/install.sh | sh
+```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/Today20092/peerdrop/releases/latest/download/install.ps1 | iex
+```
+
+This puts the program for your system into `~/.local/bin`, after it compared the checksum. You need neither Rust nor a compiler. The [scripts](https://github.com/Today20092/peerdrop/tree/main/scripts) are short, if you want to read them first. Run the same line again to get a newer version.
+
+There are archives for Windows (x86_64), Linux (x86_64, aarch64) and macOS (arm64, x86_64). For another system, build it with [Rust](https://rustup.rs) and a C compiler:
 
 ```sh
 cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
@@ -18,7 +32,7 @@ cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
 
 If an app or a job depends on it, add `--rev COMMIT` to keep the version you tested. `git ls-remote https://github.com/Today20092/peerdrop HEAD` prints the newest commit.
 
-No release has been published yet, so there is nothing to download. If somebody gives you an [archive](#build-an-archive), you need neither Rust nor a compiler. Compare its checksum, unpack it, and put the folder on your `PATH`:
+To do it by hand, take an archive and its checksum from [the releases](https://github.com/Today20092/peerdrop/releases). Compare them, unpack the archive, and put the folder on your `PATH`:
 
 ```sh
 sha256sum -c peerdrop-*.sha256          # on macOS: shasum -a 256 -c
@@ -422,7 +436,7 @@ It needs Rust, a C compiler and Python 3.12, and writes an archive for the syste
 
 Commit first and add `--twice`, and it builds the commit again in another folder and compares every byte. The same commit gives the same archive if the rest is the same too: the Rust version, the linker and system libraries, and the Python version, which compresses the archive. It prints the commit and the Rust version. Another Python may pack the same program into another archive.
 
-On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, aarch64) and macOS (arm64, x86_64), and keeps the archives with the run. It publishes nothing.
+On GitHub, the `package` workflow runs this on Windows (x86_64), Linux (x86_64, aarch64) and macOS (arm64, x86_64), and keeps the archives with the run. For a tag such as `v0.1.0` it also [publishes them as a release](versioning.md#publish-a-release).
 
 ## Write your own
 

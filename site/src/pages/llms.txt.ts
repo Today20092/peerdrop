@@ -1,7 +1,7 @@
 import type { APIRoute } from "astro"
 
 import { docSources } from "@/data/docs"
-import { site } from "@/data/site"
+import { install, site } from "@/data/site"
 
 const line = (slug: string) => {
   const d = docSources.find((x) => x.slug === slug)
@@ -15,10 +15,12 @@ export const GET: APIRoute = () =>
 
 > ${site.description}
 
-Every page of this site is also Markdown: add .md to its address. Links that carry a token are secrets: pass such a file to the program by name and leave it unread.
+Every page of this site is also Markdown: add .md to its address, or ask for it with Accept: text/markdown. Links that carry a token are secrets: pass such a file to the program by name and leave it unread.
 
 ## Move files
 
+- Install the \`peerdrop\` command: \`${install.unix}\`. On Windows, in PowerShell: \`${install.windows}\`
+- Install both skills: \`${install.skills}\`
 ${line("agent-skill")}
 ${line("commands")}
 

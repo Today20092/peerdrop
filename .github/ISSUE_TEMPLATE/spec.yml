@@ -1,0 +1,44 @@
+name: Report a protocol or interop issue
+description: Specification ambiguity, schema/fixture mismatch, or verification kit disagreement
+labels: [spec]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Never paste a link, a token, a spoken code, or a file from `~/.peerdrop`.
+        Before pasting a `kit.py` report, remove any local paths from `adapter`, `next_command`, and `peer_log`.
+        For a security problem, read [SECURITY.md](https://github.com/Today20092/peerdrop/blob/main/SECURITY.md) instead.
+  - type: input
+    id: spec_section
+    attributes:
+      label: Specification section or schema path
+      description: "For example: docs/protocol/peerdrop-v2.md §6.6 or docs/protocol/schema/peerdrop-v2.schema.json"
+    validations:
+      required: true
+  - type: input
+    id: contract_blake3
+    attributes:
+      label: "`contract_blake3` digest or Git commit"
+      description: From `kit.py` / `compatibility.py` output, or the commit SHA of this repository that you tested against.
+    validations:
+      required: true
+  - type: input
+    id: implementation
+    attributes:
+      label: Implementation language, peer, and role
+      description: "Name your peer, language, and role (`minimal-sender`, `minimal-receiver`, `full-peer`, `browser-peer`, `agent-cli`)."
+    validations:
+      required: true
+  - type: textarea
+    id: mismatch
+    attributes:
+      label: Ambiguity or mismatch
+      description: What the specification, schema, fixtures, verification kit, or reference peer disagree on, and what behavior you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: kit_output
+    attributes:
+      label: Failed `kit.py` check (`test_id`, `expected`, `actual`)
+      description: Paste the relevant check object after scrubbing local paths from `adapter`, `next_command`, and `peer_log`.
+      render: json

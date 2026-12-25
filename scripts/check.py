@@ -1,6 +1,7 @@
-"""The one check command: formatting, lints, types, every test and the live Rust/Python exchange.
+"""The one check command: secrets, formatting, lints, types, tests, site and the live exchange.
 
     python scripts/check.py            # needs cargo-nextest and uv
+    python scripts/check.py --changed  # fast check of touched areas only
     python scripts/check.py --real-timeouts --no-live
 
 The web page also needs Rust's wasm32-unknown-unknown target, a clang that can build for it, and
@@ -23,6 +24,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PYTHON = ROOT / "interop" / "python"
+SITE = ROOT / "site"
+UV_PYTHON = ("uv", "run", "--frozen", "--project", "interop/python")  # ruff.toml and ty.toml are here
 WASM = "wasm32-unknown-unknown"
 # Apple's own clang cannot build for wasm, and Windows does not put LLVM in the PATH.
 LLVM = (None, "C:/Program Files/LLVM/bin", "/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin")
@@ -144,6 +147,216 @@ def cargo(name, *rest, **more):
     return step(name, "cargo", *rest, **more)
 
 
+def site(*, lint_only: bool = False):
+    """The Astro website: types, formatting, lint, raw-color check and build."""
+    pnpm = shutil.which("pnpm")
+    if not pnpm:
+        return not os.environ.get("CI"), "site (pnpm is not installed)"
+    if not (SITE / "node_modules").exists():
+        return not os.environ.get("CI"), "site (run pnpm --dir site install)"
+    if lint_only:
+        ok = step("site format", pnpm, "format:check", cwd=SITE)
+        ok &= step("site lint", pnpm, "lint", cwd=SITE)
+        ok &= step("site colors", pnpm, "check:colors", cwd=SITE)
+        return ok, None
+    return step("site", pnpm, "check", cwd=SITE), None
+
+
+def check_conflict_markers():
+    markers = subprocess.run(["git", "grep", "-nE", "^(<{7}|>{7}) "], cwd=ROOT, text=True, capture_output=True).stdout
+    if markers:
+        print(f"FAIL conflict markers of a merge\n{markers}", flush=True)
+        return False
+    return True
+
+
+def check_secrets():
+    return step("secrets", sys.executable, str(ROOT / "scripts" / "check_secrets.py"))
+
+
+def resolve_base(base: str) -> str:
+    if base:
+        done = subprocess.run(["git", "rev-parse", "--verify", "--quiet", base], cwd=ROOT, capture_output=True)
+        if done.returncode != 0:
+            raise SystemExit(f"FAIL --changed: unknown base ref {base!r}")
+        return base
+    if (
+        subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", "origin/main"], cwd=ROOT, capture_output=True
+        ).returncode
+        == 0
+    ):
+        return "origin/main"
+    return "HEAD"
+
+
+def changed_files(base: str) -> tuple[str, list[str]]:
+    resolved = resolve_base(base)
+    files: set[str] = set()
+    commands = [
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{resolved}...HEAD"],
+        ["git", "diff", "--name-only", "--no-renames", "-z"],
+        ["git", "diff", "--cached", "--name-only", "--no-renames", "-z"],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+    ]
+    for cmd in commands:
+        done = subprocess.run(cmd, cwd=ROOT, capture_output=True)
+        if done.returncode != 0:
+            err = done.stderr.decode("utf-8", "replace").strip()
+            raise SystemExit(f"FAIL --changed: {' '.join(cmd)} failed ({err or f'exit {done.returncode}'})")
+        for raw in done.stdout.split(b"\x00"):
+            if raw:
+                files.add(raw.decode("utf-8", "surrogateescape").replace("\\", "/"))
+    return resolved, sorted(files)
+
+
+CLI_DOC_TEST_FILES = frozenset(
+    {
+        ".claude-plugin/marketplace.json",
+        "AGENTS.md",
+        "llms.txt",
+        "README.md",
+        "docs/README.md",
+        "docs/commands.md",
+        "docs/protocol/agent-trials.md",
+        "docs/protocol/README.md",
+        "crates/peerdrop-cli/README.md",
+        "crates/peerdrop-cli/skill/SKILL.md",
+        "skills/implement-peerdrop/SKILL.md",
+        "skills/contribute-peerdrop/SKILL.md",
+    }
+)
+
+
+def rust_targeted(args, crates: list[str]) -> bool:
+    targets = ["--workspace"] if not crates else [item for crate in crates for item in ("-p", crate)]
+    if not cargo("format", "fmt", "--check"):
+        return False
+    if getattr(args, "lint_only", False):
+        return True
+    if not cargo("clippy", "clippy", "--locked", *targets, "--all-targets", "--", "-D", "warnings"):
+        return False
+    quick = {} if args.real_timeouts else {"PEERDROP_TEST_SILENCE": "8"}
+    nextest = ["nextest", "run", "--locked", *targets, "--no-fail-fast", "--no-tests=pass"]
+    has_core = not crates or "peerdrop" in crates
+    has_multicast = has_core or "peerdrop-cli" in crates
+    excluded = [MULTICAST] if (NEEDS_ROOT and has_multicast) else []
+    if quick and has_core:
+        excluded.append("binary(=v2_busy)")
+    filters = ["-E", f"not ({' | '.join(excluded)})"] if excluded else []
+    ok = cargo("rust tests", *nextest, *filters, env=quick)
+    if quick and has_core:
+        ok &= cargo("busy receivers", *nextest, "-E", "binary(=v2_busy)", env={"PEERDROP_TEST_SILENCE": "60"})
+    if NEEDS_ROOT and has_multicast:
+        runner = f"CARGO_TARGET_{platform.machine().replace('arm64', 'aarch64').upper()}_APPLE_DARWIN_RUNNER"
+        ok &= cargo("rust multicast test", *nextest, "-E", MULTICAST, env=quick | {runner: "sudo -n -E"})
+    return ok
+
+
+def run_changed(args) -> int:
+    start = time.monotonic()
+    base, files = changed_files(args.changed)
+    lint_only = getattr(args, "lint_only", False)
+
+    protocol_touched = any(f.startswith("docs/protocol/") for f in files)
+    py_touched = protocol_touched or any(
+        f.endswith(".py")
+        or f.startswith(("interop/python/", "interop/web/", "scripts/"))
+        or f in ("ruff.toml", "ty.toml")
+        for f in files
+    )
+    py_full_tests = protocol_touched or any(
+        f.startswith(("interop/python/", "interop/web/", "scripts/")) for f in files
+    )
+    script_tests: set[str] = {
+        f
+        for f in files
+        if f.endswith(".py")
+        and not f.startswith("interop/python/")
+        and (pathlib.PurePosixPath(f).name.startswith("test_") or pathlib.PurePosixPath(f).name.endswith("_test.py"))
+        and (ROOT / f).is_file()
+    }
+    if "scripts/check_secrets.py" in files and (ROOT / "scripts" / "test_check_secrets.py").is_file():
+        script_tests.add("scripts/test_check_secrets.py")
+
+    cli_docs_touched = any(f in CLI_DOC_TEST_FILES for f in files)
+    rust_config_files = ("Cargo.toml", "Cargo.lock", "clippy.toml", "rustfmt.toml")
+    rust_touched = (
+        protocol_touched
+        or cli_docs_touched
+        or any(f.endswith(".rs") or f.startswith("crates/") or f in rust_config_files for f in files)
+    )
+    touched_crates: list[str] = []
+    if rust_touched:
+        root_or_core = protocol_touched or any(
+            f in rust_config_files or f.startswith("crates/peerdrop/") for f in files
+        )
+        # Changes to the core `peerdrop` crate (or protocol docs/fixtures) affect
+        # `peerdrop-cli` and `peerdrop-web`, so check the whole workspace.
+        if not root_or_core:
+            for crate in ("peerdrop-cli", "peerdrop-web"):
+                if any(f.startswith(f"crates/{crate}/") for f in files):
+                    touched_crates.append(crate)
+            if cli_docs_touched and "peerdrop-cli" not in touched_crates:
+                touched_crates.append("peerdrop-cli")
+
+    web_touched = any(f.startswith(("crates/peerdrop-web/", "interop/web/", "interop/python/browser/")) for f in files)
+    site_touched = any(
+        f.startswith(("site/", "docs/", "brand/", "skills/", "crates/peerdrop-cli/skill/"))
+        or f == "SECURITY.md"
+        or (f.startswith("crates/") and f.endswith("/README.md") and f.count("/") == 2)
+        for f in files
+    )
+
+    areas = ["secrets", "conflicts"]
+    if py_touched:
+        areas.append("python")
+    if rust_touched:
+        areas.append("rust(" + (", ".join(touched_crates) if touched_crates else "workspace") + ")")
+    if web_touched and not lint_only:
+        areas.append("web")
+    if site_touched and not args.no_site:
+        areas.append("site")
+    mode_label = "changed-lint-only" if lint_only else "changed-only"
+    print(f"{mode_label} (base {base}, {len(files)} file(s)): checking {', '.join(areas)}", flush=True)
+
+    ok = check_secrets()
+    ok &= check_conflict_markers()
+    skipped: list[str] = []
+
+    if py_touched:
+        ok &= step("python format", *UV_PYTHON, "ruff", "format", "--check", ".")
+        ok &= step("python lint", *UV_PYTHON, "ruff", "check", ".")
+        ok &= step("python types", *UV_PYTHON, "ty", "check")
+        if not lint_only:
+            if py_full_tests:
+                ok &= step("python tests", "uv", "run", "--frozen", "pytest", "-q", cwd=PYTHON)
+            if script_tests:
+                ok &= step("script tests", *UV_PYTHON, "pytest", "-q", *sorted(script_tests))
+
+    if rust_touched:
+        ok &= rust_targeted(args, touched_crates)
+
+    if web_touched and not lint_only:
+        right, web_skip = web()
+        ok &= right
+        if web_skip:
+            print(f"{'SKIP' if right else 'FAIL'} {web_skip}", flush=True)
+            skipped.append(web_skip)
+
+    if site_touched and not args.no_site:
+        right, site_skip = site(lint_only=lint_only)
+        ok &= right
+        if site_skip:
+            print(f"{'SKIP' if right else 'FAIL'} {site_skip}", flush=True)
+            skipped.append(site_skip)
+
+    not_checked = f", but NOT CHECKED: {'; '.join(skipped)}" if skipped else ""
+    print(f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s ({mode_label}{not_checked})")
+    print("For full verification, run: python scripts/check.py")
+    return 0 if ok else 1
+
+
 def rust(args):
     if not cargo("clippy", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"):
         return False
@@ -205,13 +418,34 @@ def rust(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "--changed",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="BASE",
+        help="fast mode: check only areas touched since BASE (default: origin/main, falling back to HEAD)",
+    )
+    parser.add_argument(
+        "--lint-only",
+        action="store_true",
+        help="with --changed: run secrets, conflict markers, format and lint only (safe for repro-only pre-push)",
+    )
     parser.add_argument("--force", action="store_true", help="check even if these files passed before")
     parser.add_argument("--real-timeouts", action="store_true", help="wait out the full 60 s deadline, as CI does")
     parser.add_argument("--no-live", action="store_true", help="skip the live exchange, which needs a LAN address")
+    parser.add_argument(
+        "--no-site", action="store_true", help="skip the Astro website check (covered by its own CI job)"
+    )
     args = parser.parse_args()
+    if args.lint_only and args.changed is None:
+        parser.error("--lint-only requires --changed")
 
     # Windows gives a redirected stdout the ANSI code page, which cannot print most failure logs.
     sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[missing-union-attribute]
+    if args.changed is not None:
+        return run_changed(args)
+
     tree, clean = git("rev-parse", "HEAD^{tree}"), not git("status", "--porcelain")
     passed = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "peerdrop-checked"
     if clean and not args.force and passed.exists() and tree in passed.read_text().split():
@@ -219,34 +453,39 @@ def main():
         return 0
 
     start = time.monotonic()
-    ok = step("format", "cargo", "fmt", "--check")
-    if markers := subprocess.run(
-        ["git", "grep", "-nE", "^(<{7}|>{7}) "], cwd=ROOT, text=True, capture_output=True
-    ).stdout:
-        print(f"FAIL conflict markers of a merge\n{markers}", flush=True)
-        ok = False
+    ok = check_secrets()
+    ok &= step("format", "cargo", "fmt", "--check")
+    ok &= check_conflict_markers()
     with ThreadPoolExecutor() as pool:  # Python needs nothing from the Rust build.
         python = pool.submit(step, "python tests", "uv", "run", "--frozen", "pytest", "-q", "-n", "8", cwd=PYTHON)
-        uv = ("uv", "run", "--frozen", "--project", "interop/python")  # ruff.toml and ty.toml are here
-        ok &= step("python format", *uv, "ruff", "format", "--check", ".")
-        ok &= step("python lint", *uv, "ruff", "check", ".")
-        ok &= step("python types", *uv, "ty", "check")
+        ok &= step("python format", *UV_PYTHON, "ruff", "format", "--check", ".")
+        ok &= step("python lint", *UV_PYTHON, "ruff", "check", ".")
+        ok &= step("python types", *UV_PYTHON, "ty", "check")
+        ok &= step("script tests", *UV_PYTHON, "pytest", "-q", "scripts/test_check_secrets.py")
         ok &= rust(args)
         ok &= python.result()
+    skipped: list[str] = []
+    if not args.no_site:
+        right, site_skip = site()
+        ok &= right
+        if site_skip:
+            print(f"{'SKIP' if right else 'FAIL'} {site_skip}", flush=True)
+            skipped.append(site_skip)
     # Browsers and their deadlines get the computer for themselves.
-    right, skipped = web()
+    right, web_skip = web()
     ok &= right
-    if skipped:
-        print(f"{'SKIP' if right else 'FAIL'} {skipped}", flush=True)
-    print(
-        f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s{', but NOT CHECKED: ' + skipped if skipped else ''}"
-    )
+    if web_skip:
+        print(f"{'SKIP' if right else 'FAIL'} {web_skip}", flush=True)
+        skipped.append(web_skip)
+    not_checked = f", but NOT CHECKED: {'; '.join(skipped)}" if skipped else ""
+    print(f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s{not_checked}")
     # Only a full run on files that did not change underneath it counts.
     if (
         ok
         and clean
         and not skipped
         and not args.no_live
+        and not args.no_site
         and (tree, "") == (git("rev-parse", "HEAD^{tree}"), git("status", "--porcelain"))
     ):
         with passed.open("a") as file:
