@@ -1,0 +1,55 @@
+---
+// The answer first: three kinds of project, and when to choose each one.
+import { AppWindow, Blocks, FileText } from "lucide-react"
+
+import SourceLinks from "@/components/compare/source-links.astro"
+import IconTile from "@/components/site/icon-tile.astro"
+import { kinds, projects, type Kind } from "@/data/compare"
+
+const icons = { app: AppWindow, protocol: FileText, blocks: Blocks }
+const order: Kind[] = ["app", "protocol", "blocks"]
+---
+
+<div class="grid gap-6 lg:grid-cols-3">
+  {order.map((kind) => (
+    <div
+      class:list={[
+        "flex flex-col gap-5 rounded-xl p-5 sm:p-6",
+        kind === "protocol"
+          ? "border-2 border-primary/40 bg-card"
+          : "border bg-muted/40",
+      ]}
+    >
+      <div class="flex items-start gap-3">
+        <IconTile icon={icons[kind]} />
+        <div>
+          <h3 class="text-lg font-semibold">{kinds[kind].title}</h3>
+          <p class="text-sm leading-6 text-muted-foreground">
+            {kinds[kind].body}
+          </p>
+        </div>
+      </div>
+      <ul class="flex flex-col gap-5">
+        {projects
+          .filter((p) => p.kind === kind)
+          .map((p) => (
+            <li class="flex flex-col gap-1 border-t pt-4">
+              <a
+                href={p.href}
+                class="self-start font-semibold text-primary hover:underline"
+              >
+                {p.name}
+              </a>
+              <p class="leading-7">
+                <b class="font-medium">Choose it if</b> {p.choose}
+              </p>
+              <p class="text-xs leading-5 text-muted-foreground">
+                {p.licence} · {p.release}
+              </p>
+              <SourceLinks sources={p.releaseSources} about={p.name} />
+            </li>
+          ))}
+      </ul>
+    </div>
+  ))}
+</div>

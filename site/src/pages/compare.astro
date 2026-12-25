@@ -1,0 +1,67 @@
+---
+import { Gauge, TriangleAlert } from "lucide-react"
+
+import CompareTable from "@/components/compare/compare-table.astro"
+import Picker from "@/components/compare/picker.astro"
+import SourceLinks from "@/components/compare/source-links.astro"
+import SectionHeading from "@/components/site/section-heading.astro"
+import { behind, checkedOn, noRanking, tables } from "@/data/compare"
+import Page from "@/layouts/page.astro"
+---
+
+<Page
+  title="Compare"
+  eyebrow="Compare"
+  heading="Which one should you build on?"
+  description="Good tools already move files, each in its own way. Here is what each one is best at, and where PeerDrop fits."
+  markdown="/compare.md"
+>
+  <section class="flex flex-col gap-10">
+    <SectionHeading title="Start with what you need">
+      LocalSend and Magic Wormhole already let different programs share one
+      protocol. PeerDrop brings that idea to transfers that work across
+      networks, ask first and resume.
+    </SectionHeading>
+    <Picker />
+  </section>
+
+  {tables.map((t) => (
+    <section class="flex flex-col gap-8">
+      <SectionHeading title={t.title}>{t.intro}</SectionHeading>
+      <CompareTable caption={t.title} show={t.columns} />
+    </section>
+  ))}
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="Where PeerDrop is behind" />
+    <ul class="grid gap-x-10 gap-y-6 md:grid-cols-2 lg:grid-cols-3">
+      {behind.map((b) => (
+        <li class="flex gap-3 border-t pt-5">
+          <TriangleAlert
+            className="mt-0.5 size-5 shrink-0 text-warning"
+            aria-hidden="true"
+          />
+          <div class="flex flex-col gap-1">
+            <h3 class="font-semibold">{b.title}</h3>
+            <p class="leading-7 text-muted-foreground">{b.body}</p>
+            <SourceLinks sources={b.sources} about={b.title} />
+          </div>
+        </li>
+      ))}
+      <li class="flex gap-3 border-t pt-5">
+        <Gauge
+          className="mt-0.5 size-5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <div class="flex flex-col gap-1">
+          <h3 class="font-semibold">Speed is not compared</h3>
+          <p class="leading-7 text-muted-foreground">{noRanking}</p>
+        </div>
+      </li>
+    </ul>
+    <p class="max-w-3xl text-sm leading-6 text-muted-foreground">
+      Checked on {checkedOn}, in each project's own documents and code. "Not
+      stated" means we did not find it there. It does not mean no.
+    </p>
+  </section>
+</Page>
