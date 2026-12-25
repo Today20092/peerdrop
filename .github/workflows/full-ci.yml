@@ -1,0 +1,102 @@
+name: full-ci
+
+# Opt-in cross-OS + compatibility run when the `full-ci` label is added to a PR,
+# without cancelling an already-running `check` workflow.
+on:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-ci-${{ github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: true
+
+jobs:
+  check-cross-os:
+    if: github.event.label.name == 'full-ci'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt --target wasm32-unknown-unknown && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: nextest
+      - if: runner.os == 'macOS'
+        run: brew list llvm >/dev/null 2>&1 || brew install llvm
+      - run: uv run --frozen playwright install --with-deps chromium
+        working-directory: interop/python
+      - run: uv run --no-project python scripts/check.py --real-timeouts --no-site
+      - name: Check the registry packages outside the workspace
+        shell: bash
+        run: |
+          cargo package --locked -p peerdrop -p peerdrop-cli
+          root="$(cd "$RUNNER_TEMP" && pwd -P)/packaged"
+          mkdir -p "$root/crates" "$root/docs/protocol/fixtures"
+          cp docs/protocol/fixtures/{metadata,paths}-v2.json "$root/docs/protocol/fixtures/"
+          tar -xzf target/package/peerdrop-[0-9]*.crate -C "$root/crates"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cd "$root"/crates/peerdrop-[0-9]*/
+          test -f src/mdns/swarm/receiver.rs
+          if grep -q '^name = "swarm-discovery"' Cargo.lock; then
+            echo "The packaged crate resolved the unpatched transport"
+            exit 1
+          fi
+          cargo test --locked --lib mdns::swarm::receiver::tests::large_discovery_datagram_arrives_in_full -- --exact
+
+  compatibility:
+    if: github.event.label.name == 'full-ci'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
+      - run: uv run --frozen playwright install --with-deps chromium
+        working-directory: interop/python
+      - name: Reports of the change
+        run: uv run --frozen --project interop/python python interop/python/compatibility.py --out "$RUNNER_TEMP/head" --browser
+      - name: Reports of the base revision
+        run: |
+          git worktree add "$RUNNER_TEMP/base-src" "$BASE"
+          cd "$RUNNER_TEMP/base-src"
+          if grep -q -- '--browser' interop/python/compatibility.py; then
+            CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target" uv run --frozen --project interop/python python interop/python/compatibility.py --out "$RUNNER_TEMP/base" --browser
+          else
+            echo "::warning::The base revision cannot make reports, so its published ones are compared. Each names its own commit."
+            mkdir "$RUNNER_TEMP/base" && cp docs/protocol/compatibility/*.json "$RUNNER_TEMP/base/"
+          fi
+      - name: Compare
+        run: uv run --frozen --project interop/python python interop/python/compare.py "$RUNNER_TEMP/base" "$RUNNER_TEMP/head" --evidence "$RUNNER_TEMP/evidence/compatibility.json" --summary "$RUNNER_TEMP/evidence/summary.md"
+      - if: always()
+        run: cat "$RUNNER_TEMP/evidence/summary.md" >> "$GITHUB_STEP_SUMMARY" || echo "No comparison was made." >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compatibility-full-ci
+          path: |
+            ${{ runner.temp }}/evidence
+            ${{ runner.temp }}/base/*.json
+            ${{ runner.temp }}/head/*.json
+          if-no-files-found: ignore

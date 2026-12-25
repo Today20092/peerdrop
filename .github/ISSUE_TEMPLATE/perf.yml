@@ -1,0 +1,43 @@
+name: Report a performance issue or benchmark
+description: A transfer is slower than expected, or you have a reproducible benchmark regression
+labels: [perf]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Never paste a link, a token, a spoken code, private IP addresses, real filenames, or any file from `~/.peerdrop`.
+        Use generated test data and temporary homes. For a security problem, read [SECURITY.md](https://github.com/Today20092/peerdrop/blob/main/SECURITY.md) instead.
+  - type: textarea
+    id: workload
+    attributes:
+      label: Workload and options
+      description: File count, file sizes, data type (compressible vs random/already compressed), protocol version (v1/v2), and flags (such as `--experimental-compress`, `--max-rate`, `--route-policy`).
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit SHA (and base commit if comparing)
+      description: There is no release yet, so name the exact commit tested.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: OS, hardware, and network route
+      description: OS version, CPU/storage class, and route kind (loopback, direct LAN, direct WAN, or relay). Leave out private IP addresses and hostnames.
+    validations:
+      required: true
+  - type: textarea
+    id: perf_report
+    attributes:
+      label: Measurement or `scripts/perf.py` report
+      description: Paste `report.md` or the summary from `python scripts/perf.py --out DIR`, or benchmark output (`cargo bench -p peerdrop --bench ttfb` / `many` / `recovery` / `windows`).
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Optional `peerdrop doctor` or `--trace-out` output
+      description: "Both use an allowlist with no names, addresses, or secrets (see docs/report-a-bug.md)."
+      render: json

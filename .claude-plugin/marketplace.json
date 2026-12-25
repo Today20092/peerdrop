@@ -4,10 +4,10 @@
   "plugins": [
     {
       "name": "peerdrop",
-      "description": "Send files directly to another machine with the peerdrop command, or build PeerDrop into an app",
+      "description": "Send files directly to another machine with the peerdrop command, build PeerDrop into an app, or contribute fixes and repro PRs",
       "source": "./",
       "strict": false,
-      "skills": ["./crates/peerdrop-cli/skill", "./skills/implement-peerdrop"]
+      "skills": ["./crates/peerdrop-cli/skill", "./skills/implement-peerdrop", "./skills/contribute-peerdrop"]
     }
   ]
 }

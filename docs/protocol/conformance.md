@@ -26,7 +26,7 @@ uv run --project interop/python python interop/python/live.py --peer target/debu
 uv run --project interop/python python interop/python/live_v2.py --peer target/debug/peerdrop    # the same for version 2
 ```
 
-`python scripts/check.py` runs all of them except the version 1 `live.py`, and CI runs that command on every pull request.
+`python scripts/check.py` runs all of them except the version 1 `live.py`, and CI runs that command on Linux for every code pull request (and on Linux, Windows and macOS on `main`, nightly, or with the `full-ci` label).
 
 ## Write a runner for the scenarios
 

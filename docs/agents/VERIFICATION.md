@@ -1,0 +1,43 @@
+# Verification Map
+
+Map every kind of PeerDrop change to the exact local proof command, what CI verifies, and the minimum bar for a finishable `repro-only` draft PR.
+
+## Default check commands
+
+```sh
+# Fast check on changed areas while iterating
+python scripts/check.py --changed
+
+# Full local check: Rust + Python format, lint, types, unit/integration tests,
+# bench smoke tests, live v2 Rust<->Python exchange, and wasm/browser tests
+python scripts/check.py
+```
+
+Useful flags in [scripts/check.py](../../scripts/check.py):
+
+- `--real-timeouts` — use the full 60 s silence deadline instead of 8 s (matches CI)
+- `--no-live` — skip `live_v2.py` when no LAN address is available
+- `--no-site` — skip `pnpm --dir site check` (used by the Rust/Python CI job because the `site` job runs it separately)
+- `--force` — rerun even if the current clean Git tree already passed
+
+## Change kind -> proof -> CI -> minimum `repro-only` PR bar
+
+| Change kind | Exact local proof command(s) | CI coverage | Minimum `repro-only` PR bar |
+| --- | --- | --- | --- |
+| **Rust library** (`crates/peerdrop/`) | `cargo nextest run --locked -p peerdrop TEST_NAME`<br>`SCENARIO=NAME cargo test --locked -p peerdrop --test scenarios`<br>`cargo clippy --locked --workspace --all-targets -- -D warnings`<br>`cargo fmt --check`<br>`cargo test --locked -p peerdrop --bench recovery --bench paging --bench ttfb --bench windows --bench soak --bench many --bench compress --bench pair`<br>`cargo package --locked -p peerdrop -p peerdrop-cli` | [.github/workflows/check.yml](../../.github/workflows/check.yml) (`check-linux` on PRs; `check-cross-os` on `main`, nightly, or `full-ci` PRs via [.github/workflows/full-ci.yml](../../.github/workflows/full-ci.yml)); [.github/workflows/package.yml](../../.github/workflows/package.yml) | Minimal failing test in `crates/peerdrop/tests/` (e.g. `v2_fixtures.rs`, `v2_recovery.rs`, `routes.rs`, `scenarios.rs`) with exact `cargo nextest run` command and red output |
+| **CLI** (`crates/peerdrop-cli/`) | `cargo nextest run --locked -p peerdrop-cli TEST_NAME`<br>`cargo run --locked -p peerdrop-cli -- describe`<br>`cargo build --locked -p peerdrop-cli && uv run --frozen --project interop/python python interop/python/live_v2.py --peer target/debug/peerdrop`<br>If v1 touched: `uv run --frozen --project interop/python python interop/python/live.py --peer "$(pwd)/target/debug/peerdrop"`<br>Archive check: `uv run --no-project python scripts/package.py --twice` | `check.yml` (`check-linux`; `check-cross-os` on `main`/nightly/`full-ci`; `compatibility` on protocol PRs/`full-ci`); `package.yml` (`scripts/package.py --twice` + `scripts/peerdrop-clean-room.sh`) | Failing test in `crates/peerdrop-cli/tests/cli.rs` (plus sanitized `peerdrop doctor` and `--trace-out trace.jsonl` if reproducing a runtime issue) |
+| **Browser / WebAssembly** (`crates/peerdrop-web/`, `interop/web/`) | `CC_wasm32_unknown_unknown=clang AR_wasm32_unknown_unknown=llvm-ar cargo clippy --locked -p peerdrop -p peerdrop-web --target wasm32-unknown-unknown -- -D warnings`<br>`CC_wasm32_unknown_unknown=clang AR_wasm32_unknown_unknown=llvm-ar cargo build --locked -p peerdrop-web --release --target wasm32-unknown-unknown`<br>`cargo build --locked -p peerdrop-web --example web && target/debug/examples/web bundle target/wasm32-unknown-unknown/release/peerdrop_web.wasm target/web`<br>`PEERDROP_WEB="$(pwd)/target/web" PEERDROP_WEB_TOOL="$(pwd)/target/debug/examples/web" uv run --frozen --project interop/python pytest interop/python/browser -q -n 2` | `check.yml` (`check-linux` runs Playwright Chromium tests; `compatibility` runs `compatibility.py --out ... --browser`) | Failing test in `interop/python/browser/` or failing `kit.py --role browser-peer --relay URL --only TEST_ID -- python interop/python/adapters/browser_peer.py target/web` |
+| **Python peer** (`interop/python/`) | `uv run --frozen --project interop/python ruff format --check .`<br>`uv run --frozen --project interop/python ruff check .`<br>`uv run --frozen --project interop/python ty check`<br>`uv run --frozen --project interop/python pytest interop/python/tests -q -n 8`<br>`uv run --frozen --project interop/python python interop/python/kit.py --role full-peer -- python interop/python/adapters/python_peer.py` | `check.yml` (`check-linux` + `compatibility` Python peer adapter) | Failing `pytest` test in `interop/python/tests/` or failing `kit.py --role full-peer --only TEST_ID` check |
+| **Wire rule, schema, fixtures, conformance** (`docs/protocol/`) | Regenerate fixtures (never hand-edit JSON):<br>`uv run docs/protocol/fixtures/generate_v2.py`<br>`uv run docs/protocol/fixtures/scenarios_v2.py`<br>If `rules-v2.json` changed: `uv run --frozen --project interop/python python interop/python/kit.py --write-docs`<br>Verify both peers + compare vs base:<br>`cargo nextest run --locked -p peerdrop --test v2_fixtures --test scenarios`<br>`uv run --frozen --project interop/python pytest interop/python/tests`<br>`uv run --frozen --project interop/python python interop/python/compatibility.py --out ../reports-change --browser`<br>`uv run --frozen --project interop/python python interop/python/compare.py docs/protocol/compatibility ../reports-change --evidence ../evidence.json --summary ../summary.md` | `check.yml` (`check-linux` + `compatibility` builds base and head reports with Chromium and fails via `compare.py` on any regression) | New failing vector in `generate_v2.py` or scenario in `scenarios_v2.py` (regenerated JSON) + `rules-v2.json` link if applicable, with `kit.py --only TEST_ID` failing on the affected peer and `contract_blake3` recorded |
+| **Website & published docs** (`site/`, `docs/`, `skills/`, `brand/`, `SECURITY.md`) | `pnpm --dir site check` (runs `typecheck`, `format:check`, `lint`, `check:colors`, and `build` with `sync-brand` + `pagefind`) | [.github/workflows/check.yml](../../.github/workflows/check.yml) (`site` job under `ci-ok`) and [.github/workflows/site.yml](../../.github/workflows/site.yml) (deploy on `main`) | Reproducible `pnpm --dir site check` failure or broken link/render test |
+| **Performance** (`scripts/perf.py`, `crates/peerdrop/benches/`) | `python scripts/perf.py --base REV --out /tmp/perf-out` (default base: merge-base with `main`; exits `1` on confirmed `slower`)<br>`uv run --frozen --project interop/python pytest interop/python/tests/test_perf.py`<br>`cargo test --locked -p peerdrop --bench ttfb` | [.github/workflows/speed.yml](../../.github/workflows/speed.yml) runs `python3 scripts/perf.py --base "$BASE"` on PRs (skipping `site/**` and `brand/**`); [.github/workflows/soak.yml](../../.github/workflows/soak.yml) and [.github/workflows/routes.yml](../../.github/workflows/routes.yml) cover extended soak/netem runs | `python scripts/perf.py --out ...` output (`report.md` + `report.json`) showing a confirmed `slower` verdict, or a minimal benchmark in `crates/peerdrop/benches/` showing the slowdown |
+
+## Notes and prerequisites
+
+- **Wasm & browser checks locally:** require `rustup target add wasm32-unknown-unknown`, LLVM (`clang` and `llvm-ar`), and `uv run --frozen playwright install chromium` (run inside `interop/python`). Without them, `scripts/check.py` skips the web page locally and prints `NOT CHECKED`; CI (`CI=true`) never skips them.
+- **Full browser matrix for release candidates:** `uv run --frozen --project interop/python python interop/python/compatibility.py --out ../candidate-reports --browser-full` (see [docs/protocol/compatibility/README.md](../protocol/compatibility/README.md)).
+- **`bao-v2.json` exception:** regenerated by the Rust test `crates/peerdrop/tests/v2_bao.rs`, not `generate_v2.py`.
+- **`interop/clean-room`:** excluded from `ruff.toml` and `ty.toml`; leave untouched as build-trial evidence.
+- **Refreshing committed compatibility reports:** from a clean checkout, run `uv run --frozen --project interop/python python interop/python/compatibility.py` and inspect `git diff docs/protocol/compatibility`.
+- **Single-check kit loop:** `kit.py` prints `next_command` on every failure so you can rerun that exact `test_id` while iterating; see [docs/protocol/conformance.md](../protocol/conformance.md#check-a-version-2-peer).
+- **External `repro-only` PR checklist:** must include (1) deterministic red test, kit case, or `perf.py` report, (2) exact failing command, (3) base commit SHA, (4) Draft PR state + `repro-only` checked in the PR template (a maintainer adds the `repro-only` label for external contributors), and (5) privacy attestation (no secrets, tokens, or private paths).
