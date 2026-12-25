@@ -13,7 +13,7 @@
     "preview": "wrangler dev",
     "deploy": "pnpm build && wrangler deploy",
     "astro": "astro",
-    "lint": "eslint .",
+    "lint": "oxlint",
     "format": "oxfmt \"**/*.{ts,tsx,astro,mjs,css}\"",
     "format:check": "oxfmt --check \"**/*.{ts,tsx,astro,mjs,css}\"",
     "typecheck": "astro sync && tsrs --noEmit --runExternalCode",
@@ -43,16 +43,10 @@
   },
   "devDependencies": {
     "@astrojs/ts-content-mapper": "^0.2.1",
-    "@eslint/js": "^10",
-    "eslint": "^10",
-    "eslint-plugin-react-hooks": "^7.1.1",
-    "eslint-plugin-react-refresh": "^0.5.8",
-    "globals": "^17",
     "oxfmt": "^0.84.0",
+    "oxlint": "^1.99.0",
     "pagefind": "^1.6.0",
     "tsrs": "^7.1.0",
-    "typescript": "~6.0.2",
-    "typescript-eslint": "^8",
     "wrangler": "^4.176.2"
   },
   "packageManager": "pnpm@12.30.1"
