@@ -1,0 +1,15 @@
+{
+  "date": "2026-12-25",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "No leftover file after a transfer is cut off",
+      "detail": "A helper file could come back after PeerDrop had cleaned up. It now waits for the last write to end first."
+    },
+    {
+      "kind": "fixed",
+      "title": "Several large offers at once",
+      "detail": "When strangers sent you several very large lists of files at the same time, all of them could be refused. One of them now always gets through."
+    }
+  ]
+}
