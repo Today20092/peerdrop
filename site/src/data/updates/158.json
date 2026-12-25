@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-25",
+  "notes": [
+    {
+      "kind": "faster",
+      "title": "Large files reach far places up to four times faster",
+      "detail": "The first copy of a 400 MiB file took 5.8 seconds, where it took 23.3. Measured with the command on one Linux machine (Ryzen 9 3950X), with a simulated round trip of 100 ms. Nearby transfers stay as fast as they were.",
+      "href": "/docs/commands"
+    }
+  ]
+}
