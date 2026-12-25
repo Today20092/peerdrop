@@ -70,6 +70,28 @@ impl RawAcceptor {
 }
 
 impl RawPeer {
+    /// Connects, and says that it takes `paged_manifest` (no `multi_transfer`).
+    async fn dial(node: &Node, link: &peerdrop::link::Link) -> Self {
+        let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
+        for ip in &link.addrs {
+            addr = addr.with_ip_addr(*ip);
+        }
+        let conn = node.endpoint().connect(addr, v2::ALPN).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let mut raw = Self {
+            conn,
+            send,
+            recv,
+            frames: Frames::default(),
+            limits: Limits::OURS,
+        };
+        let mut ours = Hello::ours(None);
+        ours.capabilities = vec![PAGED_MANIFEST.into()];
+        raw.say(&Message::Hello(ours)).await;
+        assert!(matches!(raw.hear().await, Some(Message::Hello(_))));
+        raw
+    }
+
     async fn say(&mut self, message: &Message) {
         let frame = message.frame(FrameLimits::of(&self.limits)).unwrap();
         let _ = self.send.write_all(&frame).await;
@@ -124,6 +146,20 @@ fn small_files(count: usize) -> Vec<Outgoing> {
                 item,
                 source: Some(source),
             }
+        })
+        .collect()
+}
+
+fn one_byte_files(count: usize) -> Vec<v2::Item> {
+    (0..count)
+        .map(|i| {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("{i:02}"),
+                "kind": "file",
+                "path": format!("p{i}.txt"),
+                "size": 1,
+            }))
+            .unwrap()
         })
         .collect()
 }
@@ -358,35 +394,9 @@ async fn mid_pipeline_decline_stops_sender_and_receiver_ignores_crossing_pages()
     let receiver = Receiver::start(true).await;
     let rlink = receiver.link(Mode::Push, None).await;
     let client = node(None).await;
-    let mut addr = iroh::EndpointAddr::new(rlink.peer.parse().unwrap());
-    for ip in &rlink.addrs {
-        addr = addr.with_ip_addr(*ip);
-    }
-    let conn = client.endpoint().connect(addr, v2::ALPN).await.unwrap();
-    let (send, recv) = conn.open_bi().await.unwrap();
-    let mut raw = RawPeer {
-        conn,
-        send,
-        recv,
-        frames: Frames::default(),
-        limits: Limits::OURS,
-    };
-    let mut ours = Hello::ours(None);
-    ours.capabilities = vec![PAGED_MANIFEST.into()];
-    raw.say(&Message::Hello(ours)).await;
-    assert!(matches!(raw.hear().await, Some(Message::Hello(_))));
+    let mut raw = RawPeer::dial(&client, &rlink).await;
 
-    let items: Vec<v2::Item> = (0..4)
-        .map(|i| {
-            serde_json::from_value(serde_json::json!({
-                "id": format!("{i:02}"),
-                "kind": "file",
-                "path": format!("p{i}.txt"),
-                "size": 1,
-            }))
-            .unwrap()
-        })
-        .collect();
+    let items = one_byte_files(4);
     let manifest = Manifest::of(&items, 4);
     let page = |idx: usize, item: v2::Item| {
         let mut offer = Offer::new(
@@ -443,6 +453,55 @@ async fn mid_pipeline_decline_stops_sender_and_receiver_ignores_crossing_pages()
     assert_eq!(transfer_id, "t-after");
     assert_eq!(items, vec![AcceptItem::whole("1")]);
     client.close().await;
+}
+
+/// As many strangers as there are places come between two pages of a peer whose
+/// delivery was accepted before. They push out each other, and not that peer
+/// (§9.1).
+#[tokio::test(flavor = "multi_thread")]
+async fn strangers_push_no_known_peer_out_between_its_pages() {
+    let receiver = Receiver::start(true).await;
+    let mut link = receiver.link(Mode::Push, None).await;
+    // The address with the most connections makes room, so all come from one.
+    let sockets = receiver.node.endpoint().bound_sockets();
+    let port = sockets.iter().find(|s| s.is_ipv4()).unwrap().port();
+    link.addrs = vec![([127, 0, 0, 1], port).into()];
+    let key = Some([7; 32]);
+    let before = node(key).await;
+    let options = SendOptions {
+        delivery_id: Some("known".into()),
+        ..SendOptions::default()
+    };
+    let session = before.connect_v2(&link, SOON, None).await.unwrap();
+    let report = session.send(small_files(1), None, options).await.unwrap();
+    assert!(report.arrived());
+    before.close().await;
+
+    let known = node(key).await;
+    let mut raw = RawPeer::dial(&known, &link).await;
+    let items = one_byte_files(3);
+    let page = |index: usize| {
+        let delivery = (index == 0).then(|| "known".into());
+        let mut offer = Offer::new("t".into(), delivery, vec![items[index].clone()]);
+        offer.manifest = (index == 0).then(|| Manifest::of(&items, 3));
+        offer.page_index = Some(index as u64);
+        offer.first_item = Some(index as u64);
+        Message::Offer(offer)
+    };
+    raw.say(&page(0)).await;
+    assert!(matches!(raw.hear().await, Some(Message::ManifestAck(_))));
+
+    let mut held = Vec::new();
+    for _ in 0..8 {
+        let stranger = node(None).await;
+        let connections = (0..8).map(|_| stranger.connect_v2(&link, SOON, None));
+        let connections = n0_future::join_all(connections).await;
+        assert!(connections.iter().all(Result::is_ok));
+        held.push((stranger, connections));
+    }
+    raw.say(&page(1)).await;
+    let ack = raw.hear().await;
+    assert!(matches!(ack, Some(Message::ManifestAck(_))), "{ack:?}");
 }
 
 /// Malformed pipelined `manifest_ack`s (out-of-order `page_index`, jumping

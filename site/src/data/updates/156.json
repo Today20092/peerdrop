@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-25",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A busy receiver keeps the place of a sender it knows",
+      "detail": "When many strangers connect at once, a sender whose delivery you already accepted is no longer turned away while you decide about the rest of it."
+    }
+  ]
+}
