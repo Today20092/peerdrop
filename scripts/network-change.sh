@@ -55,6 +55,9 @@ for device in "a 2" "b 3"; do
     echo "nameserver 1.1.1.1" > /etc/netns/$1/resolv.conf
     ip netns exec $1 sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0
     ip -n $1 link set lo up
+    # The system says so when a packet comes for a program that has ended. That
+    # is not from PeerDrop, which can't stop it.
+    ip netns exec $1 iptables -A OUTPUT -p icmp --icmp-type port-unreachable -j DROP
     join $1 eth 50 $2
     join $1 wifi 60 $2
     ip -n $1 tunnel add vpn0 mode ipip local 192.168.60.$2 remote 192.168.60.1
@@ -155,7 +158,9 @@ for pair in "local_only local_only" "local_only auto" "auto local_only"; do
     sending=$!
     until_arrived 20000000 $name.out
     down a eth
+    from=$(date +%s%3N)
     wait $sending || true
+    took=$(($(date +%s%3N) - from))
     check "$name: a says that the way was lost" grep -q '"no_route"' $name.out || cat $name.out
     sleep 1
     stop_capture
@@ -166,6 +171,8 @@ for pair in "local_only local_only" "local_only auto" "auto local_only"; do
         check "$name: a sent only $out bytes over wifi and its VPN" [ "$out" -lt 1000000 ]
     else
         check "$name: a sent $out bytes over wifi and its VPN" [ "$out" = 0 ]
+        # It looks every 100 ms (`LOOK` in route.rs).
+        check "$name: a stopped after $took ms" [ $took -lt 600 ]
     fi
     check "$name: no file looks finished, and the part is kept" [ ! -e b-inbox/big -a "$(arrived)" -gt 20000000 ]
     up a eth

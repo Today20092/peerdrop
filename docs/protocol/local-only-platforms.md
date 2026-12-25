@@ -89,5 +89,6 @@ These are screening results only. A quiet result means traffic stayed within an 
 - That real VPN interfaces, as each system reports them, are left out. The unit tests feed addresses and interface kinds by hand.
 - Two real devices on a real LAN, Wi-Fi changes, and a VPN that comes up or goes down. The trial procedure is written; no run is recorded. Loopback and the `PEERDROP_TEST_NETWORKS` file stand in for them.
 - That Linux sockets are actually kept to their interface: the code refuses to start if it cannot set the options, but no test reads them back or captures a packet in CI.
+- That the system stays silent after PeerDrop has closed. A packet that another device sends to the closed port may get an ICMP "port unreachable" from the system, by any route. It holds the start of that packet, and no program can stop it. The Linux scripts leave these out.
 - Where mDNS packets go on a device whose default route is a VPN.
 - The Python peer: it refuses `local_only`, so it promises none of the above.

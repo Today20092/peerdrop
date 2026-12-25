@@ -18,7 +18,7 @@ pub(crate) const PAYLOAD_PATH: Duration = Duration::from_secs(30);
 
 /// How often to see whether this device still is on the networks of a transfer
 /// that may not leave them. iroh takes 250 ms to act on a change.
-const LOOK: Duration = Duration::from_millis(100);
+pub(crate) const LOOK: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

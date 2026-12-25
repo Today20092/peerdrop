@@ -81,7 +81,7 @@ Each phase, median / p95 in ms:
 
 ## Asking for the networks, 18 December 2026
 
-The 25 ms to the first byte on an open connection was mostly not the offer. Whether a path is local (§9.1) asked the system for its network cards, four to five times for each transfer, and each answer read a file or more for each card: 46,000 files opened for 73 transfers on a PC with nine cards (Docker, a VPN). `Lan::now` now keeps an answer for one second. A node looks again each second anyway to keep its sockets on their networks, so a network that goes counts as local for at most one second longer.
+The 25 ms to the first byte on an open connection was mostly not the offer. Whether a path is local (§9.1) asked the system for its network cards, four to five times for each transfer, and each answer read a file or more for each card: 46,000 files opened for 73 transfers on a PC with nine cards (Docker, a VPN). `Lan::now` now keeps an answer for one second. A node looks again each second anyway to keep its sockets on their networks, so a network that goes counts as local for at most one second longer. Since 25 December 2026 it keeps the answer for 100 ms: with one second, a `local_only` transfer noticed late that its network was gone.
 
 `ttfb --perf` (warm, one connection), the same Dell as in [many.md](many.md#open-files-on-linux-18-december-2026), before and after, medians of 40 transfers of 1 KiB and 10 of 32 MiB:
 

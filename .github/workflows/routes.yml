@@ -10,6 +10,9 @@ on:
       - "scripts/route-capture.sh"
       - "scripts/network-change.sh"
       - "crates/peerdrop/benches/windows.rs"
+      - "crates/peerdrop/src/lan.rs"
+      - "crates/peerdrop/src/node.rs"
+      - "crates/peerdrop/src/v2/route.rs"
 
 permissions:
   contents: read

@@ -23,6 +23,7 @@ cleanup() {
         ip netns del $ns 2>/dev/null || true
     done
     ip link del br-pd 2>/dev/null || true
+    iptables -D FORWARD ! -i br-pd -o br-pd -j DROP 2>/dev/null || true
     iptables -t nat -D POSTROUTING -s $lan.0/24 ! -d $lan.0/24 -j MASQUERADE 2>/dev/null || true
     rm -rf "$room"
 }
@@ -81,6 +82,12 @@ capture() { # name
         done
     done
 }
+# Nothing comes in from the internet, while what leaves is still seen. Relays go
+# on for a while to send to the closed port of an earlier `auto`. The system
+# answers that with ICMP errors, which are not from the program under test.
+quiet() { # on|off
+    iptables "$([ "$1" = on ] && echo -I || echo -D)" FORWARD ! -i br-pd -o br-pd -j DROP
+}
 stop_capture() {
     sleep 1
     for ns in a b; do
@@ -131,6 +138,7 @@ check "auto: the capture sees a leave the network" [ "$(packets_out auto-a.pcap)
 check "auto: the capture sees b leave the network" [ "$(packets_out auto-b.pcap)" -gt 0 ]
 
 echo "== local_only"
+quiet on
 capture local
 serve local.log local_only
 a send small --to b.link --protocol 2 --route-policy local_only > local.out 2>/dev/null || cat local.out
@@ -169,6 +177,7 @@ for kind in udp icmp tcp; do
     echo "local_only: $count outgoing $kind packets"
 done
 check "local_only: b sent $out packets back" [ "$out" = 0 ]
+quiet off
 
 interrupted() { # name policy-of-a policy-of-b: blocks the direct way in the middle of big
     capture "$1"
@@ -210,7 +219,9 @@ check "auto: the capture sees that a looks for relays" asked_for_a_relay relay-a
 for pair in "direct_only direct_only" "auto direct_only" "direct_only auto" "local_only local_only"; do
     set -- $pair
     echo "== $1 to $2, and the direct way goes"
+    [ "$1" != local_only ] || quiet on
     interrupted "$1-$2" "$1" "$2"
+    [ "$1" != local_only ] || quiet off
     # Looking for the other device takes some; the file has 200000000.
     check "$1 to $2: nothing of the file took a relay" [ "$sent" -lt 100000 ]
     for side in "a $1" "b $2"; do
