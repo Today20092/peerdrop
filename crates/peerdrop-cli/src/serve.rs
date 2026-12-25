@@ -445,6 +445,20 @@ impl Host for CliHost {
         }
     }
 
+    fn digest_far_offer(
+        &self,
+        mut items: Vec<Outgoing>,
+        within: Duration,
+    ) -> BoxFuture<Vec<Outgoing>> {
+        let outboards = self.home.outboards().ok();
+        Box::pin(async move {
+            if let Some(outboards) = &outboards {
+                outboards.digest_large(&mut items, within, || false).await;
+            }
+            items
+        })
+    }
+
     fn digest(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {
         // The fetch waits for the offer at most 11 minutes (v2 §3.4).
         self.digests(items, Duration::from_secs(60))

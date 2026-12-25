@@ -332,6 +332,12 @@ impl<'a> Fetches<'a> {
         self.files.values().any(|fetch| fetch.busy)
     }
 
+    /// The bytes that an earlier attempt left, as far as is known now.
+    pub(super) fn there(&self) -> u64 {
+        let sizes = self.files.values().map(|fetch| fetch.claim.1);
+        sizes.sum::<u64>().saturating_sub(self.missing())
+    }
+
     /// The bytes that are still to come.
     pub(super) fn missing(&self) -> u64 {
         let bytes = self.files.values().flat_map(|fetch| {
@@ -619,12 +625,12 @@ mod tests {
         );
         // Last group goes alone in `accept` so the sender verifies file size first.
         assert_eq!(want.ranges, Some(vec![(all - 1, all)]));
-        // `ask()` immediately pipelines the remaining 4 pieces in one RangeRequest.
+        // `ask()` immediately pipelines the remaining 5 pieces in one RangeRequest.
         let reqs = fetches.ask();
         assert_eq!(reqs.len(), 1);
         assert!(ranges::valid(&reqs[0].ranges));
-        assert_eq!(reqs[0].ranges.len(), 4);
-        assert_eq!(reqs[0].ranges.first(), Some(&(0, 80)));
+        assert_eq!(reqs[0].ranges.len(), 5);
+        assert_eq!(reqs[0].ranges.first(), Some(&(0, 64)));
     }
 
     #[tokio::test]

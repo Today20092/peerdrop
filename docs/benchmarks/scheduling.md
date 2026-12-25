@@ -8,7 +8,7 @@ The sender starts files in the order the receiver lists them in `accept` ([§6.4
 
 ## A small file beside four large ones
 
-**Before:** a transfer has 4 streams. Four large files ahead of a small one held all of them, and the small one waited until a large one ended.
+**Before:** a transfer has 4 streams (since then [8 to a far peer](long-distance.md)). Four large files ahead of a small one held all of them, and the small one waited until a large one ended.
 
 **Now:** when large files would take the last free stream, a file or a range of at most 4 MiB takes it first ([§7](../protocol/peerdrop-v2.md#7-data-streams) allows this). Otherwise the order of `accept` holds. With one stream there is no exception. Nothing changes on the wire.
 

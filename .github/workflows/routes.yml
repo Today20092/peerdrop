@@ -9,10 +9,13 @@ on:
       - ".github/workflows/routes.yml"
       - "scripts/route-capture.sh"
       - "scripts/network-change.sh"
+      - "scripts/far-copy.sh"
       - "crates/peerdrop/benches/windows.rs"
       - "crates/peerdrop/src/lan.rs"
       - "crates/peerdrop/src/node.rs"
       - "crates/peerdrop/src/v2/route.rs"
+      - "crates/peerdrop/src/v2/persistent.rs"
+      - "crates/peerdrop/src/v2/limits.rs"
 
 permissions:
   contents: read
@@ -44,6 +47,19 @@ jobs:
               tc -s qdisc show dev lo
             done
           ' bash "$binary"
+
+  far-copy:
+    name: A large first copy at 100 ms
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends iproute2
+      - run: cargo build --locked --release -p peerdrop-cli --bin peerdrop
+      - run: sudo unshare --net scripts/far-copy.sh target/release/peerdrop
 
   routes:
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository

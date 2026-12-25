@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use iroh::endpoint::Connection;
 
-use super::persistent::{Hub, Persistent};
+use super::persistent::{Hub, Persistent, digests_pay, round_trip};
 use super::route::{CONTROL_PATH, Ours, PAYLOAD_PATH, reached};
 use super::send::{self, Run};
 use super::session::{Control, alone, broken};
@@ -184,6 +184,16 @@ impl Session {
     #[must_use]
     pub fn negotiated(&self) -> &Negotiated {
         &self.hub.negotiated
+    }
+
+    /// How long to read the large files of a first offer for their digests, with
+    /// [`Outboards::digest_large`](super::Outboards::digest_large): on a long way
+    /// they then arrive over several streams, and so faster. `None` where that
+    /// gains nothing.
+    #[must_use]
+    pub fn digests_pay(&self, items: &[Outgoing]) -> Option<Duration> {
+        let rtt = round_trip(&self.hub.conn);
+        digests_pay(rtt, &self.hub.negotiated, items)
     }
 
     /// Keeps the connection for any number of transfers, from both sides.

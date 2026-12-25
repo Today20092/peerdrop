@@ -20,7 +20,8 @@ use super::serve::{Handled, OFFERS, Serving, opens, status};
 use super::session::{Control, broken};
 use super::streams::{Inboxes, Reader, Streams, UNFINISHED};
 use super::{
-    Chosen, Close, Decline, Extension, Message, Negotiated, PairedPeer, capability, status as found,
+    Chosen, Close, Decline, Extension, Limits, Message, Negotiated, PairedPeer, capability,
+    status as found,
 };
 use crate::client::{Answer, FetchOptions, SendOptions};
 use crate::control::{Error, LAST_WORD, REPLY_TIMEOUT};
@@ -41,11 +42,10 @@ const FAREWELL: Duration = Duration::from_secs(5);
 /// loss makes a hole per two packets of 1200 bytes, so more than about 2.3 MB
 /// is not safe (n0-computer/noq#891). It allows 20 MiB/s at 100 ms.
 const WINDOW: u32 = 2 << 20;
-/// How many data streams one transfer has at once.
-/// Kept at 4 (matching `Limits::OURS.max_concurrent_streams` and
-/// `streams::UNFINISHED = 8`): raising it would also change tests and interop
-/// defaults that pin 4 streams and double the persistent `receive_window`.
-const STREAMS: u32 = 4;
+/// How many data streams one transfer has at once. Each holds at most
+/// [`WINDOW`], so this many of them allow 160 MiB/s at 100 ms. 16 and 32 were
+/// no faster (docs/benchmarks/long-distance.md).
+const STREAMS: u32 = Limits::OURS.max_concurrent_streams as u32;
 
 /// Aggregate QUIC send window for one transfer, matching `receive_window` so
 /// `STREAMS` parallel streams do not share a single 2 MiB send budget while
@@ -61,7 +61,7 @@ pub fn transport() -> QuicTransportConfig {
     QuicTransportConfig::builder()
         // Stream 0 and the operations of §4.2, with room to see one too many.
         .max_concurrent_bidi_streams(8u32.into())
-        // As many as may wait with an unfinished header, and more than the four
+        // As many as may wait with an unfinished header, and more than those
         // that bring files at once.
         .max_concurrent_uni_streams((UNFINISHED as u32).into())
         .stream_receive_window(WINDOW.into())
@@ -73,6 +73,64 @@ pub fn transport() -> QuicTransportConfig {
         .keep_alive_interval(Duration::from_secs(10))
         .congestion_controller_factory(Arc::new(Bbr3Config::default()))
         .build()
+}
+
+/// A file this large fills the window of its stream many times over.
+const LARGE: u64 = 4 * WINDOW as u64;
+/// Below this round trip one stream allows 100 MiB/s or more, and reading the
+/// files first would gain nothing.
+const FAR: Duration = Duration::from_millis(20);
+const NEAR_STREAMS: u64 = 4;
+/// The other peer waits 30 s for an offer (§3.4).
+const DIGESTS: Duration = Duration::from_secs(15);
+
+/// How many streams of one transfer to have at once. Near, a few fill the
+/// network, and more of them only cost the disk and processor time (a folder of
+/// 10 MiB files took a sixth longer over 8 than over 4).
+pub(super) fn lanes(rtt: Duration, allowed: u64) -> usize {
+    let most = if rtt < FAR { NEAR_STREAMS } else { allowed };
+    allowed.min(most) as usize
+}
+
+/// How long it pays to read the large files of a first offer for their digests.
+/// With one, a file comes in ranges over all the streams (§7.4). Without, it has
+/// one stream, and so one [`WINDOW`] for each round trip.
+///
+/// At most a quarter of the time that the largest file needs on one stream.
+/// `None` where it does not pay: the peer is near, there are files enough for
+/// all the streams, or ranges would lose the compression.
+pub(super) fn digests_pay(
+    rtt: Duration,
+    negotiated: &Negotiated,
+    items: &[Outgoing],
+) -> Option<Duration> {
+    let large = items.iter().filter(|o| is_large(o));
+    let sizes: Vec<u64> = large.filter_map(|o| o.item.size).collect();
+    let largest = *sizes.iter().max()?;
+    let streams = negotiated.limits().max_concurrent_streams;
+    if rtt < FAR
+        || sizes.len() as u64 >= streams
+        || !negotiated.has(capability::BAO_RANGES)
+        || negotiated.has(capability::X_COMPRESS_ZSTD)
+    {
+        return None;
+    }
+    let trips = largest as f64 / f64::from(WINDOW);
+    Some(rtt.mul_f64(trips / 4.0).min(DIGESTS))
+}
+
+/// Whether a file gains from a digest on a far connection, and has none yet.
+pub(super) fn is_large(outgoing: &Outgoing) -> bool {
+    outgoing.item.blake3.is_none() && outgoing.item.size.is_some_and(|size| size >= LARGE)
+}
+
+/// The round trip of the path in use, or of the best one before that is known.
+pub(super) fn round_trip(conn: &Connection) -> Duration {
+    let paths = conn.paths();
+    let used = paths.iter().find(|path| path.is_selected());
+    let rtt = used.map(|path| path.rtt());
+    let best = || paths.iter().map(|path| path.rtt()).min();
+    rtt.or_else(best).unwrap_or_default()
 }
 
 /// What every operation of a connection shares.
@@ -631,6 +689,7 @@ impl Persistent {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Hello;
     use super::*;
 
     fn debug_field(debug: &str, name: &str) -> u64 {
@@ -646,6 +705,59 @@ mod tests {
         digits
             .parse()
             .unwrap_or_else(|e| panic!("invalid {name} value {digits:?}: {e}"))
+    }
+
+    #[test]
+    fn digests_pay_only_for_a_few_large_files_far_away() {
+        let peer = iroh::SecretKey::from_bytes(&[7; 32]).public();
+        let hello = |more: &[&str]| {
+            let mut hello = Hello::ours(None);
+            let with = [&[capability::BAO_RANGES], more].concat();
+            hello.capabilities = with.iter().map(ToString::to_string).collect();
+            hello
+        };
+        let plain = Negotiated::new(peer, hello(&[]), hello(&[]));
+        let zstd = hello(&[capability::X_COMPRESS_ZSTD]);
+        let packs = Negotiated::new(peer, zstd.clone(), zstd);
+        let mut bare = hello(&[]);
+        bare.capabilities.clear();
+        let whole = Negotiated::new(peer, hello(&[]), bare);
+        let file = |size| Outgoing {
+            item: crate::wire::Item {
+                size: Some(size),
+                ..Default::default()
+            },
+            source: None,
+        };
+        let far = Duration::from_millis(100);
+        let pay = |rtt, with: &Negotiated, sizes: &[u64]| {
+            let items: Vec<_> = sizes.iter().map(|size| file(*size)).collect();
+            digests_pay(rtt, with, &items)
+        };
+
+        // 200 MiB takes 100 round trips of one window, so 10 s.
+        let large = 200 << 20;
+        assert_eq!(
+            pay(far, &plain, &[large]),
+            Some(Duration::from_millis(2500))
+        );
+        // The other peer does not wait longer for its offer.
+        assert_eq!(pay(far, &plain, &[1 << 40]), Some(DIGESTS));
+        assert_eq!(pay(FAR / 2, &plain, &[large]), None, "near");
+        assert_eq!(pay(far, &plain, &[LARGE - 1]), None, "small");
+        assert_eq!(pay(far, &plain, &[large; 8]), None, "a stream for each");
+        assert_eq!(pay(far, &packs, &[large]), None, "compressed");
+        assert_eq!(pay(far, &whole, &[large]), None, "no ranges");
+        let mut known = file(large);
+        known.item.blake3 = Some(String::new());
+        assert_eq!(digests_pay(far, &plain, &[known]), None, "has one");
+    }
+
+    #[test]
+    fn more_streams_only_far_away_and_never_more_than_allowed() {
+        let far = Duration::from_millis(100);
+        assert_eq!([lanes(far, 8), lanes(FAR / 2, 8)], [8, 4]);
+        assert_eq!([lanes(far, 1), lanes(FAR / 2, 1)], [1, 1]);
     }
 
     #[test]

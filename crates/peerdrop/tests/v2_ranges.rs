@@ -8,7 +8,7 @@ mod common;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
@@ -20,8 +20,8 @@ use peerdrop::v2::tree::Builder;
 use peerdrop::v2::{self, Outboards};
 use peerdrop::wire::FailReason;
 use peerdrop::{
-    Canceller, FolderOptions, Node, Outgoing, PartReader, SendEnd, SendOptions, SendReport, Source,
-    SourceReader, Stored,
+    Canceller, Event, Events, FolderOptions, Node, Outgoing, PartReader, SendEnd, SendOptions,
+    SendReport, Source, SourceReader, Stored,
 };
 
 const MIB: usize = 1 << 20;
@@ -182,7 +182,7 @@ async fn one_damaged_byte_costs_one_group() {
 #[tokio::test]
 async fn streams_share_a_file_and_put_it_together() {
     // Any size that ends inside a group, and one that does not.
-    for size in [18 * MIB + 16_383, 5 * MIB] {
+    for (size, pieces) in [(18 * MIB + 16_383, 8), (5 * MIB, 5)] {
         let file = Memory::new(noise(size));
         let receiver = Receiver::start(true).await;
         let link = receiver.link(Mode::Push, None).await;
@@ -191,14 +191,16 @@ async fn streams_share_a_file_and_put_it_together() {
         assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
         let groups = (size as u64).div_ceil(GROUP);
         assert_eq!(file.read(), (0..groups).collect::<Vec<_>>());
-        // The last group, and a piece for each stream that may run at once.
-        assert_eq!(file.opened.load(Relaxed), 5);
+        // The last group, and a piece of 1 MiB or more for each stream that may
+        // run at once.
+        assert_eq!(file.opened.load(Relaxed), 1 + pieces);
     }
 }
 
 #[tokio::test]
 async fn what_arrived_around_a_hole_is_not_sent_again() {
-    let file = Memory::new(noise(8 * MIB));
+    // Eight pieces of 2 MiB: the damage and the hole are both in the first.
+    let file = Memory::new(noise(16 * MIB));
     let receiver = Receiver::start(true).await;
     *file.broken.lock().unwrap() = 100 * GROUP..101 * GROUP;
     let sender = node(key()).await;
@@ -215,7 +217,7 @@ async fn what_arrived_around_a_hole_is_not_sent_again() {
     let mut bytes = std::fs::read(&path).unwrap();
     bytes[MIB] ^= 1;
     std::fs::write(&path, &bytes).unwrap();
-    bytes.resize(8 * MIB, 0);
+    bytes.resize(16 * MIB, 0);
     // The other pieces stopped wherever they were when the file was lost.
     let groups = bytes.chunks(GROUP as usize);
     let groups = groups.zip(file.bytes.chunks(GROUP as usize)).zip(0..);
@@ -224,10 +226,27 @@ async fn what_arrived_around_a_hole_is_not_sent_again() {
     assert!(lacks.starts_with(&[64, 96]), "{lacks:?}");
     let receiver = receiver.restart().await;
     let link = receiver.link(Mode::Push, None).await;
-    let report = give(&sender, &link, vec![ranged(&file)]).await;
+    let there = Arc::new(AtomicU64::default());
+    let heard = there.clone();
+    let options = SendOptions {
+        delivery_id: Some("d".into()),
+        events: Events::new(move |event| {
+            if let Event::Resumed(bytes) = event {
+                heard.fetch_add(bytes, Relaxed);
+            }
+        }),
+        ..SendOptions::default()
+    };
+    let me = profile();
+    let session = sender.connect_v2(&link, SOON, Some(&me)).await.unwrap();
+    let report = session.send(vec![ranged(&file)], None, options).await;
+    let report = report.unwrap();
     assert!(report.arrived(), "{report:?}");
     assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
     assert_eq!(file.read(), lacks);
+    // The sender hears how much it did not have to send.
+    let sent = lacks.len() as u64 * GROUP;
+    assert_eq!(there.load(Relaxed), (16 * MIB) as u64 - sent);
 }
 
 #[tokio::test]

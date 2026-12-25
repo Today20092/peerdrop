@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::persistent::{digests_pay, round_trip};
 use super::route::{CONTROL_PATH, reached};
 use super::send::{self, Run};
 use super::serve::{Asked, Handled, Serving, Ways};
@@ -78,6 +79,9 @@ impl Serving<'_> {
             outgoing = self.host.digest(outgoing).await;
         } else if negotiated.has(capability::BAO_RANGES) {
             outgoing = self.host.digest_first_offer(outgoing).await;
+            if let Some(within) = digests_pay(round_trip(self.conn), negotiated, &outgoing) {
+                outgoing = self.host.digest_far_offer(outgoing, within).await;
+            }
         }
         let items: Vec<wire::Item> = outgoing.iter().map(|o| o.item.clone()).collect();
         // The host may only just have learned these digests. An edit that
