@@ -611,6 +611,10 @@ impl Serving<'_> {
             paired: paired.as_ref(),
         };
         let stranger = before.is_none() && self.stranger(ways);
+        if !stranger {
+            // Strangers can't push it out between two pages.
+            self.slot.keep();
+        }
         if stranger
             && !self
                 .host
@@ -810,6 +814,11 @@ impl Serving<'_> {
         let Some(here) = here else {
             return Ok(Handled::Declined(DeclineReason::DeliveryConflict));
         };
+        if known.is_some() {
+            // Its offer was taken before, so no stranger pushes it out, also
+            // while the person is asked about the rest.
+            self.slot.keep();
+        }
         take_idx.retain(|&idx| !here.has(&offer.items[idx].id));
         if take_idx.is_empty() && here.prove.is_empty() {
             let results = here.results(offer, HashMap::new());

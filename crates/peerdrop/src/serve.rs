@@ -614,7 +614,7 @@ impl Drop for Slot {
 }
 
 /// Serves `conn`, and keeps its slot once the host took an offer or a share
-/// from this peer. Until then it is a stranger, who may have to make room.
+/// from this peer, now or before. Until then it is a stranger, who may have to make room.
 async fn serve_known(
     conn: Connection,
     me: &str,
@@ -853,6 +853,11 @@ impl Serving<'_> {
         let other = |k: &Record| k.scope != scope || !k.matches(&offer.items);
         if known.as_ref().is_some_and(other) {
             return Ok(Err(DeclineReason::DeliveryConflict));
+        }
+        if known.is_some() {
+            // Its offer was taken before, so no stranger pushes it out, also
+            // while the person is asked about the rest.
+            self.slot.keep();
         }
         let here = |item: &Item| {
             let result = known.as_ref().and_then(|k| k.result(&item.id));
