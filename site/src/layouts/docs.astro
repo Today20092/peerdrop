@@ -1,10 +1,15 @@
 ---
 import type { MarkdownHeading } from "astro"
 import { getCollection } from "astro:content"
-import { FileCodeIcon, PencilIcon } from "lucide-react"
+import {
+  CopyIcon,
+  ExternalLinkIcon,
+  FileCodeIcon,
+  PencilIcon,
+} from "lucide-react"
 
 import { docGroups, docSources } from "@/data/docs"
-import { repoBlob } from "@/data/site"
+import { repoBlob, siteUrl } from "@/data/site"
 import Base from "@/layouts/base.astro"
 
 interface Props {
@@ -21,6 +26,20 @@ const docs = (await getCollection("docs")).sort(
 )
 const toc = headings.filter((h) => h.depth === 2 || h.depth === 3)
 const current = slug ?? ""
+const markdown = slug ? `/docs/${slug}.md` : "/docs.md"
+
+// Chats that take a question in their address. They get the Markdown, not this page.
+const question = encodeURIComponent(
+  `Read ${new URL(markdown, Astro.site ?? siteUrl)} and help me with it.`
+)
+const chats = [
+  { label: "Claude", href: `https://claude.ai/new?q=${question}` },
+  { label: "ChatGPT", href: `https://chatgpt.com/?q=${question}` },
+  {
+    label: "Cursor",
+    href: `cursor://anysphere.cursor-deeplink/prompt?text=${question}`,
+  },
+]
 
 const sidebar = docGroups.map((group) => ({
   group,
@@ -33,11 +52,7 @@ const sidebar = docGroups.map((group) => ({
 }))
 ---
 
-<Base
-  title={title}
-  description={description}
-  markdown={slug ? `/docs/${slug}.md` : "/docs.md"}
->
+<Base title={title} description={description} markdown={markdown}>
   <div class="mx-auto grid max-w-7xl gap-10 px-4 sm:px-6 lg:grid-cols-[14rem_minmax(0,1fr)] xl:grid-cols-[14rem_minmax(0,1fr)_13rem]">
     <aside
       class="lg:sticky lg:top-14 lg:h-[calc(100svh-3.5rem)] lg:overflow-y-auto lg:py-10"
@@ -75,7 +90,7 @@ const sidebar = docGroups.map((group) => ({
       </details>
     </aside>
 
-    <article class="min-w-0 py-10 lg:py-12">
+    <article data-doc class="min-w-0 py-10 lg:py-12">
       <header class="mb-10 flex flex-col gap-3 border-b pb-8">
         <h1 class="text-3xl font-semibold sm:text-4xl">{title}</h1>
         <p class="max-w-2xl text-lg leading-7 text-muted-foreground">
@@ -91,13 +106,31 @@ const sidebar = docGroups.map((group) => ({
               {source}
             </a>
           )}
+          <button
+            type="button"
+            data-copy-page={markdown}
+            class="inline-flex cursor-pointer items-center gap-1.5 text-muted-foreground hover:text-primary"
+          >
+            <CopyIcon className="size-3.5" aria-hidden="true" />
+            <span aria-live="polite">Copy page</span>
+          </button>
           <a
-            href={slug ? `/docs/${slug}.md` : "/docs.md"}
+            href={markdown}
             class="inline-flex items-center gap-1.5 text-muted-foreground hover:text-primary"
           >
             <FileCodeIcon className="size-3.5" aria-hidden="true" />
             Markdown for agents
           </a>
+          {chats.map((chat) => (
+            <a
+              href={chat.href}
+              rel="noopener"
+              class="inline-flex items-center gap-1.5 text-muted-foreground hover:text-primary"
+            >
+              <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+              Open in {chat.label}
+            </a>
+          ))}
         </div>
       </header>
       <slot />
@@ -129,3 +162,36 @@ const sidebar = docGroups.map((group) => ({
     </aside>
   </div>
 </Base>
+
+<script>
+  const copy = document.querySelector<HTMLButtonElement>("[data-copy-page]")
+  copy?.addEventListener("click", async () => {
+    const label = copy.querySelector("span")!
+    try {
+      // Safari allows a copy only if it starts inside the click, before the page is fetched.
+      const text = fetch(copy.dataset.copyPage!).then(async (reply) => {
+        if (!reply.ok) throw new Error(`${reply.status}`)
+        return new Blob([await reply.text()], { type: "text/plain" })
+      })
+      await navigator.clipboard.write([
+        new ClipboardItem({ "text/plain": text }),
+      ])
+      label.textContent = "Copied"
+    } catch {
+      label.textContent = "Copy failed"
+    }
+    setTimeout(() => (label.textContent = "Copy page"), 1600)
+  })
+
+  // A link beside each heading, to send somebody to that section.
+  for (const heading of document.querySelectorAll<HTMLHeadingElement>(
+    "[data-doc] :is(h2, h3, h4)[id]"
+  )) {
+    const link = document.createElement("a")
+    link.href = `#${heading.id}`
+    link.className = "heading-link"
+    link.textContent = "#"
+    link.setAttribute("aria-label", `Link to: ${heading.textContent}`)
+    heading.append(link)
+  }
+</script>

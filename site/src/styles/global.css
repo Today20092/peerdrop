@@ -256,3 +256,19 @@
     }
   }
 }
+
+.heading-link {
+  margin-left: 0.4em;
+  color: var(--muted-foreground);
+  text-decoration: none;
+  opacity: 0;
+}
+:is(h2, h3, h4):hover > .heading-link,
+.heading-link:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .heading-link {
+    opacity: 1;
+  }
+}

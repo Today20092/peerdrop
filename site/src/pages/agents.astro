@@ -110,10 +110,13 @@ const routes = [
         [["dim", "# Install the command on Linux or macOS"]],
         [["prompt", "$ "], install.unix],
         [""],
+        [["dim", "# Add both skills to any agent"]],
+        [["prompt", "$ "], ["cmd", "npx skills"], " add Today20092/peerdrop"],
+        [""],
         [
           [
             "dim",
-            "# Put the skill that matches this version in the agent's skills",
+            "# Or put the skill that matches this version in the agent's skills",
           ],
         ],
         [
