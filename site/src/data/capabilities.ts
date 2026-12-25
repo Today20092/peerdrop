@@ -1,16 +1,16 @@
 /**
  * What the protocol offers, with its state today. Sources:
- * docs/protocol/peerdrop-v2.md, docs/extensions.md and
+ * docs/protocol/peerdrop-v2.md, docs/extensions.md, docs/commands.md and
  * docs/protocol/compatibility/README.md.
  */
-export type State = "baseline" | "core" | "off" | "experiment" | "deferred"
+export type State = "baseline" | "core" | "off" | "experiment" | "draft"
 
 export const stateLabel: Record<State, string> = {
   baseline: "Every peer",
   core: "v2 core",
   off: "Off until reviewed",
   experiment: "Experiment",
-  deferred: "Deferred",
+  draft: "Design only",
 }
 
 export type Capability = {
@@ -20,6 +20,8 @@ export type Capability = {
   summary: string
   /** Anchor in the specification page. */
   spec?: string
+  /** Another page of this site about it. */
+  more?: { label: string; href: string }
 }
 
 export const baseline: Capability = {
@@ -60,7 +62,7 @@ export const core: Capability[] = [
     code: "paged_manifest",
     state: "core",
     summary:
-      "Offers and results split over several frames, for trees of up to 250,000 items.",
+      "Offers and results split over several frames, for trees of up to 250,000 items. After the first page, a sender may send the next ones without waiting for each answer.",
     spec: "65-paged-manifests",
   },
   {
@@ -157,17 +159,46 @@ export const extensions: Capability[] = [
   },
   {
     name: "Reuse what was sent before",
-    code: "x-content-reuse",
     state: "experiment",
     summary:
-      "Skip bytes the receiver already has. Built in the Rust library, off by default, waiting for real-network measurements.",
+      "Skip bytes the receiver already has from the same sender. Built in the Rust library and the command with no new messages, off by default. A hint that saves round trips, x-content-reuse, is a design only.",
     spec: "96-reusing-what-a-peer-sent-before",
   },
   {
-    name: "Direct from a browser",
-    state: "deferred",
+    name: "Volunteer relays",
+    code: "x-relay-list",
+    state: "experiment",
     summary:
-      "WebRTC from a web page. Deferred: today a page takes about 6 MB/s and its relay carries about 24 MB/s, so the page is the limit.",
+      "Run a relay for others with peerdrop relay, and limit its speed and monthly data. Relays can join a signed list, and a device can choose from it. Listing and choosing are off by default. Nobody outside the project has reviewed the signing, and you must name the first relay yourself.",
+    spec: "118-volunteer-relays-x-relay-list",
+    more: {
+      label: "Run a relay",
+      href: "/docs/commands#run-a-relay-for-others",
+    },
+  },
+  {
+    name: "Small files in batches",
+    code: "x-small-batch",
+    state: "experiment",
+    summary:
+      "Pack many files of up to 256 KiB onto one stream. Each file keeps its own check and result. Built in the Rust library and in Python, off by default, with no switch in the command yet. It waits for real-network measurements.",
+    spec: "119-small-file-batching-x-small-batch",
+  },
+  {
+    name: "Direct from a browser",
+    code: "x-webrtc",
+    state: "draft",
+    summary:
+      "A written design for WebRTC from a web page. No code exists, and building it is deferred. In a test on one PC a page took about 6 MB/s and its relay carried about 24 MB/s, so the page was the limit.",
+    more: { label: "The design", href: "/docs/x-webrtc" },
+  },
+  {
+    name: "One large file over several streams",
+    code: "x-striped",
+    state: "draft",
+    summary:
+      "A written design to split one large file over parallel streams without hashing it first. No code exists.",
+    more: { label: "The design", href: "/docs/x-striped" },
   },
 ]
 

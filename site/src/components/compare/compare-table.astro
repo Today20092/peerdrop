@@ -1,0 +1,41 @@
+---
+// The facts side by side, from lg up. Below it, project-list.astro has them.
+import Fact from "@/components/compare/fact.astro"
+import { columns, projects, type Column } from "@/data/compare"
+
+interface Props {
+  caption: string
+  show: Column[]
+}
+const { caption, show } = Astro.props
+---
+
+<table class="hidden w-full table-fixed text-left text-sm lg:table">
+  <caption class="sr-only">{caption}</caption>
+  <thead>
+    <tr>
+      <th scope="col" class="w-44 pb-3 font-medium">
+        Project
+      </th>
+      {show.map((c) => (
+        <th scope="col" class="px-4 pb-3 font-medium">
+          {columns[c]}
+        </th>
+      ))}
+    </tr>
+  </thead>
+  <tbody>
+    {projects.map((p) => (
+      <tr class="border-t">
+        <th scope="row" class="py-4 pr-4 align-top font-semibold">
+          {p.name}
+        </th>
+        {show.map((c) => (
+          <td class="p-4 align-top">
+            <Fact fact={p.facts[c]} about={p.name} />
+          </td>
+        ))}
+      </tr>
+    ))}
+  </tbody>
+</table>

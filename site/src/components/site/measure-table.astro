@@ -1,12 +1,6 @@
 ---
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table"
+// Below sm each row stacks. The ARIA roles keep it a table for screen readers,
+// because `display` would otherwise remove them.
 import type { Row } from "@/data/facts"
 
 interface Props {
@@ -16,36 +10,40 @@ interface Props {
 const { rows, caption } = Astro.props
 ---
 
-<div class="overflow-hidden rounded-xl border bg-card">
-  <Table>
-    <caption class="sr-only">{caption}</caption>
-    <TableHeader>
-      <TableRow>
-        <TableHead className="w-1/4 px-4">Case</TableHead>
-        <TableHead className="w-1/4 px-4">Result</TableHead>
-        <TableHead className="px-4">Conditions</TableHead>
-      </TableRow>
-    </TableHeader>
-    <TableBody>
-      {rows.map((r) => (
-        <TableRow>
-          <TableCell className="px-4 py-3 align-top font-medium whitespace-normal">
-            {r.label}
-          </TableCell>
-          <TableCell className="px-4 py-3 align-top font-mono whitespace-normal">
-            {r.value}
-          </TableCell>
-          <TableCell className="px-4 py-3 align-top whitespace-normal text-muted-foreground">
-            {r.note}{" "}
-            <a
-              href={r.source.href}
-              class="font-mono text-xs text-primary hover:underline"
-            >
-              {r.source.label} ↗
-            </a>
-          </TableCell>
-        </TableRow>
-      ))}
-    </TableBody>
-  </Table>
-</div>
+<table role="table" class="block w-full text-left text-sm sm:table">
+  <caption class="sr-only">{caption}</caption>
+  <thead role="rowgroup" class="sr-only sm:not-sr-only sm:table-header-group">
+    <tr role="row" class="sm:table-row">
+      <th role="columnheader" scope="col" class="w-1/4 pb-3 font-medium">
+        Case
+      </th>
+      <th role="columnheader" scope="col" class="w-1/4 pb-3 font-medium">
+        Result
+      </th>
+      <th role="columnheader" scope="col" class="pb-3 font-medium">
+        Conditions
+      </th>
+    </tr>
+  </thead>
+  <tbody role="rowgroup" class="block border-b sm:table-row-group">
+    {rows.map((r) => (
+      <tr
+        role="row"
+        class="flex flex-col gap-1 border-t py-4 sm:table-row sm:[&>*]:py-3 sm:[&>*]:pr-6 sm:[&>*]:align-top"
+      >
+        <th role="rowheader" scope="row" class="font-medium">
+          {r.label}
+        </th>
+        <td role="cell" class="font-mono text-base font-semibold sm:text-sm">
+          {r.value}
+        </td>
+        <td role="cell" class="leading-6 text-muted-foreground">
+          {r.note}{" "}
+          <a href={r.source.href} class="source-link">
+            {r.source.label} ↗
+          </a>
+        </td>
+      </tr>
+    ))}
+  </tbody>
+</table>

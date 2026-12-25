@@ -1,0 +1,77 @@
+---
+import { Gauge, TriangleAlert } from "lucide-react"
+
+import CompareTable from "@/components/compare/compare-table.astro"
+import Overview from "@/components/compare/overview.astro"
+import ProjectList from "@/components/compare/project-list.astro"
+import SourceLinks from "@/components/compare/source-links.astro"
+import SectionHeading from "@/components/site/section-heading.astro"
+import { behind, checkedOn, noRanking, tables } from "@/data/compare"
+import Page from "@/layouts/page.astro"
+---
+
+<Page
+  title="Compare"
+  heading="Which one should you build on?"
+  description="Good tools already move files. Here is what each one is best at, and where PeerDrop fits."
+  markdown="/compare.md"
+>
+  <section class="flex flex-col gap-6">
+    <h2 class="sr-only">When to choose which</h2>
+    <Overview />
+    <p class="max-w-3xl text-sm leading-6 text-muted-foreground">
+      Checked on {checkedOn}, in each project's own documents and code. "Not
+      stated" means we did not find it there. It does not mean no. Each symbol
+      has its words and sources below.
+    </p>
+    <p class="max-w-3xl leading-7">
+      LocalSend and Magic Wormhole already let different programs share one
+      protocol. PeerDrop adds verified resume, links that allow only one thing,
+      and a kit that checks your peer.
+    </p>
+  </section>
+
+  <section class="flex flex-col gap-6 lg:hidden">
+    <SectionHeading title="Each project" />
+    <ProjectList />
+  </section>
+
+  {tables.map((t) => (
+    <section class="hidden flex-col gap-6 lg:flex">
+      <SectionHeading title={t.title}>{t.intro}</SectionHeading>
+      <details class="fold">
+        <summary>All eight projects, with notes and sources</summary>
+        <CompareTable caption={t.title} show={t.columns} />
+      </details>
+    </section>
+  ))}
+
+  <section class="flex flex-col gap-6">
+    <SectionHeading title="Where PeerDrop is behind" />
+    <ul class="grid gap-x-10 gap-y-5 md:grid-cols-2 lg:grid-cols-3">
+      {behind.map((b) => (
+        <li class="flex gap-3 border-t pt-4">
+          <TriangleAlert
+            className="mt-0.5 size-5 shrink-0 text-warning"
+            aria-hidden="true"
+          />
+          <div class="flex flex-col gap-1">
+            <h3 class="font-semibold">{b.title}</h3>
+            <p class="leading-7 text-muted-foreground">{b.body}</p>
+            <SourceLinks sources={b.sources} about={b.title} />
+          </div>
+        </li>
+      ))}
+      <li class="flex gap-3 border-t pt-4">
+        <Gauge
+          className="mt-0.5 size-5 shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <div class="flex flex-col gap-1">
+          <h3 class="font-semibold">Speed is not compared</h3>
+          <p class="leading-7 text-muted-foreground">{noRanking}</p>
+        </div>
+      </li>
+    </ul>
+  </section>
+</Page>

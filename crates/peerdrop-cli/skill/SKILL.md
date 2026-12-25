@@ -61,7 +61,8 @@ Every transfer has an `id`. Continue with that ID to avoid a second copy. `check
 | `connection_lost`, `timeout`, `items_failed`, `paused` | If `recovery` is `retry`, use `peerdrop retry ID`. `resumed_bytes` is what was there already |
 | `unconfirmed`, or your own process died before it answered | Run `peerdrop check ID`. It asks the receiver and sends nothing. Stop at `arrived`. For `confirm_copy` ask the user before allowing a duplicate with `--accept-copy` |
 | `no_route` | Neither side can establish a permitted route. Keep the policy. Tell the user and retry with the same ID when the network returns |
-| `source_changed`, `delivery_gone`, `delivery_conflict` | The content is another one now. Start a new transfer, and say so to the user |
+| `source_changed` | A file was written again since the first attempt, even if its bytes are the same. Run `peerdrop check ID` first. If it says `arrived`, the earlier version was delivered: report that. Send under a new ID only when the user wants the new version too |
+| `delivery_gone`, `delivery_conflict` | The content is another one now. Start a new transfer, and say so to the user |
 | `token_invalid`, `token_expired`, `token_used_up` | The permission is over. Ask its owner for a new link, then start a new transfer with it; trying again cannot help |
 | `user_declined` | A person said no. Stop and report it |
 | `no_answer` | Nobody answered in time, and nobody said no. Tell the user. Use `peerdrop retry ID` only when they say that the person is there now |
@@ -87,7 +88,7 @@ Use `--no-labels` with v2 `send` or `fetch` to omit the optional app and device 
 3. Hand the link file over through a private channel.
 4. Done when `serve` prints `received` or `shared` with `"state":"arrived"`.
 
-A token ends after 24h unless you say `--expires`. `--first-peer` binds it to the first peer, and `--max-total-bytes` limits what it can move. `peerdrop token revoke ID` ends a token at once.
+A token ends after 24h unless you say `--expires`, such as `7d` or `never`. For a job that repeats, choose a longer life, leave out `--uses 1`, and revoke the token when the job ends. `--first-peer` binds it to the first peer, and `--max-total-bytes` limits what it can move. `peerdrop token revoke ID` ends a token at once.
 
 With `--ask`, each offer waits for an answer. Use the question ID from `peerdrop pending`. If `can_select` is true, inspect up to 50 entries with `peerdrop pending --id ID`. Continue with `--offset N` using `next_offset` until null.
 

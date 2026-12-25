@@ -1,13 +1,7 @@
 ---
-// Before: each app carries its own transfer. After: they share one layer.
-import {
-  ArrowDown,
-  Bot,
-  Smartphone,
-  SquarePen,
-  Terminal,
-  X,
-} from "lucide-react"
+// Before: each app carries its own transfer. After: the same layer in each. The
+// blocks stay apart, because one joined bar reads as a server in the middle.
+import { Bot, Check, Smartphone, SquarePen, Terminal, X } from "lucide-react"
 
 const parts = ["discovery", "consent", "resume", "checks"]
 const programs = [
@@ -43,30 +37,40 @@ const programs = [
     </p>
   </figure>
 
-  <figure class="flex flex-col gap-4 rounded-xl border-2 border-primary/40 bg-card p-5 sm:p-6">
+  <figure class="flex flex-col gap-4 rounded-xl border bg-card p-5 sm:p-6">
     <figcaption class="flex items-center gap-2 font-semibold">
-      <ArrowDown className="size-5 text-primary" aria-hidden="true" />
-      With PeerDrop: one shared layer
+      <Check className="size-5 text-success" aria-hidden="true" />
+      With PeerDrop: the same layer in each
     </figcaption>
-    <ul class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+    <ul class="grid grid-cols-4 gap-2 sm:gap-4">
       {programs.map(({ icon: Icon, name }) => (
-        <li class="flex flex-col items-center gap-1.5 rounded-lg border p-3 text-sm font-medium">
-          <Icon className="size-5 text-primary" aria-hidden="true" />
-          {name}
+        <li class="relative flex flex-col text-sm font-medium after:absolute after:top-full after:left-1/2 after:h-4 after:w-0.5 after:bg-primary">
+          <span class="flex flex-col items-center gap-1.5 rounded-t-lg border border-b-0 px-1 py-4">
+            <Icon className="size-6" aria-hidden="true" />
+            {name}
+          </span>
+          <span
+            class="grid place-items-center rounded-b-lg bg-primary py-2.5"
+            aria-hidden="true"
+          >
+            <svg viewBox="-35 -35 70 60" class="h-5 fill-primary-foreground">
+              <path
+                d="M24.5 0A24.5 24.5 0 1 0 0 24.5H21.5Q24.5 24.5 24.5 21.5Z"
+                transform="rotate(225)"
+              />
+            </svg>
+          </span>
         </li>
       ))}
     </ul>
-    <div
-      class="grid grid-cols-2 justify-items-center gap-2 text-primary sm:grid-cols-4"
+    {/* One line under all four: it ends below the first and the last. */}
+    <span
+      class="mx-[calc((100%-1.5rem)/8)] h-0.5 bg-primary sm:mx-[calc((100%-3rem)/8)]"
       aria-hidden="true"
-    >
-      {programs.map((_, i) => (
-        <ArrowDown className={i < 2 ? "size-5" : "hidden size-5 sm:block"} />
-      ))}
-    </div>
-    <p class="mt-auto flex flex-col gap-1 rounded-lg bg-primary p-4 text-center text-primary-foreground">
-      <span class="font-semibold">PeerDrop</span>
-      <span class="font-mono text-xs">{parts.join(" · ")}</span>
+    ></span>
+    <p class="text-center text-sm text-muted-foreground">
+      One protocol for {parts.slice(0, -1).join(", ")} and {parts.at(-1)}. Any
+      of them can send to any other.
     </p>
   </figure>
 </div>

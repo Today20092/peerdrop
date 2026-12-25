@@ -1,0 +1,20 @@
+---
+// A highlighted code block in the terminal colours, with its file name.
+import { Code } from "astro:components"
+
+interface Props {
+  code: string
+  lang: "js" | "python" | "rust" | "toml" | "sh"
+  title?: string
+}
+const { code, lang, title } = Astro.props
+---
+
+<figure class="min-w-0 overflow-hidden rounded-xl border border-term-border bg-term text-term-foreground [&_pre]:overflow-x-auto [&_pre]:bg-term! [&_pre]:p-4 [&_pre]:font-mono [&_pre]:text-[0.8125rem] [&_pre]:leading-6">
+  {title && (
+    <figcaption class="border-b border-term-border px-4 py-2.5 font-mono text-xs text-term-muted">
+      {title}
+    </figcaption>
+  )}
+  <Code code={code.trim()} lang={lang} theme="github-dark-default" />
+</figure>

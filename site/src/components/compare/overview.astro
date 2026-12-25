@@ -1,0 +1,117 @@
+---
+// All projects on one screen: which one to choose, and a symbol for each
+// answer. Below lg it is also the index: a name jumps to that project's facts.
+import { marks } from "@/components/compare/mark"
+import SourceLinks from "@/components/compare/source-links.astro"
+import {
+  columns,
+  kinds,
+  marked,
+  projects,
+  slug,
+  type Kind,
+} from "@/data/compare"
+
+const order: Kind[] = ["protocol", "app", "blocks"]
+const short = {
+  protocol: "Protocol",
+  library: "Library",
+  browser: "Browser",
+  consent: "Asks first",
+  recovery: "Checks, resume",
+} as const
+---
+
+<div class="flex flex-col gap-4">
+  <ul class="flex flex-wrap gap-x-6 gap-y-1 text-sm" aria-label="Symbols">
+    {Object.values(marks).map((m) => (
+      <li class="flex items-center gap-2">
+        <m.Icon className={`size-4 ${m.tone}`} aria-hidden="true" />
+        {m.label}
+      </li>
+    ))}
+  </ul>
+  <table class="w-full table-fixed text-left">
+    <caption class="sr-only">
+      Eight projects: when to choose each one, and what it offers
+    </caption>
+    <thead class="text-[0.6875rem] sm:text-sm">
+      <tr>
+        <th scope="col" class="pb-3 font-medium lg:w-60">
+          Project
+        </th>
+        <th scope="col" class="hidden pb-3 font-medium lg:table-cell">
+          Choose it if
+        </th>
+        {marked.map((c) => (
+          <th
+            scope="col"
+            class="w-[13%] pb-3 text-center align-bottom leading-4 font-medium sm:w-24"
+          >
+            {short[c]}
+          </th>
+        ))}
+      </tr>
+    </thead>
+    {order.map((kind) => (
+      <tbody>
+        <tr>
+          <th
+            scope="rowgroup"
+            colspan={1 + marked.length}
+            class="border-t bg-muted px-3 py-2 text-sm leading-6 font-normal text-muted-foreground"
+          >
+            <b class="font-semibold text-foreground">{kinds[kind].title}.</b>{" "}
+            {kinds[kind].body}
+          </th>
+          {/* The "Choose it if" column, which only exists from lg up. */}
+          <td class="hidden border-t bg-muted lg:table-cell" />
+        </tr>
+        {projects
+          .filter((p) => p.kind === kind)
+          .map((p) => (
+            <tr class="border-t">
+              <th
+                scope="row"
+                class="py-2 pr-2 align-middle font-semibold lg:py-5 lg:pr-6 lg:align-top"
+              >
+                <a
+                  href={`#${slug(p)}`}
+                  class="flex min-h-9 items-center text-sm leading-5 text-primary underline-offset-4 hover:underline sm:text-base lg:hidden"
+                >
+                  {p.name}
+                </a>
+                <a
+                  href={p.href}
+                  class="hidden text-primary underline-offset-4 hover:underline lg:inline"
+                >
+                  {p.name} {p.href.startsWith("http") ? "↗" : ""}
+                </a>
+                <span class="mt-1 hidden text-sm leading-6 font-normal text-muted-foreground lg:block">
+                  {p.licence}. {p.release}.
+                  <SourceLinks sources={p.releaseSources} about={p.name} />
+                </span>
+              </th>
+              <td class="hidden py-5 pr-8 align-top leading-7 lg:table-cell">
+                {p.choose}
+              </td>
+              {marked.map((c) => {
+                const mark = marks[p.facts[c].mark ?? "unstated"]
+                return (
+                  <td class="align-middle lg:pt-5 lg:align-top">
+                    <mark.Icon
+                      className={`mx-auto size-5 ${mark.tone}`}
+                      aria-hidden="true"
+                    />
+                    <span class="sr-only">
+                      {columns[c]}: {p.facts[c].answer}
+                    </span>
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+      </tbody>
+    ))}
+  </table>
+</div>

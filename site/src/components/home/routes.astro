@@ -1,0 +1,22 @@
+---
+import RouteList from "@/components/build/route-list.astro"
+import AgentPrompt from "@/components/site/agent-prompt.astro"
+import SectionHeading from "@/components/site/section-heading.astro"
+import { unpublished } from "@/data/build"
+---
+
+<section class="border-y bg-muted/40">
+  <div class="mx-auto flex max-w-7xl flex-col gap-8 px-4 py-12 sm:px-6 sm:py-16">
+    <SectionHeading title="What are you building?" />
+    <RouteList brief />
+    <p class="max-w-3xl text-sm leading-6 text-muted-foreground">
+      {unpublished}
+    </p>
+    <div class="flex flex-col gap-3">
+      <AgentPrompt />
+      <a href="/agents" class="action-link">
+        How agents did in our trials →
+      </a>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,137 @@
+---
+// The idea in one picture: four kinds of program, the same PeerDrop block in
+// each, and two files going straight from block to block. The blocks stay apart
+// on purpose: test readers took one joined slab for a server in the middle.
+const programs = [
+  { name: "Phone app", x: 57 },
+  { name: "Web page", x: 179 },
+  { name: "Terminal", x: 301 },
+  { name: "Agent", x: 423 },
+]
+// The o of the wordmark, around 0,0.
+const drop = "M24.5 0A24.5 24.5 0 1 0 0 24.5H21.5Q24.5 24.5 24.5 21.5Z"
+const photos = ["translate(57 168) scale(1.4)", "translate(297 176) scale(1.4)"]
+const documents = [
+  "translate(423 192) scale(.95)",
+  "translate(175 175) scale(1.5)",
+]
+---
+
+<svg
+  viewBox="0 78 480 286"
+  class="h-auto w-full"
+  role="img"
+  aria-label="A phone app, a web page, a terminal and an agent each have the same PeerDrop block. A photo goes from the phone app to the terminal, and a document goes from the agent to the web page."
+>
+  <g
+    text-anchor="middle"
+    class="fill-foreground font-sans text-[15px] font-semibold"
+  >
+    {programs.map((p) => (
+      <text x={p.x} y="96">
+        {p.name}
+      </text>
+    ))}
+  </g>
+
+  <g class="fill-card stroke-foreground" stroke-width="2.2">
+    <rect x="29" y="108" width="56" height="108" rx="10"></rect>
+    <rect x="125" y="114" width="108" height="102" rx="8"></rect>
+    <rect
+      x="247"
+      y="114"
+      width="108"
+      height="102"
+      rx="8"
+      class="fill-term"
+    ></rect>
+    <rect x="381" y="128" width="84" height="88" rx="16"></rect>
+    <path d="M49 117H65M125 134H233M423 128V117M413 167H433"></path>
+    <path
+      d="M134 124h.1M142 124h.1M150 124h.1"
+      stroke-width="4"
+      stroke-linecap="round"
+    ></path>
+  </g>
+  <g class="fill-foreground">
+    <circle cx="423" cy="113" r="5"></circle>
+    <circle cx="407" cy="152" r="5"></circle>
+    <circle cx="439" cy="152" r="5"></circle>
+  </g>
+  <path
+    d="M257 126l6 5l-6 5M269 137h12"
+    class="fill-none stroke-term-command"
+    stroke-width="2.4"
+  ></path>
+
+  <g class="fill-primary">
+    {programs.map((p) => (
+      <rect x={p.x - 57} y="214" width="114" height="42" rx="7" />
+    ))}
+  </g>
+  <g class="fill-primary-foreground">
+    {programs.map((p) => (
+      <path
+        d={drop}
+        transform={`translate(${p.x} 237) scale(.42) rotate(225)`}
+      />
+    ))}
+  </g>
+
+  <g
+    class="fill-none stroke-primary"
+    stroke-width="3"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  >
+    <path d="M57 256V278Q57 292 71 292H170M188 292H287Q301 292 301 278V264M293 272L301 263L309 272"></path>
+    <path d="M423 256V312Q423 326 409 326H193Q179 326 179 312V264M171 272L179 263L187 272"></path>
+  </g>
+  <g class="fill-background">
+    <rect x="96" y="274" width="44" height="36"></rect>
+    <rect x="344" y="308" width="36" height="36"></rect>
+  </g>
+
+  {[...photos, "translate(118 292) scale(1.15)"].map((t) => (
+    <g transform={t}>
+      <rect x="-13" y="-11" width="26" height="22" rx="3" fill="#7fa8ff" />
+      <circle cx="-5" cy="-4" r="2.6" fill="#fff" />
+      <path
+        d="M-13 8L-3 -1L3 4L7 0L13 6V8A3 3 0 0 1 10 11H-10A3 3 0 0 1 -13 8Z"
+        fill="#1a3db0"
+      />
+    </g>
+  ))}
+  {[...documents, "translate(362 326) scale(1.1)"].map((t) => (
+    <g
+      transform={t}
+      class="fill-card stroke-foreground"
+      stroke-width="1.8"
+      stroke-linejoin="round"
+    >
+      <path d="M-10 -13H4L10 -7V13H-10Z" />
+      <path d="M-5 -2H5M-5 3H5M-5 8H2" />
+    </g>
+  ))}
+  {[
+    [331, 198],
+    [213, 198],
+  ].map(([x, y]) => (
+    <g>
+      <circle cx={x} cy={y} r="8" fill="#15723a" />
+      <path
+        d={`M${x - 4} ${y}l3 3l5 -6`}
+        class="fill-none"
+        stroke="#fff"
+        stroke-width="2"
+      />
+    </g>
+  ))}
+
+  <g class="fill-primary">
+    <path d={drop} transform="translate(134 355) scale(.24) rotate(225)"></path>
+    <text x="146" y="360" class="font-sans text-[15px] font-semibold">
+      PeerDrop, the same in every app
+    </text>
+  </g>
+</svg>

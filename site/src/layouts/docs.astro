@@ -30,7 +30,7 @@ const markdown = slug ? `/docs/${slug}.md` : "/docs.md"
 
 // Chats that take a question in their address. They get the Markdown, not this page.
 const question = encodeURIComponent(
-  `Read ${new URL(markdown, Astro.site ?? siteUrl)} and help me with it.`
+  `Read ${siteUrl}${markdown} and help me with it.`
 )
 const chats = [
   { label: "Claude", href: `https://claude.ai/new?q=${question}` },
@@ -54,12 +54,15 @@ const sidebar = docGroups.map((group) => ({
 
 <Base title={title} description={description} markdown={markdown}>
   <div class="mx-auto grid max-w-7xl gap-10 px-4 sm:px-6 lg:grid-cols-[14rem_minmax(0,1fr)] xl:grid-cols-[14rem_minmax(0,1fr)_13rem]">
-    <aside
+    <div
       class="lg:sticky lg:top-14 lg:h-[calc(100svh-3.5rem)] lg:overflow-y-auto lg:py-10"
       data-pagefind-ignore="all"
     >
-      <details class="group mt-6 rounded-lg border lg:mt-0 lg:border-0" open>
-        <summary class="cursor-pointer px-4 py-3 text-sm font-medium lg:hidden">
+      <details
+        id="docs-menu"
+        class="group mt-6 rounded-lg border lg:mt-0 lg:border-0"
+      >
+        <summary class="cursor-pointer px-4 py-3 text-sm font-medium lg:group-open:hidden">
           Documentation menu
         </summary>
         <nav
@@ -88,7 +91,12 @@ const sidebar = docGroups.map((group) => ({
           ))}
         </nav>
       </details>
-    </aside>
+      {/* Closed on a phone, open beside the text. Inline, so nothing jumps. */}
+      <script is:inline>
+        document.getElementById("docs-menu").open =
+          matchMedia("(min-width: 64rem)").matches
+      </script>
+    </div>
 
     <article data-doc class="min-w-0 py-10 lg:py-12">
       <header class="mb-10 flex flex-col gap-3 border-b pb-8">
@@ -136,7 +144,7 @@ const sidebar = docGroups.map((group) => ({
       <slot />
     </article>
 
-    <aside class="hidden xl:block" data-pagefind-ignore="all">
+    <div class="hidden xl:block" data-pagefind-ignore="all">
       {toc.length > 1 && (
         <nav
           aria-label="On this page"
@@ -159,7 +167,7 @@ const sidebar = docGroups.map((group) => ({
           </ul>
         </nav>
       )}
-    </aside>
+    </div>
   </div>
 </Base>
 

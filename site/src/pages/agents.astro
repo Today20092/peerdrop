@@ -1,41 +1,25 @@
 ---
-import {
-  Braces,
-  CircleCheck,
-  FileJson,
-  FileKey,
-  LifeBuoy,
-  Route,
-  ShieldCheck,
-  Terminal as TerminalIcon,
-  Wrench,
-} from "lucide-react"
-
-import IconTile from "@/components/site/icon-tile.astro"
+import AgentPrompt from "@/components/site/agent-prompt.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
 import Terminal from "@/components/site/terminal.astro"
 import AgentFlow from "@/components/visuals/agent-flow.astro"
-import { agentPrompt, install } from "@/data/site"
+import { install, usePrompt } from "@/data/site"
 import Page from "@/layouts/page.astro"
 
 const gets = [
   {
-    icon: Braces,
     title: "One JSON object per command",
     body: "Read ok and reason. Command names, options, fields, reasons and exit codes are a stable interface; new fields may appear.",
   },
   {
-    icon: LifeBuoy,
     title: "A recovery field",
     body: "It tells the agent what to do after a cut.",
   },
   {
-    icon: FileKey,
     title: "Secrets it never reads",
     body: "Links live in files. The agent passes the file name to peerdrop and never opens it, so a token stays out of prompts and logs.",
   },
   {
-    icon: ShieldCheck,
     title: "Diagnostics safe to share",
     body: "doctor and --trace-out hold only numbers and words from a fixed list. No names, addresses, links or tokens.",
   },
@@ -43,25 +27,21 @@ const gets = [
 
 const routes = [
   {
-    icon: Route,
     label: "llms.txt",
     href: "/llms.txt",
     body: "The router: one line per job, pointing at the right page.",
   },
   {
-    icon: TerminalIcon,
     label: "Skill for the command",
     href: "/docs/agent-skill",
-    body: "Send, fetch, receive, resume and cancel from a shell.",
+    body: "Send, fetch, receive, resume, cancel and run a relay from a shell.",
   },
   {
-    icon: Wrench,
     label: "Skill to implement PeerDrop",
     href: "/docs/implement",
     body: "Build a v2 peer in any language, step by step.",
   },
   {
-    icon: FileJson,
     label: "Message schema",
     href: "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/peerdrop-v2.schema.json",
     body: "Every message, field, bound and code as JSON Schema.",
@@ -71,7 +51,6 @@ const routes = [
 
 <Page
   title="For agents"
-  eyebrow="For agents"
   heading="Made for agents to use, and to build"
   description="An agent can move files with the peerdrop command, or build PeerDrop into a new app from the documents. Every page on this site is also plain Markdown: add .md to its address."
   markdown="/agents.md"
@@ -81,11 +60,14 @@ const routes = [
       Paste it, with your job at the end. It installs the command and the skill
       if they are missing.
     </SectionHeading>
-    <pre class="rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 whitespace-pre-wrap text-term-foreground"><code>{agentPrompt}</code></pre>
+    <pre
+      tabindex="0"
+      class="rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 whitespace-pre-wrap text-term-foreground"
+    ><code>{usePrompt}</code></pre>
   </section>
 
-  <section class="flex flex-col gap-8">
-    <SectionHeading title="From command to next step" />
+  <section class="flex flex-col gap-6">
+    <h2 class="sr-only">From command to next step</h2>
     <AgentFlow />
   </section>
 
@@ -95,11 +77,8 @@ const routes = [
       <dl class="flex flex-col gap-6">
         {gets.map((g) => (
           <div class="flex flex-col gap-1 border-t pt-4">
-            <dt class="flex items-center gap-3 font-semibold">
-              <IconTile icon={g.icon} size="sm" />
-              {g.title}
-            </dt>
-            <dd class="pl-11 leading-7 text-muted-foreground">{g.body}</dd>
+            <dt class="font-semibold">{g.title}</dt>
+            <dd class="leading-7 text-muted-foreground">{g.body}</dd>
           </div>
         ))}
       </dl>
@@ -141,16 +120,16 @@ const routes = [
     />
   </section>
 
-  <section class="flex flex-col gap-8">
+  <section class="flex flex-col gap-6">
     <SectionHeading title="Where an agent starts" />
+    <AgentPrompt />
     <ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       {routes.map((r) => (
         <li>
           <a
             href={r.href}
-            class="flex h-full flex-col gap-2 rounded-xl border bg-card p-5 transition-colors hover:border-primary/50"
+            class="flex h-full flex-col gap-2 rounded-xl border bg-card p-5 transition-colors hover:border-primary"
           >
-            <IconTile icon={r.icon} size="sm" class="mb-1" />
             <span class="font-mono text-sm font-semibold text-primary">
               {r.label}
             </span>
@@ -163,23 +142,16 @@ const routes = [
     </ul>
   </section>
 
-  <section class="flex flex-col gap-8">
+  <section class="flex flex-col gap-6">
     <SectionHeading title="What the trials showed">
       Each trial is written up with its prompts, runs and limits.
     </SectionHeading>
-    <div class="grid gap-6 md:grid-cols-2">
+    <div class="grid gap-6 lg:grid-cols-3">
       <a
         href="/docs/agent-trials"
-        class="flex flex-col gap-3 rounded-xl border bg-card p-6 transition-colors hover:border-primary/50 sm:p-8"
+        class="flex flex-col gap-3 rounded-xl border bg-card p-5 transition-colors hover:border-primary sm:p-6"
       >
-        <span class="font-mono text-xs tracking-wider text-muted-foreground uppercase">
-          Using the command
-        </span>
-        <span class="flex gap-1.5" aria-hidden="true">
-          {Array.from({ length: 9 }, () => (
-            <CircleCheck className="size-5 text-success" aria-hidden="true" />
-          ))}
-        </span>
+        <span class="text-sm text-muted-foreground">Using the command</span>
         <span class="text-xl font-semibold">
           9 of 9 runs reached the right end
         </span>
@@ -190,27 +162,45 @@ const routes = [
           Neither the skill nor the program had to change.
         </span>
         <span class="text-sm text-muted-foreground">
-          Claude Opus 5.5, Windows, 14 December 2026
+          Claude Opus 5.5, Windows, 14 December 2026. One GPT-6.3 Astra agent
+          also finished all seven jobs on 18 December.
         </span>
       </a>
       <a
         href="/docs/agent-build-trial"
-        class="flex flex-col gap-3 rounded-xl border bg-card p-6 transition-colors hover:border-primary/50 sm:p-8"
+        class="flex flex-col gap-3 rounded-xl border bg-card p-5 transition-colors hover:border-primary sm:p-6"
       >
-        <span class="font-mono text-xs tracking-wider text-muted-foreground uppercase">
-          Building a peer
-        </span>
+        <span class="text-sm text-muted-foreground">Building a peer</span>
         <span class="text-xl font-semibold">
           A working peer from the documents alone
         </span>
         <span class="leading-7 text-muted-foreground">
           On the second attempt, a fresh agent wrote a Python peer in 33 minutes
-          that passed the minimal sender and receiver checks and exchanged files
-          both ways with the Rust and Python peers. Nothing in the messages or
-          the schema had to change.
+          that passed the minimal sender and receiver checks of that day and
+          exchanged files both ways with the Rust and Python peers. Nobody
+          maintains it, and it fails one check that was added later.
         </span>
         <span class="text-sm text-muted-foreground">
-          One model, one language, one system. 14 December 2026
+          Claude Opus 5.5, one language, one system. 14 December 2026
+        </span>
+      </a>
+      <a
+        href="/docs/agent-trials#relay-trial-2026-12-19-claude-fable-52"
+        class="flex flex-col gap-3 rounded-xl border bg-card p-5 transition-colors hover:border-primary sm:p-6"
+      >
+        <span class="text-sm text-muted-foreground">Running a relay</span>
+        <span class="text-xl font-semibold">
+          A relay with the limits asked for
+        </span>
+        <span class="leading-7 text-muted-foreground">
+          The agent set the limits, installed the service and said truly that
+          nothing outside had checked the relay. It opened no secret. The
+          service could not start while the relay it had started by hand held
+          the port. The command now handles that, but the trial has not been run
+          again.
+        </span>
+        <span class="text-sm text-muted-foreground">
+          One run. Claude Fable 5.2, Linux, 19 December 2026
         </span>
       </a>
     </div>
