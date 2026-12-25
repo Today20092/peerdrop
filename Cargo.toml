@@ -26,3 +26,9 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+# In a debug build one check of a signature took about 10 ms, and a list of
+# relays has many: they held up its test past the bound. No release changes.
+[profile.dev.package.curve25519-dalek]
+debug = false
+opt-level = 3
