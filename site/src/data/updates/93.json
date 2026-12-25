@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-17",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Send your app's own messages",
+      "detail": "Use the same connection for small messages of your own, such as whether a contact is online.",
+      "href": "/docs/extensions"
+    }
+  ]
+}

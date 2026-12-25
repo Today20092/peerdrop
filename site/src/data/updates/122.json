@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-24",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "The Python peer accepts nearby senders with a VPN on",
+      "detail": "It could refuse a device on the same network when the connection preferred another path."
+    }
+  ]
+}

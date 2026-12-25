@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-25",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Choose your route into your app",
+      "detail": "Six routes, by the kind of app you have, with Node, Python and Rust examples and a prompt to paste into a coding agent.",
+      "href": "/build"
+    },
+    {
+      "kind": "new",
+      "title": "Compare PeerDrop with other tools",
+      "detail": "LocalSend, Magic Wormhole, croc and four more, with a source for every claim and when to choose each one.",
+      "href": "/compare"
+    }
+  ]
+}

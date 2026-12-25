@@ -1,0 +1,160 @@
+---
+import { ArrowUpIcon, PlusIcon, WrenchIcon, ZapIcon } from "lucide-react"
+
+import SectionHeading from "@/components/site/section-heading.astro"
+import Drop from "@/components/updates/drop.astro"
+import Rings from "@/components/updates/rings.astro"
+import Water from "@/components/updates/water.astro"
+import { repo } from "@/data/site"
+import { groups } from "@/data/status"
+import { longDate, updates } from "@/data/updates"
+import Base from "@/layouts/base.astro"
+import { noteKinds } from "@/lib/updates"
+
+const icons = {
+  new: PlusIcon,
+  improved: ArrowUpIcon,
+  faster: ZapIcon,
+  fixed: WrenchIcon,
+}
+const open = groups.flatMap((g) => g.open)
+const next = [
+  {
+    title: "Before version 2.0",
+    state: "next",
+    items: open.filter((o) => o.blocks),
+  },
+  { title: "Later", state: "later", items: open.filter((o) => !o.blocks) },
+] as const
+---
+
+<Base
+  title="What's new"
+  description="What you can do with PeerDrop now that you could not before, day by day, and what is still to come."
+  markdown="/whats-new.md"
+>
+  <Water />
+  <div class="mx-auto flex max-w-7xl flex-col gap-16 px-4 pt-8 sm:gap-20 sm:px-6 sm:pt-10">
+    <div class="flex flex-col gap-12">
+      <p class="max-w-2xl leading-7 text-muted-foreground">
+        A date is the day a change joined the main branch. The command you
+        install comes from the newest release, so it can be a few days behind.{" "}
+        <a href="/docs/commands#install-the-command" class="text-link">
+          Install the newest release
+        </a>
+      </p>
+      {updates.map((day, d) => (
+        <section
+          id={day.date}
+          aria-labelledby={`day-${day.date}`}
+          class="grid gap-x-16 gap-y-6 border-t pt-8 lg:grid-cols-[22rem_1fr]"
+        >
+          <div class="flex items-center gap-5 self-start lg:sticky lg:top-22">
+            <span class="grid w-16 shrink-0 place-items-center text-primary sm:w-24">
+              <Rings
+                count={day.notes.length}
+                class={day.notes.length > 4 ? "w-16 sm:w-24" : "w-16"}
+              />
+            </span>
+            <div>
+              <h2
+                id={`day-${day.date}`}
+                class="text-xl font-semibold sm:text-2xl"
+              >
+                <time datetime={day.date}>{longDate(day.date)}</time>
+              </h2>
+              <p class="text-sm leading-6 text-muted-foreground">
+                {day.notes.length}{" "}
+                {day.notes.length === 1 ? "change" : "changes"}
+              </p>
+            </div>
+          </div>
+          <ul class="flex flex-col gap-8">
+            {day.notes.map((note) => {
+              const Icon = icons[note.kind]
+              return (
+                <li class="grid gap-x-6 gap-y-1 sm:grid-cols-[7rem_1fr]">
+                  <span
+                    class:list={[
+                      "flex items-center gap-2 self-start text-sm leading-7 font-medium",
+                      note.kind === "new"
+                        ? "text-primary"
+                        : "text-muted-foreground",
+                    ]}
+                  >
+                    <Icon className="size-4" aria-hidden="true" />
+                    {noteKinds[note.kind]}
+                  </span>
+                  <div class="flex max-w-2xl flex-col gap-1">
+                    <h3
+                      class:list={[
+                        "font-semibold",
+                        d === 0 ? "text-2xl" : "text-lg leading-7",
+                      ]}
+                    >
+                      {note.title}
+                    </h3>
+                    <p class="leading-7 text-muted-foreground">{note.detail}</p>
+                    <p class="flex flex-wrap items-center gap-x-5">
+                      {note.href && (
+                        <a
+                          href={note.href}
+                          class="action-link"
+                          aria-label={`Read more: ${note.title}`}
+                        >
+                          Read more →
+                        </a>
+                      )}
+                      <a
+                        href={`${repo}/pull/${note.pr}`}
+                        class="source-link"
+                        aria-label={`Pull request #${note.pr} on GitHub`}
+                      >
+                        #{note.pr} ↗
+                      </a>
+                    </p>
+                  </div>
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      ))}
+    </div>
+
+    {open.length > 0 && (
+      <section id="next" class="flex flex-col gap-8">
+        <SectionHeading title="Still in the air">
+          Work that is open today, without dates.
+        </SectionHeading>
+        <div class="grid gap-x-16 gap-y-10 md:grid-cols-2">
+          {next
+            .filter((n) => n.items.length > 0)
+            .map((n) => (
+              <div class="flex flex-col gap-3">
+                <h3 class="text-lg font-semibold">{n.title}</h3>
+                <ul class="border-b">
+                  {n.items.map((o) => (
+                    <li class="flex items-center gap-4 border-t py-3">
+                      <Drop state={n.state} class="w-5 shrink-0 text-primary" />
+                      <span class="flex-1 font-medium">{o.title}</span>
+                      <a
+                        href={`${repo}/issues/${o.issue}`}
+                        class="source-link"
+                        aria-label={`Issue #${o.issue} on GitHub`}
+                      >
+                        #{o.issue} ↗
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+        </div>
+        <a href="/status" class="action-link">
+          What each one waits for →
+        </a>
+      </section>
+    )}
+  </div>
+</Base>

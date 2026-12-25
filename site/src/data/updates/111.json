@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-20",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Run a relay for other people",
+      "detail": "One command turns a home computer or a server into a relay, with limits on speed and monthly data. It carries bytes that it cannot read.",
+      "href": "/docs/commands#run-a-relay-for-others"
+    }
+  ]
+}

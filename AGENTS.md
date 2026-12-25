@@ -16,6 +16,7 @@ An open protocol that sends files straight between two programs, with a Rust lib
 | Change the website | `site/README.md`. Its /docs pages are the repository's own Markdown, so edit those files |
 | Find any other document, by purpose | `docs/README.md` |
 | Publish a release | `docs/versioning.md`, "Publish a release" |
+| Tell users about a change they can notice, in the same pull request | [What's new](site/README.md#whats-new): one JSON file named by the pull request |
 | Build and try the release archive, or the library from another project | `scripts/package.py`, `scripts/peerdrop-clean-room.sh` |
 | Check a change for slowdowns | `python scripts/perf.py`, explained in `docs/benchmarks/perf.md` |
 | Start or resume a performance and safety review | [Review prompt and test scope](docs/protocol/transfer-review-prompt.md) |

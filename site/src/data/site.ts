@@ -35,6 +35,7 @@ export const nav: NavItem[] = [
   { label: "Agents", href: "/agents" },
   { label: "Docs", href: "/docs" },
   { label: "Status", href: "/status" },
+  { label: "What's new", href: "/whats-new" },
 ]
 
 export const footer: { title: string; links: NavItem[] }[] = [
@@ -47,6 +48,7 @@ export const footer: { title: string; links: NavItem[] }[] = [
       { label: "Compare", href: "/compare" },
       { label: "Security", href: "/security" },
       { label: "Status", href: "/status" },
+      { label: "What's new", href: "/whats-new" },
     ],
   },
   {

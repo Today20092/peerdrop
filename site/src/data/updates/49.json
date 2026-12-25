@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-13",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "PeerDrop is a project of its own",
+      "detail": "The protocol moved out of Waft, a file sharing app, so that any app can use it. It has its own name and symbol.",
+      "href": "/why"
+    }
+  ]
+}

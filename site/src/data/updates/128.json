@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-25",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Install the command with one line",
+      "detail": "On Windows, macOS and Linux, one line fetches the newest release and compares its checksum. You need no Rust and no compiler. The archives are not signed yet, so Windows and macOS may warn you.",
+      "href": "/docs/commands#install-the-command"
+    }
+  ]
+}

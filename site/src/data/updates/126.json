@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-25",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Know when nobody answered",
+      "detail": "If nobody answers your offer in 10 minutes, you now hear exactly that. When both programs are up to date, a decline means that a person said no.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-16",
+  "notes": [
+    {
+      "kind": "faster",
+      "title": "Retries of large folders start sooner",
+      "detail": "Getting 10,000 files ready for a retry takes 16 seconds. It was 96, on one Windows PC."
+    }
+  ]
+}

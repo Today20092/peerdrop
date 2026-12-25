@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-18",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Phone apps can pause on their way to the background",
+      "detail": "An app tells the other side why it paused, and carries on later. On a Galaxy S25 Ultra, a 320 MiB file survived two forced stops.",
+      "href": "/docs/commands#pause-or-cancel"
+    }
+  ]
+}

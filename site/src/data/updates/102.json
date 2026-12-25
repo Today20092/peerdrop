@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-18",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Accept only the files you want",
+      "detail": "Approve an offer file by file. The sender learns that you left the rest out on purpose, so it does not try again.",
+      "href": "/docs/commands#accept-only-the-files-you-need"
+    },
+    {
+      "kind": "faster",
+      "title": "Transfers begin right after you approve",
+      "detail": "24 ms from the approval to the first file. It was 308 ms, on one Windows PC.",
+      "href": "/performance"
+    }
+  ]
+}
