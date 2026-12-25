@@ -12,7 +12,7 @@ import time
 import pytest
 from blake3 import blake3
 from peerdrop_py.rules import Malformed
-from peerdrop_py.v2 import batch, capability, frames, hello, send
+from peerdrop_py.v2 import batch, capability, frames, hello, pause, receive, send
 from peerdrop_py.v2.data import Header, read_header
 from peerdrop_py.v2.negotiated import Negotiated
 from peerdrop_py.v2.session import Control
@@ -208,8 +208,12 @@ async def _complete(control):
     return message
 
 
-def test_live_batch_hash_mismatch_truncated_duplicate_foreign_oversized_and_unnegotiated(tmp_path):
-    """Exercises real wire batches against `receive.py` for every error path in §11.9."""
+@pytest.mark.parametrize("every", [pause.EVERY, 0])
+def test_live_batch_hash_mismatch_truncated_duplicate_foreign_oversized_and_unnegotiated(tmp_path, monkeypatch, every):
+    """Exercises real wire batches against `receive.py` for every error path in §11.9. With 0 the
+    receiver is always busy telling its progress, as on a slow PC."""
+    monkeypatch.setattr(pause, "EVERY", every)
+    monkeypatch.setattr(receive, "EVERY", every)
 
     async def go():
         async with Devices(tmp_path) as d:
