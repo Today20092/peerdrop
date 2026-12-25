@@ -1,0 +1,69 @@
+/// Runs the shared fixtures of the protocol: `blood run -- ../../docs/protocol/fixtures`.
+namespace peerdrop.main
+
+priv fn hex(c: std.json.Cursor, key: str) -> Vec<u8> fails { std.json.Bad, std.Malformed } {
+    std.enc.hex_decode_vec(c.field(key)?.as_str()?)?
+}
+
+priv fn name(v: peerdrop.data.Verdict) -> str {
+    match v {
+        .Saved => "saved",
+        .NotReceived => "not_received",
+        .HashMismatch => "hash_mismatch",
+    }
+}
+
+/// Whether a good header, written again, gives the same bytes.
+priv fn rewrites(stream: Vec<u8>) -> bool {
+    let r = std.bytes.Reader.new(stream)
+    let read = try peerdrop.data.read_header(mut r)
+    let .Ok(h) = read else { return false }
+    let out = std.bytes.Bytes.new()
+    peerdrop.data.write_header(h, mut out)
+    std.bytes.cmp(out.view_of(), stream[0..r.pos()]) == .Equal
+}
+
+/// How many cases ran, and the names of those that went wrong.
+pub struct Outcome {
+    pub ran: u64 = 0
+    pub wrong: Vec<str> = []
+}
+
+pub fn run_cases(json: str) -> Outcome fails { std.json.Bad, std.Malformed } {
+    let done = Outcome {}
+    let doc = std.json.Cursor.new(json)
+    let cases = doc.field("cases")?
+    while cases.next_elem()? is .Some(c) {
+        let whole = hex(c, "whole_hex")?
+        let there = whole.slice(0, c.field("accepted_offset")?.as_u64()?)
+        let offered = c.opt_str("offered_blake3")?
+        let blake3: Option<Vec<u8>> = if offered is .Some(text) { .Some(std.enc.hex_decode_vec(text)?) } else { .None }
+        let wanted = peerdrop.data.Wanted { size: c.opt_u64("offered_size")?, blake3, there }
+        let got = try peerdrop.data.check_whole(hex(c, "stream_hex")?, wanted)
+        // Their headers are all good ones.
+        let said = if got is .Ok(verdict) { name(verdict) } else { "bad header" }
+        done.ran += 1
+        if !rewrites(hex(c, "stream_hex")?) { done.wrong.push("header written back: ${c.field("name")?.as_str()?}") }
+        if said != c.field("result")?.as_str()? { done.wrong.push(c.field("name")?.as_str()?) }
+    }
+    let bad = doc.field("bad_headers")?
+    while bad.next_elem()? is .Some(c) {
+        let stream = hex(c, "stream_hex")?
+        let r = std.bytes.Reader.new(stream)
+        let read = try peerdrop.data.read_header(mut r)
+        done.ran += 1
+        if read.is_ok() { done.wrong.push(c.field("name")?.as_str()?) }
+    }
+    done
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let dir = if args.len() > 0 { args[0].clone() } else { "../../docs/protocol/fixtures" }
+        let done = run_cases(std.sys.Fs.read_text(std.path.join(dir, "data-v2.json"))?)?
+        for w in done.wrong { std.sys.Stdio.write_out("WRONG  $w\n")? }
+        std.sys.Stdio.write_out("data-v2.json: ${done.ran - done.wrong.len()} of ${done.ran} as written\n")?
+        if done.ran > 0 && done.wrong.len() == 0 { 0 } else { 1 }
+    }
+}

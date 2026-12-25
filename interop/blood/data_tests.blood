@@ -1,0 +1,29 @@
+namespace peerdrop.data_tests
+
+test "every shared fixture ends as written" {
+    provide { std.sys.Host } {
+        let done = peerdrop.main.run_cases(std.sys.Fs.read_text("../../docs/protocol/fixtures/data-v2.json")?)?
+        assert done.ran == 39
+        assert done.wrong.len() == 0
+    }
+}
+
+test "a header comes back as it was written" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let offset = t.pick(1000) * 16384
+        let range = t.pick(2) == 1
+        let known = range || offset > 0 || t.pick(2) == 1
+        let h = peerdrop.data.Header {
+            mode: if range { .Range } else { .Whole },
+            transfer_id: "t_${t.pick(100000)}",
+            item_id: "${t.pick(1000)}",
+            offset,
+            body_len: if known { .Some(t.pick(1000000)) } else { .None },
+        }
+        let out = std.bytes.Bytes.new()
+        peerdrop.data.write_header(h, mut out)
+        let r = std.bytes.Reader.new(out.view_of())
+        let back = try peerdrop.data.read_header(mut r)
+        back is .Ok(b) && b == h && r.remaining() == 0
+    }
+}

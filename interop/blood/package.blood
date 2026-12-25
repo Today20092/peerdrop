@@ -1,0 +1,6 @@
+Package {
+    name: "peerdrop"
+    version: "0.1.0"
+    entry: "peerdrop.main.main"
+    deps: [Dep { name: "verify", source: .Blood }]
+}
