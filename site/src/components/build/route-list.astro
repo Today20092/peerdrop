@@ -1,0 +1,51 @@
+---
+// "I am building ... so I take ...": one link per route.
+import {
+  AppWindow,
+  Binary,
+  FileCode2,
+  Globe,
+  Package,
+  Smartphone,
+} from "lucide-react"
+
+import Effort from "@/components/build/effort.astro"
+import IconTile from "@/components/site/icon-tile.astro"
+import { routes } from "@/data/build"
+
+interface Props {
+  /** Where the anchors are, when not on this page. */
+  base?: string
+  class?: string
+}
+const { base = "", class: className } = Astro.props
+
+const icons: Record<string, typeof Globe> = {
+  command: AppWindow,
+  rust: Package,
+  web: Globe,
+  mobile: Smartphone,
+  c: Binary,
+  peer: FileCode2,
+}
+---
+
+<ul class:list={["grid gap-3", className]}>
+  {routes.map((r) => (
+    <li>
+      <a
+        href={`${base}#${r.id}`}
+        class="flex h-full items-start gap-4 rounded-xl border bg-card p-4 transition-colors hover:border-primary/50"
+      >
+        <IconTile icon={icons[r.id] ?? FileCode2} />
+        <span class="flex min-w-0 flex-col gap-1">
+          <span class="text-sm leading-5 text-muted-foreground">
+            {r.building}
+          </span>
+          <span class="font-semibold">{`${r.take}\u00a0→`}</span>
+          <Effort effort={r.effort} />
+        </span>
+      </a>
+    </li>
+  ))}
+</ul>

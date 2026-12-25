@@ -3,22 +3,22 @@ import { getCollection } from "astro:content"
 
 import {
   ArrowLeftRight,
+  ArrowRightIcon,
   BookOpen,
   Bot,
   Download,
-  FileCode2,
   Flag,
   Hammer,
-  Package,
   Rocket,
   Route,
-  SquareTerminal,
 } from "lucide-react"
 
 import IconTile from "@/components/site/icon-tile.astro"
 import Terminal from "@/components/site/terminal.astro"
+import { buttonVariants } from "@/components/ui/button"
 import { docGroups, docSources } from "@/data/docs"
 import Docs from "@/layouts/docs.astro"
+import { cn } from "cn"
 
 const order = new Map(docSources.map((d, i) => [d.slug, i]))
 const docs = (await getCollection("docs")).sort(
@@ -32,32 +32,11 @@ const groupIcons = {
   Agents: Bot,
   Project: Flag,
 } as const
-
-const paths = [
-  {
-    icon: SquareTerminal,
-    title: "Use the command",
-    body: "From a script, an app in any language or an agent. Every command prints one JSON object.",
-    href: "/docs/commands",
-  },
-  {
-    icon: Package,
-    title: "Link the Rust library",
-    body: "The same engine inside a Rust program, or wrapped for other languages.",
-    href: "/docs/rust",
-  },
-  {
-    icon: FileCode2,
-    title: "Implement a peer",
-    body: "Write PeerDrop in your own language from the specification, step by step, with a check for each step.",
-    href: "/docs/implement",
-  },
-]
 ---
 
 <Docs
   title="Quick start"
-  description="Send a file between two computers in five minutes, then choose how PeerDrop goes into your app."
+  description="Send a file between two computers in five minutes, then put PeerDrop in your app."
 >
   <div class="flex flex-col gap-12">
     <section class="flex flex-col gap-4">
@@ -69,7 +48,10 @@ const paths = [
         You need Rust 1.92 or later and a C compiler. The command runs on
         Windows, macOS and Linux. No archives are published yet.
       </p>
-      <pre class="overflow-x-auto rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 text-term-foreground"><code>cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli</code></pre>
+      <pre
+        tabindex="0"
+        class="overflow-x-auto rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 text-term-foreground"
+      ><code>cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli</code></pre>
     </section>
 
     <section class="flex flex-col gap-4">
@@ -114,24 +96,19 @@ const paths = [
     <section class="flex flex-col gap-4">
       <h2 class="flex items-center gap-3 text-2xl font-semibold">
         <IconTile icon={Route} size="sm" />
-        3. Choose your path
+        3. Put it in your app
       </h2>
-      <ul class="grid gap-4 md:grid-cols-3">
-        {paths.map((p) => (
-          <li>
-            <a
-              href={p.href}
-              class="flex h-full flex-col gap-2 rounded-xl border bg-card p-5 transition-colors hover:border-primary/50"
-            >
-              <IconTile icon={p.icon} />
-              <span class="mt-2 font-semibold">{p.title} →</span>
-              <span class="text-sm leading-6 text-muted-foreground">
-                {p.body}
-              </span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <p class="max-w-2xl leading-7 text-muted-foreground">
+        Script, Rust app, web page, phone app or your own peer: see which route
+        fits, what it needs from you and its limits.
+      </p>
+      <a
+        href="/build"
+        class={cn(buttonVariants({ size: "lg" }), "h-10 w-fit px-4")}
+      >
+        Choose how to build
+        <ArrowRightIcon data-icon="inline-end" />
+      </a>
     </section>
 
     <section class="flex flex-col gap-6">

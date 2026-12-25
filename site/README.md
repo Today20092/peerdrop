@@ -20,6 +20,8 @@ pnpm check      # types, format, lint and build
 | Job | Open |
 | --- | --- |
 | Change a page of the site | `src/pages/`, its sections in `src/components/home/` |
+| Change a route into an app, or the prompt for agents | `src/data/build.ts`: `/build`, its Markdown twin and the home page read it |
+| Change a code example on /build | `src/examples/`. The page shows these files, so run them against a real `peerdrop` first |
 | Change a measured number | `src/data/facts.ts`, only after its source in `docs/benchmarks/` changes |
 | Change a feature or its state | `src/data/capabilities.ts` |
 | Change the status page | `src/data/status.ts`, with `docs/roadmap.md` |

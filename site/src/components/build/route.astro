@@ -1,0 +1,52 @@
+---
+// One route on /build: what to take, the work, the limits and where to go on.
+import Effort from "@/components/build/effort.astro"
+import type { Route } from "@/data/build"
+
+interface Props {
+  route: Route
+}
+const { route } = Astro.props
+---
+
+<section
+  id={route.id}
+  class="grid gap-8 border-t pt-10 lg:grid-cols-[22rem_minmax(0,1fr)] lg:gap-12"
+>
+  <div class="flex flex-col gap-3">
+    <p class="text-sm leading-5 text-muted-foreground">{route.building}</p>
+    <h2 class="text-2xl font-semibold sm:text-3xl">{route.take}</h2>
+    <p class="leading-7 text-muted-foreground">{route.why}</p>
+    <ul class="flex flex-wrap gap-x-6 gap-y-2 pt-1">
+      {route.links.map((l) => (
+        <li>
+          <a href={l.href} class="font-medium text-primary hover:underline">
+            {l.label} {l.href.startsWith("http") ? "↗" : "→"}
+          </a>
+        </li>
+      ))}
+    </ul>
+  </div>
+  <div class="flex min-w-0 flex-col gap-6">
+    <dl class="grid gap-6 sm:grid-cols-2">
+      <div class="flex flex-col gap-2">
+        <dt class="font-semibold">Your work</dt>
+        <dd>
+          <Effort effort={route.effort} />
+        </dd>
+        <dd class="leading-7 text-muted-foreground">{route.work}</dd>
+      </div>
+      <div class="flex flex-col gap-2">
+        <dt class="font-semibold">Limits</dt>
+        <dd>
+          <ul class="flex list-disc flex-col gap-1.5 pl-4 leading-7 text-muted-foreground marker:text-primary">
+            {route.limits.map((l) => (
+              <li>{l}</li>
+            ))}
+          </ul>
+        </dd>
+      </div>
+    </dl>
+    <slot />
+  </div>
+</section>

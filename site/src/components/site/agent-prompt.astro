@@ -1,0 +1,66 @@
+---
+// The prompt a developer pastes into a coding agent, with its own copy button.
+import { CopyIcon } from "lucide-react"
+
+import { buttonVariants } from "@/components/ui/button"
+import { agentPrompt } from "@/data/build"
+import { cn } from "cn"
+
+interface Props {
+  /** Fold the text away. The copy button still copies all of it. */
+  folded?: boolean
+}
+const { folded = false } = Astro.props
+---
+
+<figure class="min-w-0 overflow-hidden rounded-xl border border-primary/40 bg-card">
+  <figcaption class="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5">
+    <span class="font-semibold">Prompt for your coding agent</span>
+    <span class="flex items-center">
+      <span
+        role="status"
+        class="text-sm text-muted-foreground not-empty:mr-3"
+        data-copy-status
+      ></span>
+      <button
+        type="button"
+        class={cn(buttonVariants({ size: "lg" }))}
+        data-copy-prompt
+      >
+        <CopyIcon data-icon="inline-start" aria-hidden="true" />
+        Copy prompt
+      </button>
+    </span>
+  </figcaption>
+  <details open={!folded}>
+    <summary class="cursor-pointer px-4 py-3 text-sm font-medium hover:text-primary sm:px-5">
+      What the prompt says
+    </summary>
+    <pre
+      data-no-copy
+      class="px-4 pb-4 font-mono text-[0.8125rem] leading-6 [overflow-wrap:anywhere] whitespace-pre-wrap sm:px-5 sm:pb-5"
+    ><code>{agentPrompt}</code></pre>
+  </details>
+</figure>
+
+<script>
+  for (const button of document.querySelectorAll("[data-copy-prompt]")) {
+    const figure = button.closest("figure")
+    const status = figure?.querySelector("[data-copy-status]")
+    const code = figure?.querySelector("code")
+    if (!status || !code) continue
+    let timer = 0
+    button.addEventListener("click", async () => {
+      clearTimeout(timer)
+      status.textContent = ""
+      let said = "Copied"
+      try {
+        await navigator.clipboard.writeText(code.textContent ?? "")
+      } catch {
+        said = "Copy failed. Select the text instead."
+      }
+      status.textContent = said
+      timer = window.setTimeout(() => (status.textContent = ""), 4000)
+    })
+  }
+</script>

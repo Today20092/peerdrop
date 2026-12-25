@@ -2,6 +2,11 @@ export const repo = "https://github.com/Today20092/peerdrop"
 export const repoBlob = `${repo}/blob/main`
 export const repoTree = `${repo}/tree/main`
 
+/** Where the site lives, for text that is read away from it. */
+export const siteUrl = (
+  import.meta.env.SITE ?? "https://peerdrop-site.ayoub-abedrabbo.workers.dev"
+).replace(/\/$/, "")
+
 export const site = {
   name: "PeerDrop",
   tagline: "The open foundation for file sharing",
@@ -12,6 +17,7 @@ export const site = {
 export type NavItem = { label: string; href: string }
 
 export const nav: NavItem[] = [
+  { label: "Build", href: "/build" },
   { label: "Why", href: "/why" },
   { label: "Features", href: "/features" },
   { label: "Performance", href: "/performance" },
@@ -27,6 +33,7 @@ export const footer: { title: string; links: NavItem[] }[] = [
       { label: "Why PeerDrop", href: "/why" },
       { label: "Features", href: "/features" },
       { label: "Performance", href: "/performance" },
+      { label: "Compare", href: "/compare" },
       { label: "Security", href: "/security" },
       { label: "Status", href: "/status" },
     ],
@@ -34,6 +41,7 @@ export const footer: { title: string; links: NavItem[] }[] = [
   {
     title: "Build",
     links: [
+      { label: "Choose your route", href: "/build" },
       { label: "Quick start", href: "/docs" },
       { label: "Implement a peer", href: "/docs/implement" },
       { label: "Specification", href: "/docs/spec" },
