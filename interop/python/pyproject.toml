@@ -14,11 +14,11 @@ dependencies = [
 dev = [
     "ifaddr>=0.2.0",
     "jsonschema>=4.23",
-    "playwright==1.65.2",
+    "playwright==1.66.1",
     "pytest>=9.2.0",
     "pytest-xdist>=3.9.0",
-    "ruff>=0.17.7",
-    "ty>=1.4.0",
+    "ruff>=0.17.8",
+    "ty>=1.5.0",
 ]
 
 [tool.pytest.ini_options]
