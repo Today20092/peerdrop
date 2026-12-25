@@ -9,7 +9,12 @@ interface Props {
   size?: "sm" | "md" | "lg"
   class?: string
 }
-const { icon: Icon, tone = "primary", size = "md", class: className } = Astro.props
+const {
+  icon: Icon,
+  tone = "primary",
+  size = "md",
+  class: className,
+} = Astro.props
 
 const tones = {
   primary: "bg-secondary text-primary ring-primary/15",

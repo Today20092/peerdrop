@@ -14,9 +14,10 @@
     "deploy": "pnpm build && wrangler deploy",
     "astro": "astro",
     "lint": "eslint .",
-    "format": "prettier --write \"**/*.{ts,tsx,astro,mjs,css}\"",
-    "typecheck": "astro check",
-    "check": "pnpm typecheck && pnpm lint && pnpm build"
+    "format": "oxfmt \"**/*.{ts,tsx,astro,mjs,css}\"",
+    "format:check": "oxfmt --check \"**/*.{ts,tsx,astro,mjs,css}\"",
+    "typecheck": "astro sync && tsrs --noEmit --runExternalCode",
+    "check": "pnpm typecheck && pnpm format:check && pnpm lint && pnpm build"
   },
   "dependencies": {
     "@astrojs/react": "^7",
@@ -39,16 +40,15 @@
     "tw-animate-css": "^1.5.0"
   },
   "devDependencies": {
-    "@astrojs/check": "^0.9",
+    "@astrojs/ts-content-mapper": "^0.2.1",
     "@eslint/js": "^10",
     "eslint": "^10",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
     "globals": "^17",
+    "oxfmt": "^0.84.0",
     "pagefind": "^1.6.0",
-    "prettier": "^3.10.3",
-    "prettier-plugin-astro": "^1.1.2",
-    "prettier-plugin-tailwindcss": "^0.8.1",
+    "tsrs": "^7.1.0",
     "typescript": "~6.0.2",
     "typescript-eslint": "^8",
     "wrangler": "^4.176.0"
