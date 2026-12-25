@@ -212,9 +212,11 @@ def changed_files(base: str) -> tuple[str, list[str]]:
 
 CLI_DOC_TEST_FILES = frozenset(
     {
+        ".claude-plugin/marketplace.json",
         "AGENTS.md",
         "llms.txt",
         "README.md",
+        "docs/README.md",
         "docs/commands.md",
         "docs/protocol/agent-trials.md",
         "docs/protocol/README.md",

@@ -44,3 +44,13 @@ Measurements and trials, each with its date, machine and limits.
 - [Goals of version 2](draft.md)
 - Research: [how independent apps exchange files](research.md), [volunteer relays](research-volunteer-relays.md)
 - Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [how to run the next one](protocol/transfer-review-prompt.md)
+
+## Work on PeerDrop
+
+For human contributors and coding agents opening fixes or `repro-only` draft PRs (start at [CONTRIBUTING.md](../CONTRIBUTING.md) and [AGENTS.md](../AGENTS.md)).
+
+- [Branch and Git workflow](branch-workflow.md): worktrees, Conventional Commits, `ci-ok` + `pr-title`, and merge policy
+- [Verification map](agents/VERIFICATION.md): exact local proof command and CI gate per change kind
+- [Autopilot and parallel agents](agents/AUTOPILOT.md): isolated homes/ports and safely finishing external fork PRs
+- [Issue tracker](agents/issue-tracker.md) and [triage labels](agents/triage-labels.md): GitHub conventions and PR triage
+- [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index
