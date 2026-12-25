@@ -16,6 +16,8 @@ You need [Rust](https://rustup.rs) and a C compiler. Then:
 cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
 ```
 
+If an app or a job depends on it, add `--rev COMMIT` to keep the version you tested. `git ls-remote https://github.com/Today20092/peerdrop HEAD` prints the newest commit.
+
 No release has been published yet, so there is nothing to download. If somebody gives you an [archive](#build-an-archive), you need neither Rust nor a compiler. Compare its checksum, unpack it, and put the folder on your `PATH`:
 
 ```sh
@@ -59,6 +61,15 @@ It is done when `state` is `arrived`: the receiver has checked and saved every f
 ```
 
 That is a shortened reply. The real one also lists every item.
+
+### Send again and again
+
+For a job that repeats, such as a nightly report:
+
+- **Give the link a longer life.** A link ends after 24 hours unless `--expires` says otherwise: `7d`, or `never`. Leave out `--uses 1`, and end it with `peerdrop token revoke ID` when the job ends.
+- **Use one ID for each delivery**, such as `--id nightly-report-2026-12-25`. Use it again only to go on with that delivery. If the file was written again in between, the answer is `source_changed`, even when the bytes are the same: `peerdrop check ID` says whether the first one arrived.
+- **Put the date in the file name.** A file never replaces one in the inbox. It gets a number instead: `report (2).csv`.
+- **Keep `peerdrop serve` running** on the receiver, for example with systemd, launchd or Task Scheduler, always as the same user and with the same `PEERDROP_HOME`. Links go on working after a restart.
 
 To leave room on a slow line for everything else, cap the speed. `--max-rate` counts bytes per second over all files at once, with K, M or G in steps of 1024. A slow rate never times the transfer out. `retry` does not remember it: give it again. A retry of a `fetch` sends nothing, so it has no use there.
 

@@ -26,7 +26,7 @@ The specification is a draft until v2.0 is released. Note the commit that you bu
 
 Take the first that fits:
 
-1. **A command is enough.** The app may start a program: run `peerdrop` and read its JSON. Use the skill in `crates/peerdrop-cli/skill/SKILL.md` and stop here.
+1. **A command is enough.** The app may start a program: run `peerdrop` and read its JSON. Use the skill in `crates/peerdrop-cli/skill/SKILL.md` in place of the steps below, and finish with a real transfer.
 2. **The app is in Rust.** Use the library in `crates/peerdrop`. `Node::connect_v2` sends and `serve` answers; `crates/peerdrop/examples/swap.rs` shows a whole program. Go to step 5.
 3. **Any other language.** Write a peer, from step 2 on. `interop/python/peerdrop_py/v2/` is one to read, written from the specification. To bind the Rust library instead, read `docs/bindings.md`.
 
