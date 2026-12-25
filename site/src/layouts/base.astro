@@ -67,7 +67,9 @@ const beacon = import.meta.env.PUBLIC_CF_BEACON_TOKEN
         let theme = null
         try {
           theme = localStorage.getItem("theme")
-        } catch {}
+        } catch {
+          // Storage is blocked: follow the system.
+        }
         const dark = theme
           ? theme === "dark"
           : matchMedia("(prefers-color-scheme: dark)").matches
