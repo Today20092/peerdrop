@@ -41,7 +41,7 @@ import {
   throughput,
   type Row,
 } from "../data/facts"
-import { repo, site } from "../data/site"
+import { install, repo, site, usePrompt } from "../data/site"
 import { asOf, blockers, groups } from "../data/status"
 import sendJs from "../examples/send.mjs?raw"
 import sendPy from "../examples/send.py?raw"
@@ -58,6 +58,20 @@ const table = (rows: Row[]) =>
     ),
   ].join("\n")
 
+const installing = `On Linux and macOS:
+
+\`\`\`sh
+${install.unix}
+\`\`\`
+
+On Windows, in PowerShell:
+
+\`\`\`powershell
+${install.windows}
+\`\`\`
+
+It goes into \`~/.local/bin\`. For another system, build it with Rust 1.92 or later and a C compiler: \`${install.source}\``
+
 /** A site page's Markdown twin. Links that leave the site stay as they are. */
 const twin = (href: string) =>
   href === "/"
@@ -69,16 +83,9 @@ const twin = (href: string) =>
 const links = (sources: Source[]) =>
   sources.map((s) => `[${s.label}](${twin(s.href)})`).join(", ")
 
-const install =
-  "cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli"
-
 const quickStart = `## Quick start
 
-Install the command (Rust 1.92 or later and a C compiler):
-
-\`\`\`sh
-${install}
-\`\`\`
+Install the command. ${installing}
 
 On the computer that receives:
 
@@ -372,7 +379,19 @@ Use "Report a vulnerability" in the GitHub Security tab: ${repo}/security/adviso
 
   agents: `# PeerDrop for agents
 
-An agent can move files with the \`peerdrop\` command, or build PeerDrop into a new app from the documents. Every page of this site is also Markdown: add \`.md\` to its address. Start at [/llms.txt](/llms.txt).
+An agent can move files with the \`peerdrop\` command, or build PeerDrop into a new app from the documents. Every page of this site is also Markdown: add \`.md\` to its address, or ask for the page with \`Accept: text/markdown\`. Start at [/llms.txt](/llms.txt).
+
+## Install
+
+${installing}
+
+Then give the agent the skill that matches this version of the command:
+
+\`\`\`sh
+peerdrop skill --into ~/.claude/skills
+\`\`\`
+
+Or add both skills, for the command and for building a peer, to any agent: \`${install.skills}\`
 
 ## What the command gives an agent
 
@@ -382,10 +401,12 @@ An agent can move files with the \`peerdrop\` command, or build PeerDrop into a 
 - \`peerdrop describe\` prints every command, option, reason and exit code as JSON.
 - \`peerdrop doctor\` and \`--trace-out\` hold only numbers and words from a fixed list.
 
-Install the skill that matches the command's version:
+## A prompt to paste
 
-\`\`\`sh
-peerdrop skill --into ~/.claude/skills
+For a person who wants their agent to use PeerDrop, with the job at the end:
+
+\`\`\`text
+${usePrompt}
 \`\`\`
 
 ## Start here

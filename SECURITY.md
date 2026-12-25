@@ -16,7 +16,7 @@ A small project maintains PeerDrop in its free time. We promise no time for an a
 
 ## What is covered
 
-We fix problems on the `main` branch only. There is no release yet, so no older version gets fixes.
+We fix problems on the `main` branch only. A fix goes into the next release, and older releases get none.
 
 We want to hear about a problem in any of these:
 

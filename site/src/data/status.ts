@@ -126,7 +126,7 @@ export const groups: Group[] = [
       {
         title: "Registry packages",
         issue: 41,
-        note: "Both crates package and verify together. Nothing is published yet; needs human review.",
+        note: "Both crates package and verify together. The command has preview downloads on GitHub. Nothing is on crates.io yet; needs human review.",
         blocks: true,
       },
     ],

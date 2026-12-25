@@ -18,18 +18,26 @@
   <a href="crates/peerdrop">Rust library</a> ·
   <a href="interop/python">Python example</a> ·
   <a href="docs/protocol/peerdrop-v1.md">Specification</a> ·
-  <a href="docs/protocol/README.md">Connect to Waft</a>
+  <a href="docs/README.md">All documents</a>
 </p>
 
 PeerDrop lets two programs send files to each other without an account. It runs over [iroh](https://www.iroh.computer): both peers authenticate their connection, and encrypted data travels directly or through a relay. You don't need to install [Waft](https://github.com/Today20092/waft), the app it came from.
 
 ## Send a file
 
-Install the command. You need [Rust](https://rustup.rs) and a C compiler.
+Install the command on both computers. On Linux and macOS:
 
 ```sh
-cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli
+curl -fsSL https://github.com/Today20092/peerdrop/releases/latest/download/install.sh | sh
 ```
+
+On Windows, in PowerShell:
+
+```powershell
+irm https://github.com/Today20092/peerdrop/releases/latest/download/install.ps1 | iex
+```
+
+There are [other ways to install it](docs/commands.md#install-the-command), such as from source.
 
 On the computer that receives, start the server and leave it running:
 
@@ -66,9 +74,19 @@ The reply says `"state": "arrived"` once the receiver has checked and saved ever
 
 If you write your own, implement one role first. Check its exact messages against the fixtures, then exchange files with a separate program.
 
-AI agents start at [llms.txt](llms.txt). The [command skill](crates/peerdrop-cli/skill/SKILL.md) covers transfers and [structured recovery](docs/commands.md#give-it-to-an-ai-agent). The [implementation skill](skills/implement-peerdrop/SKILL.md) covers building version 2 into an app.
+## Give it to an AI agent
 
-Version 2 is a draft. The command, the Rust library and the Python peer speak it, and the command writes version 2 links unless you add `--protocol 1`. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [research](docs/research.md) and [work map](docs/roadmap.md).
+Paste this, with your job at the end:
+
+```text
+Read https://peerdrop-site.ayoub-abedrabbo.workers.dev/llms.txt and take the line that fits my job. Install PeerDrop and its skill if they are missing. Never open or print a .secret file: pass its name to peerdrop. My job:
+```
+
+To add both skills to your agent yourself, run `npx skills add Today20092/peerdrop`. The [command skill](crates/peerdrop-cli/skill/SKILL.md) covers transfers and [structured recovery](docs/commands.md#give-it-to-an-ai-agent). The [implementation skill](skills/implement-peerdrop/SKILL.md) covers building version 2 into an app. In this repository, agents start at [llms.txt](llms.txt).
+
+## Version 2
+
+Version 2 is a draft. The command, the Rust library and the Python peer speak it, and the command writes version 2 links unless you add `--protocol 1`. The [v2 goals](docs/draft.md), [v2 wire specification](docs/protocol/peerdrop-v2.md) and [message schema](docs/protocol/schema/peerdrop-v2.schema.json) describe it. What they propose doesn't work in v1. See the [work map](docs/roadmap.md), or [every document by purpose](docs/README.md).
 
 ## Contribute
 
