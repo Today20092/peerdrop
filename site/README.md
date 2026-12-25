@@ -38,3 +38,4 @@ pnpm check      # types, format, lint and build
 ## Deploy
 
 `.github/workflows/site.yml` builds every change and deploys from main once the repository has the `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` secrets. Optional repository variables: `SITE_URL` (canonical links and sitemap) and `CF_BEACON_TOKEN` (Cloudflare Web Analytics, no cookies). To deploy by hand: `pnpm deploy`.
+
