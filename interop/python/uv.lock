@@ -293,13 +293,15 @@ wheels = [
 
 [[package]]
 name = "iroh"
-version = "1.2.0"
+version = "2.0.0"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/eb/47/562411d054f7b15e8aaca8fd965c42e8d61acae0c58773c3a2d0266a03ef/iroh-1.2.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:d7c407d9483c8e0c7680e569f906e892a19d4c13af537ba9127f7de130c0d399", size = 5752039, upload-time = "2026-10-22T19:40:22.634Z" },
-    { url = "https://files.pythonhosted.org/packages/61/5d/7082a1eafa89da2ff72800344d179a89619b69f924b1a9e717784ad5b472/iroh-1.2.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:049eef820a5710093cb0cc9d645da00f69dfbf5b0ac7647741da2168b79d0c10", size = 6950433, upload-time = "2026-10-22T19:40:25.237Z" },
-    { url = "https://files.pythonhosted.org/packages/9e/09/15cf50f36f90e364cde73b4df392d7bb91cec412455b06226c2ec660716a/iroh-1.2.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:61222adc81745009f34ca1fed42633f6cac865c9ed35a4701eb8c0174cb8399a", size = 7198245, upload-time = "2026-10-22T19:40:27.434Z" },
-    { url = "https://files.pythonhosted.org/packages/e2/c0/f0fe409eee4b0afaee56ae9a8cb6a15d2f4d443d1e12ef5529141a7b0a62/iroh-1.2.0-py3-none-win_amd64.whl", hash = "sha256:1eedafeb906f57d4252b69379673b039894e28a35bbb9b54ddfdcae83411cfa5", size = 6048862, upload-time = "2026-10-22T19:40:29.281Z" },
+    { url = "https://files.pythonhosted.org/packages/ca/0c/a3612f2e14b807164a01f868f769878400e078785fcb44af2beb0d7a49e7/iroh-2.0.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:7ffc22cc57573ba6ee11464d73c2986c29211ba03a87051613136cc81fede1e6", size = 5942789, upload-time = "2026-12-21T17:02:03.32Z" },
+    { url = "https://files.pythonhosted.org/packages/87/ce/f8bfcbffdda7a7d5d2aaf19839fcbeac5414b934b82c627add3875b22a96/iroh-2.0.0-py3-none-manylinux_2_28_aarch64.whl", hash = "sha256:42489fbe94793e2b68cc941338a87504a682435ab0602882503e340fcf3aeb20", size = 6979954, upload-time = "2026-12-21T17:02:05.995Z" },
+    { url = "https://files.pythonhosted.org/packages/ba/f0/eb5d4c238ebe3ff305db71c87e153948b673fde792e8624df94f4ae5c227/iroh-2.0.0-py3-none-manylinux_2_28_x86_64.whl", hash = "sha256:b7478b1583ea3f8d594a7ab3f9bc78d067f614ad6649ed2d2a14d793f3b72cf2", size = 7208451, upload-time = "2026-12-21T17:02:07.884Z" },
+    { url = "https://files.pythonhosted.org/packages/c1/29/2fe97ec82f9626c66dc22abaad97b81a4cd6eb0e594e6920e39e1bd3b5d7/iroh-2.0.0-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:ec911522e5f99055225e8181d53b0a81afe6459bbf8661d09b776d57ededf3fe", size = 7049486, upload-time = "2026-12-21T17:02:11.831Z" },
+    { url = "https://files.pythonhosted.org/packages/7c/33/6212166d244dfb860b9b43e3485a3c25c3bd4d59d573f157698e5791f2e8/iroh-2.0.0-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:2cb7a52cb8e89e82bc9d062fc3f0af5c68b21b7bbf026d328441a86abb9a37f9", size = 7305378, upload-time = "2026-12-21T17:02:14.508Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/77/e03239294454376d40a42df636c7da2b6a281b1e99d3f6f7570ed37715a8/iroh-2.0.0-py3-none-win_amd64.whl", hash = "sha256:91c3bd322c344b1b348243749bbee4345cbd1c34d8638936647774b10bc80fe2", size = 6320551, upload-time = "2026-12-21T17:02:16.282Z" },
 ]
 
 [[package]]
@@ -363,7 +365,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "blake3", specifier = ">=1.0.12" },
-    { name = "iroh", specifier = "==1.2.0" },
+    { name = "iroh", specifier = "==2.0.0" },
     { name = "pynacl", specifier = ">=1.6.2" },
     { name = "zeroconf", specifier = ">=0.151" },
 ]

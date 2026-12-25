@@ -6,10 +6,11 @@ import hashlib
 import json
 import re
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 import pytest
+from peerdrop_kit.browser import LocalServer, serve
 from peerdrop_py.v2 import link as links
 from playwright.sync_api import sync_playwright
 from test_fixtures import FOLDER
@@ -53,6 +54,20 @@ const look = () => {
   await fetch("/seen", { method: "POST", body: JSON.stringify(seen) });
 })();
 </script>"""
+
+
+def test_the_page_is_served_without_a_name_lookup(tmp_path, monkeypatch):
+    """The lookup waits for a name server that may not answer."""
+
+    def lookup(*_):
+        raise AssertionError("it looked its own name up")
+
+    monkeypatch.setattr("socket.getfqdn", lookup)
+    (tmp_path / "peerdrop_web.js").touch()
+    server = serve(tmp_path)
+    assert server.server_port == server.server_address[1]
+    server.shutdown()
+    server.server_close()
 
 
 def test_the_page_names_every_script_and_style_it_runs():
@@ -102,7 +117,7 @@ def test_a_page_opens_the_link_in_its_fragment():
         def log_message(self, format, *args):
             pass
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = LocalServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     home = f"http://127.0.0.1:{server.server_port}"
     try:

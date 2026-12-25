@@ -809,11 +809,7 @@ async fn receive_file(
     if let Some(unpack) = unpack {
         body = body.unpacked(unpack);
     }
-    let read = tokio::select! {
-        biased;
-        () = stop.halted(&item.id) => Err(Cut::Stopped),
-        read = body.read(&mut stream, first) => read,
-    };
+    let read = body.read(&mut stream, first, stop.halted(&item.id)).await;
     // Dropping it asks the sender to stop, with code 0.
     drop(stream);
     let reason = match read {

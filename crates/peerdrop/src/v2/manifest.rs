@@ -3,14 +3,13 @@
 
 use std::ops::Range;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{Item, Limits, Offer};
 use crate::control::Error;
-use crate::state::{Result as Stored, State, StateError};
+use crate::state::{Result as Stored, State, StateError, lock};
 use crate::wire::{DeclineReason, MAX_INTEGER, valid_digest};
 
 /// The whole of a paged offer, in its first page.
@@ -412,24 +411,25 @@ impl Pages {
     /// if they do not fit beside the others.
     pub(crate) fn of_a_stranger(&mut self) -> Result<(), DeclineReason> {
         self.stranger = true;
-        self.count(self.bytes)
+        let here = std::mem::take(&mut self.bytes);
+        self.count(here)
     }
 
+    /// Takes `bytes` more. A stranger's that do not fit are `busy`, and its
+    /// pages go.
     fn count(&mut self, bytes: usize) -> Result<(), DeclineReason> {
-        if !self.stranger {
-            return Ok(());
+        if self.stranger {
+            let mut shared = lock(&self.state.pages_of_strangers);
+            if shared.saturating_add(bytes) > self.state.most_pages_of_strangers {
+                // Before another one asks: else several refuse each other, and
+                // none is left. The pages go first, then their bytes.
+                let _ = self.state.storage().remove(&self.key);
+                *shared -= std::mem::take(&mut self.bytes);
+                return Err(DeclineReason::Busy);
+            }
+            *shared += bytes;
         }
-        let shared = &self.state.pages_of_strangers;
-        // Nothing is kept while the sum is over: it may only refuse one more.
-        let held = shared
-            .fetch_add(bytes, Ordering::SeqCst)
-            .saturating_add(bytes);
-        if held > self.state.most_pages_of_strangers {
-            shared.fetch_sub(bytes, Ordering::SeqCst);
-            // What it held so far is given back as it is dropped.
-            self.bytes -= bytes;
-            return Err(DeclineReason::Busy);
-        }
+        self.bytes += bytes;
         Ok(())
     }
 
@@ -441,10 +441,7 @@ impl Pages {
         let internal = |_| DeclineReason::Internal;
         let page = KeptRef { first, items };
         let line = serde_json::to_string(&page).map_err(|_| DeclineReason::Internal)?;
-        self.bytes += line.len();
-        if self.bytes > MOST_BYTES {
-            // Never counted, so it is not given back either.
-            self.bytes -= line.len();
+        if self.bytes + line.len() > MOST_BYTES {
             return Err(DeclineReason::TooLarge);
         }
         self.count(line.len())?;
@@ -481,8 +478,7 @@ impl Pages {
 impl Drop for Pages {
     fn drop(&mut self) {
         if self.stranger {
-            let shared = &self.state.pages_of_strangers;
-            shared.fetch_sub(self.bytes, Ordering::SeqCst);
+            *lock(&self.state.pages_of_strangers) -= self.bytes;
         }
     }
 }
@@ -658,11 +654,53 @@ mod tests {
         let mut other = open("q", true);
         assert_eq!(other.add(0, &items), Err(DeclineReason::Busy));
         // What it was refused is not given back as well.
+        drop(other);
+        assert_eq!(*lock(&state.pages_of_strangers), one.bytes);
         drop(one);
+        let mut other = open("q", true);
         other.add(0, &items).unwrap();
         open("r", false).add(0, &items).unwrap();
         drop(other);
-        assert_eq!(state.pages_of_strangers.load(Ordering::SeqCst), 0);
+        assert_eq!(*lock(&state.pages_of_strangers), 0);
+    }
+
+    /// All of them ask for more before one that was refused is gone.
+    #[test]
+    fn of_strangers_that_do_not_fit_together_one_is_left() {
+        let items = dirs(10);
+        let line = serde_json::to_string(&KeptRef {
+            first: 0,
+            items: &items,
+        });
+        let page = line.unwrap().len();
+        // The largest offer has four pages, and nothing fits beside it.
+        let mut state = State::new(Memory::default());
+        state.most_pages_of_strangers = 4 * page;
+        let state = Arc::new(state);
+        let mut strangers: Vec<_> = (0..4)
+            .map(|n| Pages::new(state.clone(), format!("page-{n}"), 0))
+            .collect();
+        for pages in &mut strangers {
+            pages.of_a_stranger().unwrap();
+        }
+        let mut busy = [false; 4];
+        for _ in 0..4 {
+            for (pages, busy) in strangers.iter_mut().zip(&mut busy) {
+                *busy = *busy || pages.add(0, &items) == Err(DeclineReason::Busy);
+                let keys = state.storage().list("page-").unwrap();
+                let held = keys.iter().map(|key| state.storage().load(key).unwrap());
+                // A line of the store has its end as well.
+                let held: usize = held
+                    .flatten()
+                    .map(|text| text.replace('\n', "").len())
+                    .sum();
+                assert!(held <= 4 * page, "{held}");
+                assert_eq!(held, *lock(&state.pages_of_strangers));
+            }
+        }
+        assert_eq!(busy.iter().filter(|busy| !**busy).count(), 1, "{busy:?}");
+        drop(strangers);
+        assert_eq!(*lock(&state.pages_of_strangers), 0);
     }
 
     #[test]
@@ -672,7 +710,7 @@ mod tests {
         pages.of_a_stranger().unwrap();
         assert_eq!(pages.add(0, &dirs(10)), Err(DeclineReason::TooLarge));
         drop(pages);
-        assert_eq!(state.pages_of_strangers.load(Ordering::SeqCst), 0);
+        assert_eq!(*lock(&state.pages_of_strangers), 0);
     }
 
     #[test]

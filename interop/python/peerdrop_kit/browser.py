@@ -7,6 +7,7 @@ import asyncio
 import base64
 import os
 import signal
+import socketserver
 import threading
 from contextlib import suppress
 from functools import partial
@@ -50,12 +51,21 @@ class Site(SimpleHTTPRequestHandler):
         pass
 
 
+class LocalServer(ThreadingHTTPServer):
+    """Without the reverse lookup of its own address, which nothing here needs. On GitHub's Macs it took
+    35 s in each new process."""
+
+    def server_bind(self):
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = "localhost", self.server_address[1]
+
+
 def serve(site, port=0) -> ThreadingHTTPServer:
     if not (Path(site) / "peerdrop_web.js").exists():
         raise FileNotFoundError(
             f"{site} does not hold the web page; crates/peerdrop-web/examples/web.rs says how to make it"
         )
-    server = ThreadingHTTPServer(("127.0.0.1", port), partial(Site, directory=str(site)))
+    server = LocalServer(("127.0.0.1", port), partial(Site, directory=str(site)))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
 

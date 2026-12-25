@@ -460,11 +460,7 @@ async fn receive_file(
     };
     let moved = |len| meter.add(len);
     let body = Body::new(&mut *writer, &mut hasher, header.body_len, &moved);
-    let read = tokio::select! {
-        biased;
-        () = stop.cancelled() => Err(Cut::Stopped),
-        read = body.read(&mut stream, rest) => read,
-    };
+    let read = body.read(&mut stream, rest, stop.cancelled()).await;
     // Streams have no order between them: a `cancel` can come after the reset it caused.
     let read = match read {
         Err(Cut::Short) => match n0_future::time::timeout(CROSSING, stop.cancelled()).await {
@@ -533,7 +529,7 @@ pub(crate) enum Cut {
     Storage(FailReason),
 }
 
-type PendingWrite = (BoxFuture<Result<(), FailReason>>, u64);
+type Write = BoxFuture<Result<(), FailReason>>;
 
 /// Both ways compute the same BLAKE3 digest. A v2 receiver that records
 /// hash pairs already computes the root and need not hash the bytes again.
@@ -547,6 +543,9 @@ pub(crate) struct Body<'a> {
     output: Output<'a>,
     expected: Option<u64>,
     written: u64,
+    /// The write that is not over yet. A destination may do it on a thread,
+    /// where it goes on though nobody waits for it any more.
+    running: Option<Write>,
     /// Hears the length of each part that was written.
     moved: Count<'a>,
     /// Of a packed stream (v2 §11.6).
@@ -576,6 +575,7 @@ impl<'a> Body<'a> {
             output,
             expected,
             written: 0,
+            running: None,
             moved,
             unpack: None,
         }
@@ -588,17 +588,27 @@ impl<'a> Body<'a> {
     }
 
     /// Writes everything but the trailer, and returns the digest once it
-    /// matches.
-    pub(crate) async fn read(
-        self,
-        stream: &mut RecvStream,
+    /// matches. `stop` ends it early. However it ends, no write runs after it:
+    /// what cleans up next must not be overtaken by one.
+    pub(crate) async fn read<R: tokio::io::AsyncRead + Unpin>(
+        mut self,
+        stream: &mut R,
         first: Bytes,
+        stop: impl Future<Output = ()>,
     ) -> Result<blake3::Hash, Cut> {
-        self.read_from(stream, first).await
+        let read = tokio::select! {
+            biased;
+            () = stop => Err(Cut::Stopped),
+            read = self.read_from(stream, first) => read,
+        };
+        if let Some(running) = self.running.take() {
+            let _ = running.await;
+        }
+        read
     }
 
     async fn read_from<R: tokio::io::AsyncRead + Unpin>(
-        mut self,
+        &mut self,
         stream: &mut R,
         first: Bytes,
     ) -> Result<blake3::Hash, Cut> {
@@ -631,12 +641,8 @@ impl<'a> Body<'a> {
                 let body = buf.split_to(buf.len() - TRAILER).freeze();
                 if pipeline && !ended {
                     if self.unpack.is_none() {
-                        if let Some((writing, len)) = self.start_write(body)? {
-                            let write_fut = async move {
-                                writing.await.map_err(Cut::Storage)?;
-                                moved(len);
-                                Ok::<(), Cut>(())
-                            };
+                        if let Some(len) = self.start_write(body)? {
+                            let write_fut = end_write(&mut self.running, len, moved);
                             let read_fut = read_more(stream, &mut buf, capacity);
                             let ((), hit_eof) = tokio::try_join!(write_fut, read_fut)?;
                             ended = hit_eof;
@@ -671,9 +677,11 @@ impl<'a> Body<'a> {
         if buf.len() != TRAILER || !whole || !unpack_ended {
             return Err(Cut::Short);
         }
-        let digest = match self.output {
+        let digest = match &mut self.output {
             Output::Stream(_, hasher) => hasher.finalize(),
-            Output::Record(_, tree) => tree.finish().ok_or(Cut::Short)?,
+            Output::Record(_, tree) => std::mem::replace(tree, crate::v2::tree::Builder::new(0))
+                .finish()
+                .ok_or(Cut::Short)?,
         };
         if digest.as_bytes()[..] != buf[..] {
             return Err(Cut::Damaged);
@@ -730,12 +738,8 @@ impl<'a> Body<'a> {
                 }
                 (Some(last), None) => {
                     let moved = self.moved;
-                    if let Some((writing, len)) = self.start_write(last.into())? {
-                        let write_fut = async move {
-                            writing.await.map_err(Cut::Storage)?;
-                            moved(len);
-                            Ok::<(), Cut>(())
-                        };
+                    if let Some(len) = self.start_write(last.into())? {
+                        let write_fut = end_write(&mut self.running, len, moved);
                         let read_fut = read_more(stream, buf, capacity);
                         let ((), eof) = tokio::try_join!(write_fut, read_fut)?;
                         hit_eof = Some(eof);
@@ -748,7 +752,8 @@ impl<'a> Body<'a> {
         Ok(hit_eof)
     }
 
-    fn start_write(&mut self, bytes: Bytes) -> Result<Option<PendingWrite>, Cut> {
+    /// Starts to write `bytes`, for [`end_write`]. Returns how many they are.
+    fn start_write(&mut self, bytes: Bytes) -> Result<Option<u64>, Cut> {
         if bytes.is_empty() {
             return Ok(None);
         }
@@ -776,17 +781,29 @@ impl<'a> Body<'a> {
                 file.write(at, bytes, pairs)
             }
         };
-        Ok(Some((writing, len)))
+        self.running = Some(writing);
+        Ok(Some(len))
     }
 
     async fn write(&mut self, bytes: Bytes) -> Result<(), Cut> {
         let moved = self.moved;
-        if let Some((writing, len)) = self.start_write(bytes)? {
-            writing.await.map_err(Cut::Storage)?;
-            moved(len);
+        if let Some(len) = self.start_write(bytes)? {
+            end_write(&mut self.running, len, moved).await?;
         }
         Ok(())
     }
+}
+
+/// Waits for the write of `len` bytes. Dropped before its end, it leaves the
+/// write in `running`.
+async fn end_write(running: &mut Option<Write>, len: u64, moved: Count<'_>) -> Result<(), Cut> {
+    if let Some(writing) = running {
+        let done = writing.await;
+        *running = None;
+        done.map_err(Cut::Storage)?;
+        moved(len);
+    }
+    Ok(())
 }
 
 async fn read_more<R: tokio::io::AsyncRead + Unpin>(
@@ -898,7 +915,7 @@ mod body_tests {
         let body = Body::new(&mut writer, &mut hasher, Some(len as u64), &moved);
         let got_hash = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            body.read_from(&mut rx, first),
+            body.read(&mut rx, first, std::future::pending()),
         )
         .await
         .expect("pipelined bulk read must overlap write")
@@ -917,8 +934,8 @@ mod body_tests {
     }
 
     #[tokio::test]
-    async fn pipelined_bulk_propagates_storage_error_and_cancel() {
-        // 1. Storage error returns immediately even while stream stays open.
+    async fn pipelined_bulk_propagates_storage_error() {
+        // It returns immediately even while stream stays open.
         let (tx, mut rx) = tokio::io::duplex(crate::send::CHUNK);
         let mut writer = TestWriter {
             out: Arc::new(Mutex::new(Vec::new())),
@@ -939,47 +956,71 @@ mod body_tests {
         );
         let err = tokio::time::timeout(
             std::time::Duration::from_secs(2),
-            body.read_from(&mut rx, first),
+            body.read(&mut rx, first, std::future::pending()),
         )
         .await
         .expect("storage error must not wait for idle stream");
         assert!(matches!(err, Err(Cut::Storage(FailReason::NotSaved))));
         drop(tx);
+    }
 
-        // 2. Cancellation while a pipelined write is in flight drops cleanly.
-        let (_tx, mut rx) = tokio::io::duplex(crate::send::CHUNK);
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let mut writer = TestWriter {
-            out: Arc::new(Mutex::new(Vec::new())),
-            in_flight: Arc::new(AtomicUsize::new(0)),
-            max_in_flight: Arc::new(AtomicUsize::new(0)),
-            gate: Some((Arc::clone(&entered), Arc::clone(&release))),
-            fail_on: None,
-            calls: Arc::new(AtomicUsize::new(0)),
-        };
-        let first = Bytes::from(vec![2u8; crate::send::CHUNK + TRAILER]);
-        let mut hasher = blake3::Hasher::new();
-        let moved = |_: u64| {};
-        let body = Body::new(
-            &mut writer,
-            &mut hasher,
-            Some((crate::send::CHUNK * 2) as u64),
-            &moved,
-        );
-        let stop = Canceller::default();
-        let stopper = stop.clone();
-        let entered_stop = Arc::clone(&entered);
-        tokio::spawn(async move {
-            entered_stop.notified().await;
-            stopper.cancel();
-        });
-        let token = stop.token();
-        let res = tokio::select! {
-            biased;
-            () = token.cancelled() => Err(Cut::Stopped),
-            r = body.read_from(&mut rx, first) => r,
-        };
-        assert!(matches!(res, Err(Cut::Stopped)));
+    /// A stream that its sender resets.
+    struct Reset;
+
+    impl tokio::io::AsyncRead for Reset {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::task::Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()))
+        }
+    }
+
+    /// Otherwise the write could put a file back after the clean-up.
+    #[tokio::test]
+    async fn a_body_that_is_cut_waits_for_its_running_write() {
+        for reset in [false, true] {
+            let (entered, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+            let (out, in_flight) = (Arc::default(), Arc::default());
+            let mut writer = TestWriter {
+                out: Arc::clone(&out),
+                in_flight: Arc::clone(&in_flight),
+                max_in_flight: Arc::default(),
+                gate: Some((Arc::clone(&entered), Arc::clone(&release))),
+                fail_on: None,
+                calls: Arc::default(),
+            };
+            let first = Bytes::from(vec![2u8; crate::send::CHUNK + TRAILER]);
+            let mut hasher = blake3::Hasher::new();
+            let size = Some((crate::send::CHUNK * 2) as u64);
+            let body = Body::new(&mut writer, &mut hasher, size, &|_| {});
+            let stop = Canceller::default();
+            let token = stop.token();
+            let write = async {
+                entered.notified().await;
+                if !reset {
+                    stop.cancel();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                release.notify_one();
+            };
+            let read = async {
+                let read = if reset {
+                    body.read(&mut Reset, first, token.cancelled()).await
+                } else {
+                    let (_open, mut stream) = tokio::io::duplex(1);
+                    body.read(&mut stream, first, token.cancelled()).await
+                };
+                assert_eq!(in_flight.load(SeqCst), 0, "reset: {reset}");
+                read
+            };
+            let (read, ()) = tokio::join!(read, write);
+            assert!(matches!(
+                (reset, read),
+                (false, Err(Cut::Stopped)) | (true, Err(Cut::Short))
+            ));
+            assert_eq!(lock(&out).len(), crate::send::CHUNK);
+        }
     }
 }
