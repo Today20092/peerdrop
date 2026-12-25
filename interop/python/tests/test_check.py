@@ -65,3 +65,64 @@ def test_a_failed_build_ends_in_the_usual_failed_summary(monkeypatch, capsys, fa
     assert check.main() == 1
     assert "live" not in ran
     assert capsys.readouterr().out.splitlines()[-1].startswith("FAILED in ")
+
+
+def test_rust_targeted_keeps_busy_deadline_for_core_not_cli_only(monkeypatch):
+    calls = {}
+
+    def record(name, *args, **kwargs):
+        calls[name] = args, kwargs.get("env")
+        return True
+
+    monkeypatch.setattr(check, "step", record)
+    monkeypatch.setattr(check, "NEEDS_ROOT", False)
+    args = types.SimpleNamespace(real_timeouts=False, lint_only=False)
+
+    assert check.rust_targeted(args, ["peerdrop"])
+    assert calls["rust tests"][0][-1] == "not (binary(=v2_busy))"
+    assert calls["busy receivers"][0][-1] == "binary(=v2_busy)"
+    assert calls["busy receivers"][1]["PEERDROP_TEST_SILENCE"] == "60"
+
+    calls.clear()
+    assert check.rust_targeted(args, ["peerdrop-cli"])
+    assert "busy receivers" not in calls
+    assert "-E" not in calls["rust tests"][0]
+
+
+def test_changed_maps_protocol_docs_cli_docs_and_core_dependents(monkeypatch):
+    seen = {}
+
+    def stub_run(files, *, lint_only=False):
+        ran = []
+        rust_crates = []
+        monkeypatch.setattr(check, "changed_files", lambda base: ("origin/main", files))
+        monkeypatch.setattr(check, "check_secrets", lambda: ran.append("secrets") or True)
+        monkeypatch.setattr(check, "check_conflict_markers", lambda: ran.append("conflicts") or True)
+        monkeypatch.setattr(check, "step", lambda name, *cmd, **kw: ran.append(name) or True)
+        monkeypatch.setattr(
+            check, "rust_targeted", lambda a, crates: rust_crates.append(list(crates)) or ran.append("rust") or True
+        )
+        monkeypatch.setattr(check, "site", lambda *, lint_only=False: (ran.append("site") or True, None))
+        monkeypatch.setattr(check, "web", lambda: (ran.append("web") or True, None))
+        args = types.SimpleNamespace(changed="", real_timeouts=False, no_site=False, lint_only=lint_only)
+        assert check.run_changed(args) == 0
+        return ran, rust_crates
+
+    # Protocol schema/spec changes run Python full tests + workspace Rust + site.
+    ran, crates = stub_run(["docs/protocol/schema/peerdrop-v2.schema.json"])
+    assert "python tests" in ran and "rust" in ran and "site" in ran
+    assert crates == [[]]
+
+    # AGENTS.md / docs/commands.md run peerdrop-cli doc tests.
+    ran, crates = stub_run(["AGENTS.md"])
+    assert "rust" in ran and crates == [["peerdrop-cli"]]
+
+    # Core crate changes check the whole workspace (including CLI and web dependents).
+    ran, crates = stub_run(["crates/peerdrop/src/lib.rs"])
+    assert crates == [[]]
+
+    # --lint-only skips tests (so pre-push allows repro-only draft PRs).
+    ran, crates = stub_run(["interop/python/tests/test_x.py"], lint_only=True)
+    assert "python format" in ran and "python tests" not in ran
+    seen["done"] = True
+    assert seen["done"]

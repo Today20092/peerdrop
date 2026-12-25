@@ -15,11 +15,12 @@ Rules for running multiple coding agents safely in this repository, and the secu
 
 Use this sequence when finishing an external `repro-only` draft PR or taking over a stalled contributor PR from a fork.
 
-### 1. Inspect before executing (mandatory)
+### 1. Inspect and pin the commit before executing (mandatory)
 
-Read the PR metadata, comments, changed file list, and full diff **before** checking out the fork branch or running any command on its code:
+Record the PR head SHA, then read the PR metadata, comments, changed file list, and full diff **before** checking out the fork branch or running any command on its code:
 
 ```sh
+HEAD_OID="$(gh pr view <number> --json headRefOid -q .headRefOid)"
 gh pr view <number>
 gh pr view <number> --comments
 gh pr diff <number>
@@ -30,24 +31,27 @@ Stop and escalate with `ready-for-human` immediately if the diff:
 - attempts to read environment variables, `~/.peerdrop`, SSH/GitHub tokens, or make unexpected outbound network calls;
 - contains leaked `pdt_...` tokens, `.secret` files, spoken codes, or private keys (do not echo them; alert the owner to redact/revoke).
 
-Done when every changed line in the diff is reviewed and safe to execute locally.
+Done when `HEAD_OID` is recorded and every changed line in the diff is reviewed and safe to execute locally.
 
-### 2. Zero secrets to untrusted code
+### 2. Isolate untrusted code from host secrets
 
 Never pass real credentials, `pdt_...` tokens, `~/.peerdrop`, Cloudflare tokens, or crates.io credentials into a fork checkout or test environment. Run all tests with generated files, ephemeral loopback endpoints, and disposable `PEERDROP_HOME` directories.
 
-### 3. Reproduce in a clean worktree
+**Boundary note:** a temporary `PEERDROP_HOME` does **not** sandbox untrusted code from reading `~/.config/gh`, `~/.ssh`, or other files owned by your OS user. When executing untrusted fork code (especially Rust build scripts, proc macros, or test binaries), prefer a disposable container, VM, or dedicated unprivileged user with no credentials mounted.
 
-Check out the PR head into an isolated worktree (never into the main checkout):
+### 3. Reproduce in a clean, hook-disabled worktree
+
+Check out the PR head into an isolated worktree (never into the main checkout), verify it still matches `HEAD_OID` (so a force-push after review cannot sneak in unreviewed commits), and disable repo-relative git hooks so the fork's `.githooks/*` can never execute:
 
 ```sh
-git fetch origin pull/<number>/head:pr-<number>
-git worktree add ../peerdrop-pr-<number> pr-<number>
+git -c core.hooksPath=/dev/null fetch origin pull/<number>/head:pr-<number>
+test "$(git rev-parse pr-<number>)" = "$HEAD_OID"   # abort if the PR head changed since review
+git -c core.hooksPath=/dev/null worktree add ../peerdrop-pr-<number> pr-<number>
 ```
 
-Run the exact failing command from the PR's **Proof and verification** / **Handoff** section and confirm it reproduces **red** for the claimed reason. If it already passes on `origin/main` or cannot reproduce, comment with the exact evidence and apply `needs-info` or `ready-for-human`.
+Use `git -c core.hooksPath=/dev/null …` for every git command inside `../peerdrop-pr-<number>` (or set `core.hooksPath` to the trusted main checkout's absolute path). Run the exact failing command from the PR's **Proof and verification** / **Handoff** section and confirm it reproduces **red** for the claimed reason. If it already passes on `origin/main` or cannot reproduce, comment with the exact evidence and apply `needs-info` or `ready-for-human`.
 
-Done when the red failure is reproduced locally on a clean worktree.
+Done when the red failure is reproduced locally on a clean worktree at the pinned `HEAD_OID`.
 
 ### 4. Implement the complete fix
 

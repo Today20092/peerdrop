@@ -57,7 +57,7 @@ Use this when you can implement and prove the complete change:
 
 ### Path B: Finishable `repro-only` draft PR
 
-If you found a real bug, interop mismatch, or slowdown and do not want to implement the full fix yet, open a **Draft PR** labeled `repro-only`. A maintainer or another agent can pick it up and drive it to green.
+If you found a real bug, interop mismatch, or slowdown and do not want to implement the full fix yet, open a **Draft PR** with `repro-only` marked in the PR template (maintainers apply the `repro-only` label for external contributors). A maintainer or another agent can pick it up and drive it to green.
 
 A finishable `repro-only` PR contains at least one deterministic red artifact:
 

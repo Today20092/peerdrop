@@ -116,12 +116,20 @@ def check_path(rel_path: str) -> list[Finding]:
     return []
 
 
+def decode_scannable_text(data: bytes) -> str:
+    """Decode UTF-8 or UTF-16 text (PowerShell '>' writes UTF-16LE with NUL bytes)."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    if b"\x00" in data[:8192]:
+        # UTF-16 without BOM or mixed text/binary: strip NUL bytes so embedded ASCII
+        # tokens, PEM headers, and personal paths are still caught.
+        return data.replace(b"\x00", b"").decode("utf-8", errors="ignore")
+    return data.decode("utf-8", errors="replace")
+
+
 def scan_bytes(rel_path: str, data: bytes) -> list[Finding]:
     findings = check_path(rel_path)
-    if b"\x00" in data[:8192]:
-        return findings
-
-    text = data.decode("utf-8", errors="replace")
+    text = decode_scannable_text(data)
     token_allowed = is_token_allowlisted_path(rel_path)
     home_allowed = is_home_path_allowlisted(rel_path)
 

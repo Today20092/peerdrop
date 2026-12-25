@@ -147,13 +147,19 @@ def cargo(name, *rest, **more):
     return step(name, "cargo", *rest, **more)
 
 
-def site():
+def site(*, lint_only: bool = False):
     """The Astro website: types, formatting, lint, raw-color check and build."""
-    if not shutil.which("pnpm"):
+    pnpm = shutil.which("pnpm")
+    if not pnpm:
         return not os.environ.get("CI"), "site (pnpm is not installed)"
     if not (SITE / "node_modules").exists():
         return not os.environ.get("CI"), "site (run pnpm --dir site install)"
-    return step("site", "pnpm", "check", cwd=SITE), None
+    if lint_only:
+        ok = step("site format", pnpm, "format:check", cwd=SITE)
+        ok &= step("site lint", pnpm, "lint", cwd=SITE)
+        ok &= step("site colors", pnpm, "check:colors", cwd=SITE)
+        return ok, None
+    return step("site", pnpm, "check", cwd=SITE), None
 
 
 def check_conflict_markers():
@@ -188,34 +194,56 @@ def changed_files(base: str) -> tuple[str, list[str]]:
     resolved = resolve_base(base)
     files: set[str] = set()
     commands = [
-        ["git", "diff", "--name-only", f"{resolved}...HEAD"],
-        ["git", "diff", "--name-only"],
-        ["git", "diff", "--cached", "--name-only"],
-        ["git", "ls-files", "--others", "--exclude-standard"],
+        ["git", "diff", "--name-only", "--no-renames", "-z", f"{resolved}...HEAD"],
+        ["git", "diff", "--name-only", "--no-renames", "-z"],
+        ["git", "diff", "--cached", "--name-only", "--no-renames", "-z"],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
     ]
     for cmd in commands:
-        done = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True)
-        if done.returncode == 0:
-            files.update(line.strip().replace("\\", "/") for line in done.stdout.splitlines() if line.strip())
+        done = subprocess.run(cmd, cwd=ROOT, capture_output=True)
+        if done.returncode != 0:
+            err = done.stderr.decode("utf-8", "replace").strip()
+            raise SystemExit(f"FAIL --changed: {' '.join(cmd)} failed ({err or f'exit {done.returncode}'})")
+        for raw in done.stdout.split(b"\x00"):
+            if raw:
+                files.add(raw.decode("utf-8", "surrogateescape").replace("\\", "/"))
     return resolved, sorted(files)
+
+
+CLI_DOC_TEST_FILES = frozenset(
+    {
+        "AGENTS.md",
+        "llms.txt",
+        "README.md",
+        "docs/commands.md",
+        "docs/protocol/agent-trials.md",
+        "docs/protocol/README.md",
+        "crates/peerdrop-cli/README.md",
+        "crates/peerdrop-cli/skill/SKILL.md",
+        "skills/implement-peerdrop/SKILL.md",
+        "skills/contribute-peerdrop/SKILL.md",
+    }
+)
 
 
 def rust_targeted(args, crates: list[str]) -> bool:
     targets = ["--workspace"] if not crates else [item for crate in crates for item in ("-p", crate)]
     if not cargo("format", "fmt", "--check"):
         return False
+    if getattr(args, "lint_only", False):
+        return True
     if not cargo("clippy", "clippy", "--locked", *targets, "--all-targets", "--", "-D", "warnings"):
         return False
     quick = {} if args.real_timeouts else {"PEERDROP_TEST_SILENCE": "8"}
     nextest = ["nextest", "run", "--locked", *targets, "--no-fail-fast", "--no-tests=pass"]
-    has_cli = not crates or "peerdrop-cli" in crates
-    has_multicast = not crates or "peerdrop" in crates or "peerdrop-cli" in crates
+    has_core = not crates or "peerdrop" in crates
+    has_multicast = has_core or "peerdrop-cli" in crates
     excluded = [MULTICAST] if (NEEDS_ROOT and has_multicast) else []
-    if quick and has_cli:
+    if quick and has_core:
         excluded.append("binary(=v2_busy)")
     filters = ["-E", f"not ({' | '.join(excluded)})"] if excluded else []
     ok = cargo("rust tests", *nextest, *filters, env=quick)
-    if quick and has_cli:
+    if quick and has_core:
         ok &= cargo("busy receivers", *nextest, "-E", "binary(=v2_busy)", env={"PEERDROP_TEST_SILENCE": "60"})
     if NEEDS_ROOT and has_multicast:
         runner = f"CARGO_TARGET_{platform.machine().replace('arm64', 'aarch64').upper()}_APPLE_DARWIN_RUNNER"
@@ -226,32 +254,44 @@ def rust_targeted(args, crates: list[str]) -> bool:
 def run_changed(args) -> int:
     start = time.monotonic()
     base, files = changed_files(args.changed)
+    lint_only = getattr(args, "lint_only", False)
 
-    py_touched = any(
-        f.endswith(".py")
-        or f.startswith(("interop/python/", "scripts/", "docs/protocol/fixtures/"))
-        or f in ("ruff.toml", "ty.toml")
+    protocol_touched = any(f.startswith("docs/protocol/") for f in files)
+    py_touched = protocol_touched or any(
+        f.endswith(".py") or f.startswith(("interop/python/", "scripts/")) or f in ("ruff.toml", "ty.toml")
         for f in files
     )
-    py_full_tests = any(f.startswith(("interop/python/", "docs/protocol/fixtures/")) for f in files)
-    py_changed_tests: set[str] = {
+    py_full_tests = protocol_touched or any(f.startswith("interop/python/") for f in files)
+    script_tests: set[str] = {
         f
         for f in files
         if f.endswith(".py")
+        and not f.startswith("interop/python/")
         and (pathlib.PurePosixPath(f).name.startswith("test_") or pathlib.PurePosixPath(f).name.endswith("_test.py"))
         and (ROOT / f).is_file()
     }
     if "scripts/check_secrets.py" in files and (ROOT / "scripts" / "test_check_secrets.py").is_file():
-        py_changed_tests.add("scripts/test_check_secrets.py")
+        script_tests.add("scripts/test_check_secrets.py")
 
-    rust_touched = any(f.endswith(".rs") or f.startswith("crates/") or f in ("Cargo.toml", "Cargo.lock") for f in files)
+    cli_docs_touched = any(f in CLI_DOC_TEST_FILES for f in files)
+    rust_touched = (
+        protocol_touched
+        or cli_docs_touched
+        or any(f.endswith(".rs") or f.startswith("crates/") or f in ("Cargo.toml", "Cargo.lock") for f in files)
+    )
     touched_crates: list[str] = []
     if rust_touched:
-        root_cargo = any(f in ("Cargo.toml", "Cargo.lock") for f in files)
-        if not root_cargo:
-            for crate in ("peerdrop", "peerdrop-cli", "peerdrop-web"):
+        root_or_core = protocol_touched or any(
+            f in ("Cargo.toml", "Cargo.lock") or f.startswith("crates/peerdrop/") for f in files
+        )
+        # Changes to the core `peerdrop` crate (or protocol docs/fixtures) affect
+        # `peerdrop-cli` and `peerdrop-web`, so check the whole workspace.
+        if not root_or_core:
+            for crate in ("peerdrop-cli", "peerdrop-web"):
                 if any(f.startswith(f"crates/{crate}/") for f in files):
                     touched_crates.append(crate)
+            if cli_docs_touched and "peerdrop-cli" not in touched_crates:
+                touched_crates.append("peerdrop-cli")
 
     web_touched = any(f.startswith(("crates/peerdrop-web/", "interop/web/", "interop/python/browser/")) for f in files)
     site_touched = any(
@@ -266,11 +306,12 @@ def run_changed(args) -> int:
         areas.append("python")
     if rust_touched:
         areas.append("rust(" + (", ".join(touched_crates) if touched_crates else "workspace") + ")")
-    if web_touched:
+    if web_touched and not lint_only:
         areas.append("web")
-    if site_touched:
+    if site_touched and not args.no_site:
         areas.append("site")
-    print(f"changed mode (base {base}, {len(files)} file(s)): checking {', '.join(areas)}", flush=True)
+    mode_label = "changed-lint-only" if lint_only else "changed-only"
+    print(f"{mode_label} (base {base}, {len(files)} file(s)): checking {', '.join(areas)}", flush=True)
 
     ok = check_secrets()
     ok &= check_conflict_markers()
@@ -280,21 +321,16 @@ def run_changed(args) -> int:
         ok &= step("python format", *UV_PYTHON, "ruff", "format", "--check", ".")
         ok &= step("python lint", *UV_PYTHON, "ruff", "check", ".")
         ok &= step("python types", *UV_PYTHON, "ty", "check")
-        if py_full_tests:
-            ok &= step("python tests", "uv", "run", "--frozen", "pytest", "-q", cwd=PYTHON)
-        if py_changed_tests:
-            script_tests = sorted(f for f in py_changed_tests if not f.startswith("interop/python/"))
+        if not lint_only:
+            if py_full_tests:
+                ok &= step("python tests", "uv", "run", "--frozen", "pytest", "-q", cwd=PYTHON)
             if script_tests:
-                ok &= step("script tests", *UV_PYTHON, "pytest", "-q", *script_tests)
-            if not py_full_tests:
-                interop_tests = sorted(f for f in py_changed_tests if f.startswith("interop/python/"))
-                if interop_tests:
-                    ok &= step("python tests", *UV_PYTHON, "pytest", "-q", *interop_tests)
+                ok &= step("script tests", *UV_PYTHON, "pytest", "-q", *sorted(script_tests))
 
     if rust_touched:
         ok &= rust_targeted(args, touched_crates)
 
-    if web_touched:
+    if web_touched and not lint_only:
         right, web_skip = web()
         ok &= right
         if web_skip:
@@ -302,14 +338,14 @@ def run_changed(args) -> int:
             skipped.append(web_skip)
 
     if site_touched and not args.no_site:
-        right, site_skip = site()
+        right, site_skip = site(lint_only=lint_only)
         ok &= right
         if site_skip:
             print(f"{'SKIP' if right else 'FAIL'} {site_skip}", flush=True)
             skipped.append(site_skip)
 
     not_checked = f", but NOT CHECKED: {'; '.join(skipped)}" if skipped else ""
-    print(f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s (changed-only{not_checked})")
+    print(f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s ({mode_label}{not_checked})")
     print("For full verification, run: python scripts/check.py")
     return 0 if ok else 1
 
@@ -382,6 +418,11 @@ def main():
         default=None,
         metavar="BASE",
         help="fast mode: check only areas touched since BASE (default: origin/main, falling back to HEAD)",
+    )
+    parser.add_argument(
+        "--lint-only",
+        action="store_true",
+        help="with --changed: run secrets, conflict markers, format and lint only (safe for repro-only pre-push)",
     )
     parser.add_argument("--force", action="store_true", help="check even if these files passed before")
     parser.add_argument("--real-timeouts", action="store_true", help="wait out the full 60 s deadline, as CI does")

@@ -4,7 +4,7 @@ name: speed
 # docs/benchmarks/perf.md. The same comparison runs locally: python scripts/perf.py
 on:
   pull_request:
-    # See check.yml.
+    # Website and brand-only PRs do not affect Rust transfer speed.
     paths-ignore: ["site/**", "brand/**"]
 
 permissions:

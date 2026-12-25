@@ -4,12 +4,12 @@ set -eu
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 
-if command -v python3 >/dev/null 2>&1; then
+if python3 -c "" >/dev/null 2>&1; then
   py="python3"
-elif command -v python >/dev/null 2>&1; then
+elif python -c "" >/dev/null 2>&1; then
   py="python"
 else
-  echo "FAIL pre-commit: python3 (or python) is required to run scripts/check_secrets.py." >&2
+  echo "FAIL pre-commit: working python3 (or python) is required to run scripts/check_secrets.py." >&2
   exit 1
 fi
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import pathlib
 import subprocess
 
@@ -98,7 +99,21 @@ def test_allows_doc_placeholders_and_test_fixtures() -> None:
     )
 
 
-def test_staged_mode_scans_index_blob(tmp_path: pathlib.Path, capsys) -> None:
+def test_blocks_utf16_bearer_tokens() -> None:
+    for encoding in ("utf-16", "utf-16-le", "utf-16-be"):
+        payload = f"share=peerdrop://v2/abc#{LIVE_TOKEN}\n".encode(encoding)
+        findings = check_secrets.scan_bytes("notes.txt", payload)
+        assert len(findings) == 1, encoding
+        assert findings[0].kind == "bearer-token"
+        assert findings[0].line == 1
+
+
+def test_staged_mode_scans_index_blob(tmp_path: pathlib.Path, capsys, monkeypatch) -> None:
+    # Simulate running inside a git hook in a linked worktree: strip all GIT_* vars
+    # so neither git subprocesses nor check_secrets.main can touch the real repo.
+    for key in [k for k in os.environ if k.startswith("GIT_")]:
+        monkeypatch.delenv(key, raising=False)
+
     def run_git(*args: str) -> None:
         subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
 

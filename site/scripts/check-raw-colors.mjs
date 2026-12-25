@@ -12,8 +12,11 @@ const IGNORED_FILES = new Set(["src/styles/global.css"])
 const THEME_COLOR_FILE = "src/layouts/base.astro"
 const THEME_COLOR_META_RE = /<meta\b[^>]*\bname=["']theme-color["'][^>]*>/gis
 
+// Ignore HTML entities (&#8217;), URL fragments (href="#anchor"), and non-color hashes;
+// match CSS hex colors (#rgb, #rgba, #rrggbb, #rrggbbaa), CSS color functions,
+// and raw named SVG/CSS colors on fill/stroke attributes.
 const RAW_COLOR_RE =
-  /#[0-9a-fA-F]{3,8}\b|(?<![a-zA-Z0-9-])(?:rgba?|hsla?|oklch)\(/g
+  /(?<![&\w/=-])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{4}|[0-9a-fA-F]{3})(?![0-9a-fA-F-])|(?<![a-zA-Z0-9-])(?:rgba?|hsla?|oklch|oklab|hwb|color)\(|\b(?:fill|stroke)=["'](?:white|black|red|blue|green|gray|grey|yellow|orange|purple|pink|cyan|magenta|silver|navy|teal|maroon|olive|lime|aqua|fuchsia)["']/gi
 
 async function walk(dir) {
   const entries = await readdir(dir, { withFileTypes: true })
@@ -32,6 +35,12 @@ async function walk(dir) {
 function maskThemeColorMeta(text) {
   return text.replace(THEME_COLOR_META_RE, (match) =>
     match.replace(/[^\n]/g, " ")
+  )
+}
+
+function maskHrefFragments(line) {
+  return line.replace(/\bhref=["'][^"']*#[a-zA-Z0-9_-]+["']/gi, (match) =>
+    " ".repeat(match.length)
   )
 }
 
@@ -54,13 +63,13 @@ for (const file of files) {
 
   const lines = text.split(/\r?\n/)
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]
+    const line = maskHrefFragments(lines[i])
     for (const match of line.matchAll(RAW_COLOR_RE)) {
       violations.push({
         file: rel,
         line: i + 1,
         token: match[0],
-        snippet: line.trim(),
+        snippet: lines[i].trim(),
       })
     }
   }
@@ -77,10 +86,10 @@ if (violations.length > 0) {
   }
   console.error("")
   console.error(
-    "Use semantic design tokens from site/src/styles/global.css instead of raw hex, rgb(), hsl(), or oklch() values."
+    "Use semantic design tokens from site/src/styles/global.css instead of raw hex, color functions, or named SVG colors."
   )
   console.error(
-    "Examples: fill-sky, fill-primary-foreground, fill-accent-foreground, fill-success, text-foreground, bg-card, or color-mix(in srgb, var(--term) 45%, transparent)."
+    "Examples: fill-photo-sky, fill-photo-sun, fill-photo-hill, fill-badge-success, text-foreground, bg-card, or color-mix(in srgb, var(--term) 45%, transparent)."
   )
   process.exit(1)
 }

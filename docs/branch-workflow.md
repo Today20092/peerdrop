@@ -42,20 +42,20 @@ Apply labels from [docs/agents/triage-labels.md](agents/triage-labels.md) as app
 
 ## 4. CI gates
 
-- **Required gate (`ci-ok`):** PRs must pass the required `ci-ok` check before merging. Underlying workflows cover Rust/Python/wasm tests and compatibility comparison ([.github/workflows/check.yml](../.github/workflows/check.yml)), transfer speed regression checks ([.github/workflows/speed.yml](../.github/workflows/speed.yml)), website and docs builds ([.github/workflows/site.yml](../.github/workflows/site.yml)), and archive packaging ([.github/workflows/package.yml](../.github/workflows/package.yml)).
-- **Local verification before pushing:** run focused tests plus `python scripts/check.py --changed` (and full `python scripts/check.py` before marking ready). See [docs/agents/VERIFICATION.md](agents/VERIFICATION.md).
+- **Required checks (`ci-ok` and `pr-title`):** PRs must pass `ci-ok` (the aggregate gate in [.github/workflows/check.yml](../.github/workflows/check.yml) covering `changes`, `secrets`, `check-linux`, `site`, plus `compatibility` on protocol PRs and `check-cross-os` on `main`, nightly, or `full-ci` PRs) and `pr-title` ([.github/workflows/pr-title.yml](../.github/workflows/pr-title.yml)). Separate advisory/release workflows cover transfer speed ([.github/workflows/speed.yml](../.github/workflows/speed.yml)), archive packaging ([.github/workflows/package.yml](../.github/workflows/package.yml)), and Cloudflare deployment on `main` ([.github/workflows/site.yml](../.github/workflows/site.yml)).
+- **Local verification before pushing:** `.githooks/pre-push` runs fast hygiene checks (`secrets`, conflict markers, format, and lint — safe for `repro-only` draft PRs). Run focused tests plus `python scripts/check.py --changed`, and full `python scripts/check.py` before marking a complete PR ready. See [docs/agents/VERIFICATION.md](agents/VERIFICATION.md).
 
 ## 5. Merge policy and auto-merge
 
 - **Squash-only into `main`:** every PR squash-merges using the Conventional Commit PR title.
-- **Auto-merge (owner PRs):** owner-authored PRs that pass `ci-ok` and do not hit a human gate may enable auto-merge.
+- **Auto-merge (owner PRs):** owner-authored PRs that pass the required checks (`ci-ok` and `pr-title`) and do not hit a human gate may enable auto-merge.
 - **Owner-gated PRs (never auto-merge):**
   - External fork PRs (including finished `repro-only` PRs) always wait for explicit owner review and merge.
   - Release PRs, version bumps, security/cryptography changes, and protocol breaking changes always wait for explicit owner approval. See [docs/agents/AUTOPILOT.md](agents/AUTOPILOT.md#7-human-gate-never-bypass).
 
 ## 6. Repository controls
 
-Branch protection on `main` keeps **Require branches to be up to date before merging (`strict`) OFF**. `main` runs CI on every push, so requiring serial rebases before every squash-merge creates unnecessary merge-queue churn on parallel PRs without catching bugs that post-merge CI misses.
+Branch protection on `main` requires `ci-ok` and `pr-title` and keeps **Require branches to be up to date before merging (`strict`) OFF**. `main` runs full 3-OS CI on every push, so requiring serial rebases before every squash-merge creates unnecessary merge-queue churn on parallel PRs without catching bugs that post-merge CI misses.
 
 ## 7. Releases
 

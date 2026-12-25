@@ -94,11 +94,18 @@ const documents = [
 
   {[...photos, "translate(118 292) scale(1.15)"].map((t) => (
     <g transform={t}>
-      <rect x="-13" y="-11" width="26" height="22" rx="3" class="fill-sky" />
-      <circle cx="-5" cy="-4" r="2.6" class="fill-primary-foreground" />
+      <rect
+        x="-13"
+        y="-11"
+        width="26"
+        height="22"
+        rx="3"
+        class="fill-photo-sky"
+      />
+      <circle cx="-5" cy="-4" r="2.6" class="fill-photo-sun" />
       <path
         d="M-13 8L-3 -1L3 4L7 0L13 6V8A3 3 0 0 1 10 11H-10A3 3 0 0 1 -13 8Z"
-        class="fill-accent-foreground"
+        class="fill-photo-hill"
       />
     </g>
   ))}
@@ -118,10 +125,10 @@ const documents = [
     [213, 198],
   ].map(([x, y]) => (
     <g>
-      <circle cx={x} cy={y} r="8" class="fill-success" />
+      <circle cx={x} cy={y} r="8" class="fill-badge-success" />
       <path
         d={`M${x - 4} ${y}l3 3l5 -6`}
-        class="fill-none stroke-primary-foreground"
+        class="fill-none stroke-badge-check"
         stroke-width="2"
       />
     </g>

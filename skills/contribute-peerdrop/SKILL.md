@@ -86,7 +86,7 @@ Done when every required check passes (or, for `repro-only`, only the intentiona
 
 1. Commit with a Conventional Commit message (`fix:`, `feat:`, `perf:`, `test:`, `docs:`, `refactor:`, `ci:`, `chore:`, `!` for breaking).
 2. Open the PR using [.github/PULL_REQUEST_TEMPLATE.md](../../.github/PULL_REQUEST_TEMPLATE.md):
-   - For `repro-only`: open as a **Draft PR**, add the `repro-only` label, and fill out **Handoff for finishing agent** (base commit SHA, exact failing command, what is proven, what remains, skipped local checks).
+   - For `repro-only`: open as a **Draft PR**, check `repro-only` in the PR template (a maintainer applies the `repro-only` label for external contributors without triage permission), and fill out **Handoff for finishing agent** (base commit SHA, exact failing command, what is proven, what remains, skipped local checks).
    - For a full fix: include exact commands run, pass output, `contract_blake3` / `perf.py` summary if relevant, and completed protocol/API checkboxes.
 3. Check the **Privacy and security attestation** box after inspecting `git diff` for stray secrets or paths.
 
