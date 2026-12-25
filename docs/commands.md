@@ -293,7 +293,7 @@ The relay listens on port 7443 (`--port`). At start it asks the router to open t
 
 **Whether it works.** `relay check URL` reaches any relay from the machine it runs on. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
 
-**Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and devices do not use the list yet. `--seed FILE` names the first relays to ask.
+**Being found (experiment).** With `--announce`, the relay signs an entry with its key, address and limits, lists it, sends it to the relays it knows, and passes on theirs ([specification, §11.8](protocol/peerdrop-v2.md)). A relay that receives an entry first reaches that relay itself. It is off by default: nobody outside the project has reviewed the signing yet, and a device uses the list only when you ask it to (see below). `--seed FILE` names the first relays to ask.
 
 **Using such relays (experiment).** A device that sends, fetches or serves with `--experimental-volunteer-relays` takes its relays from the list in place of the public ones:
 
