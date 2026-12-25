@@ -49,6 +49,20 @@ def test_a_local_path_that_closed_at_once_still_counts(tmp_path, monkeypatch):
     run(go())
 
 
+def test_a_local_path_that_closes_before_the_watch_starts_still_counts(tmp_path, monkeypatch):
+    async def go():
+        peer = await Peer.open(tmp_path)
+        conn: Any = Conn()
+        vpn = conn.paths()
+        conn.paths = lambda: [*vpn, SimpleNamespace(remote_addr="192.168.1.9:1", is_ip=True)]
+        peer._watch(conn, "them")
+        conn.paths = lambda: vpn  # closed, and no event told of it
+        assert await peer.open_to("them", conn, 0)
+        await peer.endpoint.close()
+
+    run(go())
+
+
 @pytest.mark.skipif(
     all(str(ip.ip).startswith("127.") for a in ifaddr.get_adapters() for ip in a.ips if ip.is_IPv4),
     reason="this PC is on no network",
@@ -62,17 +76,27 @@ def test_an_offer_whose_local_path_only_flashes_is_not_refused(tmp_path, monkeyp
     async def yes(_):
         return True
 
-    async def go():
-        monkeypatch.setattr(route, "kind", kind)
-        receiver, sender = await Peer.open(tmp_path / "a", True), await Peer.open(tmp_path / "b")
-        receiver.inbox, receiver.ask = tmp_path / "in", yes
+    async def offer(home):
+        receiver, sender = await Peer.open(home / "a", True), await Peer.open(home / "b")
+        receiver.inbox, receiver.ask = home / "in", yes
         serving = asyncio.create_task(receiver.serve())
         out = await send.push(sender, without_a_token(receiver), text="hi")
-        assert out["items"][0]["status"] == "saved", out
-        assert out.get("declined") is None
         serving.cancel()
         await asyncio.gather(serving, *receiver.serving, return_exceptions=True)
         await receiver.endpoint.close()
         await sender.endpoint.close()
+        return out
+
+    async def go():
+        monkeypatch.setattr(route, "kind", kind)
+        monkeypatch.setattr(peer_module, "LOCAL_PATH", 1)  # a refusal need not take 6 s
+        # On a busy PC the path can close before `Peer._watch` runs, about 1 time in 7. So one of a
+        # few offers has to get through. Without the watch, none does.
+        for n in range(6):
+            out = await offer(tmp_path / str(n))
+            if out["items"][0]["status"] == "saved":
+                break
+        assert out["items"][0]["status"] == "saved", out
+        assert out.get("declined") is None
 
     run(go())

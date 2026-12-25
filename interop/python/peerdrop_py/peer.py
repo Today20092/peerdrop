@@ -537,7 +537,14 @@ class Peer:
 
     def _watch(self, conn, peer: str):
         """Notes when `conn` has a local path. It has to run from the start: iroh may keep another
-        path, such as a VPN's, and close the local one within a millisecond (v2 §9.1)."""
+        path, such as a VPN's, and close the local one within a millisecond (v2 §9.1).
+
+        shortcut: a local path that closes before this runs is missed, and the peer is refused once.
+        Watch from the handshake when iroh for Python can.
+        """
+        # One that is open now may close before the watch starts.
+        if any(route.kind(path.remote_addr, path.is_ip) == "lan_direct" for path in conn.paths()):
+            self._was_local(conn, peer)
         return conn.watch_path_events(PathWatch(lambda: self._was_local(conn, peer)))
 
     async def connected(self, session, first):
