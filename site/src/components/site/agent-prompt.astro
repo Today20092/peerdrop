@@ -1,5 +1,6 @@
 ---
-// The prompt a developer pastes into a coding agent, with its own copy button.
+// The other way in: a prompt to paste into a coding agent. The text is folded;
+// the copy button copies all of it.
 import { CopyIcon } from "lucide-react"
 
 import { buttonVariants } from "@/components/ui/button"
@@ -7,38 +8,43 @@ import { agentPrompt } from "@/data/build"
 import { cn } from "cn"
 
 interface Props {
-  /** Fold the text away. The copy button still copies all of it. */
-  folded?: boolean
+  intro?: string
 }
-const { folded = false } = Astro.props
+const {
+  intro = "Paste it into the agent, in your project. The agent reads the documents, picks a route and asks you before it writes code.",
+} = Astro.props
 ---
 
-<figure class="min-w-0 overflow-hidden rounded-xl border border-primary/40 bg-card">
-  <figcaption class="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3 sm:px-5">
-    <span class="font-semibold">Prompt for your coding agent</span>
-    <span class="flex items-center">
-      <span
-        role="status"
-        class="text-sm text-muted-foreground not-empty:mr-3"
-        data-copy-status
-      ></span>
+<figure id="agent" class="min-w-0 rounded-xl border bg-card p-4 sm:p-6">
+  <figcaption class="flex flex-wrap items-center justify-between gap-x-8 gap-y-4">
+    <span class="flex max-w-2xl flex-col gap-1">
+      <span class="text-lg font-semibold">A prompt for your coding agent</span>
+      <span class="leading-7 text-muted-foreground">{intro}</span>
+    </span>
+    <span class="flex flex-wrap items-center gap-3">
       <button
         type="button"
-        class={cn(buttonVariants({ size: "lg" }))}
+        class={cn(
+          buttonVariants({ variant: "outline", size: "lg" }),
+          "h-11 px-4"
+        )}
         data-copy-prompt
       >
         <CopyIcon data-icon="inline-start" aria-hidden="true" />
         Copy prompt
       </button>
+      <span
+        role="status"
+        class="text-sm text-muted-foreground"
+        data-copy-status
+      ></span>
     </span>
   </figcaption>
-  <details open={!folded}>
-    <summary class="cursor-pointer px-4 py-3 text-sm font-medium hover:text-primary sm:px-5">
-      What the prompt says
-    </summary>
+  <details class="fold mt-2">
+    <summary>What the prompt says</summary>
     <pre
       data-no-copy
-      class="px-4 pb-4 font-mono text-[0.8125rem] leading-6 [overflow-wrap:anywhere] whitespace-pre-wrap sm:px-5 sm:pb-5"
+      class="font-mono text-[0.8125rem] leading-6 [overflow-wrap:anywhere] whitespace-pre-wrap"
     ><code>{agentPrompt}</code></pre>
   </details>
 </figure>
@@ -58,6 +64,7 @@ const { folded = false } = Astro.props
         await navigator.clipboard.writeText(code.textContent ?? "")
       } catch {
         said = "Copy failed. Select the text instead."
+        code.closest("details")?.setAttribute("open", "")
       }
       status.textContent = said
       timer = window.setTimeout(() => (status.textContent = ""), 4000)

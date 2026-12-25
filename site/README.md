@@ -19,7 +19,8 @@ pnpm check      # types, format, lint and build
 
 | Job | Open |
 | --- | --- |
-| Change a page of the site | `src/pages/`, its sections in `src/components/home/` |
+| Change a page of the site | `src/pages/`. The home page's sections are in `src/components/home/` |
+| Change what a card, link, icon or heading looks like | [Design rules](#design-rules), then the component named there |
 | Change a route into an app, or the prompt for agents | `src/data/build.ts`: `/build`, its Markdown twin and the home page read it |
 | Change a code example on /build | `src/examples/`. The page shows these files, so run them against a real `peerdrop` first |
 | Change a measured number | `src/data/facts.ts`, only after its source in `docs/benchmarks/` changes |
@@ -36,6 +37,41 @@ pnpm check      # types, format, lint and build
 - **Every page has a Markdown twin** for agents (`/features.md`, `/docs/spec.md`), and `/llms.txt` routes to them. A new page adds its twin in `src/lib/page-markdown.ts`.
 - **Brand files come from `brand/`.** `scripts/sync-brand.mjs` copies them into `public/brand/` before each build; don't edit the copies.
 - **React only where something moves.** Search, the theme switch and the phone menu are islands. Everything else renders to static HTML. In `.astro` files, a link that looks like a button is an `<a>` with `buttonVariants`, not `<Button render>`.
+
+## Design rules
+
+One look for each job, so that a reader learns it once.
+
+**Each page has one loudest thing: the answer to the question that brought the reader.** Everything else is quieter.
+
+| Page | Loudest |
+| --- | --- |
+| / | The picture of four programs with the same PeerDrop block, beside the headline |
+| /build | "What are you building?", the list of routes |
+| /compare | The overview of eight projects |
+| /why | Today, against the same layer in each app |
+| /features | The three layers: always, agreed, optional |
+| /performance | The first throughput chart |
+| /agents | The flow from a command to the next step |
+| /security | "No outside security review yet" |
+| /status | The list of what is left before 2.0 |
+| /docs | The three steps of the quick start |
+
+| Part | Rule |
+| --- | --- |
+| Grid | `max-w-7xl`, 16 px margins on a phone and 24 px from `sm`. Text beside a figure, code or table: `22rem` and the rest, or two halves. One column below `lg` |
+| Space | Steps of 8 px. 24 to 32 px from a heading to its content, 64 to 80 px between sections. Text stays within `max-w-2xl` or `max-w-3xl` |
+| Type | Page title 36/48 px, section 24/30, item 18 or 16 semibold, text 16 on 28, small 14 on 24. Mono is for code, file names and measured values |
+| Eyebrow | Only on the home page, where it says "Open protocol · v2 draft" |
+| Card (border and fill) | The whole thing can be pressed, or it is one figure: a chart, a code block, the agent prompt. A block of text gets a line above it, not a box |
+| Dashed border | Not part of PeerDrop, or off by default |
+| Blue fill | The one main button, and the PeerDrop layer in a picture. Nothing else |
+| Icon | It names a kind of program to choose, or a state (tick, dashed ring, question mark, triangle). It never decorates a heading, and a state always has words beside it |
+| Link | In a sentence: `text-link`, underlined. On its own line: `action-link`. Where a fact comes from: `source-link`. "→" stays on the site, "↗" leaves it, "↓" and "↑" move on this page |
+| Fold | `<details class="fold">` for detail that does not change the reader's decision. A limit or warning that does stays open |
+| Motion | None, apart from the colour change on hover |
+
+In a picture, each program has its own PeerDrop block and lines run from block to block. Test readers took one joined bar for a server in the middle. To test a picture, hide the words around it and ask two people, or agents that have not seen the site, what it says.
 
 ## Deploy
 

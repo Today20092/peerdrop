@@ -26,18 +26,39 @@ const segments = [
 
 <Page
   title="Status"
-  eyebrow="Status"
   heading="Version 2 is a draft. Here is what's left."
   description={`Most of version 2 is built and checked in two independent implementations. What remains is review, measurement and release. As of ${asOf}.`}
   markdown="/status.md"
 >
-  <section class="grid gap-8 lg:grid-cols-[1fr_1.2fr]">
-    <div class="flex flex-col gap-4 rounded-2xl border bg-card p-6 sm:p-8">
-      <p class="font-mono text-5xl font-semibold tracking-tight">
-        {done}
-        <span class="text-2xl text-muted-foreground"> / {total}</span>
+  <section class="grid gap-x-16 gap-y-10 lg:grid-cols-[1.6fr_1fr]">
+    <div class="flex flex-col gap-5">
+      <h2 class="text-2xl font-semibold sm:text-3xl">Before version 2.0</h2>
+      <ul class="border-b">
+        {blockers.map((b) => (
+          <li class="flex gap-4 border-t py-4 text-lg leading-7 font-medium sm:text-xl">
+            <TriangleAlertIcon
+              className="mt-0.5 size-6 shrink-0 text-warning"
+              aria-hidden="true"
+            />
+            {b}
+          </li>
+        ))}
+      </ul>
+      <p class="leading-7 text-muted-foreground">
+        Until then a commit may change any rule of the draft, while the name on
+        the wire stays /peerdrop/2.{" "}
+        <a href="/docs/versioning" class="text-link">
+          How versions work
+        </a>
       </p>
-      <p class="text-muted-foreground">work items on the v2 map are done.</p>
+    </div>
+    <div class="flex flex-col gap-3 lg:pt-14">
+      <p>
+        <b class="font-semibold">
+          {done} of {total}
+        </b>{" "}
+        work items on the v2 map are done.
+      </p>
       <div
         class="flex h-3 gap-0.5 overflow-hidden rounded-full"
         aria-hidden="true"
@@ -46,62 +67,31 @@ const segments = [
           <div class={seg.fill} style={`flex:${seg.count}`} />
         ))}
       </div>
-      <ul class="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+      <ul class="flex flex-col gap-1 text-sm leading-6">
         {segments.map((seg) => (
           <li class="flex items-center gap-2">
             <span
               class={`size-2.5 rounded-sm ${seg.fill}`}
               aria-hidden="true"
             />
-            <span class="font-mono font-semibold">{seg.count}</span>
-            {seg.label}
+            {seg.count} {seg.label}
           </li>
         ))}
       </ul>
-      <a
-        href="/docs/roadmap"
-        class="text-sm font-medium text-primary hover:underline"
-      >
+      <a href="/docs/roadmap" class="action-link">
         The full work map →
       </a>
-    </div>
-    <div class="flex flex-col gap-4 rounded-2xl border border-dashed p-6 sm:p-8">
-      <h2 class="text-xl font-semibold">Before version 2.0</h2>
-      <ul class="flex flex-col gap-2.5">
-        {blockers.map((b) => (
-          <li class="flex gap-3 leading-6">
-            <TriangleAlertIcon
-              className="mt-0.5 size-5 shrink-0 text-warning"
-              aria-hidden="true"
-            />
-            {b}
-          </li>
-        ))}
-      </ul>
-      <p class="text-sm leading-6 text-muted-foreground">
-        Until then a commit may change any rule of the draft, while the name on
-        the wire stays /peerdrop/2.{" "}
-        <a
-          href="/docs/versioning"
-          class="font-medium text-primary hover:underline"
-        >
-          Versions
-        </a>
-      </p>
     </div>
   </section>
 
   <section class="flex flex-col gap-8">
     <SectionHeading title="By area" />
-    <div class="grid gap-6 md:grid-cols-2">
+    <div class="grid gap-x-10 gap-y-10 md:grid-cols-2">
       {groups.map((g) => (
-        <div class="flex flex-col gap-4 rounded-xl border bg-card p-6">
+        <div class="flex flex-col gap-3 border-t pt-4">
           <div class="flex items-center justify-between gap-3">
             <h3 class="text-lg font-semibold">{g.name}</h3>
-            <a
-              href={`${repo}/issues/${g.issue}`}
-              class="font-mono text-xs text-muted-foreground hover:text-primary"
-            >
+            <a href={`${repo}/issues/${g.issue}`} class="source-link">
               #{g.issue}
             </a>
           </div>
@@ -122,7 +112,7 @@ const segments = [
           {g.open.length > 0 && (
             <ul class="flex flex-col gap-3">
               {g.open.map((o) => (
-                <li class="flex flex-col gap-1 rounded-lg bg-muted/60 p-3">
+                <li class="flex flex-col gap-1">
                   <span class="flex flex-wrap items-center gap-2 font-medium">
                     {o.blocks ? (
                       <TriangleAlertIcon
@@ -138,7 +128,7 @@ const segments = [
                     {o.title}
                     <a
                       href={`${repo}/issues/${o.issue}`}
-                      class="font-mono text-xs font-normal text-muted-foreground hover:text-primary"
+                      class="source-link font-normal"
                     >
                       #{o.issue}
                     </a>
@@ -156,17 +146,20 @@ const segments = [
             </ul>
           )}
           {g.done.length > 0 && (
-            <ul class="flex flex-col gap-1.5 text-sm">
-              {g.done.map((d) => (
-                <li class="flex gap-2 text-muted-foreground">
-                  <CheckIcon
-                    className="mt-0.5 size-4 shrink-0 text-success"
-                    aria-hidden="true"
-                  />
-                  {d}
-                </li>
-              ))}
-            </ul>
+            <details class="fold">
+              <summary>{g.done.length} done</summary>
+              <ul class="flex flex-col gap-1.5 text-sm">
+                {g.done.map((d) => (
+                  <li class="flex gap-2 text-muted-foreground">
+                    <CheckIcon
+                      className="mt-0.5 size-4 shrink-0 text-success"
+                      aria-hidden="true"
+                    />
+                    {d}
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </div>
       ))}

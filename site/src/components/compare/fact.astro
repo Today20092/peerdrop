@@ -1,0 +1,29 @@
+---
+// One answer about one project: symbol, words, note and sources.
+import { marks } from "@/components/compare/mark"
+import SourceLinks from "@/components/compare/source-links.astro"
+import type { Fact } from "@/data/compare"
+
+interface Props {
+  fact: Fact
+  about: string
+}
+const { fact, about } = Astro.props
+const mark = fact.mark && marks[fact.mark]
+---
+
+<div class="min-w-0">
+  <span class="flex gap-2 font-medium">
+    {mark && (
+      <mark.Icon
+        className={`mt-0.5 size-4 shrink-0 ${mark.tone}`}
+        aria-hidden="true"
+      />
+    )}
+    {fact.answer}
+  </span>
+  {fact.note && (
+    <span class="mt-1 block leading-6 text-muted-foreground">{fact.note}</span>
+  )}
+  <SourceLinks sources={fact.sources} about={about} />
+</div>

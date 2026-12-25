@@ -1,94 +1,54 @@
 ---
 import { ArrowRightIcon } from "lucide-react"
 
-import PeerLink from "@/components/home/visuals/peer-link.astro"
-
-import Terminal from "@/components/site/terminal.astro"
+import SharedLayer from "@/components/home/visuals/shared-layer.astro"
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "cn"
 ---
 
-<section class="relative overflow-hidden border-b">
-  <div
-    aria-hidden="true"
-    class="pointer-events-none absolute inset-0 bg-[linear-gradient(to_right,var(--border)_1px,transparent_1px),linear-gradient(to_bottom,var(--border)_1px,transparent_1px)] [mask-image:radial-gradient(ellipse_70%_60%_at_70%_30%,black,transparent)] bg-[size:48px_48px] opacity-60"
-  ></div>
-  <div class="relative mx-auto grid max-w-7xl items-center gap-12 px-4 pt-16 pb-20 sm:px-6 lg:grid-cols-[1.05fr_1fr] lg:pt-24 lg:pb-28">
-    <div class="flex flex-col gap-6">
-      <p class="font-mono text-xs font-medium tracking-wider text-primary uppercase">
-        Open protocol · v2 draft
-      </p>
-      <h1 class="text-[2.6rem] leading-[1.05] font-semibold sm:text-6xl">
-        The open foundation for file sharing.
-      </h1>
-      <p class="max-w-xl text-lg leading-8 text-muted-foreground">
-        PeerDrop sends files directly between any two apps: encrypted, checked
-        and resumed after a cut, with no account. Put it in yours.
-      </p>
-      <div class="flex flex-wrap gap-3">
-        <a
-          href="/build"
-          class={cn(buttonVariants({ size: "lg" }), "h-10 px-4")}
-        >
-          Build with PeerDrop
-          <ArrowRightIcon data-icon="inline-end" />
-        </a>
-        <a
-          href="/docs/spec"
-          class={cn(
-            buttonVariants({ variant: "outline", size: "lg" }),
-            "h-10 px-4"
-          )}
-        >
-          Read the specification
-        </a>
-      </div>
-      <p class="text-sm text-muted-foreground">
-        MIT or Apache 2.0 · Rust and Python peers ·{" "}
-        <a
-          href="/status"
-          class="underline decoration-border underline-offset-4 hover:text-foreground"
-        >
-          v2 is a draft; here is what's left
-        </a>
-      </p>
-    </div>
-    <div class="flex min-w-0 flex-col gap-8">
-      <PeerLink />
-      <Terminal
-        title="two computers, one command each"
-        lines={[
-          [["dim", "# On the computer that receives"]],
-          [
-            ["prompt", "$ "],
-            ["cmd", "peerdrop serve"],
-          ],
-          [
-            ["prompt", "$ "],
-            ["cmd", "peerdrop token create"],
-            " --into ./inbox --expires 24h \\",
-          ],
-          ["    --link-file inbox.secret"],
-          [""],
-          [["dim", "# Move inbox.secret privately, then on the sender"]],
-          [
-            ["prompt", "$ "],
-            ["cmd", "peerdrop send"],
-            " ./report.pdf ./photos --to inbox.secret",
-          ],
-          ["{"],
-          ['  "ok": ', ["ok", "true"], ","],
-          ['  "state": ', ["ok", '"arrived"'], ","],
-          ["  ", ["dim", "…"]],
-          ["}"],
-        ]}
-      />
+<section class="mx-auto grid max-w-7xl items-center gap-10 px-4 pt-10 pb-12 sm:px-6 sm:pt-14 sm:pb-16 lg:grid-cols-[1fr_1.15fr] lg:gap-16">
+  <div class="flex flex-col gap-6">
+    <p class="font-mono text-xs font-medium tracking-wider text-primary uppercase">
+      Open protocol · v2 draft
+    </p>
+    <h1 class="text-[2.6rem] leading-[1.05] font-semibold sm:text-6xl">
+      The open foundation for file sharing.
+    </h1>
+    <p class="max-w-xl text-lg leading-8 text-muted-foreground">
+      PeerDrop sends files directly between any two apps: encrypted, checked and
+      resumed after a cut, with no account. Put it in yours.
+    </p>
+    <div class="flex flex-wrap gap-3">
+      <a href="/build" class={cn(buttonVariants({ size: "lg" }), "h-11 px-4")}>
+        Build with PeerDrop
+        <ArrowRightIcon data-icon="inline-end" />
+      </a>
       <a
-        href="/docs"
-        class="-mt-4 text-sm font-medium text-primary hover:underline"
+        href="#agent"
+        class={cn(
+          buttonVariants({ variant: "outline", size: "lg" }),
+          "h-11 px-4"
+        )}
       >
-        Install the command and try it →
+        Get the agent prompt
       </a>
     </div>
+    <p class="text-sm leading-6 text-muted-foreground">
+      MIT or Apache 2.0 ·{" "}
+      <a href="/docs/spec" class="text-link">
+        Read the specification
+      </a>{" "}
+      ·{" "}
+      <a href="/status" class="text-link">
+        v2 is a draft; here is what's left
+      </a>
+    </p>
   </div>
+  <figure class="flex min-w-0 flex-col gap-4">
+    <SharedLayer />
+    <figcaption class="text-sm leading-6 text-muted-foreground">
+      Files go straight from one program to the other. When no direct path
+      works, a relay carries bytes it cannot read. A web page always uses one.
+    </figcaption>
+  </figure>
 </section>

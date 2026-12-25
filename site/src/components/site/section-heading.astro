@@ -1,24 +1,14 @@
 ---
 interface Props {
-  eyebrow?: string
   title: string
-  id?: string
-  class?: string
 }
-const { eyebrow, title, id, class: className } = Astro.props
+const { title } = Astro.props
 ---
 
-<div class:list={["flex max-w-2xl flex-col gap-3", className]}>
-  {eyebrow && (
-    <p class="font-mono text-xs font-medium tracking-wider text-primary uppercase">
-      {eyebrow}
-    </p>
-  )}
-  <h2 id={id} class="text-3xl font-semibold sm:text-4xl">
-    {title}
-  </h2>
+<div class="flex max-w-2xl flex-col gap-3">
+  <h2 class="text-2xl font-semibold sm:text-3xl">{title}</h2>
   {Astro.slots.has("default") && (
-    <p class="text-base leading-7 text-muted-foreground sm:text-lg">
+    <p class="leading-7 text-muted-foreground">
       <slot />
     </p>
   )}

@@ -679,6 +679,19 @@ export const others: Project[] = [
 
 export const projects = [peerdrop, ...others]
 
+/** Anchor of a project on /compare. */
+export const slug = (p: Project) =>
+  p.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")
+
+/** The columns that the overview can show as a symbol. */
+export const marked = [
+  "protocol",
+  "library",
+  "browser",
+  "consent",
+  "recovery",
+] as const satisfies Column[]
+
 export const behind: { title: string; body: string; sources: Source[] }[] = [
   {
     title: "The protocol can still change",

@@ -11,10 +11,7 @@ const { sources, about } = Astro.props
 
 <span class="mt-1 flex flex-wrap gap-x-3">
   {sources.map((s) => (
-    <a
-      href={s.href}
-      class="inline-flex min-h-6 items-center font-mono text-xs text-primary hover:underline"
-    >
+    <a href={s.href} class="source-link">
       <span class="sr-only">{about}: </span>
       {s.label}
       {s.href.startsWith("http") && <span aria-hidden="true">&nbsp;↗</span>}

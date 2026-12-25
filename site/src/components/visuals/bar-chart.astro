@@ -17,8 +17,10 @@ interface Props {
   bars: Bar[]
   conditions: string
   sources: { label: string; href: string }[]
+  /** The answer of the page: larger figures and bars. */
+  lead?: boolean
 }
-const { title, bars, conditions, sources } = Astro.props
+const { title, bars, conditions, sources, lead = false } = Astro.props
 const max = Math.max(...bars.map((b) => b.high ?? b.value))
 const pct = (n: number) => `${(n / max) * 100}%`
 ---
@@ -29,13 +31,18 @@ const pct = (n: number) => `${(n / max) * 100}%`
     {bars.map((b) => (
       <li class="flex flex-col gap-1.5">
         <span class="flex flex-wrap items-baseline justify-between gap-x-4">
-          <span class="text-sm">{b.label}</span>
-          <span class="font-mono text-sm font-semibold tabular-nums">
+          <span class={lead ? "text-lg" : "text-sm"}>{b.label}</span>
+          <span
+            class:list={[
+              "font-mono font-semibold tabular-nums",
+              lead ? "text-xl sm:text-3xl" : "text-sm",
+            ]}
+          >
             {b.text}
           </span>
         </span>
         <span
-          class="relative block h-3 border-l border-border"
+          class:list={["relative block border-l", lead ? "h-6" : "h-3"]}
           aria-hidden="true"
         >
           {b.high && (
@@ -59,7 +66,7 @@ const pct = (n: number) => `${(n / max) * 100}%`
   <p class="mt-auto text-sm leading-6 text-muted-foreground">
     {conditions}{" "}
     {sources.map((s) => (
-      <a href={s.href} class="font-mono text-xs text-primary hover:underline">
+      <a href={s.href} class="source-link">
         {s.label} ↗{" "}
       </a>
     ))}

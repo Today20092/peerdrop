@@ -1,11 +1,11 @@
 ---
+import type { ComponentProps } from "astro/types"
 import { TriangleAlert } from "lucide-react"
 
 import Code from "@/components/build/code.astro"
 import RouteSection from "@/components/build/route.astro"
 import RouteList from "@/components/build/route-list.astro"
 import AgentPrompt from "@/components/site/agent-prompt.astro"
-import SectionHeading from "@/components/site/section-heading.astro"
 import Terminal from "@/components/site/terminal.astro"
 import { install, routes, rustDependency, unpublished } from "@/data/build"
 import sendJs from "@/examples/send.mjs?raw"
@@ -17,6 +17,15 @@ const examples = [
   { name: "Node", file: "send.mjs", lang: "js", code: sendJs },
   { name: "Python", file: "send.py", lang: "python", code: sendPy },
 ] as const
+/** What a person runs or adds first, for the routes that start with code. */
+const first: Record<string, ComponentProps<typeof Code>> = {
+  command: {
+    lang: "sh",
+    title: "install, with the commit you tested in place of COMMIT",
+    code: install,
+  },
+  rust: { lang: "toml", title: "Cargo.toml", code: rustDependency },
+}
 const recovery = [
   { code: "check", body: "Ask the receiver what happened. Sends no files." },
   { code: "retry", body: "Go on with the same id." },
@@ -27,14 +36,13 @@ const recovery = [
 
 <Page
   title="Build with PeerDrop"
-  eyebrow="Build"
   heading="Put PeerDrop in your app"
   description="Pick what you are building. If your app can start a program, take the command: it is the least work."
   markdown="/build.md"
 >
-  <div class="flex flex-col gap-6">
+  <section id="routes" class="flex flex-col gap-6">
     <h2 class="sr-only">What are you building?</h2>
-    <RouteList class="sm:grid-cols-2 lg:grid-cols-3" />
+    <RouteList />
     <p class="flex max-w-4xl items-start gap-3 text-sm leading-6">
       <TriangleAlert
         className="mt-0.5 size-5 shrink-0 text-warning"
@@ -43,51 +51,40 @@ const recovery = [
       />
       {unpublished}
     </p>
-  </div>
-
-  <section
-    id="agent"
-    class="grid items-start gap-8 lg:grid-cols-[22rem_minmax(0,1fr)] lg:gap-12"
-  >
-    <SectionHeading title="Give it to your agent">
-      Paste this into your coding agent, in your project. It reads the
-      documents, picks a route and asks you before it writes code.
-    </SectionHeading>
-    <AgentPrompt />
+    <AgentPrompt intro="Not sure which route? The agent picks one with you, and asks before it writes code." />
   </section>
 
   {routes.map((route) => (
-    <RouteSection route={route}>
+    <RouteSection route={route} first={first[route.id]}>
       {route.id === "command" && (
         <>
-          <Code
-            lang="sh"
-            title="install, with the commit you tested in place of COMMIT"
-            code={install}
-          />
           <div class="flex flex-col gap-3">
             <h3 class="text-lg font-semibold">Send, and act on the reply</h3>
-            <dl class="grid gap-3 sm:grid-cols-2">
+            <p class="leading-7 text-muted-foreground">
+              If a reply has a <code class="font-mono text-sm">recovery</code>{" "}
+              field, it says what to do next.
+            </p>
+            <dl class="grid gap-x-8 sm:grid-cols-2">
               {recovery.map((r) => (
-                <div
-                  class:list={[
-                    "flex flex-col gap-0.5 rounded-lg border px-4 py-3",
-                    r.code === "confirm_copy" &&
-                      "border-warning/50 bg-warning/5",
-                  ]}
-                >
-                  <dt class="font-mono text-sm font-semibold">{r.code}</dt>
+                <div class="flex flex-col gap-0.5 border-t py-3">
+                  <dt class="flex items-center gap-2 font-mono text-sm font-semibold">
+                    {r.code === "confirm_copy" && (
+                      <TriangleAlert
+                        className="size-4 text-warning"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {r.code}
+                  </dt>
                   <dd class="text-sm leading-6 text-muted-foreground">
                     {r.body}
                   </dd>
                 </div>
               ))}
             </dl>
-            {examples.map((e, i) => (
-              <details name="example" class="group" open={i === 0}>
-                <summary class="cursor-pointer rounded-md py-2 font-medium hover:text-primary">
-                  {e.name}
-                </summary>
+            {examples.map((e) => (
+              <details name="example" class="fold">
+                <summary>The whole example in {e.name}</summary>
                 <Code lang={e.lang} title={e.file} code={e.code} />
               </details>
             ))}
@@ -126,10 +123,10 @@ const recovery = [
         </>
       )}
       {route.id === "rust" && (
-        <>
-          <Code lang="toml" title="Cargo.toml" code={rustDependency} />
+        <details class="fold">
+          <summary>Send a file from Rust</summary>
           <Code lang="rust" title="src/main.rs" code={sendRs} />
-        </>
+        </details>
       )}
       {route.id === "peer" && (
         <Code

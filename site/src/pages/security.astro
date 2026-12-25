@@ -1,150 +1,121 @@
 ---
-import {
-  Activity,
-  Archive,
-  FileDown,
-  KeyRound,
-  Minimize2,
-  Network,
-  RadioTower,
-  Recycle,
-  ShieldAlertIcon,
-  Ticket,
-} from "lucide-react"
+import { ShieldAlertIcon } from "lucide-react"
 
-import IconTile from "@/components/site/icon-tile.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
-import { fallbackIcon, guaranteeIcons } from "@/components/visuals/icons"
 import TrustBoundary from "@/components/visuals/trust-boundary.astro"
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { guarantees } from "@/data/capabilities"
 import { repo, repoBlob } from "@/data/site"
 import Page from "@/layouts/page.astro"
 
 const unreviewed = [
   {
-    icon: KeyRound,
     title: "Spoken codes and pairing",
     body: "Built in Rust and Python from RFC 9382 (SPAKE2), off by default. They stay off until an outside cryptographer reviews them. Use a link for anything that matters.",
   },
   {
-    icon: Ticket,
     title: "Access tokens",
     body: "Proofs, limits and revocation are tested in both implementations and audited inside the project, but not by anyone outside it.",
   },
   {
-    icon: FileDown,
     title: "Writing received files",
     body: "Path checks, name conflicts and operating system quarantine are tested, not reviewed from outside.",
   },
   {
-    icon: RadioTower,
     title: "The volunteer relay list",
     body: "Relays sign their entries in a shared list. The signing and merging are tested in Rust and Python, not reviewed from outside. Joining the list and choosing from it are off by default.",
   },
   {
-    icon: Network,
     title: "Local-only during network changes",
     body: "Staying on the local network while interfaces change is not yet verified on Linux and macOS. On macOS a few encrypted packets may leave by another route for about a tenth of a second.",
   },
 ]
 
 const exposed = [
-  {
-    icon: Ticket,
-    text: "A link with a token grants what it says to whoever holds it. Treat it like a password.",
-  },
-  {
-    icon: Minimize2,
-    text: "With compression on, packed sizes can reveal how well a file compresses.",
-  },
-  {
-    icon: Recycle,
-    text: "With content reuse on, a sender can infer whether its earlier file is still there.",
-  },
-  {
-    icon: Activity,
-    text: "A relay sees which device ids connect, from which IP addresses, when, and how many bytes. It never sees file names or content. A web page always uses a relay.",
-  },
-  {
-    icon: Archive,
-    text: "Archives are not signed. A checksum shows damage, not who made the file.",
-  },
+  "A link with a token grants what it says to whoever holds it. Treat it like a password.",
+  "With compression on, packed sizes can reveal how well a file compresses.",
+  "With content reuse on, a sender can infer whether its earlier file is still there.",
+  "A relay sees which device ids connect, from which IP addresses, when, and how many bytes. It never sees file names or content. A web page always uses a relay.",
+  "Archives are not signed. A checksum shows damage, not who made the file.",
 ]
 ---
 
 <Page
   title="Security"
-  eyebrow="Security"
   heading="What is protected, and what nobody has reviewed yet"
   description="PeerDrop is built to fail closed. It has not had an outside security review. Both are true, and both are on this page."
   markdown="/security.md"
 >
-  <Alert variant="destructive">
-    <ShieldAlertIcon />
-    <AlertTitle>No outside security review yet</AlertTitle>
-    <AlertDescription>
-      An independent review is planned before version 2.0. Until then, two
-      internal audits are the only review. Read them before you rely on PeerDrop
-      for sensitive files.
-    </AlertDescription>
-  </Alert>
+  <section class="flex gap-4 rounded-xl border border-warning/50 bg-warning/10 p-5 sm:gap-6 sm:p-8">
+    <ShieldAlertIcon
+      className="size-8 shrink-0 text-warning sm:size-12"
+      strokeWidth={1.75}
+      aria-hidden="true"
+    />
+    <div class="flex max-w-2xl flex-col gap-2">
+      <h2 class="text-2xl font-semibold sm:text-4xl">
+        No outside security review yet
+      </h2>
+      <p class="leading-7">
+        An independent review is planned before version 2.0. Until then, two{" "}
+        <a href="#audits" class="text-link">
+          internal audits
+        </a>{" "}
+        are the only review. Read them before you rely on PeerDrop for sensitive
+        files.
+      </p>
+    </div>
+  </section>
 
-  <section class="flex flex-col gap-8">
+  <section class="flex flex-col gap-6">
     <SectionHeading title="Where the trust lines run" />
     <TrustBoundary />
   </section>
 
-  <section class="flex flex-col gap-8">
+  <section class="flex flex-col gap-6">
     <SectionHeading title="What every transfer gets" />
-    <ul class="grid gap-x-10 gap-y-6 md:grid-cols-2">
+    <ul class="grid gap-x-10 md:grid-cols-2">
       {guarantees.map((g) => (
-        <li class="flex gap-4 border-t pt-4">
-          <IconTile icon={guaranteeIcons[g.title] ?? fallbackIcon} />
-          <span class="flex min-w-0 flex-col gap-1">
-            <span class="font-semibold">{g.title}</span>
-            <span class="leading-7 text-muted-foreground">{g.body}</span>
-          </span>
+        <li class="border-t py-2">
+          <details class="fold">
+            <summary>{g.title}</summary>
+            <p class="pb-2 leading-7 text-muted-foreground">{g.body}</p>
+          </details>
         </li>
       ))}
     </ul>
   </section>
 
-  <section class="flex flex-col gap-8">
+  <section class="flex flex-col gap-6">
     <SectionHeading title="Not reviewed from outside">
       These are built and tested, and waiting for other eyes.
     </SectionHeading>
-    <div class="grid gap-6 md:grid-cols-2">
+    <dl class="grid gap-x-10 gap-y-6 md:grid-cols-2">
       {unreviewed.map((u) => (
-        <div class="flex flex-col gap-2 rounded-xl border border-dashed p-6">
-          <IconTile icon={u.icon} tone="warning" class="mb-1" />
-          <h3 class="font-semibold">{u.title}</h3>
-          <p class="leading-7 text-muted-foreground">{u.body}</p>
+        <div class="flex flex-col gap-1 border-t pt-4">
+          <dt class="font-semibold">{u.title}</dt>
+          <dd class="leading-7 text-muted-foreground">{u.body}</dd>
         </div>
       ))}
-    </div>
+    </dl>
   </section>
 
-  <section class="flex flex-col gap-8">
+  <section class="flex flex-col gap-6">
     <SectionHeading title="What stays exposed by design" />
-    <ul class="flex max-w-3xl flex-col gap-4 leading-7 text-muted-foreground">
+    <ul class="flex max-w-3xl list-disc flex-col gap-3 pl-5 leading-7">
       {exposed.map((e) => (
-        <li class="flex gap-4">
-          <IconTile icon={e.icon} tone="muted" size="sm" />
-          <span>{e.text}</span>
-        </li>
+        <li>{e}</li>
       ))}
     </ul>
   </section>
 
-  <section class="grid gap-8 md:grid-cols-2">
-    <div class="flex flex-col gap-3 rounded-xl border bg-card p-6 sm:p-8">
-      <h2 class="text-xl font-semibold">Internal audits</h2>
+  <section id="audits" class="grid gap-x-10 gap-y-12 md:grid-cols-2">
+    <div class="flex flex-col gap-3">
+      <h2 class="text-2xl font-semibold sm:text-3xl">Internal audits</h2>
       <ul class="flex flex-col gap-3 text-sm leading-6">
         <li>
           <a
             href={`${repoBlob}/docs/audits/2026-12-15-peerdrop.md`}
-            class="font-medium text-primary hover:underline"
+            class="action-link"
           >
             15 December 2026 ↗
           </a>
@@ -166,7 +137,7 @@ const exposed = [
         <li>
           <a
             href={`${repoBlob}/docs/audits/2026-12-18-transfer-paths.md`}
-            class="font-medium text-primary hover:underline"
+            class="action-link"
           >
             18 December 2026, transfer paths ↗
           </a>
@@ -177,8 +148,8 @@ const exposed = [
         </li>
       </ul>
     </div>
-    <div class="flex flex-col gap-3 rounded-xl border bg-card p-6 sm:p-8">
-      <h2 class="text-xl font-semibold">Report a vulnerability</h2>
+    <div class="flex flex-col gap-3">
+      <h2 class="text-2xl font-semibold sm:text-3xl">Report a vulnerability</h2>
       <p class="leading-7 text-muted-foreground">
         Use <b class="font-medium text-foreground">Report a vulnerability</b> in
         the repository's Security tab. Never send a real link, token, code or
@@ -186,13 +157,10 @@ const exposed = [
         main.
       </p>
       <div class="flex flex-wrap gap-4 text-sm font-medium">
-        <a
-          href={`${repo}/security/advisories/new`}
-          class="text-primary hover:underline"
-        >
+        <a href={`${repo}/security/advisories/new`} class="action-link">
           Report privately ↗
         </a>
-        <a href="/docs/security-policy" class="text-primary hover:underline">
+        <a href="/docs/security-policy" class="action-link">
           Security policy →
         </a>
       </div>

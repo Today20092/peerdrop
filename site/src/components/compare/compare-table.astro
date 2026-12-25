@@ -1,9 +1,6 @@
 ---
-// One real table. Below lg each row becomes a card; the ARIA roles keep it a
-// table for screen readers, because `display` would otherwise remove them.
-import { CircleCheck, CircleDashed, CircleHelp } from "lucide-react"
-
-import SourceLinks from "@/components/compare/source-links.astro"
+// The facts side by side, from lg up. Below it, project-list.astro has them.
+import Fact from "@/components/compare/fact.astro"
 import { columns, projects, type Column } from "@/data/compare"
 
 interface Props {
@@ -11,92 +8,33 @@ interface Props {
   show: Column[]
 }
 const { caption, show } = Astro.props
-
-const marks = {
-  yes: [CircleCheck, "text-success"],
-  part: [CircleDashed, "text-warning"],
-  unstated: [CircleHelp, "text-muted-foreground"],
-} as const
 ---
 
-<table
-  role="table"
-  class="block w-full text-sm lg:table lg:table-fixed lg:border-separate lg:border-spacing-0 lg:rounded-xl lg:border lg:bg-card"
->
+<table class="hidden w-full table-fixed text-left text-sm lg:table">
   <caption class="sr-only">{caption}</caption>
-  <thead role="rowgroup" class="sr-only lg:not-sr-only lg:table-header-group">
-    <tr role="row" class="lg:table-row">
-      <th
-        role="columnheader"
-        scope="col"
-        class="p-4 text-left font-medium lg:w-44 lg:border-b"
-      >
+  <thead>
+    <tr>
+      <th scope="col" class="w-44 pb-3 font-medium">
         Project
       </th>
       {show.map((c) => (
-        <th
-          role="columnheader"
-          scope="col"
-          class="p-4 text-left font-medium lg:border-b"
-        >
+        <th scope="col" class="px-4 pb-3 font-medium">
           {columns[c]}
         </th>
       ))}
     </tr>
   </thead>
-  <tbody
-    role="rowgroup"
-    class="grid gap-4 md:grid-cols-2 lg:table-row-group lg:[&>tr:last-child>*]:border-b-0"
-  >
-    {projects.map((p, i) => (
-      <tr
-        role="row"
-        class:list={[
-          "flex flex-col gap-4 rounded-xl border p-5 lg:table-row",
-          i === 0 ? "border-primary/40 bg-secondary" : "bg-card",
-        ]}
-      >
-        <th
-          role="rowheader"
-          scope="row"
-          class="text-left align-top text-base font-semibold lg:border-b lg:p-4 lg:text-sm"
-        >
+  <tbody>
+    {projects.map((p) => (
+      <tr class="border-t">
+        <th scope="row" class="py-4 pr-4 align-top font-semibold">
           {p.name}
         </th>
-        {show.map((c) => {
-          const fact = p.facts[c]
-          const [Icon, tone] = fact.mark ? marks[fact.mark] : []
-          return (
-            <td
-              role="cell"
-              class="grid grid-cols-[6rem_1fr] gap-x-4 align-top lg:table-cell lg:border-b lg:p-4"
-            >
-              <span
-                class="text-xs leading-5 text-muted-foreground lg:hidden"
-                aria-hidden="true"
-              >
-                {columns[c]}
-              </span>
-              <div class="min-w-0">
-                <span class="flex gap-2 font-medium">
-                  {Icon && (
-                    <Icon
-                      className={`mt-0.5 size-4 shrink-0 ${tone}`}
-                      aria-hidden="true"
-                    />
-                  )}
-                  {fact.answer}
-                </span>
-                {fact.note && (
-                  <span class="mt-1 block leading-6 text-muted-foreground">
-                    {fact.note}
-                  </span>
-                )}
-                <SourceLinks sources={fact.sources} about={p.name} />
-              </div>
-            </td>
-          )
-        })}
+        {show.map((c) => (
+          <td class="p-4 align-top">
+            <Fact fact={p.facts[c]} about={p.name} />
+          </td>
+        ))}
       </tr>
     ))}
   </tbody>
