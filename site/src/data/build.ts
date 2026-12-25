@@ -37,7 +37,7 @@ export const routes: Route[] = [
     effort: 1,
     work: "Start a program and read its JSON. You write no protocol code.",
     limits: [
-      "You ship the program with your app. Build it for each system: no download is published, and the archives you build are not signed.",
+      "You ship the program with your app. Take the archive of each system from the releases. They are not signed.",
       "Not for a web page or an iOS app, which cannot start a program.",
       "Each command makes a new connection. To keep one open for many jobs, use the Rust library.",
     ],
@@ -132,7 +132,7 @@ export const routes: Route[] = [
 ]
 
 export const unpublished =
-  "Nothing is published on crates.io, npm, PyPI, Maven or as a Swift package. The npm package named peerdrop is another project. Take PeerDrop from its Git repository. The Rust API may still change, so pin the commit you tested."
+  "Nothing is published on crates.io, npm, PyPI, Maven or as a Swift package. The npm package named peerdrop is another project. Take the command from the GitHub releases, and the Rust library from the Git repository. The Rust API may still change, so pin the commit you tested."
 
 /** What a job that runs by itself must know. Folded on /build, in full in /build.md. */
 export const jobNotes: { title: string; body: string }[] = [
@@ -181,7 +181,7 @@ PeerDrop is an open protocol that sends files directly between two programs. It 
 Then look at this project, tell me which route fits and why, and wait for my answer before you write code.
 
 Rules:
-- No package is published. Do not install one named peerdrop from npm, PyPI or crates.io. Use ${repo} and pin a commit: \`${newestCommit}\` prints the newest.
+- No registry has a package. Do not install one named peerdrop from npm, PyPI or crates.io. The command comes from ${repo}/releases: pin its version. The library comes from ${repo}: pin a commit. \`${newestCommit}\` prints the newest.
 - A PeerDrop link is a password. Pass its file by name. Never print, log or commit what is in it.
 - Say a file was delivered only when the receiver confirms it was saved.
 - Finish with a real transfer to or from the peerdrop command. Compare the bytes, then tell me what you tested and what is still open.`

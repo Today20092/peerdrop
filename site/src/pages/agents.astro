@@ -3,6 +3,7 @@ import AgentPrompt from "@/components/site/agent-prompt.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
 import Terminal from "@/components/site/terminal.astro"
 import AgentFlow from "@/components/visuals/agent-flow.astro"
+import { install, usePrompt } from "@/data/site"
 import Page from "@/layouts/page.astro"
 
 const gets = [
@@ -54,6 +55,17 @@ const routes = [
   description="An agent can move files with the peerdrop command, or build PeerDrop into a new app from the documents. Every page on this site is also plain Markdown: add .md to its address."
   markdown="/agents.md"
 >
+  <section class="flex flex-col gap-4">
+    <SectionHeading title="Give this to your agent">
+      Paste it, with your job at the end. It installs the command and the skill
+      if they are missing.
+    </SectionHeading>
+    <pre
+      tabindex="0"
+      class="rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 whitespace-pre-wrap text-term-foreground"
+    ><code>{usePrompt}</code></pre>
+  </section>
+
   <section class="flex flex-col gap-6">
     <h2 class="sr-only">From command to next step</h2>
     <AgentFlow />
@@ -72,12 +84,18 @@ const routes = [
       </dl>
     </div>
     <Terminal
-      title="give the skill to your agent"
+      title="or set it up yourself"
       lines={[
+        [["dim", "# Install the command on Linux or macOS"]],
+        [["prompt", "$ "], install.unix],
+        [""],
+        [["dim", "# Add both skills to any agent"]],
+        [["prompt", "$ "], ["cmd", "npx skills"], " add Today20092/peerdrop"],
+        [""],
         [
           [
             "dim",
-            "# Put the skill that matches this version in the agent's skills",
+            "# Or put the skill that matches this version in the agent's skills",
           ],
         ],
         [

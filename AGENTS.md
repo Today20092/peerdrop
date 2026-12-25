@@ -14,29 +14,32 @@ An open protocol that sends files straight between two programs, with a Rust lib
 | Change what is stable, or promote an `x-` capability | `docs/versioning.md`, `docs/extensions.md` |
 | Change a command | `crates/peerdrop-cli/src/`, then the guide in `docs/commands.md` |
 | Change the website | `site/README.md`. Its /docs pages are the repository's own Markdown, so edit those files |
+| Find any other document, by purpose | `docs/README.md` |
+| Publish a release | `docs/versioning.md`, "Publish a release" |
 | Build and try the release archive, or the library from another project | `scripts/package.py`, `scripts/peerdrop-clean-room.sh` |
 | Check a change for slowdowns | `python scripts/perf.py`, explained in `docs/benchmarks/perf.md` |
 | Start or resume a performance and safety review | [Review prompt and test scope](docs/protocol/transfer-review-prompt.md) |
 | See what is built and what waits | `docs/roadmap.md` |
 | Try the command and its skill on agents | `docs/protocol/agent-trials.md` |
 | Have a fresh agent build a peer from the documents | `docs/protocol/agent-build-trial.md` |
+| Contribute a fix or finishable `repro-only` draft PR | `CONTRIBUTING.md`, `skills/contribute-peerdrop/SKILL.md` |
+| Map a change kind to its local proof command and CI gate | `docs/agents/VERIFICATION.md` |
+| Work in a worktree, branch, or PR (`ci-ok` gate) | `docs/branch-workflow.md` |
+| Run parallel agents or safely finish an external fork PR | `docs/agents/AUTOPILOT.md` |
+| Triage GitHub issues, external PRs, and labels | `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md` |
+| Look up canonical domain terms and ADR index | `GLOSSARY.md`, `docs/agents/domain.md` |
 
 ## The check
 
 ```sh
-python scripts/check.py
+git config core.hooksPath .githooks   # once per worktree: blocks leaked secrets and conflict markers
+python scripts/check.py --changed     # fast check on touched areas while iterating
+python scripts/check.py               # full check before opening or merging a PR; done when it prints PASSED
 ```
 
-It runs the format, the lints, the Python types (ty), every test and a live exchange, and takes minutes. Work with single tests, such as `cargo nextest run -p peerdrop-cli NAME`, and run it once at the end. Done when it prints `PASSED`.
+Work with single tests (such as `cargo nextest run -p peerdrop-cli NAME`) while iterating; see `docs/agents/VERIFICATION.md` for every change kind. For Python alone, run `uv run --project interop/python ruff format .`, `ruff check .`, and `ty check` (`ruff.toml` and `ty.toml` exclude `interop/clean-room`, which stays as its agent wrote it).
 
-For the Python alone, from the root: `uv run --project interop/python ruff format .`, then `ruff check .` and `ty check` the same way. `ruff.toml` and `ty.toml` leave out `interop/clean-room`, which stays as its agent wrote it.
-
-For transfer benchmarks and defensive reviews, use generated files, temporary
-PeerDrop homes and local test peers by default. Include the authorized
-devices and route in the [review brief](docs/protocol/transfer-review-prompt.md)
-when testing across machines. After an interruption, preserve the base
-revision, completed checks and remaining scope. Keep credentials, link
-contents and private addresses out of handoffs.
+Transfer benchmarks and reviews default to generated files, temporary `PEERDROP_HOME` directories, and local peers; see [transfer-review-prompt.md](docs/protocol/transfer-review-prompt.md) for cross-machine runs and interruption handoffs.
 
 ## What the code does not tell you
 

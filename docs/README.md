@@ -1,0 +1,56 @@
+# The documents of PeerDrop, by purpose
+
+Take the one that fits your job. The website shows the first three groups at [/docs](https://peerdrop-site.ayoub-abedrabbo.workers.dev/docs). Everything under "Evidence" and "Plans and records" is for people who work on PeerDrop: you need none of it to use or build with it.
+
+## Use the command
+
+- [Commands](commands.md): install it, send, fetch, receive, recover, and give it to an agent
+- [Connect to Waft](protocol/README.md): exchange files with the Waft app
+- [Report a bug](report-a-bug.md): without names or secrets
+
+## Build with it
+
+- [Use it from another language](bindings.md): WebAssembly, UniFFI or a C ABI around the Rust library
+- [Test your implementation](protocol/conformance.md): the verification kit, its checks and how to write an adapter
+- [Rules by role](protocol/conformance/rules-v2.md): what each kind of peer must do
+- [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
+
+To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SKILL.md). The [Rust library](../crates/peerdrop/README.md) has its own guide.
+
+## The protocol
+
+- [Version 2](protocol/peerdrop-v2.md): every rule on the wire. A draft
+- [Message schema of version 2](protocol/schema/peerdrop-v2.schema.json): every field, bound and code
+- [Version 1](protocol/peerdrop-v1.md): frozen. The Waft app speaks it
+- [Versions and releases](versioning.md): what may change, and how to publish
+- [Extensions](extensions.md): how an `x-` capability becomes part of PeerDrop
+- Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md)
+
+## Evidence
+
+Measurements and trials, each with its date, machine and limits.
+
+- Speed: [what saves bytes and time](benchmarks/transfer-performance.md), [time to first byte](benchmarks/ttfb.md), [time to pair](benchmarks/pair.md), [many small files](benchmarks/many.md), [very large lists](benchmarks/paging.md), [scheduling and rate limits](benchmarks/scheduling.md), [compression](benchmarks/compression.md), [content reuse](benchmarks/content-reuse.md), [QUIC flow control](benchmarks/windows.md)
+- Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
+- Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
+- Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)
+- Platforms: [Android](benchmarks/android.md), [browser](benchmarks/browser-direct.md), [`local_only` by system](protocol/local-only-platforms.md) and [its physical trials](protocol/local-only-trials/README.md)
+- Agents: [can one use the command?](protocol/agent-trials.md), [can one build a peer?](protocol/agent-build-trial.md)
+- Release: [what was verified for version 2](benchmarks/release-verification.md)
+
+## Plans and records
+
+- [Work map](roadmap.md): every ticket of version 2, and where it stands
+- [Goals of version 2](draft.md)
+- Research: [how independent apps exchange files](research.md), [volunteer relays](research-volunteer-relays.md)
+- Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [how to run the next one](protocol/transfer-review-prompt.md)
+
+## Work on PeerDrop
+
+For human contributors and coding agents opening fixes or `repro-only` draft PRs (start at [CONTRIBUTING.md](../CONTRIBUTING.md) and [AGENTS.md](../AGENTS.md)).
+
+- [Branch and Git workflow](branch-workflow.md): worktrees, Conventional Commits, `ci-ok` + `pr-title`, and merge policy
+- [Verification map](agents/VERIFICATION.md): exact local proof command and CI gate per change kind
+- [Autopilot and parallel agents](agents/AUTOPILOT.md): isolated homes/ports and safely finishing external fork PRs
+- [Issue tracker](agents/issue-tracker.md) and [triage labels](agents/triage-labels.md): GitHub conventions and PR triage
+- [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index
