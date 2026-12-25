@@ -424,8 +424,9 @@ mod tests {
             for command in shown {
                 let words = command.trim_end_matches(" &").split_whitespace();
                 if let Err(error) = Cli::command().try_get_matches_from(words) {
-                    let help = clap::error::ErrorKind::DisplayHelp;
-                    assert_eq!(error.kind(), help, "{file}: `{command}`: {error}");
+                    use clap::error::ErrorKind::{DisplayHelp, DisplayVersion};
+                    let shows = matches!(error.kind(), DisplayHelp | DisplayVersion);
+                    assert!(shows, "{file}: `{command}`: {error}");
                 }
             }
         }

@@ -201,7 +201,7 @@ Use "Report a vulnerability" in the GitHub Security tab: ${repo}/security/adviso
 
   agents: `# PeerDrop for agents
 
-An agent can move files with the \`peerdrop\` command, or build PeerDrop into a new app from the documents. Every page of this site is also Markdown: add \`.md\` to its address. Start at [/llms.txt](/llms.txt).
+An agent can move files with the \`peerdrop\` command, or build PeerDrop into a new app from the documents. Every page of this site is also Markdown: add \`.md\` to its address, or ask for the page with \`Accept: text/markdown\`. Start at [/llms.txt](/llms.txt).
 
 ## Install
 
