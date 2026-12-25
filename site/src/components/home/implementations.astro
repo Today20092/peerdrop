@@ -32,7 +32,7 @@ const peers = [
     name: "Web page",
     role: "WebAssembly, through a relay",
     result: "Chromium checks incomplete",
-    note: "Receives into the browser's own storage at about 6 MB/s. Firefox sampled.",
+    note: "Firefox sampled. Receives at about 6 MB/s through a relay on the same PC. Through n0's public relay, 64 MiB did not finish in 600 s, so run your own.",
     verdict: "partial" as const,
     href: "/docs/compatibility",
   },
@@ -57,7 +57,7 @@ const peers = [
     {peers.map((p) => {
       const [Icon, tone] = verdicts[p.verdict]
       return (
-        <li class="grid gap-x-8 gap-y-1 border-t py-5 md:grid-cols-[14rem_18rem_1fr] md:items-baseline">
+        <li class="grid gap-x-8 gap-y-1 border-t py-5 md:grid-cols-[14rem_1fr] md:items-baseline lg:grid-cols-[14rem_18rem_1fr]">
           <span class="flex flex-col">
             <a href={p.href} class="action-link text-base">
               {p.name} {p.href.startsWith("http") ? "↗" : "→"}
@@ -71,7 +71,9 @@ const peers = [
             />
             {p.result}
           </span>
-          <span class="leading-7 text-muted-foreground">{p.note}</span>
+          <span class="leading-7 text-muted-foreground md:col-start-2 lg:col-start-3">
+            {p.note}
+          </span>
         </li>
       )
     })}

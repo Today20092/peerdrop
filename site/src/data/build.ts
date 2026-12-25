@@ -1,7 +1,8 @@
 /**
  * The ways into an app, shown on /build, on the home page and in /build.md.
  * Sources: docs/bindings.md, docs/commands.md, crates/peerdrop/README.md,
- * interop/web/README.md and docs/benchmarks/android.md.
+ * interop/web/README.md, docs/benchmarks/android.md and
+ * docs/benchmarks/relay.md.
  */
 import { repo, repoTree, siteUrl } from "./site"
 
@@ -73,12 +74,14 @@ export const routes: Route[] = [
     work: "Build the WebAssembly yourself, then adapt the worker, the storage and the interface to your page.",
     limits: [
       "Every connection goes through a relay, which cannot read the files. A direct-only or local-only transfer is refused.",
+      "Speed depends on the relay. Through one on the same PC, a page received about 6 MB/s (15 December 2026). n0's public relay carried 0.12 MB/s between two native peers, and a page did not finish 64 MiB through it in 600 s (20 December 2026). Run your own relay.",
       "There is no npm package.",
       "Chromium has partial test reports and Firefox a sample. Nobody has tried Safari or a phone browser yet.",
     ],
     links: [
       { label: "Web page peer", href: `${repoTree}/interop/web` },
       { label: "Browser notes", href: "/docs/other-languages#browsers" },
+      { label: "Run a relay", href: "/docs/commands#run-a-relay-for-others" },
     ],
   },
   {
@@ -129,11 +132,42 @@ export const routes: Route[] = [
 ]
 
 export const unpublished =
-  "Nothing is published on crates.io, npm, PyPI, Maven or as a Swift package. Take PeerDrop from its Git repository. The Rust API may still change, so pin the commit you tested."
+  "Nothing is published on crates.io, npm, PyPI, Maven or as a Swift package. The npm package named peerdrop is another project. Take PeerDrop from its Git repository. The Rust API may still change, so pin the commit you tested."
 
-export const install = `cargo install --locked --git ${repo} --rev COMMIT peerdrop-cli`
+/** What a job that runs by itself must know. Folded on /build, in full in /build.md. */
+export const jobNotes: { title: string; body: string }[] = [
+  {
+    title: "The receiver must be running",
+    body: "`peerdrop serve` has to run when the sender runs. With the receiver off, one attempt took 96 s, so the loop in the examples can take about 10 minutes. `--timeout` sets a limit, but on the whole transfer too, so leave time for your files.",
+  },
+  {
+    title: "The link must outlive the job",
+    body: "A link lasts 24 hours unless you say otherwise, so a nightly job would fail on its second night. Choose a longer life, such as `--expires 30d`. When the job ends, run `peerdrop token list` and `peerdrop token revoke ID`.",
+  },
+  {
+    title: "One id for each delivery",
+    body: "For example `nightly-report-2026-12-25`. Use the same id again only to go on with that delivery.",
+  },
+  {
+    title: "After source_changed, check first",
+    body: "A file rewritten with the same bytes gives `source_changed` too, and sending it under a new id would make a second copy. Run `check` with the old id. If that delivery arrived, report it. Never send again without asking.",
+  },
+  {
+    title: "Show reason and message",
+    body: "`reason` is the fixed word for your code. `message` says the rest.",
+  },
+]
 
-export const rustDependency = `[dependencies]
+/** Prints the newest commit, to test and then pin. */
+const newestCommit = `git ls-remote ${repo} HEAD`
+
+export const install = `# COMMIT is the one you tested. This prints the newest:
+${newestCommit}
+cargo install --locked --git ${repo} --rev COMMIT peerdrop-cli`
+
+export const rustDependency = `# COMMIT is the one you tested. This prints the newest:
+# ${newestCommit}
+[dependencies]
 peerdrop = { git = "${repo}", rev = "COMMIT" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }`
 
@@ -142,12 +176,12 @@ export const agentPrompt = `Add PeerDrop file transfer to this project.
 PeerDrop is an open protocol that sends files directly between two programs. It is new, so do not work from memory. Read these first:
 1. ${siteUrl}/llms.txt (the index; its links start at ${siteUrl})
 2. ${siteUrl}/build.md (which route fits which app)
-3. ${siteUrl}/docs/implement.md (the skill; follow its steps)
+3. The page for your route: /docs/agent-skill.md for the command, /docs/rust.md for Rust, /docs/other-languages.md for web, mobile and C, /docs/implement.md for your own peer
 
 Then look at this project, tell me which route fits and why, and wait for my answer before you write code.
 
 Rules:
-- No package is published. Do not install one named peerdrop from npm, PyPI or crates.io. Use ${repo} and pin a commit.
+- No package is published. Do not install one named peerdrop from npm, PyPI or crates.io. Use ${repo} and pin a commit: \`${newestCommit}\` prints the newest.
 - A PeerDrop link is a password. Pass its file by name. Never print, log or commit what is in it.
 - Say a file was delivered only when the receiver confirms it was saved.
 - Finish with a real transfer to or from the peerdrop command. Compare the bytes, then tell me what you tested and what is still open.`

@@ -6,6 +6,7 @@ import {
   agentPrompt,
   effortLabel,
   install as pinnedInstall,
+  jobNotes,
   routes,
   rustDependency,
   unpublished,
@@ -57,8 +58,16 @@ const table = (rows: Row[]) =>
     ),
   ].join("\n")
 
+/** A site page's Markdown twin. Links that leave the site stay as they are. */
+const twin = (href: string) =>
+  href === "/"
+    ? "/index.md"
+    : href.startsWith("/")
+      ? href.replace(/(#|$)/, ".md$1")
+      : href
+
 const links = (sources: Source[]) =>
-  sources.map((s) => `[${s.label}](${s.href})`).join(", ")
+  sources.map((s) => `[${s.label}](${twin(s.href)})`).join(", ")
 
 const install =
   "cargo install --locked --git https://github.com/Today20092/peerdrop peerdrop-cli"
@@ -75,6 +84,11 @@ On the computer that receives:
 
 \`\`\`sh
 peerdrop serve
+\`\`\`
+
+It keeps running. In another terminal there, make a link:
+
+\`\`\`sh
 peerdrop token create --into ./inbox --expires 24h --link-file inbox.secret
 \`\`\`
 
@@ -100,12 +114,8 @@ const docsIndex = docGroups
 const fence = (lang: string, code: string) =>
   `\`\`\`${lang}\n${code.trim()}\n\`\`\``
 
-/** A site page's Markdown twin. Links that leave the site stay as they are. */
-const twin = (href: string) =>
-  href.startsWith("/") ? href.replace(/(#|$)/, ".md$1") : href
-
 const examples: Record<string, string> = {
-  command: `Install it, with the commit you tested in place of COMMIT:
+  command: `Install it:
 
 ${fence("sh", pinnedInstall)}
 
@@ -118,6 +128,10 @@ ${fence("js", sendJs)}
 Python, \`send.py\`:
 
 ${fence("python", sendPy)}
+
+For a job that runs by itself:
+
+${jobNotes.map((n) => `- **${n.title}.** ${n.body}`).join("\n")}
 
 To receive, keep \`peerdrop serve\` running and read its output line by line. Each line is one JSON event: \`ready\`, then \`received\` with \`"state":"arrived"\` and the \`saved\` paths. Allow a sender with \`peerdrop token create --into ./inbox --expires 24h --link-file inbox.secret\`. The link file is a password.`,
   rust: `${fence("toml", rustDependency)}
@@ -181,7 +195,7 @@ ${headline.map((m) => `- ${m.value}${m.unit ? ` ${m.unit}` : ""} ${m.label}. ${m
 
 ## More
 
-- [Why PeerDrop](/why.md), [Features](/features.md), [Performance](/performance.md), [Security](/security.md), [For agents](/agents.md), [Status](/status.md)
+- [Why PeerDrop](/why.md), [Compare with other projects](/compare.md), [Features](/features.md), [Performance](/performance.md), [Security](/security.md), [For agents](/agents.md), [Status](/status.md)
 `,
 
   build: `# Build with PeerDrop
@@ -209,12 +223,14 @@ ${routes
 
 ## Prompt for a coding agent
 
+If you were given this prompt already, skip this section.
+
 ${fence("text", agentPrompt)}
 `,
 
   why: `# Why PeerDrop
 
-Many free tools move files well, each in its own way. PeerDrop is an open protocol that any of them could share, so a file can go from an editor to a phone, or from a script to an agent, whatever each side runs.
+Many free tools move files well. PeerDrop is an open protocol that any of them could share, so a file can go from an editor to a phone, or from a script to an agent, whatever each side runs.
 
 ## The problem
 
@@ -240,7 +256,7 @@ PeerDrop came out of Waft, a file sharing app. Waft speaks version 1 today and m
 
   compare: `# Compare PeerDrop with other projects
 
-Good tools already move files, each in its own way. LocalSend and Magic Wormhole already let different programs share one protocol. PeerDrop brings that idea to transfers that work across networks, ask first and resume.
+Good tools already move files. LocalSend and Magic Wormhole already let different programs share one protocol. PeerDrop adds verified resume, links that allow only one thing, and a kit that checks your peer.
 
 Checked on ${checkedOn}, in each project's own documents and code. "Not stated" means we did not find it there. It does not mean no.
 
@@ -249,7 +265,7 @@ Checked on ${checkedOn}, in each project's own documents and code. "Not stated" 
 ${projects
   .map(
     (p) =>
-      `- **[${p.name}](${p.href})** (${kinds[p.kind].title.toLowerCase()}): choose it if ${p.choose} ${p.licence}. ${p.release}. Sources: ${links(p.releaseSources)}`
+      `- **[${p.name}](${twin(p.href)})** (${kinds[p.kind].title.toLowerCase()}): choose it if ${p.choose} ${p.licence}. ${p.release}. Sources: ${links(p.releaseSources)}`
   )
   .join("\n")}
 

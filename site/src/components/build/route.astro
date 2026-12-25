@@ -46,7 +46,7 @@ const arrow = (href: string) => (href.startsWith("http") ? "↗" : "→")
         href={route.links[0].href}
         class={cn(
           buttonVariants({ variant: "outline", size: "lg" }),
-          "h-11 w-fit px-4"
+          "h-auto min-h-11 w-fit px-4 py-2 whitespace-normal"
         )}
       >
         Start with: {route.links[0].label}

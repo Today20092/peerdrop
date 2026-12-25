@@ -35,9 +35,10 @@ const docs = (await getCollection("docs")).sort(
     <section class="flex flex-col gap-4">
       <h2 class="text-2xl font-semibold">2. Receive and send</h2>
       <p class="max-w-2xl leading-7 text-muted-foreground">
-        On the computer that receives, start the server and make a link that
-        allows sending into one folder for a day. The link file works like a
-        password: move it to the sender over a private channel.
+        On the computer that receives, start the server. It keeps running, so
+        open another terminal there and make a link that allows sending into one
+        folder for a day. The link file works like a password: move it to the
+        sender over a private channel.
       </p>
       <Terminal
         title="receiver, then sender"
@@ -46,12 +47,15 @@ const docs = (await getCollection("docs")).sort(
             ["prompt", "$ "],
             ["cmd", "peerdrop serve"],
           ],
+          [""],
+          [["dim", "# In another terminal on the same computer"]],
           [
             ["prompt", "$ "],
             ["cmd", "peerdrop token create"],
             " --into ./inbox --expires 24h --link-file inbox.secret",
           ],
           [""],
+          [["dim", "# On the sender"]],
           [
             ["prompt", "$ "],
             ["cmd", "peerdrop send"],

@@ -7,7 +7,13 @@ import RouteSection from "@/components/build/route.astro"
 import RouteList from "@/components/build/route-list.astro"
 import AgentPrompt from "@/components/site/agent-prompt.astro"
 import Terminal from "@/components/site/terminal.astro"
-import { install, routes, rustDependency, unpublished } from "@/data/build"
+import {
+  install,
+  jobNotes,
+  routes,
+  rustDependency,
+  unpublished,
+} from "@/data/build"
 import sendJs from "@/examples/send.mjs?raw"
 import sendPy from "@/examples/send.py?raw"
 import sendRs from "@/examples/send.rs?raw"
@@ -21,7 +27,7 @@ const examples = [
 const first: Record<string, ComponentProps<typeof Code>> = {
   command: {
     lang: "sh",
-    title: "install, with the commit you tested in place of COMMIT",
+    title: "install",
     code: install,
   },
   rust: { lang: "toml", title: "Cargo.toml", code: rustDependency },
@@ -88,13 +94,37 @@ const recovery = [
                 <Code lang={e.lang} title={e.file} code={e.code} />
               </details>
             ))}
+            <details class="fold">
+              <summary>Before you run it every night</summary>
+              <dl class="flex flex-col gap-4">
+                {jobNotes.map((n) => (
+                  <div>
+                    <dt class="font-semibold">{n.title}</dt>
+                    <dd class="leading-7 text-muted-foreground">
+                      {n.body
+                        .split("`")
+                        .map((part, i) =>
+                          i % 2 ? (
+                            <code class="font-mono text-sm text-foreground">
+                              {part}
+                            </code>
+                          ) : (
+                            part
+                          )
+                        )}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </details>
           </div>
           <div class="flex flex-col gap-3">
             <h3 class="text-lg font-semibold">Receive</h3>
             <p class="leading-7 text-muted-foreground">
-              Keep <code class="font-mono text-sm">serve</code> running and read
-              its output line by line. Each line is one JSON event. The link
-              file is a password: hand it over privately.
+              Keep <code class="font-mono text-sm">serve</code> running, also
+              while the sender runs, and read its output line by line. Each line
+              is one JSON event. The link file is a password: hand it over
+              privately.
             </p>
             <Terminal
               title="receiver"

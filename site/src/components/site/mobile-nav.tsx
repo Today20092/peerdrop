@@ -41,6 +41,7 @@ export function MobileNav({
           {[
             { label: "Home", href: "/" },
             ...items,
+            { label: "Compare", href: "/compare" },
             { label: "Security", href: "/security" },
           ].map((item) => (
             <a

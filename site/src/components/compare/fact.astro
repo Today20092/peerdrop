@@ -23,7 +23,18 @@ const mark = fact.mark && marks[fact.mark]
     {fact.answer}
   </span>
   {fact.note && (
-    <span class="mt-1 block leading-6 text-muted-foreground">{fact.note}</span>
+    <span class="mt-1 block leading-6 text-muted-foreground">
+      {/* An option such as --yes stays on one line. */}
+      {fact.note
+        .split(/(--\w+)/)
+        .map((part) =>
+          part.startsWith("--") ? (
+            <span class="whitespace-nowrap">{part}</span>
+          ) : (
+            part
+          )
+        )}
+    </span>
   )}
   <SourceLinks sources={fact.sources} about={about} />
 </div>

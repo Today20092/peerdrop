@@ -86,6 +86,10 @@ const localsendSpec = at(
   "localsend/protocol",
   "62bd3406ec80d62f2ed46269cdc06c4dcc391083"
 )
+const localsendWeb = at(
+  "localsend/web",
+  "8fd3e7f6522f2ddc7c4cb0d237bb995ed95313c0"
+)
 const croc = at("schollz/croc", "2008063ff181b552938c4529cc798b24e395de24")
 const wormhole = at(
   "magic-wormhole/magic-wormhole",
@@ -178,8 +182,14 @@ export const peerdrop: Project = {
     },
     reach: {
       answer: "Internet and local network",
-      note: "Direct, or through an iroh relay. You can demand direct or local only.",
-      sources: [spec("51-the-four-policies")],
+      note: "Direct, or through an iroh relay. By default the public servers of n0 help peers find each other. You can name your own, or demand direct or local only.",
+      sources: [
+        spec("51-the-four-policies"),
+        {
+          label: "Your own servers",
+          href: "/docs/commands#use-only-your-own-servers",
+        },
+      ],
     },
     identity: {
       answer: "A key each peer proves",
@@ -237,10 +247,11 @@ export const others: Project[] = [
         ],
       },
       browser: {
-        mark: "part",
-        answer: "Download page",
-        note: "The sender's device serves it over plain HTTP.",
+        mark: "yes",
+        answer: "An official web app",
+        note: "web.localsend.org, over WebRTC. The installed app can also serve a download page over plain HTTP.",
         sources: [
+          localsendWeb("README.md", "Web app"),
           localsendSpec(
             "README.md#5-reverse-file-transfer-http-aka-download-api",
             "Protocol §5"
@@ -249,8 +260,11 @@ export const others: Project[] = [
       },
       reach: {
         answer: "Local network",
-        note: "No outside server.",
-        sources: [localsend("README.md#about", "README")],
+        note: "The installed app needs no outside server. The web app uses a signalling server.",
+        sources: [
+          localsend("README.md#about", "README"),
+          localsendWeb("README.md#self-hosting", "Web app"),
+        ],
       },
       identity: {
         answer: "Certificate fingerprint",
@@ -590,8 +604,8 @@ export const others: Project[] = [
       },
       consent: {
         mark: "part",
-        answer: "The receiver starts it",
-        note: "It requests data by hash, so there is no offer to accept.",
+        answer: "Usually the receiver starts it",
+        note: "It requests data by hash, so there is no offer to accept. The protocol also has push requests, which the sender starts.",
         sources: [blobsProtocol],
       },
       recovery: {
