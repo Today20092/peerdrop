@@ -25,8 +25,8 @@ const longest = parseFloat(bars[0].value)
         Numbers with their sources
       </h2>
       <p class="text-lg leading-7 text-term-muted">
-        Most come from one PC. Measurements on real networks are open work, and
-        each figure links to how it was taken.
+        These come from one Windows PC. A full set of real-network measurements
+        is open work, and each figure links to how it was taken.
       </p>
     </div>
     <dl class="grid gap-px overflow-hidden rounded-xl border border-term-border bg-term-border sm:grid-cols-2 lg:grid-cols-4">
@@ -43,7 +43,9 @@ const longest = parseFloat(bars[0].value)
             )}
           </dd>
           <dd class="order-3 text-sm leading-6 text-term-muted">
-            {m.label === kept ? "A 1 KiB file, median of 30 trials." : m.detail}
+            {m.label === kept
+              ? "A 1 KiB file, median of 30 trials, 15 December 2026."
+              : m.detail}
           </dd>
           {m.label === kept && (
             <dd class="order-3 flex flex-col gap-1.5 font-mono text-xs">

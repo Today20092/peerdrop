@@ -20,6 +20,9 @@ import {
   FileSymlink,
   Recycle,
   Globe,
+  RadioTower,
+  Boxes,
+  Split,
   type LucideIcon,
 } from "lucide-react"
 
@@ -48,7 +51,10 @@ export const capabilityIcons: Record<string, LucideIcon> = {
   Previews: Image,
   "File modes and links": FileSymlink,
   "Reuse what was sent before": Recycle,
+  "Volunteer relays": RadioTower,
+  "Small files in batches": Boxes,
   "Direct from a browser": Globe,
+  "One large file over several streams": Split,
 }
 
 export const fallbackIcon: LucideIcon = ShieldCheck

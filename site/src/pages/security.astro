@@ -6,6 +6,7 @@ import {
   KeyRound,
   Minimize2,
   Network,
+  RadioTower,
   Recycle,
   ShieldAlertIcon,
   Ticket,
@@ -37,6 +38,11 @@ const unreviewed = [
     body: "Path checks, name conflicts and operating system quarantine are tested, not reviewed from outside.",
   },
   {
+    icon: RadioTower,
+    title: "The volunteer relay list",
+    body: "Relays sign their entries in a shared list. The signing and merging are tested in Rust and Python, not reviewed from outside. Joining the list and choosing from it are off by default.",
+  },
+  {
     icon: Network,
     title: "Local-only during network changes",
     body: "Staying on the local network while interfaces change is not yet verified on Linux and macOS. On macOS a few encrypted packets may leave by another route for about a tenth of a second.",
@@ -58,7 +64,7 @@ const exposed = [
   },
   {
     icon: Activity,
-    text: "A relay, and the relay of a web page, sees timing and volume, though not content.",
+    text: "A relay sees which device ids connect, from which IP addresses, when, and how many bytes. It never sees file names or content. A web page always uses a relay.",
   },
   {
     icon: Archive,

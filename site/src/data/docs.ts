@@ -96,6 +96,30 @@ export const docSources: DocSource[] = [
     description: "How an x- capability becomes part of PeerDrop.",
   },
   {
+    slug: "x-webrtc",
+    source: "docs/protocol/extensions/x-webrtc.md",
+    group: "Specification",
+    label: "Design: x-webrtc",
+    description:
+      "Draft design for direct WebRTC between a browser and a peer. Not built.",
+  },
+  {
+    slug: "x-striped",
+    source: "docs/protocol/extensions/x-striped.md",
+    group: "Specification",
+    label: "Design: x-striped",
+    description:
+      "Draft design for one large file over several streams. Not built.",
+  },
+  {
+    slug: "x-content-reuse",
+    source: "docs/protocol/extensions/x-content-reuse.md",
+    group: "Specification",
+    label: "Design: x-content-reuse",
+    description:
+      "Draft design for a hint that finds changed parts in one round trip. Not built.",
+  },
+  {
     slug: "agent-skill",
     source: "crates/peerdrop-cli/skill/SKILL.md",
     group: "Agents",
@@ -123,6 +147,37 @@ export const docSources: DocSource[] = [
     group: "Project",
     label: "Work map",
     description: "Every v2 ticket, what it blocks and where it stands.",
+  },
+  {
+    slug: "transfer-performance",
+    source: "docs/benchmarks/transfer-performance.md",
+    group: "Project",
+    label: "Save bytes and time",
+    description:
+      "Which transfer mode to choose, with direct LAN and loopback results.",
+  },
+  {
+    slug: "relay-speed",
+    source: "docs/benchmarks/relay.md",
+    group: "Project",
+    label: "Relay speed",
+    description:
+      "How fast home and public relays are, and what a volunteer can offer.",
+  },
+  {
+    slug: "recovery",
+    source: "docs/benchmarks/recovery.md",
+    group: "Project",
+    label: "Recovery",
+    description: "What an interrupted transfer sends and reads again.",
+  },
+  {
+    slug: "browser-limits",
+    source: "docs/benchmarks/browser-direct.md",
+    group: "Project",
+    label: "Browser limits",
+    description:
+      "Why a web page uses a relay, and where its receiving time goes.",
   },
   {
     slug: "security-policy",

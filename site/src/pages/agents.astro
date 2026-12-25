@@ -51,7 +51,7 @@ const routes = [
     icon: TerminalIcon,
     label: "Skill for the command",
     href: "/docs/agent-skill",
-    body: "Send, fetch, receive, resume and cancel from a shell.",
+    body: "Send, fetch, receive, resume, cancel and run a relay from a shell.",
   },
   {
     icon: Wrench,
@@ -152,7 +152,7 @@ const routes = [
     <SectionHeading title="What the trials showed">
       Each trial is written up with its prompts, runs and limits.
     </SectionHeading>
-    <div class="grid gap-6 md:grid-cols-2">
+    <div class="grid gap-6 lg:grid-cols-3">
       <a
         href="/docs/agent-trials"
         class="flex flex-col gap-3 rounded-xl border bg-card p-6 transition-colors hover:border-primary/50 sm:p-8"
@@ -175,7 +175,8 @@ const routes = [
           Neither the skill nor the program had to change.
         </span>
         <span class="text-sm text-muted-foreground">
-          Claude Opus 5.5, Windows, 14 December 2026
+          Claude Opus 5.5, Windows, 14 December 2026. One GPT-6.3 Astra agent
+          also finished all seven jobs on 18 December.
         </span>
       </a>
       <a
@@ -190,12 +191,33 @@ const routes = [
         </span>
         <span class="leading-7 text-muted-foreground">
           On the second attempt, a fresh agent wrote a Python peer in 33 minutes
-          that passed the minimal sender and receiver checks and exchanged files
-          both ways with the Rust and Python peers. Nothing in the messages or
-          the schema had to change.
+          that passed the minimal sender and receiver checks of that day and
+          exchanged files both ways with the Rust and Python peers. Nobody
+          maintains it, and it fails one check that was added later.
         </span>
         <span class="text-sm text-muted-foreground">
-          One model, one language, one system. 14 December 2026
+          Claude Opus 5.5, one language, one system. 14 December 2026
+        </span>
+      </a>
+      <a
+        href="/docs/agent-trials#relay-trial-2026-12-19-claude-fable-52"
+        class="flex flex-col gap-3 rounded-xl border bg-card p-6 transition-colors hover:border-primary/50 sm:p-8"
+      >
+        <span class="font-mono text-xs tracking-wider text-muted-foreground uppercase">
+          Running a relay
+        </span>
+        <span class="text-xl font-semibold">
+          A relay with the limits asked for
+        </span>
+        <span class="leading-7 text-muted-foreground">
+          The agent set the limits, installed the service and said truly that
+          nothing outside had checked the relay. It opened no secret. The
+          service could not start while the relay it had started by hand held
+          the port. The command now handles that, but the trial has not been run
+          again.
+        </span>
+        <span class="text-sm text-muted-foreground">
+          One run. Claude Fable 5.2, Linux, 19 December 2026
         </span>
       </a>
     </div>

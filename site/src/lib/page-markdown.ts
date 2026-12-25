@@ -12,7 +12,14 @@ import {
   stateLabel,
 } from "../data/capabilities"
 import { docGroups, docSources } from "../data/docs"
-import { latency, recovery, scale, throughput, type Row } from "../data/facts"
+import {
+  latency,
+  recovery,
+  relays,
+  scale,
+  throughput,
+  type Row,
+} from "../data/facts"
 import { repo, site } from "../data/site"
 import { asOf, blockers, groups } from "../data/status"
 
@@ -140,20 +147,24 @@ ${core.map((c) => `- **${c.name}** (\`${c.code}\`): ${c.summary} [Rule](/docs/sp
 
 ## Extensions and experiments
 
-Off until a person turns them on; none holds up version 2.0.
+The built ones are off until a person turns them on. "Design only" means a document with no code. None holds up version 2.0.
 
-${extensions.map((e) => `- **${e.name}**${e.code ? ` (\`${e.code}\`)` : ""}, ${stateLabel[e.state].toLowerCase()}: ${e.summary}`).join("\n")}
+${extensions.map((e) => `- **${e.name}**${e.code ? ` (\`${e.code}\`)` : ""}, ${stateLabel[e.state].toLowerCase()}: ${e.summary}${e.spec ? ` [Rule](/docs/spec.md#${e.spec})` : ""}${e.more ? ` [${e.more.label}](${e.more.href.replace(/(#|$)/, ".md$1")})` : ""}`).join("\n")}
 `,
 
   performance: `# Performance
 
-Every number comes from a benchmark in the repository. Most were taken on one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over loopback. Measurements on real LAN, WAN and relay paths are open work (#34) and block v2.0.
+Every number comes from a benchmark in the repository. Most were taken on one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over loopback. Others come from an older Linux PC, a phone, two computers on a LAN and hosted runners, so compare only rows from the same machine. All were taken before the speed changes of 24 December 2026, which no benchmark document covers yet. The full set of LAN, WAN, lossy and relay measurements is open work (#34) and blocks v2.0.
 
 ## Throughput
 
 ${table(throughput)}
 
-## Time to first byte
+## Relays
+
+${table(relays)}
+
+## Small files and approvals
 
 ${table(latency)}
 
@@ -178,13 +189,14 @@ ${guarantees.map((g) => `- **${g.title}.** ${g.body}`).join("\n")}
 
 - Spoken codes and pairing (SPAKE2, RFC 9382): off by default until an outside review.
 - Access tokens, and writing received files: tested and audited inside the project only.
+- The volunteer relay list: signing and merging tested, off by default.
 - Local-only during network changes: not verified on Linux and macOS.
 
 ## Exposed by design
 
 - A link with a token grants what it says to whoever holds it.
 - With compression on, packed sizes can leak; with content reuse on, a sender can infer an earlier file is present.
-- A relay sees timing and volume, not content.
+- A relay sees which device ids connect, from which IP addresses, when, and how many bytes. It never sees file names or content.
 - Archives are not signed.
 
 ## Report a vulnerability
@@ -215,8 +227,8 @@ peerdrop skill --into ~/.claude/skills
 - [Skill for the command](/docs/agent-skill.md)
 - [Skill to implement PeerDrop](/docs/implement.md)
 - [Message schema](${repo}/blob/main/docs/protocol/schema/peerdrop-v2.schema.json)
-- [Agent trials](/docs/agent-trials.md): 9 of 9 runs reached the right end; no agent read a secret.
-- [Agent build trial](/docs/agent-build-trial.md): a fresh agent built a passing Python peer from the documents.
+- [Agent trials](/docs/agent-trials.md): 9 of 9 runs reached the right end; no agent read a secret. One later run set up a relay.
+- [Agent build trial](/docs/agent-build-trial.md): a fresh agent built a Python peer from the documents. It passed the checks of that day and fails one that was added later.
 `,
 
   status: `# Status of PeerDrop v2

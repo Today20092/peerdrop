@@ -5,7 +5,14 @@ import BarChart from "@/components/visuals/bar-chart.astro"
 import MeasureTable from "@/components/site/measure-table.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { latency, recovery, scale, throughput, type Row } from "@/data/facts"
+import {
+  latency,
+  recovery,
+  relays,
+  scale,
+  throughput,
+  type Row,
+} from "@/data/facts"
 import { repoBlob } from "@/data/site"
 import Page from "@/layouts/page.astro"
 
@@ -32,6 +39,9 @@ const [loopbackRate] = nums(loopback.value, /([\d.]+) MB/)
 const [relayLow, relayHigh] = nums(relay.value, /([\d.]+) to ([\d.]+) MB/)
 const [webRate] = nums(web.value, /([\d.]+) MB/)
 
+const homeRelay = row(relays, "Home relay, default limits")
+const publicRelay = row(relays, "Public relay")
+
 const cold = row(latency, "First file, new connection")
 const warm = row(latency, "First file, kept connection")
 const approval = row(latency, "Approval by an app or agent")
@@ -54,30 +64,32 @@ const [damagedOther] = nums(damaged.note, /re-sends ([\d.]+) MiB/)
   title="Performance"
   eyebrow="Performance"
   heading="How fast it is, and how we know"
-  description="Every number here comes from a benchmark in the repository, with the machine and the conditions. Most were taken on one PC. Real-network measurements are still open work."
+  description="Every number here comes from a benchmark in the repository, with the machine and the conditions. Most were taken on one PC. A full set of real-network measurements is still open work."
   markdown="/performance.md"
 >
   <Alert>
     <InfoIcon />
-    <AlertTitle>Read these as one machine's results</AlertTitle>
+    <AlertTitle>Compare only rows from the same machine</AlertTitle>
     <AlertDescription>
       Most figures come from one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over
-      loopback. There is one direct test between two computers on a LAN and one
-      to a phone. Measurements on real LAN, WAN and relay paths are tracked in{" "}
+      loopback. Others come from an older Linux PC, a phone, two computers on a
+      LAN and hosted runners. All were taken before the speed changes of 24
+      December 2026, which no benchmark document covers yet. The full set of
+      LAN, WAN, lossy and relay measurements is tracked in{" "}
       <a
         href="https://github.com/Today20092/peerdrop/issues/34"
         class="font-medium text-primary hover:underline"
       >
         #34
       </a>
-      and block the v2.0 release.
+      and blocks the v2.0 release.
     </AlertDescription>
   </Alert>
 
   <section class="flex flex-col gap-8">
     <SectionHeading title="Throughput">
-      Direct paths are limited by the machine; relays and web pages by what sits
-      between.
+      On one PC, a direct path is the fastest, a relay adds a hop, and a web
+      page is limited by its own work.
     </SectionHeading>
     <BarChart
       title="Transfer rate, MB/s (longer is faster)"
@@ -91,14 +103,39 @@ const [damagedOther] = nums(damaged.note, /re-sends ([\d.]+) MiB/)
         },
         { label: web.label, value: webRate, text: web.value },
       ]}
-      conditions="Different setups: loopback is 32 MiB on one Windows 11 PC, the relay ran on the same PC, and the web page took 64 MiB into OPFS in Chromium. LAN results are times, so they are in the table only."
+      conditions="All on one Windows 11 PC, 15 December 2026: 32 MiB direct over loopback, 64 MiB through a relay on the same PC, and 64 MiB into OPFS in Chromium. Results between devices are times, so they are in the table only."
       sources={sources(loopback, relay, web)}
     />
     <MeasureTable rows={throughput} caption="Throughput" />
   </section>
 
   <section class="flex flex-col gap-8">
-    <SectionHeading title="Time to first byte">
+    <SectionHeading title="Relays">
+      Bytes go through a relay when two devices find no direct way, and always
+      for a web page. Anyone can run one with{" "}
+      <code class="font-mono text-base">peerdrop relay</code>.{" "}
+      <a
+        href="/docs/commands#run-a-relay-for-others"
+        class="font-medium text-primary hover:underline"
+      >
+        Run a relay
+      </a>
+    </SectionHeading>
+    <BarChart
+      title="Transfer rate through a relay, MB/s (longer is faster)"
+      bars={[homeRelay, publicRelay].map((r) => ({
+        label: r.label,
+        value: nums(r.value, /([\d.]+) MB/)[0],
+        text: r.value,
+      }))}
+      conditions="Both from one hosted Linux runner on 20 December 2026. The home relay carried 64 MiB and was held by its limit of 2 MiB/s a device. The public relay carried 8 MiB."
+      sources={sources(homeRelay, publicRelay)}
+    />
+    <MeasureTable rows={relays} caption="Relays" />
+  </section>
+
+  <section class="flex flex-col gap-8">
+    <SectionHeading title="Small files and approvals">
       A kept connection skips the handshake, which matters most for small files
       and for agents.
     </SectionHeading>
@@ -111,7 +148,7 @@ const [damagedOther] = nums(damaged.note, /re-sends ([\d.]+) MiB/)
           text: r.value,
           note: r.note.match(/p95.*ms/)?.[0],
         }))}
-        conditions="Median of 30 trials."
+        conditions="From the request to the receipt, median of 30 trials. Both peers on one Windows 11 PC, 15 December 2026."
         sources={sources(cold, warm)}
       />
       <BarChart
@@ -129,11 +166,11 @@ const [damagedOther] = nums(damaged.note, /re-sends ([\d.]+) MiB/)
             text: approval.value,
           },
         ]}
-        conditions="From asked to receiving, median."
+        conditions="From asked to receiving, median of 20. One Windows PC, 18 December 2026."
         sources={sources(approval)}
       />
     </div>
-    <MeasureTable rows={latency} caption="Time to first byte" />
+    <MeasureTable rows={latency} caption="Small files and approvals" />
   </section>
 
   <section class="flex flex-col gap-8">
@@ -145,7 +182,7 @@ const [damagedOther] = nums(damaged.note, /re-sends ([\d.]+) MiB/)
           { label: "25,000 items", value: smallTime, text: `${smallTime} s` },
           { label: "250,000 items", value: largeTime, text: `${largeTime} s` },
         ]}
-        conditions="Unoptimised Windows build, other work running on the computer."
+        conditions="Unoptimised Windows build, other work running on the computer, 14 December 2026."
         sources={sources(small, large)}
       />
       <BarChart
@@ -181,7 +218,7 @@ const [damagedOther] = nums(damaged.note, /re-sends ([\d.]+) MiB/)
           },
           { label: "With resume", value: cleanBytes, text: `${cleanBytes} B` },
         ]}
-        conditions="100 MiB file, both peers killed. Shorter is better."
+        conditions="100 MiB file, both peers killed, one Windows PC, December 2026. Shorter is better."
         sources={sources(clean)}
       />
       <BarChart
@@ -199,7 +236,7 @@ const [damagedOther] = nums(damaged.note, /re-sends ([\d.]+) MiB/)
             text: `${damagedKiB} KiB`,
           },
         ]}
-        conditions="100 MiB file, both peers killed. Shorter is better."
+        conditions="100 MiB file, both peers killed, one Windows PC, December 2026. Shorter is better."
         sources={sources(damaged)}
       />
     </div>
