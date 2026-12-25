@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use crate::home::{Home, POLL, now_ms};
 use crate::links::{read_code, read_link, write_link};
 use crate::network::Network;
-use crate::reply::{Exit, Reply, Result};
+use crate::reply::{Exit, Reply, Result, wire_name};
 use crate::serve::{CODE, already_serving, question, say};
 use crate::transfer::{CONNECT, Protocol, WRONG_CODE, find_code, profile};
 
@@ -242,8 +242,8 @@ impl Host for Opener {
         Box::pin(async move {
             let ask = |asked| drop(tell.send(("asked", asked)));
             let said = question(&home, &new_id(), asked, ask).await;
-            if said.is_err() {
-                let _ = tell.send(("ended", nobody_agreed()));
+            if let Err(reason) = said {
+                let _ = tell.send(("ended", nobody_agreed(reason)));
             }
             said.map(|()| (ours, how))
         })
@@ -287,21 +287,27 @@ async fn join(home: &Home, code: &str, to: Option<&str>, how: How) -> Result<Rep
         "replaces": replaces.as_ref().map(describe),
     });
     let ask = |asked: Reply| say("asked", &asked);
-    let ended = if question(home, &new_id(), asked, ask).await.is_ok() {
-        let ours = profile(&how.name);
-        let confirmed = pairing.confirm(&state, &ours, pair_as).await;
-        confirmed.map_or_else(Reply::from, |peer| paired(&peer))
-    } else {
-        pairing.decline().await;
-        nobody_agreed()
+    let ended = match question(home, &new_id(), asked, ask).await {
+        Ok(()) => {
+            let ours = profile(&how.name);
+            let confirmed = pairing.confirm(&state, &ours, pair_as).await;
+            confirmed.map_or_else(Reply::from, |peer| paired(&peer))
+        }
+        Err(reason) => {
+            // Only a person's no is said. Otherwise the connection just ends.
+            if reason == DeclineReason::UserDeclined {
+                pairing.decline().await;
+            }
+            nobody_agreed(reason)
+        }
     };
     let _ = tokio::time::timeout(Duration::from_secs(3), node.close()).await;
     Ok(ended)
 }
 
-fn nobody_agreed() -> Reply {
+fn nobody_agreed(reason: DeclineReason) -> Reply {
     let message = "nobody here said yes, so nothing was paired";
-    Reply::fail(Exit::Declined, "user_declined", message)
+    Reply::fail(Exit::Declined, wire_name(reason), message)
 }
 
 fn paired(peer: &PairedPeer) -> Reply {

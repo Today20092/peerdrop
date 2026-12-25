@@ -35,8 +35,11 @@ pub(crate) const TURN: Duration = Duration::from_secs(40);
 const LOCAL_PATH: Duration = Duration::from_secs(6);
 /// The most messages on one control stream outside a transfer.
 const MESSAGES: usize = 64;
-/// A person's time to answer an offer (§3.1).
-pub(crate) const PROMPT: Duration = Duration::from_secs(5 * 60);
+/// A person's time to answer, unless [`Host::answer_within`] says another.
+const PROMPT: Duration = Duration::from_secs(10 * 60);
+/// How long the other side waits for that answer: longer, so that it hears
+/// `no_answer` before its own time is over (v2 §3.4).
+pub(crate) const ANSWER: Duration = Duration::from_secs(11 * 60);
 
 /// An offer that arrived, checked and with its token proved.
 #[derive(Debug, Clone)]
@@ -175,6 +178,14 @@ pub trait Host: Send + Sync + 'static {
     /// Answers an offer. Dropped when the sender gives up meanwhile. A token
     /// whose policy is `Ask` still needs a person's yes.
     fn incoming(&self, offer: Incoming) -> BoxFuture<Result<Accepted, DeclineReason>>;
+
+    /// How long a person has to answer [`incoming`](Self::incoming),
+    /// [`share`](Self::share) or [`pair`](Self::pair), 10 minutes by default.
+    /// After that the question is dropped, and the other peer hears
+    /// [`DeclineReason::NoAnswer`]. It may give up sooner by its own clock.
+    fn answer_within(&self) -> Duration {
+        PROMPT
+    }
 
     /// The experiments of v2 §11.4 that this peer applies to what it receives:
     /// [`v2::capability::X_EXEC_MODE`], [`v2::capability::X_SYMLINK`]. Only a
@@ -719,7 +730,7 @@ impl Serving<'_> {
     async fn decline(&mut self, id: Option<String>, reason: DeclineReason) -> Result<(), Error> {
         let decline = Message::Decline {
             transfer_id: id,
-            reason,
+            reason: reason.over_v1(),
         };
         self.control.say(&decline).await
     }
@@ -965,6 +976,7 @@ impl Serving<'_> {
         ways: v2::serve::Ways<'_>,
     ) -> Asked<T> {
         let state = self.host.state().clone();
+        let patience = self.host.answer_within();
         tokio::select! {
             biased;
             reason = ways.over(&state) => Asked::No(reason),
@@ -975,7 +987,7 @@ impl Serving<'_> {
             // A cancel, or anything else that does not belong here.
             _ = self.control.hear(MAX_CONTROL_MESSAGE) => Asked::Withdrawn,
             _ = self.conn.closed() => Asked::Withdrawn,
-            () = n0_future::time::sleep(PROMPT) => Asked::No(DeclineReason::UserDeclined),
+            () = n0_future::time::sleep(patience) => Asked::No(DeclineReason::NoAnswer),
         }
     }
 
@@ -1071,7 +1083,7 @@ impl Serving<'_> {
                 sources: send::sources(outgoing),
                 resume,
                 retry,
-                answer_within: PROMPT,
+                answer_within: ANSWER,
                 max_rate: None,
                 cancel: canceller.token(),
                 events: events.clone(),

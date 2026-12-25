@@ -112,7 +112,7 @@ class Fetching:
             offer=self._ask(conn, control, negotiated, initiator, transfer),
             cancelled=self.peer.stopped(asking.paired),
             wished=wishes.until(lambda: wishes.halt() == "cancel"),
-            timeout=asyncio.sleep(frames.ANSWER),
+            timeout=asyncio.sleep(frames.WAIT),
         )
         if who in ("cancelled", "wished"):
             # The end of the stream says it: no `cancel` could name a transfer yet (§6.9).

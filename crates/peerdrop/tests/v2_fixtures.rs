@@ -176,6 +176,7 @@ fn later_codes_read_as_their_fallback() {
     assert_eq!(reason("later"), DeclineReason::Internal);
     assert_eq!(reason("route_policy"), DeclineReason::RoutePolicy);
     assert_eq!(reason("manifest_invalid"), DeclineReason::ManifestInvalid);
+    assert_eq!(reason("no_answer"), DeclineReason::NoAnswer);
 }
 
 /// serde would also read a message, or an item, from a list of its fields.

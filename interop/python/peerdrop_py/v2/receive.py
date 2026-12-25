@@ -511,9 +511,12 @@ class Serving:
             answer=self.ask(shown) if self.ask else asyncio.sleep(0, True),
             never=self._refuse_streams(),
             stopped=stop.wait(),
+            late=asyncio.sleep(frames.ANSWER),
         )
         if who == "cancelled":
             return None  # dropped, and not answered (§6.7, rule 4)
+        if who == "late":
+            return "no_answer"
         if who == "unpaired":
             return "unauthorized"
         if who == "stopped" and token and not peer.store.read("tokens", token):

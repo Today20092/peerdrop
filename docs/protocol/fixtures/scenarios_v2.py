@@ -287,7 +287,7 @@ initiator("a_receiver_stops_a_stream", "§7.6", start(send=["big"]), offered("bi
 initiator("a_file_that_changed_is_cut_short", "§7.6", start(), offered(), {"change": {"a.txt": {"text": "hello again"}}}, yes(), get(short=True), told("failed", reason="not_received"), DONE, report("failed:not_received"))
 initiator("no_word_after_the_last_byte", "§6.8", start(), offered(), yes(), get(), hang_up(), report("unconfirmed"))
 initiator("no_answer_to_the_offer", "§6.8", start(), offered(), hang_up(), NO)
-for reason, means in [("user_declined", "user_declined"), ("manifest_invalid", "manifest_invalid"), ("gremlins", "internal")]:
+for reason, means in [("user_declined", "user_declined"), ("no_answer", "no_answer"), ("manifest_invalid", "manifest_invalid"), ("gremlins", "internal")]:
     initiator(f"a_decline_{reason}", "§6.4", start(), offered(), say("decline", transfer_id="$t", reason=reason), DONE, report("not_delivered", declined=means))
 initiator("a_declined_hello", "§4.1", start(say("decline", reason="busy")), DONE, report("not_delivered", declined="busy"))
 initiator("a_receiver_that_allows_only_private_relays", "§5.2", start(hello(policy="private_only")), offered(), yes(), get(), told("saved"), DONE, report("saved"))

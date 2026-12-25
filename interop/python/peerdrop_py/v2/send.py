@@ -457,7 +457,7 @@ class Sending:
     async def _no_answer(self):
         """Returns when the receiver's time is over. What it has already may take it longer to hash
         than a person gets: that has a clock of its own (§3.4)."""
-        until, last = time.monotonic() + frames.ANSWER, 0
+        until, last = time.monotonic() + frames.WAIT, 0
         while time.monotonic() < until:
             await asyncio.sleep(1)
             if self.told.total != last:

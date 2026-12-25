@@ -96,7 +96,7 @@ def check_accept(message: dict, offer: dict):
 
 decline = fields({
     "type": _str, "transfer_id?": valid_id,
-    "reason": code(DECLINES | {"manifest_invalid", "route_policy"}, "internal"),
+    "reason": code(DECLINES | {"manifest_invalid", "route_policy", "no_answer"}, "internal"),
 })  # fmt: skip
 
 # --- progress, pause and cancel (§6.6, §6.7) ---

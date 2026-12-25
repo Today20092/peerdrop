@@ -524,6 +524,7 @@
       "levels": {"minimal-sender": "mandatory", "minimal-receiver": "inapplicable", "full-peer": "mandatory", "browser-peer": "mandatory", "agent-cli": "mandatory"},
       "checks": [
         "scenario.a_decline_user_declined",
+        "scenario.a_decline_no_answer",
         "scenario.a_decline_manifest_invalid",
         "scenario.a_decline_gremlins"
       ]

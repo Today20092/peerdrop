@@ -11,7 +11,7 @@ use crate::control::{Cancel, Canceller, Error, Events, follow, unless};
 use crate::counted::counted_source;
 use crate::delivery::{Key, Reservation, Side};
 use crate::send::{Outgoing, sources};
-use crate::serve::{PROMPT, TURN};
+use crate::serve::{ANSWER, TURN};
 use crate::token::{Operation, new_id};
 use crate::wire::{self, DeclineReason};
 
@@ -142,7 +142,7 @@ impl Serving<'_> {
             routes,
             ours: self.route,
             retry,
-            answer_within: PROMPT,
+            answer_within: ANSWER,
             max_rate: None,
             cancel: canceller.token(),
             events: events.clone(),

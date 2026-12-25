@@ -20,7 +20,7 @@ use super::{
 };
 use crate::control::Error;
 use crate::link::{Link, Mode};
-use crate::serve::{Host, PROMPT, Questions};
+use crate::serve::{ANSWER, Host, Questions};
 use crate::state::State;
 use crate::token::{Operation, Secret};
 use crate::wire::{DeclineReason, Profile};
@@ -279,7 +279,7 @@ fn decline(reason: DeclineReason) -> Message {
 
 /// The other side's `x-pair`, once its person decided, or why there is none.
 async fn hear(control: &mut Control) -> Result<Result<Pair, DeclineReason>, Error> {
-    let heard = n0_future::time::timeout(PROMPT, control.hear_short());
+    let heard = n0_future::time::timeout(ANSWER, control.hear_short());
     match heard.await.map_err(|_| Error::Timeout)?? {
         Message::Pair(theirs) => Ok(Ok(theirs)),
         Message::Decline(d) if d.transfer_id.is_none() => Ok(Err(d.reason)),
@@ -348,6 +348,7 @@ pub(super) async fn answer(
             Ok(_) => return Err(Error::Unexpected),
         },
         said = asking => said,
+        () = n0_future::time::sleep(host.answer_within()) => Err(DeclineReason::NoAnswer),
     };
     let (profile, how) = match said {
         Ok(yes) => yes,

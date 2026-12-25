@@ -264,14 +264,28 @@ pub enum DeclineReason {
     TooLarge,
     StorageFull,
     Unsupported,
-    /// Only v2 has this and the next: v1 reads them as `Internal`.
+    /// Only v2 has this and the next two: v1 reads them as `Internal`.
     #[serde(skip_deserializing)]
     ManifestInvalid,
     #[serde(skip_deserializing)]
     RoutePolicy,
+    /// The time to answer is over, and no person said yes or no. Only v2 has
+    /// it: over v1 a peer says and hears [`UserDeclined`](Self::UserDeclined).
+    #[serde(skip_deserializing)]
+    NoAnswer,
     /// Also what a reason this version does not know reads as.
     #[serde(other)]
     Internal,
+}
+
+impl DeclineReason {
+    /// v1 is frozen, and has no word for `no_answer`.
+    pub(crate) fn over_v1(self) -> Self {
+        match self {
+            Self::NoAnswer => Self::UserDeclined,
+            reason => reason,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

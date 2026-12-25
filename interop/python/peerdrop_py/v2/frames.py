@@ -15,7 +15,8 @@ DONE, PROTOCOL_ERROR = 0, 1
 
 # Deadlines in seconds (§3.4)
 FIRST_MESSAGE = 30
-ANSWER = 300
+ANSWER = 600  # for this side's person
+WAIT = ANSWER + 60  # for the other side's person: longer, so that `no_answer` still arrives
 DATA = 60
 HASHING = 300  # for the other side to hash bytes that are there already
 NO_CHANGE = 600

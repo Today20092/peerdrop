@@ -96,6 +96,8 @@ struct Person {
     answers: Mutex<HashMap<String, Answer>>,
     requests: Mutex<Vec<PairRequest>>,
     paired: Mutex<Vec<PairedPeer>>,
+    /// How long it has to answer.
+    answer_within: Mutex<Duration>,
     /// What it says to the next offers: `yes`, `no` or `waits`.
     to_offers: Mutex<String>,
     asked: Mutex<Vec<Incoming>>,
@@ -139,6 +141,10 @@ impl Host for Person {
                 _ => std::future::pending().await,
             }
         })
+    }
+
+    fn answer_within(&self) -> Duration {
+        *self.answer_within.lock().unwrap()
     }
 
     fn connected(&self, session: v2::Persistent) {
@@ -237,6 +243,7 @@ impl Device {
             answers: Mutex::default(),
             requests: Mutex::default(),
             paired: Mutex::default(),
+            answer_within: Mutex::new(MINUTE),
             to_offers: Mutex::default(),
             asked: Mutex::default(),
             sessions: Mutex::default(),
@@ -725,6 +732,20 @@ async fn strangers_open_only_so_many_pairing_questions() {
     };
     assert!(matches!(refused, Err(Error::Declined(DeclineReason::Busy))));
     assert_eq!(asked(), 8);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pairing_that_nobody_answers_was_not_declined() {
+    let (guest, host) = (Device::new("guest").await, Device::new("host").await);
+    *host.person.answer_within.lock().unwrap() = Duration::from_millis(200);
+    let waits = Answer {
+        says: "waits".into(),
+        ..Answer::default()
+    };
+    let ended = pair_as(&guest, &host, waits).await;
+    let late = matches!(ended, Err(Error::Declined(DeclineReason::NoAnswer)));
+    assert!(late, "{ended:?}");
+    assert!(guest.trusts().is_empty() && host.trusts().is_empty());
 }
 
 /// A peer that is paired and holds a token: each lets it in, and each ends, by

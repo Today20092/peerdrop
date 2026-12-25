@@ -55,6 +55,7 @@ Every transfer has an `id`. Continue with that ID to avoid a second copy. `check
 | `source_changed`, `delivery_gone`, `delivery_conflict` | The content is another one now. Start a new transfer, and say so to the user |
 | `token_invalid`, `token_expired`, `token_used_up` | The permission is over. Ask its owner for a new link, then start a new transfer with it; trying again cannot help |
 | `user_declined` | A person said no. Stop and report it |
+| `no_answer` | Nobody answered in time, and nobody said no. Tell the user. Use `peerdrop retry ID` only when they say that the person is there now |
 | `cancelled` | Somebody stopped it for good. With `state` `partial` the other items arrived. Report it |
 | `key_changed` | The device has another identity than when it was paired: it may be somebody else. Tell the user, and name the device: `pair open` gives it in `device`, `pair join` in `message`. Only if the user says it is the same one, pair again with `--replace DEVICE` |
 | `unauthorized` | That device takes nothing from you without a link. Without a token, this also comes after a change of network |

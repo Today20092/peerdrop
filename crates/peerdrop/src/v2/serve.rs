@@ -25,7 +25,7 @@ use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, un
 use crate::counted::Counted;
 use crate::delivery::{Key, Record, Reservation, Side};
 use crate::receive::{Destination, ReceiveReport, Received};
-use crate::serve::{Accepted, Host, Incoming, PROMPT, Slot, TURN, find_local_path, revoked};
+use crate::serve::{Accepted, Host, Incoming, Slot, TURN, find_local_path, revoked};
 use crate::state::State;
 use crate::token::{Operation, Token};
 use crate::wire::{self, DeclineReason, ItemResult, Status};
@@ -1065,7 +1065,7 @@ impl Serving<'_> {
         let state = self.host.state().clone();
         let over = ways.over(&state);
         tokio::pin!(over);
-        let patience = n0_future::time::sleep(PROMPT);
+        let patience = n0_future::time::sleep(self.host.answer_within());
         tokio::pin!(patience);
         loop {
             tokio::select! {
@@ -1094,7 +1094,7 @@ impl Serving<'_> {
                     Ok(yes) => Asked::Yes(yes),
                     Err(reason) => Asked::No(reason),
                 }),
-                () = &mut patience => return Ok(Asked::No(DeclineReason::UserDeclined)),
+                () = &mut patience => return Ok(Asked::No(DeclineReason::NoAnswer)),
             }
         }
     }

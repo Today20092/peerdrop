@@ -76,8 +76,8 @@ pub struct Trying {
     /// kept, and `retry` goes on from there
     #[arg(long, value_parser = crate::duration, default_value = "1h", value_name = "TIME")]
     pub timeout: Duration,
-    /// How long the other person has to answer
-    #[arg(long, value_parser = crate::duration, default_value = "5m", value_name = "TIME")]
+    /// How long to wait for the other person to answer
+    #[arg(long, value_parser = crate::duration, default_value = "11m", value_name = "TIME")]
     pub answer_timeout: Duration,
     /// How often to connect again when the connection breaks
     #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..=20))]

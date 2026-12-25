@@ -143,7 +143,7 @@ pub const REASONS: [(&str, &str); 38] = [
 ];
 
 /// What a peer can say when it declines, by its name in the protocol.
-pub const DECLINES: [(&str, DeclineReason); 13] = [
+pub const DECLINES: [(&str, DeclineReason); 14] = [
     ("user_declined", DeclineReason::UserDeclined),
     ("unauthorized", DeclineReason::Unauthorized),
     ("token_invalid", DeclineReason::TokenInvalid),
@@ -156,6 +156,7 @@ pub const DECLINES: [(&str, DeclineReason); 13] = [
     ("unsupported", DeclineReason::Unsupported),
     ("manifest_invalid", DeclineReason::ManifestInvalid),
     ("route_policy", DeclineReason::RoutePolicy),
+    ("no_answer", DeclineReason::NoAnswer),
     ("internal", DeclineReason::Internal),
 ];
 
@@ -352,6 +353,10 @@ pub fn wire_name(value: impl serde::Serialize) -> String {
 pub fn declined(reason: DeclineReason) -> Reply {
     let (exit, message) = match reason {
         DeclineReason::UserDeclined => (Exit::Declined, "the other person said no"),
+        DeclineReason::NoAnswer => (
+            Exit::Declined,
+            "nobody answered in time; nobody said no either",
+        ),
         DeclineReason::Unauthorized => (Exit::Declined, "that peer takes nothing without a token"),
         DeclineReason::TokenInvalid => (
             Exit::Declined,
