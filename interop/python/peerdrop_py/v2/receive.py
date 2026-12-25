@@ -737,7 +737,8 @@ class Serving:
                 if stop.ids is None:
                     break
                 await halt(stop)
-            if who == "done" and (batches := [t for t in jobs.get(None, ()) if not t.done()]):
+            # Also one that is over: only its result tells that it broke the protocol.
+            if who == "done" and (batches := jobs.get(None)):
                 done_batches, _ = await asyncio.wait(batches, timeout=0.5)
                 for task in done_batches:
                     task.result()
