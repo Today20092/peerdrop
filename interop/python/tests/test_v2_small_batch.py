@@ -12,7 +12,7 @@ import time
 import pytest
 from blake3 import blake3
 from peerdrop_py.rules import Malformed
-from peerdrop_py.v2 import batch, capability, frames, hello, send
+from peerdrop_py.v2 import batch, capability, frames, hello, pause, receive, send
 from peerdrop_py.v2.data import Header, read_header
 from peerdrop_py.v2.negotiated import Negotiated
 from peerdrop_py.v2.session import Control
@@ -199,8 +199,21 @@ async def _raw_session(d, caps: list[str]):
     return conn, control
 
 
-def test_live_batch_hash_mismatch_truncated_duplicate_foreign_oversized_and_unnegotiated(tmp_path):
-    """Exercises real wire batches against `receive.py` for every error path in §11.9."""
+async def _complete(control):
+    """The results. `progress` may come before them at any time (§6.6)."""
+    async with asyncio.timeout(10):
+        while (message := await control.hear(frames.FIRST_MESSAGE))["type"] == "progress":
+            pass
+    assert message["type"] == "complete"
+    return message
+
+
+@pytest.mark.parametrize("every", [pause.EVERY, 0])
+def test_live_batch_hash_mismatch_truncated_duplicate_foreign_oversized_and_unnegotiated(tmp_path, monkeypatch, every):
+    """Exercises real wire batches against `receive.py` for every error path in §11.9. With 0 the
+    receiver is always busy telling its progress, as on a slow PC."""
+    monkeypatch.setattr(pause, "EVERY", every)
+    monkeypatch.setattr(receive, "EVERY", every)
 
     async def go():
         async with Devices(tmp_path) as d:
@@ -226,8 +239,7 @@ def test_live_batch_hash_mismatch_truncated_duplicate_foreign_oversized_and_unne
                 )
                 await uni.write_all(payload)
                 await uni.finish()
-                comp = await control.hear(frames.FIRST_MESSAGE)
-                assert comp["type"] == "complete"
+                comp = await _complete(control)
                 by_id = {i["id"]: i for i in comp["items"]}
                 assert by_id["1"]["status"] == "saved"
                 assert by_id["2"] == {"id": "2", "status": "failed", "reason": "hash_mismatch"}
@@ -259,7 +271,7 @@ def test_live_batch_hash_mismatch_truncated_duplicate_foreign_oversized_and_unne
                 )
                 await uni.write_all(payload)
                 await uni.finish()
-                comp = await control.hear(frames.FIRST_MESSAGE)
+                comp = await _complete(control)
                 by_id = {i["id"]: i for i in comp["items"]}
                 assert by_id["1"]["status"] == "saved"
                 assert by_id["2"] == {"id": "2", "status": "failed", "reason": "not_received"}
@@ -302,7 +314,7 @@ def test_live_batch_hash_mismatch_truncated_duplicate_foreign_oversized_and_unne
                         Header(f"t-{label}", "2", 0, 5, mode=0).encode() + b"world" + blake3(b"world").digest()
                     )
                     await uni2.finish()
-                    comp = await control.hear(frames.FIRST_MESSAGE)
+                    comp = await _complete(control)
                     by_id = {i["id"]: i for i in comp["items"]}
                     assert by_id["1"]["status"] == "saved"
                     assert by_id["2"]["status"] == "saved"
@@ -329,7 +341,7 @@ def test_live_batch_hash_mismatch_truncated_duplicate_foreign_oversized_and_unne
                     await uni.finish()
                 except Exception:
                     pass
-                comp = await control.hear(frames.FIRST_MESSAGE)
+                comp = await _complete(control)
                 assert comp["items"] == [{"id": "1", "status": "failed", "reason": "not_received"}]
             finally:
                 control.drop()
@@ -475,10 +487,7 @@ def test_live_batch_100_files_one_stopped_in_flight_saves_99_without_stall(tmp_p
                 await uni.write_all(bytes(payload))
                 await uni.finish()
 
-                async with asyncio.timeout(10):
-                    while (comp := await control.hear(frames.FIRST_MESSAGE))["type"] == "progress":
-                        pass
-                assert comp["type"] == "complete"
+                comp = await _complete(control)
                 by_id = {i["id"]: i for i in comp["items"]}
                 want_stopped = "paused" if stop_kind == "pause" else "cancelled"
                 for i in range(100):
@@ -709,10 +718,7 @@ def test_live_batch_truncated_item_cancelled_by_name_survives_whole_pause(tmp_pa
                 except Exception:
                     pass
 
-                async with asyncio.timeout(5):
-                    while (comp := await control.hear(frames.FIRST_MESSAGE))["type"] == "progress":
-                        pass
-                assert comp["type"] == "complete"
+                comp = await _complete(control)
                 by_id = {i["id"]: i for i in comp["items"]}
                 assert by_id["1"]["status"] == "saved"
                 assert by_id["2"] == {"id": "2", "status": "cancelled"}
@@ -744,10 +750,7 @@ def test_live_batch_truncated_item_cancelled_by_name_survives_whole_pause(tmp_pa
                 )
                 await uni2.finish()
 
-                async with asyncio.timeout(5):
-                    while (comp2 := await control2.hear(frames.FIRST_MESSAGE))["type"] == "progress":
-                        pass
-                assert comp2["type"] == "complete"
+                comp2 = await _complete(control2)
                 by_id2 = {i["id"]: i for i in comp2["items"]}
                 assert by_id2["1"]["status"] == "saved"
                 assert by_id2["2"] == {"id": "2", "status": "cancelled"}
