@@ -90,9 +90,9 @@ def test_an_offer_whose_local_path_only_flashes_is_not_refused(tmp_path, monkeyp
     async def go():
         monkeypatch.setattr(route, "kind", kind)
         monkeypatch.setattr(peer_module, "LOCAL_PATH", 1)  # a refusal need not take 6 s
-        # On a busy PC the path can close before `Peer._watch` runs, about 1 time in 7. So one of a
-        # few offers has to get through. Without the watch, none does.
-        for n in range(6):
+        # The path can close before `Peer._watch` runs. On a busy Mac that hit half of the first
+        # offers, and up to 4 in a row. So one of ten has to get through. Without the watch, none does.
+        for n in range(10):
             out = await offer(tmp_path / str(n))
             if out["items"][0]["status"] == "saved":
                 break
