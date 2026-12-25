@@ -448,7 +448,7 @@ class Peer:
 
     @classmethod
     async def _open(cls, home, listen, report):
-        iroh.uniffi_set_event_loop(asyncio.get_running_loop())  # ty: ignore[invalid-argument-type]
+        iroh.uniffi_set_default_event_loop(asyncio.get_running_loop())  # ty: ignore[invalid-argument-type]
         store = Store(Path(home))
         port_file = store.home / "port"
 
