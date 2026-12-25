@@ -6,9 +6,10 @@ use netdev::Interface;
 use netdev::interface::types::InterfaceType;
 use netdev::ipnet::IpNet;
 
-/// How long an answer of the system stands in for a new one. A node looks
-/// again each second anyway to keep its sockets on their networks.
-const FRESH: std::time::Duration = std::time::Duration::from_secs(1);
+/// How long an answer of the system stands in for a new one: no longer than
+/// between two looks of a transfer that may not leave its networks (§5.1), or
+/// it would learn late that one is gone.
+const FRESH: std::time::Duration = crate::v2::route::LOOK;
 
 /// The local networks at one moment, each with the scope id that an IPv6
 /// address on it has here, or 0.
