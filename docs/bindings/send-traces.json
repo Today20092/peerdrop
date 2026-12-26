@@ -2,6 +2,12 @@
   "contract": "peerdrop-app/1",
   "scope": {"job": "j1", "peer": "peer-a", "delivery": "d1"},
   "examples": {
+    "download-handed-off": [
+      {"event": "started", "attempt": 1},
+      {"event": "offered", "prompt": "q5", "items": ["a"]},
+      {"event": "accepted", "prompt": "q5", "selected": ["a"]},
+      {"event": "ended", "outcome": "received"}
+    ],
     "cancel-lost-to-commit": [
       {"event": "started", "attempt": 1},
       {"event": "offered", "prompt": "q1", "items": ["a", "b"]},

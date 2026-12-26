@@ -32,6 +32,8 @@ alone proves no pair. The examples below are hypothetical, including the LocalSe
 Each row includes the requirement if any. A stop applies before any offer. The [table](profiles.json)
 gives corrective actions in `reasons`. A download can confirm only `received`, cannot retain parts
 and omits pause and ranges. A browser sending to durable storage can still receive a `saved` result.
+Check mandatory features for the claimed role first. A named adapter cannot satisfy a requirement
+for a native feature or a storage guarantee it has not proved. Stop in either case.
 
 | A | B | Requirement | A → B | B → A |
 | --- | --- | --- | --- | --- |

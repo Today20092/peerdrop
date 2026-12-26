@@ -21,29 +21,38 @@ def validate(trace):
     prompt, offered, selected, committed = None, set(), set(), set()
     for index, body in enumerate(trace):
         event = body["event"]
+        assert event in API["events"]
+        assert all(body.get(k, value) == value for k, value in TRACES["scope"].items())
         assert set(API["events"][event]) <= (TRACES["scope"] | body).keys()
         match event:
             case "started":
-                assert index == 0
+                assert index == 0 and type(body["attempt"]) is int and body["attempt"] > 0
             case "offered":
-                assert prompt is None and body["items"]
+                assert prompt is None and isinstance(body["prompt"], str) and body["prompt"]
+                assert isinstance(body["items"], list) and body["items"]
                 prompt, offered = body["prompt"], set(body["items"])
+                assert len(offered) == len(body["items"]) and all(isinstance(i, str) and i for i in offered)
             case "accepted":
                 assert not selected and prompt and prompt == body["prompt"]
+                assert isinstance(body["selected"], list) and len(body["selected"]) == 1
                 selected = set(body["selected"])
                 assert selected and selected <= offered
             case "progress" | "committed":
                 assert body["item"] in selected - committed
                 if event == "committed":
                     committed.add(body["item"])
+                else:
+                    assert type(body["bytes"]) is int and body["bytes"] >= 0
             case "ended":
                 assert index == len(trace) - 1 and body["outcome"] in API["outcomes"]
                 if committed:
                     assert committed == selected and body["outcome"] == "saved"
                 if body["outcome"] == "saved":
                     assert committed
+                if body["outcome"] == "received":
+                    assert selected and not committed
                 if body["outcome"] == "declined":
-                    assert body["prompt"] == prompt and not selected and not body.get("recovery")
+                    assert prompt and body.get("prompt") == prompt and not selected and not body.get("recovery")
                 if action := body.get("recovery"):
                     assert action in API["recovery"]
                     assert body["outcome"] in {"failed", "partial", "unconfirmed"}
@@ -66,6 +75,11 @@ def test_reject_impossible_or_unsafe_results():
         saved[:-1] + [{"event": "ended", "outcome": "cancelled"}],
         saved[:2] + [dict(saved[2], prompt="expired")] + saved[3:],
         saved[:2] + [dict(saved[2], selected=["other"])] + saved[3:],
+        saved[:2] + [dict(saved[2], selected=["a", "a"])] + saved[3:],
+        saved[:3] + [dict(saved[3], bytes=-1)] + saved[4:],
+        saved[:3] + [dict(saved[3], job="different")] + saved[4:],
+        [saved[0], {"event": "ended", "outcome": "received"}],
+        [saved[0], {"event": "ended", "outcome": "declined", "prompt": None}],
         refused[:-1] + [dict(refused[-1], recovery="retry")],
         [saved[0], {"event": "ended", "outcome": "unconfirmed", "recovery": "retry"}],
     ):
