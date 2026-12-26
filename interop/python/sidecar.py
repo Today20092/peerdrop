@@ -1,9 +1,4 @@
-"""A one-job stdio example for peerdrop-app/1. It can transfer only its own generated sample.
-
-    uv run python sidecar.py
-
-It reads one JSON request a line on stdin and answers on stdout. PEERDROP_CLI names the program.
-"""
+"""One private stdio job for peerdrop-app/1."""
 
 import asyncio
 import json
@@ -16,6 +11,7 @@ from pathlib import Path
 
 from live import digests
 from pair_matrix import Receiver, to_python
+from sidecar_cli import OPERATIONS, operate
 
 LIMIT = 1024  # bytes, including LF
 SIZE = 4096
@@ -160,7 +156,7 @@ async def run(program):
         "ready",
         v=1,
         app="peerdrop-app/1",
-        operations=["send_sample", "consent", "cancel", "shutdown"],
+        operations=["send_sample", "consent", "cancel", "shutdown", *OPERATIONS],
         max_frame=LIMIT,
         max_pending=1,
     )
@@ -169,9 +165,10 @@ async def run(program):
         job = request.get("job")
         if not isinstance(job, str) or not re.fullmatch("j[1-9][0-9]{0,5}", job):
             raise ValueError
-        if request != {"op": "send_sample", "job": job}:
-            raise ValueError
-        request = await handle(program, job)
+        if request == {"op": "send_sample", "job": job}:
+            request = await handle(program, job)
+        else:
+            request = await operate(program, request, read, emit)
     if request is not None:
         if request != STOP:
             raise ValueError
@@ -180,8 +177,6 @@ async def run(program):
 
 
 if __name__ == "__main__":
-    if {"-h", "--help"} & set(sys.argv[1:]):
-        sys.exit(print(__doc__))
     root = Path(__file__).resolve().parents[2]
     default = (
         Path(os.getenv("CARGO_TARGET_DIR", root / "target"))
@@ -193,5 +188,5 @@ if __name__ == "__main__":
     except (ValueError, RecursionError):
         print("invalid_request", file=sys.stderr)
         sys.exit(2)
-    except (BrokenPipeError, ConnectionResetError):
+    except OSError:
         sys.exit(1)
