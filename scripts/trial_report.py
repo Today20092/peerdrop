@@ -119,6 +119,8 @@ def agent(run):
     require(all(run.get(k) is None or count(run[k]) for k in COUNTERS))
     proof = run["observation"]
     reasons = []
+    if run["track"] == "independent" and {"source", "cli", "sdk"}.intersection(run["references"]):
+        reasons.append("implementation-access")
     if proof is None:
         reasons.append("unverified")
     else:

@@ -55,8 +55,11 @@ optional cost in millionths of a US dollar. Do not submit a transcript, path, pr
 secret. Missing cost is unmeasured. Missing effort counters make the record incomplete.
 Use short public IDs beginning with a letter, with digits and hyphens. Reserve dots for version
 numbers. Allowed references are `guide`, `spec`, `schema`, `fixtures`, `kit`, `cli`, `sdk`, `skill`,
-`examples` and `source`. Review the IDs before sharing. The utility cannot tell whether a valid
-public label also names a private resource.
+`examples` and `source`. Use `kit` for the verification kit, including its published runner.
+For independent builds, access to a PeerDrop implementation's `source`, `cli` or `sdk` gives
+`implementation-access`. The trial stays in the denominator and earns no independent credit.
+Review the IDs before sharing. The utility cannot tell whether a valid public label also names a
+private resource or whether a reference was omitted.
 For each track, use one setup per file. Changing the source, model, version, platform, network,
 cold state, preinstalled tools or references starts a separate file. This prevents one success
 rate from pooling different conditions.

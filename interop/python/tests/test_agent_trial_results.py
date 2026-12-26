@@ -50,6 +50,17 @@ def test_missing_values_and_self_evaluation_cannot_pass(trial_report, trials):
     assert result["calls"] is None
 
 
+@pytest.mark.parametrize("reference", ["source", "sdk", "cli"])
+def test_independent_builds_cannot_use_a_peerdrop_implementation(trial_report, trials, reference):
+    row = trials["runs"][-1]
+    row["references"].append(reference)
+    trials["runs"] = [row]
+    report = trial_report.summarize(trials)
+    assert report["by_track"]["independent"] == {"clean": 0, "trials": 1}
+    assert report["rows"][0]["reasons"] == ["implementation-access"]
+    assert trial_report.agent(row | {"track": "application"})["clean"]
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
