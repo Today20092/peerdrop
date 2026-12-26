@@ -21,7 +21,8 @@ Read `reported` for the original kit verdict and `assessment` for its scope toda
 `current_contract` compares the evidence with this checkout. A failed report stays failed.
 A selected subset stays partial, even if every selected check passed. A null manual count
 means the list is unknown. A missing or malformed report retains its slot as unknown.
-Historical results need a fresh run. A current automated pass may still need manual work.
+Historical results need a fresh run. A current pass with a recovery summary that disagrees
+with its crash checks is incomplete. A current automated pass may still need manual work.
 
 The [tests](../../../interop/python/tests/test_registry.py) exercise a synthetic independent
 review bound to the complete report, its manual checks and an exclusive expiry date.

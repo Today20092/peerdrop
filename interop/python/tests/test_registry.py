@@ -121,6 +121,13 @@ def test_an_unrelated_spec_section_cannot_certify_the_test(current):
     assert row["assessment"] == "incomplete"
 
 
+@pytest.mark.parametrize("field,value", [("eligible", False), ("partial_survives_a_crash", "fail")])
+def test_recovery_claim_must_match_checks_before_certification(current, field, value):
+    current["recovery"][field] = value
+    row = registry.entry("peerdrop-py", current, kit.contract(), review(current), TODAY)
+    assert row["assessment"] == "incomplete"
+
+
 @pytest.mark.parametrize(
     "field,value", [("name", "other-implementation"), ("version", "development"), ("storage", "handed_off")]
 )

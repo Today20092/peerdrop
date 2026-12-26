@@ -56,6 +56,8 @@ def assessment(report, current, review, today):
     sections = {c.id: c.section for c in kit.selection(role, [])}
     if len(status) != len(checks) or {c["test_id"]: c["spec_section"] for c in checks} != sections:
         return "incomplete"
+    if report["recovery"] != kit.recovery(status):
+        return "incomplete"
     announced = set(report["peer"]["capabilities"])
     judged = [matrix.judge(rule, role, announced, status) for rule in matrix.RULES]
     if judged != report["rules"] or matrix.verdict(judged, announced) != "pass":
