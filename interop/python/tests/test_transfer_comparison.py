@@ -22,9 +22,9 @@ def test_known_ranks_and_reproducible_output(trial_report, pair):
     a, b = result["rows"]
     assert (a["median_us"], a["p95_us"]) == (3000, 5000)
     assert (b["median_us"], b["p95_us"]) == (6000, 10000)
-    cmd = [sys.executable, ROOT / "scripts/trial_report.py", EXAMPLE]
+    cmd = [sys.executable, "-X", "utf8", ROOT / "scripts/trial_report.py", EXAMPLE]
     assert json.loads(subprocess.check_output(cmd)) == result
-    printed = subprocess.check_output([*cmd, "--table"]).decode()
+    printed = subprocess.check_output([*cmd, "--table"], text=True, encoding="utf-8")
     assert printed == "\n".join(trial_report.table(result)) + "\n"
     assert printed.count("synthetic") == 2 and printed in EXAMPLE.with_name("trials.md").read_text("utf-8")
 
@@ -77,5 +77,12 @@ def test_incomparable_cases_have_no_ranking(trial_report, pair, key, value):
 @pytest.mark.parametrize("value", [True, -1, 0.5, "1", float("inf")])
 def test_units_require_nonnegative_integer_observations(pair, trial_report, value):
     pair["runs"][0]["samples"][0]["cpu_ms"] = value
+    with pytest.raises(ValueError):
+        trial_report.summarize(pair)
+
+
+@pytest.mark.parametrize("value", ["latest", "main", "1", "192.0.2.1", "version.secret", True])
+def test_only_pinned_builds_can_be_compared(pair, trial_report, value):
+    pair["runs"][0]["version"] = value
     with pytest.raises(ValueError):
         trial_report.summarize(pair)

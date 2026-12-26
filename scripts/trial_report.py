@@ -21,6 +21,8 @@ PHASES = {"discovery_us", "connection_us", "first_byte_us", "receipt_us"}
 OPTIONAL = {"usable_us", "cpu_ms", "peak_rss_bytes", "energy_mwh", "retry_us", "redundant_bytes", "consent_us"}
 COUNTERS = {"calls", "retries", "input_tokens", "output_tokens", "elapsed_ms", "interventions", "cost_microusd"}
 TRACKS = {"cli", "sdk", "application", "independent"}
+REFERENCES = {"guide", "spec", "schema", "fixtures", "kit", "cli", "sdk", "skill", "examples", "source"}
+SETUP = {"source", "model", "version", "toolchain", "os", "network", "cold", "preinstalled", "references"}
 
 
 def require(valid):
@@ -33,17 +35,24 @@ def count(value):
 
 
 def label(value):
-    return isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.+-]{0,47}", value)
+    """Public IDs start with a letter. Dots are allowed only in numeric versions."""
+    return (
+        isinstance(value, str)
+        and len(value) <= 48
+        and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9-]*(?:[0-9]\.[0-9]+(?:\.[0-9]+)?(?:-[a-zA-Z0-9-]+)?)?", value)
+    )
 
 
-def values(row, keys):
-    return {k: row.get(k) for k in sorted(keys)}
+def version(value):
+    return isinstance(value, str) and re.fullmatch(
+        r"v?[0-9]+(?:\.[0-9]+){1,2}(?:-rc[0-9]+)?|[a-f0-9]{40}|[a-f0-9]{64}", value
+    )
 
 
 def transfer(run):
     case = run["case"]
     require(set(run) == {"app", "version", "case", "samples"})
-    require(label(run["app"]) and label(run["version"]))
+    require(label(run["app"]) and version(run["version"]))
     require(set(case) == MATCH.keys() | {"environment", "payload", "bytes", "files", "trials", "timeout_ms", "source"})
     require(case["source"] in SOURCES and label(case["environment"]) and label(case["payload"]))
     require(all(case[k] in options for k, options in MATCH.items()))
@@ -97,27 +106,16 @@ def transfers(runs):
 
 
 def agent(run):
-    fields = {
-        "track",
-        "source",
-        "model",
-        "version",
-        "toolchain",
-        "os",
-        "network",
-        "cold",
-        "preinstalled",
-        "references",
-        "claimed",
-        "observation",
-    }
+    fields = SETUP | {"track", "claimed", "observation"}
     require(fields <= run.keys() <= fields | COUNTERS)
     require(run["track"] in TRACKS and run["source"] in SOURCES)
     require(type(run["cold"]) is bool and type(run["claimed"]) is bool)
-    require(all(label(run[k]) for k in ("model", "version", "toolchain", "os")))
+    require(version(run["version"]) and all(label(run[k]) for k in ("model", "toolchain", "os")))
     require(run["network"] in {"offline", "loopback", "lan", "internet"})
     for key in ("preinstalled", "references"):
         require(isinstance(run[key], list) and all(label(x) for x in run[key]))
+        require(len(set(run[key])) == len(run[key]))
+    require(set(run["references"]) <= REFERENCES)
     require(all(run.get(k) is None or count(run[k]) for k in COUNTERS))
     proof = run["observation"]
     reasons = []
@@ -140,7 +138,8 @@ def agent(run):
     missing = sorted(k for k in COUNTERS if run.get(k) is None)
     if set(missing) - {"cost_microusd"}:
         reasons.append("incomplete")
-    return {**values(run, fields | COUNTERS), "missing": missing, "reasons": reasons, "clean": not reasons}
+    row = {key: run.get(key) for key in sorted(fields | COUNTERS)}
+    return {**row, "missing": missing, "reasons": reasons, "clean": not reasons}
 
 
 def summarize(data):
@@ -152,16 +151,15 @@ def summarize(data):
     else:
         require(data["kind"] == "agent")
         rows = [agent(r) for r in runs]
-        report = {
-            "rows": rows,
-            "by_track": {
-                track: {
-                    "clean": sum(r["clean"] for r in rows if r["track"] == track),
-                    "trials": sum(r["track"] == track for r in rows),
-                }
-                for track in sorted({r["track"] for r in rows})
-            },
-        }
+        setups, totals = {}, {}
+        for row in rows:
+            track = row["track"]
+            setup = {k: row[k] for k in SETUP}
+            require(setups.setdefault(track, setup) == setup)
+            count = totals.setdefault(track, {"clean": 0, "trials": 0})
+            count["trials"] += 1
+            count["clean"] += int(row["clean"])
+        report = {"rows": rows, "by_track": totals}
     return {"v": 1, "kind": data["kind"], **report}
 
 

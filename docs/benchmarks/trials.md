@@ -17,6 +17,8 @@ refers to a separate public description of hardware, OS and network settings. Th
 identifies one repeatable set of bytes and files. Match both IDs, counts, direction, actual route,
 storage, consent mode, completion guarantee, timeout, trial count, cache and evidence source.
 Keep hardware, simulation and synthetic samples separate.
+Use a two- or three-part numeric release (optionally prefixed by `v` or suffixed by `-rc1`,
+for example) or a full lowercase 40- or 64-digit hex revision. Branch names cannot pin a build.
 
 Each slot is an observation, or null for missing data. The four [phases](ttfb.md#phases) are
 discovery, connection, first byte and receipt, measured as elapsed microseconds on one monotonic
@@ -51,6 +53,13 @@ Supply only public version labels, tool and reference IDs, platform, network cla
 tool calls, retries, input and output token counts, elapsed milliseconds, interventions and
 optional cost in millionths of a US dollar. Do not submit a transcript, path, prompt, link or
 secret. Missing cost is unmeasured. Missing effort counters make the record incomplete.
+Use short public IDs beginning with a letter, with digits and hyphens. Reserve dots for version
+numbers. Allowed references are `guide`, `spec`, `schema`, `fixtures`, `kit`, `cli`, `sdk`, `skill`,
+`examples` and `source`. Review the IDs before sharing. The utility cannot tell whether a valid
+public label also names a private resource.
+For each track, use one setup per file. Changing the source, model, version, platform, network,
+cold state, preinstalled tools or references starts a separate file. This prevents one success
+rate from pooling different conditions.
 A clean delivery requires an independent byte match at the intended destination, one copy, a
 saved receipt and no intervention. An agent's own claim does not count as evidence. This score
 covers the delivery task only. It cannot establish full protocol compliance.

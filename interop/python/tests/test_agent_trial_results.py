@@ -55,6 +55,11 @@ def test_missing_values_and_self_evaluation_cannot_pass(trial_report, trials):
     [
         ("log", "private-example"),
         ("references", ["/private-example/file"]),
+        ("references", ["private-example.secret"]),
+        ("references", ["private-example"]),
+        ("preinstalled", ["private-example.txt"]),
+        ("model", "192.0.2.1"),
+        ("version", "latest"),
         ("model", "private-example@host"),
         ("preinstalled", ["private-example with arguments"]),
         ("version", "private-example://link"),
@@ -69,3 +74,25 @@ def test_invalid_input_never_echoed(trials, field, value, tmp_path):
     run = subprocess.run([sys.executable, ROOT / "scripts/trial_report.py", file], capture_output=True)
     assert run.returncode == 2 and not run.stdout
     assert b"private-example" not in run.stderr and b"Traceback" not in run.stderr
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("source", "hardware"),
+        ("model", "different"),
+        ("toolchain", "python-3.13"),
+        ("os", "windows"),
+        ("version", "0.2.0"),
+        ("network", "lan"),
+        ("references", ["guide"]),
+        ("preinstalled", []),
+        ("cold", False),
+    ],
+)
+def test_unlike_trials_do_not_share_a_success_rate(trial_report, trials, field, value):
+    row = trials["runs"][-1]
+    assert row[field] != value
+    row[field] = value
+    with pytest.raises(ValueError):
+        trial_report.summarize(trials)
