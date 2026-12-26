@@ -56,6 +56,16 @@ Object.defineProperty(HTMLIFrameElement.prototype, "src", { set(url) {
 NO_STORAGE = """navigator.storage.getDirectory = () =>
   Promise.reject(new DOMException("not in this window", "SecurityError"));\n"""
 
+# What the page says of its storage. Only the first may promise that a stopped transfer goes on.
+KEEPS = (
+    "Files are kept only in this browser. Download the ones that you want to keep. If the transfer stops, "
+    "the sender can send again, and only the missing parts are transferred."
+)
+HANDS_ON = (
+    "Files go to your downloads. This page cannot see whether they are saved there. If the transfer stops, "
+    "it starts again from the beginning."
+)
+
 
 @pytest.fixture(scope="session")
 def site():
@@ -666,6 +676,55 @@ def refusing(site, to):
     return to
 
 
+@browsers()
+@pytest.mark.parametrize("way", ("kept", "handed_on", "refused"))
+def test_storage_limits_are_known_before_the_person_decides(kind, way, site, relay, tmp_path):
+    async def go():
+        page = refusing(site, tmp_path / "site") if way == "refused" else site
+        more = {"storage": "downloads"} if way == "handed_on" else {}
+        async with opened(kind, page, relay, tmp_path, **more) as (peer, sender):
+            if way == "kept":
+                needs_storage(peer)
+            assert peer.ready["durable"] == (way == "kept")
+            says = KEEPS if way == "kept" else HANDS_ON
+            hello = await sender.hello()
+            await expect(peer.page.locator("#mode")).to_have_text(says)
+
+            async def card(name, t, delivery):
+                peer.events.clear()
+                item = file(name, 40 * GROUP + 5)
+                await sender.play(offer(item, t=t, delivery_id=delivery))
+                asked = await peer.until(lambda e: e["event"] == "asked")
+                shown = peer.page.locator(f"#question-{asked['question']}")
+                await expect(shown.get_by_text(says, exact=True)).to_be_visible()
+                assert await peer.files() == {}, "nothing is written before an answer"
+                return asked["question"]
+
+            question = await card("no.bin", TRANSFER, "d1")
+            await peer.answer(question, False)
+            await sender.play(hear("decline", reason="user_declined"))
+            assert await peer.files() == {}
+
+            # What it tells the sender and the person afterwards agrees with that.
+            assert ("pause" in hello["capabilities"]) == (way == "kept")
+            await sender.play(*meet(CAPS, "b"))
+            peer.events.clear()
+            await sender.play(offer(file("yes.bin", 40 * GROUP + 5), on="b", delivery_id="d2"))
+            asked = await peer.until(lambda e: e["event"] == "asked")
+            await peer.answer(asked["question"])
+            await sender.play(hear("accept", on="b"), stream(BIG, on="b"))
+            status = "saved" if way == "kept" else "received"
+            await sender.play(hear("complete", on="b", items=[{"id": "1", "status": status}]))
+            said = (
+                "1 file saved."
+                if way == "kept"
+                else "1 file went to your downloads. Check there that they are complete."
+            )
+            await expect(peer.page.locator("#running").get_by_text(said, exact=True)).to_be_visible()
+
+    asyncio.run(go())
+
+
 # --- The person sends ---
 
 
@@ -790,8 +849,9 @@ def test_the_question_works_with_a_keyboard_and_names_the_sender_key(kind, site,
             await expect(card.get_by_text(known, exact=True)).to_be_visible()
             receive = card.get_by_role("button", name="Receive", exact=True)
             # Also heard by one who goes straight to the button.
-            await expect(receive).to_have_accessible_description(known)
-            await expect(card.get_by_role("button", name="Decline", exact=True)).to_have_accessible_description(known)
+            told = f"{known} {KEEPS if peer.ready['durable'] else HANDS_ON}"
+            await expect(receive).to_have_accessible_description(told)
+            await expect(card.get_by_role("button", name="Decline", exact=True)).to_have_accessible_description(told)
             for name in ("a.txt (5 bytes)", "b.txt (5 bytes)"):
                 await expect(card.get_by_role("checkbox", name=name)).to_be_checked()
 
