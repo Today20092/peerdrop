@@ -33,17 +33,16 @@ def check_lab(app=None):
 
 @contextmanager
 def child(*args, program="/app", **kwargs):
-    process = subprocess.Popen([program, *args], **kwargs)
-    try:
-        yield process
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+    with subprocess.Popen([program, *args], **kwargs) as process:
+        try:
+            yield process
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
 
 
 def certificate(directory, algorithm):

@@ -141,6 +141,7 @@ class FixtureServer(HTTPServer):
     result: int
     checksum: str
     session: dict | None = None
+    expected = "register"
     complete = False
 
     def handle_error(self, request, client_address):
@@ -181,8 +182,10 @@ class Receiver(BaseHTTPRequestHandler):
         body = self.body()
         s = self.server
         assert isinstance(s, FixtureServer) and not s.complete
+        assert url.path == PREFIX + s.expected
         if url.path == PREFIX + "register":
             assert json.loads(body)["fingerprint"].upper() == s.app["fingerprint"]
+            s.expected = "prepare-upload"
             self.reply(200, s.own)
         elif url.path == PREFIX + "prepare-upload":
             request = json.loads(body)
@@ -196,10 +199,12 @@ class Receiver(BaseHTTPRequestHandler):
                 self.reply(s.result)
                 return
             s.session = {"sessionId": secrets.token_hex(16), "fileId": key, "token": secrets.token_hex(16)}
+            s.expected = "upload"
             self.reply(200, {"sessionId": s.session["sessionId"], "files": {key: s.session["token"]}})
         elif url.path == PREFIX + "upload":
             assert s.session and parse_qs(url.query) == {k: [v] for k, v in s.session.items()}
             assert body == PAYLOAD
+            s.expected = "cancel"
             s.complete = s.result == 200
             self.reply(s.result)
         elif url.path == PREFIX + "cancel":
@@ -232,7 +237,9 @@ def from_app(ctx, own, app, result):
             until = time.monotonic() + 12
             while time.monotonic() < until and p.poll() is None and not server.complete:
                 server.handle_request()
-            assert server.complete and (p.wait(timeout=5) == 0) == (result == 200)
+            assert server.complete
+            status = p.wait(timeout=5)
+            assert status == 0 if result == 200 else status > 0
             print(
                 "upload-from-app",
                 server.checksum,
