@@ -14,6 +14,9 @@ Take the one that fits your job. The website shows the first three groups at [/d
 - [Test your implementation](protocol/conformance.md): the verification kit, its checks and how to write an adapter
 - [Rules by role](protocol/conformance/rules-v2.md): what each kind of peer must do
 - [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
+- [First verified transfer](protocol/minimal-v2.md) and [host application examples](bindings/application.md)
+- [Compatibility profiles](protocol/conformance/profiles.md) and [the kit transport driver](protocol/conformance/driver.md)
+- [Run two peers together](protocol/compatibility/pairs.md) or [inspect the implementation directory](protocol/compatibility/directory.md)
 
 To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SKILL.md). The [Rust library](../crates/peerdrop/README.md) has its own guide.
 
