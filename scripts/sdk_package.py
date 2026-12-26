@@ -1,12 +1,14 @@
 """Build the crate as a registry would hand it out, and a separate program on it.
 
     python scripts/sdk_package.py            # needs cargo and Python 3.12
+    python scripts/sdk_package.py --pair     # also install a wheel with uv and exchange files
 
 The program is `examples/swap.rs` with the dependency lines of the crate's README, in an empty
 folder outside this checkout. Prints one JSON line with the toolchain, the system, the crate's
 metadata and checksum. It publishes nothing, and takes no credentials.
 """
 
+import argparse
 import hashlib
 import json
 import os
@@ -21,6 +23,7 @@ import tempfile
 import tomllib
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+PYTHON = ROOT / "interop/python"
 GIT = re.compile(r'^peerdrop = \{ git = "[^"]+", rev = "COMMIT" \}$', re.M)
 
 
@@ -69,7 +72,68 @@ def strangers(program, package):
     return sorted(path for path in local if pathlib.Path(path).resolve() not in here)
 
 
+def wheel(room):
+    """Package only the independent peer. Its dependency list comes from the tested project."""
+    source = room / "python"
+    source.mkdir()
+    peer = PYTHON / "peerdrop_py"
+    for module in [*peer.rglob("*.py"), peer / "v2/words.txt"]:
+        target = source / module.relative_to(PYTHON)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(module, target)
+    for license in ("LICENSE-MIT", "LICENSE-APACHE"):
+        shutil.copy(ROOT / license, source)
+    project = (PYTHON / "pyproject.toml").read_text("utf-8")
+    project = project.replace("[project]", '[project]\nlicense-files = ["LICENSE-*"]', 1)
+    backend = """
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-root = ""
+"""
+    (source / "pyproject.toml").write_text(project + backend, "utf-8")
+    subprocess.run(["uv", "build", "--wheel", "--no-sources"], cwd=source, check=True)
+    [built] = (source / "dist").glob("*.whl")
+    return built
+
+
+def paired(room, program, built):
+    """Neither program can import from the checkout. Only the locked runtime dependencies are installed."""
+    requirements = room / "requirements.txt"
+    subprocess.run(
+        ["uv", "export", "--locked", "--no-dev", "--no-emit-project", "-o", requirements],
+        cwd=PYTHON,
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    venv = room / "venv"
+    subprocess.run(["uv", "venv", "--python", sys.executable, venv], cwd=room, check=True)
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    install = ["uv", "pip", "install", "--python", python]
+    subprocess.run([*install, "--require-hashes", "-r", requirements], cwd=room, check=True)
+    subprocess.run([*install, "--no-index", "--no-deps", built], cwd=room, check=True)
+    subprocess.run(["uv", "pip", "check", "--python", python], cwd=room, check=True)
+    example = shutil.copy(PYTHON / "examples/packed_pair.py", room)
+    result = subprocess.run([python, "-I", example, program], cwd=room, check=True, stdout=subprocess.PIPE)
+    data = json.loads(result.stdout)
+    project = tomllib.loads((PYTHON / "pyproject.toml").read_text("utf-8"))["project"]
+    if data["version"] != project["version"]:
+        sys.exit("the installed version differs from the project")
+    return {
+        **data,
+        "wheel": built.name,
+        "bytes": built.stat().st_size,
+        "sha256": hashlib.sha256(built.read_bytes()).hexdigest(),
+    }
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pair", action="store_true", help="also install and exercise the Python wheel")
+    parser.add_argument("--out", type=pathlib.Path, help="keep the tested archives and checksums in a new folder")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="peerdrop-sdk-") as room:
         room = pathlib.Path(room).resolve()
         crate = pack(ROOT, room / "packed")
@@ -93,6 +157,16 @@ def main():
             "system": f"{platform.system()} {platform.release()}",
             "example": "examples/swap.rs",
         }
+        if args.pair:
+            binary = target / "debug" / ("sdk-consumer.exe" if os.name == "nt" else "sdk-consumer")
+            built = wheel(room)
+            report["python"] = paired(room, binary.resolve(), built)
+        if args.out:
+            args.out.mkdir(parents=True)
+            shutil.copy(crate, args.out)
+            if args.pair:
+                shutil.copy(built, args.out)
+            (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n", "utf-8")
         print(json.dumps(report))
 
 

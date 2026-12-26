@@ -5,6 +5,7 @@
 
 import importlib.util
 import shutil
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -50,3 +51,15 @@ def test_a_library_from_the_checkout_does_not_pass_for_the_package(package, tmp_
     other = shutil.copytree(package, tmp_path / "other")
     with pytest.raises(SystemExit, match="does not use the unpacked library"):
         sdk.strangers(program, other)
+
+
+def test_only_the_peer_and_its_metadata_ship_in_the_wheel(tmp_path):
+    with zipfile.ZipFile(sdk.wheel(tmp_path)) as wheel:
+        names = set(wheel.namelist())
+        assert "peerdrop_py/v2/session.py" in names
+        assert "peerdrop_py/v2/words.txt" in names
+        assert "peerdrop_py/__main__.py" in names
+        assert all(name.startswith("peerdrop_py/") or ".dist-info/" in name for name in names)
+        for license in ("LICENSE-MIT", "LICENSE-APACHE"):
+            [name] = [n for n in names if n.endswith("/licenses/" + license)]
+            assert wheel.read(name) == (ROOT / license).read_bytes()

@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use peerdrop::link::Mode;
 use peerdrop::state::{Files, State};
 use peerdrop::wire::Profile;
 use peerdrop::{FetchOptions, Folder, FolderOptions, Incoming, Node, NodeOptions, SendOptions, v2};
@@ -22,6 +23,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: swap send|fetch LINK_FILE PATH".into());
     };
     let link = v2::link::parse(&std::fs::read_to_string(link_file)?)?;
+    if !matches!(
+        (command.as_str(), link.mode),
+        ("send", Mode::Push) | ("fetch", Mode::Pull)
+    ) {
+        return Err("use send with a receiver link or fetch with a share link".into());
+    }
     let path = PathBuf::from(path);
     let node = Node::start(NodeOptions::default()).await?;
     let me = Profile {
