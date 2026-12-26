@@ -22,6 +22,7 @@ from peerdrop_py.v2 import link as links
 from playwright.async_api import async_playwright
 
 SENT = "kit"  # the id of a transfer that the kit gives none
+FETCH = "kit-fetch"
 
 
 class Adapter:
@@ -74,6 +75,21 @@ class Adapter:
                 if "question" in said:
                     self.offers.pop(str(said["question"]), None)
                 self.incoming.pop(said["operation"], None)
+                if said["event"] == "received" and said["operation"] == FETCH:
+                    ends = {
+                        i["path"]: i["status"] + (f":{i['reason']}" if i["status"] == "failed" else "")
+                        for i in said["items"]
+                    }
+                    event("ended", items=ends, cancelled=said["cancelled"])
+            case "fetch_failed":
+                self.incoming.pop(said["operation"], None)
+                event(
+                    "ended",
+                    items={},
+                    declined=said["declined"],
+                    cancelled=said["reason"] == "cancelled",
+                    other_delivery=said["reason"] == "changed",
+                )
             case "files":
                 self.later(self.show(said["files"]))
             case "ended":
@@ -130,6 +146,10 @@ class Adapter:
         # The link leaves out a relay without encryption. The page then uses its own, the same one.
         link = links.write(rules.Link(peer_id, "push", [], [], token))
         await self.peer.send(link, paths, delivery_id or SENT, labels)
+
+    async def fetch(self, peer_id, addresses, token, delivery_id, relay):
+        link = links.write(rules.Link(peer_id, "pull", [], [], token))
+        await self.peer.call("fetch", link=link, operation=FETCH, delivery=delivery_id)
 
     def operation(self, delivery_id):
         # The kit names a delivery. The page scopes incoming controls to the

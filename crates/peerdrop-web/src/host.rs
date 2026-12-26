@@ -1,6 +1,6 @@
 //! What the page decides about the peers that call.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -79,7 +79,7 @@ impl WebHost {
         }
     }
 
-    pub fn sending(&self, delivery: &str, canceller: Canceller) -> bool {
+    pub fn begin(&self, delivery: &str, canceller: Canceller) -> bool {
         let mut running = lock(&self.running);
         if !peerdrop::wire::valid_id(delivery) || running.contains_key(delivery) {
             return false;
@@ -99,11 +99,15 @@ impl WebHost {
 
 /// Tells the page how far a transfer is.
 pub fn progress(tell: &Tell, delivery: &str) -> Events {
-    reporting(tell, delivery, None)
+    reporting(tell, "delivery", delivery, None)
 }
 
-fn reporting(tell: &Tell, delivery: &str, receiving: Option<Receiving>) -> Events {
-    let (tell, delivery) = (tell.clone(), delivery.to_owned());
+pub fn fetching(tell: &Tell, operation: &str) -> Events {
+    reporting(tell, "operation", operation, None)
+}
+
+fn reporting(tell: &Tell, field: &'static str, id: &str, receiving: Option<Receiving>) -> Events {
+    let (tell, id) = (tell.clone(), id.to_owned());
     Events::new(move |event| {
         let mut said = match event {
             Event::Offered => json!({ "state": "offered" }),
@@ -114,7 +118,7 @@ fn reporting(tell: &Tell, delivery: &str, receiving: Option<Receiving>) -> Event
             // The path, and an event of a later library, are not the page's.
             _ => return,
         };
-        said["delivery"] = delivery.clone().into();
+        said[field] = id.clone().into();
         if let Some(active) = &receiving {
             said["operation"] = active.operation.clone().into();
         }
@@ -143,43 +147,15 @@ impl Host for WebHost {
         if !self.open {
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
-        let question = self.next.fetch_add(1, Relaxed);
-        let (answer, answered) = oneshot::channel();
-        lock(&self.questions).insert(question, answer);
-        let items = offer.items.iter();
-        let shown = |i: &Item| i.path.as_deref().map(visible);
-        let items = items.map(|i| json!({ "id": i.id, "path": shown(i), "size": i.size }));
         let delivery = offer.delivery_id.clone();
         let operation = receiving(&offer.peer, &delivery);
-        // Install the guard before returning the future. A withdrawal can
-        // win the very first poll of the control stream.
-        let pending = Pending {
-            questions: self.questions.clone(),
-            question,
-            tell: self.tell.clone(),
-            operation: operation.clone(),
-            waiting: true,
-        };
-        self.tell.say(
-            "asked",
-            json!({
-                "question": question,
-                "delivery": delivery,
-                "operation": operation,
-                "peer": offer.peer,
-                "fingerprint": offer.peer.parse().ok().as_ref().map(peerdrop::v2::fingerprint),
-                "sender": offer.sender,
-                "items": items.collect::<Vec<_>>(),
-            }),
-        );
-        let canceller = Canceller::default();
+        let waiting = self.ask(&offer, &operation);
         let to = self.store.clone();
         let cap = self.max_bytes;
         let (running, tell) = (self.running.clone(), self.tell.clone());
         Box::pin(async move {
-            let wanted = answered.await.ok().flatten();
-            pending.answered();
-            let items = wanted.ok_or(DeclineReason::UserDeclined)?;
+            let items = waiting.await?;
+            let canceller = Canceller::default();
             let cancel = canceller.token();
             lock(&running).insert(operation.clone(), canceller);
             let active = Receiving {
@@ -189,7 +165,7 @@ impl Host for WebHost {
             };
             let mut accepted = Accepted::new(to.delivery(&offer.peer, &delivery, cap), cancel);
             accepted.items = items;
-            accepted.events = reporting(&tell, &delivery, Some(active));
+            accepted.events = reporting(&tell, "delivery", &delivery, Some(active));
             Ok(accepted)
         })
     }
@@ -199,8 +175,67 @@ impl Host for WebHost {
     }
 
     fn received(&self, report: ReceiveReport) {
-        let operation = receiving(&report.peer, &report.delivery_id);
-        self.over(&operation);
+        self.finish(&receiving(&report.peer, &report.delivery_id), report);
+    }
+}
+
+impl WebHost {
+    fn ask(
+        &self,
+        offer: &Incoming,
+        operation: &str,
+    ) -> BoxFuture<Result<Option<Vec<String>>, DeclineReason>> {
+        let question = self.next.fetch_add(1, Relaxed);
+        let (answer, answered) = oneshot::channel();
+        lock(&self.questions).insert(question, answer);
+        let items = offer.items.iter();
+        let shown = |i: &Item| i.path.as_deref().map(visible);
+        let items = items.map(|i| json!({ "id": i.id, "path": shown(i), "size": i.size }));
+        // Install the guard before returning the future. A withdrawal can
+        // win the very first poll of the control stream.
+        let pending = Pending {
+            questions: self.questions.clone(),
+            question,
+            tell: self.tell.clone(),
+            operation: operation.to_owned(),
+            waiting: true,
+        };
+        self.tell.say(
+            "asked",
+            json!({
+                "question": question,
+                "delivery": offer.delivery_id,
+                "operation": operation,
+                "peer": offer.peer,
+                "fingerprint": offer.peer.parse().ok().as_ref().map(peerdrop::v2::fingerprint),
+                "sender": offer.sender,
+                "items": items.collect::<Vec<_>>(),
+            }),
+        );
+        Box::pin(async move {
+            let wanted = answered.await.ok().flatten();
+            pending.answered();
+            wanted.ok_or(DeclineReason::UserDeclined)
+        })
+    }
+
+    pub fn choose(&self, mut offer: Incoming, operation: &str) -> BoxFuture<peerdrop::v2::Chosen> {
+        let waiting = self.ask(&offer, operation);
+        let (store, cap) = (self.store.clone(), self.max_bytes);
+        Box::pin(async move {
+            if let Some(ids) = waiting.await? {
+                let selected: HashSet<_> = ids.into_iter().collect();
+                offer.items.retain(|item| selected.contains(&item.id));
+            }
+            Ok((
+                offer.items,
+                store.delivery(&offer.peer, &offer.delivery_id, cap),
+            ))
+        })
+    }
+
+    pub fn finish(&self, operation: &str, report: ReceiveReport) {
+        self.over(operation);
         let items = report.items.iter().map(|item| {
             json!({ "path": item.path.as_deref().map(visible), "status": item.result.status, "reason": item.result.reason })
         });

@@ -15,6 +15,7 @@ import subprocess
 import sys
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from compatibility import BROWSER
@@ -58,8 +59,8 @@ NO_STORAGE = """navigator.storage.getDirectory = () =>
 
 # What the page says of its storage. Only the first may promise that a stopped transfer goes on.
 KEEPS = (
-    "Files are kept only in this browser. Download the ones that you want to keep. If the transfer stops, "
-    "the sender can send again, and only the missing parts are transferred."
+    "Files are kept only in this browser. Download the ones you want to keep. If the transfer stops, "
+    "try the same link again. Files without recovery information may start over."
 )
 HANDS_ON = (
     "Files go to your downloads. This page cannot see whether they are saved there. If the transfer stops, "
@@ -114,6 +115,14 @@ class Sender(Run):
         connect, hello, _ = meet(CAPS, on)
         await self.play(connect, hello)
         return await self.hear(on)
+
+    async def called(self):
+        """The page opens the connection for a send or a fetch."""
+        endpoint = await self.endpoint("a")
+        async with asyncio.timeout(20):
+            conn = await (await (await endpoint.accept_next()).accept()).connect()
+            self.connections["a"] = Connection("a", conn, await conn.accept_bi())
+        return await self.hear("a")
 
     async def asks(self, *items, on="a", t=TRANSFER, yes=True, **more):
         """Offers, and the person in the page answers."""
@@ -725,7 +734,222 @@ def test_storage_limits_are_known_before_the_person_decides(kind, way, site, rel
     asyncio.run(go())
 
 
+# --- The person asks for a share ---
+
+
+@browsers()
+@pytest.mark.parametrize("storage", ("durable", "downloads"))
+def test_a_shared_link_waits_for_fetch_and_consent_with_either_storage(kind, storage, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage=storage) as (peer, sender):
+            if storage == "durable":
+                needs_storage(peer)
+            page = peer.page
+            link = links.write(rules.Link(await sender.id_of("a"), "pull", [], [], None))
+            await page.evaluate("(fragment) => location.hash = fragment", quote(link, safe=""))
+            review = page.get_by_role("button", name="Review shared files")
+            await expect(review).to_be_visible()
+            assert "#" not in page.url
+            assert link not in await page.content()
+            await review.press("Enter")
+            hello = await sender.called()
+            assert ("pause" in hello["capabilities"]) == (storage == "durable")
+            await sender.play(
+                meet(CAPS)[1],
+                hear("fetch", transfer_id="$t"),
+                offer(file(), file("skip.txt", id="2"), t="$t", delivery_id="d1"),
+            )
+            asked = await peer.until(lambda e: e["event"] == "asked")
+            assert await peer.files() == {}
+            card = page.locator(f"#question-{asked['question']}")
+            await expect(card.get_by_text(KEEPS if storage == "durable" else HANDS_ON)).to_be_visible()
+            await peer.answer(asked["question"], only=["1"])
+            accepted = await sender.hear("a")
+            assert [item["id"] for item in accepted["items"]] == ["1"]
+            status = "saved" if storage == "durable" else "received"
+            complete = hear("complete", items=[{"id": "1", "status": status}, {"id": "2", "status": "skipped"}])
+            if storage == "durable":
+                await sender.play(stream(t="$t"), complete)
+                assert await peer.files() == {"a.txt": b"hello"}
+            else:
+                async with page.expect_download() as coming:
+                    await sender.play(stream(t="$t"), complete)
+                assert Path(await (await coming.value).path()).read_bytes() == b"hello"
+                assert await peer.files() == {}
+            await sender.play({"on": "a", "hang_up": True})
+            await expect(page.locator("#running button")).to_have_count(0)
+
+    asyncio.run(go())
+
+
+@browsers("chromium")
+@pytest.mark.parametrize("storage", ("durable", "downloads"))
+def test_cancelling_a_fetch_retires_the_unanswered_prompt_with_either_storage(kind, storage, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage=storage) as (peer, sender):
+            page = peer.page
+            await page.set_viewport_size({"width": 320, "height": 640})
+            link = links.write(rules.Link(await sender.id_of("a"), "pull", [], [], None))
+            await page.locator("#from").fill(link)
+            await page.locator("#from").press("Enter")
+            await sender.called()
+            await sender.play(meet(CAPS)[1], hear("fetch", transfer_id="$t"), offer(file(), t="$t"))
+            await peer.until(lambda e: e["event"] == "asked")
+            await expect(page.locator("#questions h2")).to_be_focused()
+            for scheme in ("dark", "light"):
+                await page.emulate_media(color_scheme=scheme)
+                assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            await page.get_by_role("button", name="Cancel").press("Enter")
+            await sender.play(hear("decline", reason="user_declined"), {"on": "a", "finish": True})
+            await expect(page.locator("#questions")).to_be_empty()
+            await expect(page.locator("#running")).to_contain_text("cancelled")
+            assert await peer.files() == {}
+
+    asyncio.run(go())
+
+
+@browsers("chromium")
+@pytest.mark.parametrize("storage", ("durable", "downloads"))
+def test_the_page_only_accepts_files_it_has_shown_in_either_storage(kind, storage, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage=storage) as (peer, sender):
+            await sender.hello()
+            await sender.play(offer(*(file(f"{i}.txt", id=str(i)) for i in range(1, 402))))
+            await peer.until(lambda e: e["event"] == "asked")
+            card = peer.page.locator("#questions")
+            await expect(card.get_by_role("checkbox")).to_have_count(200)
+            await card.get_by_role("button", name="Show the next 200 files").click(timeout=3000)
+            await expect(card.get_by_role("checkbox")).to_have_count(400)
+            await card.get_by_role("button", name="Receive").click()
+            accepted = await sender.hear("a")
+            assert [item["id"] for item in accepted["items"]] == [str(i) for i in range(1, 401)]
+
+    asyncio.run(go())
+
+
+@browsers("chromium")
+def test_a_reload_does_not_accept_a_replacement_share_with_durable_storage(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            page = peer.page
+            link = links.write(rules.Link(await sender.id_of("a"), "pull", [], [], None))
+
+            async def request():
+                await page.locator("#from").fill(link)
+                await page.locator("#from").press("Enter")
+                await sender.called()
+                await sender.play(meet(CAPS)[1])
+                message = await sender.hear("a")
+                assert message["type"] == "fetch"
+                return message
+
+            first = await request()
+            item = file("part.bin", 40 * GROUP + 5)
+            await sender.play(offer(item, t=first["transfer_id"], delivery_id="original"))
+            asked = await peer.until(lambda e: e["event"] == "asked")
+            await peer.answer(asked["question"])
+            await sender.play(hear("accept"), stream(BIG, t=first["transfer_id"], send=20 * GROUP, end="open"))
+            await peer.until(lambda e: e["event"] == "progress" and e.get("done", 0) > 0)
+            await reload(peer)
+            second = await request()
+            assert second["delivery_id"] == "original"
+            await sender.play(
+                offer(item, t=second["transfer_id"], delivery_id="changed"),
+                hear("decline", reason="user_declined"),
+                {"on": "a", "finish": True},
+            )
+            await expect(page.locator("#running")).to_contain_text("This share changed")
+            assert not any(e["event"] == "asked" for e in peer.events)
+            assert await peer.files() == {}
+
+    asyncio.run(go())
+
+
+@browsers("chromium")
+@pytest.mark.parametrize("storage", ("durable", "downloads"))
+def test_a_replaced_invitation_and_wrong_direction_with_either_storage(kind, storage, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage=storage) as (peer, sender):
+            page = peer.page
+            push = links.write(rules.Link(await sender.id_of("a"), "push", [], [], None))
+            await page.goto("about:blank")
+            await page.goto(peer.url + "#" + quote(push, safe=""))
+            use = page.get_by_role("button", name="Use this receiver")
+            await expect(use).to_be_visible()
+            assert "#" not in page.url
+            await expect(page.locator("#to")).to_have_value("")
+            await page.evaluate("location.hash = '%E0%A4%A'")
+            await expect(use).to_be_hidden()
+            assert "#" not in page.url
+            await page.locator("#from").fill(push)
+            await page.locator("#from").press("Enter")
+            await expect(page.locator("#from")).to_have_attribute("aria-invalid", "true")
+            await expect(page.locator("#running")).to_be_empty()
+            pull = links.write(rules.Link(await sender.id_of("a"), "pull", [], [], None))
+            await page.locator("#from").fill("https://example.test/#" + quote(pull, safe=""))
+            await page.locator("#from").press("Enter")
+            await sender.called()
+            await sender.play(meet(CAPS)[1], hear("fetch", transfer_id="$t"))
+            await sender.play(offer(file(), t="$t", delivery_id="d1"))
+            asked = await peer.until(lambda e: e["event"] == "asked")
+            await peer.answer(asked["question"], False)
+            await sender.play(hear("decline", reason="user_declined"), {"on": "a", "finish": True})
+            await expect(page.locator("#running button")).to_have_count(0)
+            await expect(page.locator("#from")).to_have_value("")
+            assert await peer.files() == {}
+
+    asyncio.run(go())
+
+
 # --- The person sends ---
+
+
+@browsers("chromium")
+@pytest.mark.parametrize("storage", ("durable", "downloads"))
+def test_installed_share_target_experiment_with_either_storage(kind, storage, site, relay, tmp_path):
+    """Exercise multipart intake locally. The ordinary page registers no share target."""
+    stage = """async () => {
+      const body = new FormData();
+      body.append("files", new File(["one"], "a.txt"));
+      body.append("files", new File(["two"], "b.txt"));
+      body.set("to", "ignore this text");
+      const post = new Request(location.href, { method: "POST", body });
+      const form = await post.formData();
+      const selection = new DataTransfer();
+      for (const file of form.getAll("files")) {
+        if (file instanceof File) selection.items.add(file);
+      }
+      document.getElementById("send").reset();
+      document.getElementById("chosen").files = selection.files;
+    }"""
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path, storage=storage) as (peer, sender):
+            page = peer.page
+            receiver = page.locator("#to")
+            link = links.write(rules.Link(await sender.id_of("a"), "push", [], [], None))
+            await receiver.fill(link)
+            await page.evaluate(stage)
+            await expect(receiver).to_have_value("")
+            assert await page.locator("#chosen").evaluate("input => input.files.length") == 2
+            await page.get_by_role("button", name="Clear selection").press("Enter")
+            assert await page.locator("#chosen").evaluate("input => input.files.length") == 0
+            await page.evaluate(stage)
+            send = page.get_by_role("button", name="Send", exact=True)
+            await send.click()
+            await expect(receiver).to_be_focused()
+            await expect(page.locator("#running")).to_be_empty()
+            await receiver.fill(link)
+            await send.click()
+            await sender.called()
+            await sender.play(meet()[1])
+            offer = await sender.hear("a")
+            assert [i["path"] for i in offer["items"]] == ["a.txt", "b.txt"]
+            await sender.play(say("decline", transfer_id=offer["transfer_id"], reason="user_declined"))
+            await expect(page.locator("#running button")).to_have_count(0)
+
+    asyncio.run(go())
 
 
 @browsers()
@@ -734,7 +958,6 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
         async with opened(kind, site, relay, tmp_path) as (peer, sender):
             page = peer.page
             (tmp_path / "a.txt").write_text("hello")
-            endpoint = await sender.endpoint("a")
             await page.get_by_label("Files", exact=True).set_input_files(tmp_path / "a.txt")
             await page.get_by_label("Link of the receiver").fill("peerdrop://v2/nonsense")
             await page.get_by_role("button", name="Send").click()
@@ -742,10 +965,7 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
             link = links.write(rules.Link(await sender.id_of("a"), "push", [], [], None))
             await page.get_by_label("Link of the receiver").fill(link)
             await page.get_by_role("button", name="Send").click()
-            async with asyncio.timeout(20):
-                conn = await (await (await endpoint.accept_next()).accept()).connect()
-                sender.connections["a"] = Connection("a", conn, await conn.accept_bi())
-            hello = await sender.hear("a")
+            hello = await sender.called()
             assert hello["device_kind"] == "web"
             await sender.play(
                 meet()[1], hear("offer", transfer_id="$t", items=[{"id": "$i", "path": "a.txt", "size": 5}]),
@@ -933,7 +1153,15 @@ def test_settings_in_the_address_work_only_in_test_mode(kind, site, tmp_path):
 @pytest.mark.parametrize("storage", ("durable", "handed_off"))
 def test_the_kit_finds_nothing_wrong(storage, site, relay):
     """A few of its checks. `kit.py --role browser-peer` runs them all, in half an hour."""
-    only = BROWSER[f"browser-{storage}"][1]
+    only = [
+        *BROWSER[f"browser-{storage}"][1],
+        "scenario.a_fetch_by_token",
+        "scenario.a_fetch_is_answered_in_pages",
+        "scenario.a_fetch_of_an_open_share",
+        "scenario.a_fetch_that_is_declined",
+        "scenario.a_peer_without_fetch_is_not_asked",
+        "scenario.a_fetch_that_gets_another_delivery",
+    ]
     if storage == "durable":
         # Exercise incoming controls through the adapter as well as the
         # scenarios in the published sample. Each needs the local operation.
