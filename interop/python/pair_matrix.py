@@ -1,0 +1,237 @@
+"""One generated file each way on v2. Pair evidence is independent of role conformance."""
+
+import argparse
+import asyncio
+import json
+import os
+import platform
+import re
+import secrets
+import subprocess
+import tempfile
+from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
+from pathlib import Path
+
+import kit
+from blake3 import blake3
+from live import digests
+from live_v2 import ends, without_a_token
+from peerdrop_kit.script import loopback
+from peerdrop_py.peer import Peer
+from peerdrop_py.v2 import capability, link
+from peerdrop_py.v2.persistent import connect
+
+HERE = Path(__file__).resolve().parent
+DIRECTIONS = ("python-to-rust", "rust-to-python")
+COMMAND = "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop"
+
+
+class Receiver(Peer):
+    """Record only negotiated registry names. An application can observe the session here."""
+
+    negotiated = None
+
+    async def connected(self, session, first):
+        self.negotiated = session.negotiated
+        await super().connected(session, first)
+
+
+@asynccontextmanager
+async def cli(program, home, *args):
+    process = await asyncio.create_subprocess_exec(
+        program, *args, "--home", home, env=os.environ | {"PEERDROP_HOME": str(home)},
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    )  # fmt: skip
+    try:
+        yield process
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+        await process.wait()
+
+
+async def to_python(program, folder, peer, source, inbox):
+    questions = 0
+
+    async def consent(offer):
+        nonlocal questions
+        questions += 1
+        return questions == 1 and [(i.get("path"), i.get("size")) for i in offer["items"]] == [
+            (source.name, source.stat().st_size)
+        ]
+
+    peer.inbox, peer.ask = inbox, consent
+    invitation = folder / "target.link"
+    invitation.write_text(link.write(without_a_token(peer)), "utf-8")
+    serving = asyncio.create_task(peer.serve())
+    try:
+        args = ("send", source, "--to", invitation, "--local", "--protocol", "2", "--attempts", "1")
+        async with cli(program, folder / "rust", *args) as run:
+            output, _ = await run.communicate()
+            reply = json.loads(output)
+            saved = reply.get("items", {}).get("counts") == {"saved": 1}
+            return run.returncode == 0 and reply.get("ok") is True and saved and questions == 1, peer.negotiated
+    finally:
+        tasks = [serving, *peer.serving]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+async def to_rust(program, folder, peer, source, inbox):
+    async with cli(program, folder / "rust", "serve", "--local", "--inbox", inbox) as server:
+        ready = json.loads(await server.stdout.readline())
+        target = link.parse(ready["link"])
+        local = replace(target, addrs=loopback(target.addrs), relays=[], hosts=[])
+        session = await connect(peer, local, takes=False)
+        sending = asyncio.create_task(session.push(paths=[source]))
+        try:
+            while line := await server.stdout.readline():
+                event = json.loads(line)
+                if event.get("event") == "asked":
+                    if (event.get("peer"), event.get("names"), event.get("bytes")) != (
+                        peer.id,
+                        [source.name],
+                        source.stat().st_size,
+                    ):
+                        return False, session.negotiated
+                    async with cli(program, folder / "rust", "approve", event["id"]) as approve:
+                        output, _ = await approve.communicate()
+                        if approve.returncode or json.loads(output).get("ok") is not True:
+                            return False, session.negotiated
+                    return ends(await sending) == {source.name: "saved"}, session.negotiated
+            return False, session.negotiated
+        finally:
+            sending.cancel()
+            await asyncio.gather(sending, return_exceptions=True)
+            await session.end()
+
+
+async def exchange(program, direction):
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp)
+        source, inbox = folder / "out" / (secrets.token_hex(12) + ".bin"), folder / "in"
+        source.parent.mkdir()
+        source.write_bytes(bytes(range(256)) * 16)
+        receiving = direction == "rust-to-python"
+        peer = await Receiver.open(folder / "python", receiving)
+        try:
+            send = to_python if receiving else to_rust
+            receipt, negotiated = await send(program, folder, peer, source, inbox)
+            features = sorted(name for name in capability.REGISTRY if negotiated and negotiated.has(name))
+            return {
+                "bytes_match": digests(inbox) == digests(source.parent),
+                "saved_receipt": receipt,
+                "negotiated": features,
+            }
+        finally:
+            await peer.endpoint.close()
+
+
+def delivered(cell):
+    features = cell.get("negotiated")
+    return (
+        cell.get("bytes_match") is True
+        and cell.get("saved_receipt") is True
+        and isinstance(features, list)
+        and "multi_transfer" in features
+        and all(isinstance(f, str) and f in capability.REGISTRY for f in features)
+    )
+
+
+def passed(report, expected):
+    """Recheck the evidence, including both directions, even for a report claiming success."""
+    if report.get("version") != 1 or report.get("contract_blake3") != expected or not expected:
+        return False
+    if report.get("verdict", "pass") != "pass" or report.get("binding") != "iroh":
+        return False
+    builds = report.get("builds", {})
+    for name in ("python", "rust"):
+        if not re.fullmatch("[a-f0-9]{64}", str(builds.get(name, {}).get("blake3", ""))):
+            return False
+    cells = report.get("cells", [])
+    if not isinstance(cells, list) or len(cells) != 2 or not all(isinstance(c, dict) for c in cells):
+        return False
+    return all(
+        any(c.get("direction") == d and c.get("status") == "pass" and delivered(c) for c in cells) for d in DIRECTIONS
+    )
+
+
+def build_ids(program, revision):
+    binary = blake3()
+    with program.open("rb") as stream:
+        while part := stream.read(1024 * 1024):
+            binary.update(part)
+    source = blake3()
+    for path in sorted((HERE / "peerdrop_py").rglob("*.py")):
+        source.update(path.relative_to(HERE).as_posix().encode())
+        source.update(blake3(path.read_bytes()).digest())
+    commit = ""
+    with suppress(FileNotFoundError):
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True)
+        if not head.returncode:
+            commit = head.stdout.strip()
+    return {
+        "python": {"revision": commit if re.fullmatch("[a-f0-9]{40}", commit) else None, "blake3": source.hexdigest()},
+        "rust": {"revision": revision, "blake3": binary.hexdigest()},
+    }
+
+
+async def run(program, revision=None, only=None):
+    digest = kit.contract()
+    report = {
+        "version": 1,
+        "profile": "peerdrop-profiles/1",
+        "kit": kit.VERSION,
+        "contract_blake3": digest,
+        "builds": build_ids(program, revision),
+        "os": platform.system(),
+        "network": "loopback",
+        "binding": "iroh",
+        "storage": "durable",
+        "protocol": "/peerdrop/2",
+        "cells": [],
+    }
+    for direction in DIRECTIONS:
+        cell = {
+            "direction": direction,
+            "sender": "full-peer",
+            "receiver": "full-peer",
+            "rerun": f"{COMMAND} --only {direction}",
+            "status": "skipped",
+        }
+        report["cells"].append(cell)
+        if only and only != direction:
+            continue
+        try:
+            async with asyncio.timeout(45):
+                cell.update(await exchange(program, direction))
+            cell["status"] = "pass" if delivered(cell) else "fail"
+        except TimeoutError:
+            cell["status"] = "timeout"
+        except Exception:
+            # Exception text, stderr and peer replies can contain private paths and invitations.
+            cell["status"] = "error"
+    report["verdict"] = "pass" if passed(report, digest) else "partial" if only else "fail"
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--peer", type=Path, required=True)
+    parser.add_argument("--rust-revision", help="source commit of that binary, if known")
+    parser.add_argument("--only", choices=DIRECTIONS, help="reproduce a cell, leaving the matrix partial")
+    args = parser.parse_args()
+    if args.rust_revision and not re.fullmatch("[a-f0-9]{40}", args.rust_revision):
+        parser.error("expected a full lower-case commit hash")
+    if not args.peer.is_file():
+        parser.error("the peer executable is missing")
+    report = asyncio.run(run(args.peer.resolve(), args.rust_revision, args.only))
+    print(json.dumps(report, indent=2))
+    return int(report["verdict"] != "pass")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

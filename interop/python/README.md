@@ -9,6 +9,7 @@ It needs [uv](https://docs.astral.sh/uv/) and nothing of Waft's. Run these here,
 | `uv run pytest`                                 | The fixtures and scenarios of the spec, and its own tests. About 4 minutes         |
 | `uv run python live.py --peer PATH_TO_PEERDROP` | Real transfers with another program, both ways, with stops and restarts. Uses 1 GB |
 | `uv run python live_v2.py --peer PATH_TO_PEERDROP` | The same for [version 2](../../docs/protocol/peerdrop-v2.md): transfers, refusals, cancels, broken streams and killed processes |
+| `uv run python pair_matrix.py --peer PATH_TO_PEERDROP` | One small file and its receipt in each direction, with a [pair report](../../docs/protocol/compatibility/pairs.md) |
 | `uv run python live_tree.py --peer PATH_TO_PEERDROP` | A tree of more than 25,000 items over version 2, both ways. Not part of `scripts/check.py`: it takes minutes |
 | `uv run python kit.py --role ROLE -- ADAPTER` | The [verification kit](../../docs/protocol/conformance.md#check-a-version-2-peer): checks any version 2 peer, and prints a JSON report |
 | `uv run python exchange.py --help` | Files both ways between any other client and both our peers |
