@@ -6,17 +6,44 @@
       "revision": "e81861cbb444a423a86262b2731c917ba7ed2eaf",
       "protocol": "localsend-v2.2",
       "spec_revision": "62bd3406ec80d62f2ed46269cdc06c4dcc391083",
-      "directions": ["upload-to-app", "upload-from-app"],
-      "paths": ["lan-https"],
-      "evidence": "unmeasured"
+      "directions": [
+        "upload-to-app",
+        "upload-from-app"
+      ],
+      "paths": [
+        "lan-https"
+      ],
+      "evidence": "loopback-only",
+      "lab": {
+        "asset": "LocalSend-CLI-1.19.1-linux-x86-64.tar.gz",
+        "sha256": "25c1c91cfb2f13cbe316441f087887174dad9891975d4005306af12461d590b2",
+        "binary_sha256": "26b799d69d55ffd7d6da3393a39890adc373dd380231e56c52eb2bca123d0403",
+        "observed": [
+          "upload-to-app",
+          "upload-from-app"
+        ]
+      }
     },
     "sendme": {
       "release": "0.37.3",
       "revision": "265c1e3cb77606b35a707fc8de70cd59785ac41f",
       "protocol": "iroh-blobs-0.103.1",
-      "directions": ["fetch-by-app", "fetch-from-app"],
-      "paths": ["iroh-collection"],
-      "evidence": "unmeasured"
+      "directions": [
+        "fetch-by-app",
+        "fetch-from-app"
+      ],
+      "paths": [
+        "iroh-collection"
+      ],
+      "evidence": "loopback-only",
+      "lab": {
+        "asset": "sendme-v0.37.3-linux-x86_64.tar.gz",
+        "sha256": "bf0abcf4e4317498ed14eb304bac948ccea0446a2bb8cd725012ad80fa5268fb",
+        "binary_sha256": "86d4d1cca26fd06c6e9adfb8cfb5e0d127d6dd48e845b464ec7b8c469e14f04a",
+        "observed": [
+          "fetch-from-app"
+        ]
+      }
     }
   }
 }

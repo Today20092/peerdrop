@@ -1,0 +1,252 @@
+"""One fixed binary file over LocalSend v2 HTTPS in a disposable Linux lab. No live LAN mode."""
+
+from contextlib import contextmanager, closing
+from hashlib import sha256
+from http.client import HTTPSConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import json
+import os
+from pathlib import Path
+import secrets
+import select
+from subprocess import DEVNULL
+import termios
+import time
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from lab import certificate, check_lab, child, context
+
+HOST, PORT = "127.0.0.1", 53317
+PREFIX = "/api/localsend/v2/"
+FILE = "sample.bin"
+PAYLOAD = bytes(range(256)) * 65
+DIGEST = sha256(PAYLOAD).hexdigest()
+CAP = 65536
+
+
+def info(cert):
+    return dict(
+        alias="Study",
+        version="2.2",
+        deviceType="headless",
+        deviceModel="Test",
+        fingerprint=sha256(cert).hexdigest().upper(),
+        port=PORT,
+        protocol="https",
+        download=False,
+    )
+
+
+@contextmanager
+def receiver(folder):
+    master, slave = os.openpty()
+    try:
+        termios.tcsetwinsize(slave, (48, 140))
+        with child("--alias", "Fixture", "--destination", folder, stdin=slave, stdout=slave, stderr=slave) as p:
+            for _ in range(100):
+                if p.poll() is not None:
+                    raise RuntimeError("LocalSend failed to start")
+                if any(
+                    row.split()[1].endswith(f":{PORT:04X}") and row.split()[3] == "0A"
+                    for file in ("/proc/net/tcp", "/proc/net/tcp6")
+                    for row in Path(file).read_text().splitlines()[1:]
+                ):
+                    yield master
+                    return
+                time.sleep(0.025)
+            raise TimeoutError("receiver did not listen")
+    finally:
+        os.close(slave)
+        os.close(master)
+
+
+def answer(tty, yes):
+    # Only answer the actual interactive prompt for the isolated synthetic fixture. Never pair.
+    screen = b""
+    until = time.monotonic() + 5
+    while time.monotonic() < until:
+        if select.select([tty], [], [], 0.1)[0]:
+            screen = (screen + os.read(tty, 8192))[-16384:]
+            if b"Accept? Y/N/P" in screen:
+                os.write(tty, b"y" if yes else b"n")
+                return
+    raise TimeoutError("no verified consent prompt")
+
+
+def post(ctx, route, data, status, *, query=None, consent=None):
+    path = PREFIX + route
+    if query:
+        path += "?" + urlencode(query)
+    with closing(HTTPSConnection(HOST, PORT, context=ctx, timeout=6)) as conn:
+        raw = isinstance(data, bytes)
+        content = "application/octet-stream" if raw else "application/json"
+        conn.request("POST", path, data if raw else json.dumps(data).encode(), {"Content-Type": content})
+        if consent:
+            answer(*consent)
+        response = conn.getresponse()
+        if response.status != status:
+            raise AssertionError(f"{route} expected {status}, got {response.status}")
+        body = response.read(CAP + 1)
+        assert len(body) <= CAP
+        return json.loads(body) if status == 200 and body else None
+
+
+def upload(ctx, own, app, case):
+    folder = Path.cwd() / case
+    folder.mkdir()
+    before = folder / FILE
+    if case == "conflict":
+        before.write_bytes(b"existing")
+    with receiver(folder) as tty:
+        registration = post(ctx, "register", own, 200)
+        assert registration["version"] == "2.2" and registration["fingerprint"].upper() == app["fingerprint"]
+        meta = dict(id="a", fileName=FILE, size=len(PAYLOAD), fileType="application/octet-stream")
+        if case != "absent":
+            meta["sha256"] = "0" * 64 if case == "mismatch" else DIGEST
+        accepted = case != "declined"
+        reply = post(
+            ctx,
+            "prepare-upload",
+            {"info": own, "files": {"a": meta}},
+            200 if accepted else 403,
+            consent=(tty, accepted),
+        )
+        if accepted:
+            query = {"sessionId": reply["sessionId"]}
+            if case == "cancel":
+                post(ctx, "cancel", b"", 200, query=query)
+            else:
+                query.update(fileId="a", token=reply["files"]["a"])
+                post(ctx, "upload", PAYLOAD, 422 if case == "mismatch" else 200, query=query)
+        if case == "mismatch":
+            # A failed checksum may be retried. End that session explicitly.
+            post(ctx, "cancel", b"", 200, query={"sessionId": reply["sessionId"]})
+        success = case in ("match", "absent", "conflict")
+        for _ in range(50):
+            outputs = list(folder.iterdir())
+            if case == "conflict":
+                assert before.read_bytes() == b"existing"
+                outputs.remove(before)
+            if (not success and not outputs) or (success and len(outputs) == 1 and outputs[0].read_bytes() == PAYLOAD):
+                break
+            time.sleep(0.02)
+        else:
+            raise AssertionError("unexpected destination contents")
+    print("upload-to-app", case, "bytes-checked" if success else "nothing-published", flush=True)
+
+
+class FixtureServer(HTTPServer):
+    app: dict
+    own: dict
+    result: int
+    checksum: str
+    session: dict | None = None
+    complete = False
+
+    def handle_error(self, request, client_address):
+        raise RuntimeError("unexpected fixture request") from None
+
+
+class Receiver(BaseHTTPRequestHandler):
+    """Only accept the lab file and the mutually authenticated, preselected fixture."""
+
+    def log_message(self, format, *args):
+        pass  # Request targets contain per-file tokens.
+
+    def body(self):
+        if self.headers.get("Transfer-Encoding") == "chunked":
+            buf = bytearray()
+            for _ in range(32):
+                n = int(self.rfile.readline(32), 16)
+                assert 0 <= n <= CAP - len(buf)
+                buf.extend(self.rfile.read(n))
+                assert self.rfile.read(2) == b"\r\n"
+                if not n:
+                    return bytes(buf)
+            raise ValueError("chunk limit")
+        n = int(self.headers.get("Content-Length", "0"))
+        assert 0 <= n <= CAP
+        return self.rfile.read(n)
+
+    def reply(self, status, payload=None):
+        body = b"" if payload is None else json.dumps(payload).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        url = urlsplit(self.path)
+        body = self.body()
+        s = self.server
+        assert isinstance(s, FixtureServer) and not s.complete
+        if url.path == PREFIX + "register":
+            assert json.loads(body)["fingerprint"].upper() == s.app["fingerprint"]
+            self.reply(200, s.own)
+        elif url.path == PREFIX + "prepare-upload":
+            request = json.loads(body)
+            assert request["info"]["fingerprint"].upper() == s.app["fingerprint"]
+            [(key, file)] = request["files"].items()
+            assert file["id"] == key and file["fileName"] == FILE and file["size"] == len(PAYLOAD)
+            assert file.get("sha256") in (None, DIGEST, DIGEST.upper())
+            s.checksum = "match" if file.get("sha256") else "absent"
+            if s.result in (401, 429):
+                s.complete = True
+                self.reply(s.result)
+                return
+            s.session = {"sessionId": secrets.token_hex(16), "fileId": key, "token": secrets.token_hex(16)}
+            self.reply(200, {"sessionId": s.session["sessionId"], "files": {key: s.session["token"]}})
+        elif url.path == PREFIX + "upload":
+            assert s.session and parse_qs(url.query) == {k: [v] for k, v in s.session.items()}
+            assert body == PAYLOAD
+            s.complete = s.result == 200
+            self.reply(s.result)
+        elif url.path == PREFIX + "cancel":
+            assert s.result == 422 and s.session and parse_qs(url.query) == {"sessionId": [s.session["sessionId"]]}
+            s.complete = True
+            self.reply(200)
+        else:
+            self.reply(404)
+
+
+def from_app(ctx, own, app, result):
+    Path(FILE).write_bytes(PAYLOAD)
+    with FixtureServer((HOST, PORT), Receiver) as server:
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.timeout = 0.2
+        server.app, server.own, server.result = app, own, result
+        with child(
+            "--alias",
+            "Fixture",
+            "--port",
+            "53318",
+            "send",
+            "--to",
+            HOST,
+            FILE,
+            stdout=DEVNULL,
+            stderr=DEVNULL,
+            stdin=DEVNULL,
+        ) as p:
+            until = time.monotonic() + 12
+            while time.monotonic() < until and p.poll() is None and not server.complete:
+                server.handle_request()
+            assert server.complete and (p.wait(timeout=5) == 0) == (result == 200)
+            print(
+                "upload-from-app",
+                server.checksum,
+                result,
+                {200: "bytes-checked", 422: "cancelled"}.get(result, "refused"),
+                flush=True,
+            )
+
+
+if __name__ == "__main__":
+    check_lab("localsend")
+    _, remote = certificate(Path(".config/localsend-cli"), "ec")
+    key, local = certificate(Path("fixture"), "ec")
+    for name in ("match", "absent", "mismatch", "declined", "cancel", "conflict"):
+        upload(context(False, key, remote), info(local), info(remote), name)
+    for status in (200, 401, 429, 422):
+        from_app(context(True, key, remote), info(local), info(remote), status)
