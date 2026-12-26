@@ -17,11 +17,11 @@ PeerDrop was extracted from Waft under [Waft ADR 0019](https://github.com/Today2
 
 ## Numbered ADRs
 
-No standalone numbered ADRs have been added yet. Add a numbered file here when a new cross-cutting decision is not already owned by a protocol spec section or extension RFC (for example: repository-wide build/packaging architecture, storage engine shifts, or deliberate non-obvious constraints).
+Add a numbered file here when a new cross-cutting decision is not already owned by a protocol spec section or extension RFC (for example: repository-wide build/packaging architecture, storage engine shifts, or deliberate non-obvious constraints).
 
 | ADR | Decision | Status |
 | --- | --- | --- |
-| _(none yet)_ | — | — |
+| [0001](0001-public-transfer-api.md) | Shared transfers belong behind PeerDrop’s public API | Accepted |
 
 ## How to add a new ADR
 

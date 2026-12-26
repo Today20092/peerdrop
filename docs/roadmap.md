@@ -1,8 +1,16 @@
 # PeerDrop v2 work map
 
-The [draft](draft.md) sets the product goals, and [peerdrop-v2.md](protocol/peerdrop-v2.md) is the sole source of truth for wire rules. Waft will upgrade directly to v2 ([Waft #634](https://github.com/Today20092/waft/issues/634)).
+The [draft](draft.md) sets the product goals, and [peerdrop-v2.md](protocol/peerdrop-v2.md) is the sole source of truth for wire rules. [Waft #634](https://github.com/Today20092/waft/issues/634) tracks verification and shipping of the v2 integration.
 
 Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses its real GitHub issue number. Tickets marked **Post-v2** are experiments or optional extensions that do **not** block v2.0 release (`#44`/`#45`). Tickets `#33` (merged into `#47`) and `#39` (merged into `#38`) were closed to keep the protocol lean.
+
+## Public application interface after v2
+
+[ADR 0001](adr/0001-public-transfer-api.md) guides [#164](https://github.com/Today20092/peerdrop/issues/164). The following work is outside the v2 release gate.
+
+- Use the application contract (#176), host interface (#185) and package tests (#186) to verify a non-Waft consumer. Test upgrades and rollback with an unchanged host (#201).
+- Exercise optional adapters (#200) with LocalSend and sendme (#172) and Magic Wormhole (#203). Verify pinned peers separately from native conformance. [Waft #843](https://github.com/Today20092/waft/issues/843) tracks adoption and retirement of duplicates.
+- Evaluate encrypted store-and-forward under #184. Compare Waft’s existing x-hold experiment with direct retry and sender-hosted retrieval. This remains research pending a decision and independent review.
 
 ## Compatibility (`#1`)
 

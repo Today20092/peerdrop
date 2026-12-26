@@ -35,6 +35,8 @@
 
 ## Protocol and API checklist
 
+<!-- For shared transfer changes, name the public interface, independent consumer or peer, evidence of compatibility and downstream issue. See ADR 0001. -->
+
 <!-- Mark each item checked or write N/A -->
 - [ ] Four-places rule satisfied: spec (`docs/protocol/peerdrop-v2.md`), schema (`docs/protocol/schema/peerdrop-v2.schema.json`), regenerated fixtures (`generate_v2.py` / `scenarios_v2.py`), and both Rust + Python peers updated (or N/A)
 - [ ] `#[non_exhaustive]` match arms updated in `crates/peerdrop-cli/src/{reply,trace,transfer,doctor}.rs` and `crates/peerdrop-web/src/{host,lib}.rs` (or N/A)

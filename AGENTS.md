@@ -2,6 +2,10 @@
 
 An open protocol that sends files straight between two programs, with a Rust library, the `peerdrop` command, and a Python peer written from the specification alone.
 
+## Upstream first
+
+Apply [ADR 0001](docs/adr/0001-public-transfer-api.md) before scoping transfer work. Waft is the reference application. Give every app the same public API. Build shared behaviour here, verify it without Waft, release it and link the downstream adoption. Keep compatibility adapters outside native sessions and application preferences downstream.
+
 ## Where to go
 
 | Job | Open |
