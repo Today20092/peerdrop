@@ -65,9 +65,33 @@ async def start(process):
     first, offer = await event(process), await event(process)
     if first["event"] != "started" or first["job"] != "j1" or first["attempt"] != 1:
         raise ValueError
+    if first.get("peer") != "peer-a" or first.get("delivery") != "d1":
+        raise ValueError
+    if not isinstance(offer.get("prompt"), str) or not offer["prompt"]:
+        raise ValueError
     if offer["event"] != "offered" or offer["job"] != "j1" or offer["items"] != ["a"] or offer["bytes"] != 4096:
         raise ValueError
     return first, offer
+
+
+async def replies(process, choice, prompt):
+    """The child may add fields. It cannot omit a decision, a commit or the sole final outcome."""
+    expected = {
+        "accept": [
+            {"event": "accepted", "prompt": prompt, "selected": ["a"]},
+            {"event": "committed", "item": "a"},
+            {"event": "ended", "outcome": "saved"},
+        ],
+        "decline": [{"event": "ended", "outcome": "declined", "reason": "user_declined", "prompt": prompt}],
+        "cancel": [{"event": "cancel_requested"}, {"event": "ended", "outcome": "cancelled"}],
+    }
+    events = []
+    for fields in expected[choice]:
+        frame = await event(process)
+        if frame.get("job") != "j1" or not fields.items() <= frame.items():
+            raise ValueError
+        events.append(frame)
+    return events
 
 
 async def demo(choice, env=None):
@@ -77,21 +101,11 @@ async def demo(choice, env=None):
             await write(process, op="cancel", job="j1")
         else:
             await write(process, op="consent", job="j1", prompt=offer["prompt"], accept=choice == "accept")
-        trace = [first, offer]
-        for _ in range(3):
-            frame = await event(process)
-            if frame.get("job") != "j1":
-                raise ValueError
-            trace.append(frame)
-            if frame["event"] == "ended":
-                break
+        trace = [first, offer, *await replies(process, choice, offer["prompt"])]
         await write(process, op="shutdown")
         if (await event(process)) != {"event": "stopped"} or await process.wait():
             raise ValueError
         if await process.stdout.read(1) or await process.stderr.read(1):
-            raise ValueError
-        expected = {"accept": "saved", "decline": "declined", "cancel": "cancelled"}
-        if trace[-1]["event"] != "ended" or trace[-1]["outcome"] != expected[choice]:
             raise ValueError
         return trace
 

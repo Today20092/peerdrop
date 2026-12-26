@@ -193,6 +193,22 @@ def test_cancelled_relay_setup_closes_endpoint(monkeypatch):
     endpoint.close.assert_awaited_once()
 
 
+def test_script_endpoint_closes_even_if_the_peer_teardown_fails(tmp_path):
+    class BrokenStop(Run):
+        async def stop_peer(self):
+            await super().stop_peer()
+            raise RuntimeError("teardown")
+
+    async def check():
+        driver = Simulation()
+        run = BrokenStop(CASES["a_file_is_sent"], tmp_path, True, driver=driver)
+        with pytest.raises(RuntimeError, match="teardown"):
+            await run.run()
+        assert driver.cleaned == {"script", "peer"}
+
+    asyncio.run(bounded(check()))
+
+
 def test_stream_numbers_and_reset_remain_observable():
     async def check():
         for side, number in [("client", 12), ("server", 13)]:

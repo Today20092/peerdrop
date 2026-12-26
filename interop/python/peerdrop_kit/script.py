@@ -11,7 +11,7 @@ import secrets
 import shutil
 import struct
 import time
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 
 from blake3 import blake3
@@ -693,9 +693,10 @@ class Run:
                     e.add_note(f"step {number}: {json.dumps(step)}")
                     raise
         finally:
-            await self.stop_peer()
-            for endpoint in self.endpoints.values():
-                await endpoint.close()
+            async with AsyncExitStack() as closing:
+                for endpoint in self.endpoints.values():
+                    closing.push_async_callback(endpoint.close)
+                await self.stop_peer()
 
 
 def play(scenario, tmp_path, v2):

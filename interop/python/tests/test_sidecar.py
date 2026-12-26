@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import sidecar_host as host
@@ -13,6 +14,28 @@ from test_app_contract import API, EXAMPLES, validate
 
 PROGRAM = Path(host.__file__).with_name("sidecar.py")
 HELLO = b'{"op":"hello","v":1}\n'
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        {"event": "ended", "job": "j1", "outcome": "saved"},
+        {"event": "accepted", "job": "j1", "prompt": "old", "selected": ["a"]},
+        {"event": "accepted", "job": "j2", "prompt": "question", "selected": ["a"]},
+        {"event": "accepted", "job": "j1", "prompt": "question", "selected": ["other"]},
+    ],
+)
+def test_no_host_success_from_an_unrelated_or_missing_decision(first):
+    async def check():
+        stdout = asyncio.StreamReader()
+        stdout.feed_data(json.dumps(first).encode() + b"\n")
+        stdout.feed_data(b'{"event":"committed","job":"j1","item":"a"}\n')
+        stdout.feed_data(b'{"event":"ended","job":"j1","outcome":"saved"}\n')
+        stdout.feed_eof()
+        with pytest.raises(ValueError):
+            await host.replies(SimpleNamespace(stdout=stdout), "accept", "question")
+
+    asyncio.run(check())
 
 
 @pytest.fixture
