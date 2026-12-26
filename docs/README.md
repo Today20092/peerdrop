@@ -28,6 +28,9 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 
 ## Evidence
 
+- Transport studies for [direct LAN](protocol/extensions/direct-lan-study.md) and [standalone browsers](protocol/extensions/standalone-browser-study.md)
+- [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
+
 Measurements and trials, each with its date, machine and limits.
 
 - Speed: [what saves bytes and time](benchmarks/transfer-performance.md), [time to first byte](benchmarks/ttfb.md), [time to pair](benchmarks/pair.md), [many small files](benchmarks/many.md), [very large lists](benchmarks/paging.md), [scheduling and rate limits](benchmarks/scheduling.md), [compression](benchmarks/compression.md), [content reuse](benchmarks/content-reuse.md), [QUIC flow control](benchmarks/windows.md), [one large file over a long way](benchmarks/long-distance.md)
