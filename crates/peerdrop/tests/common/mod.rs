@@ -13,15 +13,15 @@ use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{self, Files, State, StateError, Storage};
 use peerdrop::token::{Grant, Policy, Secret, Token};
-use peerdrop::v2::{Chosen, Persistent, RoutePolicy};
+use peerdrop::v2::{Chosen, Limits, Persistent, RoutePolicy};
 use peerdrop::wire::{
-    DeclineReason, Frames, Hello, Item, ItemKind, MAX_LIST_MESSAGE, Message, Offer, PROTOCOL,
-    Profile,
+    DeclineReason, FailReason, Frames, Hello, Item, ItemKind, ItemResult, MAX_LIST_MESSAGE,
+    Message, Offer, PROTOCOL, Profile, Status,
 };
 use peerdrop::{
     Accepted, Budget, Canceller, Destination, Error, FetchOptions, Folder, FolderOptions, Host,
-    Incoming, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions, SendReport, Session, Source,
-    SourceReader, from_paths, v2,
+    Incoming, Intent, ItemWriter, Node, NodeOptions, Outgoing, ReceiveReport, SendOptions,
+    SendReport, Session, Source, SourceReader, from_paths, v2,
 };
 use tokio::sync::{mpsc, watch};
 
@@ -774,4 +774,336 @@ pub fn known(name: &str, size: usize) -> Outgoing {
 
 pub fn pipe(name: &str, size: usize) -> Outgoing {
     v2::from_reader(name, Box::pin(std::io::Cursor::new(noise(size))))
+}
+
+/// A raw v2 acceptor that advertises limits of the test's own.
+pub struct RawAcceptor {
+    pub node: Node,
+}
+
+pub struct RawPeer {
+    pub conn: Connection,
+    pub send: SendStream,
+    pub recv: RecvStream,
+    frames: v2::Frames,
+    pub limits: Limits,
+}
+
+impl RawAcceptor {
+    pub async fn start() -> Self {
+        Self {
+            node: node(None).await,
+        }
+    }
+
+    pub async fn link(&self) -> peerdrop::link::Link {
+        self.node.link(Mode::Push, None).await
+    }
+
+    /// Accepts one v2 connection, replies with `Hello` advertising
+    /// `limits` and `paged_manifest` (no `multi_transfer`).
+    pub async fn accept(&self, limits: Limits) -> RawPeer {
+        let conn = self.node.endpoint().accept().await.unwrap().await.unwrap();
+        let (send, recv) = conn.accept_bi().await.unwrap();
+        let mut peer = RawPeer {
+            conn,
+            send,
+            recv,
+            frames: v2::Frames::default(),
+            limits,
+        };
+        let hello = peer.hear().await.unwrap();
+        assert!(matches!(hello, v2::Message::Hello(_)));
+        let mut ours = v2::Hello::ours(None);
+        ours.capabilities = vec![v2::capability::PAGED_MANIFEST.into()];
+        ours.limits = limits;
+        peer.say(&v2::Message::Hello(ours)).await;
+        peer
+    }
+}
+
+impl RawPeer {
+    /// Connects, and says that it takes `paged_manifest` (no `multi_transfer`).
+    pub async fn dial(node: &Node, link: &peerdrop::link::Link) -> Self {
+        let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
+        for ip in &link.addrs {
+            addr = addr.with_ip_addr(*ip);
+        }
+        let conn = node.endpoint().connect(addr, v2::ALPN).await.unwrap();
+        let (send, recv) = conn.open_bi().await.unwrap();
+        let mut raw = Self {
+            conn,
+            send,
+            recv,
+            frames: v2::Frames::default(),
+            limits: Limits::OURS,
+        };
+        let mut ours = v2::Hello::ours(None);
+        ours.capabilities = vec![v2::capability::PAGED_MANIFEST.into()];
+        raw.say(&v2::Message::Hello(ours)).await;
+        assert!(matches!(raw.hear().await, Some(v2::Message::Hello(_))));
+        raw
+    }
+
+    pub async fn say(&mut self, message: &v2::Message) {
+        let frame = message.frame(v2::FrameLimits::of(&self.limits)).unwrap();
+        let _ = self.send.write_all(&frame).await;
+    }
+
+    pub async fn hear(&mut self) -> Option<v2::Message> {
+        self.hear_within(SOON).await.expect("a message in time")
+    }
+
+    pub async fn hear_within(
+        &mut self,
+        wait: Duration,
+    ) -> Result<Option<v2::Message>, tokio::time::error::Elapsed> {
+        let limits = v2::FrameLimits::of(&self.limits);
+        let next = async {
+            loop {
+                if let Some(message) = self.frames.next(limits).unwrap() {
+                    return Some(message);
+                }
+                let chunk = self.recv.read_chunk(1 << 16).await.ok().flatten()?;
+                self.frames.push(&chunk);
+            }
+        };
+        tokio::time::timeout(wait, next).await
+    }
+
+    pub async fn closed(&self) -> u64 {
+        let closed = tokio::time::timeout(SOON, self.conn.closed()).await;
+        match closed.unwrap() {
+            iroh::endpoint::ConnectionError::ApplicationClosed(close) => close.error_code.into(),
+            other => panic!("expected ApplicationClosed, got {other:?}"),
+        }
+    }
+}
+
+/// What went into a transfer and what came out of it, in bytes.
+#[derive(Default)]
+pub struct Flow {
+    pub made: AtomicU64,
+    pub taken: AtomicU64,
+    /// The most that was made and not taken yet.
+    pub peak: AtomicU64,
+    /// Readers that are open, and the most that ever were at once.
+    pub open: AtomicUsize,
+    pub most_open: AtomicUsize,
+    pub opened: AtomicUsize,
+    pub closed: AtomicUsize,
+}
+
+impl Flow {
+    /// Waits until the source makes no more, and returns how much that was.
+    pub async fn stands_still(&self) -> u64 {
+        let (mut last, mut same) = (0, 0);
+        while same < 20 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let now = self.made.load(Relaxed);
+            same = if now == last && now > 0 { same + 1 } else { 0 };
+            last = now;
+        }
+        last
+    }
+}
+
+/// Bytes that are made as they are read. It can't seek.
+pub struct Generated {
+    at: u64,
+    len: u64,
+    flow: Arc<Flow>,
+}
+
+impl Generated {
+    pub fn new(len: u64, flow: &Arc<Flow>) -> Self {
+        flow.opened.fetch_add(1, Relaxed);
+        let open = flow.open.fetch_add(1, Relaxed) + 1;
+        flow.most_open.fetch_max(open, Relaxed);
+        let flow = flow.clone();
+        Self { at: 0, len, flow }
+    }
+
+    pub fn byte(at: u64) -> u8 {
+        (at % 251) as u8
+    }
+
+    /// As an item of known size that opens a new reader each time.
+    pub fn file(name: &str, len: u64, flow: &Arc<Flow>) -> Outgoing {
+        let mut outgoing = known(name, 0);
+        outgoing.item.size = Some(len);
+        let flow = flow.clone();
+        outgoing.source = Some(Source::new(move || {
+            let reader: SourceReader = Box::pin(Self::new(len, &flow));
+            Box::pin(async { Ok(reader) })
+        }));
+        outgoing
+    }
+}
+
+impl Drop for Generated {
+    fn drop(&mut self) {
+        self.flow.open.fetch_sub(1, Relaxed);
+        self.flow.closed.fetch_add(1, Relaxed);
+    }
+}
+
+impl tokio::io::AsyncRead for Generated {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let end = self.len.min(self.at + buf.remaining() as u64);
+        let bytes: Vec<u8> = (self.at..end).map(Self::byte).collect();
+        buf.put_slice(&bytes);
+        self.at = end;
+        let made = self.flow.made.fetch_add(bytes.len() as u64, Relaxed) + bytes.len() as u64;
+        let taken = self.flow.taken.load(Relaxed);
+        let ahead = made.saturating_sub(taken);
+        self.flow.peak.fetch_max(ahead, Relaxed);
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+/// Storage of an app that is no folder: it takes bytes while `gate` is open,
+/// can't go on with an unfinished file, and answers a commit with `end`.
+#[derive(Clone)]
+pub struct Sink {
+    pub flow: Arc<Flow>,
+    pub gate: watch::Sender<bool>,
+    pub end: Result<Status, FailReason>,
+    /// What was called on it, in order.
+    pub calls: Arc<Mutex<Vec<&'static str>>>,
+    /// The offsets at which files were opened.
+    pub offsets: Arc<Mutex<Vec<u64>>>,
+    /// Handles that were let go.
+    pub released: Arc<AtomicUsize>,
+    /// Whether every byte was the one that [`Generated`] makes there.
+    pub exact: Arc<AtomicBool>,
+}
+
+impl Sink {
+    pub fn new(flow: &Arc<Flow>, open: bool, end: Result<Status, FailReason>) -> Self {
+        Self {
+            flow: flow.clone(),
+            gate: watch::channel(open).0,
+            end,
+            calls: Arc::default(),
+            offsets: Arc::default(),
+            released: Arc::default(),
+            exact: Arc::new(AtomicBool::new(true)),
+        }
+    }
+
+    pub fn calls(&self) -> Vec<&'static str> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn called(&self, name: &'static str) {
+        self.calls.lock().unwrap().push(name);
+    }
+
+    fn unused(item: &Item) -> BoxFuture<ItemResult> {
+        let failed = ItemResult::failed(&item.id, FailReason::NotSaved);
+        Box::pin(async { failed })
+    }
+}
+
+impl Destination for Sink {
+    fn prepare(&self, _: &[Item]) -> BoxFuture<Result<(), DeclineReason>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn partial(&self, _: &Item) -> BoxFuture<Option<(u64, SourceReader)>> {
+        Box::pin(async { None })
+    }
+
+    fn open(&self, item: &Item, offset: u64) -> BoxFuture<Result<Box<dyn ItemWriter>, FailReason>> {
+        self.offsets.lock().unwrap().push(offset);
+        let handle = Handle {
+            sink: self.clone(),
+            id: item.id.clone(),
+            at: offset,
+        };
+        Box::pin(async { Ok(Box::new(handle) as _) })
+    }
+
+    fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
+        Self::unused(item)
+    }
+
+    fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
+        Self::unused(item)
+    }
+
+    fn discard_partials(&self) -> BoxFuture<()> {
+        Box::pin(async {})
+    }
+}
+
+struct Handle {
+    sink: Sink,
+    id: String,
+    at: u64,
+}
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        self.sink.released.fetch_add(1, Relaxed);
+    }
+}
+
+impl ItemWriter for Handle {
+    fn write(&mut self, bytes: bytes::Bytes) -> BoxFuture<Result<(), FailReason>> {
+        let right = (self.at..).zip(&bytes);
+        if !right.into_iter().all(|(at, b)| *b == Generated::byte(at)) {
+            self.sink.exact.store(false, Relaxed);
+        }
+        self.at += bytes.len() as u64;
+        let (mut gate, flow) = (self.sink.gate.subscribe(), self.sink.flow.clone());
+        Box::pin(async move {
+            gate.wait_for(|open| *open).await.unwrap();
+            flow.taken.fetch_add(bytes.len() as u64, Relaxed);
+            Ok(())
+        })
+    }
+
+    fn commit(self: Box<Self>, _: Intent) -> BoxFuture<ItemResult> {
+        self.sink.called("commit");
+        let result = match self.sink.end {
+            Ok(status) => ItemResult::new(&self.id, status),
+            Err(reason) => ItemResult::failed(&self.id, reason),
+        };
+        Box::pin(async { result })
+    }
+
+    fn keep(self: Box<Self>) -> BoxFuture<()> {
+        self.sink.called("keep");
+        Box::pin(async {})
+    }
+
+    fn discard(self: Box<Self>) -> BoxFuture<()> {
+        self.sink.called("discard");
+        Box::pin(async {})
+    }
+}
+
+/// Fetches all that `there` shares openly into `sink`.
+pub async fn fetch_into(
+    node: &Node,
+    there: &Receiver,
+    state: &Arc<State>,
+    sink: &Sink,
+    options: FetchOptions,
+) -> ReceiveReport {
+    there.host.shares_openly.store(true, Relaxed);
+    let link = there.link(Mode::Pull, None).await;
+    let session = node.connect_v2(&link, SOON, Some(&profile())).await;
+    let sink = sink.clone();
+    let choose = move |offer: Incoming| -> BoxFuture<Chosen> {
+        Box::pin(async move { Ok((offer.items, Box::new(sink) as Box<dyn Destination>)) })
+    };
+    let fetching = session.unwrap().fetch(state, None, options, choose);
+    fetching.await.unwrap()
 }

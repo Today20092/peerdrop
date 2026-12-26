@@ -16,7 +16,7 @@ use common::*;
 use n0_future::boxed::BoxFuture;
 use peerdrop::link::{Link, Mode};
 use peerdrop::v2::ranges::GROUP;
-use peerdrop::v2::tree::Builder;
+use peerdrop::v2::tree::{Builder, Part, Walk};
 use peerdrop::v2::{self, Outboards};
 use peerdrop::wire::FailReason;
 use peerdrop::{
@@ -177,6 +177,52 @@ async fn one_damaged_byte_costs_one_group() {
     sent.extend(there..=6 * MIB as u64 / GROUP);
     assert_eq!(file.read(), sent);
     assert!(partials(&receiver.host.inbox).is_empty());
+}
+
+/// The bytes of the hash pairs in the stream of a range (§7.5).
+fn proof(file: &Memory, range: (u64, u64)) -> usize {
+    let root = blake3::hash(&file.bytes);
+    let mut walk = Walk::new(root, file.bytes.len() as u64, range);
+    let mut pairs = 0;
+    while let Some(part) = walk.next() {
+        let bytes = match part {
+            Part::Pair(at) => &file.outboard[at as usize..][..part.len()],
+            Part::Group { offset, .. } => &file.bytes[offset as usize..][..part.len()],
+        };
+        pairs += usize::from(matches!(part, Part::Pair(_))) * part.len();
+        walk.take(bytes).unwrap();
+    }
+    pairs
+}
+
+/// Two groups apart from each other, after both peers came back.
+#[tokio::test]
+async fn two_holes_cost_two_groups_and_their_proofs() {
+    let file = Memory::new(noise(6 * MIB + 100));
+    let mut receiver = Receiver::start(true).await;
+    cut(&mut receiver, node(key()).await, &file, 4 * MIB).await;
+    let path = part(&receiver);
+    let mut bytes = std::fs::read(&path).unwrap();
+    let there = bytes.len() as u64 / GROUP;
+    let holes = [40, 200];
+    for hole in holes {
+        bytes[(hole * GROUP) as usize + 9] ^= 1;
+    }
+    std::fs::write(&path, bytes).unwrap();
+    let receiver = receiver.restart().await;
+
+    let link = receiver.link(Mode::Push, None).await;
+    let report = give(&node(key()).await, &link, vec![ranged(&file)]).await;
+    assert!(report.arrived(), "{report:?}");
+    assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
+    let mut sent = holes.to_vec();
+    sent.extend(there..=6 * MIB as u64 / GROUP);
+    assert_eq!(file.read(), sent);
+    // What a hole costs beside its 16 KiB: the pairs from the root down to it,
+    // one for each level of a tree over 385 groups.
+    let proofs = holes.map(|hole| proof(&file, (hole, hole + 1)));
+    println!("each hole: {GROUP} bytes and proofs of {proofs:?} bytes");
+    assert_eq!(proofs, [9 * 64; 2]);
 }
 
 #[tokio::test]
