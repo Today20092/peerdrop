@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "profile": "peerdrop-profiles/1",
+  "kit": "1.1.0",
+  "network": "loopback",
+  "binding": "iroh",
+  "storage": "durable",
+  "protocol": "/peerdrop/2",
+  "contract_blake3": "bf3eaaf441d26b04acb02ffe02d359ac8e7130b061d10f04ef8190ef61f56fb9",
+  "builds": {
+    "python": {
+      "revision": "75a3a8451bd6a1b5f6d0d0f67bf5473fa5b1c498",
+      "blake3": "7937cab4a39b2f0e5df6b17935c902f31a167a48d8e9de0b984b74752bbf3fd3"
+    },
+    "rust": {
+      "revision": null,
+      "blake3": "452527b6ab327fb6aaccdce54ae8397b1c4978ce0e6c7dc3bd6b445af4586102"
+    }
+  },
+  "os": "Linux",
+  "cells": [
+    {
+      "direction": "python-to-rust",
+      "sender": "full-peer",
+      "receiver": "agent-cli",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --only python-to-rust",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    },
+    {
+      "direction": "rust-to-python",
+      "sender": "agent-cli",
+      "receiver": "full-peer",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --only rust-to-python",
+      "status": "pass",
+      "bytes_match": true,
+      "saved_receipt": true,
+      "negotiated": [
+        "bao_ranges",
+        "delivery",
+        "fetch",
+        "multi_transfer",
+        "paged_manifest",
+        "pause",
+        "token"
+      ]
+    }
+  ],
+  "verdict": "pass"
+}

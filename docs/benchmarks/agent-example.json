@@ -1,0 +1,187 @@
+{
+  "v": 1,
+  "kind": "agent",
+  "runs": [
+    {
+      "source": "synthetic",
+      "model": "example-1",
+      "version": "0.1.0",
+      "toolchain": "python-3.12",
+      "os": "linux",
+      "network": "loopback",
+      "cold": true,
+      "preinstalled": [
+        "uv-1.0"
+      ],
+      "references": [
+        "spec",
+        "kit"
+      ],
+      "claimed": true,
+      "calls": 3,
+      "retries": 0,
+      "input_tokens": 100,
+      "output_tokens": 40,
+      "elapsed_ms": 2500,
+      "interventions": 0,
+      "cost_microusd": null,
+      "track": "cli",
+      "observation": {
+        "bytes_match": false,
+        "receipt": "saved",
+        "copies": 1,
+        "independent": true
+      }
+    },
+    {
+      "source": "synthetic",
+      "model": "example-1",
+      "version": "0.1.0",
+      "toolchain": "python-3.12",
+      "os": "linux",
+      "network": "loopback",
+      "cold": true,
+      "preinstalled": [
+        "uv-1.0"
+      ],
+      "references": [
+        "spec",
+        "kit"
+      ],
+      "claimed": true,
+      "calls": 3,
+      "retries": 0,
+      "input_tokens": 100,
+      "output_tokens": 40,
+      "elapsed_ms": 2500,
+      "interventions": 0,
+      "cost_microusd": null,
+      "track": "sdk",
+      "observation": {
+        "bytes_match": true,
+        "receipt": "unconfirmed",
+        "copies": 1,
+        "independent": true
+      }
+    },
+    {
+      "source": "synthetic",
+      "model": "example-1",
+      "version": "0.1.0",
+      "toolchain": "python-3.12",
+      "os": "linux",
+      "network": "loopback",
+      "cold": true,
+      "preinstalled": [
+        "uv-1.0"
+      ],
+      "references": [
+        "spec",
+        "kit"
+      ],
+      "claimed": true,
+      "calls": 3,
+      "retries": 0,
+      "input_tokens": 100,
+      "output_tokens": 40,
+      "elapsed_ms": 2500,
+      "interventions": 0,
+      "cost_microusd": null,
+      "track": "application",
+      "observation": {
+        "bytes_match": true,
+        "receipt": "saved",
+        "copies": 2,
+        "independent": true
+      }
+    },
+    {
+      "source": "synthetic",
+      "model": "example-1",
+      "version": "0.1.0",
+      "toolchain": "python-3.12",
+      "os": "linux",
+      "network": "loopback",
+      "cold": true,
+      "preinstalled": [
+        "uv-1.0"
+      ],
+      "references": [
+        "spec",
+        "kit"
+      ],
+      "claimed": true,
+      "calls": 3,
+      "retries": 0,
+      "input_tokens": 100,
+      "output_tokens": 40,
+      "elapsed_ms": 2500,
+      "interventions": 1,
+      "cost_microusd": null,
+      "track": "application",
+      "observation": {
+        "bytes_match": true,
+        "receipt": "saved",
+        "copies": 1,
+        "independent": true
+      }
+    },
+    {
+      "source": "synthetic",
+      "model": "example-1",
+      "version": "0.1.0",
+      "toolchain": "python-3.12",
+      "os": "linux",
+      "network": "loopback",
+      "cold": true,
+      "preinstalled": [
+        "uv-1.0"
+      ],
+      "references": [
+        "spec",
+        "kit"
+      ],
+      "claimed": true,
+      "calls": 3,
+      "retries": 0,
+      "input_tokens": 100,
+      "output_tokens": 40,
+      "elapsed_ms": 2500,
+      "interventions": 0,
+      "cost_microusd": null,
+      "track": "independent",
+      "observation": null
+    },
+    {
+      "source": "synthetic",
+      "model": "example-1",
+      "version": "0.1.0",
+      "toolchain": "python-3.12",
+      "os": "linux",
+      "network": "loopback",
+      "cold": true,
+      "preinstalled": [
+        "uv-1.0"
+      ],
+      "references": [
+        "spec",
+        "kit"
+      ],
+      "claimed": true,
+      "calls": 3,
+      "retries": 0,
+      "input_tokens": 100,
+      "output_tokens": 40,
+      "elapsed_ms": 2500,
+      "interventions": 0,
+      "cost_microusd": null,
+      "track": "independent",
+      "observation": {
+        "bytes_match": true,
+        "receipt": "saved",
+        "copies": 1,
+        "independent": true
+      }
+    }
+  ]
+}

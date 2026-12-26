@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "targets": {
+    "localsend": {
+      "release": "1.19.1",
+      "revision": "e81861cbb444a423a86262b2731c917ba7ed2eaf",
+      "protocol": "localsend-v2.2",
+      "spec_revision": "62bd3406ec80d62f2ed46269cdc06c4dcc391083",
+      "directions": ["upload-to-app", "upload-from-app"],
+      "paths": ["lan-https"],
+      "evidence": "unmeasured"
+    },
+    "sendme": {
+      "release": "0.37.3",
+      "revision": "265c1e3cb77606b35a707fc8de70cd59785ac41f",
+      "protocol": "iroh-blobs-0.103.1",
+      "directions": ["fetch-by-app", "fetch-from-app"],
+      "paths": ["iroh-collection"],
+      "evidence": "unmeasured"
+    }
+  }
+}

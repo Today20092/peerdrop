@@ -1,0 +1,118 @@
+{
+  "v": 1,
+  "kind": "transfer",
+  "runs": [
+    {
+      "app": "sample-a",
+      "version": "1.0.0",
+      "case": {
+        "direction": "a-to-b",
+        "source": "synthetic",
+        "cache": "cold",
+        "route": "loopback",
+        "storage": "disk",
+        "receipt": "saved",
+        "consent": "automatic",
+        "environment": "linux-test-1",
+        "payload": "fixed-1k",
+        "bytes": 1024,
+        "files": 1,
+        "trials": 5,
+        "timeout_ms": 30000
+      },
+      "samples": [
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 400
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 1400
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 2400
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 3400
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 4400
+        }
+      ]
+    },
+    {
+      "app": "sample-b",
+      "version": "1.0.0",
+      "case": {
+        "direction": "a-to-b",
+        "source": "synthetic",
+        "cache": "cold",
+        "route": "loopback",
+        "storage": "disk",
+        "receipt": "saved",
+        "consent": "automatic",
+        "environment": "linux-test-1",
+        "payload": "fixed-1k",
+        "bytes": 1024,
+        "files": 1,
+        "trials": 5,
+        "timeout_ms": 30000
+      },
+      "samples": [
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 1400
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 3400
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 5400
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 7400
+        },
+        {
+          "outcome": "ok",
+          "discovery_us": 100,
+          "connection_us": 200,
+          "first_byte_us": 300,
+          "receipt_us": 9400
+        }
+      ]
+    }
+  ]
+}

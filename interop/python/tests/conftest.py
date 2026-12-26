@@ -1,6 +1,8 @@
 """What all tests share."""
 
 import ipaddress
+import os
+from pathlib import Path
 
 import ifaddr
 import pytest
@@ -27,3 +29,24 @@ def this_pc_is_local(monkeypatch):
         return "lan_direct" if ip in OWN else kind(address, is_ip)
 
     monkeypatch.setattr(route, "kind", here)
+
+
+@pytest.fixture
+def trial_report(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "scripts"))
+    import trial_report
+
+    return trial_report
+
+
+@pytest.fixture
+def built_cli():
+    """Use a built executable when available. Never build Rust during the Python suite."""
+    root = Path(__file__).resolve().parents[3]
+    target = Path(os.getenv("CARGO_TARGET_DIR", root / "target"))
+    program = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
+    if override := os.getenv("PEERDROP_CLI"):
+        return Path(override).resolve(strict=True)
+    if not program.is_file():
+        pytest.skip("build peerdrop-cli or set PEERDROP_CLI")
+    return program.resolve()

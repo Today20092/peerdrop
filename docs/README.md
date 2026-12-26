@@ -10,10 +10,14 @@ Take the one that fits your job. The website shows the first three groups at [/d
 
 ## Build with it
 
+- [First verified transfer](protocol/minimal-v2.md) and [host application examples](bindings/application.md)
+- [Try a host and child process](bindings/stdio.md) with a generated file
 - [Use it from another language](bindings.md): WebAssembly, UniFFI or a C ABI around the Rust library
 - [Sources and storage of your own](bindings/storage.md): what a provider must do, and what the sender hears
 - [Test your implementation](protocol/conformance.md): the verification kit, its checks and how to write an adapter
 - [Rules by role](protocol/conformance/rules-v2.md): what each kind of peer must do
+- [Compatibility profiles](protocol/conformance/profiles.md) and [the kit transport driver](protocol/conformance/driver.md)
+- [Run two peers together](protocol/compatibility/pairs.md) or [inspect the implementation directory](protocol/compatibility/directory.md)
 - [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
 - [Packages](bindings/packages.md): which ones work outside this repository
 
@@ -30,11 +34,16 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 
 ## Evidence
 
+- Transport studies for [direct LAN](protocol/extensions/direct-lan-study.md) and [standalone browsers](protocol/extensions/standalone-browser-study.md)
+- [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
+
 Measurements and trials, each with its date, machine and limits.
 
 - Speed: [what saves bytes and time](benchmarks/transfer-performance.md), [time to first byte](benchmarks/ttfb.md), [time to pair](benchmarks/pair.md), [many small files](benchmarks/many.md), [very large lists](benchmarks/paging.md), [scheduling and rate limits](benchmarks/scheduling.md), [compression](benchmarks/compression.md), [content reuse](benchmarks/content-reuse.md), [QUIC flow control](benchmarks/windows.md), [one large file over a long way](benchmarks/long-distance.md)
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
+- [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
+- [Offline delivery guarantees](protocol/offline-delivery-baseline.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
 - Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)
 - Platforms: [Android](benchmarks/android.md), [browser](benchmarks/browser-direct.md), [`local_only` by system](protocol/local-only-platforms.md) and [its physical trials](protocol/local-only-trials/README.md)
 - Agents: [can one use the command?](protocol/agent-trials.md), [can one build a peer?](protocol/agent-build-trial.md)
@@ -45,7 +54,7 @@ Measurements and trials, each with its date, machine and limits.
 - [Work map](roadmap.md): every ticket of version 2, and where it stands
 - [Goals of version 2](draft.md)
 - Research: [how independent apps exchange files](research.md), [volunteer relays](research-volunteer-relays.md)
-- Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [how to run the next one](protocol/transfer-review-prompt.md)
+- Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [26 December 2026](audits/2026-12-26-ecosystem.md), [how to run the next one](protocol/transfer-review-prompt.md)
 
 ## Work on PeerDrop
 

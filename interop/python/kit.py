@@ -206,6 +206,15 @@ def selection(role, only) -> list:
     return [c for c in checks.ALL if c.id in mine and any(fnmatchcase(c.id, p) for p in only)]
 
 
+def recovery(status):
+    """Only the two crash checks can establish recovery for this report."""
+    shown = {k: status.get(f"recovery.{v}", "not_run") for k, v in (
+        ("saved_survives_a_crash", "a_saved_file_is_there_after_a_crash"),
+        ("partial_survives_a_crash", "a_partial_file_is_used_after_a_crash"),
+    )}  # fmt: skip
+    return {"eligible": set(shown.values()) == {"pass"}, **shown}
+
+
 async def run(args, command) -> dict:
     chosen = selection(args.role, args.only)
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -240,10 +249,6 @@ async def run(args, command) -> dict:
     else:
         rules = [matrix.judge(rule, args.role, kit.announced, status) for rule in matrix.RULES]
         end = matrix.verdict(rules, kit.announced)
-    shown = {k: status.get(f"recovery.{v}", "not_run") for k, v in (
-        ("saved_survives_a_crash", "a_saved_file_is_there_after_a_crash"),
-        ("partial_survives_a_crash", "a_partial_file_is_used_after_a_crash"),
-    )}  # fmt: skip
     return {
         "report_version": 1,
         "verdict": end,
@@ -255,7 +260,7 @@ async def run(args, command) -> dict:
         "kit": {"version": VERSION, "matrix": matrix.MATRIX["version"], "contract_blake3": contract()},
         "environment": {"system": platform.system(), "release": platform.release(), "machine": platform.machine(), "started": started},
         "tools": {"python": platform.python_version(), **{n: importlib.metadata.version(n) for n in ("iroh", "blake3", "jsonschema")}},
-        "recovery": {"eligible": set(shown.values()) == {"pass"}, **shown},
+        "recovery": recovery(status),
         "rules": rules,
         # What needs work comes first.
         "checks": sorted(results, key=lambda r: ("fail", "unsupported", "pass").index(r["status"])),

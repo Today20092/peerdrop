@@ -1,0 +1,47 @@
+{
+  "contract": "peerdrop-app/1",
+  "scope": {"job": "j1", "peer": "peer-a", "delivery": "d1"},
+  "examples": {
+    "download-handed-off": [
+      {"event": "started", "attempt": 1},
+      {"event": "offered", "prompt": "q5", "items": ["a"]},
+      {"event": "accepted", "prompt": "q5", "selected": ["a"]},
+      {"event": "ended", "outcome": "received"}
+    ],
+    "cancel-lost-to-commit": [
+      {"event": "started", "attempt": 1},
+      {"event": "offered", "prompt": "q1", "items": ["a", "b"]},
+      {"event": "accepted", "prompt": "q1", "selected": ["a"]},
+      {"event": "progress", "item": "a", "bytes": 5},
+      {"event": "cancel_requested"},
+      {"event": "committed", "item": "a"},
+      {"event": "ended", "outcome": "saved"}
+    ],
+    "cancel-before-commit": [
+      {"event": "started", "attempt": 1},
+      {"event": "offered", "prompt": "q2", "items": ["a"]},
+      {"event": "accepted", "prompt": "q2", "selected": ["a"]},
+      {"event": "cancel_requested"},
+      {"event": "ended", "outcome": "cancelled", "reason": "cancelled"}
+    ],
+    "refused": [
+      {"event": "started", "attempt": 1},
+      {"event": "offered", "prompt": "q3", "items": ["a"]},
+      {"event": "ended", "outcome": "declined", "reason": "user_declined", "prompt": "q3"}
+    ],
+    "lost-receipt": [
+      {"event": "started", "attempt": 1},
+      {"event": "offered", "prompt": "q4", "items": ["a"]},
+      {"event": "accepted", "prompt": "q4", "selected": ["a"]},
+      {"event": "ended", "outcome": "unconfirmed", "reason": "unconfirmed", "recovery": "check"}
+    ],
+    "cannot-confirm": [
+      {"event": "started", "attempt": 1},
+      {"event": "ended", "outcome": "unconfirmed", "reason": "unconfirmed", "recovery": "confirm_copy"}
+    ],
+    "failed-before-offer": [
+      {"event": "started", "attempt": 1},
+      {"event": "ended", "outcome": "failed", "reason": "connection_lost", "recovery": "retry"}
+    ]
+  }
+}

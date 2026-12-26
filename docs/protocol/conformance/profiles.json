@@ -1,0 +1,53 @@
+{
+  "id": "peerdrop-profiles/1",
+  "protocol": "/peerdrop/2",
+  "status": "draft",
+  "evidence": ["baseline", "draft", "measured", "independent"],
+  "bindings": {
+    "iroh": {"status": "baseline", "paths": ["lan_direct", "other_direct", "private_relay", "public_relay"]},
+    "lan-quic": {"status": "draft", "paths": ["lan_direct"]},
+    "lan-tcp": {"status": "draft", "paths": ["lan_direct"]},
+    "webrtc": {"status": "draft", "paths": ["other_direct", "public_relay"]}
+  },
+  "features": ["multi_transfer", "pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery"],
+  "claims": {
+    "core": {"binding_any": [], "requires": []},
+    "universal-native": {"binding_any": ["iroh"], "requires": []},
+    "lightweight-lan": {"binding_any": ["lan-quic", "lan-tcp"], "requires": []},
+    "browser": {"binding_any": ["iroh", "webrtc"], "requires": [], "role": "browser-peer"},
+    "full": {"binding_any": [], "requires": ["multi_transfer", "pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery"], "role": "full-peer"},
+    "bridge/localsend-v2": {"external": "localsend-v2", "selection": "explicit"}
+  },
+  "reasons": {
+    "role": "Choose a sender and a receiver that support this direction.",
+    "binding": "Use a shared binding or obtain a compatible invitation.",
+    "policy": "No common permitted path. Wait for an allowed path.",
+    "feature": "Both peers must support every required feature.",
+    "storage": "Choose a receiver that can confirm durable storage.",
+    "bridge": "Choose the named external protocol explicitly and review its guarantees."
+  },
+  "examples": {
+    "native": {"role": "full-peer", "bindings": ["iroh"], "policy": "auto", "storage": "durable", "features": "all"},
+    "legacy": {"role": "full-peer", "bindings": ["iroh"], "policy": "direct_only", "storage": "durable", "features": "all"},
+    "dual": {"role": "full-peer", "bindings": ["lan-tcp", "iroh"], "policy": "local_only", "storage": "durable", "features": "all"},
+    "tcp": {"role": "full-peer", "bindings": ["lan-tcp"], "policy": "local_only", "storage": "durable", "features": "all"},
+    "rtc": {"role": "full-peer", "bindings": ["webrtc"], "policy": "auto", "storage": "durable", "features": "all"},
+    "download": {"role": "browser-peer", "bindings": ["iroh"], "paths": ["public_relay"], "policy": "auto", "storage": "handed_off", "features": ["multi_transfer", "paged_manifest", "token", "fetch", "delivery"]},
+    "core": {"role": "minimal-sender", "bindings": [], "policy": "auto", "features": []},
+    "sink": {"role": "minimal-receiver", "bindings": ["iroh"], "policy": "auto", "storage": "durable", "features": []},
+    "external": {"external": "localsend-v2"}
+  },
+  "pairs": [
+    {"a": "native", "b": "native", "ab": "iroh", "ba": "iroh"},
+    {"a": "tcp", "b": "rtc", "ab": "stop/binding", "ba": "stop/binding"},
+    {"a": "dual", "b": "legacy", "ab": "iroh", "ba": "iroh"},
+    {"a": "tcp", "b": "legacy", "ab": "stop/binding", "ba": "stop/binding"},
+    {"a": "native", "b": "download", "ab": "iroh", "ba": "iroh"},
+    {"a": "native", "b": "download", "durable": true, "ab": "stop/storage", "ba": "iroh"},
+    {"a": "native", "b": "download", "requires": ["pause"], "ab": "stop/feature", "ba": "stop/feature"},
+    {"a": "legacy", "b": "download", "ab": "stop/policy", "ba": "stop/policy"},
+    {"a": "core", "b": "sink", "ab": "stop/binding", "ba": "stop/role"},
+    {"a": "native", "b": "sink", "ab": "iroh", "ba": "stop/role"},
+    {"a": "native", "b": "external", "ab": "select/localsend-v2", "ba": "select/localsend-v2"}
+  ]
+}

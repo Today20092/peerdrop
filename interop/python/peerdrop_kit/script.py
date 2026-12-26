@@ -11,7 +11,7 @@ import secrets
 import shutil
 import struct
 import time
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from pathlib import Path
 
 from blake3 import blake3
@@ -86,6 +86,50 @@ def shown(stream: bytes | bytearray) -> str:
     return f"{len(stream)} bytes: {short}"
 
 
+class IrohDriver:
+    """Private boundary for a local Run. Streams keep the endpoint's ordered read/write interface."""
+
+    name = "iroh"
+
+    async def peer(self, home, listen):
+        return await Peer.open(home, listen)
+
+    async def bind(self, alpn, relay):
+        mode = iroh.RelayMode.disabled()
+        if relay:
+            # Only a meeting place. The test relay has no QUIC address discovery.
+            relays = iroh.RelayMap.empty()
+            relays.insert(iroh.RelayConfig(url=relay))
+            mode = iroh.RelayMode.custom(relays)
+        endpoint = await iroh.Endpoint.bind(
+            iroh.EndpointOptions(
+                preset=iroh.preset_minimal(),
+                relay_mode=mode,
+                secret_key=secrets.token_bytes(32),
+                # Avoid advertising this PC's VPN as a local path (§9.1).
+                bind_addr="0.0.0.0:0" if relay else "127.0.0.1:0",
+                alpns=[alpn],
+            )
+        )
+        if relay:
+            try:
+                await endpoint.online()
+            except BaseException:
+                await endpoint.close()
+                raise
+        return endpoint
+
+    def addresses(self, endpoint):
+        return on_the_lan(endpoint)
+
+    async def accept(self, endpoint):
+        return await (await (await endpoint.accept_next()).accept()).connect()
+
+    async def connect(self, endpoint, remote, alpn):
+        addr = iroh.EndpointAddr(remote.id(), None, self.addresses(remote))
+        return await endpoint.connect(addr, alpn)
+
+
 class Connection:
     """The script's side of one connection."""
 
@@ -93,6 +137,7 @@ class Connection:
         self.peer_id, self.conn = peer_id, conn
         self.number = Control(bi).number  # of this control stream
         self.send, self.recv = bi.send(), bi.recv()
+        self.end = None  # EOF and transport interruption both end a script read
         self.challenge = None
         self.accepted = None  # the latest `accept` it was given
         self.kept = []  # messages that were heard, and are for the next step
@@ -109,9 +154,17 @@ class Connection:
             return self.kept.pop()
         try:
             async with asyncio.timeout(PATIENCE):
-                (length,) = struct.unpack(">I", await rules.read_exact(self.recv.read, 4))
+                header = await self.recv.read(4)
+                if not header:
+                    self.end = "eof"
+                    return None
+                header += await rules.read_exact(self.recv.read, 4 - len(header))
+                (length,) = struct.unpack(">I", header)
                 message = json.loads(await rules.read_exact(self.recv.read, length))
-        except (EOFError, iroh.IrohError):
+        except EOFError:
+            raise Mismatch("the control frame", "complete", "truncated") from None
+        except (iroh.IrohError, ConnectionResetError):
+            self.end = "interrupted"  # the broken step checks the actual reset code
             return None
         self.challenge = message.get("challenge", self.challenge)
         if message["type"] == "accept":
@@ -123,7 +176,8 @@ class Run:
     peer: Peer  # from `start_peer` on
     relay = None  # the URL of one that both use, for a peer that has no other way
 
-    def __init__(self, scenario, folder, v2):
+    def __init__(self, scenario, folder, v2, *, driver=None):
+        self.driver = driver or IrohDriver()
         self.v2 = v2
         self.role, self.steps = scenario["role"], scenario["steps"]
         self.setup = scenario["setup"]
@@ -140,7 +194,7 @@ class Run:
     # --- The peer under test ---
 
     async def start_peer(self):
-        self.peer = await Peer.open(self.home, self.role == "acceptor")
+        self.peer = await self.driver.peer(self.home, self.role == "acceptor")
         self.peer.attempts = 1
         self.peer.max_bytes = self.setup.get("max_bytes")
         self.peer.ask = self.ask
@@ -210,29 +264,8 @@ class Run:
 
     async def endpoint(self, letter):
         if letter not in self.endpoints:
-            self.endpoints[letter] = await iroh.Endpoint.bind(
-                iroh.EndpointOptions(
-                    preset=iroh.preset_minimal(),
-                    relay_mode=self.relay_mode(),
-                    secret_key=secrets.token_bytes(32),
-                    # On this PC only, or iroh offers the peer this PC's VPN address too, and the
-                    # connection may move there: that is no local path (§9.1).
-                    bind_addr="0.0.0.0:0" if self.relay else "127.0.0.1:0",
-                    alpns=[self.alpn()],
-                )
-            )
-            if self.relay:
-                await self.endpoints[letter].online()
+            self.endpoints[letter] = await self.driver.bind(self.alpn(), self.relay)
         return self.endpoints[letter]
-
-    def relay_mode(self):
-        if not self.relay:
-            return iroh.RelayMode.disabled()
-        # Only a meeting place: without QUIC address discovery, which the test relay has not,
-        # `online()` does not wait 3 s for probes that nobody answers.
-        relays = iroh.RelayMap.empty()
-        relays.insert(iroh.RelayConfig(url=self.relay))
-        return iroh.RelayMode.custom(relays)
 
     def alpn(self):
         return v2.ALPN if self.v2 else rules.ALPN
@@ -445,7 +478,7 @@ class Run:
     async def start(self, on, s):
         endpoint = await self.endpoint(on[0])
         mode = "pull" if s.get("fetch") else "push"
-        addrs = on_the_lan(endpoint)
+        addrs = self.driver.addresses(endpoint)
         token = rules.new_token() if s.get("token") is True else self.tokens.get(s.get("token"))
         link = rules.Link(await self.id_of(on[0]), mode, [], addrs, token)
         if self.v2:
@@ -463,7 +496,7 @@ class Run:
             paths = [self.folder / name for name in s["send"]]
             work = self.peer.push(link, paths, delivery=s.get("delivery"))
         self.work = asyncio.create_task(work)
-        conn = await (await (await endpoint.accept_next()).accept()).connect()
+        conn = await self.driver.accept(endpoint)
         self.connections[on] = Connection(on[0], conn, await conn.accept_bi())
 
     async def report(self, want):
@@ -506,9 +539,7 @@ class Run:
         ((kind, arg),) = [(k, v) for k, v in step.items() if k != "on"]
         match kind:
             case "connect":
-                addr = on_the_lan(self.peer.endpoint)
-                addr = iroh.EndpointAddr(self.peer.endpoint.id(), None, addr)
-                conn = await (await self.endpoint(on[0])).connect(addr, self.alpn())
+                conn = await self.driver.connect(await self.endpoint(on[0]), self.peer.endpoint, self.alpn())
                 self.connections[on] = Connection(on[0], conn, await conn.open_bi())
             case "operation":  # another control stream of `a`, for `a/1`
                 first = self.connections[on.split("/")[0]]
@@ -653,8 +684,8 @@ class Run:
         for name, value in self.setup.get("files", {}).items():
             (self.folder / name).write_bytes(content(value))
         await self.start_peer()
-        await self.make_tokens()
         try:
+            await self.make_tokens()
             for number, step in enumerate(self.steps, 1):
                 try:
                     await self.step(step)
@@ -662,9 +693,10 @@ class Run:
                     e.add_note(f"step {number}: {json.dumps(step)}")
                     raise
         finally:
-            await self.stop_peer()
-            for endpoint in self.endpoints.values():
-                await endpoint.close()
+            async with AsyncExitStack() as closing:
+                for endpoint in self.endpoints.values():
+                    closing.push_async_callback(endpoint.close)
+                await self.stop_peer()
 
 
 def play(scenario, tmp_path, v2):

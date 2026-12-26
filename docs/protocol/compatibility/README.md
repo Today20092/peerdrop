@@ -1,5 +1,9 @@
 # Compatibility reports
 
+For a small Rust and Python exchange in each direction, see [pair evidence](pairs.md).
+
+Generate a local [implementation directory](directory.md) from these six role reports.
+
 These reports show what three version 2 peers of this repository do when the [verification kit](../conformance.md#check-a-version-2-peer) tests them. Version 2 is a [draft](../../versioning.md#the-protocol), so a report is true for one contract and one commit only.
 
 | Report | Peer |

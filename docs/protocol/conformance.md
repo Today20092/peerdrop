@@ -107,6 +107,8 @@ In every message, check also that no local path of yours is in it (§6.8, v1 §3
 
 The **verification kit** runs one command against your program, with no internet, and prints one JSON report. It plays the other peer over loopback: the conversations, the malformed frames, the limits and the paths of `fixtures/*-v2.json`, and it checks every message of your peer against the [schema](schema/peerdrop-v2.schema.json). It needs [uv](https://docs.astral.sh/uv/).
 
+See the [driver boundary](conformance/driver.md) for loopback and simulated checks.
+
 ```sh
 uv run --project interop/python python interop/python/kit.py --role minimal-receiver -- YOUR_ADAPTER
 ```
@@ -124,6 +126,8 @@ The Python implementation asks for ranges (§7.4) only for a file of at most 4 M
 `--only TEST_ID` runs one check, or those of a pattern such as `'limits.*'`. `--report FILE` writes the report there and prints only its summary and failures. `--list` prints the checks of a role.
 
 ### Roles
+
+See [compatibility profiles](conformance/profiles.md) to check direction, transport and storage before choosing a role.
 
 | Role | What your peer claims |
 | --- | --- |
