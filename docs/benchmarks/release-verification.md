@@ -1,6 +1,86 @@
 # PeerDrop v2 release evidence
 
-Snapshot for [#95](https://github.com/Today20092/peerdrop/issues/95) at [048c957](https://github.com/Today20092/peerdrop/commit/048c9574fe4d97f5e6fb6ba3910effe411236de4), 18 December 2026. **Release approval remains open.** Each pass covers only the named revision and conditions. For each repeat, attach the exact commits, command, platform, route, samples, thresholds, failures, fixes and rerun results.
+Evidence for [#95](https://github.com/Today20092/peerdrop/issues/95), starting with [048c957](https://github.com/Today20092/peerdrop/commit/048c9574fe4d97f5e6fb6ba3910effe411236de4) on 18 December 2026. **Release approval remains open.** Each pass covers only the named revision and conditions.
+
+## Apple Silicon MacBook Pro, 25–26 December 2026
+
+Tested [3748a91](https://github.com/Today20092/peerdrop/commit/3748a913d4655cb3b9f8ec0a5afb884296e4676c) on macOS 27.2.1 arm64 with Rust 1.100.1 and Python 3.14.0. The peers used generated files and temporary homes. Other builds ran at the same time, so these runs cannot establish a change in speed.
+
+The first completed `python3 scripts/check.py --force` run failed. Rust passed 529 tests plus three busy-receiver tests. Python passed 2,012 tests with three skips. The live exchange passed 86/88, and the browser suite could not find its Chromium build. Both live failures came from the Rust-to-Python cancellation sequence. The sender exited successfully after the receiver requested cancellation. Delaying the receiver by 100 ms reproduced that outcome. The next transfer exited with the expected code 7, but the first transfer had left a saved file.
+
+The second run passed 88/88 live checks and 24 browser tests with 40 skips. One Rust test failed while the large recovery benchmark ran. In `v2_small_batch`, `batch_of_100_with_1_stopped_in_flight_saves_99_without_stalling` exceeded its 10-second wait for completion. The first focused rerun timed out too. Three more passed without changing the test. After the recovery benchmark finished, the same test and its unsavable-commit counterpart both passed three consecutive runs. The cause remains open.
+
+On the third run both files in `a_capped_rate_holds_over_every_stream_and_times_nothing_out` were saved. The measured rate of 12,548 bytes/s fell below the test’s minimum of 80% of 16 KiB/s. The unchanged test passed alone in 15.866 seconds.
+
+### Intermittent failures ([#89](https://github.com/Today20092/peerdrop/issues/89))
+
+From `interop/python`, ran `python -m pytest -q -W error::RuntimeWarning` in a fresh process for each repetition. A reset that triggered a replay would fail the run.
+
+| Test selection | Passed |
+| --- | ---: |
+| `tests/test_conversations.py::test_v2_scenario[a_decline_between_two_pages]` | 100/100 |
+| `tests/test_v2_receipt.py::test_a_crash_around_the_final_name` (three crash points, with and without ranges) | 72/72 |
+| `tests/test_v2_nearby.py::test_an_offer_whose_local_path_only_flashes_is_not_refused` | 12/12 |
+
+Both replay guard tests and all 14 tests in `tests/test_perf.py` passed. The original paged-decline reset did not recur.
+
+In Rust, `a_peer_that_was_here_a_moment_ago_is_nearby_at_once_and_no_other_is` passed 30/30 fresh runs with two processes at a time. The three-second deadline stayed in place. This did not reproduce the Windows timeout. `a_path_lost_during_a_pause_closes_at_once` passed 60/60 fresh runs with three processes at a time.
+
+The paused-fetch test timed out in five of nine runs. A process sample showed the share still building its outboard during retry. Hashing the two 1 GB files can consume the same 60 seconds that the test allows for the first resumed bytes.
+
+For the [speed check](perf.md), a temporary driver used `scripts/perf.py` to run the same optimized `ttfb` binary as base, candidate and base again on loopback. With no delay it returned `noisy`. With `--slowdown 20` it returned `quiet` despite an increase in candidate p95 startup to 41.5 ms against 26.7 and 20.4 ms. That increase was within the configured 110% tolerance. With `--slowdown 100` it returned `slower` in both rounds. None of these trials reproduced the hosted false alarm.
+
+### Native compatibility ([#44](https://github.com/Today20092/peerdrop/issues/44))
+
+An initial run on the external drive stalled during heavy I/O. `scenario.a_sender_that_tells_how_far_it_is_gets_time` failed before the run was interrupted. A fresh run on the internal SSD passed that case. The table covers the complete rerun only.
+
+Ran [kit 1.1.0](../protocol/conformance.md) with `--jobs 4`, one role at a time, using the four native adapters in [compatibility.py](../../interop/python/compatibility.py). The matrix was `2.0-draft.1` and the contract BLAKE3 prefix was `bf3eaaf441d2`.
+
+| Peer | Passed | Failed | Unsupported |
+| --- | ---: | ---: | ---: |
+| Rust CLI | 881 | 0 | 0 |
+| Python full peer | 881 | 0 | 0 |
+| Independent minimal sender | 260 | 2 | 182 |
+| Independent minimal receiver | 366 | 1 | 270 |
+
+The [schema](../protocol/schema/peerdrop-v2.schema.json) requires exactly one non-null form of `progress`. Passing the payload of the [`progress with both forms` fixture](../protocol/fixtures/control-v2.json) directly to the [trial client's parser](../../interop/clean-room/app/peerdrop_lite/wire.py) reproduced the failure without a network. The parser accepts both `phase` and `items` together. It agrees with the schema when either field is removed or both are removed. Keep both failures against the [original trial client](../../interop/clean-room/README.md). Its documented `exchange.py` trial passed all four file transfers, one in each direction with Rust and Python.
+
+Comparing with the four [published native reports](../protocol/compatibility/README.md) at `ad485443f853` raised one new failing rule, `answer.decline_heard`. The trial sender failed the new `scenario.a_decline_no_answer` check. Its [decline handler](../../interop/clean-room/app/peerdrop_lite/send.py) reports `internal` for an unknown reason. [§6.4](../protocol/peerdrop-v2.md#64-accept-and-decline) describes this fallback for clients that predate [#126](https://github.com/Today20092/peerdrop/pull/126).
+
+### Browser samples
+
+Playwright 1.66.1 ran the [browser adapter](../../interop/python/adapters/browser_peer.py) through a loopback relay. All selected tests passed, with no unsupported cases in these samples.
+
+| Browser | Durable storage | Download | Public vectors | Transfer selection in `compatibility.py` |
+| --- | ---: | ---: | ---: | --- |
+| Firefox 162.0.1 | 8/8 | 8/8 | 81/81 | `SOME` with `--firefox` |
+| Chromium 161.0.8219.4 | 12/12 | 8/8 | 81/81 | `BROWSER` |
+
+Ran the public vectors separately with `--vectors` and one job. They check link parsing, address hints, fingerprint and route calculations. Four Firefox vectors failed in an interrupted run under storage pressure. All four passed in the complete serial rerun above. The cause is unknown.
+
+Chromium's durable sample verified that a saved file survived a crash and a partial file was reused. Firefox crash recovery and native Safari remain unverified. With the ordinary browser build, both browsers received a generated 1 MiB file from Rust in each storage mode and matched its SHA-256. Each also sent 1 MiB back to the Rust SDK, received a `saved` receipt and produced matching bytes.
+
+### Packaging and scale
+
+- [#41](https://github.com/Today20092/peerdrop/issues/41) passed `cargo package --locked -p peerdrop -p peerdrop-cli`. Both extracted crates identified the tested commit and neither depended on an external `swarm-discovery` or registry patch. The [packaged discovery test](../../.github/workflows/check.yml) received all 4,096 bytes outside the workspace on macOS. The [clean-room consumer](../../scripts/peerdrop-clean-room.sh) exchanged 5,000,000 bytes each way with the CLI installed from Git, then again with the archived CLI. All four files matched byte for byte. Registry publication and installation remain untested.
+- The local installer and smoke test passed. A wrapper resumed [packaging](../../scripts/package.py) after a storage interruption, used `--local` for transfers and ran the second build from a Git archive. Both arm64 archives were byte-identical (11,168,409 bytes, SHA-256 `87ac825761ecabd6cb2bdfe68477f10a4a1192204d393f1460a4e857c6c54b80`).
+- [#34](https://github.com/Today20092/peerdrop/issues/34) passed `cargo test --locked -p peerdrop --bench paging`. Additional peak heap for both peers was 24 MiB in all three 25,000-item runs and 276 MiB in one 250,000-item run, below the 34 and 329 MiB investigation thresholds. The [paging benchmark](paging.md) checks directory metadata on loopback.
+- [50 GiB interrupted recovery](recovery.md#apple-silicon-run-26-december-2026) passed on the internal SSD. After both peers were killed at 25 GiB and a saved group was damaged, only 32 KiB of payload repeated. Exactly one file arrived with the expected BLAKE3 digest.
+
+For the CLI trials, start a debug receiver with `serve --local --route-policy local_only --port 0`. Give each sender a separate home and one-use `--into` link. Run `send DIR --to LINK_FILE --protocol 2 --local --route-policy local_only --attempts 1 --timeout 30m` (5 minutes for concurrent sends). Fill each file by repeating its four-byte little-endian index, starting at zero. Measure from sender launch to exit, take peak RSS from `wait4`, then compare every relative path and SHA-256 digest.
+
+| Same-Mac workload | Files verified | Elapsed seconds | Peak RSS, sender / receiver |
+| --- | ---: | ---: | ---: |
+| One 10,000-file directory, 1 KiB each, internal SSD | 10,000/10,000 | 109.064 | 53.27 / 66.86 MiB |
+| Two simultaneous directories, 32 × 1 MiB each, external SSD | 64/64 | 17.246 | 37.19 and 37.02 / 126.55 MiB |
+| Same pair, second run | 64/64 | 16.911 | 38.33 and 38.97 / 118.16 MiB |
+| Same pair, third run | 64/64 | 25.623 | 36.30 and 38.33 / 120.52 MiB |
+
+No run produced extra files. In all three paired trials, the receiver reported both starts before either completion. The spread was 51% of the median, above the 20% limit. There was no paired baseline. An earlier 10,000-file attempt on the external drive stopped during input generation under storage pressure.
+
+### Separate relay experiment ([#106](https://github.com/Today20092/peerdrop/issues/106))
+
+Ran `peerdrop relay run --address 127.0.0.1 --bind 127.0.0.1 --port 0 --no-port-mapping --insecure-http --save` in a temporary home, then `relay stop`, `install`, `status` and `uninstall` twice. A wrapper validated the generated plist with `plutil`, gave the job a unique label and omitted `-w` before invoking the system's `launchctl`. The job started with the saved settings, stopped and disappeared. The second uninstall found no job file. This leaves persistent login behavior and the unmodified install command unverified.
 
 ## Apple Silicon MacBook Pro, 21 December 2026
 
@@ -82,9 +162,9 @@ The [QUIC window experiment](windows.md) isolates flow control from file handlin
 - [ ] **Waft comparison ([#34](https://github.com/Today20092/peerdrop/issues/34)).** [Windows, five samples per side](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7821773472), Waft `d4e71835` vs `e978c683`, covered tiny and large sends, pairing, counts and 10k files. Counts passed. Folder time rose from 15.20 to 20.83 s and peak memory from 108,456 to 136,316 KB. Large sends improved on Windows but slowed on the [shared Linux runner](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7822021318). Repeat on idle hosts, isolate memory by workload and separate wire and save time. Include 25k/250k metadata on both Waft revisions. The [desktop paging samples](android.md#separate-desktop-metadata-measurements) and [offer preparation experiment](https://github.com/Today20092/peerdrop/pull/98) measure PeerDrop separately.
 - [ ] **Network controls (#34).** The same Windows comparison measured simulated 50/100 ms delays, 100 ms with 1% loss and a local relay. Keep [compression](compression.md), [reuse](content-reuse.md) and [mixed sends](recovery.md) separate from physical results. Set memory and success limits before repeating. Vary aggregate send, connection receive and stream receive windows independently, then stream count. Check loss disconnects. Report physical LAN, direct WAN, lossy links and relay separately for 50 GB, both metadata sizes, 10k files and simultaneous transfers.
 - [ ] **Fault coverage.** The [CLI report](../protocol/compatibility/peerdrop-cli.json) at `867a37e` passes all four mandatory cancellation rules in §6.7. The [Android trial](android.md#recovery-26) covers pause and storage faults. Verify expiry and cleanup of the unrelated 25 MiB partial that survived retries after an earlier timeout.
-- [ ] **Compatibility (#44).** At `867a37e` the [reports](../protocol/compatibility/README.md) pass Rust CLI/library and Python. Both independent roles fail malformed progress. Record the disposition of each failure. At `38b1d57` Chromium passed 635 durable and 578 download checks with 138 and 195 unsupported. Firefox passed 97 sampled checks. Complete the listed manual rules and record unsupported cases. The [Windows follow-up](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7821995152) records 51 v1 passes and receiver cleanup in `77777f9`.
+- [ ] **Compatibility (#44).** At `3748a91`, Rust and Python passed all automated native checks. The independent client still fails the malformed progress checks and maps `no_answer` to `internal`. Repeat the [build trial](../protocol/agent-build-trial.md) against the candidate and complete the [manual checks](../protocol/compatibility/README.md). At `38b1d57` Chromium passed 635 durable and 578 download checks with 138 and 195 unsupported. Firefox passed 97 sampled checks. The [Windows follow-up](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7821995152) records 51 v1 passes and receiver cleanup in `77777f9`.
 - [ ] **Platforms and agents (#44).** [Hosted checks](https://github.com/Today20092/peerdrop/actions/runs/50230123861) passed on Windows, Linux and macOS at `abbf1ce`. [Linux route simulations](https://github.com/Today20092/peerdrop/actions/runs/50230123949) leave physical interface changes on Linux and macOS unverified. Capture both interfaces, rerun public fixtures, check diagnostic redaction and repeat the [seven agent jobs](../protocol/agent-trials.md) on the candidate.
-- [ ] **Flaky checks ([#89](https://github.com/Today20092/peerdrop/issues/89)).** #96 changed recent-peer setup and performance comparison logic. Five recent-peer repeats passed. The macOS paged decline passed 200 repeats above. Investigate the remaining receipt and paused-fetch failures, the Windows pause-close failure and intermittent speed drops.
+- [ ] **Flaky checks ([#89](https://github.com/Today20092/peerdrop/issues/89)).** The [receipt test fix](https://github.com/Today20092/peerdrop/pull/119) held across the Mac repeats. Verify the paused-fetch fix under load and investigate the Windows pause-close and recent-peer failures, the original paged-decline reset and intermittent speed drops.
 - [ ] **Release materials (#45).** Run the [integration example](../../crates/peerdrop/examples/share.rs) from a clean project. Freeze the reviewed specification, regenerate all reports against one contract, and attach migration notes, support limits and archive checksums for that revision.
 - [ ] **One Android phone (#26).** [#100](https://github.com/Today20092/peerdrop/pull/100) used `867a37e` plus the trial host and pause changes. Five outputs matched SHA-256 after backgrounding, force-stops, directory denial and injected quota failure. [Direct LAN](android.md#direct-lan-samples-34) covered one 10k directory and three 48 MiB sends. Repeat with provider permission revocation, controlled Wi-Fi with VPN off/on and concurrent phone and desktop sends.
 
