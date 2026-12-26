@@ -9,7 +9,7 @@
   "contract_blake3": "bf3eaaf441d26b04acb02ffe02d359ac8e7130b061d10f04ef8190ef61f56fb9",
   "builds": {
     "python": {
-      "revision": "098e4b2528af038389651e4202f372262ecb8f5a",
+      "revision": "75a3a8451bd6a1b5f6d0d0f67bf5473fa5b1c498",
       "blake3": "7937cab4a39b2f0e5df6b17935c902f31a167a48d8e9de0b984b74752bbf3fd3"
     },
     "rust": {
