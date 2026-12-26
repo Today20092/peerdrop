@@ -45,7 +45,7 @@ Measurements and trials, each with its date, machine and limits.
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
-- [Offline delivery guarantees](protocol/offline-delivery-baseline.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
+- [Offline delivery guarantees](protocol/offline-delivery-baseline.md), [the storage decision](adr/0002-offline-delivery.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
 - Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)
 - Platforms: [Android](benchmarks/android.md), [browser](benchmarks/browser-direct.md), [`local_only` by system](protocol/local-only-platforms.md) and [its physical trials](protocol/local-only-trials/README.md)
 - [Routerless handoff, consent and slow links](protocol/routerless-handoff.md)

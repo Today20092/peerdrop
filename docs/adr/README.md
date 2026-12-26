@@ -22,6 +22,7 @@ Add a numbered file here when a new cross-cutting decision is not already owned 
 | ADR | Decision | Status |
 | --- | --- | --- |
 | [0001](0001-public-transfer-api.md) | Shared transfers belong behind PeerDrop’s public API | Accepted |
+| [0002](0002-offline-delivery.md) | Defer third-party storage for offline delivery | Proposed |
 
 ## How to add a new ADR
 
