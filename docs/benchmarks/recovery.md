@@ -28,6 +28,12 @@ Run `cargo bench -p peerdrop --bench recovery -- --large --out recovery-large.js
 
 The harness streams the deterministic input to disk, kills both peers halfway through, damages one saved group and restarts the peers with v2 range verification. It checks that only the damaged and unfinished groups travel again (32 KiB in total), that exactly one file arrives and that its BLAKE3 digest matches. The sender and receiver peaks exclude the harness. The temporary files and outboards belong to the harness and are removed when it exits normally.
 
+#### Apple Silicon run, 26 December 2026
+
+The [macOS run](recovery-large-macos.json) used an optimised build of `3748a91` on the internal SSD. Both peers stopped at 25 GiB. After restart, one file arrived with the expected BLAKE3 digest and no duplicate. The peers repeated 32 KiB of payload and reread the same number of bytes from disk as in the Windows run below.
+
+Peak RSS was 69.2 MiB for the sender and 47.1 MiB for the receiver. Recovery took 375.068 of 653.724 seconds. The build profiles and disks differed, and other builds ran concurrently, so the timings cannot establish a speed difference between platforms.
+
 #### Windows run, 18 December 2026
 
 The [50 GiB result](recovery-large-windows.json) used the debug harness from `562977c` on Windows x86-64. The peers shared one computer and a mechanical disk. Both stopped at 25 GiB. After restart the saved file matched its BLAKE3 digest, with no duplicate and 32 KiB of repeated payload. The sender peaked at 44.1 MiB and the receiver at 57.6 MiB.

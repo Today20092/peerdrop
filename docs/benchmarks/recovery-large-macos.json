@@ -1,0 +1,35 @@
+{
+  "baselines": {
+    "v2-bao-ranges": [
+      {
+        "blake3_equal": true,
+        "cut": "50%-and-damaged",
+        "disk_reread_bytes": {
+          "receiver": 26843529216,
+          "sender": 53687123968
+        },
+        "duplicate_files": 0,
+        "files": 1,
+        "killed": "both",
+        "peak_ram_bytes": {
+          "receiver": 49397760,
+          "sender": 72548352
+        },
+        "recovery_seconds": 375.068,
+        "udp_sent_bytes": 55455776204,
+        "wall_seconds": 653.724,
+        "wire_retransmitted_bytes": 32768
+      }
+    ]
+  },
+  "build": {
+    "arch": "aarch64",
+    "optimised": true,
+    "os": "macos"
+  },
+  "input": {
+    "blake3": "7dfe78e98d32df532c6446fed589b59a0983e299a181524f4fc46c77bb232d74",
+    "bytes": 53687091200,
+    "files": 1
+  }
+}
