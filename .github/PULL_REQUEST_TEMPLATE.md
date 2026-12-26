@@ -28,6 +28,11 @@
 - **Performance (`scripts/perf.py` verdict and summary, if touched):** <!-- quiet/slower + metrics or N/A -->
 - **Runtime bug evidence (`peerdrop doctor` / `--trace-out`, if applicable):** <!-- sanitized summary or N/A -->
 
+## Merge Danger
+
+- **Door:** <!-- two-way (a revert undoes it) or one-way (published wire format, stored data, a release) and why -->
+- **Blast radius:** <!-- who or what breaks if this is wrong, e.g. older peers, CLI JSON consumers, the site, or none -->
+
 ## Protocol and API checklist
 
 <!-- Mark each item checked or write N/A -->
