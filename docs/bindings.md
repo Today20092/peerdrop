@@ -24,6 +24,8 @@ Keep one session per authenticated peer and route policy. End it when the
 app signs out or changes its trust settings. For a peer without that
 capability, use one session per job. Persist the delivery ID before sending.
 
+To send from or save to something that is not a file, read [sources and storage of your own](bindings/storage.md).
+
 ## Browsers
 
 - Build for `wasm32-unknown-unknown`. `Session`, `Server` and `v2` are there. `Node`, `Folder` and finding peers nearby are not: the page makes its own iroh endpoint and implements `Destination` for its storage.

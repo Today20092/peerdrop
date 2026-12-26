@@ -25,6 +25,19 @@ The small file arrives about 14 times sooner. The whole transfer takes as long a
 
 `python scripts/perf.py --base v2/next`: **quiet**. Small-file p95 startup 40.5 ms against 40.5 and 70.7 ms for the base runs; bulk 112.4 MB/s against 112.0 and 104.8 MB/s.
 
+## What the tests pin
+
+Each test in [`v2_schedule.rs`](../../crates/peerdrop/tests/v2_schedule.rs) uses generated data and counters. None compares a speed.
+
+| Test | What it shows |
+| --- | --- |
+| `one_stream_takes_the_files_in_the_order_of_accept` | A receiver that allows one stream gets a 6 MiB file, then 5000 bytes, then 10 bytes, as it asked. One source is open at a time |
+| `large_files_move_on_while_small_ones_keep_arriving` | After each of eight small files, sent as transfers of their own, all four large ones go on by 512 KiB |
+| `a_slow_destination_bounds_the_open_files_and_the_bytes_on_their_way` | A store that takes nothing leaves four of seven sources open, and at most 16 MiB on its way |
+| `a_cancelled_transfer_gives_its_place_back_and_the_rate_still_holds` | Twice as many transfers are cancelled as a session may have at once. The next one runs, and keeps to its rate |
+
+Not measured here: a long round trip, loss, a slow real disk, processor time and energy. [#180](https://github.com/Today20092/peerdrop/issues/180) has to bring those before the scheduler changes.
+
 ## A capped rate
 
 `peerdrop send --max-rate 2M` and `retry --max-rate`, and `SendOptions::max_rate` in the library, cap the bytes per second of one transfer, over all its streams together. Version 1 transfers keep it too.

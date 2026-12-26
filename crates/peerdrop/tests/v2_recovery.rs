@@ -31,8 +31,12 @@ struct Sender {
 
 impl Sender {
     async fn new() -> Self {
+        Self::with(None).await
+    }
+
+    async fn with(key: Option<[u8; 32]>) -> Self {
         Self {
-            node: node(None).await,
+            node: node(key).await,
             dir: tempfile::tempdir().unwrap(),
             resumed: Arc::default(),
         }
@@ -362,4 +366,75 @@ async fn a_delivery_of_a_revoked_token_is_not_carried_on() {
     let report = sender.send(&link, None).await;
     assert_eq!(report.declined, Some(DeclineReason::DeliveryConflict));
     assert_eq!(receiver.names(), ["in/big"]);
+}
+
+/// The ports that a node listens on.
+fn ports(node: &Node) -> Vec<u16> {
+    let sockets = node.endpoint().bound_sockets();
+    sockets.iter().map(std::net::SocketAddr::port).collect()
+}
+
+/// Both peers come back on other ports. Who they are, and not where, decides
+/// what they may hear of the delivery and go on with (§9.4, §9.5).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_answer_is_settled_on_other_ports_and_only_for_the_same_peer() {
+    let key = Some([7; 32]);
+    let mut sender = Sender::with(key).await;
+    let whole = noise(300_000);
+    std::fs::write(sender.path(), &whole).unwrap();
+    let receiver = Receiver::start(true).await;
+    let receiver = receiver.restart_to_die(AFTER_THE_NOTE).await;
+    let before = (ports(&receiver.node), ports(&sender.node));
+    let link = receiver.link(Mode::Push, None).await;
+    let report = sender.send(&link, None).await;
+    assert_eq!(report.items[0].end, SendEnd::Unconfirmed, "never told");
+
+    // The new sockets are open before the old ones close, so none is the same.
+    let there = node(key).await;
+    std::mem::replace(&mut sender.node, there).close().await;
+    let receiver = receiver.restart().await;
+    let after = (ports(&receiver.node), ports(&sender.node));
+    assert!(before.1.iter().all(|port| !after.1.contains(port)));
+    println!("receiver {:?} -> {:?}", before.0, after.0);
+    let link = receiver.link(Mode::Push, None).await;
+
+    // Another peer that knows the delivery's name hears nothing of it, and what
+    // it sends is a delivery of its own, which a person is asked about.
+    let stranger = Sender::new().await;
+    std::fs::write(stranger.path(), &whole).unwrap();
+    assert!(matches!(stranger.check(&link).await, Answer::Unknown));
+    let refuse = Some(Err(DeclineReason::UserDeclined));
+    receiver.host.answer.send_replace(refuse);
+    let report = stranger.send(&link, None).await;
+    assert_eq!(report.declined, Some(DeclineReason::UserDeclined));
+    assert_eq!(stranger.resumed.load(Relaxed), 0);
+
+    // The same peer needs no person, and no second copy.
+    let asked = receiver.host.offers.lock().unwrap().len();
+    let Answer::Ended(known) = sender.check(&link).await else {
+        panic!("no answer");
+    };
+    assert_eq!(known[0].status, Status::Saved);
+    assert!(sender.send(&link, None).await.arrived());
+    assert_eq!(sender.resumed.load(Relaxed) as usize, whole.len());
+    assert_eq!(receiver.host.offers.lock().unwrap().len(), asked);
+
+    // Other content under the same name gets no receipt for the old one.
+    edit(&sender.path(), 200_000);
+    let report = sender.send(&link, None).await;
+    let refused = SendEnd::Failed(FailReason::HashMismatch);
+    assert_eq!(report.items[0].end, refused);
+
+    // Once nobody remembers, asking changes nothing. Only a yes makes a copy.
+    std::fs::write(sender.path(), &whole).unwrap();
+    receiver.forget_deliveries();
+    assert!(matches!(sender.check(&link).await, Answer::Unknown));
+    let report = sender.send(&link, None).await;
+    assert_eq!(report.declined, Some(DeclineReason::UserDeclined));
+    let (name, bytes) = receiver.files().pop().unwrap();
+    assert_eq!((name.as_str(), receiver.names().len()), ("big", 1));
+    assert_eq!(blake3::hash(&bytes), blake3::hash(&whole));
+    receiver.host.answer.send_replace(Some(Ok(())));
+    assert!(sender.send(&link, None).await.arrived());
+    assert_eq!(receiver.names().len(), 2, "the person said yes to a copy");
 }

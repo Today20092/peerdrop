@@ -9,122 +9,18 @@ mod common;
 
 use std::time::Duration;
 
-use common::{Receiver, SOON, node};
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use common::{RawAcceptor, RawPeer, Receiver, SOON, node};
 use peerdrop::link::Mode;
-use peerdrop::v2::capability::PAGED_MANIFEST;
-use peerdrop::v2::{
-    self, Accept, AcceptItem, Decline, FrameLimits, Frames, Hello, Limits, Manifest, Message, Offer,
-};
+use peerdrop::v2::{self, Accept, AcceptItem, Decline, Limits, Manifest, Message, Offer};
 use peerdrop::wire::{DeclineReason, Item, ItemKind};
-use peerdrop::{Node, Outgoing, SendOptions, Source, SourceReader};
+use peerdrop::{Outgoing, SendOptions, Source, SourceReader};
 
-/// A raw v2 acceptor that advertises `max_items_per_page = 1` so multi-item
-/// offers are cut into 1-item pages, allowing exact inspection of page 0
-/// stop-and-wait, pipelining window, resume jumps, declines, and malformed acks.
-struct RawAcceptor {
-    node: Node,
-}
-
-struct RawPeer {
-    conn: Connection,
-    send: SendStream,
-    recv: RecvStream,
-    frames: Frames,
-    limits: Limits,
-}
-
-impl RawAcceptor {
-    async fn start() -> Self {
-        Self {
-            node: node(None).await,
-        }
-    }
-
-    async fn link(&self) -> peerdrop::link::Link {
-        self.node.link(Mode::Push, None).await
-    }
-
-    /// Accepts one v2 connection, replies with `Hello` advertising
-    /// `max_items_per_page = per_page` and `paged_manifest` (no `multi_transfer`).
-    async fn accept(&self, per_page: u64) -> RawPeer {
-        let conn = self.node.endpoint().accept().await.unwrap().await.unwrap();
-        let (send, recv) = conn.accept_bi().await.unwrap();
-        let mut limits = Limits::OURS;
-        limits.max_items_per_page = per_page;
-        let mut peer = RawPeer {
-            conn,
-            send,
-            recv,
-            frames: Frames::default(),
-            limits,
-        };
-        let hello = peer.hear().await.unwrap();
-        assert!(matches!(hello, Message::Hello(_)));
-        let mut ours = Hello::ours(None);
-        ours.capabilities = vec![PAGED_MANIFEST.into()];
-        ours.limits = limits;
-        peer.say(&Message::Hello(ours)).await;
-        peer
-    }
-}
-
-impl RawPeer {
-    /// Connects, and says that it takes `paged_manifest` (no `multi_transfer`).
-    async fn dial(node: &Node, link: &peerdrop::link::Link) -> Self {
-        let mut addr = iroh::EndpointAddr::new(link.peer.parse().unwrap());
-        for ip in &link.addrs {
-            addr = addr.with_ip_addr(*ip);
-        }
-        let conn = node.endpoint().connect(addr, v2::ALPN).await.unwrap();
-        let (send, recv) = conn.open_bi().await.unwrap();
-        let mut raw = Self {
-            conn,
-            send,
-            recv,
-            frames: Frames::default(),
-            limits: Limits::OURS,
-        };
-        let mut ours = Hello::ours(None);
-        ours.capabilities = vec![PAGED_MANIFEST.into()];
-        raw.say(&Message::Hello(ours)).await;
-        assert!(matches!(raw.hear().await, Some(Message::Hello(_))));
-        raw
-    }
-
-    async fn say(&mut self, message: &Message) {
-        let frame = message.frame(FrameLimits::of(&self.limits)).unwrap();
-        let _ = self.send.write_all(&frame).await;
-    }
-
-    async fn hear(&mut self) -> Option<Message> {
-        self.hear_within(SOON).await.expect("a message in time")
-    }
-
-    async fn hear_within(
-        &mut self,
-        wait: Duration,
-    ) -> Result<Option<Message>, tokio::time::error::Elapsed> {
-        let limits = FrameLimits::of(&self.limits);
-        let next = async {
-            loop {
-                if let Some(message) = self.frames.next(limits).unwrap() {
-                    return Some(message);
-                }
-                let chunk = self.recv.read_chunk(1 << 16).await.ok().flatten()?;
-                self.frames.push(&chunk);
-            }
-        };
-        tokio::time::timeout(wait, next).await
-    }
-
-    async fn closed(&self) -> u64 {
-        let closed = tokio::time::timeout(SOON, self.conn.closed()).await;
-        match closed.unwrap() {
-            iroh::endpoint::ConnectionError::ApplicationClosed(close) => close.error_code.into(),
-            other => panic!("expected ApplicationClosed, got {other:?}"),
-        }
-    }
+/// Cuts an offer into pages of one item, so that page 0's stop-and-wait, the
+/// pipelining window, resume jumps, declines and malformed acks can be seen.
+fn one_item_pages() -> Limits {
+    let mut limits = Limits::OURS;
+    limits.max_items_per_page = 1;
+    limits
 }
 
 fn small_files(count: usize) -> Vec<Outgoing> {
@@ -193,7 +89,7 @@ async fn pipelined_12_page_manifest_respects_page0_wait_and_window() {
         report
     });
 
-    let mut peer = acceptor.accept(1).await;
+    let mut peer = acceptor.accept(one_item_pages()).await;
     let Message::Offer(page0) = peer.hear().await.unwrap() else {
         panic!("expected page 0");
     };
@@ -292,7 +188,7 @@ async fn manifest_resume_jump_on_page0_skips_held_pages_and_pipelines_rest() {
         report
     });
 
-    let mut peer = acceptor.accept(1).await;
+    let mut peer = acceptor.accept(one_item_pages()).await;
     let Message::Offer(page0) = peer.hear().await.unwrap() else {
         panic!("expected page 0");
     };
@@ -328,7 +224,7 @@ async fn manifest_resume_jump_on_page0_skips_held_pages_and_pipelines_rest() {
         report
     });
 
-    let mut peer2 = acceptor.accept(1).await;
+    let mut peer2 = acceptor.accept(one_item_pages()).await;
     let Message::Offer(page0) = peer2.hear().await.unwrap() else {
         panic!("expected page 0");
     };
@@ -368,7 +264,7 @@ async fn mid_pipeline_decline_stops_sender_and_receiver_ignores_crossing_pages()
         report
     });
 
-    let mut peer = acceptor.accept(1).await;
+    let mut peer = acceptor.accept(one_item_pages()).await;
     let Message::Offer(page0) = peer.hear().await.unwrap() else {
         panic!("expected page 0");
     };
@@ -530,7 +426,7 @@ async fn malformed_pipelined_acks_close_with_protocol_error() {
             report
         });
 
-        let mut peer = acceptor.accept(1).await;
+        let mut peer = acceptor.accept(one_item_pages()).await;
         let Message::Offer(page0) = peer.hear().await.unwrap() else {
             panic!("{name}: expected page 0");
         };
