@@ -19,11 +19,23 @@ from live import digests
 from live_v2 import ends, without_a_token
 from peerdrop_kit.script import loopback
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import capability, link
+from peerdrop_py.v2 import capability, frames, link
 from peerdrop_py.v2.persistent import connect
 
 HERE = Path(__file__).resolve().parent
-DIRECTIONS = ("python-to-rust", "rust-to-python")
+DIRECTIONS = {
+    "python-to-rust": ("full-peer", "agent-cli"),
+    "rust-to-python": ("agent-cli", "full-peer"),
+}
+CONTEXT = {
+    "version": 1,
+    "profile": "peerdrop-profiles/1",
+    "kit": kit.VERSION,
+    "network": "loopback",
+    "binding": "iroh",
+    "storage": "durable",
+    "protocol": "/peerdrop/2",
+}
 COMMAND = "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop"
 
 
@@ -103,6 +115,9 @@ async def to_rust(program, folder, peer, source, inbox):
                             return False, session.negotiated
                     return ends(await sending) == {source.name: "saved"}, session.negotiated
             return False, session.negotiated
+        except asyncio.CancelledError:
+            session.conn.close(frames.DONE, b"")
+            raise
         finally:
             sending.cancel()
             await asyncio.gather(sending, return_exceptions=True)
@@ -115,6 +130,7 @@ async def exchange(program, direction):
         source, inbox = folder / "out" / (secrets.token_hex(12) + ".bin"), folder / "in"
         source.parent.mkdir()
         source.write_bytes(bytes(range(256)) * 16)
+        expected = digests(source.parent)
         receiving = direction == "rust-to-python"
         peer = await Receiver.open(folder / "python", receiving)
         try:
@@ -122,7 +138,7 @@ async def exchange(program, direction):
             receipt, negotiated = await send(program, folder, peer, source, inbox)
             features = sorted(name for name in capability.REGISTRY if negotiated and negotiated.has(name))
             return {
-                "bytes_match": digests(inbox) == digests(source.parent),
+                "bytes_match": digests(inbox) == expected,
                 "saved_receipt": receipt,
                 "negotiated": features,
             }
@@ -138,25 +154,48 @@ def delivered(cell):
         and isinstance(features, list)
         and "multi_transfer" in features
         and all(isinstance(f, str) and f in capability.REGISTRY for f in features)
+        and len(set(features)) == len(features)
     )
+
+
+def valid_build(build):
+    if not isinstance(build, dict) or "revision" not in build:
+        return False
+    revision, digest = build["revision"], build.get("blake3")
+    if revision is not None and not (isinstance(revision, str) and re.fullmatch("[a-f0-9]{40}", revision)):
+        return False
+    return isinstance(digest, str) and bool(re.fullmatch("[a-f0-9]{64}", digest))
+
+
+def complete(report, expected):
+    if not isinstance(report, dict) or type(report.get("version")) is not int:
+        return False
+    if not CONTEXT.items() <= report.items() or not isinstance(report.get("os"), str) or not report["os"].strip():
+        return False
+    if (
+        not isinstance(expected, str)
+        or not re.fullmatch("[a-f0-9]{64}", expected)
+        or report.get("contract_blake3") != expected
+    ):
+        return False
+    builds = report.get("builds")
+    if not isinstance(builds, dict) or not all(valid_build(builds.get(name)) for name in ("python", "rust")):
+        return False
+    cells = report.get("cells")
+    if not isinstance(cells, list) or len(cells) != len(DIRECTIONS) or not all(isinstance(c, dict) for c in cells):
+        return False
+    for direction, roles in DIRECTIONS.items():
+        cell = next((c for c in cells if c.get("direction") == direction), None)
+        if not cell or (cell.get("sender"), cell.get("receiver")) != roles:
+            return False
+        if cell.get("rerun") != f"{COMMAND} --only {direction}" or cell.get("status") != "pass" or not delivered(cell):
+            return False
+    return True
 
 
 def passed(report, expected):
     """Recheck the evidence, including both directions, even for a report claiming success."""
-    if report.get("version") != 1 or report.get("contract_blake3") != expected or not expected:
-        return False
-    if report.get("verdict", "pass") != "pass" or report.get("binding") != "iroh":
-        return False
-    builds = report.get("builds", {})
-    for name in ("python", "rust"):
-        if not re.fullmatch("[a-f0-9]{64}", str(builds.get(name, {}).get("blake3", ""))):
-            return False
-    cells = report.get("cells", [])
-    if not isinstance(cells, list) or len(cells) != 2 or not all(isinstance(c, dict) for c in cells):
-        return False
-    return all(
-        any(c.get("direction") == d and c.get("status") == "pass" and delivered(c) for c in cells) for d in DIRECTIONS
-    )
+    return complete(report, expected) and report.get("verdict") == "pass"
 
 
 def build_ids(program, revision):
@@ -182,23 +221,17 @@ def build_ids(program, revision):
 async def run(program, revision=None, only=None):
     digest = kit.contract()
     report = {
-        "version": 1,
-        "profile": "peerdrop-profiles/1",
-        "kit": kit.VERSION,
+        **CONTEXT,
         "contract_blake3": digest,
         "builds": build_ids(program, revision),
         "os": platform.system(),
-        "network": "loopback",
-        "binding": "iroh",
-        "storage": "durable",
-        "protocol": "/peerdrop/2",
         "cells": [],
     }
-    for direction in DIRECTIONS:
+    for direction, (sender, receiver) in DIRECTIONS.items():
         cell = {
             "direction": direction,
-            "sender": "full-peer",
-            "receiver": "full-peer",
+            "sender": sender,
+            "receiver": receiver,
             "rerun": f"{COMMAND} --only {direction}",
             "status": "skipped",
         }
@@ -214,7 +247,7 @@ async def run(program, revision=None, only=None):
         except Exception:
             # Exception text, stderr and peer replies can contain private paths and invitations.
             cell["status"] = "error"
-    report["verdict"] = "pass" if passed(report, digest) else "partial" if only else "fail"
+    report["verdict"] = "partial" if only else "pass" if complete(report, digest) else "fail"
     return report
 
 

@@ -13,7 +13,7 @@ Use the revision flag only for a binary built from that revision. Otherwise the 
 still identifies the actual build and its source revision stays null. Record the run date alongside
 the artifact. The version 1 report names both builds, the kit, contract, [profile](../conformance/profiles.md),
 platform and path once for all cells. Each direction has its own negotiated features, receipt and
-independent comparison of the receiver's files. These checks exercise one push between full peers.
+independent comparison of the receiver's files. These checks exercise a push between the Python `full-peer` and Rust `agent-cli` roles.
 They establish neither complete role coverage nor performance on a physical LAN.
 
 A full pass exits 0. For a failure, run the cell's `rerun` command from the root with the same

@@ -12,6 +12,7 @@ TODAY = date(2026, 12, 26)
 
 
 def test_checked_in_role_evidence_and_no_pair_claims():
+    assert registry.PROGRAMS.keys() == registry.ROLES.keys()
     data = registry.directory()
     assert data["version"] == 1 and not data["pairs"] and not data["bridges"]
     roles = {r["name"]: r for r in data["roles"]}
@@ -78,3 +79,19 @@ def test_directory_never_copies_diagnostics_or_untrusted_labels(current):
     current["checks"][0]["reason"] = "private-example"
     row = registry.entry("peerdrop-py", current, kit.contract(), None, TODAY)
     assert "private-example" not in json.dumps(row)
+
+
+@pytest.mark.parametrize(
+    "field,value", [("name", "other-implementation"), ("version", "development"), ("storage", "handed_off")]
+)
+def test_wrong_build_cannot_be_credited_even_with_a_review(current, field, value):
+    current["peer"][field] = value
+    row = registry.entry("peerdrop-py", current, kit.contract(), review(current), TODAY)
+    assert row == {"name": "peerdrop-py", "assessment": "unknown"}
+
+
+@pytest.mark.parametrize("field", ["version", "matrix"])
+def test_earlier_kit_is_historical(current, field):
+    current["kit"][field] = "0.1.0"
+    row = registry.entry("peerdrop-py", current, kit.contract(), review(current), TODAY)
+    assert row["assessment"] == "historical"

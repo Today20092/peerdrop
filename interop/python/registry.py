@@ -14,6 +14,13 @@ from jsonschema import Draft202012Validator
 from peerdrop_kit import matrix
 
 ROLES = {name: role for name, (role, _) in REPORTS.items()} | dict.fromkeys(BROWSER, "browser-peer")
+PROGRAMS = {
+    "peerdrop-py": "peerdrop_py",
+    "peerdrop-cli": "peerdrop",
+    "clean-room-sender": "peerdrop-lite",
+    "clean-room-receiver": "peerdrop-lite",
+    **dict.fromkeys(BROWSER, "peerdrop-web"),
+}
 SCHEMA = Draft202012Validator(kit.REPORT)
 
 
@@ -23,9 +30,11 @@ def fingerprint(report):
 
 def assessment(report, current, review, today):
     """A local review covers exactly one report, including all of its manual checks."""
-    if review and review.get("report_blake3") == fingerprint(report):
+    if isinstance(review, dict) and review.get("report_blake3") == fingerprint(report):
         if review.get("withdrawn") is True:
             return "withdrawn"
+        if review.get("withdrawn", False) is not False:
+            return "unknown"
         try:
             if date.fromisoformat(review["expires"]) <= today:
                 return "expired"
@@ -41,7 +50,7 @@ def assessment(report, current, review, today):
         return report["verdict"]
     if not report["peer"].get("commit") or "by_hand" not in report:
         return "unknown"
-    if report["kit"]["contract_blake3"] != current:
+    if report["kit"] != {"version": kit.VERSION, "matrix": matrix.MATRIX["version"], "contract_blake3": current}:
         return "historical"
     role = report["role"]
     if len(status) != len(checks) or set(status) != {check.id for check in kit.selection(role, [])}:
@@ -60,20 +69,23 @@ def assessment(report, current, review, today):
 
 def entry(name, report, current, review, today):
     unknown = {"name": name, "assessment": "unknown"}
-    if not SCHEMA.is_valid(report) or report["role"] != ROLES[name]:
+    if name not in ROLES or not SCHEMA.is_valid(report) or report["role"] != ROLES[name]:
         return unknown
     counts = Counter(check["status"] for check in report["checks"])
     if counts != Counter(report["summary"]):
         return unknown
     peer, digest = report["peer"], report["kit"]["contract_blake3"]
-    if name in BROWSER and name != "browser-" + peer["storage"]:
+    storage = name.removeprefix("browser-") if name in BROWSER else "durable"
+    if peer["name"] != PROGRAMS[name] or peer["storage"] != storage:
+        return unknown
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", peer["version"]):
         return unknown
     return {
         "name": name,
         "role": report["role"],
         "storage": peer["storage"],
         "revision": peer.get("commit"),
-        "version": peer["version"] if re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", peer["version"]) else None,
+        "version": peer["version"],
         "contract_blake3": digest,
         "current_contract": digest == current,
         "reported": report["verdict"],
