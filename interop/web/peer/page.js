@@ -50,6 +50,12 @@ function say(text) {
   $("status").textContent = text;
 }
 
+/** Where files go and what a stop costs, which a person knows before they accept. */
+const keeps = () =>
+  durable
+    ? "Files are kept only in this browser. Download the ones that you want to keep. If the transfer stops, the sender can send again, and only the missing parts are transferred."
+    : "Files go to your downloads. This page cannot see whether they are saved there. If the transfer stops, it starts again from the beginning.";
+
 /** For tests, which listen to `window`. */
 function report(detail) {
   window.dispatchEvent(new CustomEvent("peerdrop", { detail }));
@@ -68,6 +74,7 @@ function ask({ question, operation, sender, fingerprint, items }) {
   const key = make("p", fingerprint ? `Sender fingerprint: ${fingerprint}.` : "Sender fingerprint unavailable.", {
     id: `question-${question}-key`,
   });
+  const limits = make("p", keeps(), { id: `question-${question}-keeps`, className: "soft" });
   const list = make("ul");
   const picks = items.slice(0, MOST_SHOWN).map((item) => {
     const pick = make("input", "", { type: "checkbox", checked: true, value: item.id });
@@ -96,7 +103,7 @@ function ask({ question, operation, sender, fingerprint, items }) {
   const button = (word, more) => {
     const made = make("button", word, { type: "button", ...more });
     // Heard also by a person who goes straight to the button.
-    made.setAttribute("aria-describedby", key.id);
+    made.setAttribute("aria-describedby", `${key.id} ${limits.id}`);
     return made;
   };
   row.append(
@@ -107,7 +114,7 @@ function ask({ question, operation, sender, fingerprint, items }) {
   if (name) card.append(make("p", "The sender chose this name. Nobody checked it.", { className: "soft" }));
   card.append(list);
   if (items.length > MOST_SHOWN) card.append(make("p", `And ${count(items.length - MOST_SHOWN)} more.`));
-  card.append(row);
+  card.append(limits, row);
   $("questions").append(card);
   say(`${title.textContent}.`);
 }
@@ -321,9 +328,7 @@ async function start() {
       downloader = await navigator.serviceWorker.ready;
     }
     showFiles(started.files);
-    $("mode").textContent = durable
-      ? "If the connection or this page stops, the sender can send again, and only the missing parts are transferred."
-      : "This browser keeps no files for this page. They go to your downloads, and a transfer that stops starts again from the beginning.";
+    $("mode").textContent = keeps();
     $("link").value = await call("link");
     $("ready").hidden = false;
     say("Ready to receive.");

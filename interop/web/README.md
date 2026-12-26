@@ -40,6 +40,8 @@ In both, the page never has a whole file in memory. If a disk is slower than the
 
 **`saved` in a private window.** Chromium gives a private window OPFS too, and deletes it when the window closes. The page cannot tell such a window from a normal one, so it says `saved` there as well. It does not wait for the browser to promise to keep the files (`navigator.storage.persist()`): Chromium promises that only to sites that a person uses often, so most normal windows would lose `saved` and the recovery that goes with it. When the browser does not promise, the page tells the person that the files may go, and to download the ones they want to keep.
 
+Each question shows where the files go and what a stopped transfer costs, above its buttons and before the person decides.
+
 **Limits.** The page only receives from peers that connect to it. The library can fetch from a link (`Session::fetch`), but the page has no button for it yet. A sender that loses its connection has to send again. It gives the files that it sends no digest, so their receiver goes on only from the beginning of a file that it has a part of.
 
 ## Test it
