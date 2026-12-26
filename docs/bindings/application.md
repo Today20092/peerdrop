@@ -78,6 +78,32 @@ automatic action on unknown states. Removing a field or changing its meaning req
 major. Probe and explicit shutdown are proposed host methods. Today stop only the process the
 host started. Sender `--progress` is for stderr. Never parse it as a stream of CLI JSON events.
 
+The host error combines the process exit status with the JSON `reason`, `recovery` and
+delivery `id` when present. Preserve unfamiliar codes. The catalog's `stop` means return
+control to the person. `check_first` chooses the read-only delivery check before any new
+attempt, even if the CLI offers `retry`. `follow_recovery` permits only a known action
+for that same delivery. No recovery hint means stop. `confirm_copy` always needs a human.
+A proposed probe would return a profile or refusal without opening a transfer. A proposed
+shutdown would stop new requests and drain only work this host owns.
+
+## Reproduce the host decisions
+
+Build the CLI first. Run the [host checks](../../interop/python/tests/test_app_contract.py)
+with the same binary used for the [pair run](../protocol/compatibility/pairs.md).
+
+```sh
+cargo build --locked -p peerdrop-cli
+uv run --frozen --project interop/python pytest -q interop/python/tests/test_app_contract.py
+```
+
+The tests use the default debug binary or `PEERDROP_CLI`. Without a binary only the
+fixture checks run. Both receiver implementations decline the same generated offer with
+`user_declined`. The Python host also cancels an unanswered offer and requests cancellation
+after the receiver's commit. It drops a final receipt in one test and kills its own sending
+child in another. Each time a new process checks the same delivery, sees one saved file and
+handles a repeated request without a second prompt or copy. These are local CLI tests.
+The normalized events belong to the host. A child that died did not emit a terminal reply.
+
 ## Lifetime and order
 
 - The **job** belongs to the host. Persist the intended peer, source, destination, options and

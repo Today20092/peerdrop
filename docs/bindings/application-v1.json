@@ -5,7 +5,7 @@
   "defaults": {"attempts": 1, "allow_copy": false, "allow_experiments": false, "consent": "ask", "queue_limit": 64},
   "operations": {
     "discover": {"command": "discover", "options": ["--time"]},
-    "probe": {"status": "proposed"},
+    "probe": {"status": "proposed", "returns": ["profile", "refusal"], "opens_transfer": false},
     "send": {"command": "send", "options": ["--to", "--id", "--attempts", "--progress"]},
     "receive": {"command": "serve", "options": ["--inbox"], "events": ["ready", "asked", "receiving", "received", "stopped"]},
     "inspect": {"command": "pending", "options": ["--id", "--offset"]},
@@ -17,10 +17,23 @@
     "recover": {"command": "list"},
     "check": {"command": "check", "options": ["ID"], "requires_for_remote": ["delivery"]},
     "retry": {"command": "retry", "options": ["ID", "--accept-copy"]},
-    "shutdown": {"status": "proposed"}
+    "shutdown": {"status": "proposed", "scope": "owned_processes", "drain": true}
   },
   "exit_codes": {"done": 0, "failed": 1, "usage": 2, "declined": 3, "unconfirmed": 4, "partial": 5, "unreachable": 6, "cancelled": 7, "conflict": 8},
-  "reason_examples": ["user_declined", "cancelled", "unconfirmed", "connection_lost", "storage_full", "source_changed", "unsupported"],
+  "errors": {
+    "fields": {"exit": "integer", "reason": "string", "recovery": "optional_string", "id": "optional_string"},
+    "unknown_reason": "stop",
+    "unknown_recovery": "stop",
+    "policy": {
+      "user_declined": "stop",
+      "cancelled": "stop",
+      "unconfirmed": "check_first",
+      "connection_lost": "follow_recovery",
+      "storage_full": "stop",
+      "source_changed": "check_first",
+      "unsupported": "stop"
+    }
+  },
   "recovery": {"check": "no_payload", "retry": "same_delivery", "confirm_copy": "human_only"},
   "identities": {"job": "host", "attempt": "job", "peer": "authenticated_endpoint", "delivery": "persistent", "item": "delivery", "prompt": "pending_decision"},
   "events": {

@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -55,7 +54,7 @@ def test_compare_against_the_original_file_even_if_the_source_disappears(monkeyp
     async def vanished(program, folder, peer, source, inbox):
         source.unlink()
         inbox.mkdir()
-        return True, None
+        return "saved", None
 
     peer = SimpleNamespace(endpoint=SimpleNamespace(close=AsyncMock()))
     monkeypatch.setattr(matrix.Receiver, "open", AsyncMock(return_value=peer))
@@ -98,7 +97,6 @@ def test_failed_reproduction_is_private_and_other_direction_stays_skipped(monkey
     assert "private diagnostic" not in text and str(Path(__file__).parent) not in text
 
 
-@pytest.mark.skipif(not os.getenv("PEERDROP_CLI"), reason="set PEERDROP_CLI to run live transfers")
-def test_real_peer():
-    report = asyncio.run(matrix.run(Path(os.environ["PEERDROP_CLI"]).resolve()))
+def test_real_peer(built_cli):
+    report = asyncio.run(matrix.run(built_cli))
     assert matrix.passed(report, matrix.kit.contract()), report

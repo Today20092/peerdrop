@@ -52,7 +52,7 @@ class Receiver(Peer):
 @asynccontextmanager
 async def cli(program, home, *args):
     process = await asyncio.create_subprocess_exec(
-        program, *args, "--home", home, env=os.environ | {"PEERDROP_HOME": str(home)},
+        program, "--home", home, *args, env=os.environ | {"PEERDROP_HOME": str(home)},
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
     )  # fmt: skip
     try:
@@ -62,6 +62,22 @@ async def cli(program, home, *args):
             with suppress(ProcessLookupError):
                 process.kill()
         await process.wait()
+
+
+@asynccontextmanager
+async def listening(folder, peer, inbox, consent):
+    """Expose only the local test peer and stop all of this exchange's tasks on exit."""
+    peer.inbox, peer.ask = inbox, consent
+    invitation = folder / "target.link"
+    invitation.write_text(link.write(without_a_token(peer)), "utf-8")
+    serving = asyncio.create_task(peer.serve())
+    try:
+        yield invitation
+    finally:
+        tasks = [serving, *peer.serving]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def to_python(program, folder, peer, source, inbox):
@@ -74,53 +90,63 @@ async def to_python(program, folder, peer, source, inbox):
             (source.name, source.stat().st_size)
         ]
 
-    peer.inbox, peer.ask = inbox, consent
-    invitation = folder / "target.link"
-    invitation.write_text(link.write(without_a_token(peer)), "utf-8")
-    serving = asyncio.create_task(peer.serve())
-    try:
+    async with listening(folder, peer, inbox, consent) as invitation:
         args = ("send", source, "--to", invitation, "--local", "--protocol", "2", "--attempts", "1")
         async with cli(program, folder / "rust", *args) as run:
             output, _ = await run.communicate()
             reply = json.loads(output)
             saved = reply.get("items", {}).get("counts") == {"saved": 1}
-            return run.returncode == 0 and reply.get("ok") is True and saved and questions == 1, peer.negotiated
-    finally:
-        tasks = [serving, *peer.serving]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+            confirmed = run.returncode == 0 and reply.get("ok") is True and saved and questions == 1
+            return "saved" if confirmed else None, peer.negotiated
 
 
-async def to_rust(program, folder, peer, source, inbox):
+async def question(events):
+    while line := await events.readline():
+        event = json.loads(line)
+        if event.get("event") == "asked":
+            return event
+    return None
+
+
+async def to_rust(program, folder, peer, source, inbox, *, accept=True):
     async with cli(program, folder / "rust", "serve", "--local", "--inbox", inbox) as server:
         ready = json.loads(await server.stdout.readline())
+        if ready.get("event") != "ready":
+            return None, None
         target = link.parse(ready["link"])
         local = replace(target, addrs=loopback(target.addrs), relays=[], hosts=[])
         session = await connect(peer, local, takes=False)
         sending = asyncio.create_task(session.push(paths=[source]))
+        asking = asyncio.create_task(question(server.stdout))
         try:
-            while line := await server.stdout.readline():
-                event = json.loads(line)
-                if event.get("event") == "asked":
-                    if (event.get("peer"), event.get("names"), event.get("bytes")) != (
-                        peer.id,
-                        [source.name],
-                        source.stat().st_size,
-                    ):
-                        return False, session.negotiated
-                    async with cli(program, folder / "rust", "approve", event["id"]) as approve:
-                        output, _ = await approve.communicate()
-                        if approve.returncode or json.loads(output).get("ok") is not True:
-                            return False, session.negotiated
-                    return ends(await sending) == {source.name: "saved"}, session.negotiated
-            return False, session.negotiated
+            done, _ = await asyncio.wait([asking, sending], return_when=asyncio.FIRST_COMPLETED)
+            if sending in done:
+                sending.result()  # propagate a local error without waiting for an impossible prompt
+                return None, session.negotiated
+            event = asking.result()
+            if not event or (event.get("peer"), event.get("names"), event.get("bytes")) != (
+                peer.id,
+                [source.name],
+                source.stat().st_size,
+            ):
+                return None, session.negotiated
+            action = "approve" if accept else "decline"
+            async with cli(program, folder / "rust", action, "--", event["id"]) as decision:
+                output, _ = await decision.communicate()
+                if decision.returncode or json.loads(output).get("ok") is not True:
+                    return None, session.negotiated
+            result = await sending
+            if result.get("declined"):
+                return result["declined"], session.negotiated
+            saved = ends(result) == {source.name: "saved"}
+            return "saved" if saved else None, session.negotiated
         except asyncio.CancelledError:
             session.conn.close(frames.DONE, b"")
             raise
         finally:
+            asking.cancel()
             sending.cancel()
-            await asyncio.gather(sending, return_exceptions=True)
+            await asyncio.gather(asking, sending, return_exceptions=True)
             await session.end()
 
 
@@ -139,7 +165,7 @@ async def exchange(program, direction):
             features = sorted(name for name in capability.REGISTRY if negotiated and negotiated.has(name))
             return {
                 "bytes_match": digests(inbox) == expected,
-                "saved_receipt": receipt,
+                "saved_receipt": receipt == "saved",
                 "negotiated": features,
             }
         finally:
