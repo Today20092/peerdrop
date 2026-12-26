@@ -93,3 +93,35 @@ The 25 ms to the first byte on an open connection was mostly not the offer. Whet
 | SSD, after (two runs) | 17.8 and 18.1 ms | 39.3 and 39.7 ms | 137 and 155 MB/s |
 
 A fourth run in memory, taken while the PC was short of memory, gave 2.6 ms and 39 MB/s and is left out. What is left on the SSD is about ten syncs for each file: two for the record before `accept`, two for the folder of unfinished files, one for the data, two for the intent, one for the name and two for the record after. Whether some can go is a question of what must last through a power cut (§8.4, §9.3), and is not decided here.
+
+## Reusing an outbound connection, 26 December 2026
+
+[All 40 observations](ttfb-link-windows-2026-12-26.json) on the same Windows 11 desktop
+(Ryzen 9 3950X), optimized build, with generated files and no mDNS.
+Run `cargo bench --locked -p peerdrop --bench ttfb -- --no-mdns --trials 10`.
+Each transfer had a 30 s deadline. No failures, timeouts or exclusions.
+
+| File | Connection | Saved | First byte median / p95 | Receipt median / p95 |
+| --- | --- | ---: | ---: | ---: |
+| 1 KiB | New | 10/10 | 22.8 / 33.6 ms | 28.9 / 39.0 ms |
+| 1 KiB | Open | 10/10 | 5.1 / 5.6 ms | 10.8 / 12.7 ms |
+| 1 MiB | New | 10/10 | 27.2 / 34.3 ms | 46.2 / 50.9 ms |
+| 1 MiB | Open | 10/10 | 7.1 / 8.3 ms | 22.5 / 39.7 ms |
+
+On loopback the open connection avoided a second handshake. Cold runs went first.
+With ten samples per case, p95 is the slowest observation. Use this as a local
+check only. It measures neither discovery nor a change of network.
+
+In the [Rust binding](../../crates/peerdrop/src/node.rs), one connect call filters
+hints before lookup. Names get at most five seconds or half the remaining budget,
+whichever is shorter. The remaining time bounds one iroh dial with the eligible
+addresses. Iroh schedules the paths. The [two-slot race](../../interop/python/tests/test_route_selection.py)
+is a simulation. Its stagger and timeout are test inputs.
+
+Reuse `keep_outbound()` only for the same peer and policy with `multi_transfer`
+negotiated. Retire it on closure, a policy change or a changed local network.
+The [route test](../../crates/peerdrop/tests/routes.rs) supplies a silent hint beside
+a usable one. One session makes one offer. After restarting the receiver it opens
+a new connection and checks the earlier delivery ID. The receiver reports one
+saved file and sees no second offer. An unknown result still needs a decision
+before another copy.
