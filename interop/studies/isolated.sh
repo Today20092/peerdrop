@@ -6,7 +6,7 @@ study=$(cd "$(dirname "$0")" && pwd)
 py=python3
 name=${1:-}
 case "$name" in
-    direct) set -- ;;
+    direct|cross_quic) set -- ;;
     channel)
         case "$2" in chromium|firefox|webkit) ;; *) exit 2 ;; esac
         browser=$(realpath "$3")
@@ -17,10 +17,10 @@ case "$name" in
             set -- "$@" --ro-bind "$STUDY_LIBS" /browser/minibrowser-wpe/sys/lib
         fi ;;
     localsend|sendme|handoff) set -- --ro-bind "$(realpath "${2:?provide the executable path}")" /app ;;
-    *) echo 'Expected localsend, sendme, direct, channel or handoff' >&2; exit 2 ;;
+    *) echo 'Expected localsend, sendme, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
 esac
 case "$name" in
-    sendme|direct|channel|handoff)
+    sendme|direct|cross_quic|channel|handoff)
         venv="${STUDY_VENV:-$study/../python/.venv}/bin/python"
         base=$("$venv" -I -c 'import sys; print(sys.base_prefix)')
         packages=$("$venv" -I -c 'import site; print(site.getsitepackages()[0])')

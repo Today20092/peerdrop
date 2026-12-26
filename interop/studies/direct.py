@@ -16,18 +16,19 @@ from peerdrop_py.v2.data import Header
 from lab import certificate, check_lab, child, context
 
 
-def vectors():
-    data = bytes(range(256)) * 32
+def vectors(transfer="t", data=bytes(range(256)) * 32, *, persistent=False):
+    prefix = "" if transfer == "t" else "back-"
     item = {"id": "i", "kind": "file", "path": "sample.bin", "size": len(data)}
-    greeting = dict(type="hello", protocol=2, limits=hello.OURS, capabilities=[], route_policy="direct_only")
-    offer = dict(type="offer", transfer_id="t", items=[item])
-    accept = dict(type="accept", transfer_id="t", items=[{"id": "i"}])
-    result = dict(type="complete", transfer_id="t", items=[{"id": "i", "status": "received"}])
+    features = ["multi_transfer"] if persistent else []
+    greeting = dict(type="hello", protocol=2, limits=hello.OURS, capabilities=features, route_policy="direct_only")
+    offer = dict(type="offer", transfer_id=transfer, items=[item])
+    accept = dict(type="accept", transfer_id=transfer, items=[{"id": "i"}])
+    result = dict(type="complete", transfer_id=transfer, items=[{"id": "i", "status": "received"}])
     for message in (greeting, offer, accept, result):
         wire = frames.encode(message, frames.GREETING)
         assert messages.decode(wire[4:], frames.GREETING) == message
-        Path(str(message["type"])).write_bytes(wire)
-    Path("data").write_bytes(Header("t", "i", 0, len(data)).encode() + data + blake3(data).digest())
+        Path(prefix + str(message["type"])).write_bytes(wire)
+    Path(prefix + "data").write_bytes(Header(transfer, "i", 0, len(data)).encode() + data + blake3(data).digest())
 
 
 def quic(test):
@@ -38,10 +39,11 @@ def quic(test):
     with probe("listen") as server:
         assert server.stdout.readline() == b"ready\n"
         with probe("dial") as client:
-            if test in ("client-key", "server-key", "alpn"):
+            if test in ("client-key", "server-key", "alpn", "missing-client"):
                 refusing = client if test == "server-key" else server
                 assert refusing.wait(timeout=5) == 2
-                assert refusing.stdout.readline().strip() == (b"wrong-alpn" if test == "alpn" else b"wrong-key")
+                expected = {"alpn": b"wrong-alpn", "missing-client": b"no-client-certificate"}
+                assert refusing.stdout.readline().strip() == expected.get(test, b"wrong-key")
             else:
                 assert server.wait(timeout=5) == client.wait(timeout=5) == 0
             print("quic", test, "ok", round(1000 * (perf_counter() - start), 1), "ms", flush=True)
@@ -114,17 +116,21 @@ def tcp(client, server, mismatch=False):
                     print("tcp backpressure before control", sent + len(block), "bytes")
 
 
-if __name__ == "__main__":
-    check_lab()
-    client, server, _ = (certificate(Path(n), "ed25519") for n in ("client", "server", "other"))
-    vectors()
+def compile_probe():
     assert "iroh" not in sys.modules
     subprocess.run(
         ["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "/study/quic.c", "-o", "quic", "-lssl", "-lcrypto"],
         check=True,
     )
     print("probe bytes", Path("quic").stat().st_size, flush=True)
-    for case in ("push", "streams", "client-key", "server-key", "alpn", "length", "reset", "stop"):
+
+
+if __name__ == "__main__":
+    check_lab()
+    client, server, _ = (certificate(Path(n), "ed25519") for n in ("client", "server", "other"))
+    vectors()
+    compile_probe()
+    for case in ("push", "streams", "client-key", "server-key", "missing-client", "alpn", "length", "reset", "stop"):
         quic(case)
     tcp(client, server)
     tcp(client, server, mismatch=True)

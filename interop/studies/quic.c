@@ -81,18 +81,14 @@ static void finish(SSL *s) {
     SSL_free(s);
 }
 
-static void push(SSL *conn, int server) {
-    SSL *control = server ? SSL_accept_stream(conn, 0) : SSL_new_stream(conn, 0);
-    CHECK(control && SSL_get_stream_id(control) == 0 && SSL_get_stream_type(control) == SSL_STREAM_TYPE_BIDI);
-    exchange(control, !server, "hello");
-    exchange(control, server, "hello");
-    exchange(control, !server, "offer");
-    exchange(control, server, "accept");
-    SSL *data = server ? SSL_accept_stream(conn, 0) : SSL_new_stream(conn, SSL_STREAM_FLAG_UNI);
-    CHECK(data && SSL_get_stream_id(data) == 2);
-    CHECK(SSL_get_stream_type(data) == (int)(server ? SSL_STREAM_TYPE_READ : SSL_STREAM_TYPE_WRITE));
-    exchange(data, !server, "data");
-    if (server) {
+static void operation(SSL *conn, SSL *control, int sending, int reverse) {
+    exchange(control, sending, reverse ? "back-offer" : "offer");
+    exchange(control, !sending, reverse ? "back-accept" : "accept");
+    SSL *data = sending ? SSL_new_stream(conn, SSL_STREAM_FLAG_UNI) : SSL_accept_stream(conn, 0);
+    CHECK(data && SSL_get_stream_id(data) == (uint64_t)(reverse ? 3 : 2));
+    CHECK(SSL_get_stream_type(data) == (int)(sending ? SSL_STREAM_TYPE_WRITE : SSL_STREAM_TYPE_READ));
+    exchange(data, sending, reverse ? "back-data" : "data");
+    if (!sending) {
         char more;
         int n = SSL_read(data, &more, 1);
         CHECK(n == 0 && SSL_get_error(data, n) == SSL_ERROR_ZERO_RETURN);
@@ -100,7 +96,27 @@ static void push(SSL *conn, int server) {
         CHECK(SSL_stream_conclude(data, 0));
     }
     SSL_free(data);
-    exchange(control, server, "complete");
+    exchange(control, !sending, reverse ? "back-complete" : "complete");
+    finish(control);
+}
+
+static void push(SSL *conn, int server, int persistent) {
+    SSL *control = server ? SSL_accept_stream(conn, 0) : SSL_new_stream(conn, 0);
+    CHECK(control && SSL_get_stream_id(control) == 0 && SSL_get_stream_type(control) == SSL_STREAM_TYPE_BIDI);
+    exchange(control, !server, "hello");
+    exchange(control, server, "hello");
+    if (!persistent) {
+        operation(conn, control, !server, 0);
+        return;
+    }
+    /* The Python client opens 4. The server opens 1 for the other direction. */
+    CHECK(server);
+    SSL *first = SSL_accept_stream(conn, 0);
+    CHECK(first && SSL_get_stream_id(first) == 4);
+    operation(conn, first, 0, 0);
+    SSL *back = SSL_new_stream(conn, 0);
+    CHECK(back && SSL_get_stream_id(back) == 1);
+    operation(conn, back, 1, 1);
     finish(control);
 }
 
@@ -172,8 +188,10 @@ int main(int argc, char **argv) {
     const char *pin = server ? "client/public.pem" : "server/public.pem";
     SSL_CTX *ctx = SSL_CTX_new(server ? OSSL_QUIC_server_method() : OSSL_QUIC_client_method());
     CHECK(ctx);
-    CHECK(SSL_CTX_use_certificate_chain_file(ctx, key) == 1);
-    CHECK(SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) == 1);
+    if (server || strcmp(test, "missing-client")) {
+        CHECK(SSL_CTX_use_certificate_chain_file(ctx, key) == 1);
+        CHECK(SSL_CTX_use_PrivateKey_file(ctx, key, SSL_FILETYPE_PEM) == 1);
+    }
     CHECK(SSL_CTX_load_verify_locations(ctx, pin, NULL) == 1);
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, NULL);
     int rejected = 0;
@@ -196,6 +214,11 @@ int main(int argc, char **argv) {
                 puts("wrong-alpn");
                 return 2;
             }
+            if (!strcmp(test, "missing-client") &&
+                ERR_GET_REASON(ERR_peek_error()) == SSL_R_PEER_DID_NOT_RETURN_A_CERTIFICATE) {
+                puts("no-client-certificate");
+                return 2;
+            }
             CHECK(0);
         }
     } else {
@@ -207,7 +230,12 @@ int main(int argc, char **argv) {
         const unsigned char *offer = !strcmp(test, "alpn") ? (const unsigned char *)"\x0b/peerdrop/1" : protocol;
         CHECK(SSL_set_alpn_protos(conn, offer, sizeof(protocol) - 1) == 0);
         if (SSL_connect(conn) != 1) {
-            CHECK(!strcmp(test, "alpn"));
+            CHECK(!strcmp(test, "alpn") || !strcmp(test, "missing-client"));
+            return 2;
+        }
+        if (!strcmp(test, "missing-client")) {
+            /* Let the server process our empty certificate message. Send no application data. */
+            SSL_shutdown_ex(conn, SSL_SHUTDOWN_FLAG_WAIT_PEER, NULL, 0);
             return 2;
         }
     }
@@ -223,7 +251,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(test, "stop") || !strcmp(test, "reset"))
         interrupt(conn, server, !strcmp(test, "stop"));
     else
-        push(conn, server);
+        push(conn, server, !strcmp(test, "persistent"));
     SSL_SHUTDOWN_EX_ARGS done = {.quic_error_code = malformed ? 1 : 0};
     if (server == malformed) {
         CHECK(SSL_shutdown_ex(conn, SSL_SHUTDOWN_FLAG_RAPID, &done, sizeof(done)) >= 0);
