@@ -1,0 +1,219 @@
+---
+import { CircleCheck, CircleDashed } from "lucide-react"
+
+import SectionHeading from "@/components/site/section-heading.astro"
+import {
+  bridgeSources,
+  bridgeSteps,
+  bridges,
+  releasedBridges,
+  speakers,
+  survey,
+  surveyCount,
+  testReferences,
+} from "@/data/how-it-works"
+---
+
+<section id="apps" class="@container flex flex-col gap-8">
+  <SectionHeading title="Which apps work together?">
+    Apps that speak PeerDrop can exchange files directly if their versions and
+    connection settings match. Other apps need a bridge that translates their
+    protocol.
+  </SectionHeading>
+  <div class="grid gap-x-16 gap-y-10 @min-[60rem]:grid-cols-2">
+    <div class="flex flex-col gap-4">
+      <h3 class="text-lg font-semibold">Using PeerDrop directly</h3>
+      <ul class="divide-y border-y">
+        {speakers.map((speaker) => (
+          <li class="flex gap-3 py-4">
+            {speaker.full ? (
+              <CircleCheck
+                className="mt-0.5 size-5 shrink-0 text-success"
+                aria-hidden="true"
+              />
+            ) : (
+              <CircleDashed
+                className="mt-0.5 size-5 shrink-0 text-warning"
+                aria-hidden="true"
+              />
+            )}
+            <div>
+              <a href={speaker.href} class="action-link py-0 text-base">
+                {speaker.name} {speaker.href.startsWith("http") ? "↗" : "→"}
+              </a>
+              <p class="text-sm leading-6 text-muted-foreground">
+                {speaker.how}.
+              </p>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <a href="/docs/compatibility" class="action-link">
+        Read the compatibility reports →
+      </a>
+    </div>
+    <div class="flex min-w-0 flex-col gap-4">
+      <div
+        id="bridges"
+        class="flex flex-wrap items-baseline justify-between gap-x-2"
+      >
+        <h3 class="text-lg font-semibold">Bridges to other apps</h3>
+        <span class="text-sm text-muted-foreground">
+          {releasedBridges} of {bridges.length} released
+        </span>
+      </div>
+      <div class="@max-[17rem]:hidden">
+        <table class="w-full table-fixed text-sm leading-6">
+          <caption class="sr-only">Progress on each app bridge</caption>
+          <thead>
+            <tr class="border-y">
+              <th
+                scope="col"
+                class="w-[36%] py-3 text-left font-medium text-muted-foreground"
+              >
+                Progress
+              </th>
+              {bridges.map((bridge) => (
+                <th scope="col" class="py-3 align-top font-medium">
+                  <a class="action-link py-0" href={bridge.href}>
+                    {bridge.name} ↗
+                  </a>
+                  <span class="block font-mono text-xs font-normal text-muted-foreground">
+                    {bridge.version}
+                  </span>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {bridgeSteps.map((step, i) => (
+              <tr class="border-b">
+                <th scope="row" class="py-3 pr-1 text-left font-medium">
+                  {step}
+                </th>
+                {bridges.map((bridge) => (
+                  <td class="py-3">
+                    {i < bridge.done ? (
+                      <span class="flex flex-wrap items-center justify-center gap-1 text-success">
+                        <CircleCheck className="size-4" aria-hidden="true" />{" "}
+                        Yes
+                      </span>
+                    ) : (
+                      <span class="flex flex-wrap items-center justify-center gap-1 text-muted-foreground">
+                        <CircleDashed className="size-4" aria-hidden="true" />{" "}
+                        No
+                      </span>
+                    )}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <ul class="divide-y border-y @min-[17rem]:hidden">
+        {bridges.map((bridge) => (
+          <li class="py-3">
+            <a href={bridge.href} class="action-link">
+              {bridge.name} {bridge.version} ↗
+            </a>
+            <ul class="text-sm leading-6">
+              {bridgeSteps.map((step, i) => (
+                <li class="flex justify-between gap-2">
+                  <span>{step}</span>
+                  <span
+                    class:list={[
+                      i < bridge.done
+                        ? "text-success"
+                        : "text-muted-foreground",
+                    ]}
+                  >
+                    {i < bridge.done ? "Yes" : "No"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+      <p class="leading-7">
+        You would choose a bridge explicitly. An answer from the other app may
+        only mean it accepted the file. It can’t count as a PeerDrop “saved”
+        receipt.
+      </p>
+      <details class="fold">
+        <summary>Which protocols would the bridges use?</summary>
+        <ul class="mb-3 leading-7">
+          {bridges.map((bridge) => (
+            <li>
+              <strong class="font-medium">{bridge.name}</strong> uses{" "}
+              {bridge.protocol}.
+            </li>
+          ))}
+        </ul>
+        <p class="leading-7 text-muted-foreground">
+          PeerDrop and sendme both use iroh, but they describe files
+          differently. Sharing a connection library alone isn’t enough.
+        </p>
+        <a href={bridgeSources.evidence} class="action-link mt-2">
+          What a bridge has to prove ↗
+        </a>
+      </details>
+      <a href={bridgeSources.issue} class="action-link">
+        Follow the bridge proposal on GitHub ↗
+      </a>
+    </div>
+  </div>
+  <p class="max-w-3xl leading-7 text-muted-foreground">
+    There’s also a separate proposal for{" "}
+    <a href={bridgeSources.offline} class="text-link">
+      offline browser transfers ↗
+    </a>{" "}
+    over HTTP on a local network. Plain HTTP would offer fewer protections.
+  </p>
+</section>
+
+<section id="survey" class="@container flex flex-col gap-6">
+  <SectionHeading
+    title={`The ${surveyCount} projects and standards we studied`}
+  >
+    The{" "}
+    <a href={bridgeSources.survey} class="text-link">
+      survey in issue 164 ↗
+    </a>{" "}
+    includes LocalSend and sendme. The other projects gave us ideas to test. See{" "}
+    <a href="#bridges" class="text-link">
+      bridge progress ↑
+    </a>{" "}
+    for app support.
+  </SectionHeading>
+  <dl class="divide-y border-y">
+    {survey.map((group) => (
+      <div class="grid items-baseline gap-x-8 gap-y-1 py-4 @min-[42rem]:grid-cols-[minmax(12rem,1fr)_2fr] @min-[60rem]:grid-cols-[16rem_1fr_1fr]">
+        <dt class="font-semibold">{group.family}</dt>
+        <dd class="leading-7">{group.names.join(", ")}</dd>
+        <dd class="text-sm leading-6 text-muted-foreground @min-[42rem]:col-start-2 @min-[60rem]:col-start-3">
+          {group.question}
+        </dd>
+      </div>
+    ))}
+  </dl>
+  <p class="max-w-3xl leading-7 text-muted-foreground">
+    Looking for AirDrop or Quick Share? Both appear in the{" "}
+    <a href={bridgeSources.nearby} class="text-link">
+      nearby sharing research ↗
+    </a>
+    . Neither has a proposed bridge.
+  </p>
+  <details class="fold">
+    <summary>Other protocols and tools behind the tests</summary>
+    <dl class="grid max-w-3xl gap-4">
+      {testReferences.map((ref) => (
+        <div class="grid gap-x-6 @min-[42rem]:grid-cols-2">
+          <dt class="font-medium">{ref.topic}</dt>
+          <dd class="text-muted-foreground">{ref.names}</dd>
+        </div>
+      ))}
+    </dl>
+  </details>
+</section>

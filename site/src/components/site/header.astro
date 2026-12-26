@@ -10,11 +10,11 @@ const isCurrent = (href: string) =>
   path === href || (href !== "/" && path.startsWith(`${href}/`))
 ---
 
-<header class="sticky top-0 z-40 border-b bg-background/85 backdrop-blur supports-backdrop-filter:bg-background/70">
-  <div class="mx-auto flex h-14 max-w-7xl items-center gap-4 px-4 sm:px-6">
+<header class="@container sticky top-0 z-40 border-b bg-background/85 backdrop-blur supports-backdrop-filter:bg-background/70">
+  <div class="mx-auto flex h-14 max-w-7xl items-center gap-4 px-4 @max-[17rem]:gap-1 @max-[17rem]:px-2 @min-[40rem]:px-6">
     <a
       href="/"
-      class="flex shrink-0 items-center gap-2.5"
+      class="flex min-w-0 items-center gap-2.5"
       aria-label="PeerDrop home"
     >
       <img
@@ -22,25 +22,25 @@ const isCurrent = (href: string) =>
         alt=""
         width="112"
         height="22"
-        class="h-[22px] w-auto dark:hidden"
+        class="h-auto w-[112px] dark:hidden"
       />
       <img
         src="/brand/wordmark-reverse.svg"
         alt=""
         width="112"
         height="22"
-        class="hidden h-[22px] w-auto dark:block"
+        class="hidden h-auto w-[112px] dark:block"
       />
     </a>
-    <a href="/status" class="hidden py-1 min-[360px]:block">
+    <a href="/status" class="hidden py-1 @min-[22.5rem]:block">
       <Badge variant="outline" className="font-mono text-[0.6875rem]">
         v2 draft
       </Badge>
     </a>
-    {/* 1180px: the width where all items fit beside the search. The menu in mobile-nav.tsx takes over below it. */}
+    {/* Keep this in sync with mobile-nav.tsx when text grows. */}
     <nav
       aria-label="Main"
-      class="ml-4 hidden items-center gap-1 min-[1180px]:flex"
+      class="ml-4 hidden items-center gap-1 @min-[77.5rem]:flex"
     >
       {nav.map((item) => (
         <a
@@ -56,7 +56,7 @@ const isCurrent = (href: string) =>
       <Search client:idle />
       <a
         href={repo}
-        class="hidden size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground sm:inline-flex"
+        class="hidden size-8 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground @min-[40rem]:inline-flex"
         aria-label="PeerDrop on GitHub"
       >
         <svg

@@ -23,6 +23,7 @@ pnpm check      # types, format, lint and build
 | Change what a card, link, icon or heading looks like | [Design rules](#design-rules), then the component named there |
 | Change a route into an app, or the prompt for agents | `src/data/build.ts`: `/build`, its Markdown twin and the home page read it |
 | Change a code example on /build | `src/examples/`. The page shows these files, so run them against a real `peerdrop` first |
+| Tick off a bridge to another app, or change the pictures of how it works | `src/data/how-it-works.ts` |
 | Change a measured number | `src/data/facts.ts`, only after its source in `docs/benchmarks/` changes |
 | Change a feature or its state | `src/data/capabilities.ts` |
 | Tell users about a change | A new file in `src/data/updates/`, see [What's new](#whats-new) |
@@ -75,6 +76,7 @@ One look for each job, so that a reader learns it once.
 | --- | --- |
 | / | The picture of four programs with the same PeerDrop block, beside the headline |
 | /build | "What are you building?", the list of routes |
+| /how-it-works | The two apps cut open, with the same PeerDrop layer |
 | /compare | The overview of eight projects |
 | /why | Today, against the same layer in each app |
 | /features | The three layers: always, agreed, optional |

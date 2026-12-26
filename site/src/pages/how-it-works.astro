@@ -1,0 +1,140 @@
+---
+import SectionHeading from "@/components/site/section-heading.astro"
+import FileJourney from "@/components/visuals/file-journey.astro"
+import Reach from "@/components/visuals/reach.astro"
+import TwoApps from "@/components/visuals/two-apps.astro"
+import { intro, layers, run, surveyCount } from "@/data/how-it-works"
+import { repo } from "@/data/site"
+import Page from "@/layouts/page.astro"
+
+const builds = [
+  {
+    name: "Rust",
+    role: "Runs the command",
+    path: "crates/peerdrop",
+  },
+  {
+    name: "Python",
+    role: "Tests the rules",
+    path: "interop/python",
+  },
+]
+---
+
+<Page
+  title="How it works"
+  heading="How it works"
+  description={intro}
+  markdown="/how-it-works.md"
+>
+  <section class="@container flex flex-col gap-8">
+    <nav
+      aria-label="On this page"
+      class="grid grid-cols-2 gap-x-2 gap-y-1 border-y py-2 @max-[16rem]:grid-cols-1 @min-[38rem]:flex @min-[38rem]:gap-x-6"
+    >
+      <a href="#one-file" class="action-link py-2">
+        Follow {run.file} ↓
+      </a>
+      <a href="#apps" class="action-link py-2">
+        App support ↓
+      </a>
+      <a href="#survey" class="action-link py-2">
+        {surveyCount} projects ↓
+      </a>
+      <a href="#two-builds" class="action-link py-2">
+        Rust and Python ↓
+      </a>
+    </nav>
+    <div class="grid items-center gap-8 @min-[60rem]:grid-cols-[minmax(0,1fr)_22rem] @min-[60rem]:gap-16">
+      <div class="mx-auto w-full max-w-2xl">
+        <TwoApps />
+      </div>
+      <div class="flex flex-col gap-4">
+        <SectionHeading title="Inside each app" />
+        <dl class="divide-y">
+          {layers.map((layer) => (
+            <div class="py-3">
+              <dt class="font-semibold">{layer.name}</dt>
+              <dd class="leading-7 text-muted-foreground">{layer.job}</dd>
+            </div>
+          ))}
+        </dl>
+        <details class="fold">
+          <summary>What works today and what’s proposed</summary>
+          <ul class="flex flex-col gap-4 leading-7">
+            {layers.map((layer) => (
+              <li>
+                {layer.now}
+                {layer.proposed && (
+                  <p class="text-muted-foreground">
+                    <strong class="font-medium">Under study</strong> ·{" "}
+                    {layer.proposed}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
+      </div>
+    </div>
+  </section>
+
+  <section id="one-file" class="@container flex flex-col gap-6">
+    <SectionHeading title="Follow one real file">
+      We sent the PeerDrop logo between two copies of the command on one PC.
+    </SectionHeading>
+    <FileJourney />
+  </section>
+
+  <Reach />
+
+  <section id="two-builds" class="@container flex flex-col gap-8">
+    <SectionHeading title="Why Rust and Python?">
+      We built the Python version from the rulebook alone. If it can exchange
+      files with the Rust version, another team can follow those same rules.
+      When the two disagree, we check the code and the wording.
+    </SectionHeading>
+    <figure class="mx-auto flex w-full max-w-3xl flex-col text-center @max-[16rem]:gap-4">
+      <div class="rounded-xl border bg-card p-5">
+        <a href="/docs/spec" class="action-link text-lg">
+          The rulebook →
+        </a>
+        <p class="text-muted-foreground">Every message and what it means</p>
+      </div>
+      <div
+        class="grid grid-cols-2 gap-4 @max-[16rem]:hidden"
+        aria-hidden="true"
+      >
+        <span class="mx-auto h-8 w-0.5 bg-border"></span>
+        <span class="mx-auto h-8 w-0.5 bg-border"></span>
+      </div>
+      <ul class="grid grid-cols-2 gap-4 @max-[16rem]:grid-cols-1">
+        {builds.map((b) => (
+          <li class="flex flex-col items-center rounded-xl border bg-card p-4 sm:p-5">
+            <span class="text-lg font-semibold">{b.name}</span>
+            <span class="text-muted-foreground">{b.role}</span>
+            <a
+              href={`${repo}/tree/main/${b.path}`}
+              class="source-link max-w-full"
+            >
+              {b.name} code ↗
+            </a>
+          </li>
+        ))}
+      </ul>
+      <div
+        class="grid grid-cols-2 gap-4 @max-[16rem]:hidden"
+        aria-hidden="true"
+      >
+        <span class="mx-auto h-8 w-0.5 bg-border"></span>
+        <span class="mx-auto h-8 w-0.5 bg-border"></span>
+      </div>
+      <div class="rounded-xl border bg-card p-5">
+        <a href="/docs/verification-kit" class="action-link text-lg">
+          The same checks for both →
+        </a>
+        <p class="text-muted-foreground">Then they send files to each other</p>
+      </div>
+    </figure>
+  </section>
+</Page>

@@ -107,14 +107,14 @@ export function Search() {
     <>
       <Button
         variant="outline"
-        className="w-9 justify-center px-0 text-muted-foreground sm:w-56 sm:justify-between sm:px-2.5"
+        className="w-9 justify-center px-0 text-muted-foreground @min-[40rem]:w-56 @min-[40rem]:justify-between @min-[40rem]:px-2.5"
         onClick={() => setOpen(true)}
       >
         <span className="flex items-center gap-2">
           <SearchIcon data-icon="inline-start" />
-          <span className="sr-only sm:not-sr-only">Search docs</span>
+          <span className="sr-only @min-[40rem]:not-sr-only">Search docs</span>
         </span>
-        <Kbd className="hidden sm:inline-flex">Ctrl K</Kbd>
+        <Kbd className="hidden @min-[40rem]:inline-flex">Ctrl K</Kbd>
       </Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent
