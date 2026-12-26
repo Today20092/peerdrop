@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-26",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep slow picture previews from piling up",
+      "detail": "If you enable fetch previews on the Python peer, it now reads at most two pictures at once, even after you cancel a request or it times out."
+    }
+  ]
+}
