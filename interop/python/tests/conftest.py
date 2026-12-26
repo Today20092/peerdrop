@@ -27,3 +27,13 @@ def this_pc_is_local(monkeypatch):
         return "lan_direct" if ip in OWN else kind(address, is_ip)
 
     monkeypatch.setattr(route, "kind", here)
+
+
+@pytest.fixture
+def trial_report(monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "scripts"))
+    import trial_report
+
+    return trial_report
