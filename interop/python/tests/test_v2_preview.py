@@ -201,3 +201,81 @@ def test_only_a_file_has_a_preview():
     assert sending(file, stuck=False)[1]["width"] == 2
     link = {"id": "1", "kind": "symlink", "path": "a.png", "size": 57}
     assert sending(link, stuck=False)[1]["reason"] == "unauthorized"
+
+
+@pytest.mark.parametrize("text,mime", [("Café ☕\n", "text/plain"), ("https://example.invalid/å", "text/uri-list")])
+def test_minimal_push_keeps_utf8_and_url_hints_inert(tmp_path, monkeypatch, text, mime):
+    from peerdrop_py.v2 import capability, send
+    from test_v2_code import without_a_token
+
+    gather = send.gather
+
+    def hinted(*args, **kwargs):
+        items, sources = gather(*args, **kwargs)
+        items[0]["mime"] = mime
+        return items, sources
+
+    monkeypatch.setattr(capability, "ours", lambda *args: [])
+    monkeypatch.setattr(send, "gather", hinted)
+    inbox = tmp_path / "in"
+    prompts = []
+
+    async def ask(offer):
+        prompts.append(offer)
+        assert "previews" not in offer
+        assert not (inbox / "message.txt").exists()
+        return True
+
+    async def go():
+        async with Pair(tmp_path) as p:
+            p.a.inbox, p.a.ask = inbox, ask
+            result = await send.push(p.b, without_a_token(p.a), text=text)
+            assert [item["status"] for item in result["items"]] == ["saved"]
+
+    run(go())
+    assert len(prompts) == 1
+    (item,) = prompts[0]["items"]
+    assert (item["kind"], item["mime"], item["size"]) == ("file", mime, len(text.encode()))
+    assert tree(inbox) == {"message.txt": text.encode()}
+
+
+def test_preview_waits_for_an_authorized_fetch_and_precedes_selection(tmp_path, monkeypatch):
+    from dataclasses import replace
+
+    from peerdrop_py.v2.session import Control
+    from test_v2_code import without_a_token
+
+    picture = tmp_path / "picture.png"
+    picture.write_bytes(png(2, 2))
+    order = []
+    original = Control.say
+
+    async def record(self, message):
+        order.append(message["type"])
+        await original(self, message)
+
+    monkeypatch.setattr(Control, "say", record)
+
+    async def choose(offer):
+        order.append("selection")
+        assert offer["previews"][0][1][1] == picture.read_bytes()
+        return True
+
+    async def go():
+        async with Pair(tmp_path) as p:
+            p.a.previews = True
+            inbox = tmp_path / "in"
+
+            async def request(link):
+                return await fetch(p.b, link, inbox, choose=choose, previews=lambda items: [items[0]["id"]])
+
+            refused = await request(replace(without_a_token(p.a), mode="pull"))
+            assert refused.get("declined") == "unauthorized"
+            assert set(order).isdisjoint({"offer", "selection", "x-preview_request", "x-preview_data"})
+            order.clear()
+            result = await request(p.a.issue("pull", picture))
+            assert result["items"][0]["status"] == "saved"
+
+    run(go())
+    expected = ["fetch", "offer", "x-preview_request", "x-preview_data", "selection", "accept", "complete"]
+    assert [event for event in order if event in expected] == expected
