@@ -2,6 +2,7 @@
 that breaks the rules gets."""
 
 import asyncio
+from contextlib import contextmanager
 import dataclasses
 import gc
 import json
@@ -24,6 +25,16 @@ from peerdrop_py.v2.trust import KeyChanged, Trust
 from test_fixtures import FOLDER, cases
 from test_peer import run
 from test_v2_code import without_a_token
+
+
+@contextmanager
+def stalled_pipe():
+    """Keep a read pending until the test ends. Close the writer first to release it."""
+    reader, writer = os.pipe()
+    with open(reader, "rb", buffering=0) as source, open(writer, "wb", buffering=0) as sink:
+        sink.write(b"x" * 4000)
+        yield "endless", source
+
 
 ALL = json.loads((FOLDER / "pairing-v2.json").read_text("utf-8"))
 FOR = capability.X_PAKE_PAIR
@@ -173,15 +184,12 @@ class Play:
         if not during:
             out = await push(one.peer, link, text="hello", about=one.about)
         else:
-            reader, writer = os.pipe()
-            os.write(writer, b"x" * 4000)  # and then it says nothing more
-            pipe = open(reader, "rb", buffering=0)
-            sending = asyncio.create_task(push(one.peer, link, pipe=("endless", pipe), about=one.about))
-            await until(lambda: len(other.asked) > before and (says != "yes" or other.partial()))
-            await self.step(during)
-            async with asyncio.timeout(20):
-                out = await sending
-            os.close(writer)
+            with stalled_pipe() as pipe:
+                sending = asyncio.create_task(push(one.peer, link, pipe=pipe, about=one.about))
+                await until(lambda: len(other.asked) > before and (says != "yes" or other.partial()))
+                await self.step(during)
+                async with asyncio.timeout(20):
+                    out = await sending
         statuses = {i["status"] for i in out["items"]}
         ended = out.get("declined") or ("cancelled" if out["cancelled"] else statuses.pop())
         assert ended == ends, out
@@ -385,16 +393,13 @@ def test_a_pairing_and_a_token_are_two_ways_in(tmp_path, gone, says):
 
         assert [await ends(host.link), await ends(secret)] == ["saved", "saved"]
         host.to_offers, before = says, len(host.asked)
-        reader, writer = os.pipe()
-        os.write(writer, b"x" * 4000)  # and then it says nothing more
-        pipe = ("endless", open(reader, "rb", buffering=0))
-        sending = asyncio.create_task(ends(secret, pipe=pipe))
-        running = host.home / "in" / "by-token" / rules.PARTIALS
-        await until(lambda: len(host.asked) > before and (says != "yes" or any(running.glob("**/*"))))
-        unpair() if gone == "pairing" else revoke()
-        refused = {"pairing": "unauthorized", "token": "token_invalid"}
-        assert await sending == ("cancelled" if says == "yes" else refused[gone])
-        os.close(writer)
+        with stalled_pipe() as pipe:
+            sending = asyncio.create_task(ends(secret, pipe=pipe))
+            running = host.home / "in" / "by-token" / rules.PARTIALS
+            await until(lambda: len(host.asked) > before and (says != "yes" or any(running.glob("**/*"))))
+            unpair() if gone == "pairing" else revoke()
+            refused = {"pairing": "unauthorized", "token": "token_invalid"}
+            assert await sending == ("cancelled" if says == "yes" else refused[gone])
 
         # The other way stands, and does not stand in for the one that is gone.
         host.to_offers = "yes"

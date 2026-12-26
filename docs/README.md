@@ -37,6 +37,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - Transport studies for [direct LAN](protocol/extensions/direct-lan-study.md) and [standalone browsers](protocol/extensions/standalone-browser-study.md)
 - [Text actions, preview costs and the limits of push](protocol/extensions/text-and-previews.md)
 - [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
+- [Consent and proposed receive grants](protocol/extensions/receive-grants.md)
 
 Measurements and trials, each with its date, machine and limits.
 
