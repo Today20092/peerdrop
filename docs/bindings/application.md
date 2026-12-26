@@ -2,7 +2,7 @@
 
 [peerdrop-app/1](application-v1.json) is a draft for wrappers. Its [examples](send-traces.json)
 describe normalized host events for one selected item. They are synthetic. The existing
-[CLI](../commands.md) still returns its own JSON. There is no sidecar or published binding here.
+[CLI](../commands.md) still returns its own JSON. Try the [local child process](stdio.md) with generated data. A production sidecar and published bindings remain planned.
 
 ## Run a real host
 

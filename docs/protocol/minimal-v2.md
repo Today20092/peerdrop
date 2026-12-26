@@ -16,7 +16,7 @@
 For a new implementation, use the [independent build trial](agent-build-trial.md). Give the agent
 only the documents, fixtures, [skill](../../skills/implement-peerdrop/SKILL.md) and kit.
 Run the reference adapter separately as a control. The Rust library and Python peer are available
-today. Additional [language packages](../bindings.md) and a desktop sidecar remain planned.
+today. Additional [language packages](../bindings.md) and a production sidecar remain planned. Try the [local stdio example](../bindings/stdio.md) with generated data.
 
 ## The seven steps for a minimal peer
 

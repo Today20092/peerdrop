@@ -80,21 +80,24 @@ async def listening(folder, peer, inbox, consent):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def to_python(program, folder, peer, source, inbox):
+async def to_python(program, folder, peer, source, inbox, *, decide=None):
     questions = 0
 
     async def consent(offer):
         nonlocal questions
         questions += 1
-        return questions == 1 and [(i.get("path"), i.get("size")) for i in offer["items"]] == [
+        expected = questions == 1 and [(i.get("path"), i.get("size")) for i in offer["items"]] == [
             (source.name, source.stat().st_size)
         ]
+        return expected and (decide is None or await decide())
 
     async with listening(folder, peer, inbox, consent) as invitation:
         args = ("send", source, "--to", invitation, "--local", "--protocol", "2", "--attempts", "1")
         async with cli(program, folder / "rust", *args) as run:
             output, _ = await run.communicate()
             reply = json.loads(output)
+            if run.returncode == 3 and reply.get("reason") == "user_declined" and questions == 1:
+                return "user_declined", peer.negotiated
             saved = reply.get("items", {}).get("counts") == {"saved": 1}
             confirmed = run.returncode == 0 and reply.get("ok") is True and saved and questions == 1
             return "saved" if confirmed else None, peer.negotiated
