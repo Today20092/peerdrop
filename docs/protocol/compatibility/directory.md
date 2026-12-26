@@ -4,12 +4,18 @@ From the checkout root, run the following offline command.
 
 ```sh
 uv run --frozen --project interop/python python interop/python/registry.py
+uv run --frozen --project interop/python python interop/python/registry.py --table
 ```
 
 The [directory builder](../../../interop/python/registry.py) reads six known report files. Use
 `--reports FOLDER` to preview replacements. It writes version 1 JSON to stdout, with role
 claims under [peerdrop-profiles/1](../conformance/profiles.md). It never publishes a badge.
 The `pairs` and `bridges` lists remain empty until each has evidence of its own.
+
+The second command renders the same rows in Markdown. The table shortens each revision
+and contract digest to 12 characters. Use JSON for full identifiers and the IDs of manual
+rules that still exist in the [matrix](../conformance/rules-v2.md). The count also includes
+historical rules that have since been removed. Test dates come from the original report.
 
 Read `reported` for the original kit verdict and `assessment` for its scope today.
 `current_contract` compares the evidence with this checkout. A failed report stays failed.

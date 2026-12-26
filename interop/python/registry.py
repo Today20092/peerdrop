@@ -4,7 +4,7 @@ import argparse
 import json
 import re
 from collections import Counter
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import kit
@@ -53,7 +53,8 @@ def assessment(report, current, review, today):
     if report["kit"] != {"version": kit.VERSION, "matrix": matrix.MATRIX["version"], "contract_blake3": current}:
         return "historical"
     role = report["role"]
-    if len(status) != len(checks) or set(status) != {check.id for check in kit.selection(role, [])}:
+    sections = {c.id: c.section for c in kit.selection(role, [])}
+    if len(status) != len(checks) or {c["test_id"]: c["spec_section"] for c in checks} != sections:
         return "incomplete"
     announced = set(report["peer"]["capabilities"])
     judged = [matrix.judge(rule, role, announced, status) for rule in matrix.RULES]
@@ -78,19 +79,26 @@ def entry(name, report, current, review, today):
     storage = name.removeprefix("browser-") if name in BROWSER else "durable"
     if peer["name"] != PROGRAMS[name] or peer["storage"] != storage:
         return unknown
-    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", peer["version"]):
+    if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,2}", peer["version"]):
         return unknown
+    try:
+        tested = datetime.strptime(report["environment"]["started"], "%Y-%m-%dT%H:%M:%SZ").date()
+    except ValueError:
+        return unknown
+    by_hand = report.get("by_hand") if report["rules"] else None
     return {
         "name": name,
         "role": report["role"],
         "storage": peer["storage"],
         "revision": peer.get("commit"),
         "version": peer["version"],
+        "tested": tested.isoformat(),
         "contract_blake3": digest,
         "current_contract": digest == current,
         "reported": report["verdict"],
         "summary": report["summary"],
-        "manual_checks": len(report["by_hand"]) if "by_hand" in report and report["rules"] else None,
+        "manual_checks": len(by_hand) if by_hand is not None else None,
+        "manual_rules": [c["id"] for c in by_hand if c["id"] in matrix.NEEDS] if by_hand is not None else None,
         "assessment": assessment(report, current, review, today),
     }
 
@@ -107,7 +115,36 @@ def directory(folder=OUT):
     return {"version": 1, "profile": "peerdrop-profiles/1", "roles": roles, "pairs": [], "bridges": []}
 
 
+def table(data):
+    """Public fields only. The full hashes and manual rule IDs remain available in JSON."""
+    yield "| Program | Version | Role | Storage | Tested | Revision | Contract | Reported | Manual | Assessment |"
+    yield "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+    keys = (
+        "name",
+        "version",
+        "role",
+        "storage",
+        "tested",
+        "revision",
+        "contract_blake3",
+        "reported",
+        "manual_checks",
+        "assessment",
+    )
+    for row in data["roles"]:
+        cells = []
+        for key in keys:
+            value = row.get(key)
+            if value and key in {"revision", "contract_blake3"}:
+                value = value[:12]
+            cells.append("unknown" if value is None else str(value))
+        yield "| " + " | ".join(cells) + " |"
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reports", type=Path, default=OUT)
-    print(json.dumps(directory(parser.parse_args().reports), indent=2))
+    parser.add_argument("--table", action="store_true", help="write a Markdown table instead of JSON")
+    args = parser.parse_args()
+    data = directory(args.reports)
+    print("\n".join(table(data)) if args.table else json.dumps(data, indent=2))

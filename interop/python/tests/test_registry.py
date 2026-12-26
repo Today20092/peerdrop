@@ -31,16 +31,44 @@ def test_checked_in_role_evidence_and_no_pair_claims():
 def test_missing_reports_stay_visible(tmp_path):
     (tmp_path / "peerdrop-cli.json").write_text("{", "utf-8")
     assert {r["assessment"] for r in registry.directory(tmp_path)["roles"]} == {"unknown"}
+    rows = list(registry.table(registry.directory(tmp_path)))[2:]
+    assert all(row.count("unknown") == 9 for row in rows)
+
+
+def test_directory_markdown_matches_json_in_published_order():
+    data = registry.directory()
+    rows = list(registry.table(data))[2:]
+    assert [r["name"] for r in data["roles"]] == list(registry.ROLES)
+    for record, line in zip(data["roles"], rows, strict=True):
+        count = record["manual_checks"]
+        assert count is None or count == len(record["manual_rules"])
+        assert line[2:-2].split(" | ") == [
+            record["name"],
+            record["version"],
+            record["role"],
+            record["storage"],
+            record["tested"],
+            record["revision"][:12],
+            record["contract_blake3"][:12],
+            record["reported"],
+            str(count) if count is not None else "unknown",
+            record["assessment"],
+        ]
 
 
 @pytest.fixture
 def current():
     # Synthetic review case with exactly the checks of the current kit.
     report = json.loads((OUT / "peerdrop-py.json").read_text("utf-8"))
-    report["kit"]["contract_blake3"] = kit.contract()
+    report["kit"] = {
+        "version": kit.VERSION,
+        "matrix": registry.matrix.MATRIX["version"],
+        "contract_blake3": kit.contract(),
+    }
     role = report["role"]
-    status = {c.id: "pass" for c in kit.selection(role, [])}
-    report["checks"] = [{"test_id": c, "status": "pass", "spec_section": "§1"} for c in status]
+    checks = kit.selection(role, [])
+    status = {c.id: "pass" for c in checks}
+    report["checks"] = [{"test_id": c.id, "status": "pass", "spec_section": c.section} for c in checks]
     report["summary"] = {"pass": len(status), "fail": 0, "unsupported": 0}
     caps = set(report["peer"]["capabilities"])
     rules = [registry.matrix.judge(r, role, caps, status) for r in registry.matrix.RULES]
@@ -75,10 +103,22 @@ def test_independent_review_must_be_current_complete_and_bound_to_this_build(cur
 
 
 def test_directory_never_copies_diagnostics_or_untrusted_labels(current):
+    current["by_hand"][0]["id"] = "private-example"
+    row = registry.entry("peerdrop-py", current, kit.contract(), None, TODAY)
+    assert "private-example" not in json.dumps(row)
+    assert row["assessment"] == "incomplete"
+    current["environment"]["started"] = "private-example"
+    assert registry.entry("peerdrop-py", current, kit.contract(), review(current), TODAY)["assessment"] == "unknown"
     current["peer"].update(name="private-example", version="/private-example/log", adapter=["private-example"])
     current["checks"][0]["reason"] = "private-example"
     row = registry.entry("peerdrop-py", current, kit.contract(), None, TODAY)
     assert "private-example" not in json.dumps(row)
+
+
+def test_an_unrelated_spec_section_cannot_certify_the_test(current):
+    current["checks"][0]["spec_section"] = "§999"
+    row = registry.entry("peerdrop-py", current, kit.contract(), review(current), TODAY)
+    assert row["assessment"] == "incomplete"
 
 
 @pytest.mark.parametrize(
