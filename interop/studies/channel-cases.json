@@ -1,0 +1,47 @@
+{
+  "base": {
+    "binding": "pd-rtc-lab/0", "policy": "auto", "consent": true, "signal": "manual",
+    "association": "review-fixture", "ordered": true, "reliable": true, "events": []
+  },
+  "cases": [
+    ["unapproved", {"consent": false}, "before-gather"],
+    ["local", {"policy": "local_only"}, "before-gather"],
+    ["private", {"policy": "private_only"}, "before-gather"],
+    ["direct", {"policy": "direct_only"}, "before-gather"],
+    ["no service", {"signal": "unavailable"}, "before-gather"],
+    ["replay", {"signal": "expired"}, "before-gather"],
+    ["unknown service", {"signal": "other"}, "invalid"],
+    ["wrong profile", {"binding": "x-webrtc"}, "invalid"],
+    ["raw description", {"sdp": "placeholder"}, "invalid"],
+    ["unknown peer", {"association": "unverified"}, "before-hello"],
+    ["wrong endpoint", {"association": "fingerprint-mismatch"}, "before-hello"],
+    ["unordered", {"ordered": false}, "before-hello"],
+    ["partial reliability", {"reliable": false}, "before-hello"],
+    ["both openers", {"signal": "approved-service", "events": [
+      ["open-i", 31, 0], ["open-a", 94, 1], ["data", 10], ["open-i", 9, 4], ["open-a", 6, 5],
+      ["queue", 10, 16384], ["drain", 10, 16384], ["fin", 10],
+      ["fin", 9], ["fin", 6], ["fin", 31], ["fin", 94]
+    ]}, "drained"],
+    ["SCTP ID used as ordinal", {"events": [["open-i", 3, 3]]}, "stream-error"],
+    ["opener skipped", {"events": [["open-i", 3, 0], ["open-i", 4, 8]]}, "stream-error"],
+    ["handle reused", {"events": [["open-i", 3, 0], ["reset", 3], ["data", 3]]}, "stream-error"],
+    ["data before control", {"events": [["data", 3]]}, "stream-error"],
+    ["unknown handle", {"events": [["drain", 3, 1]]}, "stream-error"],
+    ["oversized", {"events": [["open-i", 3, 0], ["queue", 3, 16385]]}, "message-limit"],
+    ["slow reader", {"events": [
+      ["open-i", 3, 0], ["queue", 3, 16384], ["queue", 3, 16384],
+      ["queue", 3, 16384], ["queue", 3, 16384], ["queue", 3, 1]
+    ]}, "backpressure"],
+    ["too many", {"events": [
+      ["open-i", 3, 0], ["data", 4], ["data", 5], ["data", 6], ["data", 7], ["data", 8], ["data", 9]
+    ]}, "channel-limit"],
+    ["not flushed", {"events": [["open-i", 8, 0], ["queue", 8, 1], ["fin", 8]]}, "stream-error"],
+    ["truncated", {"events": [["open-i", 8, 0], ["data", 1], ["lost", 1]]}, "interrupted"],
+    ["route changed", {"events": [["open-i", 8, 0], ["path-change", 8]]}, "recheck"],
+    ["cancel and continue", {"events": [
+      ["open-i", 8, 0], ["data", 1], ["data", 2], ["queue", 1, 2048], ["stop", 1], ["reset", 2],
+      ["queue", 8, 4], ["drain", 8, 4], ["fin", 8]
+    ]}, "cancelled"],
+    ["missing end", {"events": [["open-i", 8, 0]]}, "interrupted"]
+  ]
+}
