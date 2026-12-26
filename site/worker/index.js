@@ -1,8 +1,12 @@
 /**
+ * Sends a page at the site's old address to the same page at the new one.
  * Gives an agent that asks for Markdown (`Accept: text/markdown`) the Markdown
  * of the page it names. Everybody else gets the page. See wrangler.jsonc for
  * the paths that come here; the others are plain files.
  */
+
+const OLD_HOST = "peerdrop-site.ayoub-abedrabbo.workers.dev"
+const HOST = "peerdrop.usewaft.app"
 
 /** Whether `accept` names Markdown, and likes it no less than HTML. */
 export function wantsMarkdown(accept) {
@@ -21,9 +25,13 @@ export function wantsMarkdown(accept) {
 
 export default {
   async fetch(request, env) {
+    const url = new URL(request.url)
+    if (url.hostname === OLD_HOST) {
+      url.hostname = HOST
+      return Response.redirect(url, 301)
+    }
     let response
     if (wantsMarkdown(request.headers.get("Accept"))) {
-      const url = new URL(request.url)
       url.pathname = `${url.pathname.replace(/\/+$/, "") || "/index"}.md`
       response = await env.ASSETS.fetch(new Request(url, request))
     }

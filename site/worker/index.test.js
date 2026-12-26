@@ -52,3 +52,13 @@ test("an address has its page and its Markdown", async () => {
   assert.equal(await get("/docs/spec", browser), "page")
   assert.equal(await get("/no-twin", "text/markdown"), "page")
 })
+
+test("a page at the old address leads to the same page at the new one", async () => {
+  const old = "https://peerdrop-site.ayoub-abedrabbo.workers.dev"
+  const reply = await worker.fetch(new Request(`${old}/docs/spec?a=1`), {})
+  assert.equal(reply.status, 301)
+  assert.equal(
+    reply.headers.get("Location"),
+    "https://peerdrop.usewaft.app/docs/spec?a=1"
+  )
+})
