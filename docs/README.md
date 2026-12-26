@@ -11,6 +11,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 ## Build with it
 
 - [Use it from another language](bindings.md): WebAssembly, UniFFI or a C ABI around the Rust library
+- [Sources and storage of your own](bindings/storage.md): what a provider must do, and what the sender hears
 - [Test your implementation](protocol/conformance.md): the verification kit, its checks and how to write an adapter
 - [Rules by role](protocol/conformance/rules-v2.md): what each kind of peer must do
 - [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
