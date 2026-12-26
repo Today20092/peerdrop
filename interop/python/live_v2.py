@@ -299,7 +299,12 @@ async def the_peer_dials_own():
             own.cancel()
         else:
             await asyncio.to_thread(exe("v2-exe-s", "cancel", f"c-{who[:3]}").wait)
-        run.process.stdin.close()  # the program ends only once its stdin does
+        # EOF can finish the transfer before the cancel arrives. The sender prints its
+        # reply before it waits for stdin to close on exit.
+        try:
+            await asyncio.to_thread(until, run.text, "the sender's reply")
+        finally:
+            run.process.stdin.close()
         await asyncio.to_thread(run.wait)
         own.cancelled.clear()
         good = run.code == 7 and digests(into) == before and not partial_bytes(into)
