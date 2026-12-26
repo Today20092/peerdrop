@@ -16,11 +16,15 @@ def test_checked_in_role_and_pair_evidence_are_separate():
     assert registry.PROGRAMS.keys() == registry.ROLES.keys()
     data = registry.directory()
     assert data["version"] == 2
-    assert [r["platform"] for r in data["pairs"]] == ["Linux", "Windows", "Windows"]
+    assert [r["platform"] for r in data["pairs"]] == ["Linux", "Windows", "Windows", "Windows"]
     assert all(r["assessment"] == "historical" and len(r["cells"]) == 2 for r in data["pairs"][:2])
-    sample = data["pairs"][-1]
-    assert sample["assessment"] in {"historical", "self-reported"}
-    assert [c["status"] for c in sample["cells"]] == ["pass"] * 6
+    released, candidate = data["pairs"][-2:]
+    for sample in (released, candidate):
+        assert sample["assessment"] in {"historical", "self-reported"}
+        assert [c["status"] for c in sample["cells"]] == ["pass"] * 6
+        assert all(b["revision"] for b in sample["builds"].values())
+    assert released["builds"]["python"] == candidate["builds"]["python"]
+    assert released["builds"]["rust"] != candidate["builds"]["rust"]
     assert all((OUT / r["report"]).is_file() for r in data["pairs"] + data["roles"])
     assert {r["name"]: r["evidence"] for r in data["bridges"]} == {"localsend": "unmeasured", "sendme": "unmeasured"}
     roles = {r["name"]: r for r in data["roles"]}
@@ -39,31 +43,24 @@ def test_checked_in_role_and_pair_evidence_are_separate():
 def test_missing_reports_stay_visible(tmp_path):
     (tmp_path / "peerdrop-cli.json").write_text("{", "utf-8")
     assert {r["assessment"] for r in registry.directory(tmp_path)["roles"]} == {"unknown"}
-    rows = list(registry.table(registry.directory(tmp_path)))[4 : 4 + len(registry.ROLES)]
-    assert all(row.count("unknown") == 11 for row in rows)
+    assert "\n".join(registry.table(registry.directory(tmp_path))).count("No readable report") == len(registry.ROLES)
 
 
-def test_directory_markdown_matches_json_in_published_order():
+def test_published_dashboard_matches_the_reports():
     data = registry.directory()
-    rows = list(registry.table(data))[4 : 4 + len(registry.ROLES)]
+    page = "\n".join(registry.table(data)) + "\n"
+    assert page == (OUT / "dashboard.md").read_text("utf-8")
     assert [r["name"] for r in data["roles"]] == list(registry.ROLES)
-    for record, line in zip(data["roles"], rows, strict=True):
+    for record in data["roles"]:
         count = record["manual_checks"]
         assert count is None or count == len(record["manual_rules"])
-        assert line[2:-2].split(" | ") == [
-            f"[{record['name']}]({record['report']})",
-            record["version"],
-            record["role"],
-            record["platform"],
-            record["storage"],
-            record["tested"],
-            record["revision"][:12],
-            record["kit"],
-            record["contract_blake3"][:12],
-            record["reported"],
-            str(count) if count is not None else "unknown",
-            record["assessment"],
-        ]
+        assert f"### {record['name']} {record['version']}" in page
+        assert f"[`{record['assessment']}`]({record['report']})" in page
+        assert record["revision"][:12] in page and record["contract_blake3"][:12] in page
+    for row in data["pairs"]:
+        assert row["report"] in page
+    for entry in data["capabilities"]:
+        assert entry["name"] in page
 
 
 @pytest.fixture
@@ -157,7 +154,8 @@ def test_earlier_kit_is_historical(current, field):
 def test_search_scopes_both_formats_to_public_records():
     data = registry.directory(search="HaNdEd_OfF")
     assert [r["name"] for r in data["roles"]] == ["browser-handed_off"]
-    assert len(data["pairs"]) == 1 and data["pairs"][0]["outside_focus"]["browser-handed_off"] == "untested"
+    assert len(data["pairs"]) == 2
+    assert all(r["outside_focus"]["browser-handed_off"] == "untested" for r in data["pairs"])
     assert not data["bridges"]
     assert "[browser-durable]" not in "\n".join(registry.table(data))
     matches = registry.directory(search="x-short-code")["capabilities"]

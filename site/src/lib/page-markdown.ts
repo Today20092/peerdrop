@@ -476,6 +476,7 @@ ${usePrompt}
 
 ## Start here
 
+- [First verified transfer](/docs/first-transfer.md) with a prompt and terminal check for the command, the Rust library or an independent peer
 - [Skill for the command](/docs/agent-skill.md)
 - [Skill to implement PeerDrop](/docs/implement.md)
 - [Message schema](${repo}/blob/main/docs/protocol/schema/peerdrop-v2.schema.json)

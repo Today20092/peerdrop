@@ -1,4 +1,7 @@
-# Local implementation directory
+# How to read the implementation directory
+
+Search the [dashboard](dashboard.md) by program, platform, feature or role. Each result
+links to the report behind it. Check the date and build before relying on a label.
 
 Run the [directory builder](../../../interop/python/registry.py) from the checkout root.
 It reads the reports offline. The JSON feed and Markdown use the same records in the same order.
@@ -7,20 +10,22 @@ role, feature, platform or assessment. Search matches whole records, including l
 
 ```sh
 uv run --frozen --project interop/python python interop/python/registry.py
-uv run --frozen --project interop/python python interop/python/registry.py --table
+uv run --frozen --project interop/python python interop/python/registry.py --table > docs/protocol/compatibility/dashboard.md
 uv run --frozen --project interop/python python interop/python/registry.py --search Windows --table
 uv run --frozen --project interop/python python interop/python/registry.py --pair candidate.json --search rust-to-python
 ```
 
 Markdown links are relative to this directory. JSON keeps full revisions and hashes.
-The original reports remain the evidence. This local preview issues no public certification.
+Regenerate the dashboard when reports or the contract change. The registry test compares
+it with the builder's output. Only checked-in reports without private review notes go into
+this page. A result for a particular role or pair grants no general certification.
 
 ## Read the version 2 feed
 
 | Collection | Source and limits |
 | --- | --- |
 | `roles` | Six [kit reports](README.md). The two clean-room roles failed. Both browser storage modes ran subsets. A download handoff cannot establish durable storage. The Python and CLI passes used an earlier contract. |
-| `pairs` | [Linux](../../audits/2026-12-26-pair.json) and [Windows](../../audits/2026-12-26-pair-windows.json) file exchanges, then the [six Windows cases](pairs/2026-12-26-windows.json). An old matrix stays historical. Version 1 omitted test dates and package versions, so these remain unknown. |
+| `pairs` | [Linux](../../audits/2026-12-26-pair.json) and [Windows](../../audits/2026-12-26-pair-windows.json) file exchanges, then the six Windows cases with the [released](pairs/2026-12-26-v0.1.0-windows.json) and [development](pairs/2026-12-26-windows.json) commands. Version 1 omitted test dates and package versions, so these remain unknown. |
 | `bridges` | [Pinned external applications](bridges/targets.json), with named versions, directions, paths and protocols. Both remain [unmeasured](bridges.md). |
 | `capabilities` | Stable names and requirements from the [draft profiles](../conformance/profiles.json) plus [experiment status](../../extensions.md). A role's advertised names, a pair's negotiated names and evidence of behavior are different claims. |
 | `policies` | [Version and compatibility policy](../../versioning.md), [extension decisions](../../extensions.md), local review and the [current performance method](../../benchmarks/perf.md). The wider [measurement work](https://github.com/Today20092/peerdrop/issues/180) remains separate. |
@@ -75,6 +80,6 @@ their decision before replacing a withdrawal. No review is shipped with this dir
 
 For an extension proposal, give the problem, proposed `x-` name, dependencies, default-off
 behavior, fallback, measurements, independent implementation, negative tests and review
-links. Follow the [promotion checklist](../../extensions.md#promote) and record the decision
-in the pull request. A stable name needs its own negotiation. Public governance, badges
-and a hosted directory remain open in [#183](https://github.com/Today20092/peerdrop/issues/183).
+links. Follow the [promotion checklist](../../extensions.md#promote-it) and record the decision
+in the pull request. A stable name needs its own negotiation. Public certification and
+independent review remain open in [#183](https://github.com/Today20092/peerdrop/issues/183).

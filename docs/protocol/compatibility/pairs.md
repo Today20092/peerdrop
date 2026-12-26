@@ -66,5 +66,35 @@ partial, stale, mismatched or failed reports and any loss exit 1. Unreadable inp
 The `outside_focus` inventory shows gaps separately from the six jobs. The focused tests
 also run [host recovery cases](../../../interop/python/tests/test_app_contract.py), including
 a lost receipt and sender process exit. Those results are outside the matrix. Device,
-browser, release, independent minimal peer, external app and changing-network runs need
+browser, Rust-to-Rust release, independent minimal peer, external app and changing-network runs need
 separate evidence. This runner adds no scheduled jobs or changes to CI.
+
+## Windows release comparison, 26 December 2026
+
+Both the [released v0.1.0 program](pairs/2026-12-26-v0.1.0-windows.json) and the
+[development build](pairs/2026-12-26-windows.json) passed all six cases against
+the same Python peer on Windows 11. The version strings match. The revisions and executable
+digests differ. The [release archive](https://github.com/Today20092/peerdrop/releases/tag/v0.1.0)
+matched both the published SHA-256 and the asset digest. The comparison found no lost
+features. This matrix checks each command against Python.
+
+```sh
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --compare docs/protocol/compatibility/pairs/2026-12-26-v0.1.0-windows.json docs/protocol/compatibility/pairs/2026-12-26-windows.json
+```
+
+For a direct transfer between Rust builds, set `PEERDROP_PREVIOUS_CLI` to the unpacked
+release executable and `PEERDROP_CLI` to the development executable. Both directions
+passed on Windows. Each receiver accepted one generated file of two, compared the
+saved bytes and verified the skipped file was absent. The sender reported one saved
+and one skipped. The two cross-version cases skip without the earlier executable.
+
+```sh
+uv run --frozen --project interop/python pytest -q -rs interop/python/tests/test_sidecar.py::test_inspected_selection
+```
+
+The separate [independent-client exercise](../../../interop/clean-room/README.md) passed
+four checks per run with each of those executables. The unchanged independent implementation
+sent and received a folder with both Rust and Python. The runner compared directories and file
+digests, including an empty directory, an empty file, a Unicode name and 10,000,000 generated
+bytes. The two Python directions ran twice. This does not clear that client's
+[failed role checks](dashboard.md).

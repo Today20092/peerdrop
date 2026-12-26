@@ -1,4 +1,4 @@
-"""Search local role, pair and capability evidence. No publication or certification."""
+"""Generate a searchable directory from the reports. Each result is scoped to one build."""
 
 import argparse
 import json
@@ -30,6 +30,7 @@ TARGETS = json.loads((OUT / "bridges/targets.json").read_text("utf-8"))["targets
 PAIR_REPORTS = (
     "../../audits/2026-12-26-pair.json",
     "../../audits/2026-12-26-pair-windows.json",
+    "pairs/2026-12-26-v0.1.0-windows.json",
     "pairs/2026-12-26-windows.json",
 )
 EXPERIMENTS = {
@@ -121,6 +122,8 @@ def entry(name, report, current, review, today):
     return {
         "name": name,
         "program": PROGRAMS[name],
+        "maintainer": None if name.startswith("clean-room") else "Today20092/peerdrop",
+        "binding": "iroh",
         "role": report["role"],
         "sides": matrix.ROLES[report["role"]]["sides"],
         "platform": system if system in ("Linux", "Windows", "Darwin", "FreeBSD") else None,
@@ -254,6 +257,8 @@ def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
             "extensions": "../../extensions.md",
             "review": "directory.md",
             "measurements": "../../benchmarks/perf.md",
+            "trials": "../../benchmarks/trials.md",
+            "examples": "../minimal-v2.md",
         },
         **sections,
     }
@@ -261,41 +266,40 @@ def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
 
 def table(data):
     """Render the same filtered records. Keep full hashes in the JSON feed."""
+    yield "# PeerDrop interoperability dashboard"
+    yield ""
+    yield f"Current draft contract `{data['contract_blake3']}`. Each label covers one build and role or pair."
+    yield "Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md)."
+    yield "A saved result means the peer committed the file. A handoff cannot confirm a final save."
+    yield ""
     yield "## Role reports"
-    yield ""
-    yield "| Report | Version | Role | Platform | Storage | Tested | Revision | Kit | Contract | Reported | Manual | Assessment |"
-    yield "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
     for row in data["roles"]:
-        cells = [f"[{row['name']}]({row['name']}.json)"]
-        for key in (
-            "version",
-            "role",
-            "platform",
-            "storage",
-            "tested",
-            "revision",
-            "kit",
-            "contract_blake3",
-            "reported",
-            "manual_checks",
-            "assessment",
-        ):
-            value = row.get(key)
-            if value and key in {"revision", "contract_blake3"}:
-                value = value[:12]
-            cells.append("unknown" if value is None else str(value))
-        yield "| " + " | ".join(cells) + " |"
-    yield ""
-    for row in data["roles"]:
-        if row.get("manual_rules"):
-            yield f"- {row['name']} manual rules in this kit: {', '.join(row['manual_rules'])}"
+        yield ""
+        yield f"### {row['name']} {row.get('version', 'unknown')}"
+        yield ""
+        if "report" not in row:
+            yield "Unknown. No readable report for this role."
+            continue
+        sides = " and ".join(row["sides"])
+        yield f"[`{row['assessment']}`]({row['report']}) · {row['role']} · {sides} · {row['storage']}"
+        yield ""
+        yield f"- Tested {row['tested']} on {row['platform'] or 'an unrecorded platform'} with {row['binding']}. The kit reported `{row['reported']}`."
+        revision = (row["revision"] or "unknown")[:12]
+        yield f"- Build `{revision}`, kit {row['kit'] or 'unknown'}, contract `{row['contract_blake3'][:12]}`."
+        yield f"- {row['maintainer'] or 'Unmaintained trial'} · {row['license']}"
+        if row["manual_checks"] is None:
+            yield "- Manual coverage unknown."
+        else:
+            yield f"- Manual checks ({row['manual_checks']}): {', '.join(row['manual_rules']) or 'none'}."
     yield ""
     yield "## Rust CLI and Python pair history"
     for row in data["pairs"]:
         yield ""
         label = row.get("report_blake3", "unknown")[:12]
         ref = f"[{label}]({row['report']})" if row["report"] else label
-        yield f"### {ref} ({row['assessment']})"
+        yield f"### {row.get('platform', 'Unknown platform')} · {label}"
+        yield ""
+        yield f"Report {ref} · `{row['assessment']}`"
         if "builds" not in row:
             continue
         yield ""
@@ -304,11 +308,11 @@ def table(data):
         for name, build in row["builds"].items():
             yield f"- {name} {build.get('version') or 'unknown'}, {build['blake3'][:12]} at {(build['revision'] or 'unknown')[:12]}"
         yield ""
-        yield "| Case | Sender | Receiver | Status | Negotiated |"
-        yield "| --- | --- | --- | --- | --- |"
+        yield "| Case | Sender to receiver | Result | Negotiated |"
+        yield "| --- | --- | --- | --- |"
         for cell in row["cells"]:
             names = ", ".join(cell.get("negotiated", [])) or "unknown"
-            yield f"| {cell.get('case', 'file')} | {cell['sender']} | {cell['receiver']} | {cell['status']} | {names} |"
+            yield f"| {cell.get('case', 'file')} | {cell['sender']} to {cell['receiver']} | {cell['status']} | {names} |"
         yield ""
         if row.get("outside_focus"):
             yield "Outside this run"
@@ -326,7 +330,9 @@ def table(data):
     yield "| Name | Status | Scope |"
     yield "| --- | --- | --- |"
     for row in data["capabilities"]:
-        scope = row.get("limit") or "Required by " + ", ".join(row["required_by"])
+        scope = row.get("limit") or (
+            "Required by " + ", ".join(row["required_by"]) if row["required_by"] else "Optional"
+        )
         yield f"| [{row['name']}]({row['report']}) | {row['status']} | {scope} |"
 
 

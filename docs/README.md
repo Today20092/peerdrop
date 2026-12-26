@@ -18,7 +18,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 - [Test your implementation](protocol/conformance.md): the verification kit, its checks and how to write an adapter
 - [Rules by role](protocol/conformance/rules-v2.md): what each kind of peer must do
 - [Compatibility profiles](protocol/conformance/profiles.md) and [the kit transport driver](protocol/conformance/driver.md)
-- [Run two peers together](protocol/compatibility/pairs.md) or [inspect the implementation directory](protocol/compatibility/directory.md)
+- [Interoperability dashboard](protocol/compatibility/dashboard.md), [run two peers together](protocol/compatibility/pairs.md) or [search the directory](protocol/compatibility/directory.md)
 - [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
 - [Packages](bindings/packages.md): which ones work outside this repository
 

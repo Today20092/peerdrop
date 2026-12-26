@@ -31,6 +31,14 @@ export const docSources: DocSource[] = [
       "Install the command, then send, fetch, receive, resume and cancel.",
   },
   {
+    slug: "first-transfer",
+    source: "docs/protocol/minimal-v2.md",
+    group: "Start",
+    label: "First verified transfer",
+    description:
+      "Try the command, embed a peer or test a new implementation. Each path has a prompt and a terminal check.",
+  },
+  {
     slug: "rust",
     source: "crates/peerdrop/README.md",
     group: "Start",
@@ -65,6 +73,37 @@ export const docSources: DocSource[] = [
     group: "Build a peer",
     label: "Rules by role",
     description: "What each kind of peer must, may and need not do.",
+  },
+  {
+    slug: "packages",
+    source: "docs/bindings/packages.md",
+    group: "Build a peer",
+    label: "Local packages",
+    description:
+      "Install the Rust and Python packages in a clean directory and exchange files on loopback.",
+  },
+  {
+    slug: "stdio",
+    source: "docs/bindings/stdio.md",
+    group: "Build a peer",
+    label: "Local IPC",
+    description: "Drive the command from a host program over a private pipe.",
+  },
+  {
+    slug: "interoperability",
+    source: "docs/protocol/compatibility/dashboard.md",
+    group: "Build a peer",
+    label: "Interoperability dashboard",
+    description:
+      "Check versions, tested peer pairs, storage guarantees and open manual checks.",
+  },
+  {
+    slug: "directory",
+    source: "docs/protocol/compatibility/directory.md",
+    group: "Build a peer",
+    label: "How to assess a report",
+    description:
+      "Search the implementation directory and verify the scope of a result.",
   },
   {
     slug: "compatibility",

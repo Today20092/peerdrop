@@ -1,6 +1,7 @@
 """Exercise the child as a process, through its two pipes. No conformance adapter or installed service."""
 
 import asyncio
+import filecmp
 import json
 import os
 import subprocess
@@ -239,8 +240,21 @@ def test_bounded_discovery(monkeypatch):
     assert result == {"outcome": "discovered", "more": 48} and len(seen) == 32
 
 
-@pytest.mark.parametrize("choice", ["one", "stale", "disconnect"])
-def test_inspected_selection(env, tmp_path, built_cli, choice):
+@pytest.mark.parametrize(
+    ("choice", "previous"),
+    [("one", None), ("stale", None), ("disconnect", None), ("one", "sender"), ("one", "receiver")],
+)
+def test_inspected_selection(env, tmp_path, built_cli, choice, previous):
+    sending = built_cli
+    if previous:
+        if not (binary := os.getenv("PEERDROP_PREVIOUS_CLI")):
+            pytest.skip("set PEERDROP_PREVIOUS_CLI to the earlier executable")
+        earlier = Path(binary).resolve(strict=True)
+        assert not filecmp.cmp(earlier, built_cli, shallow=False), "supply two distinct builds"
+        if previous == "sender":
+            sending = earlier
+        else:
+            env["PEERDROP_CLI"] = str(earlier)
     into = tmp_path / "received"
     files = [tmp_path / name for name in ("keep", "skip")]
     for source in files:
@@ -255,7 +269,7 @@ def test_inspected_selection(env, tmp_path, built_cli, choice):
             target = link.Link(ready["peer"], "push", [], [f"127.0.0.1:{ready['port']}"], None)
             invitation.write_text(link.write(target), "utf-8")
             args = ("send", *files, "--to", invitation, "--protocol", "2", "--local", "--attempts", "1")
-            async with pair_matrix.cli(built_cli, tmp_path / "out", *args) as sender:
+            async with pair_matrix.cli(sending, tmp_path / "out", *args) as sender:
                 offer = await host.event(child)
                 assert offer["event"] == "offered" and set(offer["items"]) == {"keep", "skip"}
                 if choice == "disconnect":
