@@ -9,8 +9,7 @@ from iroh import iroh_ffi as iroh
 
 from ..rules import Lost, Malformed
 from . import capability, frames, preview
-from .data import read_header
-from .session import Control, stop
+from .session import Control, Streams, stop
 
 FAREWELL = 5  # seconds that the other peer has to finish a stream that is over
 REFUSED = 64  # the most operations of the other peer that came to nothing
@@ -183,40 +182,18 @@ class Session:
 
     async def _data(self):
         """The one reader of data streams (§7.1): it hands each to its transfer."""
-        broken = asyncio.get_running_loop().create_future()
-
-        async def pass_on(stream):
-            try:
-                header = await read_header(stream.read)
-            except iroh.IrohError:
-                return  # reset before its header: it tells nothing (§7.6)
-            except Malformed as e:  # it could be for any of them
-                if not broken.done():
-                    broken.set_exception(e)
-                return
-            if header.mode == 2 and not self.negotiated.has(capability.X_SMALL_BATCH):
-                if not broken.done():
-                    broken.set_exception(Malformed("a batch stream without x-small-batch"))
-                return
-            if inbox := self._inboxes.get(header.transfer):
-                inbox.put((header, stream))
-            else:
-                await stop(stream)
-
-        async def accept():
-            try:
-                while True:
-                    self._spawn(pass_on(await self.conn.accept_uni()))
-            except iroh.IrohError as e:
-                raise Lost from e
-
-        accepting = asyncio.create_task(accept())
+        streams = Streams(self.conn)
         try:
-            await asyncio.wait({accepting, broken}, return_when=asyncio.FIRST_COMPLETED)
-            await (broken if broken.done() else accepting)
+            while True:
+                header, stream = await streams.next()
+                if header.mode == 2 and not self.negotiated.has(capability.X_SMALL_BATCH):
+                    raise Malformed("a batch stream without x-small-batch")
+                if inbox := self._inboxes.get(header.transfer):
+                    inbox.put((header, stream))
+                else:
+                    await stop(stream)
         finally:
-            accepting.cancel()
-            broken.cancel()
+            streams.drop()
 
     @asynccontextmanager
     async def _inbox(self, transfer):

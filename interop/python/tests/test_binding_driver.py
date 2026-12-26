@@ -1,6 +1,8 @@
 """Run the real v2 sender and the same kit script over loopback and socketless streams."""
 
 import asyncio
+from contextlib import asynccontextmanager
+from itertools import count
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -8,7 +10,10 @@ import pytest
 from iroh import iroh_ffi as iroh
 from peerdrop_kit.script import SCENARIOS_V2, Connection, IrohDriver, Mismatch, Run
 from peerdrop_py.peer import Peer, Store
+from peerdrop_py.rules import Malformed
 from peerdrop_py.v2 import frames
+from peerdrop_py.v2.data import Header
+from peerdrop_py.v2.session import Control, Streams
 
 CASES = {s["name"]: s for s in SCENARIOS_V2}
 
@@ -19,6 +24,7 @@ class Pipe(asyncio.StreamReader):
     def __init__(self, name="client bidirectional stream 0"):
         super().__init__()
         self.name, self.code = name, None
+        self.stopping = asyncio.Event()
 
     async def id(self):
         return self.name
@@ -34,6 +40,14 @@ class Pipe(asyncio.StreamReader):
         self.set_exception(ConnectionResetError())
 
     async def received_reset(self):
+        return self.code
+
+    async def stop(self, code):
+        self.code = code
+        self.stopping.set()
+
+    async def stopped(self):
+        await self.stopping.wait()
         return self.code
 
 
@@ -54,8 +68,9 @@ class Simulation:
         self.short = short
         self.remote = iroh.SecretKey.from_bytes(bytes([1]) * 32).public()
         self.local = iroh.SecretKey.from_bytes(bytes([2]) * 32).public()
-        self.control, self.data = asyncio.Queue(), asyncio.Queue()
-        self.client, self.server = halves()
+        self.control, self.back, self.data = asyncio.Queue(8), asyncio.Queue(8), asyncio.Queue(32)
+        self.numbers = {"client": count(), "server": count()}
+        self.opened = []
         self.done = asyncio.Event()
         self.cleaned = set()
 
@@ -93,22 +108,29 @@ class Simulation:
         return [SimpleNamespace(remote_addr="127.0.0.1:1", is_ip=True)]
 
     async def accept(self, endpoint):
-        return SimpleNamespace(accept_bi=self.control.get, accept_uni=self.data.get, closed=self.closed)
+        return SimpleNamespace(
+            accept_bi=self.control.get,
+            open_bi=lambda: self.open_bi("server"),
+            accept_uni=self.data.get,
+            closed=self.closed,
+        )
 
-    async def open_bi(self):
-        self.control.put_nowait(self.server)
-        return self.client
+    async def open_bi(self, side="client"):
+        first, second = halves(f"{side} bidirectional stream {next(self.numbers[side])}")
+        await (self.control if side == "client" else self.back).put(second)
+        self.opened.append(first)
+        return first
 
     async def accept_bi(self):
-        await asyncio.Future()  # no second control in the baseline
+        return await self.back.get()
 
     async def open_uni(self):
         pipe = Pipe()
         if self.short:
             await pipe.finish()
-            self.data.put_nowait(pipe)
+            await self.data.put(pipe)
             return Pipe()
-        self.data.put_nowait(pipe)
+        await self.data.put(pipe)
         return pipe
 
     def close_reason(self):
@@ -116,7 +138,8 @@ class Simulation:
 
     def close(self, code, reason):
         self.code = code
-        self.client.send().feed_eof()
+        for stream in self.opened:
+            stream.send().feed_eof()
         self.done.set()
 
     async def closed(self):
@@ -159,6 +182,91 @@ def test_the_same_script_and_sender(tmp_path, monkeypatch, name):
 async def bounded(job):
     async with asyncio.timeout(10):
         await job
+
+
+@asynccontextmanager
+async def connection(driver):
+    if isinstance(driver, Simulation):
+        yield driver, await driver.accept(None)
+        return
+    a = await driver.bind(frames.ALPN, None)
+    b = await driver.bind(frames.ALPN, None)
+    try:
+        yield await asyncio.gather(driver.connect(a, b, frames.ALPN), driver.accept(b))
+    finally:
+        await asyncio.gather(a.close(), b.close())
+
+
+@pytest.mark.parametrize("driver", [Simulation, IrohDriver])
+def test_independent_control_streams_from_both_sides(driver):
+    async def check():
+        async with connection(driver()) as (a, b):
+
+            async def send(peer, tag):
+                stream = await peer.open_bi()
+                await stream.send().write_all(tag)
+                return stream
+
+            first, second, reverse = await asyncio.gather(send(a, b"a"), send(a, b"b"), send(b, b"c"))
+            assert [await Control(s).number() for s in (first, second, reverse)] == [0, 4, 1]
+            incoming = [await b.accept_bi(), await b.accept_bi(), await a.accept_bi()]
+            assert [await Control(s).number() for s in incoming] == [0, 4, 1]
+            assert [await s.recv().read(1) for s in incoming] == [b"a", b"b", b"c"]
+
+    asyncio.run(bounded(check()))
+
+
+@pytest.mark.parametrize("driver", [Simulation, IrohDriver])
+def test_a_late_or_reset_header_does_not_block_another_file(driver, monkeypatch):
+    async def check():
+        async with connection(driver()) as (a, b):
+            streams = Streams(b)
+            try:
+                monkeypatch.setattr(frames, "FIRST_MESSAGE", 0.5)
+                late = await a.open_uni()
+                await late.write_all(b"P")
+                reset = await a.open_uni()
+                await reset.write_all(b"PD")
+                await reset.reset(0)
+                ready = await a.open_uni()
+                header = Header("t", "i", 0, 3)
+                await ready.write_all(header.encode() + b"abc")
+                found, body = await streams.next()
+                assert found == header
+                assert await body.read(3) == b"abc"
+                await body.stop(0)
+                assert await ready.stopped() == 0
+                assert await late.stopped() == 0
+                short = await a.open_uni()
+                await short.write_all(b"PD")
+                await short.finish()
+                with pytest.raises(Malformed, match="ended inside"):
+                    await streams.next()
+            finally:
+                streams.drop()
+
+    asyncio.run(bounded(check()))
+
+
+def test_a_full_header_queue_applies_backpressure_then_recovers(monkeypatch):
+    async def check():
+        monkeypatch.setattr(frames, "INCOMING_STREAMS", 2)
+        driver = Simulation()
+        a, b, c = [await driver.open_uni() for _ in range(3)]
+        head = Header("t", "last", 0, 0)
+        await c.write_all(head.encode())
+        streams = Streams(await driver.accept(None))
+        try:
+            while driver.data.qsize() > 1:
+                await asyncio.sleep(0)
+            assert driver.data.qsize() == 1
+            await a.reset(0)
+            assert await streams.next() == (head, c)
+            await b.reset(0)
+        finally:
+            streams.drop()
+
+    asyncio.run(bounded(check()))
 
 
 def test_short_data_cannot_pass_and_both_ends_are_cleaned(tmp_path):

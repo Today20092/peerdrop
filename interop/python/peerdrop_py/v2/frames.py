@@ -9,6 +9,8 @@ from ..rules import Malformed, _str
 
 PROTOCOL = 2
 ALPN = b"/peerdrop/2"
+# Four streams for each of four transfers started from either side.
+INCOMING_STREAMS = 32
 
 # Close codes (§3.5)
 DONE, PROTOCOL_ERROR = 0, 1
