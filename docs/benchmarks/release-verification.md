@@ -12,6 +12,8 @@ The second run passed 88/88 live checks and 24 browser tests with 40 skips. One 
 
 On the third run both files in `a_capped_rate_holds_over_every_stream_and_times_nothing_out` were saved. The measured rate of 12,548 bytes/s fell below the test’s minimum of 80% of 16 KiB/s. The unchanged test passed alone in 15.866 seconds.
 
+The fourth run passed in 716 seconds with `NEXTEST_TEST_THREADS=2 TOKIO_WORKER_THREADS=2 python3 scripts/check.py --force`. It used the original tests at `3748a91`. The earlier failures remain relevant even though this run passed.
+
 ### Intermittent failures ([#89](https://github.com/Today20092/peerdrop/issues/89))
 
 From `interop/python`, ran `python -m pytest -q -W error::RuntimeWarning` in a fresh process for each repetition. A reset that triggered a replay would fail the run.
@@ -27,6 +29,11 @@ Both replay guard tests and all 14 tests in `tests/test_perf.py` passed. The ori
 In Rust, `a_peer_that_was_here_a_moment_ago_is_nearby_at_once_and_no_other_is` passed 30/30 fresh runs with two processes at a time. The three-second deadline stayed in place. This did not reproduce the Windows timeout. `a_path_lost_during_a_pause_closes_at_once` passed 60/60 fresh runs with three processes at a time.
 
 The paused-fetch test timed out in five of nine runs. A process sample showed the share still building its outboard during retry. Hashing the two 1 GB files can consume the same 60 seconds that the test allows for the first resumed bytes.
+
+Separate checks of the two test fixes passed on this Mac. Each branch also passed the full workspace check.
+
+- [#160](https://github.com/Today20092/peerdrop/pull/160) at `48574b6` uses two 128 MiB files and checks that the small file is saved and the partial grows on retry. Eight sequential runs passed. A forced timeout left no retry process. The pause-close case passed another 60/60 runs with the new diagnostic.
+- [#161](https://github.com/Today20092/peerdrop/pull/161) at `c376999` waits for the sender’s reply before closing standard input. Closing it earlier could end the transfer before the cancellation arrived. With a 100 ms delay, the focused live selection went from 17/19 to 19/19. It also passed 19/19 at 500 ms and 1,000 ms each. Both complete live runs on that branch passed 88/88.
 
 For the [speed check](perf.md), a temporary driver used `scripts/perf.py` to run the same optimized `ttfb` binary as base, candidate and base again on loopback. With no delay it returned `noisy`. With `--slowdown 20` it returned `quiet` despite an increase in candidate p95 startup to 41.5 ms against 26.7 and 20.4 ms. That increase was within the configured 110% tolerance. With `--slowdown 100` it returned `slower` in both rounds. None of these trials reproduced the hosted false alarm.
 
@@ -66,6 +73,7 @@ Chromium's durable sample verified that a saved file survived a crash and a part
 - The local installer and smoke test passed. A wrapper resumed [packaging](../../scripts/package.py) after a storage interruption, used `--local` for transfers and ran the second build from a Git archive. Both arm64 archives were byte-identical (11,168,409 bytes, SHA-256 `87ac825761ecabd6cb2bdfe68477f10a4a1192204d393f1460a4e857c6c54b80`).
 - [#34](https://github.com/Today20092/peerdrop/issues/34) passed `cargo test --locked -p peerdrop --bench paging`. Additional peak heap for both peers was 24 MiB in all three 25,000-item runs and 276 MiB in one 250,000-item run, below the 34 and 329 MiB investigation thresholds. The [paging benchmark](paging.md) checks directory metadata on loopback.
 - [50 GiB interrupted recovery](recovery.md#apple-silicon-run-26-december-2026) passed on the internal SSD. After both peers were killed at 25 GiB and a saved group was damaged, only 32 KiB of payload repeated. Exactly one file arrived with the expected BLAKE3 digest.
+- The [recovery soak](soak.md) passed 100 cycles in 308 seconds with `cargo bench --locked -p peerdrop --bench soak -- --seed 345 --cycles 100`. The run included 33 mid-transfer interruptions, 27 lost receipts and 40 uninterrupted sends. Every file arrived once with the expected digest. From warmup to the final sample, allocated bytes fell from 845,637 to 692,414, open descriptors stayed at 13, tasks fell from ten to seven and storage grew from 9,558 to 48,076 bytes. No partial bytes remained.
 
 For the CLI trials, start a debug receiver with `serve --local --route-policy local_only --port 0`. Give each sender a separate home and one-use `--into` link. Run `send DIR --to LINK_FILE --protocol 2 --local --route-policy local_only --attempts 1 --timeout 30m` (5 minutes for concurrent sends). Fill each file by repeating its four-byte little-endian index, starting at zero. Measure from sender launch to exit, take peak RSS from `wait4`, then compare every relative path and SHA-256 digest.
 
