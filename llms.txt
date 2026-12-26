@@ -16,6 +16,8 @@ Take the one line that fits your job. Links that carry a token are secrets: pass
 
 ## Build it into an app
 
+- [First verified transfer](docs/protocol/minimal-v2.md) with a copyable agent prompt and a failing control
+
 - [Skill to implement PeerDrop v2](skills/implement-peerdrop/SKILL.md): the steps in order, in any language, each with its check
 - [Rust library](crates/peerdrop/README.md): for an app in Rust
 - [Other languages](docs/bindings.md): WebAssembly, UniFFI or a C ABI around the Rust library

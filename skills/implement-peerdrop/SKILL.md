@@ -5,6 +5,8 @@ description: Build PeerDrop v2 (peer-to-peer file transfer) into an app, library
 
 # Build PeerDrop v2 into an app
 
+Start with the [one-page guide](../../docs/protocol/minimal-v2.md) for the seven steps, one passing check and a deliberately broken sender.
+
 A **peer** is your program speaking `/peerdrop/2`. You build the smallest one first, prove it with the **verification kit**, then add one capability at a time. The kit plays the other side and judges; your own impression that it works does not count.
 
 Paths here start at the root of [the PeerDrop repository](https://github.com/Today20092/peerdrop). Clone it beside your app: the kit runs from there.
