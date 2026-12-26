@@ -2,10 +2,11 @@
 
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from iroh import iroh_ffi as iroh
-from peerdrop_kit.script import SCENARIOS_V2, Connection, Mismatch, Run
+from peerdrop_kit.script import SCENARIOS_V2, Connection, IrohDriver, Mismatch, Run
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.v2 import frames
 
@@ -170,6 +171,26 @@ def test_short_data_cannot_pass_and_both_ends_are_cleaned(tmp_path):
         assert run.work and run.work.done()
 
     asyncio.run(bounded(check()))
+
+
+@pytest.mark.parametrize("data", [b"\0", b"\0\0\0\x05{"])
+def test_truncated_frame_is_not_a_clean_close(data):
+    async def check():
+        writer, reader = halves()
+        await writer.send().write_all(data)
+        await writer.send().finish()
+        with pytest.raises(Mismatch, match="the control frame"):
+            await Connection("a", None, reader).hear()
+
+    asyncio.run(check())
+
+
+def test_cancelled_relay_setup_closes_endpoint(monkeypatch):
+    endpoint = SimpleNamespace(online=AsyncMock(side_effect=asyncio.CancelledError), close=AsyncMock())
+    monkeypatch.setattr(iroh.Endpoint, "bind", AsyncMock(return_value=endpoint))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(IrohDriver().bind(frames.ALPN, "https://relay.invalid"))
+    endpoint.close.assert_awaited_once()
 
 
 def test_stream_numbers_and_reset_remain_observable():

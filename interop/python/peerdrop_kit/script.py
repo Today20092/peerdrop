@@ -112,7 +112,11 @@ class IrohDriver:
             )
         )
         if relay:
-            await endpoint.online()
+            try:
+                await endpoint.online()
+            except BaseException:
+                await endpoint.close()
+                raise
         return endpoint
 
     def addresses(self, endpoint):
@@ -150,11 +154,15 @@ class Connection:
             return self.kept.pop()
         try:
             async with asyncio.timeout(PATIENCE):
-                (length,) = struct.unpack(">I", await rules.read_exact(self.recv.read, 4))
+                header = await self.recv.read(4)
+                if not header:
+                    self.end = "eof"
+                    return None
+                header += await rules.read_exact(self.recv.read, 4 - len(header))
+                (length,) = struct.unpack(">I", header)
                 message = json.loads(await rules.read_exact(self.recv.read, length))
         except EOFError:
-            self.end = "eof"
-            return None
+            raise Mismatch("the control frame", "complete", "truncated") from None
         except (iroh.IrohError, ConnectionResetError):
             self.end = "interrupted"  # the broken step checks the actual reset code
             return None
