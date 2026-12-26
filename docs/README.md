@@ -14,6 +14,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 - [Test your implementation](protocol/conformance.md): the verification kit, its checks and how to write an adapter
 - [Rules by role](protocol/conformance/rules-v2.md): what each kind of peer must do
 - [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
+- [Packages](bindings/packages.md): which ones work outside this repository
 
 To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SKILL.md). The [Rust library](../crates/peerdrop/README.md) has its own guide.
 
