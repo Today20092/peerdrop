@@ -973,6 +973,11 @@ pub struct Sink {
     pub flow: Arc<Flow>,
     pub gate: watch::Sender<bool>,
     pub end: Result<Status, FailReason>,
+    /// The provider takes only this many bytes, then rejects the rest.
+    pub write_limit: Option<(u64, FailReason)>,
+    pub writing: Arc<AtomicBool>,
+    /// A batch handoff may still fail after each individual commit.
+    pub finish: Result<(), FailReason>,
     /// What was called on it, in order.
     pub calls: Arc<Mutex<Vec<&'static str>>>,
     /// The offsets at which files were opened.
@@ -989,6 +994,9 @@ impl Sink {
             flow: flow.clone(),
             gate: watch::channel(open).0,
             end,
+            write_limit: None,
+            writing: Arc::default(),
+            finish: Ok(()),
             calls: Arc::default(),
             offsets: Arc::default(),
             released: Arc::default(),
@@ -1040,6 +1048,10 @@ impl Destination for Sink {
     fn discard_partials(&self) -> BoxFuture<()> {
         Box::pin(async {})
     }
+
+    fn finish(&self, _: bool) -> BoxFuture<Result<(), FailReason>> {
+        Box::pin(std::future::ready(self.finish))
+    }
 }
 
 struct Handle {
@@ -1060,10 +1072,19 @@ impl ItemWriter for Handle {
         if !right.into_iter().all(|(at, b)| *b == Generated::byte(at)) {
             self.sink.exact.store(false, Relaxed);
         }
+        let start = self.at;
         self.at += bytes.len() as u64;
+        let limit = self.sink.write_limit.filter(|(at, _)| self.at > *at);
+        let writing = self.sink.writing.clone();
         let (mut gate, flow) = (self.sink.gate.subscribe(), self.sink.flow.clone());
         Box::pin(async move {
+            writing.store(true, Relaxed);
             gate.wait_for(|open| *open).await.unwrap();
+            writing.store(false, Relaxed);
+            if let Some((at, reason)) = limit {
+                flow.taken.fetch_add(at.saturating_sub(start), Relaxed);
+                return Err(reason);
+            }
             flow.taken.fetch_add(bytes.len() as u64, Relaxed);
             Ok(())
         })

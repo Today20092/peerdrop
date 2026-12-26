@@ -67,7 +67,10 @@ impl Sender {
             .connect_v2(link, SOON, Some(&profile()))
             .await
             .unwrap();
-        session.send(items, None, options).await.unwrap()
+        session
+            .send(items, link.token.as_ref(), options)
+            .await
+            .unwrap()
     }
 
     /// What the receiver knows of the delivery, once it found that out itself.
@@ -104,11 +107,14 @@ impl Sender {
     /// Sends a part of the file and no more, until `receiver` has it on disk
     /// and dies.
     async fn cut(&self, receiver: Receiver) -> Receiver {
-        let stuck = self.stuck();
         let link = receiver.link(Mode::Push, None).await;
         let inbox = receiver.host.inbox.clone();
-        let (report, receiver) = tokio::join!(self.send(&link, Some(stuck)), async {
-            until("the part is on disk", || part(&inbox).1.len() >= PART - 32).await;
+        self.cut_at(receiver, &link, &inbox).await
+    }
+
+    async fn cut_at(&self, receiver: Receiver, link: &Link, inbox: &Path) -> Receiver {
+        let (report, receiver) = tokio::join!(self.send(link, Some(self.stuck())), async {
+            until("the part is on disk", || part(inbox).1.len() >= PART - 32).await;
             receiver.restart().await
         });
         assert_eq!(report.items[0].end, SendEnd::NotDelivered);
@@ -347,6 +353,45 @@ async fn a_damaged_part_is_thrown_away() {
     assert!(receiver.files() == [("big".to_owned(), whole)]);
 }
 
+#[tokio::test]
+async fn without_ranges_only_a_part_still_on_disk_saves_bytes() {
+    for evicted in [true, false] {
+        let sender = Sender::new().await;
+        let whole = noise(1_000_000);
+        std::fs::write(sender.path(), &whole).unwrap();
+        let receiver = sender.cut(Receiver::start(true).await).await;
+        if evicted {
+            std::fs::remove_file(part(&receiver.host.inbox).0).unwrap();
+        }
+        // No pause or ranges on this attempt. A verified prefix is baseline (§7.2).
+        receiver.host.hands_on.store(true, Relaxed);
+        let link = receiver.link(Mode::Push, None).await;
+        assert!(sender.send(&link, None).await.arrived());
+        let expected = if evicted { 0 } else { PART - 32 };
+        assert_eq!(sender.resumed.load(Relaxed) as usize, expected);
+        assert!(receiver.files() == [("big".to_owned(), whole)]);
+        assert!(partials(&receiver.host.inbox).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_restart_does_not_extend_an_expired_grant() {
+    let sender = Sender::new().await;
+    std::fs::write(sender.path(), noise(1_000_000)).unwrap();
+    let receiver = Receiver::start(true).await;
+    let mut token = receiver.token(Grant::Push("in".into()), None);
+    let link = receiver.link(Mode::Push, Some(&token)).await;
+    let inbox = receiver.host.inbox.join("in");
+    let receiver = sender.cut_at(receiver, &link, &inbox).await;
+    token.expires_ms = Some(1);
+    receiver.host.state.issue(&token).unwrap();
+    let link = receiver.link(Mode::Push, Some(&token)).await;
+    let report = sender.send(&link, None).await;
+    assert_eq!(report.declined, Some(DeclineReason::TokenExpired));
+    assert!(receiver.names().is_empty());
+    assert_eq!(sender.resumed.load(Relaxed), 0);
+}
+
 /// The grant a delivery came with stays part of it, also once that grant is
 /// gone: without one, its part and its results are out of reach.
 #[tokio::test]
@@ -356,11 +401,7 @@ async fn a_delivery_of_a_revoked_token_is_not_carried_on() {
     let receiver = Receiver::start(true).await;
     let token = receiver.token(Grant::Push("in".into()), None);
     let link = receiver.link(Mode::Push, Some(&token)).await;
-    assert!(
-        send(&sender.node, &link, &[&sender.path()], "d")
-            .await
-            .arrived()
-    );
+    assert!(sender.send(&link, None).await.arrived());
     receiver.host.state.revoke(&token.id()).unwrap();
     let link = receiver.link(Mode::Push, None).await;
     let report = sender.send(&link, None).await;
