@@ -2,16 +2,21 @@
 
 | Goal | Start here | First proof |
 | --- | --- | --- |
-| Drive an installed program | [CLI](../commands.md#give-it-to-an-ai-agent) and `peerdrop describe` | Send a generated file to a consenting receiver. Compare bytes and receipt. |
-| Embed the Rust SDK | [Library](../../crates/peerdrop/README.md) and [swap example](../../crates/peerdrop/examples/swap.rs) | Run the example with isolated state and verify the received file. |
+| Drive an installed program | [CLI skill](../../crates/peerdrop-cli/skill/SKILL.md) and `peerdrop describe` | [Send a file](../bindings/application.md#try-the-installed-command) and compare bytes and receipt. |
+| Embed the Rust SDK | [Library](../../crates/peerdrop/README.md) and [swap example](../../crates/peerdrop/examples/swap.rs) | [Run the example](../bindings/application.md#try-the-rust-library) with isolated state and verify the received file. |
 | Write an independent peer | [Draft](peerdrop-v2.md#11-the-smallest-peer), [schema](schema/peerdrop-v2.schema.json), [vectors](fixtures) and [adapter](conformance.md#write-an-adapter) | Run one check below, then the entire chosen role. Work from the contract alone. |
 
-## A prompt to give a fresh agent
+## A prompt to verify a sender
 
 > From the checkout root, verify the minimal sender using the Python adapter below. Use only the
 > local kit, generated inputs and temporary state. Show the test ID and observed result. Run the
 > broken-trailer control once, explain its failure, then rerun the good adapter. Never open a link
 > file, log private values, change the fixtures or claim the whole role passed.
+
+For a new implementation, use the [independent build trial](agent-build-trial.md). Give the agent
+only the documents, fixtures, [skill](../../skills/implement-peerdrop/SKILL.md) and kit.
+Run the reference adapter separately as a control. The Rust library and Python peer are available
+today. Additional [language packages](../bindings.md) and a desktop sidecar remain planned.
 
 ## The seven steps for a minimal peer
 

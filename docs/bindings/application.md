@@ -20,6 +20,57 @@ against its own peer and generated file. In `to_python` it reverses roles. Look 
 for a real person's decision. To refuse, use `peerdrop decline -- QUESTION` instead of approving.
 [Recovery](../commands.md#give-it-to-an-ai-agent) shows how a host checks or retries a failed send.
 
+### Try the installed command
+
+> Use the installed CLI to send only the generated `sample.bin` to my test inbox. Pass
+> `inbox.secret` by filename. Do not read it or print the invitation. Stop on a refusal.
+> Report the receipt and whether the receiver's bytes match.
+
+For either example below, prepare a fresh test folder and separate, temporary
+`PEERDROP_HOME` directories for sender and receiver. On the receiver, start
+`peerdrop serve --local` and wait for `ready`. Keep the event stream private. In a second
+terminal with that same receiver home and folder, create one [test invitation](../commands.md#send-files-to-a-program).
+
+```sh
+peerdrop token create --into inbox --expires 1h --uses 1 --link-file inbox.secret
+```
+
+On the same computer, in the test folder with the sender home, generate 1 KiB with Python 3.
+Choose **one** sender per invitation. For the installed CLI, run the following.
+
+```sh
+python3 -c "from pathlib import Path; Path('sample.bin').write_bytes(bytes(range(256))*4)"
+peerdrop describe send
+peerdrop send sample.bin --to inbox.secret --local --protocol 2 --attempts 1
+cmp sample.bin inbox/sample.bin
+```
+
+Expect `state` to be `arrived`, one `saved` item and a successful comparison. On interruption,
+use `peerdrop list` and `peerdrop check ID` from the same sender home before any retry.
+Do not repeat the send with a fresh ID to resolve an uncertain result.
+
+### Try the Rust library
+
+> Build the repository's locked Rust swap example and run its send operation against a fresh
+> local test invitation. Keep the link in its file. Check the reported result and receiver's
+> bytes. Report any build failure separately from transfer failure.
+
+Build from the checkout root with [Rust and a C compiler](../commands.md#install-the-command).
+On a POSIX shell, capture the example path before changing to the test folder.
+
+```sh
+cargo build --locked -p peerdrop --example swap
+swap="${CARGO_TARGET_DIR:-$PWD/target}/debug/examples/swap"
+```
+
+Use the receiver setup and generated file above with a fresh invitation. In the test folder run
+`"$swap" send inbox.secret sample.bin`, then `cmp sample.bin inbox/sample.bin`.
+Expect `arrived: true` and equal files. Stop the receiver and remove the temporary folder
+and homes after each example. For a separate program that also fetches, see
+[the clean-room check](../../scripts/peerdrop-clean-room.sh).
+
+## Negotiate the host interface
+
 Read `v`, commands, streams, exit codes, reasons and recovery actions from the **full** description.
 Use the filtered description for arguments only. Select a supported app major and CLI version
 before starting work. Ignore extra fields. Preserve unknown values in typed results and stop
