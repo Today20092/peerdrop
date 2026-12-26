@@ -279,3 +279,46 @@ def test_preview_waits_for_an_authorized_fetch_and_precedes_selection(tmp_path, 
     run(go())
     expected = ["fetch", "offer", "x-preview_request", "x-preview_data", "selection", "accept", "complete"]
     assert [event for event in order if event in expected] == expected
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["timeout", "cancel"])
+def test_a_slow_preview_holds_its_place_until_the_file_read_ends(monkeypatch, cancel):
+    """Stopping the wait leaves the file worker running. A second session should still see busy."""
+    import threading
+
+    async def go():
+        gate = asyncio.Semaphore(1)
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        finish = threading.Event()
+
+        def stalled():
+            loop.call_soon_threadsafe(started.set)
+            finish.wait(5)
+            raise OSError("late read error")
+
+        normal_timeout = preview.READ_WITHIN
+        if not cancel:
+            monkeypatch.setattr(preview, "READ_WITHIN", 0)
+        task = asyncio.create_task(preview.Budget(gate).answer("t", "1", stalled, 57))
+        second = preview.Budget(gate)
+        try:
+            await asyncio.wait_for(started.wait(), 3)
+            if cancel:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                assert (await task)["reason"] == "internal"
+            reply = await second.answer("t", "2", lambda: io.BytesIO(png(2, 2)), 57)
+            assert reply.get("reason") == "busy"
+            assert second.given == 0
+        finally:
+            finish.set()
+        await asyncio.wait_for(gate.acquire(), 3)
+        assert gate.locked()
+        gate.release()
+        monkeypatch.setattr(preview, "READ_WITHIN", normal_timeout)
+        assert (await second.answer("t", "2", lambda: io.BytesIO(png(2, 2)), 57))["width"] == 2
+
+    asyncio.run(go())
