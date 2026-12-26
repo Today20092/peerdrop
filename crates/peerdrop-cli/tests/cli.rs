@@ -228,31 +228,41 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     let mut serve = a.serve(&[]);
     std::fs::create_dir(a.path("album")).unwrap();
     std::fs::write(a.path("album/small"), "x").unwrap();
-    // Too large to be over before somebody stops it, also on a fast Mac, and
-    // small enough that the receiver has room for them on GitHub's Mac.
+    // Leave time to stop both files, but keep the retry's hashing well
+    // within SOON. The share can spend that whole minute on digests alone.
     for name in ["big", "other"] {
         let big = std::fs::File::create(a.path("album").join(name)).unwrap();
-        big.set_len(1_000_000_000).unwrap();
+        big.set_len(128 * 1024 * 1024).unwrap();
     }
     // One use: going on is not another one.
     link(&a, &b, &["--share", "album", "--uses", "1"]);
     let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
-    let start = |args: &[&str], runs: &dyn Fn() -> bool| {
+    let partial = b.path("got/.peerdrop-partial");
+    let small = b.path("got/album/small");
+    let start = |args: &[&str], at_least: u64| {
         let mut running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
         let begun = std::time::Instant::now();
-        while !runs() {
+        while !small.exists() || !holds(&partial, at_least) {
             if running.try_wait().unwrap().is_some() {
                 let out = running.wait_with_output().unwrap();
                 panic!("it ended first: {}", String::from_utf8_lossy(&out.stdout));
             }
-            assert!(begun.elapsed() < SOON);
+            if begun.elapsed() >= SOON {
+                let _ = running.kill();
+                let _ = running.wait();
+                panic!(
+                    "{} timed out: small saved {}, largest partial {} bytes, wanted {at_least}",
+                    args[0],
+                    small.exists(),
+                    biggest(&partial)
+                );
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
         running
     };
-    let fetching = start(&[&fetch[..], &["--id", "album"]].concat(), &|| {
-        holds(&b.path("got/.peerdrop-partial"), 1)
-    });
+    // Pause with the small file saved and a large one under way.
+    let fetching = start(&[&fetch[..], &["--id", "album"]].concat(), 1 << 20);
     let (code, reply) = b.run(&["pause", "album"]);
     let fetched = fetching.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&fetched.stdout);
@@ -270,10 +280,8 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
 
     // It hears a stop of some items once it has the offer: it has that when a
     // part grows past what the first attempt left.
-    let left = biggest(&b.path("got/.peerdrop-partial"));
-    let fetching = start(&["retry", "album"], &|| {
-        holds(&b.path("got/.peerdrop-partial"), left + 1)
-    });
+    let left = biggest(&partial);
+    let fetching = start(&["retry", "album"], left + 1);
     let (code, reply) = b.run(&["cancel", "album", "--item", "album/none"]);
     assert_eq!((code, &reply["reason"]), (1, &"not_found".into()));
     let both = ["--item", "album/big", "--item", "album/other"];

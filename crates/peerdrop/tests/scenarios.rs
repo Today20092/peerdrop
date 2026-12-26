@@ -16,7 +16,7 @@ use bao_tree::io::sync::encode_ranges_validated;
 use bao_tree::{BlockSize, ChunkNum, ChunkRanges};
 use common::{Receiver, SOON, fetch, fetch_v2, node, on_the_lan, partials, profile, routed, until};
 use data_encoding::HEXLOWER;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{Connection, ReadError, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::token::{Grant, Operation, Policy, Secret, Token};
@@ -289,17 +289,19 @@ struct Wire {
 }
 
 impl Wire {
-    async fn hear(&mut self) -> Option<Value> {
+    async fn hear(&mut self) -> Result<Option<Value>, ReadError> {
         loop {
             if let Some((len, rest)) = self.heard.split_at_checked(4) {
                 let len = u32::from_be_bytes(len.try_into().unwrap()) as usize;
                 if rest.len() >= len {
                     let message = serde_json::from_slice(&rest[..len]).unwrap();
                     self.heard.drain(..4 + len);
-                    return Some(message);
+                    return Ok(Some(message));
                 }
             }
-            let chunk = self.recv.read_chunk(1 << 16).await.ok().flatten()?;
+            let Some(chunk) = self.recv.read_chunk(1 << 16).await? else {
+                return Ok(None);
+            };
             self.heard.extend_from_slice(&chunk);
         }
     }
@@ -791,7 +793,12 @@ impl Script {
         let wire = self.wires.get_mut(on).unwrap();
         let hearing = async {
             loop {
-                let heard = wire.hear().await?;
+                let heard = match wire.hear().await {
+                    Ok(message) => message?,
+                    // A step checking for silence may expect a reset or a close.
+                    Err(_) if want.is_empty() => return None,
+                    Err(error) => panic!("reading {want} at {}: {error:?}", self.at),
+                };
                 if heard["type"] != "progress" || want == "progress" {
                     return Some(heard);
                 }
