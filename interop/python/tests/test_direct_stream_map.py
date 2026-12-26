@@ -6,7 +6,9 @@ import io
 import pytest
 from blake3 import blake3
 from peerdrop_py.rules import ItemFailed, read_file_body
+from peerdrop_py.v2 import hello, link, route
 from peerdrop_py.v2.data import Header, read_header
+from peerdrop_py.v2.negotiated import Negotiated, Unsupported
 
 
 def mapping(opened):
@@ -71,3 +73,28 @@ def test_a_reset_before_the_header_cannot_be_assigned_to_an_item():
 
     with pytest.raises(ConnectionResetError):
         asyncio.run(read_header(reset))
+
+
+def test_direct_hint_cannot_redirect_an_existing_iroh_reader():
+    # Draft binding hints have separate names even when the numeric ports are the same.
+    invite = "peerdrop://v2/" + "ab" * 32 + "?m=push"
+    extra = "&x-lan-quic=192.0.2.2:5555&x-lan-tcp=192.0.2.2:5555"
+    assert link.parse(invite + extra) == link.parse(invite)
+    native = invite + "&a=192.0.2.2:7777"
+    assert link.parse(native + extra) == link.parse(native)
+    with pytest.raises(ValueError):
+        link.parse(native + "&x-lan-quic=%GG")
+
+
+def test_direct_path_cannot_supply_an_unnegotiated_feature_or_override_policy():
+    ours = hello.ours(route_policy="direct_only")
+    baseline = dict(ours, capabilities=[], route_policy="local_only")
+    session = Negotiated("ab" * 32, ours, baseline)
+    assert session.routes.control_on("lan_direct")
+    assert not session.routes.control_on("other_direct")
+    assert not session.routes.control_on("public_relay")
+    for feature in ("token", "delivery", "multi_transfer", "fetch", "pause", "paged_manifest", "bao_ranges"):
+        with pytest.raises(Unsupported):
+            session.require(feature)
+    with pytest.raises(ValueError):
+        route.enforced("local_only")  # the current Python endpoint cannot enforce this before dial

@@ -32,8 +32,8 @@ def check_lab(app=None):
 
 
 @contextmanager
-def child(*args, **kwargs):
-    process = subprocess.Popen(["/app", *args], **kwargs)
+def child(*args, program="/app", **kwargs):
+    process = subprocess.Popen([program, *args], **kwargs)
     try:
         yield process
     finally:
