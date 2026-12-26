@@ -1,31 +1,70 @@
-# Reproduce a pair of live transfers
+# Reproduce the Rust and Python pair matrix
 
-Run from a clean checkout. The [runner](../../../interop/python/pair_matrix.py) drives the
-Rust command from Python. It gives each direction fresh homes, sends one generated 4 KiB file
-over iroh and removes both homes. The consent in this example is only for the generated test file.
+Run from a clean checkout. The [runner](../../../interop/python/pair_matrix.py) uses generated
+data, fresh temporary homes and loopback invitations without relays. It never needs a user
+invitation. Each push has its own 45-second timeout. Use the executable path for your build.
 
 ```sh
 cargo build --locked -p peerdrop-cli
-uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --rust-revision "$(git rev-parse HEAD)"
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --rust-revision "$(git rev-parse HEAD)" > candidate.json
+uv run --frozen --project interop/python pytest -q interop/python/tests/test_pair_matrix.py interop/python/tests/test_app_contract.py interop/python/tests/test_compare.py interop/python/tests/test_registry.py interop/python/tests/test_compatibility.py
 ```
 
-Use the revision flag only for a binary built from that revision. Otherwise the binary digest
-still identifies the actual build and its source revision stays null. Record the run date alongside
-the artifact. The version 1 report names both builds, the kit, contract, [profile](../conformance/profiles.md),
-platform and path once for all cells. Each direction has its own negotiated features, receipt and
-independent comparison of the receiver's files. These checks exercise a push between the Python `full-peer` and Rust `agent-cli` roles.
-They establish neither complete role coverage nor performance on a physical LAN.
+Set `PEERDROP_CLI` for pytest when the executable is outside the default target directory.
+Without a build, pytest skips the live cases. Pass the Rust revision only when you know
+the binary came from that commit. The BLAKE3 digest identifies the executable even if the
+revision or version is unknown. Python's digest covers the peer sources in this checkout.
+The report records the UTC date, build identities, OS, binding, network, storage, protocol,
+[profile](../conformance/profiles.md), kit and contract once for all its cells.
 
-A full pass exits 0. For a failure, run the cell's `rerun` command from the root with the same
-binary at the documented path. An individual rerun exits 1 because the other direction is skipped.
-For example, the following synthetic observation fails even with a successful command exit.
+## What a pass covers
+
+| Matrix 2 cell | Observation at the receiver | Result at the sender |
+| --- | --- | --- |
+| `python-to-rust`, `rust-to-python` | Same generated 4 KiB file and digest | One saved receipt |
+| `python-to-rust-refuse`, `rust-to-python-refuse` | Decline the exact offer, no published files | `user_declined` |
+| `rust-to-python-cancel` | Hold the exact offer unanswered, no published files | CLI cancels while consent is pending and reports `cancelled` |
+| `rust-to-python-folder` | Same tree, including an empty file and empty directory | All three items saved |
+
+Each cell records negotiated capabilities. Negotiating a feature alone cannot demonstrate
+its behavior. The Rust `agent-cli` and Python `full-peer` roles here describe the participants.
+[Role reports](README.md) have their own verdicts. The [Windows sample](pairs/2026-12-26-windows.json)
+passed all six jobs. Its Rust revision is unknown. Matrix 1 covered just the first two jobs.
+
+A complete pass exits 0. A failure or a single-cell run exits 1. Run the cell's `rerun`
+command with the matching binary at the documented path. For example, this control loses a
+receipt despite matched bytes. The first command simulates the failure, the second reruns
+that job against real peers and leaves all other cells skipped.
+
+```sh
+uv run --frozen --project interop/python pytest -q interop/python/tests/test_pair_matrix.py::test_one_bad_adapter_result_fails_only_that_job
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --only rust-to-python
+```
 
 ```json
-{"direction":"rust-to-python","status":"fail","bytes_match":true,"saved_receipt":false,"negotiated":["multi_transfer"]}
+{"id":"rust-to-python","status":"fail","bytes_match":true,"saved_receipt":false,"negotiated":["multi_transfer"]}
 ```
 
-A missing receipt leaves delivery uncertain. Check the delivery before another copy. Missing builds,
-different contracts, an omitted direction, incomplete evidence, a timeout or an error cannot
-establish a pair pass. Compare [role evidence](README.md) separately. Until release and device
-jobs exist, browser, other bindings, earlier releases, mobile hardware and failed-network cases
-remain unmeasured by this runner. It adds no scheduled or CI work.
+A missing receipt leaves delivery uncertain. Check the delivery before sending another copy.
+
+## Compare two reports offline
+
+Keep both original reports with the result. Use the same OS and contract. For example,
+compare the earlier Windows file transfers with the six-job run.
+
+```sh
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --compare docs/audits/2026-12-26-pair-windows.json docs/protocol/compatibility/pairs/2026-12-26-windows.json
+```
+
+Comparison version 1 joins by job ID, rechecks each observation and fingerprints both inputs.
+The four new jobs show `missing` in the baseline. A lost pass or negotiated feature requires
+an explanation for that job. Supply `--explanations reasons.json` with a private object like
+`{"rust-to-python":"The receiver closed before the final receipt."}`. Only the presence of
+a nonblank reason is recorded. A reason never changes a regression into a pass. Missing,
+partial, stale, mismatched or failed reports and any loss exit 1. Unreadable inputs exit 2.
+
+The `outside_focus` inventory shows gaps separately from the six jobs. The focused tests
+also run [host recovery cases](../../../interop/python/tests/test_app_contract.py), including
+a lost receipt and sender process exit. Those results are outside the matrix. Device,
+browser, release, independent minimal peer, external app and changing-network runs need
+separate evidence. This runner adds no scheduled jobs or changes to CI.

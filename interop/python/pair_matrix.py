@@ -1,4 +1,4 @@
-"""One generated file each way on v2. Pair evidence is independent of role conformance."""
+"""Focused v2 loopback transfers and offline per-cell comparisons. Pair evidence is independent of role conformance."""
 
 import argparse
 import asyncio
@@ -9,8 +9,10 @@ import re
 import secrets
 import subprocess
 import tempfile
+import tomllib
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import kit
@@ -27,8 +29,24 @@ DIRECTIONS = {
     "python-to-rust": ("full-peer", "agent-cli"),
     "rust-to-python": ("agent-cli", "full-peer"),
 }
+JOBS = {direction: (direction, "file") for direction in DIRECTIONS}
+JOBS.update({f"{direction}-refuse": (direction, "refuse") for direction in DIRECTIONS})
+JOBS["rust-to-python-cancel"] = ("rust-to-python", "cancel")
+JOBS["rust-to-python-folder"] = ("rust-to-python", "folder")
+COVERAGE = {
+    "browser-durable": "untested",
+    "browser-handed_off": "untested",
+    "previous-to-current": "untested",
+    "independent-minimal": "unsupported-by-runner",
+    "android-ios": "hardware-unavailable",
+    "upstream-apps": "untested",
+    "network-change": "manual-required",
+    "interrupted-write": "untested",
+    "restart": "untested",
+    "lost-receipt": "untested",
+}
 CONTEXT = {
-    "version": 1,
+    "version": 2,
     "profile": "peerdrop-profiles/1",
     "kit": kit.VERSION,
     "network": "loopback",
@@ -82,24 +100,31 @@ async def listening(folder, peer, inbox, consent):
 
 async def to_python(program, folder, peer, source, inbox, *, decide=None):
     questions = 0
+    valid = False
+    paths = [source, *source.rglob("*")] if source.is_dir() else [source]
+    manifest = {
+        p.relative_to(source.parent).as_posix(): ("dir", None) if p.is_dir() else ("file", p.stat().st_size)
+        for p in paths
+        if not p.is_dir() or not any(p.iterdir())
+    }
 
     async def consent(offer):
-        nonlocal questions
+        nonlocal questions, valid
         questions += 1
-        expected = questions == 1 and [(i.get("path"), i.get("size")) for i in offer["items"]] == [
-            (source.name, source.stat().st_size)
-        ]
-        return expected and (decide is None or await decide())
+        items = offer["items"]
+        actual = {i["path"]: (i["kind"], i.get("size") if i["kind"] == "file" else None) for i in items}
+        valid = questions == 1 and len(items) == len(manifest) and actual == manifest
+        return valid and (decide is None or await decide())
 
     async with listening(folder, peer, inbox, consent) as invitation:
         args = ("send", source, "--to", invitation, "--local", "--protocol", "2", "--attempts", "1")
         async with cli(program, folder / "rust", *args) as run:
             output, _ = await run.communicate()
             reply = json.loads(output)
-            if run.returncode == 3 and reply.get("reason") == "user_declined" and questions == 1:
+            if run.returncode == 3 and reply.get("reason") == "user_declined" and valid:
                 return "user_declined", peer.negotiated
-            saved = reply.get("items", {}).get("counts") == {"saved": 1}
-            confirmed = run.returncode == 0 and reply.get("ok") is True and saved and questions == 1
+            saved = reply.get("items", {}).get("counts") == {"saved": len(manifest)}
+            confirmed = run.returncode == 0 and reply.get("ok") is True and saved and valid
             return "saved" if confirmed else None, peer.negotiated
 
 
@@ -153,19 +178,63 @@ async def to_rust(program, folder, peer, source, inbox, *, accept=True):
             await session.end()
 
 
-async def exchange(program, direction):
+async def cancel_pending(program, folder, peer, source, inbox):
+    offered = asyncio.Event()
+
+    async def consent(offer):
+        if [(i["path"], i["size"]) for i in offer["items"]] == [(source.name, source.stat().st_size)]:
+            offered.set()
+        await asyncio.Future()
+
+    home = folder / "rust"
+    async with listening(folder, peer, inbox, consent) as invitation:
+        args = ("send", source, "--to", invitation, "--local", "--protocol", "2", "--id", "trial", "--attempts", "1")
+        async with cli(program, home, *args) as run:
+            await offered.wait()
+            async with cli(program, home, "cancel", "trial"):
+                output, _ = await run.communicate()
+            cancelled = run.returncode == 7 and json.loads(output).get("reason") == "cancelled"
+            return "cancelled" if cancelled else None, peer.negotiated
+
+
+async def exchange(program, job):
+    direction, case = JOBS[job]
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         source, inbox = folder / "out" / (secrets.token_hex(12) + ".bin"), folder / "in"
         source.parent.mkdir()
-        source.write_bytes(bytes(range(256)) * 16)
+        if case == "folder":
+            (source / "empty").mkdir(parents=True)
+            (source / "a").write_bytes(bytes(range(256)))
+            (source / "b").write_bytes(b"")
+        else:
+            source.write_bytes(bytes(range(256)) * 16)
         expected = digests(source.parent)
         receiving = direction == "rust-to-python"
         peer = await Receiver.open(folder / "python", receiving)
         try:
-            send = to_python if receiving else to_rust
-            receipt, negotiated = await send(program, folder, peer, source, inbox)
+
+            async def refuse():
+                return False
+
+            args = program, folder, peer, source, inbox
+            if case == "cancel":
+                receipt, negotiated = await cancel_pending(*args)
+            elif case == "refuse":
+                if receiving:
+                    receipt, negotiated = await to_python(*args, decide=refuse)
+                else:
+                    receipt, negotiated = await to_rust(*args, accept=False)
+            else:
+                send = to_python if receiving else to_rust
+                receipt, negotiated = await send(*args)
             features = sorted(name for name in capability.REGISTRY if negotiated and negotiated.has(name))
+            if case in ("refuse", "cancel"):
+                return {
+                    "inbox_empty": not digests(inbox),
+                    "outcome": receipt if receipt in ("cancelled", "user_declined", "saved") else None,
+                    "negotiated": features,
+                }
             return {
                 "bytes_match": digests(inbox) == expected,
                 "saved_receipt": receipt == "saved",
@@ -175,11 +244,18 @@ async def exchange(program, direction):
             await peer.endpoint.close()
 
 
-def delivered(cell):
+def delivered(cell, case="file"):
     features = cell.get("negotiated")
+    positive = {"bytes_match", "saved_receipt"}
+    negative = {"inbox_empty", "outcome"}
+    observed = not negative.intersection(cell) and cell.get("bytes_match") is True and cell.get("saved_receipt") is True
+    if case in ("refuse", "cancel"):
+        outcome = "cancelled" if case == "cancel" else "user_declined"
+        observed = (
+            not positive.intersection(cell) and cell.get("inbox_empty") is True and cell.get("outcome") == outcome
+        )
     return (
-        cell.get("bytes_match") is True
-        and cell.get("saved_receipt") is True
+        observed
         and isinstance(features, list)
         and "multi_transfer" in features
         and all(isinstance(f, str) and f in capability.REGISTRY for f in features)
@@ -187,47 +263,175 @@ def delivered(cell):
     )
 
 
-def valid_build(build):
-    if not isinstance(build, dict) or "revision" not in build:
+def valid_build(build, version):
+    fields = {"revision", "blake3", "version"} if version == 2 else {"revision", "blake3"}
+    if not isinstance(build, dict) or build.keys() != fields:
         return False
+    if version == 2:
+        label = build.get("version")
+        if label is not None and not (isinstance(label, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", label)):
+            return False
     revision, digest = build["revision"], build.get("blake3")
     if revision is not None and not (isinstance(revision, str) and re.fullmatch("[a-f0-9]{40}", revision)):
         return False
     return isinstance(digest, str) and bool(re.fullmatch("[a-f0-9]{64}", digest))
 
 
-def complete(report, expected):
+def context_valid(report):
     if not isinstance(report, dict) or type(report.get("version")) is not int:
         return False
-    if not CONTEXT.items() <= report.items() or not isinstance(report.get("os"), str) or not report["os"].strip():
+    version = report["version"]
+    fields = CONTEXT.keys() | {"os", "builds", "contract_blake3", "verdict", "cells"}
+    if version == 2:
+        fields |= {"tested", "outside_focus"}
+    if report.keys() - fields:
         return False
-    if (
-        not isinstance(expected, str)
-        or not re.fullmatch("[a-f0-9]{64}", expected)
-        or report.get("contract_blake3") != expected
-    ):
+    if version not in (1, 2) or not (CONTEXT | {"version": version}).items() <= report.items():
+        return False
+    if version == 2:
+        try:
+            if date.fromisoformat(report["tested"]).isoformat() != report["tested"]:
+                return False
+        except (TypeError, KeyError, ValueError):
+            return False
+        if report.get("outside_focus") != COVERAGE:
+            return False
+    digest = report.get("contract_blake3")
+    if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
         return False
     builds = report.get("builds")
-    if not isinstance(builds, dict) or not all(valid_build(builds.get(name)) for name in ("python", "rust")):
-        return False
+    return (
+        report.get("os") in ("Windows", "Linux", "Darwin", "FreeBSD")
+        and isinstance(builds, dict)
+        and builds.keys() == {"python", "rust"}
+        and all(valid_build(build, version) for build in builds.values())
+    )
+
+
+def identity(job, version):
+    direction, case = JOBS[job]
+    sender, receiver = DIRECTIONS[direction]
+    fields = {"direction": direction, "sender": sender, "receiver": receiver, "rerun": f"{COMMAND} --only {job}"}
+    if version == 2:
+        fields.update(id=job, case=case)
+    return fields
+
+
+def observations(report):
+    """Only return known job IDs and checked observations, never raw adapter output."""
+    if not context_valid(report):
+        return {}
+    version = report["version"]
     cells = report.get("cells")
-    if not isinstance(cells, list) or len(cells) != len(DIRECTIONS) or not all(isinstance(c, dict) for c in cells):
-        return False
-    for direction, roles in DIRECTIONS.items():
-        cell = next((c for c in cells if c.get("direction") == direction), None)
-        if not cell or (cell.get("sender"), cell.get("receiver")) != roles:
-            return False
-        if cell.get("rerun") != f"{COMMAND} --only {direction}" or cell.get("status") != "pass" or not delivered(cell):
-            return False
-    return True
+    if not isinstance(cells, list) or not all(isinstance(c, dict) for c in cells):
+        return {}
+    jobs = DIRECTIONS if version == 1 else JOBS
+    key = "direction" if version == 1 else "id"
+    if any(not isinstance(c.get(key), str) or c[key] not in jobs for c in cells):
+        return {}
+    result = {}
+    for cell in cells:
+        job = cell[key]
+        status = cell.get("status")
+        if job in result or not identity(job, version).items() <= cell.items():
+            status = "invalid"
+        elif status == "pass":
+            fields = identity(job, version).keys() | {
+                "status",
+                "negotiated",
+                "bytes_match",
+                "saved_receipt",
+                "outcome",
+                "inbox_empty",
+            }
+            if cell.keys() - fields or not delivered(cell, JOBS[job][1]):
+                status = "invalid"
+        elif status not in ("skipped", "fail", "timeout", "error"):
+            status = "invalid"
+        result[job] = {"status": status, "negotiated": sorted(cell["negotiated"]) if status == "pass" else []}
+    return result
+
+
+def complete(report, expected):
+    observed = observations(report)
+    return (
+        bool(observed)
+        and report["contract_blake3"] == expected
+        and observed.keys() == (DIRECTIONS if report["version"] == 1 else JOBS).keys()
+        and all(o["status"] == "pass" for o in observed.values())
+    )
 
 
 def passed(report, expected):
-    """Recheck the evidence, including both directions, even for a report claiming success."""
+    """A legacy pass covers only its two file transfers."""
     return complete(report, expected) and report.get("verdict") == "pass"
 
 
+def compare(base, candidate, explanations=None):
+    current = kit.contract()
+    before, after = observations(base), observations(candidate)
+    comparable = bool(
+        before
+        and after
+        and base["os"] == candidate["os"]
+        and base["contract_blake3"] == candidate["contract_blake3"] == current
+    )
+    rows = []
+    missing = {"status": "missing", "negotiated": []}
+    for job in JOBS:
+        old, new = before.get(job, missing), after.get(job, missing)
+        lost = sorted(set(old["negotiated"]) - set(new["negotiated"]))
+        loss = old["status"] == "pass" and (new["status"] != "pass" or bool(lost))
+        note = explanations.get(job) if isinstance(explanations, dict) else None
+        rows.append(
+            {
+                "id": job,
+                "base": old["status"],
+                "candidate": new["status"],
+                "lost_features": lost,
+                "lost_claim": loss,
+                "needs_explanation": loss and not (isinstance(note, str) and note.strip()),
+                "rerun": identity(job, 2)["rerun"],
+            }
+        )
+    ok = (
+        comparable
+        and passed(base, current)
+        and passed(candidate, current)
+        and candidate["version"] == 2
+        and not any(row["lost_claim"] for row in rows)
+    )
+    return {
+        "comparison_version": 1,
+        "comparable": comparable,
+        "base_blake3": fingerprint(base),
+        "candidate_blake3": fingerprint(candidate),
+        "cells": rows,
+        "verdict": "pass" if ok else "alert",
+    }
+
+
+def fingerprint(report):
+    return blake3(json.dumps(report, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def rust_version(program):
+    with tempfile.TemporaryDirectory() as home, suppress(OSError, subprocess.TimeoutExpired):
+        process = subprocess.run(
+            [program, "--version"],
+            env=os.environ | {"PEERDROP_HOME": home},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=5,
+        )
+        match = re.fullmatch(rb"peerdrop ([0-9]+\.[0-9]+\.[0-9]+)", process.stdout.strip())
+        if not process.returncode and match:
+            return match[1].decode("ascii")
+    return None
+
+
 def build_ids(program, revision):
+    version = tomllib.loads((HERE / "pyproject.toml").read_text("utf-8"))["project"]["version"]
     binary = blake3()
     with program.open("rb") as stream:
         while part := stream.read(1024 * 1024):
@@ -242,8 +446,12 @@ def build_ids(program, revision):
         if not head.returncode:
             commit = head.stdout.strip()
     return {
-        "python": {"revision": commit if re.fullmatch("[a-f0-9]{40}", commit) else None, "blake3": source.hexdigest()},
-        "rust": {"revision": revision, "blake3": binary.hexdigest()},
+        "python": {
+            "version": version,
+            "revision": commit if re.fullmatch("[a-f0-9]{40}", commit) else None,
+            "blake3": source.hexdigest(),
+        },
+        "rust": {"version": rust_version(program), "revision": revision, "blake3": binary.hexdigest()},
     }
 
 
@@ -254,23 +462,19 @@ async def run(program, revision=None, only=None):
         "contract_blake3": digest,
         "builds": build_ids(program, revision),
         "os": platform.system(),
+        "tested": datetime.now(UTC).date().isoformat(),
+        "outside_focus": COVERAGE.copy(),
         "cells": [],
     }
-    for direction, (sender, receiver) in DIRECTIONS.items():
-        cell = {
-            "direction": direction,
-            "sender": sender,
-            "receiver": receiver,
-            "rerun": f"{COMMAND} --only {direction}",
-            "status": "skipped",
-        }
+    for job, (_, case) in JOBS.items():
+        cell = identity(job, 2) | {"status": "skipped"}
         report["cells"].append(cell)
-        if only and only != direction:
+        if only and only != job:
             continue
         try:
             async with asyncio.timeout(45):
-                cell.update(await exchange(program, direction))
-            cell["status"] = "pass" if delivered(cell) else "fail"
+                cell.update(await exchange(program, job))
+            cell["status"] = "pass" if delivered(cell, case) else "fail"
         except TimeoutError:
             cell["status"] = "timeout"
         except Exception:
@@ -282,11 +486,27 @@ async def run(program, revision=None, only=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--peer", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--peer", type=Path)
+    mode.add_argument("--compare", type=Path, nargs=2, metavar=("BASE", "CANDIDATE"))
+    parser.add_argument("--explanations", type=Path, help="private JSON object of lost job IDs to reasons")
     parser.add_argument("--rust-revision", help="source commit of that binary, if known")
-    parser.add_argument("--only", choices=DIRECTIONS, help="reproduce a cell, leaving the matrix partial")
+    parser.add_argument("--only", choices=JOBS, help="reproduce a cell, leaving the matrix partial")
     args = parser.parse_args()
-    if args.rust_revision and not re.fullmatch("[a-f0-9]{40}", args.rust_revision):
+    if args.compare:
+        if args.only or args.rust_revision:
+            parser.error("choose a live run or an offline comparison")
+        try:
+            notes = json.loads(args.explanations.read_text("utf-8-sig")) if args.explanations else {}
+            base, candidate = (json.loads(path.read_text("utf-8-sig")) for path in args.compare)
+        except (ValueError, OSError):
+            parser.error("cannot read comparison inputs")
+        result = compare(base, candidate, notes)
+        print(json.dumps(result, indent=2))
+        return int(result["verdict"] != "pass")
+    if args.explanations:
+        parser.error("--explanations requires --compare")
+    if args.rust_revision is not None and not re.fullmatch("[a-f0-9]{40}", args.rust_revision):
         parser.error("expected a full lower-case commit hash")
     if not args.peer.is_file():
         parser.error("the peer executable is missing")

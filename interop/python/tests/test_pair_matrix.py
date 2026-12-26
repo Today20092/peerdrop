@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,9 +13,14 @@ import pytest
 
 @pytest.fixture
 def result(tmp_path, monkeypatch):
-    async def success(program, direction):
+    async def success(program, job):
+        case = matrix.JOBS[job][1]
+        if case in ("refuse", "cancel"):
+            outcome = "user_declined" if case == "refuse" else "cancelled"
+            return {"inbox_empty": True, "outcome": outcome, "negotiated": ["multi_transfer"]}
         return {"bytes_match": True, "saved_receipt": True, "negotiated": ["multi_transfer"]}
 
+    monkeypatch.setattr(matrix, "rust_version", lambda program: None)
     monkeypatch.setattr(matrix, "exchange", success)
     return asyncio.run(matrix.run(Path(__file__)))
 
@@ -24,7 +30,7 @@ def test_pair_evidence_is_distinct_from_a_role_pass(result):
     assert matrix.passed(result, digest)
     assert not matrix.passed(result, "0" * 64)
     for cell in result["cells"]:
-        assert cell["rerun"].endswith("--only " + cell["direction"])
+        assert cell["rerun"].endswith("--only " + cell["id"])
     assert not matrix.passed({**result, "cells": result["cells"][:1]}, digest)
     assert not matrix.passed({**result, "cells": [result["cells"][0]] * 2}, digest)
     assert not matrix.passed({**result, "verdict": "partial"}, digest)
@@ -33,10 +39,9 @@ def test_pair_evidence_is_distinct_from_a_role_pass(result):
 
 def test_evidence_needs_every_field_and_each_real_role(result):
     digest = result["contract_blake3"]
-    assert [(c["sender"], c["receiver"]) for c in result["cells"]] == [
-        ("full-peer", "agent-cli"),
-        ("agent-cli", "full-peer"),
-    ]
+    assert [c["id"] for c in result["cells"]] == list(matrix.JOBS)
+    for cell in result["cells"]:
+        assert (cell["sender"], cell["receiver"]) == matrix.DIRECTIONS[cell["direction"]]
     for part in (result, *result["builds"].values(), *result["cells"]):
         for key in list(part):
             value = part.pop(key)
@@ -89,9 +94,10 @@ def test_failed_reproduction_is_private_and_other_direction_stays_skipped(monkey
         assert direction == "python-to-rust"
         raise RuntimeError("private diagnostic " + str(program))
 
+    monkeypatch.setattr(matrix, "rust_version", lambda program: None)
     monkeypatch.setattr(matrix, "exchange", failed)
     report = asyncio.run(matrix.run(Path(__file__), only="python-to-rust"))
-    assert [cell["status"] for cell in report["cells"]] == ["error", "skipped"]
+    assert [cell["status"] for cell in report["cells"]] == ["error"] + ["skipped"] * (len(matrix.JOBS) - 1)
     assert report["verdict"] == "partial"
     text = json.dumps(report)
     assert "private diagnostic" not in text and str(Path(__file__).parent) not in text
@@ -100,3 +106,74 @@ def test_failed_reproduction_is_private_and_other_direction_stays_skipped(monkey
 def test_real_peer(built_cli):
     report = asyncio.run(matrix.run(built_cli))
     assert matrix.passed(report, matrix.kit.contract()), report
+
+
+@pytest.mark.parametrize("job", ["python-to-rust-refuse", "rust-to-python-refuse", "rust-to-python-cancel"])
+@pytest.mark.parametrize("field,value", [("inbox_empty", False), ("outcome", "saved")])
+def test_negative_case_needs_both_observations(result, job, field, value):
+    cell = next(c for c in result["cells"] if c["id"] == job)
+    cell[field] = value
+    assert not matrix.passed(result, matrix.kit.contract())
+
+
+def test_legacy_file_claims_compare_by_id_without_implying_new_cases(result):
+    old = json.loads((matrix.HERE.parents[1] / "docs/audits/2026-12-26-pair-windows.json").read_text())
+    assert matrix.passed(old, old["contract_blake3"])
+    result["os"] = old["os"]
+    result["contract_blake3"] = old["contract_blake3"]
+    for cell in result["cells"]:
+        cell["negotiated"] = old["cells"][0]["negotiated"]
+    result["cells"].reverse()
+    comparison = matrix.compare(old, result)
+    assert comparison["verdict"] == ("pass" if matrix.kit.contract() == old["contract_blake3"] else "alert")
+    assert [c["base"] for c in comparison["cells"]] == ["pass", "pass"] + ["missing"] * 4
+    assert matrix.compare(result, old)["verdict"] == "alert"
+
+
+def test_per_cell_losses_stay_alerts_with_private_explanations(result):
+    base = deepcopy(result)
+    base["cells"][0]["negotiated"].append("pause")
+    result["cells"][1]["saved_receipt"] = False
+    result["cells"].pop()
+    result["cells"][2]["status"] = "skipped"
+    comparison = matrix.compare(base, result, {"python-to-rust": "private reason", "rust-to-python": " "})
+    assert comparison["verdict"] == "alert" and "private reason" not in json.dumps(comparison)
+    rows = comparison["cells"]
+    assert rows[0]["lost_features"] == ["pause"] and not rows[0]["needs_explanation"]
+    assert [c["candidate"] for c in rows if c["needs_explanation"]] == ["invalid", "skipped", "missing"]
+
+
+def test_comparison_needs_matching_scope_and_both_full_reports(result):
+    assert matrix.compare(result, result)["verdict"] == "pass"
+    for broken in (
+        None,
+        [],
+        {"version": True},
+        result | {"verdict": "partial"},
+        result | {"contract_blake3": "0" * 64},
+        result | {"os": "private-example"},
+        result | {"os": "Linux" if result["os"] == "Windows" else "Windows"},
+    ):
+        comparison = matrix.compare(broken, result)
+        assert comparison["verdict"] == "alert"
+        assert "private-example" not in json.dumps(comparison)
+        assert matrix.compare(result, broken)["verdict"] == "alert"
+
+
+def test_one_bad_adapter_result_fails_only_that_job(result, monkeypatch):
+    async def adapter(program, job):
+        cell = next(c for c in result["cells"] if c["id"] == job)
+        if job == "rust-to-python":
+            cell["saved_receipt"] = False
+        return cell
+
+    monkeypatch.setattr(matrix, "exchange", adapter)
+    candidate = asyncio.run(matrix.run(Path(__file__)))
+    assert candidate["verdict"] == "fail"
+    assert [cell["id"] for cell in candidate["cells"] if cell["status"] != "pass"] == ["rust-to-python"]
+
+
+def test_mock_labels_and_contradictory_evidence_cannot_pass(result):
+    assert not matrix.passed(result | {"mock": True}, matrix.kit.contract())
+    result["cells"][0]["outcome"] = "cancelled"
+    assert not matrix.passed(result, matrix.kit.contract())
