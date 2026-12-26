@@ -18,7 +18,7 @@ while the sender is still hosting the share or has resumed hosting it.
 ## Direct push and hosted pull
 
 The tests below are in [test_v2_receipt.py](../../interop/python/tests/test_v2_receipt.py) unless
-linked separately. A gap means that this index has no direct end-to-end test for that condition.
+linked separately. See the [restart and receipt results](../audits/2026-12-26-ecosystem.md#verification). A gap means that this index has no direct end-to-end test for that condition.
 
 | Event | Direct retry | Sender-hosted fetch | Rule and evidence |
 | --- | --- | --- | --- |

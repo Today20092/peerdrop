@@ -52,7 +52,7 @@ Measurements and trials, each with its date, machine and limits.
 - [Work map](roadmap.md): every ticket of version 2, and where it stands
 - [Goals of version 2](draft.md)
 - Research: [how independent apps exchange files](research.md), [volunteer relays](research-volunteer-relays.md)
-- Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [how to run the next one](protocol/transfer-review-prompt.md)
+- Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [26 December 2026](audits/2026-12-26-ecosystem.md), [how to run the next one](protocol/transfer-review-prompt.md)
 
 ## Work on PeerDrop
 
