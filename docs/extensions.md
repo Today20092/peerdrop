@@ -29,7 +29,7 @@ A maintainer decides, and writes the reason in the pull request. "Not now" is a 
 
 | Experiment | State | What is missing |
 | --- | --- | --- |
-| `x-short-code`, `x-pake-pair` | Built in Rust and Python, off by default | An outside review of the cryptography |
+| `x-short-code`, `x-pake-pair` | Built in Rust and Python, off by default | An outside review of the cryptography ([evidence index](protocol/pairing-review-index.md)) |
 | `x-content-reuse` | Not needed on the wire for local probing: [§9.6](protocol/peerdrop-v2.md#96-reusing-what-a-peer-sent-before) reuses a copy with the messages that exist (built in the Rust library, off by default; [results](benchmarks/content-reuse.md)). Draft 1-RTT top-tree hint RFC: [`extensions/x-content-reuse.md`](protocol/extensions/x-content-reuse.md) | A measurement on real networks (#34) that a 1-RTT top-tree hint pays off, plus both implementations and bad-input vectors |
 | `x-exec-mode`, `x-symlink` | Built in Rust and Python, off by default, applied only on Unix ([§11.4](protocol/peerdrop-v2.md#114-metadata-x-exec-mode-and-x-symlink)). A Rust peer applies them when it receives a push; when it fetches it lists neither, so it gets no links and no execute bits that way. A Python peer applies them both ways, and lists `x-symlink` only where `os.symlink` takes `dir_fd` | Measurements, an independent second implementation, and the CLI and kit adapters |
 | `x-compress-zstd` | Rust and Python 3.14 or later, off by default. The CLI has [experimental flags](commands.md#send-fewer-bytes). [Direct LAN measurements](benchmarks/transfer-performance.md) include Rust to Python | Further measurements on WAN, relays and a weak device (#34), including CPU and incompressible files |
