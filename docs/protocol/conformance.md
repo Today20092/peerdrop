@@ -125,6 +125,8 @@ The Python implementation asks for ranges (§7.4) only for a file of at most 4 M
 
 ### Roles
 
+See [compatibility profiles](conformance/profiles.md) to check direction, transport and storage before choosing a role.
+
 | Role | What your peer claims |
 | --- | --- |
 | `minimal-sender` | It connects and sends. No capability is needed |
