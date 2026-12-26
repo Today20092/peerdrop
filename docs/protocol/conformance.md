@@ -107,6 +107,8 @@ In every message, check also that no local path of yours is in it (§6.8, v1 §3
 
 The **verification kit** runs one command against your program, with no internet, and prints one JSON report. It plays the other peer over loopback: the conversations, the malformed frames, the limits and the paths of `fixtures/*-v2.json`, and it checks every message of your peer against the [schema](schema/peerdrop-v2.schema.json). It needs [uv](https://docs.astral.sh/uv/).
 
+See the [driver boundary](conformance/driver.md) for loopback and simulated checks.
+
 ```sh
 uv run --project interop/python python interop/python/kit.py --role minimal-receiver -- YOUR_ADAPTER
 ```
