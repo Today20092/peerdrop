@@ -81,7 +81,7 @@ If you write your own, implement one role first. Check its exact messages agains
 Paste this, with your job at the end:
 
 ```text
-Read https://peerdrop-site.ayoub-abedrabbo.workers.dev/llms.txt and take the line that fits my job. Install PeerDrop and its skill if they are missing. Never open or print a .secret file: pass its name to peerdrop. My job:
+Read https://peerdrop.usewaft.app/llms.txt and take the line that fits my job. Install PeerDrop and its skill if they are missing. Never open or print a .secret file: pass its name to peerdrop. My job:
 ```
 
 To add both skills to your agent yourself, run `npx skills add Today20092/peerdrop`. The [command skill](crates/peerdrop-cli/skill/SKILL.md) covers transfers and [structured recovery](docs/commands.md#give-it-to-an-ai-agent). The [implementation skill](skills/implement-peerdrop/SKILL.md) covers building version 2 into an app. In this repository, agents start at [llms.txt](llms.txt).

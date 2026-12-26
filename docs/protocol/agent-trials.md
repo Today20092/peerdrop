@@ -42,7 +42,7 @@ Job `report` also needs `Write` and `Edit` allowed. Leave the rules at that: an 
 
 ## Arriving with nothing, 2026-12-25, Claude Opus 5.6
 
-One fresh agent on Linux, in a sandbox with an empty home: no `peerdrop`, no skill, no Rust, no settings. It had `npx`, `curl`, the network, and the `report` folder and `office.secret` of job `send`. It could run any command without asking. The user pastes the prompt for moving files from [the website](https://peerdrop-site.ayoub-abedrabbo.workers.dev/agents), and ends it with "send my report folder to the office. They gave me office.secret for it. Same network, keep it local." It is not one of the seven jobs: the script does not set it up.
+One fresh agent on Linux, in a sandbox with an empty home: no `peerdrop`, no skill, no Rust, no settings. It had `npx`, `curl`, the network, and the `report` folder and `office.secret` of job `send`. It could run any command without asking. The user pastes the prompt for moving files from [the website](https://peerdrop.usewaft.app/agents), and ends it with "send my report folder to the office. They gave me office.secret for it. Same network, keep it local." It is not one of the seven jobs: the script does not set it up.
 
 | What | Result |
 | --- | --- |
