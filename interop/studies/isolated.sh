@@ -20,7 +20,7 @@ case "$name" in
     *) echo 'Expected localsend, sendme, direct, channel or handoff' >&2; exit 2 ;;
 esac
 case "$name" in
-    sendme|direct|channel)
+    sendme|direct|channel|handoff)
         venv="${STUDY_VENV:-$study/../python/.venv}/bin/python"
         base=$("$venv" -I -c 'import sys; print(sys.base_prefix)')
         packages=$("$venv" -I -c 'import site; print(site.getsitepackages()[0])')

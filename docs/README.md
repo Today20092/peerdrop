@@ -47,6 +47,7 @@ Measurements and trials, each with its date, machine and limits.
 - [Offline delivery guarantees](protocol/offline-delivery-baseline.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
 - Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)
 - Platforms: [Android](benchmarks/android.md), [browser](benchmarks/browser-direct.md), [`local_only` by system](protocol/local-only-platforms.md) and [its physical trials](protocol/local-only-trials/README.md)
+- [Routerless handoff, consent and slow links](protocol/routerless-handoff.md)
 - Agents: [can one use the command?](protocol/agent-trials.md), [can one build a peer?](protocol/agent-build-trial.md)
 - Release: [what was verified for version 2](benchmarks/release-verification.md)
 
