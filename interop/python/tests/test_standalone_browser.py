@@ -22,12 +22,16 @@ def outcome(trace):
         return "before-hello"
 
     next_id = {"open-i": 0, "open-a": 1}
-    opened, pending = set(), {}
+    opened, pending, blocked = set(), {}, set()
     cancelled = False
     control = None
     for op, handle, *values in trace["events"]:
         if op in next_id or op == "data":
-            if handle in opened or (control not in pending and (opened or op != "open-i")):
+            if control is None:
+                if op != "open-i":
+                    return "stream-error"
+                control = handle
+            elif handle in opened or control not in pending:
                 return "stream-error"
             if len(pending) >= 6:
                 return "channel-limit"
@@ -35,8 +39,6 @@ def outcome(trace):
                 if values[0] != next_id[op]:
                     return "stream-error"
                 next_id[op] += 4
-            if control is None:
-                control = handle
             opened.add(handle)
             pending[handle] = 0
         elif handle not in pending:
@@ -44,13 +46,17 @@ def outcome(trace):
         elif op == "queue":
             if not 1 <= values[0] <= 16384:
                 return "message-limit"
-            if pending[handle] + values[0] > 65536:
+            if handle in blocked or pending[handle] + values[0] > 65536:
                 return "backpressure"
             pending[handle] += values[0]
+            if pending[handle] == 65536:
+                blocked.add(handle)
         elif op == "drain":
             if not 1 <= values[0] <= pending[handle]:
                 return "stream-error"
             pending[handle] -= values[0]
+            if pending[handle] <= 16384:
+                blocked.discard(handle)
         elif op == "path-change":
             return "recheck"
         elif op == "lost":
@@ -59,6 +65,7 @@ def outcome(trace):
             return "stream-error"
         else:
             cancelled |= op in {"stop", "reset"}
+            blocked.discard(handle)
             del pending[handle]
     if not opened or pending:
         return "interrupted"

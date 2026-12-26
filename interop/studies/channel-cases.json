@@ -32,6 +32,18 @@
       ["open-i", 3, 0], ["queue", 3, 16384], ["queue", 3, 16384],
       ["queue", 3, 16384], ["queue", 3, 16384], ["queue", 3, 1]
     ]}, "backpressure"],
+    ["resume one byte too early", {"events": [
+      ["open-i", 3, 0], ["queue", 3, 16384], ["queue", 3, 16384],
+      ["queue", 3, 16384], ["queue", 3, 16384], ["drain", 3, 49151], ["queue", 3, 1],
+      ["drain", 3, 16386], ["fin", 3]
+    ]}, "backpressure"],
+    ["resume at low water while a sibling stays usable", {"events": [
+      ["open-i", 3, 0], ["data", 4], ["queue", 4, 16384], ["queue", 4, 16384],
+      ["queue", 4, 16384], ["queue", 4, 16384], ["queue", 3, 1], ["drain", 3, 1],
+      ["drain", 4, 49152], ["queue", 4, 1], ["drain", 4, 16385], ["fin", 4], ["fin", 3]
+    ]}, "drained"],
+    ["operation after control closed", {"events": [["open-i", 5, 0], ["fin", 5], ["open-a", 3, 1]]}, "stream-error"],
+    ["bad opener", {"events": [["open-a", 5, 1]]}, "stream-error"],
     ["too many", {"events": [
       ["open-i", 3, 0], ["data", 4], ["data", 5], ["data", 6], ["data", 7], ["data", 8], ["data", 9]
     ]}, "channel-limit"],

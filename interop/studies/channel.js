@@ -28,6 +28,7 @@ function once(target, event) {
     };
     target.addEventListener(event, finish(resolve), { signal: controller.signal });
     target.addEventListener("error", finish(reject), { signal: controller.signal });
+    if (event !== "close") target.addEventListener("close", finish(reject), { signal: controller.signal });
   });
 }
 
@@ -69,22 +70,33 @@ async function transfer(tx, rx, size) {
       }
     };
   });
-  for (let offset = 0; offset < total; offset += size) {
-    const block = sample(offset, size);
-    if (tx.bufferedAmount + block.length > high) {
-      ++waits;
-      await once(tx, "bufferedamountlow");
+  async function send() {
+    for (let offset = 0; offset < total; offset += size) {
+      const block = sample(offset, size);
+      if (tx.bufferedAmount + block.length > high) {
+        ++waits;
+        await once(tx, "bufferedamountlow");
+      }
+      tx.send(block);
+      peak = Math.max(peak, tx.bufferedAmount);
+      if (tx.bufferedAmount >= high) {
+        ++waits;
+        await once(tx, "bufferedamountlow");
+      }
     }
-    tx.send(block);
+    if (tx.bufferedAmount + 3 > high) await once(tx, "bufferedamountlow");
+    tx.send("end"); // A lab marker, never an application or file receipt.
     peak = Math.max(peak, tx.bufferedAmount);
   }
-  if (tx.bufferedAmount + 3 > high) await once(tx, "bufferedamountlow");
-  tx.send("end"); // A lab marker, never an application or file receipt.
-  peak = Math.max(peak, tx.bufferedAmount);
-  const digest = await done;
-  rx.onclose = rx.onerror = rx.onmessage = null;
-  return { digest, count, peak, waits, elapsed: performance.now() - started };
+  try {
+    const [digest] = await Promise.all([done, send()]);
+    return { digest, count, peak, waits, elapsed: performance.now() - started };
+  } finally {
+    rx.onclose = rx.onerror = rx.onmessage = null;
+  }
 }
+
+globalThis.transferStudy = transfer;
 
 globalThis.channelStudy = async function () {
   if (!globalThis.RTCPeerConnection) return { status: "unavailable" };
@@ -130,7 +142,9 @@ globalThis.channelStudy = async function () {
   try {
     return await Promise.race([
       test(),
-      new Promise((resolve) => { timer = setTimeout(() => resolve({ status: "timeout", stage, state:local.iceGatheringState }), 12000); }),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve({ status: "timeout", stage, state: local.iceGatheringState }), 12000);
+      }),
     ]);
   } finally {
     clearTimeout(timer);

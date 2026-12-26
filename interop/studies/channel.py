@@ -33,6 +33,12 @@ def measure():
                 assert measured["digest"] == blake3(sample).hexdigest()
                 times.append(round(measured["elapsed"], 1))
             print("local generator and digest ms", *times, flush=True)
+            control = Path("/study/channel-control.js").read_text(encoding="utf-8")
+            model = page.evaluate(control, False)
+            assert model["count"] == size and model["digest"] == blake3(sample).hexdigest()
+            assert model["peak"] == 65536 and model["waits"] > 0
+            assert page.evaluate(control, True) == "interrupted"
+            print("MessageChannel model only", size, "bytes, peak", model["peak"], "waits", model["waits"], "close ok")
             result = page.evaluate("""async () => {
                 try { return await channelStudy(); } catch(e) {
                     return {status: 'error', kind:e?.name || 'other'};
@@ -52,7 +58,11 @@ def measure():
                 raise RuntimeError("browser test")
             status = result["status"]
             assert status in ("no-candidates", "unavailable", "timeout", "message-cap", "checked")
-            print(status, result.get("stage", ""), result.get("state", ""), flush=True)
+            stage = result.get("stage", "")
+            state = result.get("state", "")
+            assert stage in ("", "offer", "local-ice", "answer", "open", "forward", "reverse", "close")
+            assert state in ("", "new", "gathering", "complete")
+            print(status, stage, state, flush=True)
             if status != "checked":
                 raise SystemExit(3)
             print("setup ms", round(result["setup"], 1), "chunk", result["size"])

@@ -93,7 +93,8 @@ independent of control. The receiver would need a bounded reassembler across mes
 and must reject reverse payload. This trace does not encode PDD2 bytes.
 
 For the trial cap each message at the smaller of 16 KiB and the SCTP limit. `queue` and `drain`
-carry byte counts. Block before 64 KiB of queued bytes per channel and resume at 16 KiB or below.
+carry byte counts. Pause at 64 KiB of queued bytes per channel or before an enqueue would
+exceed it. Resume at 16 KiB or below. Other channels may keep moving.
 Allow six live handles at most, bounding the modeled queues to 384 KiB and each trace to 64
 events. Browser internals and receiver buffers still need separate measurement. `fin` requires
 a drained queue and an explicit normal end. Unexpected close is `lost`. Stop and reset discard
@@ -110,7 +111,7 @@ The [generic probe](../../../interop/studies/channel.js) runs two peer connectio
 temporary page with no ICE servers. It passes descriptions in memory. It never sends a
 PeerDrop frame or touches the shipped page. A separate byte test generates 1 MiB in 16 KiB
 blocks and checks the incremental [JavaScript BLAKE3](https://github.com/paulmillr/noble-hashes)
-result against Python. The minified probe with that dependency was 15,240 bytes, or 5,866
+result against Python. The minified probe with that dependency was 15,442 bytes, or 5,911
 bytes with gzip level 9. This bundle has no iroh or WebAssembly. It excludes identity
 verification, signaling services, storage, a PeerDrop session and the test runner.
 
@@ -119,12 +120,18 @@ All nine local digest checks matched. Times include generation and hashing in th
 
 | Engine | Three local trials in ms | ICE outcome | Policy evidence |
 | --- | --- | --- | --- |
-| Chromium 159.0.8154.6 | 44.5, 9.7, 17.2 | Timed out gathering the offer after 12 s | No selected path |
-| Firefox 159.0 | 20, 9, 7 | Timed out during local ICE setup after 12 s | No selected path |
-| WebKit 27.2 on Linux | 38, 10, 6 | No candidate for the offer | No selected path |
+| Chromium 159.0.8154.6 | 41.1, 7.3, 14.3 | Timed out gathering the offer after 12 s | No selected path |
+| Firefox 159.0 | 19, 7, 11 | Timed out during local ICE setup after 12 s | No selected path |
+| WebKit 27.2 on Linux | 34, 8, 5 | No candidate for the offer | No selected path |
 | Safari, mobile and installed PWA | Untested | Untested | No policy claim |
 
-No engine delivered file bytes over a data channel in this setup. The local test gives no
+The [queue control](../../../interop/studies/channel-control.js), loaded separately from
+the measured bundle, uses an in-page MessageChannel with simulated backpressure.
+It exercises the same byte loop even if ICE fails. Each engine verified 1 MiB,
+paused 21 times with a 65,536-byte peak and released the receiver's handlers when
+the sender closed while blocked. The pauses are properties of this model.
+
+No engine delivered file bytes over a WebRTC data channel in this setup. The local test gives no
 network throughput, authentication, storage, NAT or LAN result. Loopback eligibility is a poor
 proxy for device reachability. Keep the binding deferred. Compare two independent clients,
 browser to browser and native to browser, on real approved networks under #34 before a decision.
