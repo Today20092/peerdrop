@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::{EndpointId, SecretKey, TransportAddr};
+use n0_future::{FuturesUnordered, StreamExt};
 use noq::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use noq::{PathId, VarInt};
 use noq_proto::congestion::Bbr3Config;
@@ -27,6 +28,9 @@ use crate::wire::Profile;
 
 /// How long a handshake may take, as over iroh.
 const HANDSHAKE: Duration = Duration::from_secs(20);
+/// How long an address may stay silent before the next one is tried as well
+/// (RFC 8305 §5).
+const HEAD_START: Duration = Duration::from_millis(250);
 /// Before the 32 bytes of an Ed25519 key in a certificate (RFC 8410).
 const KEY_HEAD: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
@@ -121,8 +125,8 @@ impl LanQuic {
         self.endpoint.local_addr().map_err(Error::connection)
     }
 
-    /// Connects to `peer` at one of `addrs`, and greets it. Addresses outside
-    /// the local networks of this device are left out.
+    /// Connects to `peer` at the first of `addrs` that answers, and greets it.
+    /// Addresses outside the local networks of this device are left out.
     pub async fn connect(
         &self,
         peer: &str,
@@ -131,17 +135,34 @@ impl LanQuic {
     ) -> Result<v2::Session, Error> {
         let wanted: EndpointId = peer.parse().map_err(Error::connection)?;
         let networks = Networks::now();
+        let near = addrs.iter().filter(|addr| networks.holds(addr));
+        let lan = self.race(wanted, near.copied()).await?;
+        v2::Session::open_on(lan.into(), self.id(), profile, route(), &[]).await
+    }
+
+    /// The first connection to `wanted`. The other attempts end with it, before
+    /// any of them said more than who this peer is.
+    async fn race(
+        &self,
+        wanted: EndpointId,
+        addrs: impl Iterator<Item = SocketAddr>,
+    ) -> Result<Lan, Error> {
+        let mut addrs = addrs.peekable();
+        let mut dials = FuturesUnordered::new();
         let mut last = Error::NoRoute("no address on the local network");
-        for addr in addrs.iter().filter(|addr| networks.holds(addr)) {
-            match self.dial(wanted, *addr).await {
-                Ok(lan) => {
-                    return v2::Session::open_on(lan.into(), self.id(), profile, route(), &[])
-                        .await;
-                }
-                Err(error) => last = error,
+        loop {
+            match addrs.next() {
+                Some(addr) => dials.push(self.dial(wanted, addr)),
+                None if dials.is_empty() => return Err(last),
+                None => {}
+            }
+            let wait = addrs.peek().map_or(HANDSHAKE, |_| HEAD_START);
+            match tokio::time::timeout(wait, dials.next()).await {
+                Ok(Some(Ok(lan))) => return Ok(lan),
+                Ok(Some(Err(error))) => last = error,
+                Ok(None) | Err(_) => {}
             }
         }
-        Err(last)
     }
 
     async fn dial(&self, wanted: EndpointId, addr: SocketAddr) -> Result<Lan, Error> {

@@ -79,6 +79,32 @@ async fn another_peer_at_the_address_gets_nothing() {
     assert!(there.host.offers.lock().unwrap().is_empty());
 }
 
+/// An address where nobody answers costs a moment, and only the peer that was
+/// wanted hears of the offer.
+#[tokio::test]
+async fn a_dead_address_does_not_hold_the_others_up() {
+    let (wrong, other) = listening(12).await;
+    let (there, listener) = listening(13).await;
+    let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addrs = [
+        dead.local_addr().unwrap(),
+        other.addr().unwrap(),
+        listener.addr().unwrap(),
+    ];
+    let start = std::time::Instant::now();
+    let session = bind(14).connect(&listener.id(), &addrs, None).await;
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("file");
+    std::fs::write(&file, noise(1000)).unwrap();
+    let items = from_paths(&[file]).unwrap().items;
+    let sent = session.unwrap().send(items, None, SendOptions::default());
+    assert!(sent.await.unwrap().arrived());
+    assert_eq!(there.host.offers.lock().unwrap().len(), 1);
+    assert!(wrong.host.offers.lock().unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn nothing_leaves_the_local_network() {
     let here = bind(5);
