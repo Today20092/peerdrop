@@ -76,6 +76,20 @@ It is done when `state` is `arrived`: the receiver has checked and saved every f
 
 That is a shortened reply. The real one also lists every item.
 
+### Look first
+
+`--dry-run` moves nothing. It names each file, checks that the other side can be reached and prints an `id`. `peerdrop retry ID` then does exactly what was shown.
+
+```sh
+peerdrop send ./report.pdf ./photos --to inbox.secret --dry-run
+peerdrop fetch --from album.secret --into ./album --dry-run
+```
+
+- **For a send,** only the receiver can check the permission, so that happens when the files are offered.
+- **For a fetch,** `will` says what becomes of each file here: `create`, `rename` when its name is taken, `replace` with `--replace`, or `keep` for a folder that is there. The disk must have room. No use of the link is spent. It needs a link for PeerDrop 2.
+- **If the files changed in between,** the retry stops with `source_changed` or `delivery_gone`, and moves nothing.
+- **If the other side runs an older `peerdrop serve --once`,** a look at its share ends it.
+
 ### Send again and again
 
 For a job that repeats, such as a nightly report:
@@ -357,10 +371,12 @@ The reply has a `reason` that never changes its name, and the `id` of the transf
 - `no_answer`: nobody answered in time, and nobody said no. Ask the person to look, then run `peerdrop retry ID`.
 - `unauthorized`: that device takes nothing without a link, or isn't visible to everyone.
 
-To find a transfer whose id you lost, or to set a limit on the whole transfer:
+To find a transfer whose id you lost, to see what others sent here or fetched, to wait for a transfer that another process runs, or to set a limit on the whole transfer:
 
 ```sh
 peerdrop list
+peerdrop list --served
+peerdrop check ID --wait 10m
 peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 ```
 

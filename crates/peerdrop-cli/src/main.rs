@@ -69,6 +69,9 @@ enum Command {
         /// The `id` that `send` or `fetch` printed
         #[arg(value_parser = id)]
         id: String,
+        /// If it still runs, wait for its end up to this long, for example 10m
+        #[arg(long, value_parser = duration, value_name = "TIME")]
+        wait: Option<Duration>,
     },
     /// Go on with a transfer that did not finish. What arrived is not sent
     /// again. Uses the original link and route settings, including `--local`
@@ -124,6 +127,9 @@ enum Command {
     List {
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        /// What `serve` received and shared here instead
+        #[arg(long)]
+        served: bool,
     },
     /// Receive files, and let others fetch what you share
     ///
@@ -331,7 +337,7 @@ async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
     match command {
         Command::Send(args) => transfer::send(&home, args).await,
         Command::Fetch(args) => transfer::fetch(&home, args).await,
-        Command::Check { id } => transfer::check(&home, &id).await,
+        Command::Check { id, wait } => transfer::check(&home, &id, wait).await,
         Command::Retry {
             id,
             accept_copy,
@@ -355,7 +361,11 @@ async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
             };
             transfer::stop(&home, &id, Some(reason), items).await
         }
-        Command::List { limit } => transfer::list(&home, limit),
+        Command::List {
+            limit,
+            served: true,
+        } => serve::served(&home, limit),
+        Command::List { limit, .. } => transfer::list(&home, limit),
         Command::Serve(args) => serve::serve(&home, args).await,
         Command::Token(command) => tokens::run(&home, command),
         Command::Pending {

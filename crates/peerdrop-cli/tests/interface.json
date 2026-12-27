@@ -13,6 +13,7 @@
           "default": "3"
         },
         "--ca FILE": {},
+        "--dry-run": {},
         "--experimental-code CODE_FILE": {},
         "--experimental-compress": {},
         "--experimental-ranges": {},
@@ -50,6 +51,8 @@
         "PATHS": {}
       },
       "returns": [
+        "bytes",
+        "entries",
         "items",
         "last_problem",
         "left_out",
@@ -58,6 +61,7 @@
         "protocol",
         "resumed_bytes",
         "state",
+        "total",
         "unconfirmed",
         "unconfirmed_items",
         "volunteer_relay"
@@ -78,6 +82,7 @@
           "default": "3"
         },
         "--ca FILE": {},
+        "--dry-run": {},
         "--experimental-compress": {},
         "--experimental-reuse": {},
         "--experimental-volunteer-relays": {},
@@ -110,6 +115,8 @@
         "--trace-out FILE": {}
       },
       "returns": [
+        "bytes",
+        "entries",
         "into",
         "items",
         "path",
@@ -117,6 +124,7 @@
         "resumed_bytes",
         "saved",
         "state",
+        "total",
         "unmarked",
         "volunteer_relay"
       ]
@@ -127,6 +135,7 @@
       "effect": "read",
       "events": null,
       "options": {
+        "--wait TIME": {},
         "ID": {
           "required": true
         }
@@ -218,10 +227,12 @@
       "options": {
         "--limit LIMIT": {
           "default": "20"
-        }
+        },
+        "--served": {}
       },
       "returns": [
         "more",
+        "served",
         "transfers"
       ]
     },
@@ -849,6 +860,7 @@
     "retry"
   ],
   "warning_reasons": [
+    "earlier_unfinished",
     "left_out",
     "not_running",
     "not_serving",

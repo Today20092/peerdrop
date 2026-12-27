@@ -1683,6 +1683,112 @@ fn doctor_names_damaged_state_and_shows_none_of_it() {
 }
 
 #[test]
+fn a_preview_changes_nothing_and_retry_does_just_that() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--once"]);
+    std::fs::create_dir(a.path("album")).unwrap();
+    std::fs::write(a.path("album/one"), "new").unwrap();
+    std::fs::write(a.path("album/two"), "new").unwrap();
+    std::fs::create_dir_all(b.path("got/album")).unwrap();
+    std::fs::write(b.path("got/album/one"), "old").unwrap();
+    // The one use is still there for the retry.
+    link(&a, &b, &["--share", "album", "--uses", "1"]);
+    let fetch = ["fetch", "--from", "peer.link", "--local", "--dry-run"];
+    let (code, new) = b.run(&[&fetch[..], &["--into", "none/yet"]].concat());
+    assert_eq!((code, &new["entries"][0]["will"]), (0, &"create".into()));
+    assert!(!b.path("none").exists(), "a preview makes no folder");
+    let (code, seen) = b.run(&[&fetch[..], &["--into", "got"]].concat());
+    assert_eq!((code, &seen["state"]), (0, &"previewed".into()), "{seen}");
+    assert_eq!((&seen["total"], &seen["bytes"]), (&2.into(), &6.into()));
+    let will = |name: &str| {
+        let all = seen["entries"].as_array().unwrap();
+        all.iter().find(|e| e["path"] == name).unwrap()["will"].clone()
+    };
+    assert_eq!(will("album/one"), "rename");
+    assert_eq!(will("album/two"), "create");
+    assert_eq!(names(&b.path("got/album")), ["one"]);
+    let (_, rows) = b.run(&["list"]);
+    assert_eq!(rows["transfers"][0]["recovery"], "retry", "{rows}");
+    let step = &seen["next_steps"][0]["args"];
+    let id = seen["id"].as_str().unwrap();
+    assert_eq!(step, &serde_json::json!(["peerdrop", "retry", id]));
+    let (code, got) = b.run(&["retry", id]);
+    assert_eq!((code, &got["state"]), (0, &"arrived".into()), "{got}");
+    assert_eq!(names(&b.path("got/album")), ["one", "one (2)", "two"]);
+    // Two looks did not end `serve --once`; the fetch did.
+    assert_eq!(serve.until("stopped")["ok"], true);
+    let (_, log) = a.run(&["list", "--served"]);
+    assert_eq!(log["served"][0]["state"], "arrived", "{log}");
+    assert_eq!(log["served"][0]["event"], "shared");
+
+    // A share that changed since is not what was shown.
+    let _serve = a.serve(&[]);
+    link(&a, &b, &["--share", "album"]);
+    let (_, seen) = b.run(&[&fetch[..], &["--into", "later"]].concat());
+    std::fs::write(a.path("album/three"), "new").unwrap();
+    let (code, gone) = b.run(&["retry", seen["id"].as_str().unwrap()]);
+    assert_eq!((code, &gone["reason"]), (8, &"delivery_gone".into()));
+    assert!(!b.path("later/album").exists());
+}
+
+#[test]
+fn a_send_is_previewed_waited_for_and_not_started_twice_unsaid() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    std::fs::write(b.path("report"), "x").unwrap();
+    let send = ["send", "report", "--to", "peer.link", "--local"];
+    let (code, seen) = b.run(&[&send[..], &["--dry-run"]].concat());
+    assert_eq!((code, &seen["state"]), (0, &"previewed".into()), "{seen}");
+    assert_eq!(seen["entries"][0]["path"], "report");
+    assert!(!a.path("inbox/report").exists(), "nothing was sent");
+    let id = seen["id"].as_str().unwrap();
+    let (code, sent) = b.run(&["retry", id]);
+    assert_eq!((code, &sent["state"]), (0, &"arrived".into()), "{sent}");
+    let (code, _) = b.run(&["check", id, "--wait", "10s"]);
+    assert_eq!(code, 0);
+
+    // A run that got nowhere, and the same again without its id.
+    drop(serve);
+    let quick = ["--attempts", "1", "--timeout", "2s"];
+    let (code, lost) = b.run(&[&send[..], &quick].concat());
+    assert_ne!(code, 0, "{lost}");
+    let (code, _) = b.run(&[&send[..], &quick, &["--dry-run"]].concat());
+    assert_ne!(code, 0, "a preview says that nobody is there");
+    let _serve = a.serve(&[]);
+    let (code, twice) = b.run(&send);
+    assert_eq!(code, 0, "{twice}");
+    assert_eq!(twice["warnings"][0]["reason"], "earlier_unfinished");
+    assert_eq!(twice["warnings"][0]["id"], lost["id"]);
+}
+
+#[test]
+fn a_check_can_wait_for_the_end() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    std::fs::write(b.path("big"), noise(3_000_000)).unwrap();
+    let args = ["send", "big", "--to", "peer.link", "--local", "--id", "job"];
+    let mut send = b.command(&[&args[..], &["--max-rate", "1M"]].concat());
+    let mut child = send
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It says its id at once.
+    let mut line = String::new();
+    BufReader::new(child.stderr.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "transfer job");
+    let (code, now) = b.run(&["check", "job"]);
+    assert_eq!((code, &now["state"]), (4, &"running".into()), "{now}");
+    let (code, end) = b.run(&["check", "job", "--wait", "1m"]);
+    assert_eq!((code, &end["state"]), (0, &"arrived".into()), "{end}");
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn a_fetched_file_replaces_one_only_if_told() {
     let (a, b) = (Machine::new(), Machine::new());
     let _serve = a.serve(&[]);

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::home::{Home, Items, POLL, Pending, Serving};
+use crate::home::{Home, Items, POLL, Pending, Serving, now_ms};
 use crate::links::write_link;
 use crate::network::{self, Network};
 use crate::reply::{APPROVAL, Exit, Reply, Result};
@@ -152,7 +152,13 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
             Some((event, reply)) = heard.recv() => {
                 trace.reply(event, &reply);
                 say(event, &reply);
-                if args.once && matches!(event, "received" | "shared") {
+                let ended = matches!(event, "received" | "shared");
+                if ended && let Err(error) = note(home, event, &reply) {
+                    eprintln!("this transfer is not in `list --served`: {}", error.line());
+                }
+                // One that only looked, as `fetch --dry-run` does, took nothing.
+                let looked = event == "shared" && reply.reason() == Some("user_declined");
+                if args.once && ended && !looked {
                     // The last message must reach the sender first.
                     let over = async {
                         while host.busy() {
@@ -180,6 +186,33 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     let _ = tokio::time::timeout(Duration::from_secs(20), saving).await;
     trace.reply("stopped", &last);
     Ok(last.with("event", "stopped"))
+}
+
+/// Keeps what became of a transfer.
+fn note(home: &Home, event: &str, reply: &Reply) -> Result<()> {
+    let mut line = json!({ "at_ms": now_ms(), "event": event });
+    for field in ["id", "peer", "state", "reason", "saved"] {
+        if let Some(value) = reply.get(field) {
+            line[field] = value.clone();
+        }
+    }
+    if let Some(items) = reply.get("items") {
+        line["counts"] = items["counts"].clone();
+    }
+    home.note_served(&line)
+}
+
+/// What `serve` received and shared here.
+pub fn served(home: &Home, limit: usize) -> Result<Reply> {
+    let all = home.served()?;
+    let count = all.len();
+    let reply = Reply::ok(json!({}))
+        .cut("served", all, limit)
+        .untrusted(&["served[].saved"]);
+    Ok(match count > limit {
+        true => reply.next(format!("peerdrop list --served --limit {count}")),
+        false => reply,
+    })
 }
 
 /// Starts the peer on the networks that this device is on now, and shows where

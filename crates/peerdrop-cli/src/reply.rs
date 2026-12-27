@@ -148,6 +148,10 @@ pub const REASONS: [(&str, &str); 39] = [
 /// The reasons in `warnings`: the command did its work, but not quite as asked.
 pub const WARNINGS: &[(&str, &str)] = &[
     (
+        "earlier_unfinished",
+        "the same was started before under `id` and did not finish. If it arrived after all, this makes a second copy: use --id",
+    ),
+    (
         "left_out",
         "some of what was named is not sent; `left_out` says what",
     ),

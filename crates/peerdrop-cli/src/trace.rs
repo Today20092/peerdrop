@@ -94,7 +94,7 @@ fn policy(policy: RoutePolicy) -> &'static str {
 
 /// A reason as this program writes it, or `other` for what it does not know.
 pub fn reason(text: &str) -> &'static str {
-    const MORE: [&str; 2] = ["arrived", "usage"];
+    const MORE: [&str; 3] = ["arrived", "previewed", "usage"];
     let own = REASONS.iter().map(|(reason, _)| *reason).chain(MORE);
     let known = own.chain(DECLINES.iter().map(|(name, _)| *name));
     known.into_iter().find(|r| *r == text).unwrap_or("other")
