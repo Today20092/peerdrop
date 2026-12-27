@@ -53,6 +53,19 @@ def test_evidence_has_both_directions_and_never_implies_native_delivery():
     assert not expected
 
 
+def test_a_stopped_transfer_can_look_finished():
+    record = ROOT / "docs/protocol/compatibility/bridges/wormhole-stop-v1.json"
+    result = json.loads(record.read_bytes())
+    assert result["format"] == "peerdrop-wormhole-stop/1" and result["scope"] == "linux-loopback-relay"
+    assert result["rust_release"] == "0.8.1" and result["python_release"] == "0.25.0"
+    seen = {(row["to"], row["stops"]): row for row in result["observations"]}
+    assert len(result["observations"]) == 4
+    for (to, _), row in seen.items():
+        assert (row["stopped_exit"], row["other_exit"]) == (0, 1)
+        assert row["left"] == ["final-name" if to == "rust" else "other-name"]
+    assert set(seen) == {(to, who) for to in ("rust", "python") for who in ("sender", "receiver")}
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     if sys.platform != "linux":

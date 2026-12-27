@@ -37,7 +37,7 @@ available. Each row below covers both directions unless a direction is specified
 | Single file | 4,096 bytes matched in the destination. Upload reported `acknowledged`. Fetch returned `received` and matching bytes. |
 | Folder | Both contents matched, 5 and 1,024 bytes. Python to Rust produced a ZIP, Rust to Python a tar. The reader checked the exact names and bytes without extracting paths. The upload uses a fixed split of one stream. The fetch returns two slots. General folder reconstruction remains unproven. |
 | Required direct route, withheld consent, removed package | The host stopped before starting a client. Outcomes were `unsupported`, `declined` and `unavailable` respectively. |
-| Cancel before connection | The test stopped a waiting sender and confirmed its exit before handing off a code. Cancellation during a transfer remains untested. |
+| Cancel before connection | The test stopped a waiting sender and confirmed its exit before handing off a code. [Below](#stopped-in-the-middle) is what happens later. |
 | Refuse the offered file | The receiver declined at its prompt and wrote nothing. The sender failed. The [Rust receiver can return success for a rejection](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/cli/src/main.rs#L1070-L1134), so checking its exit code alone would be wrong. |
 | Lost helper response | Both foreign clients completed and the file matched. The helper withheld its local reply. The host returned `unconfirmed` and no bytes. |
 | Corrupt fetch handoff | After successful transfer the helper changed one byte before returning the slot. The host rejected the digest mismatch and published nothing. This tests the local handoff only. |
@@ -47,6 +47,24 @@ available. Each row below covers both directions unless a direction is specified
 has checked the requested bytes. Neither proves durable publication or PeerDrop
 `saved`. After an uncertain result, stop and ask the recipient to check before
 any new transfer. Removing approval prevents new starts. It cannot recall a file.
+
+## Stopped in the middle
+
+[A second runner](../../../interop/studies/wormhole_stop.py) drove the two programs
+alone, without the host, on 2026-12-27 (Ubuntu under WSL 2, CPython 3.13.18). It sent
+400 MB and pressed Ctrl-C on one program after the first megabyte arrived. The
+[four observations](bridges/wormhole-stop-v1.json) were the same in three runs.
+
+| Receiver | Who stopped | Exit code of the stopped program | Exit code of the other one | Left at the receiver |
+| --- | --- | --- | --- | --- |
+| Rust 0.8.1 | Sender (Python) | 0 | 1 | **A part of the file under its final name** |
+| Rust 0.8.1 | Receiver | 0 | 1 | **A part of the file under its final name** |
+| Python 0.25.0 | Sender (Rust) | 0 | 1 | A part under another name |
+| Python 0.25.0 | Receiver | 0 | 1 | A part under another name |
+
+So an adapter must not take exit code 0 or a file with the right name as success. It
+has to receive into a private folder, and publish only after it checked the size and
+the digest. The trials above do that. It also has to remove what is left.
 
 ## Differences from Waft
 
@@ -83,7 +101,7 @@ scope above.
 Before retiring the existing adapter, publish the helper and host versions, audit
 the service and permission boundaries and repeat these cases in a separate app
 without Waft. Test actual code entry, direct and relayed transit, mobile support,
-in-flight cancellation, folder publication and recovery. Retain the prior reviewed
+cancellation through the host in the middle of a transfer, folder publication and recovery. Retain the prior reviewed
 package and its configuration. Revoke the new selection and restore the prior
 one if checks fail. Reconcile pending jobs before asking for fresh consent.
 Keep this work outside the v2 release gate.
@@ -121,6 +139,8 @@ tar -xOzf "$lab/peer.tgz" -- wormhole-rs > "$lab/wormhole-rs"
 chmod 700 "$lab/wormhole-rs"
 STUDY_VENV="$lab/env" sh interop/studies/isolated.sh wormhole "$lab/wormhole-rs" > "$lab/result.json"
 ```
+
+For the stopped transfers, run the last line with `wormhole_stop` in place of `wormhole`.
 
 Compare `observations` and the binary and package digests with the checked-in
 record. The date and Python patch level may differ. Remove the temporary
