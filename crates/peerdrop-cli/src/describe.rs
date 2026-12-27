@@ -350,10 +350,15 @@ const FACTS: &[Facts] = &[
         command: "peerdrop skill",
         effect: "write",
         careful: &[],
-        undo: "delete the file in `installed`",
+        undo: "delete the file in `installed`, or put the one in `kept` back",
         returns: &[
             ("skill", "the text, without --into"),
-            ("installed", "the file that was written"),
+            ("installed", "the file that holds it"),
+            ("change", "with --into: created, updated or unchanged"),
+            (
+                "kept",
+                "with --into: where the file is that was there before",
+            ),
         ],
     },
     Facts {

@@ -2572,6 +2572,24 @@ fn a_reply_says_what_is_not_as_asked() {
 }
 
 #[test]
+fn installing_the_skill_keeps_what_was_there() {
+    let a = Machine::new();
+    let into = ["skill", "--into", "skills"];
+    let (code, new) = a.run(&into);
+    assert_eq!((code, &new["change"]), (0, &"created".into()));
+    assert_eq!(a.run(&into).1["change"], "unchanged");
+    let file = a.path("skills/peerdrop/SKILL.md");
+    for mine in ["mine", "mine again"] {
+        std::fs::write(&file, mine).unwrap();
+        let (_, reply) = a.run(&into);
+        assert_eq!(reply["change"], "updated", "{reply}");
+        let kept = std::fs::read_to_string(reply["kept"].as_str().unwrap());
+        assert_eq!(kept.unwrap(), mine);
+        assert!(std::fs::read_to_string(&file).unwrap().starts_with("---"));
+    }
+}
+
+#[test]
 fn one_command_can_be_described_alone() {
     let a = Machine::new();
     let (code, reply) = a.run(&["describe", "token", "create"]);

@@ -215,7 +215,8 @@ enum Command {
     ///
     /// Example: peerdrop skill --into ~/.claude/skills
     Skill {
-        /// Write it to peerdrop/SKILL.md in this folder of skills
+        /// Write it to peerdrop/SKILL.md in this folder of skills. A file there
+        /// that differs is kept beside it, as SKILL.md.1.bak
         #[arg(long, value_name = "SKILLS_FOLDER")]
         into: Option<PathBuf>,
     },
@@ -400,12 +401,28 @@ fn skill(into: Option<PathBuf>) -> Result<Reply> {
     let Some(folder) = into else {
         return Ok(Reply::ok(json!({ "skill": SKILL })));
     };
-    let folder = folder.join("peerdrop");
+    let folder = std::path::absolute(folder.join("peerdrop"))?;
     std::fs::create_dir_all(&folder)?;
     let file = folder.join("SKILL.md");
+    let before = match std::fs::read(&file) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        before => Some(before?),
+    };
+    let reply = Reply::ok(json!({ "installed": file.display().to_string() }));
+    let Some(before) = before else {
+        std::fs::write(&file, SKILL)?;
+        return Ok(reply.with("change", "created"));
+    };
+    if before == SKILL.as_bytes() {
+        return Ok(reply.with("change", "unchanged"));
+    }
+    // It may hold what the user wrote. Not named .md, so no agent loads it.
+    let mut kept = (1..).map(|n| folder.join(format!("SKILL.md.{n}.bak")));
+    let kept = kept.find(|path| !path.exists()).unwrap_or_default();
+    std::fs::copy(&file, &kept)?;
     std::fs::write(&file, SKILL)?;
-    let file = std::path::absolute(file)?.display().to_string();
-    Ok(Reply::ok(json!({ "installed": file })))
+    let reply = reply.with("change", "updated");
+    Ok(reply.with("kept", kept.display().to_string()))
 }
 
 /// The id other peers know a key by.

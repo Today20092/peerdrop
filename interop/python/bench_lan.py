@@ -1,7 +1,11 @@
 """Receive the Rust lan-bench example in a private temporary inbox.
 
 Only the two public endpoint IDs supplied on stdin may send a fixed set of
-synthetic files. Exchange setup lines over an authenticated channel. See
+synthetic files:
+
+    uv run python bench_lan.py < SETUP_LINE
+
+Exchange setup lines over an authenticated channel. See
 docs/benchmarks/transfer-performance.md.
 """
 
@@ -122,6 +126,8 @@ async def run(root: Path, allowed: frozenset[str], rounds: int, size: int):
 
 
 if __name__ == "__main__":
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        sys.exit(print(__doc__))
     if zstd is None:
         sys.exit("This comparison needs Python 3.14 or later with compression.zstd.")
     setup = settings(sys.stdin.buffer.readline(2048))

@@ -1,4 +1,9 @@
-"""A one-job stdio example for peerdrop-app/1. It can transfer only its own generated sample."""
+"""A one-job stdio example for peerdrop-app/1. It can transfer only its own generated sample.
+
+    uv run python sidecar.py
+
+It reads one JSON request a line on stdin and answers on stdout. PEERDROP_CLI names the program.
+"""
 
 import asyncio
 import json
@@ -175,6 +180,8 @@ async def run(program):
 
 
 if __name__ == "__main__":
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        sys.exit(print(__doc__))
     root = Path(__file__).resolve().parents[2]
     default = (
         Path(os.getenv("CARGO_TARGET_DIR", root / "target"))

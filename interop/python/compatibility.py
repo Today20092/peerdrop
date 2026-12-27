@@ -232,6 +232,8 @@ def make(out=OUT, browser=False, *, full=False):
 
 
 if __name__ == "__main__":
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        sys.exit(print(__doc__))
     args = sys.argv[1:]
     if len(args) >= 2 and args[0] == "--out" and args[2:] in ([], ["--browser"], ["--browser-full"]):
         make(Path(args[1]).resolve(), browser=bool(args[2:]), full="--browser-full" in args[2:])
