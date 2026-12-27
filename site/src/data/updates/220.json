@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Nearby search stays quick on busy networks",
+      "detail": "A network full of device names no longer slows down the search for the device you want.",
+      "href": "/docs/commands"
+    }
+  ]
+}
