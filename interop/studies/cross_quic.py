@@ -15,6 +15,11 @@ import ssl
 import subprocess
 from time import perf_counter
 
+from lab import certificate, check_lab, child, show_help
+
+if __name__ == "__main__":
+    show_help(__doc__)
+
 import aioquic
 from aioquic.asyncio import QuicConnectionProtocol, connect
 from aioquic.quic.configuration import QuicConfiguration
@@ -27,7 +32,6 @@ from peerdrop_py.v2 import frames, hello, messages
 from peerdrop_py.v2.data import Header, read_header
 
 from direct import compile_probe, vectors
-from lab import certificate, check_lab, child
 
 FORWARD = bytes(range(256)) * 32
 BACK = bytes(reversed(range(256))) * 16 + b"!"

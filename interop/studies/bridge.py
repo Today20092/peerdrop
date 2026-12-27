@@ -15,8 +15,12 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from lab import certificate, check_lab, context, show_help
+
+if __name__ == "__main__":
+    show_help(__doc__, "localsend LOCALSEND_CLI PEERDROP")
+
 from handoff import trial
-from lab import certificate, check_lab, context
 
 
 def local_send():

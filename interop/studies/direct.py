@@ -17,11 +17,14 @@ import threading
 import subprocess
 from time import perf_counter
 
+from lab import certificate, check_lab, child, context, show_help
+
+if __name__ == "__main__":
+    show_help(__doc__)
+
 from blake3 import blake3
 from peerdrop_py.v2 import frames, hello, messages
 from peerdrop_py.v2.data import Header
-
-from lab import certificate, check_lab, child, context
 
 
 def vectors(transfer="t", data=bytes(range(256)) * 32, *, persistent=False):

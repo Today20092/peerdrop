@@ -15,6 +15,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+if __name__ == "__main__" and sys.argv[1:] in (["-h"], ["--help"]):
+    print(__doc__)
+    sys.exit(0)
+
 from live import digests
 from pair_matrix import Receiver, to_python
 from sidecar_cli import OPERATIONS, operate
@@ -183,9 +187,6 @@ async def run(program):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["-h"], ["--help"]):
-        print(__doc__)
-        sys.exit(0)
     root = Path(__file__).resolve().parents[2]
     default = (
         Path(os.getenv("CARGO_TARGET_DIR", root / "target"))

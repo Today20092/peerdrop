@@ -14,8 +14,14 @@ import io
 import json
 from pathlib import Path
 from statistics import median
+import sys
 from time import perf_counter_ns
 import tracemalloc
+
+if __name__ == "__main__" and {"-h", "--help"} & set(sys.argv[1:]):
+    print(__doc__)
+    print("    uv run --frozen --project interop/python python interop/python/bench_preview.py")
+    sys.exit(0)
 
 from peerdrop_py.v2 import frames, hello, messages, preview
 

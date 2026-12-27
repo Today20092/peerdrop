@@ -195,7 +195,7 @@ def node_package(room, version):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pair", action="store_true", help="also install and exercise the Python wheel")
     parser.add_argument(
         "--node", type=pathlib.Path, metavar="CLI", help="also run Node and Bun through this executable"
@@ -266,6 +266,4 @@ def main():
 
 
 if __name__ == "__main__":
-    if {"-h", "--help"} & set(sys.argv[1:]):
-        sys.exit(print(__doc__))
     main()

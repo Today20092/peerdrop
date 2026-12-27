@@ -14,10 +14,13 @@ import base64
 from pathlib import Path
 from subprocess import DEVNULL, PIPE
 
+from lab import check_lab, child, show_help
+
+if __name__ == "__main__":
+    show_help(__doc__, "SENDME")
+
 from blake3 import blake3
 from iroh import iroh_ffi as iroh
-
-from lab import check_lab, child
 
 ALPN = b"/iroh-bytes/4"
 V4 = "127.0.0.1:31415"

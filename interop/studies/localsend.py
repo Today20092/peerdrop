@@ -19,11 +19,15 @@ from pathlib import Path
 import secrets
 import select
 from subprocess import DEVNULL
-import termios
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from lab import certificate, check_lab, child, context
+from lab import certificate, check_lab, child, context, show_help
+
+if __name__ == "__main__":
+    show_help(__doc__, "LOCALSEND_CLI")
+
+import termios
 
 HOST, PORT = "127.0.0.1", 53317
 PREFIX = "/api/localsend/v2/"
