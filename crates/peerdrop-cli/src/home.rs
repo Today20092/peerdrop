@@ -271,10 +271,14 @@ impl Home {
     }
 
     pub fn find(&self, id: &str) -> Result<Record> {
-        self.load(id)?.ok_or_else(|| {
-            let none = format!("no transfer has the id {id}");
-            Reply::fail(Exit::Failed, "not_found", none).next("peerdrop list")
-        })
+        self.load(id)?.ok_or_else(|| self.no_transfer(id))
+    }
+
+    /// Nothing here has the id of a transfer that was given.
+    pub fn no_transfer(&self, id: &str) -> Reply {
+        let known = self.records().unwrap_or_default().into_iter().map(|r| r.id);
+        Reply::not_found(format!("no transfer here has the id {id}"), id, known)
+            .next("peerdrop list")
     }
 
     /// Every transfer started here, newest first.

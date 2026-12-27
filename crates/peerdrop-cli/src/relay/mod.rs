@@ -59,6 +59,8 @@ pub enum RelayCommand {
     /// Say whether a relay can be reached from outside, and if not, why.
     /// Without a URL: this machine's relay, asked of another relay. With one:
     /// that relay, from here
+    ///
+    /// Example: peerdrop relay check https://relay.example.org/
     Check {
         /// The relay to reach from here, such as https://relay.example.org/
         url: Option<String>,
@@ -68,14 +70,22 @@ pub enum RelayCommand {
     },
     /// Show the limits, what the relay carried in this period, and how many
     /// devices are connected: numbers and fixed words only
+    ///
+    /// Example: peerdrop relay status
     Status,
     /// Run the relay in the background, now and after every start, with the
     /// settings that `relay run --save` kept
+    ///
+    /// Example: peerdrop relay install
     Install,
     /// Stop the background relay and take it out of the start
+    ///
+    /// Example: peerdrop relay uninstall
     Uninstall,
     /// Stop the relay that runs in this home. One that `relay install` keeps
     /// running starts again with the machine: `relay uninstall` ends that
+    ///
+    /// Example: peerdrop relay stop
     Stop,
 }
 
@@ -370,8 +380,7 @@ impl Files {
 
     fn seed(&self, settings: &Settings) -> Result<Seed> {
         let text = match &settings.seed {
-            Some(file) => std::fs::read(file)
-                .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", file.display())))?,
+            Some(file) => std::fs::read(file).map_err(|e| crate::reply::unreadable(file, &e))?,
             None => BUILT_IN_SEED.into(),
         };
         Seed::parse(&text).map_err(|_| usage("the seed file is not a seed of x-relay-list"))
@@ -776,7 +785,7 @@ async fn check(home: &Home, url: Option<String>, via: Option<String>) -> Result<
     let Some(settings) = files.settings()? else {
         let message = "this home has no saved relay; start one with `relay run --save`";
         let reply = Reply::fail(Exit::Failed, "relay_not_set_up", message);
-        return Err(reply.next("peerdrop relay run --name relay.example.org --save"));
+        return Err(reply.next_with("peerdrop relay run --name NAME --save", &["NAME"]));
     };
     let reach = reach(&settings)?;
     let note = files
@@ -886,7 +895,7 @@ pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
                 let message = "save the relay's settings first, with `relay run --save`: the \
                                background relay starts without options";
                 let reply = Reply::fail(Exit::Failed, "relay_not_set_up", message);
-                return Err(reply.next("peerdrop relay run --name relay.example.org --save"));
+                return Err(reply.next_with("peerdrop relay run --name NAME --save", &["NAME"]));
             };
             reach(&settings)?;
             // The background relay takes the place of one started by hand.

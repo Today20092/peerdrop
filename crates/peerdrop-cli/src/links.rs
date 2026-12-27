@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use peerdrop::link::{BadLink, Link};
 use peerdrop::v2::{self, Code};
 
-use crate::reply::{Exit, Reply, Result};
+use crate::reply::{Exit, Reply, Result, unreadable};
 use crate::transfer::Protocol;
 
 /// Reads a spoken code: from a file, or from stdin (`-`).
@@ -62,9 +62,7 @@ pub fn read_link(from: &str) -> Result<(Link, Option<Protocol>)> {
     let source: Box<dyn Read> = if from == "-" {
         Box::new(io::stdin())
     } else {
-        Box::new(
-            File::open(from).map_err(|e| Reply::fail(Exit::Usage, "io", format!("{from}: {e}")))?,
-        )
+        Box::new(File::open(from).map_err(|e| unreadable(from.as_ref(), &e))?)
     };
     // No link is longer; a wrong file may be.
     source.take(64 << 10).read_to_string(&mut text)?;

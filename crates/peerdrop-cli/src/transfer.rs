@@ -66,7 +66,10 @@ impl From<Protocol> for u8 {
 /// `--protocol`, read as its number.
 pub fn protocol() -> impl clap::builder::TypedValueParser<Value = Protocol> {
     use clap::builder::TypedValueParser;
-    clap::value_parser!(u8).range(1..=2).map(Protocol::from)
+    clap::builder::PossibleValuesParser::new(["1", "2"]).map(|number| match &*number {
+        "1" => Protocol::V1,
+        _ => Protocol::V2,
+    })
 }
 
 /// How long and how often to try. The same for every transfer.
@@ -130,7 +133,7 @@ pub struct SendArgs {
     pub stdin: Option<String>,
     /// Your own id for this transfer. The same id again goes on with it and
     /// never makes a second copy
-    #[arg(long)]
+    #[arg(long, value_parser = crate::id)]
     pub id: Option<String>,
     #[command(flatten)]
     pub network: Network,
@@ -168,7 +171,7 @@ pub struct FetchArgs {
     pub replace: bool,
     /// Your own id for this transfer. The same id again goes on with it and
     /// never makes a second copy
-    #[arg(long)]
+    #[arg(long, value_parser = crate::id)]
     pub id: Option<String>,
     #[command(flatten)]
     pub network: Network,
@@ -258,7 +261,8 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
             && earlier.text == record.text
             && parse_link(&earlier.link, earlier.protocol).is_ok_and(|l| l.peer == link.peer);
         if !same || stdin.is_some() || code.is_some() {
-            return Err(in_use(&record.id));
+            let once = earlier.once || stdin.is_some() || code.is_some();
+            return Err(in_use(&record, &earlier, once));
         }
         // The link may be a newer one: only the peer has to be the same.
         let newer = (record.link, record.network.compress, record.ranges);
@@ -281,8 +285,10 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
     home.save(&record)?;
     let mut reply = run_send(home, record, Some(items), code, false, &args.trying, seen).await?;
     if !skipped.is_empty() {
+        let count = skipped.len();
         let skipped: Vec<_> = skipped.iter().map(ToString::to_string).collect();
-        reply = reply.with("left_out", skipped);
+        reply = reply.cut("left_out", skipped, SAVED);
+        reply = reply.warn("left_out", json!({ "count": count }));
     }
     Ok(reply)
 }
@@ -381,7 +387,7 @@ pub async fn fetch(home: &Home, mut args: FetchArgs) -> Result<Reply> {
             && earlier.protocol == protocol
             && parse_link(&earlier.link, protocol).is_ok_and(|l| l.peer == link.peer);
         if !same {
-            return Err(in_use(&record.id));
+            return Err(in_use(&record, &earlier, false));
         }
         let newer = (
             record.link,
@@ -476,14 +482,14 @@ pub async fn check(home: &Home, id: &str) -> Result<Reply> {
                 record.skipped = 0;
                 home.save(&record)?;
                 home.take_word("sent", id)?;
-                return Ok(reply(Exit::Ok, "arrived").with("items", reply::items(&all)));
+                return Ok(reply(Exit::Ok, "arrived").with_items(&all));
             }
             let exit = if unknown {
                 Exit::Unconfirmed
             } else {
                 Exit::Partial
             };
-            let partial = reply(exit, "partial").with("items", reply::items(&all));
+            let partial = reply(exit, "partial").with_items(&all);
             let skipped = all
                 .iter()
                 .filter(|(_, status, _)| *status == "skipped")
@@ -530,7 +536,8 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
     let reply = |stopped: bool| Reply::ok(json!({ "id": id, "cancelled": stopped }));
     let known = home.load(id)?.is_some();
     if known && home.claim(id).is_ok() {
-        return Ok(reply(false).with("message", "it was not running"));
+        let reply = reply(false).with("message", "it was not running");
+        return Ok(reply.warn("not_running", json!({})));
     }
     home.say("cancel", id)?;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -539,8 +546,7 @@ pub async fn cancel(home: &Home, id: &str) -> Result<Reply> {
         return Ok(reply(true));
     }
     home.take_word("cancel", id)?;
-    let none = format!("no running transfer has the id {id}");
-    Err(Reply::fail(Exit::Failed, "not_found", none).next("peerdrop list"))
+    Err(home.no_transfer(id))
 }
 
 /// Pauses a transfer of this program, or pauses or cancels `items` of it, in
@@ -561,7 +567,8 @@ pub async fn stop(
     let (known, whole) = (recovery.is_some(), wish.items.is_empty());
     if known && home.claim(id).is_ok() {
         let reply = Reply::ok(json!({ "id": id, done: false }));
-        return Ok(reply.with("message", "it was not running"));
+        let reply = reply.with("message", "it was not running");
+        return Ok(reply.warn("not_running", json!({})));
     }
     // Another command's wish may not be heard yet.
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -575,8 +582,7 @@ pub async fn stop(
     });
     let Some(said) = said.await else {
         home.take_word("stop", id)?;
-        let none = format!("no running transfer has the id {id}");
-        return Err(Reply::fail(Exit::Failed, "not_found", none).next("peerdrop list"));
+        return Err(home.no_transfer(id));
     };
     let said = said?;
     if said.cannot {
@@ -587,7 +593,13 @@ pub async fn stop(
     if !said.unknown.is_empty() {
         let message = "no item of this transfer has that path, so nothing was stopped";
         let reply = Reply::fail(Exit::Failed, "not_found", message);
-        return Err(reply.with("id", id).with("unknown", said.unknown));
+        let known = home.load(id)?.map(|r| r.files).unwrap_or_default();
+        let near = reply::closest(&said.unknown[0], known.into_iter().map(|f| f.path));
+        let reply = reply.with("id", id).with("unknown", said.unknown);
+        return Err(match near {
+            Some(near) => reply.with("closest", near),
+            None => reply,
+        });
     }
     let reply = Reply::ok(json!({ "id": id, done: true }));
     if !whole {
@@ -666,7 +678,11 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
     let mut reply = Reply::ok(json!({ "transfers": transfers }));
     if all.len() > limit {
         let more = format!("peerdrop list --limit {}", all.len());
-        reply = reply.with("more", all.len() - limit).next(more);
+        let left = all.len() - limit;
+        reply = reply
+            .with("more", left)
+            .dropped("transfers", left)
+            .next(more);
     }
     Ok(reply)
 }
@@ -721,7 +737,7 @@ pub async fn discover(home: &Home, time: Duration) -> Result<Reply> {
     // A peer that never answered may keep its connection open until QUIC
     // gives up on it, after 30 s. This process ends anyway.
     let _ = tokio::time::timeout(Duration::from_secs(3), node.close()).await;
-    Ok(Reply::ok(json!({ "peers": peers })))
+    Ok(Reply::ok(json!({ "peers": peers })).untrusted(&["peers[].claims"]))
 }
 
 /// This side's connection for one transfer: its own identity, so that two
@@ -953,17 +969,20 @@ async fn run_send(
     }
     // Whatever went wrong last, these may have arrived before it.
     let names = record.files.iter().filter(|f| doubt.contains(&f.id));
-    let names: Vec<_> = names.take(50).map(|f| f.path.clone()).collect();
+    let names: Vec<_> = names.map(|f| f.path.clone()).collect();
     let message = "the bytes were sent, but the receiver did not say that it saved them";
     let mut reply = Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
         .with("unconfirmed_items", doubt.len())
-        .with("unconfirmed", names);
+        .cut("unconfirmed", names, SAVED);
     if let Some(reason) = last.reason().filter(|r| *r != "unconfirmed") {
         reply = reply.with("last_problem", reason);
     }
     // The receiver can have said how the others ended (v2 §6.5).
     if let Some(items) = last.get("items") {
-        reply = reply.with("items", items.clone());
+        let left = items["not_listed"].as_u64().unwrap_or(0) as usize;
+        reply = reply
+            .with("items", items.clone())
+            .dropped("items.not_arrived", left);
     }
     finish(home, &mut record, reply, &peer.trace)
 }
@@ -1118,6 +1137,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     let mut peer = Peer::start(&record).await?;
     peer.trace = trace;
     let peer = peer;
+    let mut odd = Odd::default();
     let work = async |late: &AtomicBool| {
         let stopped = || canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
         let broken: fn(&ReceiveReport) -> Option<&Error> = |report| match report.arrived() {
@@ -1171,6 +1191,9 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
             if let Some((id, delivery)) = &*lock(&offered) {
                 record.delivery = Some(id.clone());
                 record.add_saved(saved(delivery));
+                if let Ok(report) = &got {
+                    odd.note(delivery, report);
+                }
             }
             Ok(got)
         })
@@ -1187,13 +1210,14 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     reply = resumed(reply, &peer.kept);
     if let Some((_, delivery)) = &*lock(&offered) {
         record.add_saved(saved(delivery));
-        if delivery.unmarked() {
-            reply = reply.with("unmarked", true);
-        }
+        reply = odd.tell(reply, delivery.unmarked());
     }
     // Nobody is asked where to if everything is there already.
     if !record.saved.is_empty() {
-        reply = reply.with("saved", record.saved.clone());
+        // All that came in any attempt, where the list holds the first ones.
+        let count = reply.get("items").map(|items| &items["counts"]["saved"]);
+        let count = count.and_then(serde_json::Value::as_u64).unwrap_or(0);
+        reply = told(reply, record.saved.clone(), count as usize);
     }
     finish(
         home,
@@ -1354,7 +1378,6 @@ pub fn sent_reply(report: SendReport) -> Reply {
             (name(sent), status, why)
         })
         .collect();
-    let items = reply::items(&all);
     let unconfirmed = report.items.iter().any(|i| i.end == SendEnd::Unconfirmed);
     let reply = if report.arrived() {
         Reply::ok(json!({ "state": "arrived" }))
@@ -1368,7 +1391,7 @@ pub fn sent_reply(report: SendReport) -> Reply {
     } else {
         Reply::incomplete(&all)
     };
-    with_path(reply.with("items", items), report.path.as_ref())
+    with_path(reply.with_items(&all), report.path.as_ref())
 }
 
 /// Says which way it went at last: straight to an address, or over a relay.
@@ -1402,10 +1425,73 @@ pub fn received_reply(report: &ReceiveReport) -> Reply {
     } else {
         Reply::incomplete(&all)
     };
-    with_path(
-        reply.with("items", reply::items(&all)),
-        report.path.as_ref(),
-    )
+    let reply = reply.with_items(&all);
+    let reply = match reply.get("items") {
+        Some(items) if items["not_arrived"].is_array() => {
+            reply.untrusted(&["items.not_arrived[].path"])
+        }
+        _ => reply,
+    };
+    with_path(reply, report.path.as_ref())
+}
+
+/// `saved` in a reply, where `count` files are saved.
+pub fn told(reply: Reply, saved: Vec<String>, count: usize) -> Reply {
+    let left = match saved.len() {
+        SAVED => count.saturating_sub(SAVED),
+        _ => 0,
+    };
+    reply
+        .with("saved", saved)
+        .dropped("saved", left)
+        .untrusted(&["saved"])
+}
+
+/// What a person would not expect of the files that were saved.
+#[derive(Default)]
+pub struct Odd {
+    renamed: Vec<serde_json::Value>,
+    replaced: Vec<String>,
+}
+
+impl Odd {
+    /// Takes in what one attempt saved.
+    pub fn note(&mut self, delivery: &FolderDelivery, report: &ReceiveReport) {
+        let saved = delivery.saved();
+        for item in &report.items {
+            let (Some(asked), Some(at)) = (&item.path, saved.get(&item.result.id)) else {
+                continue;
+            };
+            if !at.ends_with(asked) {
+                let line = json!({ "asked": asked, "saved": plain(at) });
+                self.renamed.push(line);
+            }
+        }
+        let replaced = delivery.replaced();
+        self.replaced.extend(replaced.iter().map(|at| plain(at)));
+    }
+
+    pub fn tell(self, mut reply: Reply, unmarked: bool) -> Reply {
+        let mut warn = |reason: &str, mut files: Vec<serde_json::Value>| {
+            let count = files.len();
+            files.truncate(SAVED);
+            let more = json!({ "count": count, "files": files });
+            reply = std::mem::replace(&mut reply, Reply::ok(json!({})))
+                .warn(reason, more)
+                .untrusted(&["warnings[].files"]);
+        };
+        if !self.renamed.is_empty() {
+            warn("renamed", self.renamed);
+        }
+        if !self.replaced.is_empty() {
+            let files = self.replaced.into_iter().map(Into::into);
+            warn("replaced", files.collect());
+        }
+        if unmarked {
+            reply = reply.with("unmarked", true).warn("unmarked", json!({}));
+        }
+        reply
+    }
 }
 
 /// How many paths of saved files are told.
@@ -1462,6 +1548,11 @@ fn collect(record: &Record) -> Result<(Vec<Outgoing>, Vec<LeftOut>)> {
     let mut items = Vec::new();
     let mut skipped = Vec::new();
     if !record.paths.is_empty() {
+        for path in &record.paths {
+            if let Err(error) = std::fs::symlink_metadata(path) {
+                return Err(reply::unreadable(path, &error).with("reason", "nothing_to_send"));
+            }
+        }
         let found = match record.protocol {
             Protocol::V2 => v2::from_paths(&record.paths),
             Protocol::V1 => from_paths(&record.paths),
@@ -1483,9 +1574,35 @@ fn nothing(error: std::io::Error) -> Reply {
     Reply::fail(Exit::Usage, "nothing_to_send", error.to_string())
 }
 
-fn in_use(id: &str) -> Reply {
+/// `wanted` has the id of `earlier`, which is another transfer. `once`: one of
+/// them came from stdin or went by a code, so it cannot be repeated.
+fn in_use(wanted: &Record, earlier: &Record, once: bool) -> Reply {
+    let peer = |r: &Record| parse_link(&r.link, r.protocol).map(|l| l.peer).ok();
+    let id = &wanted.id;
+    let other = [
+        ("kind", wanted.kind != earlier.kind),
+        ("paths", wanted.paths != earlier.paths),
+        ("text", wanted.text != earlier.text),
+        ("into", wanted.into != earlier.into),
+        ("peer", peer(wanted) != peer(earlier)),
+        ("protocol", wanted.protocol != earlier.protocol),
+        (
+            "route",
+            !wanted.network.accepts_saved_route(&earlier.network),
+        ),
+        ("works_once", once),
+    ];
+    let differs: Vec<_> = other
+        .iter()
+        .filter(|(_, is)| *is)
+        .map(|(what, _)| *what)
+        .collect();
     let message = format!("{id} belongs to a transfer with other content, peer, folder or route");
-    Reply::fail(Exit::Conflict, "id_in_use", message).next("peerdrop list")
+    Reply::fail(Exit::Conflict, "id_in_use", message)
+        .with("id", id.as_str())
+        .with("differs", differs)
+        .next(Recovery::Check.suggestion(id))
+        .next("peerdrop list")
 }
 
 fn stamps(items: &[Outgoing]) -> Vec<Stamp> {
@@ -1509,10 +1626,27 @@ fn check_sources(record: &Record, items: &[Outgoing]) -> Result<()> {
     if items.len() == record.files.len() && record.files.iter().zip(items).all(same) {
         return Ok(());
     }
-    let changed = "a file changed, came or went since the first attempt; send it as a new transfer";
-    Err(Reply::fail(Exit::Conflict, "source_changed", changed)
+    let before: HashMap<_, _> = record.files.iter().map(|f| (&f.path, f)).collect();
+    let now = stamps(items);
+    let mut changed: Vec<_> = (now.iter())
+        .filter(|f| {
+            let same = |b: &&Stamp| (b.size, b.modified_ms) == (f.size, f.modified_ms);
+            before.get(&f.path).filter(|b| same(b)).is_none()
+        })
+        .map(|f| f.path.clone())
+        .collect();
+    let now: HashSet<_> = now.iter().map(|f| &f.path).collect();
+    let gone = record.files.iter().filter(|f| !now.contains(&f.path));
+    changed.extend(gone.map(|f| f.path.clone()));
+    let message = "a file changed, came or went since the first attempt; send it as a new transfer";
+    Err(Reply::fail(Exit::Conflict, "source_changed", message)
         .with("id", record.id.as_str())
-        .next("peerdrop send PATHS --to LINK_FILE"))
+        .cut("changed", changed, SAVED)
+        .next(Recovery::Check.suggestion(&record.id))
+        .next_with(
+            "peerdrop send PATHS --to LINK_FILE",
+            &["PATHS", "LINK_FILE"],
+        ))
 }
 
 fn absolute(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {

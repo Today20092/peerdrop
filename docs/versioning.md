@@ -71,7 +71,7 @@ A script can rely on these:
 - every `reason`, and every exit code
 - what any of these mean
 
-`peerdrop describe` prints the commands, options, reasons and exit codes as JSON.
+`peerdrop describe` prints the commands, options, fields, reasons and exit codes as JSON. `crates/peerdrop-cli/tests/interface.json` records these names, and a test fails when one changes. After an addition, run that test with `UPDATE_INTERFACE=1` and read the diff. [ADR 0002](adr/0002-command-output-for-agents.md) says why the output looks as it does.
 
 Before `1.0.0`, a change that removes or renames one of these raises the middle number, and the notes of the release say what to do. From `1.0.0`, it raises the first number.
 
