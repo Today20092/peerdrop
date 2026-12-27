@@ -195,7 +195,8 @@ pub fn socket_v4(interface_addr: Option<Ipv4Addr>) -> Result<UdpSocket, SocketEr
     }
 
     socket
-        .set_multicast_ttl_v4(16)
+        // Changed by PeerDrop: peers nearby are on this network: no router passes it on.
+        .set_multicast_ttl_v4(1)
         .map_err(|source| SocketError::MulticastTtl {
             domain: IP::Ipv4,
             source,
