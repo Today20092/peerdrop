@@ -56,12 +56,20 @@ implementations or a promoted kit extension.
 ```sh
 uv run --frozen --project interop/python pytest -q interop/python/tests/test_text_intent.py interop/python/tests/test_v2_preview.py -W error
 PYTHONPATH=interop/python uv run --frozen --project interop/python python interop/python/tests/test_text_intent.py | node interop/studies/intent.mjs
-uv run --frozen --project interop/python python interop/python/kit.py --role full-peer --only 'experiment.preview.*' -- python interop/python/adapters/python_peer.py
+uv run --frozen --project interop/python python interop/python/kit.py --role full-peer --jobs 1 --only 'experiment.preview.*' -- python interop/python/adapters/python_peer.py
+uv run --frozen --project interop/python python interop/python/kit.py --role full-peer --jobs 1 --only 'experiment.preview.*' -- python interop/python/adapters/peerdrop_cli.py "$CLI" "$VECTORS"
 ```
 
 All 12 capability combinations and 31 decisions passed, including malformed hints, non-UTF-8,
-size boundaries, wrong gestures and a missing save. The existing Python adapter passed all
-39 picture checks. The session tests cover a token refusal, an unnegotiated fetch, successful
+size boundaries, wrong gestures and a missing save. Both adapters passed all 39 picture
+checks on contract `bf3eaaf441d26b04`. Each report covers only that subset. For Rust,
+set `CLI` to the command and `VECTORS` to its [vector helper](../../../crates/peerdrop-cli/examples/kit_vectors.rs).
+The helper handles the picture checks. The command supplies its version. This run used
+the [existing Linux CLI](../routerless-handoff.md#what-the-lab-proved) and a local helper
+with SHA-256 `e4ae5411500563dc04f571b97fd8e10268e451f2c84c38fd198f2c88002aabd6`.
+Their source revisions are unknown. Repeat with a pinned build before release.
+
+The Python session tests cover a token refusal, an unnegotiated fetch, successful
 selection, an interrupted answer and a push requesting a preview. [#199](https://github.com/Today20092/peerdrop/pull/199)
 separately exercises timeout and cancellation during a slow read.
 
