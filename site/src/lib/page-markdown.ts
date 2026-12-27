@@ -41,6 +41,19 @@ import {
   throughput,
   type Row,
 } from "../data/facts"
+import {
+  bridgeSources,
+  bridgeSteps,
+  bridges,
+  intro,
+  layers,
+  run,
+  speakers,
+  steps,
+  survey,
+  surveyCount,
+  testReferences,
+} from "../data/how-it-works"
 import { install, repo, site, usePrompt } from "../data/site"
 import { asOf, blockers, groups } from "../data/status"
 import { longDate, updates } from "../data/updates"
@@ -204,7 +217,7 @@ ${headline.map((m) => `- ${m.value}${m.unit ? ` ${m.unit}` : ""} ${m.label}. ${m
 
 ## More
 
-- [Why PeerDrop](/why.md), [Compare with other projects](/compare.md), [Features](/features.md), [Performance](/performance.md), [Security](/security.md), [For agents](/agents.md), [Status](/status.md)
+- [How it works](/how-it-works.md), [Why PeerDrop](/why.md), [Compare with other projects](/compare.md), [Features](/features.md), [Performance](/performance.md), [Security](/security.md), [For agents](/agents.md), [Status](/status.md)
 `,
 
   build: `# Build with PeerDrop
@@ -235,6 +248,53 @@ ${routes
 If you were given this prompt already, skip this section.
 
 ${fence("text", agentPrompt)}
+`,
+
+  "how-it-works": `# How PeerDrop works
+
+${intro}
+
+The phone sends the file. The laptop checks and saves it, then sends back a receipt.
+
+## Inside each app
+
+${layers.map((l) => `- **${l.name}.** ${l.job} ${l.now}${l.proposed ? ` Under study: ${l.proposed}` : ""}`).join("\n")}
+
+## Follow one real file
+
+\`${run.file}\`, ${run.bytes} bytes. ${run.note}
+
+${steps.map((s, i) => `${i + 1}. **${s.title}** (${s.side.toLowerCase()}${s.at === undefined ? "" : `, ${s.at} ms`}). ${s.body} [${s.code}](${run.source}/${s.code})`).join("\n")}
+
+## Which apps work together?
+
+Both apps need a shared PeerDrop version and a compatible connection. [Compatibility reports](/docs/compatibility.md)
+
+${speakers.map((s) => `- [${s.name}](${twin(s.href)}): ${s.how}.`).join("\n")}
+
+The [bridge proposal](${bridgeSources.issue}) requires an explicit choice. An external acknowledgement cannot count as a PeerDrop saved receipt. [Bridge evidence](${bridgeSources.evidence})
+
+| App | Protocol | ${bridgeSteps.join(" | ")} |
+| --- | --- |${" --- |".repeat(bridgeSteps.length)}
+${bridges.map((b) => `| [${b.name} ${b.version}](${b.href}) | ${b.protocol} | ${bridgeSteps.map((_, i) => (i < b.done ? "yes" : "no")).join(" | ")} |`).join("\n")}
+
+A separate [offline browser proposal](${bridgeSources.offline}) considers local HTTP transfers with reduced protections.
+
+## The ${surveyCount} projects and standards we studied
+
+The [original survey](${bridgeSources.survey}) includes the two bridge proposals. Inclusion does not imply compatibility.
+
+${survey.map((g) => `- **${g.family}**: ${g.names.join(", ")}. ${g.question}`).join("\n")}
+
+AirDrop and Quick Share appear in [nearby sharing research](${bridgeSources.nearby}). Neither has a proposed bridge.
+
+### Other protocols and tools behind the tests
+
+${testReferences.map((r) => `- **${r.topic}**: ${r.names}.`).join("\n")}
+
+## Why Rust and Python?
+
+The [specification](/docs/spec.md) is the rulebook. Rust powers the command. The Python peer was written from the specification alone, as a second opinion. When the two disagree, we check the code and the wording. The [verification kit](/docs/verification-kit.md) runs the same checks on both.
 `,
 
   why: `# Why PeerDrop

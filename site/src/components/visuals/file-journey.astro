@@ -1,0 +1,92 @@
+---
+import { Check } from "lucide-react"
+
+import { run, steps } from "@/data/how-it-works"
+
+const milestones = steps.filter((step) => step.milestone)
+---
+
+<figure class="grid items-center gap-6 border-y py-6 @min-[60rem]:grid-cols-[16rem_1fr] @min-[60rem]:gap-x-12">
+  <div class="flex flex-wrap items-center gap-4">
+    <img
+      src="/brand/symbol.png"
+      alt=""
+      width="56"
+      height="56"
+      class="size-14 rounded-lg border bg-card object-contain p-1.5"
+    />
+    <p class="flex flex-col">
+      <span class="font-mono font-semibold">{run.file}</span>
+      <span class="text-sm text-muted-foreground">
+        {run.bytes.toLocaleString("en-US")} bytes
+      </span>
+    </p>
+  </div>
+  <ol class="grid gap-y-4 @min-[36rem]:grid-cols-4">
+    {milestones.map((step, index) => (
+      <li class="relative grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-2 text-base font-medium @max-[16rem]:grid-cols-[2rem_minmax(0,1fr)] @max-[16rem]:gap-y-0 @min-[36rem]:grid-cols-1 @min-[36rem]:justify-items-center @min-[36rem]:text-center">
+        {index < milestones.length - 1 && (
+          <span
+            aria-hidden="true"
+            class="absolute top-4 left-4 h-[calc(100%+1rem)] w-0.5 bg-muted-foreground @min-[36rem]:left-1/2 @min-[36rem]:h-0.5 @min-[36rem]:w-full"
+          ></span>
+        )}
+        <span
+          aria-hidden="true"
+          class="relative grid size-8 place-items-center self-start bg-background"
+        >
+          {index === milestones.length - 1 ? (
+            <Check className="size-6 text-success" strokeWidth={3} />
+          ) : (
+            <span class="size-3 rounded-full border-2 border-primary bg-background"></span>
+          )}
+        </span>
+        <span
+          class:list={[
+            index === milestones.length - 1 && "font-semibold text-success",
+          ]}
+        >
+          {step.milestone}
+        </span>
+        <span class="font-mono text-sm text-muted-foreground @max-[16rem]:col-start-2">
+          {step.at} ms
+        </span>
+      </li>
+    ))}
+  </ol>
+  <figcaption class="text-sm leading-6 text-muted-foreground @min-[60rem]:col-span-2">
+    {run.note}
+  </figcaption>
+</figure>
+
+<details class="fold">
+  <summary>See all {steps.length} steps and the code behind them</summary>
+  <ol class="divide-y">
+    {steps.map((step, i) => (
+      <li class="grid grid-cols-[1.5rem_minmax(0,1fr)] items-baseline gap-x-3 gap-y-1 py-4 @min-[42rem]:grid-cols-[2rem_14rem_minmax(0,1fr)] @min-[60rem]:grid-cols-[2rem_14rem_minmax(0,1fr)_14rem]">
+        <span class="font-mono text-primary" aria-hidden="true">
+          {i + 1}
+        </span>
+        <div>
+          <h3 class="font-semibold">{step.title}</h3>
+          <p class="text-sm leading-6 text-muted-foreground">
+            {step.side}{" "}
+            {step.at !== undefined && (
+              <span class="font-mono">{step.at} ms</span>
+            )}
+          </p>
+        </div>
+        <p class="col-start-2 max-w-xl leading-7 @min-[42rem]:col-start-3">
+          {step.body}
+        </p>
+        <a
+          href={`${run.source}/${step.code}`}
+          class="source-link col-start-2 w-fit max-w-full break-all @min-[42rem]:col-start-3 @min-[60rem]:col-start-4"
+        >
+          {step.code.split("/").at(-1)?.replace("#L", " · ").replace("-L", "–")}{" "}
+          ↗
+        </a>
+      </li>
+    ))}
+  </ol>
+</details>

@@ -25,3 +25,6 @@ observations only. Run `uv run --frozen --project interop/python pytest -q inter
 A supported pin means the checker understands that observation. It gives no upstream pass.
 Keep unsupported versions, cancellation, mismatches and missing acknowledgements visible.
 Do not promote any external result to a PeerDrop `saved` receipt or merge it with [pair evidence](pairs.md).
+
+The website shows the progress of each bridge. When a step is finished, raise `done` in
+[how-it-works.ts](../../../site/src/data/how-it-works.ts) in the same pull request.

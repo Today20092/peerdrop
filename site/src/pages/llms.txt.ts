@@ -36,6 +36,7 @@ ${line("verification-kit")}
 ## About the project
 
 - [Overview](/index.md): what it does and does not do, how it works, quick start
+- [How it works](/how-it-works.md): the layers, one file step by step with its code, and which apps it reaches
 - [Compare](/compare.md): LocalSend, Magic Wormhole, croc, DashBeam, PairDrop, iroh-blobs and Pear, with sources, and when to choose each
 - [Features](/features.md): guarantees, the baseline, seven capabilities and experiments
 - [Performance](/performance.md): measured numbers with their sources

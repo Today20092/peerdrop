@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-26",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Follow a file from one app to another",
+      "detail": "See when a real file finished sending and when the receiver confirmed it was saved. Check which apps use PeerDrop today and which connections are still proposals.",
+      "href": "/how-it-works"
+    }
+  ]
+}

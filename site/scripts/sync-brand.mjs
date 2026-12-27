@@ -17,6 +17,7 @@ const files = [
   "png/favicon.ico",
   "png/social.png",
   "png/avatar.png",
+  "png/symbol.png",
 ]
 
 await rm(out, { recursive: true, force: true })

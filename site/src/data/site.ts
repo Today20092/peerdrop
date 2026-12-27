@@ -28,8 +28,8 @@ export const usePrompt = `Read ${siteUrl}/llms.txt and take the line that fits m
 export type NavItem = { label: string; href: string }
 
 export const nav: NavItem[] = [
+  { label: "How it works", href: "/how-it-works" },
   { label: "Build", href: "/build" },
-  { label: "Why", href: "/why" },
   { label: "Features", href: "/features" },
   { label: "Performance", href: "/performance" },
   { label: "Agents", href: "/agents" },
@@ -42,6 +42,7 @@ export const footer: { title: string; links: NavItem[] }[] = [
   {
     title: "Project",
     links: [
+      { label: "How it works", href: "/how-it-works" },
       { label: "Why PeerDrop", href: "/why" },
       { label: "Features", href: "/features" },
       { label: "Performance", href: "/performance" },
