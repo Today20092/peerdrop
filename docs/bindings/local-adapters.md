@@ -21,7 +21,8 @@ process so even opening the picker runs no helper code.
 
 ## Try it with no network
 
-From a checkout using Python 3.12 or later, run the following on Linux or macOS.
+From a checkout using Python 3.12 or later, run the following. On Windows write
+`python` for `python3`.
 
 ```sh
 python3 -I interop/local/trials.py
@@ -93,7 +94,8 @@ supply a program, a package location, an approval or a launch command.
 
 An approved Python helper runs once. This example uses isolated Python, a temporary
 working directory, an empty inherited environment and
-[POSIX descriptor passing](https://docs.python.org/3/library/subprocess.html#subprocess.Popen).
+[descriptor passing](https://docs.python.org/3/library/subprocess.html#subprocess.Popen),
+or on Windows a [list of the handles to inherit](https://docs.python.org/3/library/subprocess.html#subprocess.STARTUPINFO.lpAttributeList).
 Check the package again at launch and execute the checked snapshot. Use no shell or
 command search. Close every unrelated handle.
 
@@ -108,6 +110,8 @@ command search. Close every unrelated handle.
    snapshot for upload, a separate write-only pipe for each fetched item. Never use
    descriptors 0, 1 or 2 for an item. A slot is a local integer in request order.
    Each item has a known length of 0 to 65,536 bytes. Close every stream on exit.
+   On Windows an item has `handle` in place of `fd`, a number that
+   `msvcrt.open_osfhandle` turns into a descriptor. `item_fd` in the two samples does both.
 4. Write one terminal line to stdout, close it and exit 0. Stderr is discarded.
    A timeout, nonzero exit, bad frame, contradictory result or missing reply
    leaves the job `unconfirmed`. The host never retries it automatically.
@@ -145,7 +149,10 @@ restore an earlier reviewed digest and obtain fresh consent. No native state or
 protocol upgrade is involved. Directory listing and certification under
 [#183](https://github.com/Today20092/peerdrop/issues/183) remain optional.
 
-Only Linux has a live result here. Windows needs its own handle binding. The sample
+Only Linux has a live result here. On Windows the simulated trials pass, and no real
+foreign program was tried. The host keeps a helper there in a
+[job](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects), and ends
+every program in it when the helper ends or is stopped. The sample
 does not run a desktop helper in a browser or mobile app. In those deployments a
 bundled adapter still needs an app update or a separately reviewed host integration.
 [Waft adoption](https://github.com/Today20092/waft/issues/843) waits for that review

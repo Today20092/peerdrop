@@ -2,18 +2,17 @@
 
 import importlib
 import json
-import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 from test_app_contract import API, validate
 
 LOCAL = Path(__file__).resolve().parents[2] / "local"
-posix = pytest.mark.skipif(os.name != "posix", reason="the sample uses POSIX descriptor passing")
 
 
 @pytest.fixture
@@ -34,13 +33,9 @@ def test_unmodified_editor_across_three_recordings(lab):
     assert {(r["from"], r["to"]) for r in report["native"] if r["case"] == "lose"} == {
         (first, second) for first in revisions for second in revisions
     }
-    if os.name == "posix":
-        assert [r["outcome"] for r in report["helpers"]] == ["acknowledged", "received"]
-    else:
-        assert report["helper_status"] == "unsupported"
+    assert [r["outcome"] for r in report["helpers"]] == ["acknowledged", "received"]
 
 
-@posix
 def test_the_guide_works_in_a_folder_of_its_own(lab, tmp_path):
     guide = (LOCAL.parents[1] / "docs/bindings/local-adapters.md").read_text("utf-8")
     manifest, program = (re.search(rf"```{kind}\n(.*?)```", guide, re.S) for kind in ("json", "python"))
@@ -48,7 +43,7 @@ def test_the_guide_works_in_a_folder_of_its_own(lab, tmp_path):
     script = (LOCAL / "upload.py").read_bytes()
     package = tmp_path / "fixture"
     package.mkdir()
-    (package / "manifest.json").write_text(manifest[1], "utf-8")
+    (package / "manifest.json").write_bytes(manifest[1].encode())
     (package / "helper.py").write_bytes(script)
     (tmp_path / "test_helper.py").write_text(program[1], "utf-8")
     shutil.copy(LOCAL / "adapter.py", tmp_path)
@@ -131,7 +126,6 @@ def test_read_only_recovery_preserves_unknown_state_and_never_repeats(lab, tmp_p
     assert snapshot() == before
 
 
-@posix
 @pytest.mark.parametrize(
     "change",
     [
@@ -154,7 +148,6 @@ def test_restrictions_are_enforced_before_launch(lab, tmp_path, change, monkeypa
     assert lab.adapter.transfer([pack], pack.pin, lab.policy(lab.UPLOAD), items, consent=False) == ("declined", ())
 
 
-@posix
 def test_editor_accepts_a_new_protocol_without_a_known_name(lab, tmp_path):
     info = dict(lab.UPLOAD, protocol="independent-fixture")
     report = lab.helper_trial(tmp_path / "package", lab.APP, info, (LOCAL / "upload.py").read_bytes())
@@ -162,7 +155,6 @@ def test_editor_accepts_a_new_protocol_without_a_known_name(lab, tmp_path):
     assert report["package_sha256"] != report["updated"] and report["removed"]
 
 
-@posix
 def test_listing_and_selecting_never_fetch_or_start_unapproved_code(lab, tmp_path, monkeypatch):
     pack = lab.install(tmp_path, dict(lab.UPLOAD, protocol="new-tool"), (LOCAL / "upload.py").read_bytes())
     monkeypatch.setattr(lab.adapter, "exchange", lambda *_: pytest.fail("helper started"))
@@ -174,7 +166,6 @@ def test_listing_and_selecting_never_fetch_or_start_unapproved_code(lab, tmp_pat
     assert lab.adapter.transfer([pack], pack.pin, lab.policy(lab.UPLOAD), [], consent=True) == ("unavailable", ())
 
 
-@posix
 @pytest.mark.parametrize(
     "reply",
     [
@@ -198,15 +189,19 @@ def test_unusable_reply_does_not_commit(lab, tmp_path, reply):
     assert result == ("unconfirmed", ())
 
 
-@posix
 @pytest.mark.parametrize("data", [b"", b"firs", b"wrong", b"first!", b"first"])
 def test_an_incomplete_or_invalid_collection_exposes_neither_item(lab, tmp_path, data):
     # Deliver the second item correctly except when testing its absence.
     program = f"""import json,os,sys
 req = json.load(sys.stdin)
-os.write(req['items'][0]['fd'], {data!r})
+if sys.platform == "win32":
+    import msvcrt
+    fds = [msvcrt.open_osfhandle(item['handle'], 0) for item in req['items']]
+else:
+    fds = [item['fd'] for item in req['items']]
+os.write(fds[0], {data!r})
 if {data != b"first"}:
-    os.write(req['items'][1]['fd'], bytes(range(256)) * 4)
+    os.write(fds[1], bytes(range(256)) * 4)
 print('{{"v":1,"state":"received"}}')
 """
     pack = lab.install(tmp_path, lab.FETCH, program.encode())
@@ -216,7 +211,6 @@ print('{{"v":1,"state":"received"}}')
     assert result == ("unconfirmed", ())
 
 
-@posix
 def test_upload_after_the_launcher_closed_standard_input(tmp_path):
     run = """import os, sys
 from pathlib import Path
@@ -233,7 +227,6 @@ if observed != ("acknowledged", ()):
     )
 
 
-@posix
 def test_an_expired_deadline_never_launches_the_helper(lab, tmp_path, monkeypatch):
     pack = lab.install(tmp_path, lab.UPLOAD, (LOCAL / "upload.py").read_bytes())
     monkeypatch.setattr(lab.adapter, "exchange", lambda *_: pytest.fail("helper started"))
@@ -241,7 +234,6 @@ def test_an_expired_deadline_never_launches_the_helper(lab, tmp_path, monkeypatc
     assert lab.adapter.transfer(*args, consent=True, timeout=0) == ("cancelled", ())
 
 
-@posix
 def test_cancellation_is_certain_only_before_dispatch(lab, tmp_path):
     program = b"import time\ntime.sleep(30)"
     pack = lab.install(tmp_path, lab.UPLOAD, program)
@@ -252,7 +244,21 @@ def test_cancellation_is_certain_only_before_dispatch(lab, tmp_path):
     assert lab.adapter.transfer(*args, consent=True, timeout=0.1) == ("unconfirmed", ())
 
 
-@posix
+@pytest.mark.parametrize("parent", ["stays", "has-gone"])
+def test_a_stopped_helper_takes_its_own_programs_with_it(lab, tmp_path, parent):
+    late, started = tmp_path / "late", tmp_path / "started"
+    child = f"import time; open({str(started)!r}, 'w').close(); time.sleep(2); open({str(late)!r}, 'w').close()"
+    if parent == "has-gone":
+        child = f"import subprocess, sys; subprocess.Popen([sys.executable, '-I', '-c', {child!r}])"
+    program = f"import subprocess, sys, time\nsubprocess.run([sys.executable, '-I', '-c', {child!r}])\ntime.sleep(9)\n"
+    pack = lab.install(tmp_path / "package", lab.UPLOAD, program.encode())
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer(*args, consent=True, stopped=started.exists, timeout=20) == ("unconfirmed", ())
+    assert started.exists()
+    time.sleep(2.5)
+    assert not late.exists()
+
+
 def test_cancel_while_waiting_for_exit_after_the_reply_pipe_closes(lab, tmp_path, monkeypatch):
     # Make the stop arrive in the last wait, independent of process scheduling.
     program = b"""import sys

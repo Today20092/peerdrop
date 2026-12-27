@@ -27,13 +27,13 @@ and the first compatibility studies.
    - **Fix** — Accept only the known state and reason combinations. Unknown obligations, recovery actions and outcomes stop with `unconfirmed`.
    - **If skipped** — An older integration could present a result it does not understand as a successful delivery.
 
-4. **A closed standard input could consume the upload handle.** [Host](../../interop/local/adapter.py#L118-L154)
+4. **A closed standard input could consume the upload handle.** [Host](https://github.com/Today20092/peerdrop/blob/13dbada2fd8f01f4e3ca1457e7cdf918f4625ccf/interop/local/adapter.py#L118-L154)
    - **What** — A launcher can release file descriptor 0 before the host opens an upload.
    - **Problem** — Starting the helper replaced that descriptor with the request pipe.
    - **Fix** — Move item handles above descriptors 0 through 2. Run the example with standard input closed.
    - **If skipped** — An otherwise valid helper reads the wrong stream and the transfer fails.
 
-5. **Cancellation had two gaps.** [Process exit](../../interop/local/adapter.py#L81-L119) and [dispatch](../../interop/local/adapter.py#L171-L199)
+5. **Cancellation had two gaps.** [Process exit](https://github.com/Today20092/peerdrop/blob/13dbada2fd8f01f4e3ca1457e7cdf918f4625ccf/interop/local/adapter.py#L81-L119) and [dispatch](https://github.com/Today20092/peerdrop/blob/13dbada2fd8f01f4e3ca1457e7cdf918f4625ccf/interop/local/adapter.py#L171-L199)
    - **What** — The host controls the time limit for each job.
    - **Problem** — A zero time limit could still launch a helper. A stop that arrived during the last wait returned `acknowledged` after the output pipe closed.
    - **Fix** — Check before launch. Bound each wait and check again at exit. The two regression cases return `cancelled` before launch and `unconfirmed` after dispatch.
