@@ -259,6 +259,7 @@ def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
         "policies": {
             "versions": "../../versioning.md",
             "extensions": "../../extensions.md",
+            "reservations": "../fixtures/experiments-v2.json",
             "review": "directory.md",
             "measurements": "../../benchmarks/perf.md",
             "trials": "../../benchmarks/trials.md",
@@ -330,6 +331,9 @@ def table(data):
         yield f"- [{row['name']} {row['release']}]({row['report']}) ({row['protocol']}, {row['evidence']})"
     yield ""
     yield "## Capabilities and experiments"
+    yield ""
+    yield f"Check the [reserved names]({data['policies']['reservations']}) before choosing an app name."
+    yield "That list also covers message types and fields."
     yield ""
     yield "| Name | Status | Scope |"
     yield "| --- | --- | --- |"

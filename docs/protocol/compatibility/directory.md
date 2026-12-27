@@ -28,7 +28,7 @@ this page. A result for a particular role or pair grants no general certificatio
 | `pairs` | [Linux](../../audits/2026-12-26-pair.json) and [Windows](../../audits/2026-12-26-pair-windows.json) file exchanges, then the six Windows cases with the [released](pairs/2026-12-27-v0.1.0-windows.json) and [development](pairs/2026-12-27-windows.json) commands. Version 1 omitted test dates and package versions, so these remain unknown. |
 | `bridges` | [Pinned external applications](bridges/targets.json), with named versions, directions, paths and protocols. Both remain [unmeasured](bridges.md). |
 | `capabilities` | Stable names and requirements from the [draft profiles](../conformance/profiles.json) plus [experiment status](../../extensions.md). A role's advertised names, a pair's negotiated names and evidence of behavior are different claims. |
-| `policies` | [Version and compatibility policy](../../versioning.md), [extension decisions](../../extensions.md), local review and the [current performance method](../../benchmarks/perf.md). The wider [measurement work](https://github.com/Today20092/peerdrop/issues/180) remains separate. |
+| `policies` | [Version and compatibility policy](../../versioning.md), [extension decisions](../../extensions.md), [reserved names](../fixtures/experiments-v2.json), local review and the [current performance method](../../benchmarks/perf.md). The wider [measurement work](https://github.com/Today20092/peerdrop/issues/180) remains separate. |
 
 Read `reported` for the original verdict and `assessment` for what the report establishes today.
 `sides` describes the named role's initiator and acceptor scope. The role platform comes from

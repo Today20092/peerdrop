@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current draft contract `bf3eaaf441d26b04acb02ffe02d359ac8e7130b061d10f04ef8190ef61f56fb9`. Each label covers one build and role or pair.
+Current draft contract `dd5a0b98c39d86b1e23030b9d3454c83685b619dcb73236c00d2a43d5fc32bb3`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -94,7 +94,7 @@ Matrix 1, Windows, iroh, loopback, durable. Tested unknown. Kit 1.1.0, contract 
 
 ### Windows · 83e2c5038bbb
 
-Report [83e2c5038bbb](pairs/2026-12-27-v0.1.0-windows.json) · `self-reported`
+Report [83e2c5038bbb](pairs/2026-12-27-v0.1.0-windows.json) · `historical`
 
 Matrix 2, Windows, iroh, loopback, durable. Tested 2026-12-27. Kit 1.1.0, contract bf3eaaf441d2.
 
@@ -126,7 +126,7 @@ Outside this run
 
 ### Windows · 4fc3512ff9d0
 
-Report [4fc3512ff9d0](pairs/2026-12-27-windows.json) · `self-reported`
+Report [4fc3512ff9d0](pairs/2026-12-27-windows.json) · `historical`
 
 Matrix 2, Windows, iroh, loopback, durable. Tested 2026-12-27. Kit 1.1.0, contract bf3eaaf441d2.
 
@@ -161,6 +161,9 @@ Outside this run
 - [sendme 0.37.3](bridges/targets.json) (iroh-blobs-0.103.1, unmeasured)
 
 ## Capabilities and experiments
+
+Check the [reserved names](../fixtures/experiments-v2.json) before choosing an app name.
+That list also covers message types and fields.
 
 | Name | Status | Scope |
 | --- | --- | --- |

@@ -46,6 +46,16 @@ def test_missing_reports_stay_visible(tmp_path):
     assert "\n".join(registry.table(registry.directory(tmp_path))).count("No readable report") == len(registry.ROLES)
 
 
+def test_experiments_use_active_reservations_and_exclude_message_names():
+    data = registry.directory()
+    path = data["policies"]["reservations"]
+    names = json.loads((OUT / path).read_text("utf-8"))
+    experiments = {r["name"] for r in data["capabilities"] if r["status"] == "experimental"}
+    assert experiments <= set(names["reserved"]) - set(names["retired"])
+    assert "x-preview_request" not in experiments
+    assert path in "\n".join(registry.table(data))
+
+
 def test_published_dashboard_matches_the_reports():
     data = registry.directory()
     page = "\n".join(registry.table(data)) + "\n"
