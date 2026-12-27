@@ -1,0 +1,45 @@
+name: Propose an extension
+description: A new x- experiment, or its promotion to a stable capability
+labels: [spec]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Never paste a link, a token, a spoken code, or a file from `~/.peerdrop`.
+        Read [how an extension becomes part of PeerDrop](https://github.com/Today20092/peerdrop/blob/main/docs/extensions.md) first. An experiment in your own app needs no permission and no issue.
+  - type: input
+    id: name
+    attributes:
+      label: Name
+      description: An `x-` name that is not in the `reserved` list of docs/protocol/fixtures/experiments-v2.json.
+      placeholder: x-example
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What people cannot do today
+      description: And why the capabilities that exist do not solve it.
+    validations:
+      required: true
+  - type: textarea
+    id: behaviour
+    attributes:
+      label: What it changes, and what happens without it
+      description: The messages or fields, the capabilities it depends on, and how a peer that does not list it goes on.
+    validations:
+      required: true
+  - type: textarea
+    id: safety
+    attributes:
+      label: Bad input, access and cryptography
+      description: What a peer must refuse, and whether this adds a way to get access or new cryptography. That needs an outside review.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Evidence so far
+      description: Measurements with the method and machine, implementations, test data and reviews. "None yet" is a fine answer for an experiment.
+    validations:
+      required: true

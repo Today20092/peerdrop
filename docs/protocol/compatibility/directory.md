@@ -10,7 +10,7 @@ role, feature, platform or assessment. Search matches whole records, including l
 
 ```sh
 uv run --frozen --project interop/python python interop/python/registry.py
-uv run --frozen --project interop/python python interop/python/registry.py --table > docs/protocol/compatibility/dashboard.md
+uv run --frozen --project interop/python python interop/python/registry.py --table --badges docs/protocol/compatibility/badges > docs/protocol/compatibility/dashboard.md
 uv run --frozen --project interop/python python interop/python/registry.py --search Windows --table
 uv run --frozen --project interop/python python interop/python/registry.py --pair candidate.json --search rust-to-python
 ```
@@ -20,10 +20,24 @@ Regenerate the dashboard when reports or the contract change. The registry test 
 it with the builder's output. Only checked-in reports without private review notes go into
 this page. A result for a particular role or pair grants no general certification.
 
+## Show a badge
+
+`--badges FOLDER` writes one SVG for each readable report, named after the role or the pair's
+digest. Each names the program, its version, the assessment and the test date, so it stays true
+when a later build has another result. Link it to the report, not to this project's home page.
+
+```md
+[![peerdrop-cli 0.1.0: historical](badges/peerdrop-cli.svg)](peerdrop-cli.json)
+```
+
+Only `verified-role` and `reproduced-pair` are green. Every partial, stale, expired, withdrawn or
+self-reported result is grey, and a failed one is red. Write the badges again with the dashboard.
+
 ## Read the version 2 feed
 
 | Collection | Source and limits |
 | --- | --- |
+| `libraries` | What an app can build on today, with an example each. None is on a package registry. `platforms` names where a [package check](../../bindings/packages.md) or the test suite ran, not every system that may work. |
 | `roles` | Six [kit reports](README.md). The two clean-room roles failed. Both browser storage modes ran subsets. A download handoff cannot establish durable storage. The Python and CLI passes used an earlier contract. |
 | `pairs` | [Linux](../../audits/2026-12-26-pair.json) and [Windows](../../audits/2026-12-26-pair-windows.json) file exchanges, then the six Windows cases with the [released](pairs/2026-12-27-v0.1.0-windows.json) and [development](pairs/2026-12-27-windows.json) commands. Version 1 omitted test dates and package versions, so these remain unknown. |
 | `bridges` | [Pinned external applications](bridges/targets.json), with named versions, directions, paths and protocols. The [loopback trials](bridges.md) ran on one machine. |
@@ -80,6 +94,6 @@ their decision before replacing a withdrawal. No review is shipped with this dir
 
 For an extension proposal, give the problem, proposed `x-` name, dependencies, default-off
 behavior, fallback, measurements, independent implementation, negative tests and review
-links. Follow the [promotion checklist](../../extensions.md#promote-it) and record the decision
-in the pull request. A stable name needs its own negotiation. Public certification and
+links. The [proposal form](https://github.com/Today20092/peerdrop/issues/new?template=extension.yml) asks for each. Follow the [promotion checklist](../../extensions.md#promote-it) and record the decision
+in the pull request and in the [decision history](../../extensions.md#decisions). A stable name needs its own negotiation. Public certification and
 independent review remain open in [#183](https://github.com/Today20092/peerdrop/issues/183).
