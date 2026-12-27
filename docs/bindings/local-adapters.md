@@ -150,8 +150,9 @@ protocol upgrade is involved. Directory listing and certification under
 [#183](https://github.com/Today20092/peerdrop/issues/183) remain optional.
 
 Only Linux has a live result here. On Windows the simulated trials pass, and no real
-foreign program was tried. When the host stops a helper there, it ends the programs that
-the helper started with `taskkill`. The sample
+foreign program was tried. The host keeps a helper there in a
+[job](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects), and ends
+every program in it when the helper ends or is stopped. The sample
 does not run a desktop helper in a browser or mobile app. In those deployments a
 bundled adapter still needs an app update or a separately reviewed host integration.
 [Waft adoption](https://github.com/Today20092/waft/issues/843) waits for that review

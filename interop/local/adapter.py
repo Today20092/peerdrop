@@ -1,22 +1,76 @@
 """Draft local adapter host. Generated items only. Requires a trusted test directory."""
 
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
+from queue import Empty, Queue
 import re
-import selectors
 import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Thread
 from time import monotonic, sleep
 
 if sys.platform == "win32":
-    import _winapi
+    import ctypes
+    from ctypes import wintypes
     import msvcrt
+
+    class ThreadEntry(ctypes.Structure):
+        _fields_ = [
+            ("size", wintypes.DWORD),
+            ("usage", wintypes.DWORD),
+            ("thread", wintypes.DWORD),
+            ("process", wintypes.DWORD),
+            ("priority", wintypes.LONG),
+            ("delta", wintypes.LONG),
+            ("flags", wintypes.DWORD),
+        ]
+
+    class JobCounts(ctypes.Structure):
+        _fields_ = [
+            ("times", wintypes.LARGE_INTEGER * 4),
+            ("faults", wintypes.DWORD),
+            ("total", wintypes.DWORD),
+            ("active", wintypes.DWORD),
+            ("terminated", wintypes.DWORD),
+        ]
+
+    JOB_COUNTS = 1  # JobObjectBasicAccountingInformation
+    CREATE_SUSPENDED = 0x4
+    TH32CS_SNAPTHREAD = 0x4
+    THREAD_SUSPEND_RESUME = 0x2
+    PROCESS_TERMINATE, PROCESS_SET_QUOTA = 0x1, 0x100
+
+    def system(name, result, *arguments):
+        call = getattr(ctypes.WinDLL("kernel32", use_last_error=True), name)
+        call.restype, call.argtypes = result, arguments
+        return call
+
+    BOOL, DWORD, HANDLE = wintypes.BOOL, wintypes.DWORD, wintypes.HANDLE
+    CreateJobObject = system("CreateJobObjectW", HANDLE, wintypes.LPVOID, wintypes.LPCWSTR)
+    AssignProcessToJobObject = system("AssignProcessToJobObject", BOOL, HANDLE, HANDLE)
+    QueryInformationJobObject = system(
+        "QueryInformationJobObject", BOOL, HANDLE, ctypes.c_int, wintypes.LPVOID, DWORD, wintypes.LPVOID
+    )
+    TerminateJobObject = system("TerminateJobObject", BOOL, HANDLE, wintypes.UINT)
+    CreateToolhelp32Snapshot = system("CreateToolhelp32Snapshot", HANDLE, DWORD, DWORD)
+    Thread32First = system("Thread32First", BOOL, HANDLE, wintypes.LPVOID)
+    Thread32Next = system("Thread32Next", BOOL, HANDLE, wintypes.LPVOID)
+    OpenProcess = system("OpenProcess", HANDLE, DWORD, BOOL, DWORD)
+    OpenThread = system("OpenThread", HANDLE, DWORD, BOOL, DWORD)
+    ResumeThread = system("ResumeThread", DWORD, HANDLE)
+    CloseHandle = system("CloseHandle", BOOL, HANDLE)
+
+    def checked(result):
+        if result in (None, 0, 0xFFFFFFFF, wintypes.HANDLE(-1).value):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return result
+
 
 FRAME = 1024
 MAX_ITEM = 64 * 1024
@@ -85,21 +139,23 @@ class Item:
         return len(data) == self.size and sha256(data).hexdigest() == self.digest
 
 
-def readable(ready, seconds):
-    """The open streams that have bytes or have ended, after at most `seconds`."""
-    if sys.platform != "win32":
-        return [watch for watch, _ in ready.select(seconds)]
-    # Windows cannot select on a pipe, so look at each one.
-    found = []
-    for watch in ready.get_map().values():
+def pump(key, stream, limit, arrived):
+    """Read one pipe in a thread until it ends or has one byte too many.
+
+    The thread owns its descriptor, so the host can close the stream at any time."""
+    own = os.dup(stream.fileno())
+
+    def read():
+        left = limit + 1
         try:
-            if _winapi.PeekNamedPipe(msvcrt.get_osfhandle(watch.fd), 0)[0]:
-                found.append(watch)
-        except OSError:
-            found.append(watch)  # nobody can write any more, so a read gives the end
-    if not found:
-        sleep(min(seconds, 0.01))
-    return found
+            while left and (data := os.read(own, min(8192, left))):
+                arrived.put((key, data))
+                left -= len(data)
+        finally:
+            os.close(own)
+            arrived.put((key, b""))
+
+    Thread(target=read, daemon=True).start()
 
 
 def snapshot(path):
@@ -125,20 +181,67 @@ def inherit(streams):
     given = [item["handle"] for item in streams]
     for handle in given:
         os.set_handle_inheritable(handle, True)
-    return {"startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": given})}
+    # It starts suspended, so that it cannot start a program before `confined` holds it.
+    return {
+        "startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": given}),
+        "creationflags": CREATE_SUSPENDED,
+    }
 
 
-def kill(child):
-    """End the helper and the programs that it started."""
+@contextmanager
+def closing(handle):
+    try:
+        yield checked(handle)
+    finally:
+        CloseHandle(handle)
+
+
+def resume(pid):
+    """Let a suspended process run. Popen keeps no handle of its first thread, so look for it."""
+    with closing(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) as threads:
+        entry = ThreadEntry(size=ctypes.sizeof(ThreadEntry))
+        found = Thread32First(threads, ctypes.byref(entry))
+        while found:
+            if entry.process == pid:
+                with closing(OpenThread(THREAD_SUSPEND_RESUME, False, entry.thread)) as thread:
+                    checked(ResumeThread(thread))
+                return
+            found = Thread32Next(threads, ctypes.byref(entry))
+    raise OSError("the helper has no thread")
+
+
+@contextmanager
+def confined(child):
+    """End the helper and the programs that it started when the block ends."""
     if sys.platform != "win32":
         try:
-            os.killpg(child.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+            yield
+        finally:
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
         return
-    tool = Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/taskkill.exe")
+    # A job also holds the programs whose parent has gone.
     try:
-        subprocess.run([tool, "/F", "/T", "/PID", str(child.pid)], capture_output=True)
+        with closing(CreateJobObject(None, None)) as job:
+            with closing(OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False, child.pid)) as process:
+                checked(AssignProcessToJobObject(job, process))
+            try:
+                resume(child.pid)
+                yield
+            finally:
+                TerminateJobObject(job, 1)
+                # Wait until they let go of the working directory.
+                counts = JobCounts()
+                deadline = monotonic() + 2
+                while monotonic() < deadline:
+                    size = ctypes.sizeof(counts)
+                    checked(QueryInformationJobObject(job, JOB_COUNTS, ctypes.byref(counts), size, None))
+                    if not counts.active:
+                        break
+                    sleep(0.005)
     finally:
         child.kill()
 
@@ -155,19 +258,21 @@ def consume(child, outputs, deadline, stopped):
         return min(left, 0.05)
 
     buffers: dict[int | str, bytearray] = {}
-    with selectors.DefaultSelector() as ready:
-        for key, stream, limit in [("reply", child.stdout, FRAME), *outputs]:
-            buffers[key] = bytearray()
-            ready.register(stream, selectors.EVENT_READ, (key, limit))
-        while ready.get_map():
-            for watch in readable(ready, wait_slice()):
-                key, limit = watch.data
-                data = os.read(watch.fd, min(8192, limit - len(buffers[key]) + 1))
-                if not data:
-                    ready.unregister(watch.fd)
-                buffers[key].extend(data)
-                if len(buffers[key]) > limit:
-                    raise ValueError("too many bytes")
+    limits = {}
+    arrived = Queue()
+    for key, stream, limit in [("reply", child.stdout, FRAME), *outputs]:
+        buffers[key], limits[key] = bytearray(), limit
+        pump(key, stream, limit, arrived)
+    reading = len(buffers)
+    while reading:
+        try:
+            key, data = arrived.get(timeout=wait_slice())
+        except Empty:
+            continue
+        reading -= not data
+        buffers[key].extend(data)
+        if len(buffers[key]) > limits[key]:
+            raise ValueError("too many bytes")
     # A helper can close every pipe and keep running. Until its clean exit
     # we still need to honour cancellation and the original deadline.
     while True:
@@ -214,7 +319,7 @@ def exchange(source, operation, items, deadline, stopped):
             env={},
             **inherit(streams),
         ) as child:
-            try:
+            with confined(child):
                 for handle in handles:
                     handle.close()
                 if child.stdin is None:
@@ -222,9 +327,6 @@ def exchange(source, operation, items, deadline, stopped):
                 child.stdin.write(request)
                 child.stdin.close()
                 return consume(child, outputs, deadline, stopped)
-            finally:
-                if child.poll() is None:
-                    kill(child)
 
 
 def transfer(approved, selection, requirements, items, *, consent, stopped=lambda: False, timeout=5):

@@ -244,11 +244,14 @@ def test_cancellation_is_certain_only_before_dispatch(lab, tmp_path):
     assert lab.adapter.transfer(*args, consent=True, timeout=0.1) == ("unconfirmed", ())
 
 
-def test_a_stopped_helper_takes_its_own_programs_with_it(lab, tmp_path):
+@pytest.mark.parametrize("parent", ["stays", "has-gone"])
+def test_a_stopped_helper_takes_its_own_programs_with_it(lab, tmp_path, parent):
     late, started = tmp_path / "late", tmp_path / "started"
     child = f"import time; open({str(started)!r}, 'w').close(); time.sleep(2); open({str(late)!r}, 'w').close()"
-    program = f"import subprocess, sys\nsubprocess.run([sys.executable, '-I', '-c', {child!r}])\n".encode()
-    pack = lab.install(tmp_path / "package", lab.UPLOAD, program)
+    if parent == "has-gone":
+        child = f"import subprocess, sys; subprocess.Popen([sys.executable, '-I', '-c', {child!r}])"
+    program = f"import subprocess, sys, time\nsubprocess.run([sys.executable, '-I', '-c', {child!r}])\ntime.sleep(9)\n"
+    pack = lab.install(tmp_path / "package", lab.UPLOAD, program.encode())
     args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
     assert lab.adapter.transfer(*args, consent=True, stopped=started.exists, timeout=20) == ("unconfirmed", ())
     assert started.exists()
