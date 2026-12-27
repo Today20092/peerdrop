@@ -93,7 +93,7 @@ async def exchange(command, home):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["-h"], ["--help"]):
+    if {"-h", "--help"} & set(sys.argv[1:]):
         print(__doc__)
         sys.exit(0)
     if len(sys.argv) == 1:

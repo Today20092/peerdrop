@@ -15,7 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-if __name__ == "__main__" and sys.argv[1:] in (["-h"], ["--help"]):
+if __name__ == "__main__" and {"-h", "--help"} & set(sys.argv[1:]):
     print(__doc__)
     sys.exit(0)
 
