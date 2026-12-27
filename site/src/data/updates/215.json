@@ -1,0 +1,16 @@
+{
+  "date": "2026-12-26",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "See what a transfer would do before it starts",
+      "detail": "Add --dry-run to a send or a fetch. It lists each file and moves nothing. Then peerdrop retry with the same id does exactly what you saw.",
+      "href": "/docs/commands#look-first"
+    },
+    {
+      "kind": "new",
+      "title": "Look up what others sent you",
+      "detail": "peerdrop list --served shows what your computer received and shared while peerdrop serve was running."
+    }
+  ]
+}
