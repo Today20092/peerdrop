@@ -33,6 +33,9 @@ use crate::trace::Trace;
 /// The time one connection gets to come about.
 pub const CONNECT: Duration = Duration::from_secs(30);
 
+/// How long a peer that was not seen nearby has to say its version.
+const ASK: Duration = Duration::from_secs(10);
+
 /// The most time a retry spends on digests before it sends (audit ticket 4).
 pub(crate) const DIGEST_WITHIN: Duration = Duration::from_secs(2);
 
@@ -145,7 +148,7 @@ pub struct SendArgs {
     #[command(flatten)]
     pub network: Network,
     /// The PeerDrop version to speak. Without it the link says which, or the
-    /// peer itself if it is nearby
+    /// peer itself
     #[arg(long, value_parser = protocol())]
     pub protocol: Option<Protocol>,
     /// Send no faster than this many bytes per second, over all files at
@@ -229,7 +232,7 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
                 Some(protocol) => protocol,
                 None => {
                     let protocol;
-                    (protocol, seen) = version_of(&link.peer, &args.network).await;
+                    (protocol, seen) = version_of(&link, &args.network).await;
                     protocol
                 }
             },
@@ -338,9 +341,9 @@ fn earlier_version(home: &Home, id: Option<&str>) -> Result<Option<Protocol>> {
     Ok(home.load(id)?.map(|earlier| earlier.protocol))
 }
 
-/// The version that peer `id` speaks, as it says on this network, and where it
-/// was seen. Version 1 if it is not seen in time.
-async fn version_of(id: &str, network: &Network) -> (Protocol, Vec<SocketAddr>) {
+/// The version that the peer behind `to` speaks, as it says on this network, and
+/// where it was seen. One that is not seen in time is asked.
+async fn version_of(to: &Link, network: &Network) -> (Protocol, Vec<SocketAddr>) {
     use n0_future::StreamExt;
     let Ok(node) = looker(network).await else {
         return (Protocol::V1, Vec::new());
@@ -350,7 +353,7 @@ async fn version_of(id: &str, network: &Network) -> (Protocol, Vec<SocketAddr>) 
         let mut sightings = nearby.watch().await;
         while let Some(sighting) = sightings.next().await {
             match sighting {
-                Sighting::Seen { link, protocol } if link.peer == id => {
+                Sighting::Seen { link, protocol } if link.peer == to.peer => {
                     return Some((protocol, link.addrs));
                 }
                 _ => {}
@@ -370,7 +373,25 @@ async fn version_of(id: &str, network: &Network) -> (Protocol, Vec<SocketAddr>) 
         // A later version comes with those before it.
         Ok(Some((version, at))) if version >= 2 => (Protocol::V2, at),
         Ok(Some((_, at))) => (Protocol::V1, at),
-        _ => (Protocol::V1, Vec::new()),
+        _ => (ask_version(to, network).await, Vec::new()),
+    }
+}
+
+/// Version 1 if the peer does not answer: every later one has to speak it.
+async fn ask_version(to: &Link, network: &Network) -> Protocol {
+    // Not with this device's own key, as the transfer may use another.
+    let started = match home::parse_key(&home::new_key()) {
+        Ok(key) => Peer::on(key, network, to).await,
+        Err(error) => Err(error),
+    };
+    let Ok((node, _nearby)) = started else {
+        return Protocol::V1;
+    };
+    let version = node.version(to, ASK).await;
+    node.close().await;
+    match version {
+        Ok(version) if version >= 2 => Protocol::V2,
+        _ => Protocol::V1,
     }
 }
 

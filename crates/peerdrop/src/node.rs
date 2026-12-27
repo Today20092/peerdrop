@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
-    BindOpts, Builder, ConnectError, ConnectWithOptsError, ConnectingError, Connection,
-    ConnectionError, IncomingAddr, PortmapperConfig, presets,
+    BindOpts, Builder, ConnectError, ConnectOptions, ConnectWithOptsError, ConnectingError,
+    Connection, ConnectionError, IncomingAddr, PortmapperConfig, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, SecretKey, TransportAddr};
 use n0_future::{StreamExt, join_all};
@@ -266,7 +266,7 @@ impl Node {
 
     /// Connects to the peer behind `link`.
     pub async fn connect(&self, link: &Link, within: Duration) -> Result<Session, Error> {
-        let conn = self.dial(link, within, ALPN).await?;
+        let conn = self.dial(link, within, &[ALPN]).await?;
         Session::open(conn, self.id()).await
     }
 
@@ -308,7 +308,19 @@ impl Node {
         link.addrs
             .extend(self.resolve(&names, LOOKUP.min(within / 2)).await);
         let left = within.saturating_sub(start.elapsed());
-        self.dial(&link, left, v2::ALPN).await
+        self.dial(&link, left, &[v2::ALPN]).await
+    }
+
+    /// The newest PeerDrop version that the peer behind `link` speaks: this
+    /// peer offers all of its own, and the other one chooses. Nothing starts.
+    pub async fn version(&self, link: &Link, within: Duration) -> Result<u32, Error> {
+        let conn = self.dial(link, within, &[v2::ALPN, ALPN]).await?;
+        let version = match conn.alpn() == v2::ALPN {
+            true => v2::PROTOCOL,
+            false => crate::wire::PROTOCOL,
+        };
+        conn.close(0u32.into(), b"");
+        Ok(version)
     }
 
     /// Connects to the peer that showed or said `code`, and proves to it that
@@ -423,7 +435,13 @@ impl Node {
         found.into_iter().flatten().flatten().collect()
     }
 
-    async fn dial(&self, link: &Link, within: Duration, alpn: &[u8]) -> Result<Connection, Error> {
+    /// Offers `alpns`, of which the peer takes the one that it likes best.
+    async fn dial(
+        &self,
+        link: &Link,
+        within: Duration,
+        alpns: &[&[u8]],
+    ) -> Result<Connection, Error> {
         let damaged = |_| Error::Invalid("that link is damaged".into());
         let id: EndpointId = link.peer.parse().map_err(damaged)?;
         let mut addr = EndpointAddr::new(id);
@@ -457,7 +475,12 @@ impl Node {
         // Nothing of the link is left, so what fails is at most the lookup.
         let nowhere = policy == RoutePolicy::PrivateOnly && addr.is_empty();
         let no_direct_hint = policy == RoutePolicy::DirectOnly && addr.is_empty();
-        let connecting = self.endpoint.connect(addr, alpn);
+        let others = alpns[1..].iter().map(|alpn| alpn.to_vec()).collect();
+        let options = ConnectOptions::new().with_additional_alpns(others);
+        let connecting = async {
+            let connecting = self.endpoint.connect_with_opts(addr, alpns[0], options);
+            Ok::<_, ConnectError>(connecting.await?.await?)
+        };
         let conn = match tokio::time::timeout(within, connecting).await {
             Ok(Ok(conn)) => conn,
             Ok(Err(ConnectError::Connect {
@@ -811,6 +834,25 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_peer_is_asked_for_the_newest_version_it_speaks() {
+        let asks = Node::start(NodeOptions::default()).await.unwrap();
+        let within = Duration::from_secs(20);
+        for (speaks, newest) in [
+            (vec![v2::ALPN.to_vec(), ALPN.to_vec()], 2),
+            (vec![ALPN.to_vec()], 1),
+        ] {
+            let host = Node::start(NodeOptions::default()).await.unwrap();
+            host.endpoint.set_alpns(speaks);
+            let link = host.link(Mode::Push, None).await;
+            let accept = async { host.endpoint.accept().await.unwrap().await };
+            let (version, _) = tokio::join!(asks.version(&link, within), accept);
+            assert_eq!(version.unwrap(), newest);
+            host.close().await;
+        }
+        asks.close().await;
+    }
+
     /// QUIC gives up after 30 s by itself, which may be before `within` ends.
     #[tokio::test]
     async fn silence_has_one_reason_whichever_clock_ends_first() {
@@ -834,7 +876,7 @@ mod tests {
             // Nothing will answer, so the waits need not be real.
             tokio::time::pause();
             for within in [1, 60] {
-                let dialled = node.dial(&link, Duration::from_secs(within), v2::ALPN);
+                let dialled = node.dial(&link, Duration::from_secs(within), &[v2::ALPN]);
                 let error = dialled.await.unwrap_err();
                 let told = match route_policy {
                     RoutePolicy::Auto => matches!(error, Error::Timeout),
