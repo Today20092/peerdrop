@@ -1724,6 +1724,59 @@ fn doctor_names_damaged_state_and_shows_none_of_it() {
 }
 
 #[test]
+fn a_record_of_a_newer_version_is_kept_and_never_sent_again() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&["--inbox", "inbox"]);
+    link(&a, &b, &["--into", "inbox"]);
+    std::fs::write(b.path("a.txt"), "hello").unwrap();
+    let send = ["send", "a.txt", "--to", "peer.link", "--local"];
+    let named = |id| [&send[..], &["--id", id]].concat();
+    assert_eq!(b.run(&named("job")).0, 0);
+    let record = b.path("home/transfers/t-job.json");
+    let mut newer: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+
+    // A field this version does not know outlives a save.
+    newer["later"] = serde_json::json!({ "kept": [1, 2] });
+    newer["outcome"] = Value::Null;
+    std::fs::write(&record, newer.to_string()).unwrap();
+    std::fs::write(b.path("home/say/sent-job"), "").unwrap();
+    assert_eq!(b.run(&["check", "job"]).1["state"], "arrived");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    assert_eq!(saved["outcome"], "arrived");
+    assert_eq!(saved["later"], newer["later"]);
+
+    // A record it cannot read stops that transfer, and hides no other one.
+    assert_eq!(b.run(&named("other")).0, 0);
+    newer["kind"] = "pdt_plantedsecret".into();
+    std::fs::write(&record, newer.to_string()).unwrap();
+    let (code, listed) = b.run(&["list"]);
+    assert_eq!(
+        (code, &listed["unreadable"][0]),
+        (0, &"job".into()),
+        "{listed}"
+    );
+    assert_eq!(listed["transfers"][0]["id"], "other");
+    for command in [
+        &["check", "job"][..],
+        &["retry", "job"],
+        &named("job"),
+        &send,
+    ] {
+        let (code, reply) = b.run(command);
+        assert_eq!((code, &reply["reason"]), (1, &"io".into()), "{reply}");
+        assert_eq!(reply["id"], "job");
+        assert_eq!(reply["next"][0], "peerdrop list");
+        assert!(!reply.to_string().contains("planted"), "{reply}");
+    }
+    let (_, checked) = b.run(&["doctor", "--local"]);
+    let problems = checked["problems"].as_array().unwrap();
+    let found = |p: &Value| p["reason"] == "transfers_not_readable";
+    assert!(problems.iter().any(found), "{checked}");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), newer.to_string());
+    assert_eq!(names(&a.path("inbox")), ["a (2).txt", "a.txt"]);
+}
+
+#[test]
 fn a_preview_changes_nothing_and_retry_does_just_that() {
     let (a, b) = (Machine::new(), Machine::new());
     let mut serve = a.serve(&["--once"]);

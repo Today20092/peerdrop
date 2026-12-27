@@ -27,8 +27,8 @@ const NOT_PRIVATE: Problem = (
 );
 const NOT_READABLE: Problem = (
     "transfers_not_readable",
-    "a file about an earlier transfer is damaged",
-    None,
+    "a file about an earlier transfer is damaged, or a newer peerdrop wrote it",
+    Some("peerdrop list"),
 );
 const STATE_NOT_READABLE: Problem = (
     "state_not_readable",
@@ -69,8 +69,11 @@ pub async fn doctor(home: &Home, network: &Network) -> Result<Reply> {
         }
     };
     let records = home.records();
-    find(records.is_err(), NOT_READABLE);
-    let records = records.unwrap_or_default();
+    find(
+        !matches!(&records, Ok((_, bad)) if bad.is_empty()),
+        NOT_READABLE,
+    );
+    let (records, _) = records.unwrap_or_default();
     // Damage is something to find, not a reason to stop, and its text could
     // hold anything.
     let mut damaged = false;
