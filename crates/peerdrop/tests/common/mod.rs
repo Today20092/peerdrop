@@ -623,10 +623,12 @@ pub fn noise(len: usize) -> Vec<u8> {
 }
 
 /// Waits for what no message tells.
+///
+/// It waits longer than a dial may take, so a dial that fails says so first.
 pub async fn until(what: &str, mut done: impl FnMut() -> bool) {
     let start = std::time::Instant::now();
     while !done() {
-        assert!(start.elapsed() < SOON, "never happened: {what}");
+        assert!(start.elapsed() < 2 * SOON, "never happened: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
