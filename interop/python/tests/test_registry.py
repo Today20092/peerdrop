@@ -26,7 +26,10 @@ def test_checked_in_role_and_pair_evidence_are_separate():
     assert released["builds"]["python"] == candidate["builds"]["python"]
     assert released["builds"]["rust"] != candidate["builds"]["rust"]
     assert all((OUT / r["report"]).is_file() for r in data["pairs"] + data["roles"])
-    assert {r["name"]: r["evidence"] for r in data["bridges"]} == {"localsend": "unmeasured", "sendme": "unmeasured"}
+    targets = json.loads((OUT / "bridges/targets.json").read_text("utf-8"))["targets"]
+    assert {r["name"]: r["evidence"] for r in data["bridges"]} == {
+        name: target["evidence"] for name, target in targets.items()
+    }
     roles = {r["name"]: r for r in data["roles"]}
     assert roles.keys() == registry.ROLES.keys()
     for name in ("clean-room-sender", "clean-room-receiver"):

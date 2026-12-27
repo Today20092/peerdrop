@@ -157,8 +157,8 @@ Outside this run
 
 ## External targets
 
-- [localsend 1.19.1](bridges/targets.json) (localsend-v2.2, unmeasured)
-- [sendme 0.37.3](bridges/targets.json) (iroh-blobs-0.103.1, unmeasured)
+- [localsend 1.19.1](bridges/targets.json) (localsend-v2.2, loopback-only)
+- [sendme 0.37.3](bridges/targets.json) (iroh-blobs-0.103.1, loopback-only)
 
 ## Capabilities and experiments
 
