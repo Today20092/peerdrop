@@ -112,6 +112,16 @@ The [first review](2026-12-26-ecosystem.md) covers the earlier work.
     - **Fix.** Use the revisions in the linked reports. Name the separate command that runs the live transfers.
     - **If we skip it.** A reader may miss an upgrade check or discard a reproducible result.
 
+## During final verification
+
+Two further checks exposed problems after the first audit.
+
+- The [kit](../../interop/python/kit.py) expected a download to say `received` at completion and `saved` on a later query.
+  Now it expects `received` both times. All three receipt scenarios passed with durable storage.
+  Two passed with downloads. The third needs a receipt after a browser restart, which downloads cannot supply.
+- The [agent prompt](../../site/src/pages/agents.astro) made a 320-pixel page two pixels too wide.
+  Long words can now wrap. The page and five guides fit at 320, 360, 390, 768 and 1,280 pixels.
+
 ## Verdict
 
 Keep the fixes and the regression checks. Keep compatibility claims specific to the builds, roles and storage modes tested.

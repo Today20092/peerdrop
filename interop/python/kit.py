@@ -72,8 +72,8 @@ def handed_off(scenario):
         if not receiving:
             continue
         message = step.get("hear", {})
-        if message.get("type") == "complete":
-            for item in message.get("items", []):
+        if message.get("type") in ("complete", "delivery_status"):
+            for item in message.get("items") or []:
                 if item.get("status") == "saved":
                     item["status"] = "received"
         results = step.get("report", {}).get("items", {})

@@ -22,6 +22,7 @@ from compatibility import BROWSER
 from iroh import iroh_ffi as iroh
 from peerdrop_kit.browser import TEST_MODE, WebPeer, serve
 from peerdrop_kit.checks import CAPABILITIES, TRANSFER, file, hear, meet, offer, say, stream
+from peerdrop_kit.remote import FORGETFUL
 from peerdrop_kit.script import Connection, Run, content
 from peerdrop_py import rules
 from peerdrop_py.v2 import link as links
@@ -1238,6 +1239,9 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
         "scenario.a_fetch_that_is_declined",
         "scenario.a_peer_without_fetch_is_not_asked",
         "scenario.a_fetch_that_gets_another_delivery",
+        "scenario.complete_is_lost_and_the_delivery_is_found",
+        "scenario.two_attempts_at_once_save_one_copy",
+        "scenario.each_transfer_has_its_own_receipt",
     ]
     if storage == "durable":
         # Exercise incoming controls through the adapter as well as the
@@ -1251,5 +1255,12 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
         [*command, "--", *map(str, adapter)], capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL
     )
     report = json.loads(run.stdout)
-    assert run.returncode == 0, [c for c in report.get("checks", [report]) if c.get("status") != "pass"]
+    other = [c for c in report.get("checks", [report]) if c.get("status") != "pass"]
+    if storage == "handed_off" and run.returncode == 3:
+        # The live receipt must match before this check restarts the browser.
+        assert [(c["test_id"], c["status"], c["reason"]) for c in other] == [
+            ("scenario.each_transfer_has_its_own_receipt", "unsupported", FORGETFUL)
+        ]
+    else:
+        assert run.returncode == 0 and not other, other
     assert report["peer"]["storage"] == storage
