@@ -60,6 +60,7 @@ Measurements and trials, each with its date, machine and limits.
 - [Work map](roadmap.md): every ticket of version 2, and where it stands
 - [Goals of version 2](draft.md)
 - Research: [how independent apps exchange files](research.md), [volunteer relays](research-volunteer-relays.md)
+- [27 December 2026 review of browser transfers, app integration and compatibility reports](audits/2026-12-27-ecosystem.md)
 - Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [26 December 2026](audits/2026-12-26-ecosystem.md), [how to run the next one](protocol/transfer-review-prompt.md)
 - [Compatibility studies, fixes and remaining checks](audits/2026-12-26-interop-studies.md)
 - [Review of extension names, upgrades and installed helpers](audits/2026-12-27-local-adapters.md)
