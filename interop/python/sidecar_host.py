@@ -105,6 +105,11 @@ async def run(env, op, *, job="j1", decide=None, observe=None, **fields):
             trace.append(frame)
             kind = frame["event"]
             if kind == "ended":
+                if frame["outcome"] == "arrived" and op not in ("check", "retry"):
+                    raise ValueError
+                if frame["outcome"] in ("saved", "received") and op in ("send", "fetch"):
+                    if trace[1]["event"] != "running":
+                        raise ValueError
                 if op == "receive" and frame["outcome"] in ("saved", "received"):
                     if not accepted or (frame["outcome"] == "saved" and committed != selected):
                         raise ValueError

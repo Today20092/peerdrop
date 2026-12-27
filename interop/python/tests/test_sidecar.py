@@ -6,8 +6,11 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from queue import Queue
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 import pair_matrix
@@ -198,6 +201,87 @@ def test_fetch(env, tmp_path, built_cli):
             assert (await host.run(env, "check", delivery="pull"))[-1]["outcome"] == "arrived"
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("op, outcome", [("receive", "arrived"), ("send", "saved"), ("fetch", "received")])
+def test_host_rejects_a_premature_receipt(monkeypatch, op, outcome):
+    first = {"event": "started", "job": "j1"}
+    last = {"event": "ended", "job": "j1", "outcome": outcome}
+    monkeypatch.setattr(host, "child", lambda env: nullcontext())
+    monkeypatch.setattr(host, "begin", AsyncMock(return_value=first))
+    monkeypatch.setattr(host, "event", AsyncMock(return_value=last))
+    monkeypatch.setattr(host, "shutdown", AsyncMock())
+    with pytest.raises(ValueError):
+        asyncio.run(host.run({}, op))
+
+
+@pytest.mark.parametrize("command,flag", [("cancel", "cancelled"), ("pause", "paused")])
+def test_stop_before_retry_claims_the_record(monkeypatch, tmp_path, command, flag):
+    monkeypatch.setenv("PEERDROP_HOME", str(tmp_path))
+    stopped = asyncio.Event()
+    requests = Queue()
+    events = []
+
+    async def execute(program, home, request, notify, decision, active):
+        active.set()
+        notify("running")
+        try:
+            await asyncio.wait_for(stopped.wait(), 2)
+        except TimeoutError:
+            return {"outcome": "saved"}
+        return {"outcome": flag}
+
+    async def stop(*args):
+        assert args[-3:] == (command, "--", "delivery")
+        if calls.await_count == 1:
+            return {"ok": True, flag: False}
+        stopped.set()
+        return {"ok": True, flag: True}
+
+    def emit(event, **fields):
+        events.append((event, fields))
+        if event == "running":
+            requests.put({"op": command, "job": "j1"})
+        if event == "ended":
+            requests.put({"op": "shutdown"})
+
+    monkeypatch.setattr(sidecar_cli, "execute", execute)
+    calls = AsyncMock(side_effect=stop)
+    monkeypatch.setattr(sidecar_cli, "call", calls)
+    retry = {"job": "j1", "op": "retry", "delivery": "delivery", "attempt": 2}
+    asyncio.run(sidecar_cli.operate(None, retry, requests.get, emit))
+    assert calls.await_count == 2
+    assert events[-1][1]["outcome"] == flag
+
+
+def test_expired_receive_does_not_let_a_late_answer_change_the_result(monkeypatch, tmp_path):
+    monkeypatch.setenv("PEERDROP_HOME", str(tmp_path))
+    requests = Queue()
+    terminal = []
+
+    async def execute(program, home, request, notify, decision, active):
+        notify("offered", prompt="p", items=["a"])
+        async with asyncio.timeout(0):
+            await decision
+
+    def emit(event, **fields):
+        if event == "ended":
+            terminal.append(fields)
+            requests.put({"op": "consent", "job": "j1", "prompt": "p", "accept": True})
+            requests.put({"op": "shutdown"})
+
+    monkeypatch.setattr(sidecar_cli, "execute", execute)
+    receiver = {"op": "receive", "job": "j1", "into": str(tmp_path), "advertise": True}
+    end = asyncio.run(sidecar_cli.operate(None, receiver, requests.get, emit))
+    assert end == {"op": "shutdown"}
+    assert terminal == [{"job": "j1", "outcome": "failed", "reason": "no_answer"}]
+
+
+def test_only_a_persons_refusal_is_a_decline():
+    for reason in ("busy", "storage_full", "no_answer", "too_large", "user_declined"):
+        result = sidecar_cli.terminal({"ok": False, "exit": 3, "reason": reason})
+        assert result["outcome"] == ("declined" if reason == "user_declined" else "failed")
+        assert result["reason"] == reason
 
 
 def test_retry_needs_two_matching_signals():

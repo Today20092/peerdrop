@@ -119,6 +119,8 @@ child  {"event":"stopped"}
 
 Stop at `arrived`, `saved` or `received`. Only `saved` reports durable saves. A browser
 handoff can only say `received`. Preserve `partial` counts and review skipped items.
+Only an explicit `user_declined` counts as a person's refusal. An unanswered prompt
+ends with `failed` and `no_answer`. A matching answer crossing this timeout has no effect.
 Never restart a decline or cancellation. For `failed`, `paused` or `unconfirmed`, check
 the same ID. Where available the final frame includes CLI `exit`, `reason`, `state`
 and `recovery`. Stop on unfamiliar results. After resolving the cause, the host may

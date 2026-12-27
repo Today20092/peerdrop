@@ -84,6 +84,8 @@ def terminal(reply):
             outcome = "received"
         else:
             outcome = "arrived" if not counts else "unconfirmed"
+    elif reply.get("reason") == "user_declined":
+        outcome = "declined"
     elif reply.get("reason") == "paused":
         outcome = "paused"
     elif reply.get("reason") == "cancelled":
@@ -91,7 +93,7 @@ def terminal(reply):
     elif reply.get("state") == "partial" and reply.get("exit") != 4:
         outcome = "partial"
     else:
-        outcome = {3: "declined", 4: "unconfirmed", 5: "partial", 7: "cancelled"}.get(reply.get("exit"), "failed")
+        outcome = {4: "unconfirmed", 5: "partial", 7: "cancelled"}.get(reply.get("exit"), "failed")
     if outcome in ("declined", "cancelled") or counts.get("skipped"):
         result.pop("recovery", None)
     elif outcome == "unconfirmed" and result.get("recovery") == "retry" and "state" not in result:
@@ -255,6 +257,8 @@ async def operate(program, request, read, emit):
             async with asyncio.timeout(45):
                 return await execute(program, home, request, notify, decision, active)
         except Exception:
+            if offer and decision.cancelled():
+                return {"outcome": "failed", "reason": "no_answer"}
             return {
                 "outcome": "unconfirmed" if active.is_set() or decision.done() else "failed",
                 "reason": "peer_error",
@@ -271,7 +275,7 @@ async def operate(program, request, read, emit):
     try:
         while True:
             done, _ = await asyncio.wait((running, incoming), return_when=asyncio.FIRST_COMPLETED)
-            if running in done:
+            if running in done or decision.cancelled():
                 break
             message = incoming.result()
             if message is None or message == {"op": "shutdown"}:
@@ -287,7 +291,13 @@ async def operate(program, request, read, emit):
                     # A failed stop helper cannot replace the original CLI's terminal reply.
                     try:
                         async with asyncio.timeout(12):
-                            await call(program, home, command, "--", request["delivery"])
+                            flag = "paused" if command == "pause" else "cancelled"
+                            while not running.done():
+                                reply = await call(program, home, command, "--", request["delivery"])
+                                # A retry can still be starting when the stop sees an idle record.
+                                if request["op"] != "retry" or not reply["ok"] or reply[flag] is not False:
+                                    break
+                                await asyncio.sleep(0.05)
                     except (TimeoutError, OSError, ValueError, KeyError):
                         pass
                 elif not decision.done():
@@ -323,6 +333,9 @@ async def operate(program, request, read, emit):
     if invalid:
         raise ValueError
     last = await incoming
+    if offer and decision.cancelled() and last and last.get("op") == "consent":
+        require(last.get("job") == job and last.get("prompt") == offer["prompt"])
+        return read()
     # A stop can cross a receipt already written to stdout.
     if last in ({"op": "cancel", "job": job}, {"op": "pause", "job": job}):
         return read()
