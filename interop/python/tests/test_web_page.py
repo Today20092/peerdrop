@@ -83,6 +83,28 @@ def test_the_page_names_every_script_and_style_it_runs():
     assert not re.search(r"\b(src|srcset|action)=|https?://|@import|url\(", PAGE)
 
 
+def test_the_transfer_page_allows_no_inline_or_outside_code():
+    page = (Path(__file__).parents[2] / "web" / "peer" / "index.html").read_text("utf-8")
+    found = re.search(r'Content-Security-Policy" content="([^"]+)"', page)
+    assert found
+    policy = {name: rest for name, *rest in (part.split() for part in found[1].split(";"))}
+    connect = policy.pop("connect-src")  # The way to the relay. It cannot load code.
+    assert {"'self'", "https:", "wss:"} <= set(connect) and "*" not in connect
+    assert policy == {
+        "default-src": ["'none'"],
+        "script-src": ["'self'", "'wasm-unsafe-eval'"],
+        "worker-src": ["'self'"],
+        "style-src": ["'self'"],
+        "img-src": ["data:"],
+        "frame-src": ["'self'"],
+        "base-uri": ["'none'"],
+        "form-action": ["'none'"],
+    }
+    # The fragment is taken out of the address before anything else can read it.
+    assert page.index("Content-Security-Policy") < page.index('src="invitation.js"') < page.index("stylesheet")
+    assert not re.search(r"<script(?![^>]*src=)|\son\w+=|\sstyle=", page)
+
+
 def test_a_page_opens_the_link_in_its_fragment():
     good = [case["page"].partition("#")[2] for case in WRAPPED]
     bad = ["", "%E0%A4%A", "javascript%3Aalert(1)", "peerdrop%3A%2F%2Fv1%2F" + "ab" * 32]

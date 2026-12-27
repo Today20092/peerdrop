@@ -4,6 +4,8 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
 
@@ -36,6 +38,23 @@ def test_unmodified_editor_across_three_recordings(lab):
         assert [r["outcome"] for r in report["helpers"]] == ["acknowledged", "received"]
     else:
         assert report["helper_status"] == "unsupported"
+
+
+@posix
+def test_the_guide_works_in_a_folder_of_its_own(lab, tmp_path):
+    guide = (LOCAL.parents[1] / "docs/bindings/local-adapters.md").read_text("utf-8")
+    manifest, program = (re.search(rf"```{kind}\n(.*?)```", guide, re.S) for kind in ("json", "python"))
+    assert manifest and program
+    script = (LOCAL / "upload.py").read_bytes()
+    package = tmp_path / "fixture"
+    package.mkdir()
+    (package / "manifest.json").write_text(manifest[1], "utf-8")
+    (package / "helper.py").write_bytes(script)
+    (tmp_path / "test_helper.py").write_text(program[1], "utf-8")
+    shutil.copy(LOCAL / "adapter.py", tmp_path)
+    pin = lab.adapter.package_id(manifest[1].encode(), script)
+    command = [sys.executable, "test_helper.py", pin]
+    subprocess.run(command, cwd=tmp_path, env={}, check=True, timeout=30)
 
 
 @pytest.mark.parametrize("change", [{"app": "peerdrop-app/2"}, {"required": ["later"]}, {"operations": ["fetch"]}])
