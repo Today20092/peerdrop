@@ -1,4 +1,13 @@
-"""Cost of the existing x-preview codec and in-memory file read. Only public header vectors."""
+"""bench_preview.py - Cost of the existing x-preview codec and in-memory file read. Only public header vectors.
+
+uv run --frozen --project interop/python python interop/python/bench_preview.py
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import asyncio
 import io

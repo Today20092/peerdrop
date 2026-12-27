@@ -1,4 +1,13 @@
-"""One offline browser, two in-memory peer connections. No website, public ICE service or account."""
+"""channel.py - Test a local browser channel without a public ICE service or account.
+
+sh interop/studies/isolated.sh channel chromium "$BROWSER" "$BUNDLE"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import gzip
 import os

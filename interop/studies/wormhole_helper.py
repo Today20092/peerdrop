@@ -1,4 +1,13 @@
-"""Pinned, disposable Wormhole peers. No public rendezvous, command-line codes or raw logs."""
+"""wormhole_helper.py - Pinned, disposable Wormhole peers. No public rendezvous, command-line codes or raw logs.
+
+STUDY_VENV="$lab/env" sh interop/studies/isolated.sh wormhole "$lab/wormhole-rs"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 from importlib.metadata import version
 import json
@@ -8,7 +17,6 @@ import re
 import select
 import stat
 from subprocess import PIPE, DEVNULL, STDOUT
-import sys
 import tarfile
 import termios
 import time

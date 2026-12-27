@@ -1,9 +1,18 @@
-"""Exercise the public local examples with the same binaries as the bridge studies."""
+"""installed.py - Exercise the public local examples with the same binaries as the bridge studies.
+
+sh interop/studies/isolated.sh installed localsend "$LOCALSEND" "$CLI"
+sh interop/studies/isolated.sh installed sendme "$SENDME" "$CLI"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import json
 import os
 from pathlib import Path
-import sys
 
 from handoff import command, trial
 from lab import check_lab

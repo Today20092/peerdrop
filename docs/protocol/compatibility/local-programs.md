@@ -68,6 +68,11 @@ invalidates approval. Fresh native transfers use the same editor after removal.
 
 ## Reproduce
 
+For an exact match to the recorded editor, driver and helper digests, use the
+[source from the trials](https://github.com/Today20092/peerdrop/tree/a1a66daf0aa794b74c0d1018bee44be757287a79/interop).
+Adding `--help` changed those files. Check the outcomes separately when running
+a newer revision and review each new helper digest before approving it.
+
 Use Python 3.12 or later and the frozen Python project. The replay needs no
 network. On Windows the POSIX handle examples report `unsupported`.
 

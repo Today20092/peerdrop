@@ -1,9 +1,17 @@
-"""Independent fixture for one outbound file. No network, PeerDrop imports or checkout."""
+"""upload.py - Independent fixture for one outbound file. No network, PeerDrop imports or checkout.
+
+python -I interop/local/trials.py
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 from hashlib import sha256
 import json
 import os
-import sys
 
 request = json.loads(sys.stdin.buffer.readline(1025))
 if request["v"] != 1 or request["op"] != "upload":

@@ -21,7 +21,7 @@ and the first compatibility studies.
    - **Fix** — Require the exact recorded inputs and receipt for a positive check. Keep any surviving state and refuse a new offer in that home.
    - **If skipped** — The example can report a different delivery as complete or ask twice.
 
-3. **An unfamiliar reason could allow a positive result.** [Editor](../../interop/local/app.py#L32-L50)
+3. **An unfamiliar reason could allow a positive result.** [Editor](../../interop/local/app.py#L40-L58)
    - **What** — The app reads a terminal event from another version.
    - **Problem** — A new reason next to a familiar success was ignored.
    - **Fix** — Accept only the known state and reason combinations. Unknown obligations, recovery actions and outcomes stop with `unconfirmed`.
@@ -45,7 +45,7 @@ and the first compatibility studies.
    - **Fix** — Move [the record](../protocol/compatibility/trials/local-programs-v1.json) into a subdirectory. Leave the report validator intact.
    - **If skipped** — The release comparison fails before it can report actual differences.
 
-7. **A matching path could pass for a received file.** [Wormhole reader](../../interop/studies/wormhole_helper.py#L130-L169)
+7. **A matching path could pass for a received file.** [Wormhole reader](../../interop/studies/wormhole_helper.py#L138-L176)
    - **What** — The test checks the receiver's actual output.
    - **Problem** — A local link to the expected bytes and a ZIP entry marked as a link both passed the initial reader.
    - **Fix** — Check the file type without following links and check entry type, name, size and bytes. Read only the two known members. Both failing examples now pass by rejecting the fixture.

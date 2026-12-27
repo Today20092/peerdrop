@@ -26,7 +26,7 @@ browser at a time. No provider, account or external device is required.
    - **Fix** — Require the same explicit choice before a query. The disagreement and namespace cases observe zero contacts.
    - **If skipped** — The test would bless an unintended lookup. This finding concerns a model. No meeting service ran.
 
-4. **An early cancellation could pass for a checksum refusal.** [LocalSend adapter](../../interop/studies/localsend.py#L182)
+4. **An early cancellation could pass for a checksum refusal.** [LocalSend adapter](../../interop/studies/localsend.py#L191-L196)
    - **What** — The test receiver sends a simulated 422 after an upload and expects the sender to cancel.
    - **Problem** — Preparing a session then cancelling it could satisfy the old test without uploading any bytes.
    - **Fix** — Require registration, preparation, the expected upload and only then cancellation. A [negative test](../../interop/python/tests/test_study_lab.py) rejects the shortened sequence.

@@ -1,11 +1,19 @@
-"""Drive two Wormhole tools through the unchanged app inside isolated.sh."""
+"""wormhole.py - Drive two Wormhole tools through the unchanged app inside isolated.sh.
+
+STUDY_VENV="$lab/env" sh interop/studies/isolated.sh wormhole "$lab/wormhole-rs"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
 from subprocess import DEVNULL
-import sys
 import time
 from datetime import datetime, timezone
 

@@ -90,6 +90,10 @@ Keep this work outside the v2 release gate.
 
 ## Reproduce
 
+Use [the recorded source](https://github.com/Today20092/peerdrop/tree/8128f03a7c0a3f4c4a9b84bb4cdf8d08d5884be6/interop)
+to reproduce the editor, driver and package digests. Later versions add
+`--help` to those programs. A new package digest needs its own review.
+
 The [offline tests](../../../interop/python/tests/test_wormhole_study.py)
 validate the recorded outcomes and check the file reader with generated archives.
 They require no Wormhole clients.

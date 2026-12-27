@@ -1,4 +1,14 @@
-"""Two separate, explicitly selected transfers through a temporary inbox. Generated files only."""
+"""bridge.py - Two separate, explicitly selected transfers through a temporary inbox. Generated files only.
+
+sh interop/studies/isolated.sh bridge localsend "$LOCALSEND" "$CLI"
+sh interop/studies/isolated.sh bridge sendme "$SENDME" "$CLI"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import asyncio
 import os
