@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use iroh::endpoint::{Connection, SendStream};
+use iroh::endpoint::SendStream;
+
+use crate::connection::Connection;
 use n0_future::boxed::BoxFuture;
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::io::{AsyncRead, AsyncReadExt};

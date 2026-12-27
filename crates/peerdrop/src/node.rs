@@ -5,10 +5,11 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::connection::Connection;
 use iroh::address_lookup::{DnsAddressLookup, PkarrResolver};
 use iroh::endpoint::{
     BindOpts, Builder, ConnectError, ConnectOptions, ConnectWithOptsError, ConnectingError,
-    Connection, ConnectionError, IncomingAddr, PortmapperConfig, presets,
+    ConnectionError, IncomingAddr, PortmapperConfig, presets,
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayMode, SecretKey, TransportAddr};
 use n0_future::{StreamExt, join_all};
@@ -504,6 +505,7 @@ impl Node {
                 });
             }
         };
+        let conn = conn.into();
         self.stay_local(&conn);
         Ok(conn)
     }
@@ -564,7 +566,7 @@ impl Node {
                 let Ok(Ok(conn)) = conn else {
                     return;
                 };
-                node.stay_local(&conn);
+                node.stay_local(&(&conn).into());
                 // A peer that breaks the rules only loses its connection.
                 let _ = server.serve(conn, &me, &*host).await;
             });

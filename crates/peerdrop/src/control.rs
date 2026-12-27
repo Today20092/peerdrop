@@ -6,7 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh::TransportAddr;
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{RecvStream, SendStream};
+
+use crate::connection::Connection;
 use n0_future::StreamExt;
 use tokio::sync::watch;
 
@@ -354,7 +356,7 @@ impl ActivePath {
     /// `None` while `conn` has no path, or one of another kind.
     fn of(conn: &Connection) -> Option<Self> {
         let paths = conn.paths();
-        match paths.iter().find(|path| path.is_selected())?.remote_addr() {
+        match &paths.iter().find(|path| path.selected)?.remote {
             TransportAddr::Ip(addr) => Some(Self::Direct(*addr)),
             TransportAddr::Relay(url) => Some(Self::Relay(url.to_string())),
             _ => None,

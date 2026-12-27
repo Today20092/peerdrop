@@ -1,8 +1,8 @@
 # Direct LAN transport feasibility
 
 **Study for [#165](https://github.com/Today20092/peerdrop/issues/165). No binding is enabled by default.**
-On 2026-12-27 the owner chose to try both. [`lan-tcp`](lan-bindings.md) is specified and runs in the
-Python peer. This page keeps the reasons and the earlier probes.
+On 2026-12-27 the owner chose to try both. [`lan-tcp` and `lan-quic`](lan-bindings.md) are
+specified and built. This page keeps the reasons and the earlier probes.
 Keep [iroh as the common binding](../conformance/profiles.md). Investigate direct QUIC first.
 A reliable TLS byte stream by itself lacks the independently stoppable streams of
 [§2.1](../peerdrop-v2.md#21-what-a-transport-must-give). Adding those semantics to TCP

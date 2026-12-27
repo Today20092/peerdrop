@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, RecvStream, SendStream};
+use iroh::endpoint::{RecvStream, SendStream};
+
+use crate::connection::Connection;
 use n0_future::time::Instant;
 
 use super::progress::Board;

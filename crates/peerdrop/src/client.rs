@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::endpoint::Connection;
+use crate::connection::Connection;
 
 use crate::control::{Cancel, Control, Error, Events, follow};
 use crate::delivery::{Key, Side};
@@ -121,7 +121,8 @@ pub struct Probed {
 impl Session {
     /// Starts on a connection this side opened with [`ALPN`](crate::ALPN).
     /// `me` is this endpoint's own id.
-    pub async fn open(conn: Connection, me: impl Into<String>) -> Result<Self, Error> {
+    pub async fn open(conn: impl Into<Connection>, me: impl Into<String>) -> Result<Self, Error> {
+        let conn = conn.into();
         Ok(Self {
             control: Control::open(&conn).await?,
             conn,

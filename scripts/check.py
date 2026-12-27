@@ -234,10 +234,10 @@ def rust_targeted(args, crates: list[str]) -> bool:
         return False
     if getattr(args, "lint_only", False):
         return True
-    if not cargo("clippy", "clippy", "--locked", *targets, "--all-targets", "--", "-D", "warnings"):
+    if not cargo("clippy", "clippy", "--locked", *targets, "--all-features", "--all-targets", "--", "-D", "warnings"):
         return False
     quick = {} if args.real_timeouts else {"PEERDROP_TEST_SILENCE": "8"}
-    nextest = ["nextest", "run", "--locked", *targets, "--no-fail-fast", "--no-tests=pass"]
+    nextest = ["nextest", "run", "--locked", "--all-features", *targets, "--no-fail-fast", "--no-tests=pass"]
     has_core = not crates or "peerdrop" in crates
     has_multicast = has_core or "peerdrop-cli" in crates
     excluded = [MULTICAST] if (NEEDS_ROOT and has_multicast) else []
@@ -358,11 +358,13 @@ def run_changed(args) -> int:
 
 
 def rust(args):
-    if not cargo("clippy", "clippy", "--locked", "--workspace", "--all-targets", "--", "-D", "warnings"):
+    if not cargo(
+        "clippy", "clippy", "--locked", "--workspace", "--all-features", "--all-targets", "--", "-D", "warnings"
+    ):
         return False
     # The receiver gives up on a silent sender after 60 s; 8 s proves the same in less time (debug builds only).
     quick = {} if args.real_timeouts else {"PEERDROP_TEST_SILENCE": "8"}
-    nextest = ["nextest", "run", "--locked", "--workspace", "--no-fail-fast"]
+    nextest = ["nextest", "run", "--locked", "--workspace", "--all-features", "--no-fail-fast"]
     # Busy receivers hold a file half sent while rejecting other offers. On a
     # loaded host this can outlast the quick silence timer. Keep the full deadline.
     excluded = [MULTICAST] if NEEDS_ROOT else []

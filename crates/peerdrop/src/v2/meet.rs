@@ -3,7 +3,7 @@
 //!
 //! Experimental, like the cryptography under it.
 
-use iroh::endpoint::Connection;
+use crate::connection::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::pake::{Exchange, Ids, Password, Role, Unconfirmed};

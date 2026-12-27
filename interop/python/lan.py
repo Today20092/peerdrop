@@ -15,12 +15,12 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
-from peerdrop_py.bindings import hints, lan_tcp, with_hints
+from peerdrop_py.bindings import hints, lan_quic, lan_tcp, with_hints
 from peerdrop_py.peer import Declined, Lost, Peer, Store
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.send import push
 
-HINT = "x-lan-tcp"
+BINDINGS = {b.binding: b for b in (lan_tcp.Endpoint, lan_quic.Endpoint)}
 
 
 def say(event):
@@ -30,6 +30,7 @@ def say(event):
 def arguments():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--home", type=Path, default=Path("~/.peerdrop-py-lan").expanduser())
+    p.add_argument("--binding", choices=BINDINGS, default="lan-tcp", help="the same on both devices")
     commands = p.add_subparsers(dest="command", required=True)
     receive = commands.add_parser("receive")
     receive.add_argument("--address", required=True, help="this device's address on the local network")
@@ -45,7 +46,8 @@ def arguments():
 async def run(args) -> int:
     store = Store(args.home)
     receives = args.command == "receive"
-    endpoint = await lan_tcp.Endpoint.bind(
+    hint = f"x-{args.binding}"
+    endpoint = await BINDINGS[args.binding].bind(
         store.secret_key(), args.address if receives else "127.0.0.1", args.port if receives else 0
     )
     peer = Peer(endpoint, store, say)
@@ -55,11 +57,11 @@ async def run(args) -> int:
             text = links.write(replace(peer.issue("push", args.into), addrs=[]))
             flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
             with os.fdopen(os.open(args.link_file, flags, 0o600), "w") as f:
-                f.write(with_hints(text, HINT, endpoint.bound_sockets()) + "\n")
+                f.write(with_hints(text, hint, endpoint.bound_sockets()) + "\n")
             say({"event": "listening", "id": peer.id})
             await peer.serve()
         text = args.link_file.read_text("utf-8").strip()
-        out = await push(peer, replace(links.parse(text), relays=[], hosts=[], addrs=hints(text, HINT)), args.paths)
+        out = await push(peer, replace(links.parse(text), relays=[], hosts=[], addrs=hints(text, hint)), args.paths)
         ok = all(item["status"] in ("saved", "received") for item in out["items"])
         say({"event": "done", "ok": ok, **out})
         return 0 if ok else 1

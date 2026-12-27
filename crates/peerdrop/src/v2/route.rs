@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, WeakConnectionHandle};
+use crate::connection::{Connection, WeakConnection};
 use iroh::{RelayUrl, TransportAddr};
 use n0_future::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -55,7 +55,7 @@ pub(crate) struct Ours {
 /// transfer still ends with [`Error::NoRoute`]. Each is forgotten with its
 /// connection.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Strays(Arc<Mutex<Vec<(usize, WeakConnectionHandle)>>>);
+pub(crate) struct Strays(Arc<Mutex<Vec<(usize, WeakConnection)>>>);
 
 impl Strays {
     /// Call before closing `conn`.
@@ -243,7 +243,7 @@ fn kinds(conn: &Connection, ours: &Ours, distinguish: bool) -> Vec<PathKind> {
     }
     paths
         .iter()
-        .map(|p| match p.remote_addr() {
+        .map(|p| match &p.remote {
             TransportAddr::Ip(_) if !distinguish => PathKind::OtherDirect,
             addr => ours.kind(addr),
         })
@@ -378,7 +378,11 @@ pub(crate) mod tests {
         let (dialled, accepted) = tokio::join!(other.endpoint().connect(to, v2::ALPN), async {
             one.endpoint().accept().await.unwrap().await
         });
-        (dialled.unwrap(), accepted.unwrap(), [one, other])
+        (
+            dialled.unwrap().into(),
+            accepted.unwrap().into(),
+            [one, other],
+        )
     }
 
     #[tokio::test]
