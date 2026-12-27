@@ -92,6 +92,10 @@ const FACTS: &[Facts] = &[
             ),
             ("more", "how many are not shown"),
             (
+                "unreadable",
+                "ids whose record is damaged or from a newer version: check with that version, and do not send again",
+            ),
+            (
                 "served",
                 "with --served: what others sent here or fetched, newest first",
             ),

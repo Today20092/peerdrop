@@ -82,6 +82,9 @@ pub struct Record {
     /// A receiver's selection is not a request to retry the rest.
     #[serde(default)]
     pub skipped: u64,
+    /// What a newer version wrote here. It stays when this one saves.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl Record {
@@ -271,7 +274,7 @@ impl Home {
 
     pub fn load(&self, id: &str) -> Result<Option<Record>> {
         check_id(id)?;
-        Ok(read(&self.record(id))?)
+        read(&self.record(id)).map_err(|error| unreadable(id, &error.kind()))
     }
 
     pub fn find(&self, id: &str) -> Result<Record> {
@@ -280,22 +283,31 @@ impl Home {
 
     /// Nothing here has the id of a transfer that was given.
     pub fn no_transfer(&self, id: &str) -> Reply {
-        let known = self.records().unwrap_or_default().into_iter().map(|r| r.id);
+        let (known, _) = self.records().unwrap_or_default();
+        let known = known.into_iter().map(|r| r.id);
         Reply::not_found(format!("no transfer here has the id {id}"), id, known)
             .next("peerdrop list")
     }
 
-    /// Every transfer started here, newest first.
-    pub fn records(&self) -> Result<Vec<Record>> {
-        let mut all: Vec<Record> = Vec::new();
+    /// Every transfer started here, newest first, and the ids of those that
+    /// this version cannot read.
+    pub fn records(&self) -> Result<(Vec<Record>, Vec<String>)> {
+        let (mut all, mut unreadable) = (Vec::<Record>::new(), Vec::new());
         for entry in std::fs::read_dir(self.0.join("transfers"))? {
             let path = entry?.path();
             if path.extension().is_some_and(|e| e == "json") {
-                all.extend(read(&path)?);
+                match read(&path) {
+                    Ok(record) => all.extend(record),
+                    Err(_) => {
+                        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                        unreadable.push(name.trim_start_matches("t-").to_owned());
+                    }
+                }
             }
         }
-        all.sort_by_key(|record: &Record| std::cmp::Reverse(record.created_ms));
-        Ok(all)
+        all.sort_by_key(|record| std::cmp::Reverse(record.created_ms));
+        unreadable.sort();
+        Ok((all, unreadable))
     }
 
     fn record(&self, id: &str) -> PathBuf {
@@ -589,6 +601,18 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = owner_only::create_file(path)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+/// A record that stays as it is: what became of that transfer is not known.
+/// Not the parser's own words, which can repeat a link's secret.
+pub fn unreadable(id: &str, error: &dyn std::fmt::Display) -> Reply {
+    let message = format!(
+        "cannot read the record of transfer {id} ({error}). A newer peerdrop may have written it: \
+         use that version, and do not send this again until you know what arrived"
+    );
+    Reply::fail(Exit::Failed, "io", message)
+        .with("id", id)
+        .next("peerdrop list")
 }
 
 fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {

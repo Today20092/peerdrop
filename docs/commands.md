@@ -387,6 +387,8 @@ peerdrop check ID --wait 10m
 peerdrop send ./backup.tar --to inbox.secret --timeout 30m
 ```
 
+If `list` shows an id in `unreadable`, its record is damaged or comes from a newer `peerdrop`. Check it with that version before you send the files again.
+
 `peerdrop describe` prints every command, option, field, reason and exit code as JSON. `peerdrop describe --brief` lists only the commands and what each one changes, and `peerdrop describe --reason token_expired` says what to do about one reason.
 
 ## Ask for help

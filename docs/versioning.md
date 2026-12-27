@@ -77,6 +77,8 @@ Before `1.0.0`, a change that removes or renames one of these raises the middle 
 
 **New fields, events and reasons may come at any time.** Your script must ignore a field or event that it does not know, and treat an unknown `reason` by the exit code.
 
+**A delivery outlives the program's version.** Each transfer has a record in `~/.peerdrop`. An older program keeps the fields it does not know when it saves the record. When it cannot read a record, it leaves the file as it is: `check`, `retry` and a send with that id stop with `io`, and `list` shows the id in `unreadable`. Go back to the newer version and run `peerdrop check ID`. Do not send the files again before that.
+
 These are for people, and may change at any time: the text in `message`, what goes to stderr, and `--help`. The options of an experiment, such as `--experimental-code`, may also change at any time.
 
 ## Kit and reports

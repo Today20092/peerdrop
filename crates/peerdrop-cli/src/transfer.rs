@@ -473,7 +473,12 @@ fn unfinished(home: &Home, record: &Record) -> Result<Option<Record>> {
         let begun = r.outcome.as_deref() != Some("previewed") && r.way_on().is_some();
         r.id != record.id && begun && !r.once && what(r) == what(record) && peer(r) == to
     };
-    Ok(home.records()?.into_iter().find(same))
+    let (all, unreadable) = home.records()?;
+    // One of those may be this very transfer. An id of its own says it is not.
+    if let Some(id) = unreadable.first() {
+        return Err(home::unreadable(id, &"give a new one with --id"));
+    }
+    Ok(all.into_iter().find(same))
 }
 
 fn way_on(record: &Record) -> serde_json::Value {
@@ -807,7 +812,7 @@ async fn wait_for<T>(deadline: Instant, mut found: impl FnMut() -> Option<T>) ->
 }
 
 pub fn list(home: &Home, limit: usize) -> Result<Reply> {
-    let all = home.records()?;
+    let (all, unreadable) = home.records()?;
     let transfers: Vec<_> = all
         .iter()
         .take(limit)
@@ -847,6 +852,9 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
         })
         .collect();
     let mut reply = Reply::ok(json!({ "transfers": transfers }));
+    if !unreadable.is_empty() {
+        reply = reply.with("unreadable", unreadable);
+    }
     if all.len() > limit {
         let more = format!("peerdrop list --limit {}", all.len());
         let left = all.len() - limit;
@@ -1901,6 +1909,7 @@ impl Record {
             delivery: None,
             outcome: None,
             skipped: 0,
+            extra: serde_json::Map::new(),
         }
     }
 
