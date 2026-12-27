@@ -12,13 +12,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{Receiver, SOON, profile, until};
+use iroh::endpoint::presets;
+use iroh::tls::CaTlsConfig;
+use iroh::{Endpoint, EndpointAddr, RelayMode, RelayUrl};
 use peerdrop::link::{Link, Mode};
-use peerdrop::v2::{PathKind, RoutePolicy};
+use peerdrop::v2::{self, PathKind, RoutePolicy};
 use peerdrop::{
     ActivePath, Error, Event, Events, FolderOptions, Lookup, Node, NodeOptions, Private,
-    SendOptions, SendReport,
+    SendOptions, SendReport, Source, SourceReader,
 };
+use rustls::pki_types::{CertificateDer, pem::PemObject};
 use servers::{Answer, PrivateServers};
+use tokio::io::AsyncReadExt;
 
 const HERE: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
@@ -192,6 +197,112 @@ async fn an_unreachable_private_relay_ends_the_transfer() {
         let failed = failed.await.err().unwrap();
         assert!(matches!(failed, Error::NoRoute(_)), "{failed}");
     }
+}
+
+/// The relay goes away in the middle of a file, and the next attempt goes over
+/// another one (§9.4). The sender has no socket of its own, like a browser, so
+/// a relay is the only way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_goes_on_over_another_relay_when_its_own_stops() {
+    const PART: usize = 512 * 1024;
+    let mut relays = vec![servers().await, servers().await];
+    let authorities = relays
+        .iter()
+        .map(|r| r.certificate.as_str())
+        .collect::<String>()
+        .into_bytes();
+    let peer = NodeOptions {
+        internet: true,
+        volunteers: relays.iter().map(|r| r.relay.clone()).collect(),
+        private: Private {
+            authorities,
+            ..Private::default()
+        },
+        ..NodeOptions::default()
+    };
+    let mut receiver = Receiver::as_peer(peer, true, FolderOptions::default()).await;
+    let sender = no_sockets(&relays).await;
+    let content: Vec<u8> = common::noise(3 * PART);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("big"), &content).unwrap();
+    let resumed = Arc::new(Mutex::new(0));
+    let peer = receiver.node.endpoint().id();
+    let attempt = async |relay: &str, source: Option<Source>| {
+        let to = EndpointAddr::new(peer);
+        let to = to.with_relay_url(relay.parse().unwrap());
+        let conn = sender.connect(to, v2::ALPN).await.unwrap();
+        let me = sender.id().to_string();
+        let session = v2::Session::open(conn, me, Some(&profile())).await.unwrap();
+        let mut items = v2::from_paths(&[dir.path().join("big")]).unwrap().items;
+        if source.is_some() {
+            items[0].source = source;
+        }
+        let seen = resumed.clone();
+        let options = SendOptions {
+            delivery_id: Some("d".into()),
+            events: Events::new(move |event| {
+                if let Event::Resumed(bytes) = event {
+                    *seen.lock().unwrap() = bytes;
+                }
+            }),
+            ..SendOptions::default()
+        };
+        session.send(items, None, options).await.unwrap()
+    };
+
+    let link = receiver.link(Mode::Push, None).await;
+    let home = relays.iter().position(|r| link.relays == [r.relay.clone()]);
+    let gone = relays.remove(home.expect("a home relay"));
+    // It sends a part and no more, so that the relay stops in the middle.
+    let first = content[..PART].to_vec();
+    let stuck = Source::new(move || {
+        let (more, never) = tokio::io::duplex(1);
+        std::mem::forget(more);
+        let part = std::io::Cursor::new(first.clone());
+        let reader: SourceReader = Box::pin(part.chain(never));
+        Box::pin(async { Ok(reader) })
+    });
+    let inbox = receiver.host.inbox.clone();
+    let address = gone.relay.clone();
+    let (cut, ()) = tokio::join!(attempt(&address, Some(stuck)), async {
+        let long = |m: std::fs::Metadata| m.len() as usize >= PART - 32;
+        until("the part is on disk", || {
+            let parts = common::partials(&inbox);
+            parts.iter().flat_map(std::fs::metadata).any(long)
+        })
+        .await;
+        gone.stop_relay().await;
+    });
+    assert!(!cut.arrived(), "{cut:?}");
+    assert!(receiver.files().is_empty());
+    receiver.report().await;
+
+    let other = relays[0].relay.clone();
+    let at_home = async {
+        while receiver.link(Mode::Push, None).await.relays != [other.clone()] {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(5 * SOON, at_home).await.unwrap();
+    let whole = attempt(&other, None).await;
+    assert!(whole.arrived(), "{whole:?}");
+    assert_eq!(whole.path, Some(ActivePath::Relay(other)));
+    assert_eq!(receiver.files(), [("big".into(), content)]);
+    assert!(*resumed.lock().unwrap() > 0, "it began again");
+}
+
+/// An endpoint that reaches others only by `relays`.
+async fn no_sockets(relays: &[PrivateServers]) -> Endpoint {
+    let urls = relays.iter().map(|r| r.relay.parse::<RelayUrl>().unwrap());
+    let private = |r: &PrivateServers| CertificateDer::from_pem_slice(r.certificate.as_bytes());
+    let trusted = relays.iter().map(|r| private(r).unwrap());
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::custom(urls))
+        .ca_tls_config(CaTlsConfig::embedded().with_extra_roots(trusted))
+        .clear_ip_transports()
+        .bind()
+        .await
+        .unwrap()
 }
 
 #[tokio::test]
