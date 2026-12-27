@@ -62,7 +62,15 @@ async def wait_for(what, want, now, enough=None):
     """Until `now()` is `want`, or `enough` takes it."""
     enough = enough or (lambda got: got == want)
     end = time.monotonic() + PATIENCE
-    while not enough(got := now()):
+    while True:
+        try:
+            got = now()
+        except (PermissionError, FileNotFoundError) as error:
+            # A directory entry can appear before Windows lets us read it, or move during a scan.
+            got = type(error).__name__
+        else:
+            if enough(got):
+                return
         if time.monotonic() >= end:
             raise Mismatch(f"{what} within {PATIENCE} s", want, got)
         await asyncio.sleep(0.02)

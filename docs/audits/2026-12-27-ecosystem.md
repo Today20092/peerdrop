@@ -114,7 +114,7 @@ The [first review](2026-12-26-ecosystem.md) covers the earlier work.
 
 ## During final verification
 
-Three further checks exposed problems after the first audit.
+Four further checks exposed problems after the first audit.
 
 - The [kit](../../interop/python/kit.py) expected a download to say `received` at completion and `saved` on a later query.
   Now it expects `received` both times. All three receipt scenarios passed with durable storage.
@@ -126,6 +126,11 @@ Three further checks exposed problems after the first audit.
   and `link_damaged` on the isolated build. We reran both [pair reports](../protocol/compatibility/pairs.md).
   The runner now [discards the report](../../interop/python/tests/test_pair_matrix.py) if the
   command's digest changes between cases.
+- One cancellation run failed while the kit read a delivered file on Windows. It saw the name
+  before it could open the file. Ten isolated attempts and the next full receiver run passed
+  that case. The [kit](../../interop/python/peerdrop_kit/script.py) now retries an inaccessible
+  or disappearing file within the existing deadline. A [persistent read error](../../interop/python/tests/test_kit.py)
+  still fails the check, even when the expected inbox is empty.
 
 ## Verdict
 

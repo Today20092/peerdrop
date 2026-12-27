@@ -1,14 +1,16 @@
 """The verification kit: what it says about good, broken and missing peers, and its matrix."""
 
+import asyncio
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from jsonschema import Draft202012Validator
-from peerdrop_kit import checks, matrix
+from peerdrop_kit import checks, matrix, script
 from peerdrop_kit.remote import FORGETFUL
 from peerdrop_kit.script import FOLDER
 
@@ -24,6 +26,16 @@ def test_reservations_are_offline_and_cannot_mask_a_test_run():
     assert json.loads(result.stdout) == json.loads((FOLDER / "experiments-v2.json").read_text("utf-8"))
     combined = subprocess.run([*command, "--", "unused"], capture_output=True)
     assert combined.returncode == 2 and not combined.stdout
+
+
+def test_the_inbox_must_be_readable_before_it_matches(monkeypatch):
+    files = Mock(side_effect=[PermissionError(), FileNotFoundError(), {"a.txt": b"ok"}])
+    asyncio.run(script.wait_for("inbox", {"a.txt": b"ok"}, files))
+
+    monkeypatch.setattr(script, "PATIENCE", 0)
+    with pytest.raises(script.Mismatch, match="PermissionError") as error:
+        asyncio.run(script.wait_for("inbox", {}, Mock(side_effect=PermissionError("private path"))))
+    assert "private path" not in str(error.value)
 
 
 def kit(*args, adapter):
