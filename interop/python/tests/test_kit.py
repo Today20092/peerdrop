@@ -28,16 +28,6 @@ def test_reservations_are_offline_and_cannot_mask_a_test_run():
     assert combined.returncode == 2 and not combined.stdout
 
 
-def test_the_inbox_must_be_readable_before_it_matches(monkeypatch):
-    files = Mock(side_effect=[PermissionError(), FileNotFoundError(), {"a.txt": b"ok"}])
-    asyncio.run(script.wait_for("inbox", {"a.txt": b"ok"}, files))
-
-    monkeypatch.setattr(script, "PATIENCE", 0)
-    with pytest.raises(script.Mismatch, match="PermissionError") as error:
-        asyncio.run(script.wait_for("inbox", {}, Mock(side_effect=PermissionError("private path"))))
-    assert "private path" not in str(error.value)
-
-
 def kit(*args, adapter):
     command = [sys.executable, HERE.parent / "kit.py", *args, "--", "python", *map(str, adapter)]
     run = subprocess.run(command, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL)
@@ -266,6 +256,16 @@ def test_a_browser_is_judged_by_the_storage_it_shows():
     """No rule about recovery is closed to a browser (§6.8)."""
     levels = {r["id"]: r["levels"] for r in matrix.RULES if r["id"].startswith("recovery.")}
     assert "inapplicable" not in {v["browser-peer"] for v in levels.values()}
+
+
+def test_the_inbox_must_be_readable_before_it_matches(monkeypatch):
+    files = Mock(side_effect=[PermissionError(), FileNotFoundError(), {"a.txt": b"ok"}])
+    asyncio.run(script.wait_for("inbox", {"a.txt": b"ok"}, files))
+
+    monkeypatch.setattr(script, "PATIENCE", 0)
+    with pytest.raises(script.Mismatch, match="PermissionError") as error:
+        asyncio.run(script.wait_for("inbox", {}, Mock(side_effect=PermissionError("private path"))))
+    assert "private path" not in str(error.value)
 
 
 def test_scenario_files_are_released_after_reading_the_failure_log(tmp_path, monkeypatch):
