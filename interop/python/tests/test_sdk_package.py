@@ -4,7 +4,9 @@
 """
 
 import importlib.util
+import json
 import shutil
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -63,3 +65,16 @@ def test_only_the_peer_and_its_metadata_ship_in_the_wheel(tmp_path):
         for license in ("LICENSE-MIT", "LICENSE-APACHE"):
             [name] = [n for n in names if n.endswith("/licenses/" + license)]
             assert wheel.read(name) == (ROOT / license).read_bytes()
+
+
+def test_node_consumer_installs_only_compiled_code_types_and_licenses(tmp_path):
+    if not shutil.which("pnpm") or not (ROOT / "site/node_modules/tsrs").is_dir():
+        pytest.skip("install the locked site tools with pnpm")
+    packed = sdk.node_package(tmp_path, "0.0.0")
+    with tarfile.open(packed) as tar:
+        assert set(tar.getnames()) == {
+            f"package/{name}" for name in ("index.js", "index.d.ts", "LICENSE-MIT", "LICENSE-APACHE", "package.json")
+        }
+    manifest = json.loads((packed.parent / "node_modules/peerdrop-local/package.json").read_text("utf-8"))
+    assert manifest["version"] == "0.0.0" and manifest["private"] is True
+    assert not manifest.get("dependencies")

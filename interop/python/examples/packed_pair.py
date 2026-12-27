@@ -19,7 +19,7 @@ from peerdrop_py.peer import Peer, Store
 from peerdrop_py.v2 import frames, link
 
 
-async def exchange(program, home):
+async def exchange(command, home):
     iroh.uniffi_set_default_event_loop(asyncio.get_running_loop())  # ty: ignore[invalid-argument-type]
     options = iroh.EndpointOptions(
         preset=iroh.preset_minimal(),
@@ -46,7 +46,7 @@ async def exchange(program, home):
         addresses = endpoint.bound_sockets()
         invitation.write_text(link.write(link.Link(peer.id, mode, [], addresses, None)), "utf-8")
         process = await asyncio.create_subprocess_exec(
-            program,
+            *command,
             operation,
             invitation,
             path,
@@ -96,5 +96,5 @@ if __name__ == "__main__":
     if not Path(peerdrop_py.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
         sys.exit("the peer did not come from this installation")
     with tempfile.TemporaryDirectory() as room:
-        asyncio.run(exchange(Path(sys.argv[1]).resolve(), Path(room)))
+        asyncio.run(exchange(sys.argv[1:], Path(room)))
     print(json.dumps({"version": version("peerdrop-py"), "send": "saved", "refused": True, "fetch": "saved"}))

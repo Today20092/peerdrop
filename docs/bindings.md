@@ -1,6 +1,8 @@
 # Use PeerDrop from another language
 
 For a host driving the command, see the [draft application contract and executable Python example](bindings/application.md).
+To try the Rust crate, independent Python wheel or TypeScript client for Node and Bun,
+run the [local package checks](bindings/packages.md).
 
 There are two ways: bind the [Rust library](../crates/peerdrop), or write a peer on the iroh bindings of your language. This project publishes no bindings before v2.0, because the Rust API still changes. Keep your wrapper in your own app and pin one commit.
 

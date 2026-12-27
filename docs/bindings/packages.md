@@ -7,7 +7,7 @@ Nothing is on a package registry yet. [#41](https://github.com/Today20092/peerdr
 | Rust library | `scripts/sdk_package.py` builds a separate program on the packed crate | Publishing |
 | `peerdrop` command | Archives for Windows, Linux and macOS from `scripts/package.py`. A separate program exchanges files with it in `scripts/peerdrop-clean-room.sh` | Publishing the crate |
 | Browser (WebAssembly) | The [web page](../../interop/web/README.md) of this repository | An npm package |
-| Node.js, Bun | None | The interface, then a package |
+| Node.js, Bun | Private `peerdrop-local` package with TypeScript types for send, fetch and check | Stable host API, support on other platforms and npm release |
 | Python | A local `peerdrop-py` wheel. The independent peer exchanges files with the packed Rust crate | Stable SDK interface and PyPI release |
 | Swift, Kotlin on Android, Dart | None. [What to bind](../bindings.md) | The interface, then a package for each |
 
@@ -48,3 +48,44 @@ claiming compatibility with an earlier release. Keep the previous pair of
 archives and its dependency lock together for rollback. No registry name is
 reserved. Python uses the native iroh wheel in process, so a pure Python wheel
 alone cannot establish support for another OS or CPU.
+
+## Use the command from Node.js or Bun
+
+The [TypeScript client](../../interop/node/index.ts) starts the installed command once
+per operation. It needs no native addon or JavaScript dependencies. Run this check
+with the tools above plus pnpm, Node.js and Bun. Use the executable from this checkout.
+Replace the final path if you set `CARGO_TARGET_DIR`. On Windows it ends in `.exe`.
+
+```sh
+pnpm --dir site install --frozen-lockfile
+cargo build --locked -p peerdrop-cli
+python scripts/sdk_package.py --node target/debug/peerdrop --out ../peerdrop-with-js
+```
+
+The check uses the site's TypeScript compiler. It packs the compiled module, types
+and licenses, installs the tarball offline into a new project, compares the installed
+files and runs the [example](../../interop/node/swap.mjs) with both runtimes. Each
+saved result needs a second process to confirm the same ID. Tested on Windows x64
+with Node 26.15.1 and Bun 1.5.0. These are measured versions, not minimums.
+
+In your own app, install the local tarball with `pnpm add ./peerdrop-local-0.1.0.tgz`.
+Supply absolute paths to a trusted executable, a private home, your file and an
+invitation file. Keep the delivery ID and home across restarts.
+
+```ts
+import { transfer } from "peerdrop-local"
+
+const job = { executable, home, id: "report-1" }
+const outcome = await transfer({ ...job, op: "send", source, link })
+if (outcome === "unconfirmed") {
+  const status = await transfer({ ...job, op: "check" })
+  // Stop here and show the status to the person who started the transfer.
+}
+```
+
+Use `op: "fetch"` with `into` and `link` to receive a share. The example passes
+`--local`, so use only a trusted link. A direct address may be outside the LAN.
+It tries once. An `arrived` check confirms the delivery without distinguishing
+storage types. Only a `saved` receipt confirms a durable save. Keep a
+`received` handoff distinct. Stop on refusal, cancellation or uncertainty.
+For a listening inbox with an approval prompt, use the [private child process](stdio.md).
