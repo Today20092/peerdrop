@@ -2,7 +2,7 @@
 
 Evidence for [#200](https://github.com/Today20092/peerdrop/issues/200) and
 [#201](https://github.com/Today20092/peerdrop/issues/201), 27 December 2026 UTC.
-The [machine-readable results](local-programs-v1.json) separate recordings from
+The [machine-readable results](trials/local-programs-v1.json) separate recordings from
 real process runs. The editor was a single Python file with SHA-256
 `e8f7873e025e1593ac853d77d397d35b428703419f65c33565dee74266855acc`.
 The driver checked its bytes before and after changing programs. It imports no
