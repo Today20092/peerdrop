@@ -55,7 +55,7 @@ import {
   surveyCount,
   testReferences,
 } from "../data/how-it-works"
-import { install, repo, site, usePrompt } from "../data/site"
+import { install, repo, repoBlob, site, usePrompt } from "../data/site"
 import { asOf, blockers, groups } from "../data/status"
 import { longDate, updates } from "../data/updates"
 import { noteKinds } from "./updates"
