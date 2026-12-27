@@ -24,6 +24,8 @@ def main():
         kit = ["uv", "run", "--frozen", "--project", "interop/python", "python", "interop/python/kit.py"]
         for role, side in (("minimal-sender", "initiator"), ("minimal-receiver", "acceptor")):
             select = [] if args.full else ["--only", f"malformed.{side}.progress_with_both_forms"]
+            if not args.full and role == "minimal-sender":
+                select += ["--only", "scenario.a_decline_no_answer", "--only", "scenario.a_decline_gremlins"]
             report = Path(tmp) / f"{role}.json"
             subprocess.run(
                 [*kit, "--role", role, "--jobs", "4", "--report", report, *select, "--", *adapter], cwd=ROOT, check=True

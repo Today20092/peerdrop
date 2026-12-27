@@ -68,6 +68,13 @@ passed 261 sender checks and 367 receiver checks with zero failures. Another 182
 and 270 receiver checks were unsupported. Manual checks still apply. This retest measures
 the correction separately from the independent build trial.
 
+On Windows, the current kit also asked the sender to preserve the
+[`no_answer` decline](../peerdrop-v2.md#64-accept-and-decline). The archived sender reported
+`internal`. The temporary correction now recognizes `no_answer` and still maps an
+unknown reason to `internal`. On 26 December the full corrected run passed 262
+sender and 367 receiver checks with no failures. It reported 182 and 270 unsupported,
+respectively. The original trial code and its results remain unchanged.
+
 ## How to read a result
 
 **Local-only networking during network changes remains unverified on Linux and macOS.**
