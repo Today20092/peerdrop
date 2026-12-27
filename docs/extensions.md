@@ -4,7 +4,7 @@ An extension starts as an experiment. It becomes part of the stable protocol whe
 
 ## Start an experiment
 
-1. Open an issue. Say what people cannot do today, and why the [capabilities that exist](protocol/peerdrop-v2.md#43-capabilities) do not solve it.
+1. Open an [extension proposal](https://github.com/Today20092/peerdrop/issues/new?template=extension.yml). Say what people cannot do today, and why the [capabilities that exist](protocol/peerdrop-v2.md#43-capabilities) do not solve it.
 2. [Choose an app name](#choose-an-app-name). The names in [§11 of the specification](protocol/peerdrop-v2.md#11-extensions-outside-v20) are taken.
 3. Keep it off until a person turns it on.
 4. Make sure that a peer without it works as before.
@@ -45,6 +45,31 @@ A pull request can promote an experiment when all of these are true:
 Then it gets a name without `x-`. The stable version is a new capability: a peer does not treat the `x-` name as the same thing. A new capability is always optional for peers that exist already.
 
 A maintainer decides, and writes the reason in the pull request. "Not now" is a possible answer, also when every box is ticked, because each capability costs every implementer time.
+
+## Retire it
+
+An experiment that nobody will finish, or that a stable capability replaced, is retired:
+
+1. Move its name to `retired` in [the list](protocol/fixtures/experiments-v2.json), and keep it in `reserved`. Nobody may use the name for something else.
+2. Say in the table below what to use now.
+3. Peers stop listing it. A peer without it already works as before, so no transfer breaks.
+
+A stable capability cannot be taken out of version 2. A later version of this document may advise against it, and version 3 may leave it out ([versions](versioning.md#the-protocol)).
+
+## Decisions
+
+| Date | Experiment | Decision | Why |
+| --- | --- | --- | --- |
+| 2026-12-13 | The names of [§11.1](protocol/peerdrop-v2.md#111-reserved-experiments) | Reserved outside v2.0 | Version 2.0 needs none of them |
+| 2026-12-15 | `x-compress-zstd` | Built, off by default | [Faster on a slow link, slower on a fast one](benchmarks/compression.md#decision) |
+| 2026-12-15 | `x-content-reuse` | No message on the wire. [§9.6](protocol/peerdrop-v2.md#96-reusing-what-a-peer-sent-before) works with those that exist | [What a hint would save](benchmarks/content-reuse.md) is not measured on a real network |
+| 2026-12-15 | `x-preview`, `x-exec-mode`, `x-symlink` | Built, off by default | No independent second implementation yet |
+| 2026-12-16 | An app's own names | Allowed without a review | They carry the app's messages, not files ([§11.7](protocol/peerdrop-v2.md#117-an-apps-own-experiments)) |
+| 2026-12-19 | `x-relay-list` | Built, off by default | The signing has no outside review |
+| 2026-12-24 | `x-small-batch` | Built, off by default | [On one PC the disk is most of the time](benchmarks/many.md#decision) |
+| 2026-12-24 | `x-striped`, `x-webrtc` | Drafts, not built | Both need measurements on real networks first |
+
+None is promoted and none is retired. Add a row with the pull request that decides.
 
 ## Where the experiments are now
 

@@ -3,6 +3,7 @@
 import argparse
 import json
 import re
+import tomllib
 from collections import Counter
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -33,18 +34,68 @@ PAIR_REPORTS = (
     "pairs/2026-12-27-v0.1.0-windows.json",
     "pairs/2026-12-27-windows.json",
 )
+ROOT = Path(__file__).resolve().parents[2]
+# What the tests of each program did not show. The reports say what they did.
+LIMITS = {
+    "peerdrop-py": "Reference peer. Asks for ranges only up to 4 MiB",
+    "peerdrop-cli": "No role report from Windows or macOS",
+    "clean-room-sender": "Failed checks. A trial, not for use",
+    "clean-room-receiver": "Failed checks. A trial, not for use",
+    "browser-durable": "Needs a relay. Private browser storage, which the browser may delete",
+    "browser-handed_off": "Needs a relay. A download cannot confirm a final save",
+}
+# None is on a registry yet (docs/bindings/packages.md). Versions come from the manifests.
+LIBRARIES: dict[str, dict] = {
+    "peerdrop (Rust crate)": {
+        "language": "Rust",
+        "manifest": "crates/peerdrop/Cargo.toml",
+        "platforms": ["Linux", "Windows", "macOS"],
+        "sides": ["initiator", "acceptor"],
+        "storage": "durable, or what the app's own destination says",
+        "limits": "Mobile apps need their own binding",
+        "example": "../../../crates/peerdrop/examples/swap.rs",
+    },
+    "peerdrop-web (WebAssembly)": {
+        "language": "JavaScript",
+        "manifest": "crates/peerdrop-web/Cargo.toml",
+        "platforms": ["Chromium"],
+        "sides": ["initiator", "acceptor"],
+        "storage": "durable or handed_off",
+        "limits": "Needs a relay. Firefox and Safari are not tested",
+        "example": "../../../interop/web/README.md",
+    },
+    "peerdrop-py (Python wheel)": {
+        "language": "Python",
+        "manifest": "interop/python/pyproject.toml",
+        "platforms": ["Linux", "Windows", "macOS"],
+        "sides": ["initiator", "acceptor"],
+        "storage": "durable",
+        "limits": "Reference peer, no stable API",
+        "example": "../../../interop/python/examples/packed_pair.py",
+    },
+    "peerdrop-local (Node.js and Bun)": {
+        "language": "TypeScript",
+        "manifest": "crates/peerdrop-cli/Cargo.toml",
+        "platforms": ["Windows"],
+        "sides": ["initiator"],
+        "storage": "durable",
+        "limits": "Starts the installed command. Sends, fetches and checks, no inbox",
+        "example": "../../../interop/node/swap.mjs",
+    },
+}
+# Each: its limit, and the stable capability that it cannot do without.
 EXPERIMENTS = {
-    "x-short-code": "outside review pending",
-    "x-pake-pair": "outside review pending",
-    "x-exec-mode": "Unix only",
-    "x-symlink": "Unix only",
-    "x-preview": "pictures up to 40 KiB",
-    "x-compress-zstd": "requires zstd",
-    "x-relay-list": "outside review pending",
-    "x-small-batch": "field measurements pending",
-    "x-content-reuse": "draft",
-    "x-striped": "draft",
-    "x-webrtc": "draft",
+    "x-short-code": ("outside review pending", None),
+    "x-pake-pair": ("outside review pending", None),
+    "x-exec-mode": ("Unix only", None),
+    "x-symlink": ("Unix only", None),
+    "x-preview": ("pictures up to 40 KiB", "fetch"),
+    "x-compress-zstd": ("requires zstd", None),
+    "x-relay-list": ("outside review pending", None),
+    "x-small-batch": ("field measurements pending", None),
+    "x-content-reuse": ("draft", "bao_ranges"),
+    "x-striped": ("draft", None),
+    "x-webrtc": ("draft", None),
 }
 
 
@@ -130,6 +181,7 @@ def entry(name, report, current, review, today):
         "sides": matrix.ROLES[report["role"]]["sides"],
         "platform": system if system in ("Linux", "Windows", "Darwin", "FreeBSD") else None,
         "license": "MIT OR Apache-2.0",
+        "limits": LIMITS[name],
         "report": f"{name}.json",
         "report_blake3": fingerprint(report),
         "kit": report["kit"]["version"] if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", report["kit"]["version"]) else None,
@@ -198,6 +250,52 @@ def pair_entry(report, current, review, today, source=None):
     }
 
 
+def libraries():
+    for name, about in LIBRARIES.items():
+        manifest = tomllib.loads((ROOT / about["manifest"]).read_text("utf-8"))
+        package = manifest.get("package") or manifest["project"]
+        yield {
+            "name": name,
+            **about,
+            "version": package["version"],
+            "published": False,
+            "maintainer": "Today20092/peerdrop",
+            "license": "MIT OR Apache-2.0",
+            "binding": "iroh",
+        }
+
+
+def badge(name, version, assessment, tested):
+    """An SVG for one build. Only a reviewed, current result is green."""
+    good = assessment in ("verified-role", "reproduced-pair")
+    color = "#1a7f37" if good else "#b42318" if assessment == "failed" else "#57606a"
+    left, right = f"{name} {version or 'unknown'}", f"{assessment} {tested or 'undated'}"
+    a, b = (12 + 7 * len(text) for text in (left, right))
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{a + b}" height="20" role="img" '
+        f'aria-label="{left}: {right}"><path fill="#24292f" d="M0 0h{a}v20H0z"/>'
+        f'<path fill="{color}" d="M{a} 0h{b}v20H{a}z"/>'
+        '<g fill="#fff" font-family="monospace" font-size="11">'
+        f'<text x="6" y="14" textLength="{a - 12}">{left}</text>'
+        f'<text x="{a + 6}" y="14" textLength="{b - 12}">{right}</text></g></svg>\n'
+    )
+
+
+def badges(data):
+    """A file name and its SVG for every readable role and pair report."""
+    for row in data["roles"]:
+        if "version" in row:
+            yield f"{row['name']}.svg", badge(row["name"], row["version"], row["assessment"], row["tested"])
+    for row in data["pairs"]:
+        if "builds" in row:
+            builds = row["builds"]
+            versions = " + ".join(f"{side} {builds[side].get('version') or 'unknown'}" for side in ("rust", "python"))
+            yield (
+                f"pair-{row['report_blake3'][:12]}.svg",
+                badge(row["platform"], versions, row["assessment"], row["tested"]),
+            )
+
+
 def read(path):
     try:
         return json.loads(path.read_text("utf-8-sig"))
@@ -239,11 +337,13 @@ def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
             "name": name,
             "status": "experimental",
             "limit": limit,
+            "needs": needs,
             "report": "../../extensions.md#where-the-experiments-are-now",
         }
-        for name, limit in EXPERIMENTS.items()
+        for name, (limit, needs) in EXPERIMENTS.items()
     )
     sections = {
+        "libraries": list(libraries()),
         "roles": roles,
         "pairs": history,
         "bridges": [{"name": name, **pin, "report": "bridges/targets.json"} for name, pin in TARGETS.items()],
@@ -263,6 +363,8 @@ def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
             "review": "directory.md",
             "measurements": "../../benchmarks/perf.md",
             "trials": "../../benchmarks/trials.md",
+            "trial_records": ["../../benchmarks/transfer-example.json", "../../benchmarks/agent-example.json"],
+            "decisions": "../../extensions.md#decisions",
             "examples": "../minimal-v2.md",
         },
         **sections,
@@ -276,6 +378,18 @@ def table(data):
     yield f"Current draft contract `{data['contract_blake3']}`. Each label covers one build and role or pair."
     yield "Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md)."
     yield "A saved result means the peer committed the file. A handoff cannot confirm a final save."
+    yield ""
+    yield "## Libraries"
+    yield ""
+    yield "Nothing is on a package registry yet. [How each one was tested](../../bindings/packages.md)."
+    yield ""
+    yield "| Library | Tested on | Sides | Storage | Limits |"
+    yield "| --- | --- | --- | --- | --- |"
+    for row in data["libraries"]:
+        yield (
+            f"| [{row['name']}]({row['example']}) {row['version']} | {', '.join(row['platforms'])} | "
+            f"{' and '.join(row['sides'])} | {row['storage']} | {row['limits']} |"
+        )
     yield ""
     yield "## Role reports"
     for row in data["roles"]:
@@ -292,6 +406,7 @@ def table(data):
         revision = (row["revision"] or "unknown")[:12]
         yield f"- Build `{revision}`, kit {row['kit'] or 'unknown'}, contract `{row['contract_blake3'][:12]}`."
         yield f"- {row['maintainer'] or 'Unmaintained trial'} · {row['license']}"
+        yield f"- Limits: {row['limits']}."
         if row["manual_checks"] is None:
             yield "- Manual coverage unknown."
         else:
@@ -338,9 +453,10 @@ def table(data):
     yield "| Name | Status | Scope |"
     yield "| --- | --- | --- |"
     for row in data["capabilities"]:
-        scope = row.get("limit") or (
-            "Required by " + ", ".join(row["required_by"]) if row["required_by"] else "Optional"
-        )
+        if "limit" in row:
+            scope = row["limit"] + (f", needs {row['needs']}" if row["needs"] else "")
+        else:
+            scope = "Required by " + ", ".join(row["required_by"]) if row["required_by"] else "Optional"
         yield f"| [{row['name']}]({row['report']}) | {row['status']} | {scope} |"
 
 
@@ -353,6 +469,7 @@ if __name__ == "__main__":
     parser.add_argument("--reviews", type=Path, help="local decisions keyed by report digest")
     parser.add_argument("--search", default="", help="case-insensitive substring in a public record")
     parser.add_argument("--table", action="store_true", help="write Markdown instead of JSON")
+    parser.add_argument("--badges", type=Path, metavar="FOLDER", help="also write an SVG for each report there")
     args = parser.parse_args()
     records = read(args.reviews) if args.reviews else {}
     if not isinstance(records, dict) or any(
@@ -361,4 +478,8 @@ if __name__ == "__main__":
     ):
         parser.error("cannot read review decisions")
     data = directory(args.reports, pairs=args.pair, reviews=records, search=args.search)
+    if args.badges:
+        args.badges.mkdir(parents=True, exist_ok=True)
+        for name, svg in badges(data):
+            (args.badges / name).write_text(svg, "utf-8", newline="\n")
     print("\n".join(table(data)) if args.table else json.dumps(data, indent=2))

@@ -4,6 +4,17 @@ Current draft contract `6e8b0c2b6fb0f192c3a4f07891958c96856c05ac000fe425cde5cc6d
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
+## Libraries
+
+Nothing is on a package registry yet. [How each one was tested](../../bindings/packages.md).
+
+| Library | Tested on | Sides | Storage | Limits |
+| --- | --- | --- | --- | --- |
+| [peerdrop (Rust crate)](../../../crates/peerdrop/examples/swap.rs) 0.1.0 | Linux, Windows, macOS | initiator and acceptor | durable, or what the app's own destination says | Mobile apps need their own binding |
+| [peerdrop-web (WebAssembly)](../../../interop/web/README.md) 0.1.0 | Chromium | initiator and acceptor | durable or handed_off | Needs a relay. Firefox and Safari are not tested |
+| [peerdrop-py (Python wheel)](../../../interop/python/examples/packed_pair.py) 0.1.0 | Linux, Windows, macOS | initiator and acceptor | durable | Reference peer, no stable API |
+| [peerdrop-local (Node.js and Bun)](../../../interop/node/swap.mjs) 0.1.0 | Windows | initiator | durable | Starts the installed command. Sends, fetches and checks, no inbox |
+
 ## Role reports
 
 ### peerdrop-cli 0.1.0
@@ -13,6 +24,7 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 - Tested 2026-12-20 on Linux with iroh. The kit reported `pass`.
 - Build `ad485443f853`, kit 1.1.0, contract `d6b2613b49a0`.
 - Today20092/peerdrop · MIT OR Apache-2.0
+- Limits: No role report from Windows or macOS.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
 
 ### peerdrop-py 0.1.0
@@ -22,6 +34,7 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 - Tested 2026-12-20 on Linux with iroh. The kit reported `pass`.
 - Build `ad485443f853`, kit 1.1.0, contract `d6b2613b49a0`.
 - Today20092/peerdrop · MIT OR Apache-2.0
+- Limits: Reference peer. Asks for ranges only up to 4 MiB.
 - Manual checks (12): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, token.storage, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine, link.policy.
 
 ### clean-room-sender 0.1.0
@@ -31,6 +44,7 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 - Tested 2026-12-20 on Linux with iroh. The kit reported `fail`.
 - Build `ad485443f853`, kit 1.1.0, contract `d6b2613b49a0`.
 - Unmaintained trial · MIT OR Apache-2.0
+- Limits: Failed checks. A trial, not for use.
 - Manual checks (5): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, link.policy.
 
 ### clean-room-receiver 0.1.0
@@ -40,6 +54,7 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 - Tested 2026-12-20 on Linux with iroh. The kit reported `fail`.
 - Build `ad485443f853`, kit 1.1.0, contract `d6b2613b49a0`.
 - Unmaintained trial · MIT OR Apache-2.0
+- Limits: Failed checks. A trial, not for use.
 - Manual checks (10): route.fail_closed, route.before_dialling, route.no_relayed_bytes, progress.rate, result.saved, result.no_names, receive.remote_strangers, receive.reserve, receive.contained, receive.quarantine.
 
 ### browser-durable 0.1.0
@@ -49,6 +64,7 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 - Tested 2026-12-20 on Linux with iroh. The kit reported `partial`.
 - Build `ad485443f853`, kit 1.1.0, contract `d6b2613b49a0`.
 - Today20092/peerdrop · MIT OR Apache-2.0
+- Limits: Needs a relay. Private browser storage, which the browser may delete.
 - Manual coverage unknown.
 
 ### browser-handed_off 0.1.0
@@ -58,6 +74,7 @@ A saved result means the peer committed the file. A handoff cannot confirm a fin
 - Tested 2026-12-20 on Linux with iroh. The kit reported `partial`.
 - Build `ad485443f853`, kit 1.1.0, contract `d6b2613b49a0`.
 - Today20092/peerdrop · MIT OR Apache-2.0
+- Limits: Needs a relay. A download cannot confirm a final save.
 - Manual coverage unknown.
 
 ## Rust CLI and Python pair history
@@ -178,10 +195,10 @@ That list also covers message types and fields.
 | [x-pake-pair](../../extensions.md#where-the-experiments-are-now) | experimental | outside review pending |
 | [x-exec-mode](../../extensions.md#where-the-experiments-are-now) | experimental | Unix only |
 | [x-symlink](../../extensions.md#where-the-experiments-are-now) | experimental | Unix only |
-| [x-preview](../../extensions.md#where-the-experiments-are-now) | experimental | pictures up to 40 KiB |
+| [x-preview](../../extensions.md#where-the-experiments-are-now) | experimental | pictures up to 40 KiB, needs fetch |
 | [x-compress-zstd](../../extensions.md#where-the-experiments-are-now) | experimental | requires zstd |
 | [x-relay-list](../../extensions.md#where-the-experiments-are-now) | experimental | outside review pending |
 | [x-small-batch](../../extensions.md#where-the-experiments-are-now) | experimental | field measurements pending |
-| [x-content-reuse](../../extensions.md#where-the-experiments-are-now) | experimental | draft |
+| [x-content-reuse](../../extensions.md#where-the-experiments-are-now) | experimental | draft, needs bao_ranges |
 | [x-striped](../../extensions.md#where-the-experiments-are-now) | experimental | draft |
 | [x-webrtc](../../extensions.md#where-the-experiments-are-now) | experimental | draft |

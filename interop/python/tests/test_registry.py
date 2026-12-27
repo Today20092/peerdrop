@@ -72,6 +72,10 @@ def test_published_dashboard_matches_the_reports():
         assert record["revision"][:12] in page and record["contract_blake3"][:12] in page
     for row in data["pairs"]:
         assert row["report"] in page
+    for row in data["libraries"]:
+        assert row["name"] in page and (OUT / row["example"]).is_file()
+    drawn = {path.name: path.read_text("utf-8") for path in (OUT / "badges").glob("*.svg")}
+    assert drawn == dict(registry.badges(data)), "write them again with --badges"
     for entry in data["capabilities"]:
         assert entry["name"] in page
 
@@ -188,6 +192,19 @@ def test_review_ingestion_does_not_expose_report_or_reviewer_text(current, tmp_p
     data = registry.directory(tmp_path, reviews={registry.fingerprint(current): record}, today=TODAY)
     assert "private-example" not in json.dumps(data)
     assert "withdrawn" in "\n".join(registry.table(data))
+
+
+def test_only_a_reviewed_current_result_has_a_green_badge(current):
+    def color(assessment):
+        return registry.badge("peerdrop-py", "0.1.0", assessment, "2026-12-26").split('fill="')[2][:7]
+
+    row = registry.entry("peerdrop-py", current, kit.contract(), review(current), TODAY)
+    green = color(row["assessment"])
+    assert row["assessment"] == "verified-role" and green == color("reproduced-pair")
+    others = (
+        "failed partial incomplete historical manual-pending automated-only self-reported expired withdrawn unknown"
+    )
+    assert all(color(label) != green for label in others.split())
 
 
 @pytest.fixture
