@@ -97,6 +97,41 @@ Omitting `selected` with `accept:true` approves all inspected names. A decline n
 current CLI question. A new receiver has no saved grants, pairing or earlier receipts.
 Use a long-lived CLI receiver when senders must reconcile after the receiver exits.
 
+## How a job ends
+
+Each job has one `ended` event. Its `outcome` is one of these. An outcome that is not in this
+table means stop and keep the record.
+
+| `outcome` | What is true | What the host does |
+| --- | --- | --- |
+| `saved` | The receiver confirmed that every item is stored. | Stop. |
+| `received` | A receiver that cannot store files, such as a browser, took every item. | Stop. |
+| `arrived` | A check found the delivery complete. It has no new item receipts. | Stop. |
+| `partial` | Some items arrived. `counts` and `not_arrived` say which. | Show it. Check the same ID. |
+| `declined` | A person refused. | Stop. Never send it again unasked. |
+| `cancelled` | The job stopped on request, or the host closed the input. | Stop. |
+| `paused` | The job stopped on request and can go on. | Check, then retry. |
+| `failed` | The job did not finish. | Resolve `reason`, then check. |
+| `unconfirmed` | The receiver may have the files. | Check. Never send a second copy. |
+| `discovered` | Discovery ended. `more` counts the peers it left out. | Read the `peer` events. |
+| `profile` | The probed peer answered with `claims`. | Treat them as untrusted. |
+| `refused` | The probed peer gave no profile. | Stop. |
+
+`reason` is present when there is one. The child itself uses the words below. Any other word is
+the CLI's own and keeps its meaning from the [command guide](../commands.md).
+
+| `reason` | Comes with | Meaning |
+| --- | --- | --- |
+| `user_declined` | `declined` | A person refused. |
+| `no_answer` | `failed` | Nobody answered the offer in time. |
+| `invalid_request` | `failed` | A frame broke the rules. The child exits with 2. |
+| `id_in_use` | `failed` | This home already holds a delivery. |
+| `not_found` | `failed` | This home does not hold that delivery. |
+| `peer_error` | `failed`, `unconfirmed` | The CLI or the peer broke off. |
+| `unconfirmed` | `unconfirmed` | The sample ended without a receipt. |
+| `frame_too_large` | `unconfirmed` | The result did not fit in one frame. Check the ID. |
+| `unsupported_version` | An `error` event before any job | The host asked for another version. |
+
 ## Stops and recovery
 
 For interactive control use `child`, `begin`, `stop`, `event` and `shutdown` as in
@@ -143,8 +178,9 @@ retry. A repeated send or fetch in an occupied home fails with `id_in_use`.
   stderr as control input. A second response cannot reverse a completed delivery.
 - Close input or send `shutdown` to stop waiting. An interrupted sender may have committed
   remotely. Reconcile even if no terminal result arrived. The child allows 45 seconds for
-  work and the host allows 60 seconds. A hard kill can leave a CLI process running until
-  its own timeout. A running check result means wait.
+  work and the host allows 60 seconds. A hard kill of the child can leave a CLI process that
+  finishes the transfer, or stops at its own 40-second timeout. Until then `check` says `state`
+  `running` and never `retry`. Wait and check again.
 - Both processes and the selected CLI run as the same user. Only run trusted programs.
   The child inherits the user's access. There is no sandbox or service. File bytes stay on
   the transfer connection. Private events may identify peers and files. Never log them.
