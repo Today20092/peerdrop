@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from copy import deepcopy
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -63,10 +64,23 @@ def plain(value):
 
 def handed_off(scenario):
     """The same conversation for a peer that cannot see whether a file was saved (§6.8)."""
-    steps = json.dumps(scenario["steps"])
-    if scenario["role"] == "acceptor":
-        steps = steps.replace('"status": "saved"', '"status": "received"')
-    return {**scenario, "steps": json.loads(steps)}
+    steps = deepcopy(scenario["steps"])
+    receiving = scenario["role"] == "acceptor"
+    for step in steps:
+        if "start" in step:
+            receiving = step["start"].get("fetch", False)
+        if not receiving:
+            continue
+        message = step.get("hear", {})
+        if message.get("type") in ("complete", "delivery_status"):
+            for item in message.get("items") or []:
+                if item.get("status") == "saved":
+                    item["status"] = "received"
+        results = step.get("report", {}).get("items", {})
+        for path, status in results.items():
+            if status == "saved":
+                results[path] = "received"
+    return {**scenario, "steps": steps}
 
 
 class Kit:

@@ -1,14 +1,16 @@
 """The verification kit: what it says about good, broken and missing peers, and its matrix."""
 
+import asyncio
 import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from jsonschema import Draft202012Validator
-from peerdrop_kit import checks, matrix
+from peerdrop_kit import checks, matrix, script
 from peerdrop_kit.remote import FORGETFUL
 from peerdrop_kit.script import FOLDER
 
@@ -254,6 +256,16 @@ def test_a_browser_is_judged_by_the_storage_it_shows():
     """No rule about recovery is closed to a browser (§6.8)."""
     levels = {r["id"]: r["levels"] for r in matrix.RULES if r["id"].startswith("recovery.")}
     assert "inapplicable" not in {v["browser-peer"] for v in levels.values()}
+
+
+def test_the_inbox_must_be_readable_before_it_matches(monkeypatch):
+    files = Mock(side_effect=[PermissionError(), FileNotFoundError(), {"a.txt": b"ok"}])
+    asyncio.run(script.wait_for("inbox", {"a.txt": b"ok"}, files))
+
+    monkeypatch.setattr(script, "PATIENCE", 0)
+    with pytest.raises(script.Mismatch, match="PermissionError") as error:
+        asyncio.run(script.wait_for("inbox", {}, Mock(side_effect=PermissionError("private path"))))
+    assert "private path" not in str(error.value)
 
 
 def test_scenario_files_are_released_after_reading_the_failure_log(tmp_path, monkeypatch):

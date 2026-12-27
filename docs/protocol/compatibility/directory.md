@@ -1,31 +1,85 @@
-# Local implementation directory
+# How to read the implementation directory
 
-From the checkout root, run the following offline command.
+Search the [dashboard](dashboard.md) by program, platform, feature or role. Each result
+links to the report behind it. Check the date and build before relying on a label.
+
+Run the [directory builder](../../../interop/python/registry.py) from the checkout root.
+It reads the reports offline. The JSON feed and Markdown use the same records in the same order.
+Both accept `--search` with a case-insensitive substring, including a version, build hash,
+role, feature, platform or assessment. Search matches whole records, including limitations.
 
 ```sh
 uv run --frozen --project interop/python python interop/python/registry.py
-uv run --frozen --project interop/python python interop/python/registry.py --table
+uv run --frozen --project interop/python python interop/python/registry.py --table > docs/protocol/compatibility/dashboard.md
+uv run --frozen --project interop/python python interop/python/registry.py --search Windows --table
+uv run --frozen --project interop/python python interop/python/registry.py --pair candidate.json --search rust-to-python
 ```
 
-The [directory builder](../../../interop/python/registry.py) reads six known report files. Use
-`--reports FOLDER` to preview replacements. It writes version 1 JSON to stdout, with role
-claims under [peerdrop-profiles/1](../conformance/profiles.md). It never publishes a badge.
-The `pairs` and `bridges` lists remain empty until each has evidence of its own.
+Markdown links are relative to this directory. JSON keeps full revisions and hashes.
+Regenerate the dashboard when reports or the contract change. The registry test compares
+it with the builder's output. Only checked-in reports without private review notes go into
+this page. A result for a particular role or pair grants no general certification.
 
-The second command renders the same rows in Markdown. The table shortens each revision
-and contract digest to 12 characters. Use JSON for full identifiers and the IDs of manual
-rules that still exist in the [matrix](../conformance/rules-v2.md). The count also includes
-historical rules that have since been removed. Test dates come from the original report.
+## Read the version 2 feed
 
-Read `reported` for the original kit verdict and `assessment` for its scope today.
-`current_contract` compares the evidence with this checkout. A failed report stays failed.
-A selected subset stays partial, even if every selected check passed. A null manual count
-means the list is unknown. A missing or malformed report retains its slot as unknown.
-Historical results need a fresh run. A current pass with a recovery summary that disagrees
-with its crash checks is incomplete. A current automated pass may still need manual work.
+| Collection | Source and limits |
+| --- | --- |
+| `roles` | Six [kit reports](README.md). The two clean-room roles failed. Both browser storage modes ran subsets. A download handoff cannot establish durable storage. The Python and CLI passes used an earlier contract. |
+| `pairs` | [Linux](../../audits/2026-12-26-pair.json) and [Windows](../../audits/2026-12-26-pair-windows.json) file exchanges, then the six Windows cases with the [released](pairs/2026-12-27-v0.1.0-windows.json) and [development](pairs/2026-12-27-windows.json) commands. Version 1 omitted test dates and package versions, so these remain unknown. |
+| `bridges` | [Pinned external applications](bridges/targets.json), with named versions, directions, paths and protocols. The [loopback trials](bridges.md) ran on one machine. |
+| `capabilities` | Stable names and requirements from the [draft profiles](../conformance/profiles.json) plus [experiment status](../../extensions.md). A role's advertised names, a pair's negotiated names and evidence of behavior are different claims. |
+| `policies` | [Version and compatibility policy](../../versioning.md), [extension decisions](../../extensions.md), [reserved names](../fixtures/experiments-v2.json), local review and the [current performance method](../../benchmarks/perf.md). The wider [measurement work](https://github.com/Today20092/peerdrop/issues/180) remains separate. |
 
-The [tests](../../../interop/python/tests/test_registry.py) exercise a synthetic independent
-review bound to the complete report, its manual checks and an exclusive expiry date.
-Withdrawal invalidates it. No review is supplied by the command. A verified role would
-cover only the named build, contract, role and storage. Public review authority, expiration
-policy and certification are still decisions for [#183](https://github.com/Today20092/peerdrop/issues/183).
+Read `reported` for the original verdict and `assessment` for what the report establishes today.
+`sides` describes the named role's initiator and acceptor scope. The role platform comes from
+the test environment. The [repository license](../../../README.md#licence) covers the code here.
+The reports do not establish third-party maintainers, kit source revisions or wider platform
+support. See [application examples](../../bindings/application.md) and the
+[application integration issue](https://github.com/Today20092/peerdrop/issues/167).
+
+Missing or malformed files stay unknown. A null manual count means unknown. The count includes
+historical rules, while the ID list only shows rules still in this kit. A partial report stays
+partial even when every selected check passed. A current role pass must agree with the kit's
+check list, sections, recovery summary, rules and manual work. Look for `manual-pending` or
+`automated-only` before relying on it. A complete current pair starts as `self-reported`.
+
+## Submit and review locally
+
+1. Keep a clean checkout and identify each build. For example, save a [pair run](pairs.md)
+   as `candidate.json` and use the fourth command above. Repeat `--pair` in chronological
+   order to append more runs. Local inputs appear by digest so personal paths stay private.
+   For a replacement role set, pass `--reports FOLDER` with the six standard filenames.
+   This also excludes the built-in pair history. Keep other implementations separate until
+   their names, roles and evidence have been reviewed and added to the builder.
+2. A reviewer independent of the submitter reruns the same builds, kit, contract and scope.
+   Check all manual rules for a role or every job for a pair. Keep the original report,
+   independent output, reviewer identity and reasons together outside the public feed.
+   The builder cannot authenticate a reviewer or prove independence.
+3. Pass `--reviews reviews.json` to apply local decisions. Replace both placeholders below
+   with the same full `report_blake3` from the feed. It hashes the parsed report as compact
+   sorted-key Python JSON. Use sorted job IDs for a pair or sorted manual rule IDs for a role.
+   Choose an explicit exclusive expiry date. This example is a template only.
+
+```json
+{
+  "REPORT_DIGEST": {
+    "report_blake3": "REPORT_DIGEST",
+    "independent": true,
+    "expires": "2027-01-01",
+    "checked": ["python-to-rust", "python-to-rust-refuse", "rust-to-python", "rust-to-python-cancel", "rust-to-python-folder", "rust-to-python-refuse"]
+  }
+}
+```
+
+A matching review can yield `verified-role` or `reproduced-pair` only for its own scope.
+Both source revisions are required for independent pair credit. On the expiry date it
+becomes `expired`. Set `"withdrawn": true` on that record to withdraw it immediately.
+Preserve the original evidence and submit a corrected report under a new digest. For a
+dispute, ask another independent reviewer to reproduce the affected checks and record
+their decision before replacing a withdrawal. No review is shipped with this directory.
+
+For an extension proposal, give the problem, proposed `x-` name, dependencies, default-off
+behavior, fallback, measurements, independent implementation, negative tests and review
+links. Follow the [promotion checklist](../../extensions.md#promote-it) and record the decision
+in the pull request. A stable name needs its own negotiation. Public certification and
+independent review remain open in [#183](https://github.com/Today20092/peerdrop/issues/183).

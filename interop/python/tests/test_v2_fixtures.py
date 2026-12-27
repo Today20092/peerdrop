@@ -129,6 +129,19 @@ def test_a_long_frame_fails_on_its_length(case):
         read(struct.pack(">I", allowed), frames.FrameLimits(allowed, 4096))
 
 
+@pytest.mark.parametrize("constant", [b"NaN", b"Infinity", b"-Infinity"])
+def test_unknown_fields_still_require_json(constant):
+    with pytest.raises(Malformed):
+        messages.decode(b'{"type":"probe","later":' + constant + b"}", OURS)
+
+
+def test_only_repeated_known_fields_are_malformed():
+    many = b"".join(f'"x{i}":0,'.encode() for i in range(3000))
+    assert messages.decode(b"{" + many + b'"x1":2,"type":"probe"}', OURS) == {"type": "probe"}
+    with pytest.raises(Malformed):
+        messages.decode(b"{" + many + b'"type":"probe","type":"probe"}', OURS)
+
+
 def test_a_message_without_a_list_has_the_lower_limit():
     probe = json.dumps({"type": "probe", "later": "x" * 5000}).encode()
     with pytest.raises(Malformed, match="too long"):

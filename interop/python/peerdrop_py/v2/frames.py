@@ -3,12 +3,15 @@
 import json
 import re
 import struct
+from collections import Counter
 from typing import NamedTuple
 
 from ..rules import Malformed, _str
 
 PROTOCOL = 2
 ALPN = b"/peerdrop/2"
+# Four streams for each of four transfers started from either side.
+INCOMING_STREAMS = 32
 
 # Close codes (§3.5)
 DONE, PROTOCOL_ERROR = 0, 1
@@ -39,8 +42,10 @@ class _Object(dict):
 
     def __init__(self, pairs):
         super().__init__(pairs)
-        names = [name for name, _ in pairs]
-        self.twice = {n for n in names if names.count(n) > 1} if len(names) > len(self) else ()
+        self.twice = ()
+        if len(pairs) != len(self):
+            counts = Counter(name for name, _ in pairs)
+            self.twice = {name for name, count in counts.items() if count > 1}
 
 
 def _digits(text):
@@ -49,7 +54,8 @@ def _digits(text):
 
 def parse(payload: bytes) -> dict:
     try:
-        raw = json.loads(payload.decode(), object_pairs_hook=_Object, parse_int=_digits)
+        # int rejects all three non-JSON constants, even in an ignored field.
+        raw = json.loads(payload.decode(), object_pairs_hook=_Object, parse_int=_digits, parse_constant=int)
         json.dumps(raw, ensure_ascii=False).encode()  # fails on half a surrogate pair
     except (ValueError, RecursionError):
         raise Malformed("not JSON") from None

@@ -76,6 +76,44 @@ cargo bench -p peerdrop --bench reuse -- [--mib 256] [--rounds 3]
 - **Time:** with reuse it is faster, or the same within the spread at 50%. When little changed, the receiver's copy and hash of the base (256 MiB read, written and hashed) take most of the time. On loopback the network is about as fast as the disk, so the time saved is small. On a real link the time saved grows with the bytes.
 - The control cases vary by up to 2× between rounds. Other processes ran on the PC, so treat the times as rough.
 
+## One-byte changes on loopback
+
+**Keep reuse opt-in.** A one-byte overwrite cost 0.073 MiB on the wire.
+Inserting one byte at the start shifted every fixed group and cost as much
+traffic as a whole file. Unrelated data gave no saving either. Keep whole
+transfers available. Defer automatic selection until device and network
+measurements can account for the extra read of the local copy.
+
+Run `cargo bench --locked -p peerdrop --bench reuse -- --mib 32 --rounds 6`.
+On 26 December 2026 the optimized Windows loopback run completed 108 of 108
+deliveries. Each had a receipt and one additional file matching the source
+digest. A separate control run preceded the six rounds. The two receivers
+kept the same original 32 MiB file. Each round alternated which ran first.
+The insertion makes the result one byte longer.
+
+Values are medians (minimum–maximum) for six trials. With six observations
+the nearest-rank p95 is the maximum. UDP counts both directions, including
+proofs. Time runs from dial through receipt. Useful rate divides the file
+size by the median time with reuse. Source preparation and the independent
+readback are outside the timer.
+
+| Change | UDP MiB off | UDP MiB on | ms off | ms on | MiB/s on |
+| --- | --- | --- | --- | --- | --- |
+| Same bytes | 32.97 (32.953–32.978) | 0.039 (0.039–0.04) | 387.5 (330–690) | 129.5 (102–185) | 247.1 |
+| Overwrite byte 0 | 32.959 (32.956–32.969) | 0.073 (0.073–0.074) | 376.5 (324–537) | 158.5 (147–321) | 201.9 |
+| Insert a byte at 0 | 32.968 (32.951–32.982) | 32.98 (32.953–32.982) | 374.5 (335–725) | 511 (428–967) | 62.6 |
+| Overwrite the middle MiB | 32.968 (32.953–32.993) | 1.106 (1.105–1.141) | 511 (363–774) | 198.5 (168–421) | 161.2 |
+| Overwrite half | 32.966 (32.956–32.984) | 16.529 (16.525–16.572) | 373 (326–384) | 341 (290–366) | 93.8 |
+| Unrelated bytes | 32.963 (32.956–32.966) | 32.963 (32.957–32.976) | 358.5 (326–787) | 434.5 (415–696) | 73.6 |
+
+The workstation was shared. Timings often overlap, so these results support
+a traffic decision only. A separate 32 MiB profiling round on the SSD
+sampled a peak working set of 121 MiB and at least 16.7 CPU seconds, 11.4 in
+the kernel. Windows counted 2.51 GB of process reads, including setup,
+verification, cached reads and socket I/O. That counter cannot isolate
+physical disk reads. No energy meter or separate network was available.
+The [recovery benchmark](recovery.md) counts logical rereads during retries.
+
 ## What #34 must measure
 
 - **Round trips.** Each probe waits for one range before it looks again. A changed part costs at most 7 looks: the first and 6 probes. Each look reads the parts that still differ, and after the last one these are asked for whole. A file that differs everywhere costs 2 looks. On loopback

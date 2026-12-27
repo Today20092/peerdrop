@@ -15,7 +15,7 @@ use iroh::endpoint::{RelayMode, presets};
 use iroh::{Endpoint, RelayMap, RelayUrl};
 use peerdrop::link::{Link, Mode};
 use peerdrop::v2::{PathKind, RoutePolicy};
-use peerdrop::{Error, FolderOptions, Node, SendOptions};
+use peerdrop::{Answer, Error, FolderOptions, Node, SendOptions};
 use serde_json::Value;
 
 const POLICIES: [RoutePolicy; 4] = [
@@ -239,11 +239,41 @@ async fn direct_only_can_use_a_later_hint_when_the_first_is_silent() {
     let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
     link.addrs.insert(0, silent.local_addr().unwrap());
     let link = peerdrop::v2::link::parse(&peerdrop::v2::link::expose(&link)).unwrap();
-    node(RoutePolicy::DirectOnly)
-        .await
-        .connect_v2(&link, SOON, None)
+    let sender = node(RoutePolicy::DirectOnly).await;
+    let session = sender.connect_v2(&link, SOON, None).await.unwrap();
+    let warm = session.keep_outbound().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("one");
+    std::fs::write(&file, b"saved once").unwrap();
+    let items = peerdrop::v2::from_paths(&[file]).unwrap().items;
+    let report = warm
+        .send(items, None, SendOptions::default())
         .await
         .unwrap();
+    assert!(report.arrived());
+    assert_eq!(receiver.host.offers.lock().unwrap().len(), 1);
+    assert_eq!(receiver.host.sessions.lock().unwrap().len(), 1);
+
+    // A fresh listener is the same peer, but the old session cannot answer for it.
+    let receiver = receiver.restart().await;
+    tokio::time::timeout(SOON, warm.closed()).await.unwrap();
+    assert!(warm.check(&report.delivery_id).await.is_err());
+    let updated = receiver.link(Mode::Push, None).await;
+    assert_eq!(updated.peer, link.peer);
+    let mut fresh = sender.connect_v2(&updated, SOON, None).await.unwrap();
+    assert_eq!(
+        fresh.negotiated().ours().route_policy,
+        RoutePolicy::DirectOnly
+    );
+    let Answer::Ended(results) = fresh.check(&report.delivery_id).await.unwrap() else {
+        panic!("missing receipt on the new connection");
+    };
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].status, peerdrop::wire::Status::Saved);
+    assert!(receiver.host.offers.lock().unwrap().is_empty());
+    assert_eq!(receiver.files(), [("one".into(), b"saved once".to_vec())]);
+    sender.close().await;
+    receiver.node.close().await;
 }
 
 #[tokio::test]

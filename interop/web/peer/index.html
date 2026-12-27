@@ -4,6 +4,7 @@
     <meta charset="utf-8" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; img-src data:; connect-src 'self' https: wss: http://127.0.0.1:* ws://127.0.0.1:*; frame-src 'self'; base-uri 'none'; form-action 'none'" />
     <meta name="referrer" content="no-referrer" />
+    <script src="invitation.js"></script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="light dark" />
     <title>PeerDrop in your browser</title>
@@ -14,6 +15,7 @@
   <body>
     <main>
       <h1>PeerDrop in your browser</h1>
+      <p class="soft">PeerDrop v2 uses an encrypted connection through a relay. Check the sender’s fingerprint before receiving.</p>
       <noscript><p>This page needs JavaScript to receive and send files.</p></noscript>
       <p id="status" role="status">Starting…</p>
       <p><button id="again" type="button" hidden>Try again</button></p>
@@ -21,6 +23,7 @@
       <ul id="questions" aria-label="Files that someone wants to send you"></ul>
 
       <div id="ready" hidden>
+        <p><button id="invitation" type="button" class="main" hidden></button></p>
         <section aria-labelledby="receive">
           <h2 id="receive" tabindex="-1">Receive files</h2>
           <p>Give this link to the sender, and keep this page open. You decide about each transfer.</p>
@@ -33,6 +36,21 @@
           </div>
           <p id="copied" class="soft" role="status"></p>
           <p id="mode" class="soft"></p>
+        </section>
+
+        <section aria-labelledby="fetch-title">
+          <h2 id="fetch-title">Fetch shared files</h2>
+          <p id="fetch-help">Review the list before you choose what to receive. Keep the link private.</p>
+          <form id="fetch">
+            <div class="row">
+              <div class="grow">
+                <label for="from">Link from the sender</label>
+                <input id="from" type="text" autocomplete="off" spellcheck="false" required aria-describedby="fetch-help from-wrong" />
+              </div>
+              <button type="submit">Review files</button>
+            </div>
+            <p id="from-wrong" class="bad" role="alert"></p>
+          </form>
         </section>
 
         <section id="transfers" aria-labelledby="transfers-title" hidden>
@@ -59,7 +77,10 @@
               <label for="chosen">Files</label>
               <input id="chosen" type="file" multiple required />
             </p>
-            <p><button type="submit">Send</button></p>
+            <div class="row">
+              <button type="submit">Send</button>
+              <button type="reset">Clear selection</button>
+            </div>
           </form>
         </section>
       </div>

@@ -16,13 +16,43 @@ python -m http.server --directory target/web 8000
 
 Open `http://localhost:8000`. Elsewhere than on `localhost`, the page needs HTTPS. It uses n0's public relays. The settings in the address, such as `?relay=URL`, are only for tests: the page reads them only when the test harness (`peerdrop_kit/browser.py`) switched test mode on.
 
+## Open an invitation
+
+Use a page whose operator you trust with the files and the full invitation.
+Paste a receiver link to send, or paste a share link and select **Review files**.
+A QR reader can also open this page with the whole v2 link percent-encoded
+once after `#` ([§10.1](../../docs/protocol/peerdrop-v2.md#101-links)).
+The first script removes the fragment, including on later changes in the
+same tab. It holds one invitation in memory until it is used or replaced.
+The page checks it locally. **Use this receiver** fills the send form.
+**Review shared files** requests the list. Neither accepts files. Compare
+the fingerprint with the sender, review the sizes, then choose **Receive**
+or **Decline**. Only displayed, checked items are selected. The button
+shows a partial selection before consent, and the result counts skipped files.
+**Cancel** stops a pending request. An interrupted fetch keeps its link in
+that tab for **Try again**, which requests a fresh review. Check existing
+downloads first. A changed delivery stops for review. For an incoming
+transfer, ask the sender to start again.
+
+The encrypted v2 connection authenticates the peer key in the link.
+It cannot vouch for a person's name or a page modified by its operator.
+The referring app, extensions and history sync may have seen the link.
+Serve the bundle from a dedicated HTTPS origin. Keep its restrictive CSP,
+set `Content-Security-Policy: frame-ancestors 'none'` as an HTTP header,
+and add no other scripts, assets or analytics. Never put a link in the
+query or in logs. Relays carry encrypted traffic and observe connection
+metadata. This page cannot honor a direct-only or local-only route.
+
 ## Handling offers in another app
 
 Use the `question` from an `asked` event to answer that offer. Remove the
 prompt on `gone`. Treat `operation` as an opaque local handle for progress,
 pause and cancel on incoming transfers. Two authenticated senders may use
 the same `delivery` ID. Retire the control on `received` or `interrupted`.
-For outgoing transfers the control takes the delivery ID you supplied.
+For outgoing sends the control takes the delivery ID you supplied.
+For `fetch`, supply a fresh operation ID. The sender owns the delivery ID.
+Retire the operation on `received` or `fetch_failed`, even after a `gone`
+that dismisses a pending question. Treat `changed` as a stop.
 Always check the individual item results before reporting success.
 
 ## What it keeps
@@ -42,7 +72,37 @@ In both, the page never has a whole file in memory. If a disk is slower than the
 
 Each question shows where the files go and what a stopped transfer costs, above its buttons and before the person decides.
 
-**Limits.** The page only receives from peers that connect to it. The library can fetch from a link (`Session::fetch`), but the page has no button for it yet. A sender that loses its connection has to send again. It gives the files that it sends no digest, so their receiver goes on only from the beginning of a file that it has a part of.
+**Limits.** A sender that loses its connection has to send again. The page gives files it sends no digest, so their receiver starts an unfinished file from the beginning. Resuming a fetch requires private storage and a share that still matches. A download handoff cannot promise recovery. Clearing site data loses the private files and delivery records.
+
+## Optional browser modes under study
+
+**Installed share target.** The [browser experiment](../python/browser/test_browser.py)
+builds a multipart POST locally, reads the two file fields and puts them in
+the ordinary picker. It ignores recipient text, clears the previous recipient,
+checks that clearing the files cancels the selection, and sends only after
+the person chooses a receiver and presses Send. The bytes stay in the browser
+until then. The page registers no share target. Before advertising one, test
+installation and OS sharing, enforce a body limit before decoding, and
+verify that a missing service worker cannot upload the files to the host.
+The picker and QR link above work without installation.
+
+**Offline LAN proposal, disabled.** Plain HTTP reveals filenames, contents
+and any authorization to the network. A bystander could change them. A
+fragment cannot protect those bytes. Never fall back to this mode from
+PeerDrop. Require an explicit choice of the separate protocol and direction,
+an allowed local route, a warning at both ends and confirmation on the host.
+A QR would carry only the selected interface's local landing address. No
+grant, PIN or reusable secret belongs in a path, query, log or diagnostic.
+
+Before enabling it, review authorization and local network assumptions.
+Proposed limits for either direction are one confirmed operation, one stream
+at a time, 10 files and 100 MiB total, with a five-minute deadline. Restrict
+reads to selected files and writes to one selected root. Count actual bytes,
+quarantine partials, refuse collisions and publish only completed files.
+Test cancellation, expiry, refusal and loss of the interface. Each must
+close the listener and delete partials. Require CLI JSON, the page and the
+skill to identify plain HTTP, no peer authentication, no encryption and no
+durable receipt before any implementation can ship.
 
 ## Test it
 

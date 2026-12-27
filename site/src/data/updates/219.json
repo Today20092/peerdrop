@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-26",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Choose files from a shared link in the browser",
+      "detail": "In the PeerDrop web client, review the list before accepting. Check how many files you chose and which ones went to downloads.",
+      "href": "https://github.com/Today20092/peerdrop/blob/main/interop/web/README.md"
+    },
+    {
+      "kind": "new",
+      "title": "Try PeerDrop from another app",
+      "detail": "Use the local command from Node.js or Bun, or install the Python peer. The examples check what the receiver saved and handle a refusal.",
+      "href": "/docs/packages"
+    }
+  ]
+}

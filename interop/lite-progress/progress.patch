@@ -1,5 +1,10 @@
 --- a/peerdrop_lite/wire.py
 +++ b/peerdrop_lite/wire.py
+@@ -28,3 +28,3 @@
+ DECLINES = {
+-    "user_declined", "unauthorized", "token_invalid", "token_expired", "token_used_up",
++    "user_declined", "no_answer", "unauthorized", "token_invalid", "token_expired", "token_used_up",
+     "delivery_conflict", "manifest_invalid", "route_policy", "busy", "too_large",
 @@ -239,3 +239,3 @@
      fields(m, {"transfer_id": is_id}, {"phase": lambda v: v == "waiting_consent", "items": is_list})
 -    need(m.get("phase") is not None or m.get("items") is not None, "progress of nothing")

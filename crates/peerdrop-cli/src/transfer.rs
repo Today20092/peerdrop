@@ -210,6 +210,10 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
         (None, Some(code)) => (find_code(code, &args.network).await?, Some(Protocol::V2)),
         (None, None) => unreachable!("clap asks for one of them"),
     };
+    if version == Some(Protocol::V2) && link.mode == Mode::Pull {
+        let wrong = "use fetch with a share link, or ask for a receiver link to send files";
+        return Err(Reply::fail(Exit::Usage, "link_damaged", wrong));
+    }
     // A paired device is named by its id, and knows this machine by its own.
     let paired = code.is_none()
         && version.is_none()

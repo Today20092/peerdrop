@@ -90,13 +90,19 @@ def parse(payload: bytes):
     def whole(text):
         raise Malformed(f"not an integer: {text}")
 
+    def integer(text):
+        value = int(text)
+        if text.startswith("-") or value > 2**53 - 1:
+            raise Malformed("integer outside the v2 range")
+        return value
+
     try:
         message = json.loads(
             payload.decode("utf-8"),
             object_pairs_hook=once,
             parse_float=whole,
             parse_constant=whole,
-            parse_int=lambda text: whole(text) if text.startswith("-") else int(text),
+            parse_int=integer,
         )
         json.dumps(message, ensure_ascii=False).encode("utf-8")
     except ValueError as error:

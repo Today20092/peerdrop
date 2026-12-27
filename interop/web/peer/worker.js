@@ -52,6 +52,8 @@ const can = {
     return { durable: store.durable, key: store.durable ? undefined : key, files: store.files() };
   },
   link: () => peer.link(),
+  direction: ({ link }) => peer.direction(link),
+  fetch: ({ link, operation, delivery }) => peer.fetch(link, operation, delivery),
   answer: ({ question, accept, ids }) => peer.answer(question, accept, ids),
   send: ({ link, files, delivery, named }) => peer.send(link, files, delivery, named),
   cancel: ({ delivery, ids }) => peer.cancel(delivery, ids),

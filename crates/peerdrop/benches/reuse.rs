@@ -11,6 +11,7 @@
 //! `docs/benchmarks/content-reuse.md` holds the results.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -61,12 +62,25 @@ struct Receiver {
     node: Node,
     serving: tokio::task::JoinHandle<()>,
     link: Link,
+    inbox: PathBuf,
+}
+
+impl Receiver {
+    fn files(&self) -> BTreeSet<PathBuf> {
+        std::fs::read_dir(&self.inbox)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.is_file())
+            .collect()
+    }
 }
 
 async fn receiver(home: &Path, reuse: bool) -> Receiver {
+    let inbox = home.join("inbox");
+    std::fs::create_dir_all(&inbox).unwrap();
     let host = Arc::new(Takes {
         state: Arc::new(State::new(Files::open(home.join("state")).unwrap())),
-        inbox: home.join("inbox"),
+        inbox: inbox.clone(),
         reuse,
     });
     let node = Node::start(NodeOptions::default()).await.unwrap();
@@ -79,6 +93,7 @@ async fn receiver(home: &Path, reuse: bool) -> Receiver {
         node,
         serving,
         link,
+        inbox,
     }
 }
 
@@ -95,21 +110,23 @@ fn sent(node: &Node) -> u64 {
     socket.send_ipv4.get() + socket.send_ipv6.get()
 }
 
-/// One delivery of `file` as `file.bin`: the bytes that both sides sent over
-/// UDP, and the time from `send` to the result.
+/// Measure both peers' UDP and the time from dial to receipt. Exclude preparation
+/// and the independent check that exactly one new file has the right bytes.
 async fn give(
     from: &Node,
     to: &Receiver,
-    file: &Path,
-    delivery: &str,
+    contents: &[u8],
+    case: &str,
     outboards: Option<&Outboards>,
-) -> (u64, Duration) {
-    let named = file.with_file_name("file.bin");
-    std::fs::write(&named, std::fs::read(file).unwrap()).unwrap();
+    round: usize,
+) {
+    let named = to.inbox.with_file_name("file.bin");
+    std::fs::write(&named, contents).unwrap();
     let mut items = v2::from_paths(&[named]).unwrap().items;
     if let Some(outboards) = outboards {
         assert!(outboards.digest(&mut items[0]).await.unwrap());
     }
+    let previous = to.files();
     let before = sent(from) + sent(&to.node);
     let start = Instant::now();
     let session = from
@@ -117,13 +134,28 @@ async fn give(
         .await
         .unwrap();
     let options = SendOptions {
-        delivery_id: Some(delivery.into()),
+        delivery_id: Some(case.into()),
         ..SendOptions::default()
     };
     let report = session.send(items, None, options).await.unwrap();
     let took = start.elapsed();
+    let sent = sent(from) + sent(&to.node) - before;
     assert!(report.arrived(), "{report:?}");
-    (sent(from) + sent(&to.node) - before, took)
+    let files = to.files();
+    assert_eq!(files.len(), previous.len() + 1, "{case}");
+    let mut added = files.difference(&previous);
+    let mut hash = blake3::Hasher::new();
+    hash.update_reader(std::fs::File::open(added.next().unwrap()).unwrap())
+        .unwrap();
+    assert!(added.next().is_none(), "{case}");
+    assert_eq!(hash.finalize(), blake3::hash(contents), "{case}");
+    println!(
+        "{}",
+        serde_json::json!({
+            "round": round, "case": case, "file_mib": contents.len() / MIB,
+            "file_bytes": contents.len(), "udp_sent_bytes": sent, "ms": took.as_millis(),
+        })
+    );
 }
 
 fn arg(args: &[String], name: &str) -> Option<usize> {
@@ -149,97 +181,49 @@ fn edited(old: &[u8], len: usize) -> Vec<u8> {
     new
 }
 
-fn line(round: usize, case: &str, mib: usize, (bytes, took): (u64, Duration)) {
-    println!(
-        "{{\"round\":{round},\"case\":\"{case}\",\"file_mib\":{mib},\"udp_sent_bytes\":{bytes},\"ms\":{}}}",
-        took.as_millis()
-    );
-}
-
 async fn round(work: &Path, round: usize, mib: usize) {
     let size = mib * MIB;
     let old = noise(size, 1);
-    let files = work.join("files");
-    std::fs::create_dir_all(&files).unwrap();
-    let write = |name: &str, bytes: &[u8]| {
-        let path = files.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        path
-    };
-    let v1 = write("v1", &old);
-    let edits = [("1mib", MIB), ("10pct", size / 10), ("50pct", size / 2)];
     let outboards = Outboards::open(work.join("outboards"), 1 << 40).unwrap();
     let (a, b) = (sender(1).await, sender(2).await);
-
-    // Without reuse, each one goes whole: the control.
     let control = receiver(&work.join("control"), false).await;
-    line(
-        round,
-        "full",
-        mib,
-        give(&a, &control, &v1, "v1", Some(&outboards)).await,
-    );
-    for (name, len) in edits {
-        let new = write(name, &edited(&old, len));
-        let took = give(&a, &control, &new, name, Some(&outboards)).await;
-        line(round, &format!("full-{name}"), mib, took);
+    let to = receiver(&work.join("reuse"), true).await;
+
+    // Each receiver keeps the original under file.bin. Later copies get new names.
+    let both = async |full: &str, reuse: &str, data: &[u8]| {
+        let mut pair = [(&control, full), (&to, reuse)];
+        if round % 2 == 1 {
+            pair.reverse();
+        }
+        for (receiver, case) in pair {
+            give(&a, receiver, data, case, Some(&outboards), round).await;
+        }
+    };
+    both("full", "first", &old).await;
+    both("full-same", "same", &old).await;
+    give(&a, &to, &old, "same-mode0", None, round).await;
+    // One byte at the start changes either one group or the alignment of every group.
+    {
+        let mut changed = old.clone();
+        changed[0] ^= 1;
+        both("full-start", "edit-start", &changed).await;
+        changed[0] = old[0];
+        changed.insert(0, 1);
+        both("full-insert", "insert-start", &changed).await;
     }
+    for (name, len) in [("1mib", MIB), ("10pct", size / 10), ("50pct", size / 2)] {
+        both(
+            &format!("full-{name}"),
+            &format!("edit-{name}"),
+            &edited(&old, len),
+        )
+        .await;
+    }
+    both("full-unrelated", "unrelated", &noise(size, 2)).await;
+    // A different sender gets no benefit from the first one's copy.
+    give(&b, &to, &old, "other-peer", Some(&outboards), round).await;
     control.serving.abort();
     control.node.close().await;
-    std::fs::remove_dir_all(work.join("control")).unwrap();
-
-    let to = receiver(&work.join("reuse"), true).await;
-    line(
-        round,
-        "first",
-        mib,
-        give(&a, &to, &v1, "v1", Some(&outboards)).await,
-    );
-    let same = give(&a, &to, &v1, "v1-again", Some(&outboards)).await;
-    line(round, "same", mib, same);
-    // Without its digest a file can only go whole, so the copy is proved in mode 0.
-    line(
-        round,
-        "same-mode0",
-        mib,
-        give(&a, &to, &v1, "v1-mode0", None).await,
-    );
-    // A patch at byte 0 used to need a separate look at each tree level.
-    let mut changed = old.clone();
-    changed[0] ^= 1;
-    let early = write("early", &changed);
-    drop(changed);
-    line(
-        round,
-        "edit-start",
-        mib,
-        give(&a, &to, &early, "early", Some(&outboards)).await,
-    );
-    for (name, _) in edits {
-        let new = files.join(name);
-        line(
-            round,
-            &format!("edit-{name}"),
-            mib,
-            give(&a, &to, &new, name, Some(&outboards)).await,
-        );
-    }
-    // Unrelated bytes at the same path: the copy differs everywhere.
-    let unrelated = write("unrelated", &noise(size, 2));
-    line(
-        round,
-        "unrelated",
-        mib,
-        give(&a, &to, &unrelated, "unrelated", Some(&outboards)).await,
-    );
-    // Another peer: the copy of `a` here is not its to reuse.
-
-    line(
-        round,
-        "other-peer",
-        mib,
-        give(&b, &to, &v1, "v1", Some(&outboards)).await,
-    );
     to.serving.abort();
     to.node.close().await;
     a.close().await;
@@ -259,6 +243,7 @@ async fn main() {
     }
     let mib = arg(&args, "--mib").unwrap_or(if bench { 256 } else { 4 });
     let rounds = arg(&args, "--rounds").unwrap_or(if bench { 3 } else { 1 });
+    assert!(mib > 0 && rounds > 0, "need positive --mib and --rounds");
     for n in 0..rounds {
         let work = tempfile::tempdir().unwrap();
         round(work.path(), n, mib).await;

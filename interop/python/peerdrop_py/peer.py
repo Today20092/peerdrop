@@ -634,7 +634,7 @@ class Peer:
             async with asyncio.timeout(FIRST_MESSAGE):
                 conn = await (await incoming.accept()).connect()
                 watch = self._watch(conn, conn.remote_id().to_bytes().hex())
-                conn.set_max_concurrent_uni_streams(32)  # 4 for each of 8 transfers of v2
+                conn.set_max_concurrent_uni_streams(v2.INCOMING_STREAMS)
                 if conn.alpn() != v2.ALPN:
                     control = Control(await conn.accept_bi())
             if conn.alpn() == v2.ALPN:
@@ -1449,7 +1449,7 @@ class Peer:
                 conn = await self.endpoint.connect(addr, alpn)
         except (iroh.IrohError, TimeoutError) as e:
             raise Lost from e
-        conn.set_max_concurrent_uni_streams(32)
+        conn.set_max_concurrent_uni_streams(v2.INCOMING_STREAMS)
         return conn
 
     async def _dial(self, link):

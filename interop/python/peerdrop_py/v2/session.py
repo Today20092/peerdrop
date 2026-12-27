@@ -1,5 +1,4 @@
-"""Control streams (§4.2), and the reader of the data streams of a session that carries one transfer
-(§7.1)."""
+"""Control streams (§4.2) and the single data stream reader of a connection (§7.1)."""
 
 import asyncio
 import time
@@ -132,32 +131,41 @@ async def refuse_others(conn):
 class Streams:
     """Hands out the data streams of a connection, each once its header is there.
 
-    `set_max_concurrent_uni_streams` bounds how many wait with an unfinished header.
+    Limit outstanding reads even if a binding releases its stream credit early.
     """
 
     def __init__(self, conn):
-        self._ready, self._tasks = asyncio.Queue(), set()
+        self._ready, self._tasks = asyncio.Queue(frames.INCOMING_STREAMS), set()
+        self._places = asyncio.Semaphore(frames.INCOMING_STREAMS)
         self._start(self._accept(conn))
 
     def _start(self, work):
         task = asyncio.create_task(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     async def _accept(self, conn):
         try:
             while True:
-                self._start(self._read(await conn.accept_uni()))
-        except iroh.IrohError:
-            self._ready.put_nowait(Lost())
+                await self._places.acquire()
+                task = self._start(self._read(await conn.accept_uni()))
+                task.add_done_callback(lambda _: self._places.release())
+        except (iroh.IrohError, ConnectionResetError):
+            await self._ready.put(Lost())
 
     async def _read(self, stream):
         try:
-            self._ready.put_nowait((await read_header(stream.read), stream))
-        except iroh.IrohError:
-            pass  # reset before its header: it tells nothing (§7.6)
+            async with asyncio.timeout(frames.FIRST_MESSAGE):
+                header = await read_header(stream.read)
+        except TimeoutError:
+            await stop(stream)
+        except (iroh.IrohError, ConnectionResetError):
+            return  # reset before its header: it tells nothing (§7.6)
         except Exception as e:
-            self._ready.put_nowait(e)
+            await self._ready.put(e)
+        else:
+            await self._ready.put((header, stream))
 
     async def next(self):
         """A header and its stream. It raises what ends the connection."""
@@ -172,7 +180,7 @@ class Streams:
 
 
 async def stop(stream):
-    with suppress(iroh.IrohError):
+    with suppress(iroh.IrohError, ConnectionResetError):
         await stream.stop(frames.DONE)
 
 

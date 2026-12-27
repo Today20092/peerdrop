@@ -19,11 +19,11 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::state::State;
 use peerdrop::v2::{self, PauseReason};
 use peerdrop::wire::DeclineReason;
-use peerdrop::{Canceller, SendEnd, SendOptions, Server};
+use peerdrop::{Cancel, Canceller, Error, FetchOptions, Host, SendEnd, SendOptions, Server};
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
 
-use host::{WebHost, progress};
+use host::{WebHost, fetching, progress};
 use store::Store;
 
 // Share the CLI's test adapter, compiled against this peer's wasm library.
@@ -65,6 +65,53 @@ pub struct Peer {
 
 fn wrong(error: impl std::fmt::Display) -> JsError {
     JsError::new(&error.to_string())
+}
+
+impl Peer {
+    fn target(&self, text: &str, mode: Mode) -> Result<(Link, EndpointAddr), JsError> {
+        let link = v2::link::parse(text).map_err(wrong)?;
+        if link.mode != mode {
+            return Err(JsError::new("wrong link direction"));
+        }
+        let peer: EndpointId = link.peer.parse().map_err(wrong)?;
+        let mut addr = EndpointAddr::new(peer);
+        for relay in &link.relays {
+            addr = addr.with_relay_url(relay.parse().map_err(wrong)?);
+        }
+        if link.relays.is_empty() {
+            // A page has no other way there than a relay. Both may use the same.
+            for relay in self.endpoint.addr().relay_urls() {
+                addr = addr.with_relay_url(relay.clone());
+            }
+        }
+        Ok((link, addr))
+    }
+}
+
+async fn dial(
+    endpoint: &Endpoint,
+    addr: EndpointAddr,
+    host: &WebHost,
+    named: bool,
+    cancel: &Cancel,
+) -> Result<v2::Session, Error> {
+    let open = async {
+        let conn = timeout(DIAL, endpoint.connect(addr, v2::ALPN))
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(|e| Error::Connection(e.to_string()))?;
+        let profile = named.then(|| host.shown());
+        let me = endpoint.id().to_string();
+        if host.store.durable() {
+            v2::Session::open(conn, me, profile.as_ref()).await
+        } else {
+            v2::Session::open_without_storage(conn, me, profile.as_ref()).await
+        }
+    };
+    tokio::select! {
+        () = cancel.cancelled() => Err(Error::Cancelled),
+        session = open => session,
+    }
 }
 
 #[wasm_bindgen]
@@ -148,6 +195,73 @@ impl Peer {
         self.host.answer(question, accept.then_some(ids));
     }
 
+    /// Checks a link locally before the page offers an action. No lookup or connection.
+    pub fn direction(&self, text: &str) -> Result<String, JsError> {
+        let link = v2::link::parse(text).map_err(wrong)?;
+        Ok(match link.mode {
+            Mode::Push => "push",
+            Mode::Pull => "pull",
+        }
+        .into())
+    }
+
+    /// Ask for a share. The person still chooses files in the usual offer prompt.
+    pub fn fetch(
+        &self,
+        link: &str,
+        operation: String,
+        delivery: Option<String>,
+    ) -> Result<(), JsError> {
+        let (link, addr) = self.target(link, Mode::Pull)?;
+        let canceller = Canceller::default();
+        if !self.host.begin(&operation, canceller.clone()) {
+            return Err(JsError::new("invalid or active operation id"));
+        }
+        let (endpoint, host, tell) = (self.endpoint.clone(), self.host.clone(), self.tell.clone());
+        n0_future::task::spawn(async move {
+            let options = FetchOptions {
+                delivery_id: delivery,
+                carry_on: host.store.durable(),
+                cancel: canceller.token(),
+                events: fetching(&tell, &operation),
+                ..FetchOptions::default()
+            };
+            let (receiver, id) = (host.clone(), operation.clone());
+            let choose = move |offer| receiver.choose(offer, &id);
+            let result = async {
+                let session = dial(&endpoint, addr, &host, false, &options.cancel).await?;
+                session
+                    .fetch(host.state(), link.token.as_ref(), options, choose)
+                    .await
+            }
+            .await;
+            match result {
+                Ok(report) => host.finish(&operation, report),
+                Err(error) => {
+                    host.over(&operation);
+                    let reason = match &error {
+                        Error::DeliveryGone => "changed",
+                        Error::Cancelled => "cancelled",
+                        Error::Declined(DeclineReason::UserDeclined) => "declined",
+                        Error::Declined(_) => "refused",
+                        Error::Unsupported(_) => "unsupported",
+                        Error::NoRoute(_) => "no_route",
+                        _ => "unavailable",
+                    };
+                    let declined = match error {
+                        Error::Declined(why) => Some(why),
+                        _ => None,
+                    };
+                    tell.say(
+                        "fetch_failed",
+                        json!({ "operation": operation, "reason": reason, "declined": declined }),
+                    );
+                }
+            }
+        });
+        Ok(())
+    }
+
     /// Sends `files`, which are `{path, file}` with a `File`, to the peer behind
     /// `link`. An `ended` event says what became of them. `delivery` is the same
     /// for every attempt at the same files.
@@ -158,44 +272,26 @@ impl Peer {
         delivery: String,
         named: bool,
     ) -> Result<(), JsError> {
-        let link = v2::link::parse(link).map_err(wrong)?;
-        let peer: EndpointId = link.peer.parse().map_err(wrong)?;
-        let mut addr = EndpointAddr::new(peer);
-        for relay in &link.relays {
-            addr = addr.with_relay_url(relay.parse().map_err(wrong)?);
-        }
-        if link.relays.is_empty() {
-            // A page has no other way there than a relay. Both may use the same.
-            for relay in self.endpoint.addr().relay_urls() {
-                addr = addr.with_relay_url(relay.clone());
-            }
-        }
+        let (link, addr) = self.target(link, Mode::Push)?;
         let items = files.into_iter().map(source::outgoing);
         let items = items.collect::<Result<Vec<_>, _>>()?;
         let paths: Vec<_> = items.iter().filter_map(|o| o.item.path.clone()).collect();
         let canceller = Canceller::default();
-        if !self.host.sending(&delivery, canceller.clone()) {
+        if !self.host.begin(&delivery, canceller.clone()) {
             return Err(JsError::new("invalid or active delivery id"));
         }
         let (endpoint, host, tell) = (self.endpoint.clone(), self.host.clone(), self.tell.clone());
         n0_future::task::spawn(async move {
             let sending = async {
-                let conn = timeout(DIAL, endpoint.connect(addr, v2::ALPN)).await;
-                let conn = conn.map_err(|_| ("timeout".to_owned(), None))?;
-                let conn = conn.map_err(|e| (e.to_string(), None))?;
-                let profile = named.then(|| host.shown());
-                let (me, profile) = (endpoint.id().to_string(), profile.as_ref());
-                let session = match host.store.durable() {
-                    true => v2::Session::open(conn, me, profile).await,
-                    false => v2::Session::open_without_storage(conn, me, profile).await,
-                };
                 let options = SendOptions {
                     delivery_id: Some(delivery.clone()),
                     cancel: canceller.token(),
                     events: progress(&tell, &delivery),
                     ..SendOptions::default()
                 };
-                let session = session.map_err(refusal)?;
+                let session = dial(&endpoint, addr, &host, named, &options.cancel)
+                    .await
+                    .map_err(refusal)?;
                 let sent = session.send(items, link.token.as_ref(), options).await;
                 sent.map_err(refusal)
             };
@@ -220,6 +316,7 @@ impl Peer {
                     json!({
                         "items": items.collect::<Vec<_>>(),
                         "declined": declined,
+                        "cancelled": canceller.token().is_cancelled(),
                         "error": error,
                     })
                 }

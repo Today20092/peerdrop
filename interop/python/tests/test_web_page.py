@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from peerdrop_kit.browser import LocalServer, serve
 from peerdrop_py.v2 import link as links
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 from test_fixtures import FOLDER
 
@@ -122,9 +123,12 @@ def test_a_page_opens_the_link_in_its_fragment():
     home = f"http://127.0.0.1:{server.server_port}"
     try:
         with sync_playwright() as playwright:
-            if not Path(playwright.chromium.executable_path).exists():
-                pytest.skip("no Chromium: uv run playwright install chromium, in interop/python")
-            browser = playwright.chromium.launch()  # the headless shell
+            try:
+                browser = playwright.chromium.launch()  # the headless shell can be installed on its own
+            except PlaywrightError as error:
+                if "Executable doesn't exist" not in str(error):
+                    raise
+                pytest.skip("no headless shell: uv run playwright install --only-shell chromium, in interop/python")
             browser.new_page().goto(home + "/", wait_until="commit")
             assert done.wait(60), "the page did not answer"
             browser.close()

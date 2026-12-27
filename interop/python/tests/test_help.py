@@ -35,3 +35,23 @@ def test_help_shows_how_to_run_it(name, tmp_path):
     assert done.returncode == 0, done.stderr
     assert Path(name).name in done.stdout
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "interop/local/app.py",
+        "interop/local/trials.py",
+        "interop/python/sidecar.py",
+        "interop/python/examples/packed_pair.py",
+    ],
+)
+def test_help_after_an_argument_precedes_imports_and_jobs(name, tmp_path):
+    output = subprocess.check_output(
+        [sys.executable, "-S", ROOT / name, "sample", "--help"],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+    )
+    assert Path(name).name.encode() in output, "handle --help before starting any work"
+    assert not list(tmp_path.iterdir())

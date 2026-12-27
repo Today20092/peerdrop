@@ -1,14 +1,15 @@
-"""Local role directory. No publication, implicit badge or inferred pair result."""
+"""Generate a searchable directory from the reports. Each result is scoped to one build."""
 
 import argparse
 import json
 import re
 from collections import Counter
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import kit
-from blake3 import blake3
+import pair_matrix
+from pair_matrix import fingerprint
 from compatibility import BROWSER, OUT, REPORTS
 from jsonschema import Draft202012Validator
 from peerdrop_kit import matrix
@@ -24,12 +25,31 @@ PROGRAMS = {
 SCHEMA = Draft202012Validator(kit.REPORT)
 
 
-def fingerprint(report):
-    return blake3(json.dumps(report, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+PROFILES = json.loads(matrix.FILE.with_name("profiles.json").read_text("utf-8"))
+TARGETS = json.loads((OUT / "bridges/targets.json").read_text("utf-8"))["targets"]
+PAIR_REPORTS = (
+    "../../audits/2026-12-26-pair.json",
+    "../../audits/2026-12-26-pair-windows.json",
+    "pairs/2026-12-27-v0.1.0-windows.json",
+    "pairs/2026-12-27-windows.json",
+)
+EXPERIMENTS = {
+    "x-short-code": "outside review pending",
+    "x-pake-pair": "outside review pending",
+    "x-exec-mode": "Unix only",
+    "x-symlink": "Unix only",
+    "x-preview": "pictures up to 40 KiB",
+    "x-compress-zstd": "requires zstd",
+    "x-relay-list": "outside review pending",
+    "x-small-batch": "field measurements pending",
+    "x-content-reuse": "draft",
+    "x-striped": "draft",
+    "x-webrtc": "draft",
+}
 
 
-def assessment(report, current, review, today):
-    """A local review covers exactly one report, including all of its manual checks."""
+def review_status(report, review, today):
+    """Withdrawal takes priority. Only a matching independent record can credit a run."""
     if isinstance(review, dict) and review.get("report_blake3") == fingerprint(report):
         if review.get("withdrawn") is True:
             return "withdrawn"
@@ -40,8 +60,15 @@ def assessment(report, current, review, today):
                 return "expired"
         except (ValueError, TypeError, KeyError):
             return "unknown"
-    else:
-        review = None
+        if review.get("independent") is True:
+            return "independent"
+    return None
+
+
+def assessment(report, current, review, today):
+    decision = review_status(report, review, today)
+    if decision and decision != "independent":
+        return decision
     checks = report["checks"]
     status = {c["test_id"]: c["status"] for c in checks}
     if "fail" in status.values() or report["verdict"] == "fail":
@@ -65,7 +92,7 @@ def assessment(report, current, review, today):
     manual = matrix.by_hand(judged, announced)
     if manual != report["by_hand"]:
         return "incomplete"
-    if review and review.get("independent") is True and review.get("checked") == sorted(r["id"] for r in manual):
+    if decision == "independent" and review.get("checked") == sorted(r["id"] for r in manual):
         return "verified-role"
     return "manual-pending" if manual else "automated-only"
 
@@ -87,10 +114,27 @@ def entry(name, report, current, review, today):
         tested = datetime.strptime(report["environment"]["started"], "%Y-%m-%dT%H:%M:%SZ").date()
     except ValueError:
         return unknown
+    if tested > today:
+        return unknown
+    system = report["environment"]["system"]
+    experiments = peer.get("experiments", [])
+    if not isinstance(experiments, list) or not all(isinstance(e, str) for e in experiments):
+        return unknown
     by_hand = report.get("by_hand") if report["rules"] else None
     return {
         "name": name,
+        "program": PROGRAMS[name],
+        "maintainer": None if name.startswith("clean-room") else "Today20092/peerdrop",
+        "binding": "iroh",
         "role": report["role"],
+        "sides": matrix.ROLES[report["role"]]["sides"],
+        "platform": system if system in ("Linux", "Windows", "Darwin", "FreeBSD") else None,
+        "license": "MIT OR Apache-2.0",
+        "report": f"{name}.json",
+        "report_blake3": fingerprint(report),
+        "kit": report["kit"]["version"] if re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", report["kit"]["version"]) else None,
+        "capabilities": sorted(set(peer["capabilities"]).intersection(PROFILES["features"])),
+        "experiments": sorted(set(experiments).intersection(EXPERIMENTS)),
         "storage": peer["storage"],
         "revision": peer.get("commit"),
         "version": peer["version"],
@@ -105,48 +149,216 @@ def entry(name, report, current, review, today):
     }
 
 
-def directory(folder=OUT):
-    current = kit.contract()
+def pair_entry(report, current, review, today, source=None):
+    row = {"name": "peerdrop-cli + peerdrop-py", "report": source, "assessment": "unknown"}
+    if not pair_matrix.context_valid(report) or report.get("verdict") not in ("pass", "partial", "fail"):
+        return row
+    if report["version"] == 2 and date.fromisoformat(report["tested"]) > today:
+        return row
+    observed = pair_matrix.observations(report)
+    jobs = pair_matrix.DIRECTIONS if report["version"] == 1 else pair_matrix.JOBS
+    decision = review_status(report, review, today)
+    if decision and decision != "independent":
+        status = decision
+    elif report["verdict"] == "fail" or any(c["status"] in ("fail", "error", "timeout") for c in observed.values()):
+        status = "failed"
+    elif report["verdict"] == "partial":
+        status = "partial"
+    elif not pair_matrix.complete(report, report["contract_blake3"]):
+        status = "incomplete"
+    elif report["version"] == 1 or report["contract_blake3"] != current or not pair_matrix.current_scope(report):
+        status = "historical"
+    elif (
+        decision == "independent"
+        and review.get("checked") == sorted(jobs)
+        and all(report["builds"][name]["revision"] for name in ("python", "rust"))
+    ):
+        status = "reproduced-pair"
+    else:
+        status = "self-reported"
+    keys = ("blake3", "revision", "version") if report["version"] == 2 else ("blake3", "revision")
+    builds = {name: {key: report["builds"][name][key] for key in keys} for name in ("python", "rust")}
+    return row | {
+        "report_blake3": fingerprint(report),
+        "version": report["version"],
+        "builds": builds,
+        "tested": report["tested"] if report["version"] == 2 else None,
+        "platform": report["os"],
+        "kit": report["kit"],
+        "contract_blake3": report["contract_blake3"],
+        "binding": report["binding"],
+        "network": report["network"],
+        "storage": report["storage"],
+        "reported": report["verdict"],
+        "outside_focus": report.get("outside_focus") if report["version"] == 2 else None,
+        "assessment": status,
+        "cells": [
+            pair_matrix.identity(job, report["version"]) | observed.get(job, {"status": "missing"}) for job in jobs
+        ],
+    }
+
+
+def read(path):
+    try:
+        return json.loads(path.read_text("utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
+    current, today = kit.contract(), today or datetime.now(UTC).date()
+
+    def review(report):
+        return reviews.get(fingerprint(report)) if reviews else None
+
     roles = []
     for name in ROLES:
-        try:
-            report = json.loads((folder / f"{name}.json").read_text("utf-8"))
-        except (OSError, ValueError):
-            report = None
-        roles.append(entry(name, report, current, None, date.today()))
-    return {"version": 1, "profile": "peerdrop-profiles/1", "roles": roles, "pairs": [], "bridges": []}
+        report = read(folder / f"{name}.json")
+        roles.append(entry(name, report, current, review(report), today))
+    history = []
+    if folder.resolve() == OUT.resolve():
+        for source in PAIR_REPORTS:
+            report = read(OUT / source)
+            history.append(pair_entry(report, current, review(report), today, source))
+    for path in pairs:
+        report = read(path)
+        history.append(pair_entry(report, current, review(report), today))
+    features = [
+        {
+            "name": name,
+            "status": "stable",
+            "report": "../peerdrop-v2.md#43-capabilities",
+            "required_by": sorted(
+                role for role, claim in PROFILES["claims"].items() if name in claim.get("requires", [])
+            ),
+        }
+        for name in PROFILES["features"]
+    ]
+    features.extend(
+        {
+            "name": name,
+            "status": "experimental",
+            "limit": limit,
+            "report": "../../extensions.md#where-the-experiments-are-now",
+        }
+        for name, limit in EXPERIMENTS.items()
+    )
+    sections = {
+        "roles": roles,
+        "pairs": history,
+        "bridges": [{"name": name, **pin, "report": "bridges/targets.json"} for name, pin in TARGETS.items()],
+        "capabilities": features,
+    }
+    if search:
+        for key, rows in sections.items():
+            sections[key] = [row for row in rows if search.casefold() in json.dumps(row, sort_keys=True).casefold()]
+    return {
+        "version": 2,
+        "profile": PROFILES["id"],
+        "contract_blake3": current,
+        "policies": {
+            "versions": "../../versioning.md",
+            "extensions": "../../extensions.md",
+            "reservations": "../fixtures/experiments-v2.json",
+            "review": "directory.md",
+            "measurements": "../../benchmarks/perf.md",
+            "trials": "../../benchmarks/trials.md",
+            "examples": "../minimal-v2.md",
+        },
+        **sections,
+    }
 
 
 def table(data):
-    """Public fields only. The full hashes and manual rule IDs remain available in JSON."""
-    yield "| Program | Version | Role | Storage | Tested | Revision | Contract | Reported | Manual | Assessment |"
-    yield "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
-    keys = (
-        "name",
-        "version",
-        "role",
-        "storage",
-        "tested",
-        "revision",
-        "contract_blake3",
-        "reported",
-        "manual_checks",
-        "assessment",
-    )
+    """Render the same filtered records. Keep full hashes in the JSON feed."""
+    yield "# PeerDrop interoperability dashboard"
+    yield ""
+    yield f"Current draft contract `{data['contract_blake3']}`. Each label covers one build and role or pair."
+    yield "Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md)."
+    yield "A saved result means the peer committed the file. A handoff cannot confirm a final save."
+    yield ""
+    yield "## Role reports"
     for row in data["roles"]:
-        cells = []
-        for key in keys:
-            value = row.get(key)
-            if value and key in {"revision", "contract_blake3"}:
-                value = value[:12]
-            cells.append("unknown" if value is None else str(value))
-        yield "| " + " | ".join(cells) + " |"
+        yield ""
+        yield f"### {row['name']} {row.get('version', 'unknown')}"
+        yield ""
+        if "report" not in row:
+            yield "Unknown. No readable report for this role."
+            continue
+        sides = " and ".join(row["sides"])
+        yield f"[`{row['assessment']}`]({row['report']}) · {row['role']} · {sides} · {row['storage']}"
+        yield ""
+        yield f"- Tested {row['tested']} on {row['platform'] or 'an unrecorded platform'} with {row['binding']}. The kit reported `{row['reported']}`."
+        revision = (row["revision"] or "unknown")[:12]
+        yield f"- Build `{revision}`, kit {row['kit'] or 'unknown'}, contract `{row['contract_blake3'][:12]}`."
+        yield f"- {row['maintainer'] or 'Unmaintained trial'} · {row['license']}"
+        if row["manual_checks"] is None:
+            yield "- Manual coverage unknown."
+        else:
+            yield f"- Manual checks ({row['manual_checks']}): {', '.join(row['manual_rules']) or 'none'}."
+    yield ""
+    yield "## Rust CLI and Python pair history"
+    for row in data["pairs"]:
+        yield ""
+        label = row.get("report_blake3", "unknown")[:12]
+        ref = f"[{label}]({row['report']})" if row["report"] else label
+        yield f"### {row.get('platform', 'Unknown platform')} · {label}"
+        yield ""
+        yield f"Report {ref} · `{row['assessment']}`"
+        if "builds" not in row:
+            continue
+        yield ""
+        yield f"Matrix {row['version']}, {row['platform']}, {row['binding']}, {row['network']}, {row['storage']}. Tested {row['tested'] or 'unknown'}. Kit {row['kit']}, contract {row['contract_blake3'][:12]}."
+        yield ""
+        for name, build in row["builds"].items():
+            yield f"- {name} {build.get('version') or 'unknown'}, {build['blake3'][:12]} at {(build['revision'] or 'unknown')[:12]}"
+        yield ""
+        yield "| Case | Sender to receiver | Result | Negotiated |"
+        yield "| --- | --- | --- | --- |"
+        for cell in row["cells"]:
+            names = ", ".join(cell.get("negotiated", [])) or "unknown"
+            yield f"| {cell.get('case', 'file')} | {cell['sender']} to {cell['receiver']} | {cell['status']} | {names} |"
+        yield ""
+        if row.get("outside_focus"):
+            yield "Outside this run"
+            yield ""
+            for job, reason in row["outside_focus"].items():
+                yield f"- {job} ({reason})"
+            yield ""
+    yield "## External targets"
+    yield ""
+    for row in data["bridges"]:
+        yield f"- [{row['name']} {row['release']}]({row['report']}) ({row['protocol']}, {row['evidence']})"
+    yield ""
+    yield "## Capabilities and experiments"
+    yield ""
+    yield f"Check the [reserved names]({data['policies']['reservations']}) before choosing an app name."
+    yield "That list also covers message types and fields."
+    yield ""
+    yield "| Name | Status | Scope |"
+    yield "| --- | --- | --- |"
+    for row in data["capabilities"]:
+        scope = row.get("limit") or (
+            "Required by " + ", ".join(row["required_by"]) if row["required_by"] else "Optional"
+        )
+        yield f"| [{row['name']}]({row['report']}) | {row['status']} | {scope} |"
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reports", type=Path, default=OUT)
-    parser.add_argument("--table", action="store_true", help="write a Markdown table instead of JSON")
+    parser.add_argument(
+        "--pair", action="append", type=Path, default=[], help="add a local pair report, repeat for history"
+    )
+    parser.add_argument("--reviews", type=Path, help="local decisions keyed by report digest")
+    parser.add_argument("--search", default="", help="case-insensitive substring in a public record")
+    parser.add_argument("--table", action="store_true", help="write Markdown instead of JSON")
     args = parser.parse_args()
-    data = directory(args.reports)
+    records = read(args.reviews) if args.reviews else {}
+    if not isinstance(records, dict) or any(
+        not isinstance(record, dict) or record.get("report_blake3") != key or not re.fullmatch("[0-9a-f]{64}", key)
+        for key, record in records.items()
+    ):
+        parser.error("cannot read review decisions")
+    data = directory(args.reports, pairs=args.pair, reviews=records, search=args.search)
     print("\n".join(table(data)) if args.table else json.dumps(data, indent=2))

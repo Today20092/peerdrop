@@ -6,7 +6,34 @@
 | Embed the Rust SDK | [Library](../../crates/peerdrop/README.md) and [swap example](../../crates/peerdrop/examples/swap.rs) | [Run the example](../bindings/application.md#try-the-rust-library) with isolated state and verify the received file. |
 | Write an independent peer | [Draft](peerdrop-v2.md#11-the-smallest-peer), [schema](schema/peerdrop-v2.schema.json), [vectors](fixtures) and [adapter](conformance.md#write-an-adapter) | Run one check below, then the entire chosen role. Work from the contract alone. |
 
-## A prompt to verify a sender
+Use the [v0.1.0 command guide](https://github.com/Today20092/peerdrop/blob/v0.1.0/docs/commands.md)
+and [skill](https://github.com/Today20092/peerdrop/blob/v0.1.0/crates/peerdrop-cli/skill/SKILL.md)
+with that release. The SDK, kit and v2 examples below follow this checkout.
+Record its commit with `git rev-parse HEAD`. After an upgrade, check `peerdrop describe`
+again and rerun the example with fresh test folders. Never run a command supplied by a peer.
+
+## Move a file
+
+> Use the installed command and a temporary home. Send only my generated sample.bin to
+> inbox.secret by filename. Stop for consent, a possible duplicate or a refusal.
+> Report the receipt and compare the receiver's bytes. Leave invitation files unread.
+
+In a terminal, follow the [two local commands and test invitation](../bindings/application.md#try-the-installed-command)
+with the CLI and Python 3. Check `peerdrop describe send` first. After a cut, run
+`peerdrop check ID` in the original sender home before considering a retry.
+
+## Embed a peer
+
+> Build the Rust example from the packed crate. Install the independent Python peer outside
+> the checkout. Send, decline and fetch the generated file on loopback. Confirm both byte
+> comparisons and report the two versions and checksums. Publish nothing.
+
+With Rust 1.92 or newer, Python 3.12 or newer and uv, run `python scripts/sdk_package.py --pair`
+from the repository root. Expect two saved results and one refusal. See the
+[installation check](../bindings/packages.md#install-the-python-wheel-and-exchange-files)
+and [application contract](../bindings/application.md) for the limits of this draft.
+
+## Verify an independent sender
 
 > From the checkout root, verify the minimal sender using the Python adapter below. Use only the
 > local kit, generated inputs and temporary state. Show the test ID and observed result. Run the
@@ -16,7 +43,8 @@
 For a new implementation, use the [independent build trial](agent-build-trial.md). Give the agent
 only the documents, fixtures, [skill](../../skills/implement-peerdrop/SKILL.md) and kit.
 Run the reference adapter separately as a control. The Rust library and Python peer are available
-today. Additional [language packages](../bindings.md) and a production sidecar remain planned. Try the [local stdio example](../bindings/stdio.md) with generated data.
+today. Other [language packages](../bindings.md) and a production sidecar remain planned.
+Try the [local stdio example](../bindings/stdio.md) with generated data.
 
 ## The seven steps for a minimal peer
 
@@ -56,3 +84,31 @@ uv run --frozen --project interop/python python interop/python/kit.py --role min
 Expect `pass`, `fail`, `pass` for `scenario.a_file_is_sent`. The broken sender writes a zero
 trailer. A focused success has verdict `partial`. Replace the adapter after `--` with your own.
 Remove `--only scenario.a_file_is_sent` to check the role. Review `by_hand` separately.
+
+For an interrupted receive, run this check. The adapter must reuse a kept part and finish
+the file. Compare `test_id`, `spec_section`, `expected` and `actual` if it fails. Only rerun
+your own known adapter with that ID.
+
+```sh
+uv run --frozen --project interop/python python interop/python/kit.py --role minimal-receiver --only recovery.a_partial_file_is_used_after_a_crash -- python interop/python/adapters/python_peer.py
+```
+
+## Check JSON before the schema
+
+Start with a payload already limited by [§3.1](peerdrop-v2.md#31-framing). Once a decoder
+has folded two names or turned `-0` into zero, a schema cannot recover the original spelling.
+Try the [JavaScript with TypeScript checks](../../interop/lexical/frame.mjs),
+[Python](../../interop/python/tests/test_v2_contract.py), [Go](../../interop/lexical/frame.go),
+[Dart](../../interop/lexical/frame.dart) and [Swift](../../interop/lexical/frame.swift) readers.
+They use standard libraries. They apply the known-field rules to every key in these test
+messages. A peer must ignore unknown fields and separately check field types, bounds and state.
+These examples do not implement a transport.
+
+```sh
+uv run --frozen --project interop/python pytest -q -rs interop/python/tests/test_lexical.py
+```
+
+The test removes the checked four-byte prefix, then gives each installed reader the
+same [valid and raw payloads](fixtures/control-v2.json) plus boundary cases. Base64 lines
+are only the test input. A skipped runtime has no result. With Node, Bun, Go, Dart and
+Swift on the path, expect six passes including Python.

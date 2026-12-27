@@ -4,14 +4,14 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
 
 use common::*;
 use peerdrop::state::State;
 use peerdrop::v2::from_reader;
 use peerdrop::wire::{FailReason, Status};
-use peerdrop::{Canceller, FetchOptions, Node, Outgoing, SendEnd};
+use peerdrop::{Canceller, FetchOptions, Node, Outgoing, SendEnd, Source, SourceReader};
 
 const MIB: u64 = 1 << 20;
 /// Twice the window of one stream (2 MiB): both sides also hold a few chunks of
@@ -137,6 +137,105 @@ async fn a_cancel_in_the_middle_of_a_write_lets_everything_go_once() {
     assert_eq!(told, SendEnd::Cancelled);
     released(&sink, &flow, &["discard"]);
     pair.part().await;
+}
+
+#[tokio::test]
+async fn a_short_write_is_never_a_commit() {
+    for reason in [FailReason::NotSaved, FailReason::StorageFull] {
+        let flow = Arc::<Flow>::default();
+        let pair = Pair::sharing(pipe(MIB, &flow)).await;
+        let mut sink = Sink::new(&flow, true, Ok(Status::Saved));
+        sink.write_limit = Some((12_345, reason));
+        let report = pair.fetch(&sink, FetchOptions::default()).await;
+        assert_eq!(flow.taken.load(Relaxed), 12_345);
+        assert_eq!(report.items[0].result.reason, Some(reason));
+        assert_eq!(pair.told().await, SendEnd::Failed(reason));
+        released(&sink, &flow, &["discard"]);
+        pair.part().await;
+    }
+}
+
+#[tokio::test]
+async fn a_failed_final_handoff_overrules_the_item_commit() {
+    let flow = Arc::<Flow>::default();
+    let pair = Pair::sharing(pipe(513, &flow)).await;
+    let mut sink = Sink::new(&flow, true, Ok(Status::Received));
+    sink.finish = Err(FailReason::NotSaved);
+    let report = pair.fetch(&sink, FetchOptions::default()).await;
+    assert!(!report.arrived());
+    assert_eq!(report.items[0].result.reason, Some(FailReason::NotSaved));
+    assert_eq!(pair.told().await, SendEnd::Failed(FailReason::NotSaved));
+    released(&sink, &flow, &["commit"]);
+    pair.part().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dropping_the_host_while_a_write_waits_releases_the_handle() {
+    let flow = Arc::<Flow>::default();
+    let pair = Pair::sharing(pipe(5 * BUDGET, &flow)).await;
+    let sink = Sink::new(&flow, false, Ok(Status::Saved));
+    tokio::select! {
+        report = pair.fetch(&sink, FetchOptions::default()) => panic!("unexpected {report:?}"),
+        () = until("blocked writer", || sink.writing.load(Relaxed)) => {}
+    }
+    pair.part().await;
+    until("handles released", || {
+        sink.released.load(Relaxed) == 1 && flow.closed.load(Relaxed) == 1
+    })
+    .await;
+    assert!(sink.calls().is_empty());
+}
+
+/// An opaque selection. Only the app holds the slot. Opening pins a snapshot.
+fn selected(slot: Arc<Mutex<Option<bytes::Bytes>>>) -> Outgoing {
+    let item = {
+        let selected = slot.lock().unwrap();
+        let bytes = selected.as_ref().unwrap();
+        let mut item = file("1", "selected", Some(bytes.len() as u64));
+        item.blake3 = Some(blake3::hash(bytes).to_hex().to_string());
+        item
+    };
+    let source = Source::new(move || {
+        let snapshot = slot.lock().unwrap().clone();
+        Box::pin(async move {
+            let bytes = snapshot.ok_or(std::io::ErrorKind::PermissionDenied)?;
+            let reader: SourceReader = Box::pin(std::io::Cursor::new(bytes));
+            Ok(reader)
+        })
+    });
+    Outgoing {
+        item,
+        source: Some(source),
+    }
+}
+
+#[tokio::test]
+async fn a_revoked_or_replaced_selection_cannot_be_reported_as_saved() {
+    for replacement in [None, Some(bytes::Bytes::from_static(b"world"))] {
+        let replaced = replacement.is_some();
+        let slot = Arc::new(Mutex::new(Some(bytes::Bytes::from_static(b"hello"))));
+        let pair = Pair::sharing(selected(slot.clone())).await;
+        *slot.lock().unwrap() = replacement;
+        let sink = Sink::new(&Arc::default(), true, Ok(Status::Saved));
+        let report = pair.fetch(&sink, FetchOptions::default()).await;
+        assert!(!report.arrived(), "{report:?}");
+        if replaced {
+            assert_eq!(
+                report.items[0].result.reason,
+                Some(FailReason::HashMismatch)
+            );
+        }
+        assert!(!sink.calls().contains(&"commit"));
+        assert_eq!(
+            sink.released.load(Relaxed),
+            sink.offsets.lock().unwrap().len()
+        );
+        assert!(matches!(
+            pair.told().await,
+            SendEnd::Failed(_) | SendEnd::NotDelivered
+        ));
+        pair.part().await;
+    }
 }
 
 /// The sink answers `None` to [`Destination::partial`], so nothing is asked

@@ -46,9 +46,13 @@ async fn main() {
 }
 
 fn bundle(wasm: &str, out: &Path, strip: bool) {
-    let page = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/web/peer");
+    // A shared Cargo target can reuse a helper built in a different worktree.
+    let page = Path::new("interop/web/peer");
+    let fallback = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/web/peer");
+    let page = if page.is_dir() { page } else { &fallback };
     std::fs::create_dir_all(out).unwrap();
-    for file in std::fs::read_dir(page).unwrap().flatten() {
+    for file in std::fs::read_dir(page).unwrap() {
+        let file = file.unwrap();
         std::fs::copy(file.path(), out.join(file.file_name())).unwrap();
     }
     let mut bindgen = wasm_bindgen_cli_support::Bindgen::new();

@@ -62,7 +62,7 @@ const routes = [
     </SectionHeading>
     <pre
       tabindex="0"
-      class="rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 whitespace-pre-wrap text-term-foreground"
+      class="rounded-lg border border-term-border bg-term p-4 font-mono text-[0.8125rem] leading-6 [overflow-wrap:anywhere] whitespace-pre-wrap text-term-foreground"
     ><code>{usePrompt}</code></pre>
   </section>
 
@@ -121,7 +121,13 @@ const routes = [
   </section>
 
   <section class="flex flex-col gap-6">
-    <SectionHeading title="Where an agent starts" />
+    <SectionHeading title="Where an agent starts">
+      <a class="underline underline-offset-4" href="/docs/first-transfer">
+        Try a first transfer
+      </a>
+      with the command, the Rust library or an independent peer. Each example
+      includes a prompt and a terminal check.
+    </SectionHeading>
     <AgentPrompt />
     <ul class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       {routes.map((r) => (
