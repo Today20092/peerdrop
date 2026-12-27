@@ -11,6 +11,36 @@ import pair_matrix as matrix
 import pytest
 
 
+@pytest.mark.parametrize("missing", [None, "bytes_match", "saved_receipt"])
+def test_clean_room_has_separate_evidence(monkeypatch, missing):
+    async def exchange(program, job):
+        evidence = {"bytes_match": True, "saved_receipt": True, "negotiated": []}
+        if missing and job == "rust-to-clean-room":
+            del evidence[missing]
+        return evidence
+
+    monkeypatch.setattr(matrix, "exchange", exchange)
+    monkeypatch.setattr(matrix, "rust_version", lambda _: None)
+    report = asyncio.run(matrix.run(Path(__file__), minimal=True))
+    assert report["verdict"] == ("fail" if missing else "pass")
+    assert report["builds"].keys() == {"clean-room", "rust"}
+    assert [c["id"] for c in report["cells"]] == ["clean-room-to-rust", "rust-to-clean-room"]
+    assert not matrix.passed(report, report["contract_blake3"])
+    assert not matrix.delivered(report["cells"][0])
+
+
+def test_clean_room_partial_keeps_private_failure_out(monkeypatch):
+    async def fail(*args):
+        raise ValueError("private invitation")
+
+    monkeypatch.setattr(matrix, "minimal_exchange", fail)
+    monkeypatch.setattr(matrix, "rust_version", lambda _: None)
+    report = asyncio.run(matrix.run(Path(__file__), only="clean-room-to-rust", minimal=True))
+    assert report["verdict"] == "partial"
+    assert [c["status"] for c in report["cells"]] == ["error", "skipped"]
+    assert "private invitation" not in json.dumps(report)
+
+
 @pytest.fixture
 def result(tmp_path, monkeypatch):
     async def success(program, job):

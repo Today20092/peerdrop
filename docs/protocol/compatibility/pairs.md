@@ -75,6 +75,22 @@ browser, Rust-to-Rust release, independent minimal peer, external app and changi
 separate evidence. The full check (`scripts/check.py`) runs the live cases against the program that it
 built, which adds about a minute on a Windows PC. No job is scheduled.
 
+## Archived minimal peer, opt in
+
+```sh
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --clean-room
+```
+
+The runner installs the [archived client](../../../interop/clean-room/README.md) in its own
+virtual environment from its frozen lockfile. Each direction sends one generated 4096-byte
+file. The runner checks the inbox digest separately from the sender's saved receipt.
+Invitations contain only loopback addresses. The archived listener can bind other interfaces,
+so the runner approves only the generated offer. The archive advertises no optional features.
+
+Use `--only clean-room-to-rust` or `--only rust-to-clean-room` with `--clean-room` for a
+partial run. The separate `clean-room` report cannot satisfy the six default jobs or serve
+as input to their `--compare` check. The default inventory describes only those jobs.
+
 ## Windows release comparison, 27 December 2026
 
 Both the [released v0.1.0 program](pairs/2026-12-27-v0.1.0-windows.json) and the

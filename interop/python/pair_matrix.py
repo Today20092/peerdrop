@@ -16,6 +16,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import kit
+import live
 from blake3 import blake3
 from live import digests
 from live_v2 import ends, without_a_token
@@ -25,6 +26,11 @@ from peerdrop_py.v2 import capability, frames, link
 from peerdrop_py.v2.persistent import connect
 
 HERE = Path(__file__).resolve().parent
+ARCHIVE = HERE.parent / "clean-room" / "app"
+MINIMAL = {
+    "clean-room-to-rust": ("minimal-sender", "agent-cli"),
+    "rust-to-clean-room": ("agent-cli", "minimal-receiver"),
+}
 DIRECTIONS = {
     "python-to-rust": ("full-peer", "agent-cli"),
     "rust-to-python": ("agent-cli", "full-peer"),
@@ -197,8 +203,87 @@ async def cancel_pending(program, folder, peer, source, inbox):
             return "cancelled" if cancelled else None, peer.negotiated
 
 
+async def minimal_exchange(program, folder, source, inbox, job):
+    receiving = job == "rust-to-clean-room"
+    invitation = folder / "target.link"
+    home = folder / "rust"
+    inbox.mkdir()
+    args = ("receive", inbox, "--max-bytes", "4096") if receiving else ("send", f"@{invitation}", source)
+    rust = (
+        ("send", source, "--to", invitation, "--local", "--protocol", "2", "--attempts", "1")
+        if receiving
+        else ("serve", "--local", "--inbox", inbox)
+    )
+
+    def start():
+        # Start the installed command directly so stopping it also stops the listener on POSIX.
+        command = ARCHIVE / ".venv" / ("Scripts/peerdrop-lite.exe" if os.name == "nt" else "bin/peerdrop-lite")
+        return live.Run(
+            folder / "logs",
+            command,
+            "--home",
+            folder / "lite",
+            *args,
+            stdin=subprocess.PIPE,
+            env=os.environ | {"PYTHONUTF8": "1"},
+            cwd=ARCHIVE,
+        )
+
+    def invite(text):
+        target = link.parse(text)
+        local = replace(target, addrs=loopback(target.addrs), relays=[], hosts=[])
+        if not local.addrs or local.token:
+            raise ValueError("expected a direct tokenless invitation")
+        invitation.write_text(link.write(local), "utf-8")
+
+    lite = None
+    try:
+        if receiving:
+            lite = start()
+            while not (match := re.search(r"^(peerdrop://v2/\S+)\n", lite.text(), re.MULTILINE)):
+                if lite.process.poll() is not None:
+                    return False
+                await asyncio.sleep(0.05)
+            invite(match[1])
+        async with cli(program, home, *rust) as peer:
+            if lite is not None:
+                while "Take them?" not in (offer := lite.text()):
+                    if peer.returncode is not None or lite.process.poll() is not None:
+                        return False
+                    await asyncio.sleep(0.05)
+                if f"\n    {source.name} (4.1 KB)\n" not in offer or "offers 1 items" not in offer:
+                    return False
+                lite.process.stdin.write(b"y\n")
+                lite.process.stdin.flush()
+                output, _ = await peer.communicate()
+                reply = json.loads(output)
+                return (
+                    peer.returncode == 0
+                    and reply.get("ok") is True
+                    and reply.get("items", {}).get("counts") == {"saved": 1}
+                )
+            ready = json.loads(await peer.stdout.readline())
+            invite(ready["link"])
+            lite = start()
+            event = await question(peer.stdout)
+            if not event or event.get("names") != [source.name] or event.get("bytes") != source.stat().st_size:
+                return False
+            async with cli(program, home, "approve", "--", event["id"]) as decision:
+                output, _ = await decision.communicate()
+                if decision.returncode or json.loads(output).get("ok") is not True:
+                    return False
+            while lite.process.poll() is None:
+                await asyncio.sleep(0.05)
+            return lite.process.returncode == 0 and lite.text().split() == ["saved", source.name]
+    finally:
+        if lite is not None:
+            lite.stop()
+            lite.process.stdin.close()
+            live.running.remove(lite)
+
+
 async def exchange(program, job):
-    direction, case = JOBS[job]
+    direction, case = JOBS.get(job, (job, "file"))
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         source, inbox = folder / "out" / (secrets.token_hex(12) + ".bin"), folder / "in"
@@ -210,6 +295,9 @@ async def exchange(program, job):
         else:
             source.write_bytes(bytes(range(256)) * 16)
         expected = digests(source.parent)
+        if job in MINIMAL:
+            saved = await minimal_exchange(program, folder, source, inbox, job)
+            return {"bytes_match": digests(inbox) == expected, "saved_receipt": saved, "negotiated": []}
         receiving = direction == "rust-to-python"
         peer = await Receiver.open(folder / "python", receiving)
         try:
@@ -244,11 +332,13 @@ async def exchange(program, job):
             await peer.endpoint.close()
 
 
-def delivered(cell, case="file"):
+def delivered(cell, case="file", *, minimal=False):
     features = cell.get("negotiated")
     positive = {"bytes_match", "saved_receipt"}
     negative = {"inbox_empty", "outcome"}
     observed = not negative.intersection(cell) and cell.get("bytes_match") is True and cell.get("saved_receipt") is True
+    if minimal:
+        return observed and features == []
     if case in ("refuse", "cancel"):
         outcome = "cancelled" if case == "cancel" else "user_declined"
         observed = (
@@ -448,24 +538,25 @@ def executable_digest(program):
     return binary.hexdigest()
 
 
-def build_ids(program, revision):
-    version = tomllib.loads((HERE / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+def build_ids(program, revision, minimal=False):
+    root = ARCHIVE if minimal else HERE
+    version = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]["version"]
     digest = executable_digest(program)
     source = blake3()
-    package = HERE / "peerdrop_py"
-    for path in sorted([*package.rglob("*.py"), *package.rglob("*.txt"), HERE / "pyproject.toml", HERE / "uv.lock"]):
-        source.update(path.relative_to(HERE).as_posix().encode())
+    package = root / ("peerdrop_lite" if minimal else "peerdrop_py")
+    for path in sorted([*package.rglob("*.py"), *package.rglob("*.txt"), root / "pyproject.toml", root / "uv.lock"]):
+        source.update(path.relative_to(root).as_posix().encode())
         source.update(blake3(path.read_bytes()).digest())
     commit = ""
     with suppress(FileNotFoundError):
-        inputs = ["peerdrop_py", "pyproject.toml", "uv.lock"]
-        status = subprocess.run(["git", "status", "--porcelain", "--", *inputs], cwd=HERE, capture_output=True)
+        inputs = [package.name, "pyproject.toml", "uv.lock"]
+        status = subprocess.run(["git", "status", "--porcelain", "--", *inputs], cwd=root, capture_output=True)
         if not status.returncode and not status.stdout:
-            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True)
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True)
             if not head.returncode:
                 commit = head.stdout.strip()
     return {
-        "python": {
+        ("clean-room" if minimal else "python"): {
             "version": version,
             "revision": commit if re.fullmatch("[a-f0-9]{40}", commit) else None,
             "blake3": source.hexdigest(),
@@ -474,26 +565,42 @@ def build_ids(program, revision):
     }
 
 
-async def run(program, revision=None, only=None):
+async def run(program, revision=None, only=None, *, minimal=False):
     digest = kit.contract()
     report = {
         **CONTEXT,
         "contract_blake3": digest,
-        "builds": build_ids(program, revision),
+        "builds": build_ids(program, revision, minimal),
         "os": platform.system(),
         "tested": datetime.now(UTC).date().isoformat(),
         "outside_focus": COVERAGE.copy(),
         "cells": [],
     }
-    for job, (_, case) in JOBS.items():
-        cell = identity(job, 2) | {"status": "skipped"}
+    if minimal:
+        report.pop("outside_focus")
+        report["scope"] = "clean-room"
+    for job in MINIMAL if minimal else JOBS:
+        if minimal:
+            sender, receiver = MINIMAL[job]
+            cell = dict(
+                id=job,
+                direction=job,
+                case="file",
+                sender=sender,
+                receiver=receiver,
+                rerun=f"{COMMAND} --clean-room --only {job}",
+            )
+        else:
+            cell = identity(job, 2)
+        cell["status"] = "skipped"
         report["cells"].append(cell)
         if only and only != job:
             continue
         try:
             async with asyncio.timeout(45):
                 cell.update(await exchange(program, job))
-            cell["status"] = "pass" if delivered(cell, case) else "fail"
+            good = delivered(cell, cell["case"], minimal=minimal)
+            cell["status"] = "pass" if good else "fail"
         except TimeoutError:
             cell["status"] = "timeout"
         except Exception:
@@ -501,7 +608,14 @@ async def run(program, revision=None, only=None):
             cell["status"] = "error"
         if executable_digest(program) != report["builds"]["rust"]["blake3"]:
             raise OSError("peer executable changed during the run")
-    report["verdict"] = "partial" if only else "pass" if complete(report, digest) else "fail"
+    if minimal:
+        good = {cell["direction"] for cell in report["cells"] if cell["status"] == "pass"} == {
+            "clean-room-to-rust",
+            "rust-to-clean-room",
+        }
+    else:
+        good = complete(report, digest)
+    report["verdict"] = "partial" if only else "pass" if good else "fail"
     return report
 
 
@@ -512,10 +626,11 @@ def main():
     mode.add_argument("--compare", type=Path, nargs=2, metavar=("BASE", "CANDIDATE"))
     parser.add_argument("--explanations", type=Path, help="private JSON object of lost job IDs to reasons")
     parser.add_argument("--rust-revision", help="source commit of that binary, if known")
-    parser.add_argument("--only", choices=JOBS, help="reproduce a cell, leaving the matrix partial")
+    parser.add_argument("--clean-room", action="store_true", help="run the archived minimal peer separately")
+    parser.add_argument("--only", choices=JOBS | MINIMAL, help="reproduce a cell, leaving the matrix partial")
     args = parser.parse_args()
     if args.compare:
-        if args.only or args.rust_revision:
+        if args.only or args.rust_revision or args.clean_room:
             parser.error("choose a live run or an offline comparison")
         try:
             notes = json.loads(args.explanations.read_text("utf-8-sig")) if args.explanations else {}
@@ -527,12 +642,23 @@ def main():
         return int(result["verdict"] != "pass")
     if args.explanations:
         parser.error("--explanations requires --compare")
+    if args.only and (args.only in MINIMAL) != args.clean_room:
+        parser.error("choose a job from the selected matrix")
     if args.rust_revision is not None and not re.fullmatch("[a-f0-9]{40}", args.rust_revision):
         parser.error("expected a full lower-case commit hash")
     if not args.peer.is_file():
         parser.error("the peer executable is missing")
+    if args.clean_room:
+        sync = subprocess.run(
+            ["uv", "sync", "--frozen", "--inexact"],
+            cwd=ARCHIVE,
+            capture_output=True,
+            env=os.environ | {"UV_PROJECT_ENVIRONMENT": str(ARCHIVE / ".venv")},
+        )
+        if sync.returncode:
+            parser.error("cannot prepare the archived peer with uv sync --frozen")
     try:
-        report = asyncio.run(run(args.peer.resolve(), args.rust_revision, args.only))
+        report = asyncio.run(run(args.peer.resolve(), args.rust_revision, args.only, minimal=args.clean_room))
     except OSError:
         parser.error("the peer executable changed or could not be read. Rerun with a stable build.")
     print(json.dumps(report, indent=2))
