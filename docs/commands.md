@@ -402,6 +402,8 @@ peerdrop send ./backup.tar --to inbox.secret --trace-out trace.jsonl
 
 For a `direct_only` transfer to a link, find `dial_hints` in the trace. It counts IP addresses, host names and relays supplied before lookup and route filtering. The `shared` count includes addresses in `100.64.0.0/10`, which some VPNs use. These counts describe the inputs. They cannot tell you which addresses received packets.
 
+`planned` says how the sender spread the accepted files: the round trip in ms, the most streams at once, and how many whole files, ranges and batches it cut them into. [Why it chose that](benchmarks/scheduling.md#what-the-sender-decides).
+
 If both `ips` and `hosts` are zero, ask the other person to create a fresh link after `peerdrop serve` reports `ready`. A link made earlier does not pick up addresses later. If a direct address was supplied, check that the receiving UDP port is reachable from the sending network. A successful VPN ping alone cannot confirm that.
 
 ## Take access away

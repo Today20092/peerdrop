@@ -9,6 +9,8 @@
 //! `docs/benchmarks/recovery.md` explains every number and holds the results.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
+mod usage;
+
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
@@ -35,6 +37,7 @@ use peerdrop::{
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 use tokio::sync::watch;
+use usage::peak_ram;
 
 /// A sender moves a file in parts of this size, so a cut at a multiple of it
 /// leaves nothing read but not sent.
@@ -1000,35 +1003,4 @@ impl PartWriter for WatchedParts {
     fn discard(self: Arc<Self>) -> BoxFuture<()> {
         self.inner.clone().discard()
     }
-}
-
-/// The most memory this process ever held.
-#[cfg(windows)]
-fn peak_ram() -> u64 {
-    use windows_sys::Win32::System::ProcessStatus::{
-        K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
-    };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    // SAFETY: every bit pattern is a valid PROCESS_MEMORY_COUNTERS.
-    let mut counters: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
-    let size = std::mem::size_of_val(&counters) as u32;
-    // SAFETY: `counters` is writable and `size` is its size.
-    let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, size) };
-    assert!(ok != 0, "no memory information");
-    counters.PeakWorkingSetSize as u64
-}
-
-#[cfg(unix)]
-fn peak_ram() -> u64 {
-    // SAFETY: every bit pattern is a valid rusage.
-    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-    // SAFETY: `usage` is writable.
-    assert_eq!(unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) }, 0);
-    // Apple counts bytes, the others KiB.
-    let unit = if cfg!(target_vendor = "apple") {
-        1
-    } else {
-        1024
-    };
-    usage.ru_maxrss as u64 * unit
 }

@@ -1622,6 +1622,15 @@ fn what_is_passed_on_for_help_holds_nothing_of_the_user() {
         assert!(hints["ips"].as_u64().unwrap() > 0);
         assert_eq!(hints["hosts"], 0);
         assert_eq!(hints["relays"], 0);
+        if file == "send.trace" {
+            let plan = lines
+                .iter()
+                .find(|line| line["event"] == "planned")
+                .unwrap();
+            assert_eq!(plan["files"], 1, "{plan}");
+            assert!(plan["streams"].as_u64().unwrap() >= 1, "{plan}");
+            assert_eq!(plan["compress"], false);
+        }
         shown.extend(lines);
     }
     let lines = std::fs::read_to_string(a.path("serve.trace")).unwrap();

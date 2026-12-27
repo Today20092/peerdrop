@@ -736,7 +736,8 @@ impl Run<'_> {
                 .iter()
                 .map(|(at, _)| (items[*at].id.clone(), items[*at].size)),
         );
-        let slots = lanes(round_trip(self.conn), self.limits.max_concurrent_streams);
+        let round_trip = round_trip(self.conn);
+        let slots = lanes(round_trip, self.limits.max_concurrent_streams);
         let transfer_id = self.offer.transfer_id.clone();
         // Files that go in ranges: how many are to be sent yet, and whether
         // all of those before were.
@@ -781,6 +782,22 @@ impl Run<'_> {
                 turns.push(Turn::File(at, want), size);
             }
         }
+        let (mut files, mut ranges, mut batches) = (0, 0, 0);
+        for (_, turn) in turns.small.iter().chain(&turns.large) {
+            match turn {
+                Turn::File(..) => files += 1,
+                Turn::Range(..) => ranges += 1,
+                Turn::Batch(..) => batches += 1,
+            }
+        }
+        self.events.emit(Event::Planned {
+            round_trip,
+            streams: slots,
+            files,
+            ranges,
+            batches,
+            compress: packs,
+        });
         let mut large = 0;
         let mut jobs = FuturesUnordered::new();
         let (mut sending, mut all_sent) = (true, false);

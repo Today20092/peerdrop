@@ -2,6 +2,28 @@
 
 What [#36](https://github.com/Today20092/peerdrop/issues/36) changed in how a sender uses its streams, how it was measured, and what waits for real networks.
 
+## What the sender decides
+
+Every rule is fixed. It looks at the input once, before the first byte, so nothing can swing back and forth during a transfer. `--trace-out` writes the result as `planned`, and the library as `Event::Planned`: numbers and flags, no names.
+
+| Decision | Input | Rule | Bound | Cost when it is wrong | Status |
+| --- | --- | --- | --- | --- | --- |
+| Streams at once | Round trip of the path in use, the receiver's `max_concurrent_streams` | 4 below 20 ms, else 8 | What the receiver allows | 8 on loopback took a sixth longer for 10 MiB files. 1 at 100 ms took 12.2 s in place of 3.4 s for 200 MiB ([source](long-distance.md)) | **Shipped** |
+| Digest before the offer, so that one file uses all streams | Round trip, sizes, `bao_ranges` | At 20 ms or more, a file of 8 MiB or more, and fewer such files than streams | A quarter of the time that one stream needs, at most 15 s | That wait | **Shipped** |
+| Which file is next | Order of `accept`, size | In order. At most 4 MiB may take the last free stream | One stream makes no exception | A small file behind four large ones: 2347 ms in place of 172 ms (below) | **Shipped** |
+| Bytes on their way | The windows | 2 MiB for each stream and 16 MiB for each transfer, to send and to receive | The windows are the limit, whatever the disk does | A small window halves the rate at 100 ms ([source](windows.md)) | **Shipped**, fixed |
+| Files that wait for the disk | Files between their first byte and their name | At most 128 in a process. A stream whose file waits is not read | 128 | A fifth more time than no limit, which lost files ([source](many.md#open-files-on-linux-18-december-2026)) | **Shipped** |
+| Small files in one stream | Size, `x-small-batch` | At most 256 KiB each, 256 files or 4 MiB for each batch | Off unless both peers list it | Not measured on a network. At most the quarter that is not disk ([source](many.md)) | **Deferred** to #34, off |
+| Compression | Name, and a sample of 256 KiB | Pack when the sample shrinks by an eighth | 8 MiB window. Off unless both list it | Text on a fast link: up to a quarter slower. On a slow one 3.3 times faster ([source](compression.md)) | **Deferred** to #34, off |
+| Reuse of an earlier copy | A note for the same peer and path, `blake3` | Ask only for groups that differ | 7 looks, off unless asked | One byte inserted at the start: 511 ms in place of 375 ms, no bytes saved ([source](content-reuse.md#one-byte-changes-on-loopback)) | **Deferred** to #34, off |
+| Keeping a connection | The app, `multi_transfer` | The app opens and ends it. PeerDrop never keeps one by itself | One peer and one route policy | A new one costs 18 to 24 ms on loopback ([source](ttfb.md#reusing-an-outbound-connection-26-december-2026)) | **Shipped** for apps. Automatic reuse: #177 |
+| A different number of streams during a transfer | – | None | – | – | **Deferred** to #34 (below) |
+| Battery, heat, a metered link | – | None. The app or the person sets `max_rate`, or pauses | – | Not measured, no energy meter | **Deferred** to #180 |
+
+The fixed policy is also the fallback. An extension that is off, or that one peer does not list, changes nothing: the send test in [`v2_small_batch.rs`](../../crates/peerdrop/tests/v2_small_batch.rs) checks the plan with the extension at both ends and at one.
+
+High latency and loss: [streams and loss](long-distance.md) and [windows](windows.md), on a simulated Linux link. Damaged partial files: [recovery](recovery.md). Changed input: [reuse](content-reuse.md). Thousands of files: [many](many.md).
+
 ## Order of accept
 
 The sender starts files in the order the receiver lists them in `accept` ([§6.4](../protocol/peerdrop-v2.md#64-accept-and-decline)). The scenario `the_sender_keeps_the_order_of_accept` checks it with one stream at a time, for every peer the kit runs. The Rust and Python peers pass.
@@ -36,7 +58,7 @@ Each test in [`v2_schedule.rs`](../../crates/peerdrop/tests/v2_schedule.rs) uses
 | `a_slow_destination_bounds_the_open_files_and_the_bytes_on_their_way` | A store that takes nothing leaves four of seven sources open, and at most 16 MiB on its way |
 | `a_cancelled_transfer_gives_its_place_back_and_the_rate_still_holds` | Twice as many transfers are cancelled as a session may have at once. The next one runs, and keeps to its rate |
 
-Not measured here: a long round trip, loss, a slow real disk, processor time and energy. [#180](https://github.com/Today20092/peerdrop/issues/180) has to bring those before the scheduler changes.
+Not measured in these tests: a long round trip, loss, a slow real disk, processor time and energy. [#180](https://github.com/Today20092/peerdrop/issues/180) has to bring those before the scheduler changes.
 
 ## A capped rate
 

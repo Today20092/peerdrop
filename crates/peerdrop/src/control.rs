@@ -312,6 +312,21 @@ pub enum Event {
     Path(ActivePath),
     /// Bytes move from here on.
     Accepted,
+    /// How a version 2 sender spreads the accepted files over data streams, and
+    /// the round trip it chose that for (docs/benchmarks/scheduling.md).
+    #[non_exhaustive]
+    Planned {
+        round_trip: std::time::Duration,
+        /// The most data streams at once.
+        streams: usize,
+        /// Files that go whole, or from an offset on.
+        files: usize,
+        ranges: usize,
+        /// Streams that hold several small files.
+        batches: usize,
+        /// Files that shrink are compressed.
+        compress: bool,
+    },
     /// A file goes on from an earlier attempt: this many bytes are not sent
     /// again.
     Resumed(u64),
