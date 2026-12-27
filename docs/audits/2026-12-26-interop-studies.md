@@ -77,7 +77,7 @@ The two runtime fixes have their own reviews. The remaining fixes are in the stu
 | [#171](../protocol/extensions/text-and-previews.md) | Both models agreed on 31 text decisions. Two adapters passed 39 preview vectors each. | A pinned Rust vector helper, independent UX, decoder measurements and consent review |
 | [#172](../protocol/compatibility/bridges.md) | Three pinned commands. LocalSend in both directions and sendme to PeerDrop, with separate decisions. | Reverse sendme, discovery on devices and production storage |
 | [#181](../protocol/extensions/receive-grants.md) | Pairing alone still asks. Revocation tests passed. | Maintainer decision and independent review |
-| [#184](../adr/0002-offline-delivery.md) | Compared direct options with holder and provider storage. Checked unsupported holder messages. | Decision on the proposed deferral and any independent holder trial |
+| [#184](../adr/0003-offline-delivery.md) | Compared direct options with holder and provider storage. Checked unsupported holder messages. | Decision on the proposed deferral and any independent holder trial |
 | [#187](../protocol/extensions/rendezvous-review.md) | Simulated contacts and endpoint limits passed. | Service design approval, outside review and two networks |
 
 ## Verdict

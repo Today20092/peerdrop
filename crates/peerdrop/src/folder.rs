@@ -136,6 +136,7 @@ impl Folder {
             allowance: self.options.max_bytes.map(Mutex::new),
             taken: Mutex::default(),
             saved: Mutex::default(),
+            replaced: Mutex::default(),
             unmarked: AtomicBool::new(false),
             replace: self.options.replace,
             peer,
@@ -262,6 +263,8 @@ struct Delivery {
     /// takes for one must not meet (§3.5).
     taken: Mutex<HashSet<String>>,
     saved: Mutex<HashMap<String, PathBuf>>,
+    /// Those of them that took the place of a file.
+    replaced: Mutex<Vec<PathBuf>>,
     unmarked: AtomicBool,
     /// Files with their final name, whose name may not be on disk yet.
     named: Mutex<Named>,
@@ -307,6 +310,13 @@ impl FolderDelivery {
     #[must_use]
     pub fn saved(&self) -> HashMap<String, PathBuf> {
         lock(&self.0.saved).clone()
+    }
+
+    /// The files that were here and are gone, as [`FolderOptions::replace`]
+    /// allowed. For the person here only, like [`Self::saved`].
+    #[must_use]
+    pub fn replaced(&self) -> Vec<PathBuf> {
+        lock(&self.0.replaced).clone()
     }
 
     /// Whether a saved file has no mark as a download, because this disk has
@@ -456,7 +466,11 @@ impl Delivery {
             let mut named = lock(&self.named);
             self.step(|| format!("publish {}", item.id))?;
             // Fails where a folder has the name.
+            let was_there = replace && fs::symlink_metadata(&target).is_ok();
             let replaced = replace && from.publish(folder, &name, true).is_ok();
+            if replaced && was_there {
+                lock(&self.replaced).push(target.clone());
+            }
             if !replaced {
                 match from.publish(folder, &name, false) {
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -2141,6 +2155,7 @@ mod tests {
         assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"1");
         assert_eq!(fs::read(dir.path().join("A (2)")).unwrap(), b"2");
         assert_eq!(fs::read(dir.path().join("b (2)")).unwrap(), b"3");
+        assert_eq!(to.replaced(), [folder.root().join("a")]);
     }
 
     /// Also when an earlier attempt brought the first one, in a process that

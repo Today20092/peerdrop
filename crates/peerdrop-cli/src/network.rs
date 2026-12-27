@@ -3,13 +3,14 @@
 use std::io;
 use std::path::PathBuf;
 
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use peerdrop::v2::RoutePolicy;
 use peerdrop::{Lookup, Node, NodeOptions, Private};
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as ValueError;
 use serde::{Deserialize, Serialize};
 
-use crate::reply::{Exit, Reply, Result};
+use crate::reply::{Exit, Reply, Result, unreadable};
 
 /// Payload options belong to transfers, not to discovery, pairing or diagnosis.
 #[derive(Debug, clap::Args)]
@@ -59,7 +60,7 @@ pub struct Network {
         long = "route-policy",
         value_name = "POLICY",
         default_value = "auto",
-        value_parser = route
+        value_parser = route()
     )]
     #[serde(default)]
     pub route: RoutePolicy,
@@ -118,8 +119,7 @@ impl Network {
         let invalid = |e: peerdrop::Error| Reply::fail(Exit::Usage, "usage", e.to_string());
         let lookup = self.lookup.iter().map(|text| text.parse());
         let authorities = match &self.ca {
-            Some(path) => std::fs::read(path)
-                .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))?,
+            Some(path) => std::fs::read(path).map_err(|e| unreadable(path, &e))?,
             None => Vec::new(),
         };
         let volunteers = self.experimental_volunteer_relays;
@@ -165,9 +165,11 @@ fn file(text: &str) -> io::Result<PathBuf> {
     std::path::absolute(text)
 }
 
-fn route(text: &str) -> std::result::Result<RoutePolicy, String> {
-    RoutePolicy::deserialize(IntoDeserializer::<ValueError>::into_deserializer(text))
-        .map_err(|_| "one of auto, direct_only, local_only, private_only".into())
+fn route() -> impl TypedValueParser<Value = RoutePolicy> {
+    let names = ["auto", "direct_only", "local_only", "private_only"];
+    PossibleValuesParser::new(names).try_map(|name| {
+        RoutePolicy::deserialize(IntoDeserializer::<ValueError>::into_deserializer(&*name))
+    })
 }
 
 /// Starts a peer. One that uses relays of volunteers first chooses and
@@ -177,10 +179,7 @@ pub async fn start(key: [u8; 32], network: &Network, port: Option<u16>) -> Resul
     if network.experimental_volunteer_relays
         && let Some(dir) = crate::volunteer::DIR.get()
     {
-        let read = |path: &PathBuf| {
-            std::fs::read(path)
-                .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))
-        };
+        let read = |path: &PathBuf| std::fs::read(path).map_err(|e| unreadable(path, &e));
         let authorities = network
             .ca
             .as_ref()

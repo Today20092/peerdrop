@@ -48,7 +48,9 @@ impl Machine {
 
     /// Runs a command to its end: its exit code and its one line.
     fn run(&self, args: &[&str]) -> (i32, Value) {
-        ended(&self.command(args).output().unwrap())
+        let (code, reply) = ended(&self.command(args).output().unwrap());
+        declared(args, &reply);
+        (code, reply)
     }
 
     fn serve(&self, args: &[&str]) -> Serve {
@@ -63,7 +65,41 @@ impl Machine {
 
     /// A command that prints one line for each event.
     fn stream(&self, args: &[&str]) -> Serve {
-        Serve::of(self.command(args))
+        Serve::of(self.command(args), args)
+    }
+}
+
+/// What `describe` says of the whole interface.
+fn interface() -> &'static Value {
+    static ALL: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        let mut describe = Command::new(env!("CARGO_BIN_EXE_peerdrop"));
+        ended(&describe.arg("describe").output().unwrap()).1
+    });
+    &ALL
+}
+
+/// Every field of a reply is one that `describe` declares for its command.
+fn declared(args: &[&str], reply: &Value) {
+    let commands = interface()["commands"].as_array().unwrap();
+    let words: Vec<_> = match args {
+        ["--home", _, rest @ ..] => rest.to_vec(),
+        _ => args.to_vec(),
+    };
+    let is = |c: &&Value| {
+        let name = c["command"].as_str().unwrap().split(' ').skip(1);
+        words.starts_with(&name.collect::<Vec<_>>())
+    };
+    // A command that is not there has only the fields of an error.
+    let returns = commands.iter().find(is).map(|c| &c["returns"]);
+    for field in reply.as_object().unwrap().keys() {
+        let known = returns.is_some_and(|r| r.get(field).is_some())
+            || interface()["envelope"].get(field).is_some();
+        assert!(known, "`describe` does not declare {field}: {reply}");
+    }
+    for warning in reply["warnings"].as_array().into_iter().flatten() {
+        let all = interface()["warning_reasons"].as_array().unwrap();
+        assert!(all.iter().any(|w| w["reason"] == warning["reason"]));
+        assert!(warning["message"].is_string(), "{warning}");
     }
 }
 
@@ -84,13 +120,17 @@ struct Serve {
 }
 
 impl Serve {
-    fn of(mut command: Command) -> Self {
+    fn of(mut command: Command, args: &[&str]) -> Self {
+        let args: Vec<_> = args.iter().map(|a| (*a).to_owned()).collect();
         let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
             for line in out.lines().map_while(Result::ok) {
-                let _ = tx.send(serde_json::from_str(&line).unwrap());
+                let line = serde_json::from_str(&line).unwrap();
+                // Closes the channel if it fails, and the test says so.
+                declared(&args.iter().map(String::as_str).collect::<Vec<_>>(), &line);
+                let _ = tx.send(line);
             }
         });
         Self {
@@ -997,11 +1037,8 @@ impl Moving {
         for machine in [&a, &b] {
             attach(machine, HERE);
         }
-        let serve = Self::command(
-            &a,
-            &["serve", "--route-policy", "local_only", "--inbox", "inbox"],
-        );
-        let serve = Serve::of(serve);
+        let args = ["serve", "--route-policy", "local_only", "--inbox", "inbox"];
+        let serve = Serve::of(Self::command(&a, &args), &args);
         std::fs::write(b.path("big"), noise(60_000_000)).unwrap();
         let mut all = Self { a, b, serve };
         let ready = all.serve.until("ready");
@@ -2306,6 +2343,128 @@ fn the_interface_describes_itself() {
     );
 }
 
+/// Names, choices, defaults, reasons and fields only grow. After an addition,
+/// run this with `UPDATE_INTERFACE=1` and look at the diff. A name that goes
+/// away breaks callers: keep it beside the new one (docs/versioning.md).
+#[test]
+fn the_interface_is_the_one_on_record() {
+    let all = interface();
+    let list = |of: &Value, name: &str| -> Vec<Value> {
+        let lines = of.as_array().into_iter().flatten();
+        lines.map(|line| line[name].clone()).collect()
+    };
+    let names = |of: &Value| -> Vec<String> { of.as_object().unwrap().keys().cloned().collect() };
+    let commands = all["commands"].as_array().unwrap().iter().map(|c| {
+        let mut options = serde_json::Map::new();
+        for option in c["options"].as_array().into_iter().flatten() {
+            let mut kept = option.clone();
+            kept.as_object_mut().unwrap().remove("does");
+            let name = kept.as_object_mut().unwrap().remove("option").unwrap();
+            options.insert(name.as_str().unwrap().into(), kept);
+        }
+        serde_json::json!({
+            "command": c["command"], "effect": c["effect"], "careful_with": c["careful_with"],
+            "events": c["events"], "options": options, "returns": names(&c["returns"]),
+        })
+    });
+    let now = serde_json::json!({
+        "commands": commands.collect::<Vec<_>>(),
+        "envelope": names(&all["envelope"]),
+        "exit_codes": list(&all["exit_codes"], "code"),
+        "reasons": list(&all["reasons"], "reason"),
+        "recovery_actions": names(&all["recovery_actions"]),
+        "warning_reasons": list(&all["warning_reasons"], "reason"),
+    });
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/interface.json");
+    if std::env::var_os("UPDATE_INTERFACE").is_some() {
+        let text = serde_json::to_string_pretty(&now).unwrap() + "\n";
+        std::fs::write(&file, text).unwrap();
+    }
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for part in names(&kept) {
+        assert_eq!(now[&part], kept[&part], "{part} changed: see this test");
+    }
+}
+
+#[test]
+fn a_wrong_command_line_says_in_fields_what_is_wrong() {
+    let a = Machine::new();
+    let (code, reply) = a.run(&["sned"]);
+    assert_eq!((code, &reply["suggestion"][0]), (2, &"send".into()));
+    let to = ["send", "x", "--to", "y"];
+    let (code, reply) = a.run(&[&to[..], &["--route-policy", "local-only"]].concat());
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+    assert!(reply["valid"].as_array().unwrap().len() == 4, "{reply}");
+    assert_eq!(reply["suggestion"][0], "local_only");
+    assert_eq!(
+        reply["next_steps"][0]["args"],
+        serde_json::json!(["peerdrop", "describe", "send"])
+    );
+    let (code, reply) = a.run(&["token", "revoke", "../key"]);
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+    assert_eq!(reply["argument"][0], "<ID>");
+    // A near miss of a file and of a transfer.
+    std::fs::write(a.path("inbox.secret"), "x").unwrap();
+    let (code, reply) = a.run(&["send", "x", "--to", "inbox.secrt"]);
+    assert_eq!((code, &reply["reason"]), (2, &"io".into()), "{reply}");
+    assert_eq!(reply["closest"], "inbox.secret");
+    let (_, reply) = a.run(&["describe", "sned"]);
+    assert_eq!(reply["closest"], "send");
+    let (_, brief) = a.run(&["describe", "--brief"]);
+    assert!(brief.to_string().len() < 5_000, "{brief}");
+    assert_eq!(brief["commands"][0]["effect"], "write");
+    let (code, reply) = a.run(&["describe", "--reason", "token_expired"]);
+    assert_eq!(code, 0, "{reply}");
+    let what = reply["explained"]["do"].as_str().unwrap();
+    assert!(what.contains("new link"), "{reply}");
+    let (_, reply) = a.run(&["describe", "--reason", "token_expird"]);
+    assert_eq!(reply["closest"], "token_expired");
+}
+
+#[test]
+fn a_reply_says_what_is_not_as_asked() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    std::fs::write(a.path("album"), "new").unwrap();
+    link(&a, &b, &["--share", "album"]);
+    std::fs::create_dir(b.path("got")).unwrap();
+    std::fs::write(b.path("got/album"), "old").unwrap();
+    let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
+    let (code, got) = b.run(&fetch);
+    assert_eq!(code, 0, "{got}");
+    let warning = &got["warnings"][0];
+    assert_eq!(warning["reason"], "renamed", "{got}");
+    assert_eq!(warning["files"][0]["asked"], "album");
+    assert!(got["untrusted"].to_string().contains("saved"));
+    let (_, got) = b.run(&[&fetch[..], &["--replace"]].concat());
+    assert_eq!(got["warnings"][0]["reason"], "replaced", "{got}");
+    assert_eq!(got["warnings"][0]["count"], 1);
+    let (code, reply) = b.run(&["cancel", got["id"].as_str().unwrap()]);
+    assert_eq!((code, &reply["cancelled"]), (0, &false.into()));
+    assert_eq!(reply["warnings"][0]["reason"], "not_running");
+
+    link(&a, &b, &["--into", "inbox"]);
+    let send = ["--to", "peer.link", "--local", "--id", "nightly-report"];
+    std::fs::write(b.path("one.txt"), "x").unwrap();
+    std::fs::write(b.path("two.txt"), "x").unwrap();
+    assert_eq!(b.run(&[&["send", "one.txt"][..], &send].concat()).0, 0);
+    let (code, reply) = b.run(&[&["send", "two.txt"][..], &send].concat());
+    assert_eq!((code, &reply["reason"]), (8, &"id_in_use".into()));
+    assert_eq!(reply["differs"], serde_json::json!(["paths"]));
+    std::fs::write(b.path("one.txt"), "longer").unwrap();
+    let (code, reply) = b.run(&["retry", "nightly-report"]);
+    assert_eq!((code, &reply["reason"]), (8, &"source_changed".into()));
+    assert_eq!(reply["changed"], serde_json::json!(["one.txt"]), "{reply}");
+    let (_, reply) = b.run(&["check", "nightly-reprt"]);
+    assert_eq!(reply["closest"], "nightly-report", "{reply}");
+    for _ in 0..3 {
+        link(&a, &b, &["--into", "inbox"]);
+    }
+    let (_, reply) = a.run(&["token", "list", "--limit", "1"]);
+    assert_eq!(reply["truncated"], true, "{reply}");
+    assert_eq!(reply["dropped"]["tokens"], 4);
+}
+
 #[test]
 fn one_command_can_be_described_alone() {
     let a = Machine::new();
@@ -2315,7 +2474,10 @@ fn one_command_can_be_described_alone() {
     assert_eq!(commands.len(), 1);
     assert_eq!(commands[0]["command"], "peerdrop token create");
     let (code, reply) = a.run(&["describe", "teleport"]);
-    assert_eq!((code, &reply["next"][0]), (2, &"peerdrop describe".into()));
+    assert_eq!(
+        (code, &reply["next"][0]),
+        (2, &"peerdrop describe --brief".into())
+    );
 }
 
 #[test]

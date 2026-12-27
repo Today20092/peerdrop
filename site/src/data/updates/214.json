@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-26",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "The command says what is not as you asked",
+      "detail": "If a file was renamed, replaced or left out, the reply now says so and names it. After a mistyped id, file or option it names the closest one that is there.",
+      "href": "/docs/commands#give-it-to-an-ai-agent"
+    }
+  ]
+}

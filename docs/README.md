@@ -45,7 +45,7 @@ Measurements and trials, each with its date, machine and limits.
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
-- [Offline delivery guarantees](protocol/offline-delivery-baseline.md), [the storage decision](adr/0002-offline-delivery.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
+- [Offline delivery guarantees](protocol/offline-delivery-baseline.md), [the storage decision](adr/0003-offline-delivery.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
 - [How a meeting service could limit what it sees and keeps](protocol/extensions/rendezvous-review.md)
 - Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)
 - Platforms: [Android](benchmarks/android.md), [browser](benchmarks/browser-direct.md), [`local_only` by system](protocol/local-only-platforms.md) and [its physical trials](protocol/local-only-trials/README.md)
@@ -71,3 +71,4 @@ For human contributors and coding agents opening fixes or `repro-only` draft PRs
 - [Issue tracker](agents/issue-tracker.md) and [triage labels](agents/triage-labels.md): GitHub conventions and PR triage
 - [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index
 - [Shared transfers and the public application API](adr/0001-public-transfer-api.md) explains which changes belong upstream.
+- [What the command tells an agent](adr/0002-command-output-for-agents.md) explains the fields of its JSON output.

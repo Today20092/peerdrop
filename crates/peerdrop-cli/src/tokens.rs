@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::home::{Home, now_ms, write_new};
 use crate::links::write_link;
-use crate::reply::{Exit, Reply, Result};
+use crate::reply::{Exit, Reply, Result, unreadable};
 
 #[derive(Debug, clap::Subcommand)]
 pub enum TokenCommand {
@@ -19,10 +19,19 @@ pub enum TokenCommand {
     /// Example: peerdrop token create --into ./reports --uses 1 --link-file reports.link
     Create(CreateArgs),
     /// Show every token, without its secret
-    List,
+    ///
+    /// Example: peerdrop token list
+    List {
+        /// The most tokens to show, newest first by their end
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
     /// End a token at once, with what runs on it
+    ///
+    /// Example: peerdrop token revoke TOKEN
     Revoke {
         /// The id from `token list`
+        #[arg(value_parser = crate::id)]
         id: String,
     },
 }
@@ -94,7 +103,7 @@ fn peer(text: &str) -> std::result::Result<String, String> {
 pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
     match command {
         TokenCommand::Create(args) => create(home, args),
-        TokenCommand::List => {
+        TokenCommand::List { limit } => {
             let state = home.state()?;
             let mut all = Vec::new();
             for token in state.tokens()? {
@@ -109,15 +118,26 @@ pub fn run(home: &Home, command: TokenCommand) -> Result<Reply> {
                 }
                 all.push(line);
             }
-            Ok(Reply::ok(json!({ "tokens": all })))
+            // A token that never ends comes before all others.
+            all.sort_by_key(|line| {
+                std::cmp::Reverse(line["expires_ms"].as_u64().unwrap_or(u64::MAX))
+            });
+            let count = all.len();
+            let reply = Reply::ok(json!({})).cut("tokens", all, limit);
+            Ok(match count > limit {
+                true => reply.next(format!("peerdrop token list --limit {count}")),
+                false => reply,
+            })
         }
         TokenCommand::Revoke { id } => {
-            if home.state()?.revoke(&id)? {
+            let state = home.state()?;
+            if state.revoke(&id)? {
                 home.take_word("text", &id)?;
                 return Ok(Reply::ok(json!({ "id": id, "revoked": true })));
             }
             let none = format!("no token has the id {id}");
-            Err(Reply::fail(Exit::Failed, "not_found", none).next("peerdrop token list"))
+            let known = state.tokens()?.into_iter().map(|token| token.id());
+            Err(Reply::not_found(none, &id, known).next("peerdrop token list"))
         }
     }
 }
@@ -134,8 +154,7 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
             (Grant::Push(text(folder)?), Mode::Push)
         }
         (None, Some(path)) => {
-            std::fs::metadata(&path)
-                .map_err(|e| Reply::fail(Exit::Usage, "io", format!("{}: {e}", path.display())))?;
+            std::fs::metadata(&path).map_err(|e| unreadable(&path, &e))?;
             (Grant::Pull(text(path)?), Mode::Pull)
         }
         (None, None) => unreachable!("clap asks for one"),
@@ -167,7 +186,8 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     write_new(&args.link_file, written.as_bytes()).map_err(|e| {
         if e.kind() == std::io::ErrorKind::AlreadyExists {
             let message = format!("{} is there already", args.link_file.display());
-            return Reply::fail(Exit::Failed, "link_file_exists", message);
+            let reply = Reply::fail(Exit::Failed, "link_file_exists", message);
+            return reply.with("file", args.link_file.display().to_string());
         }
         e.into()
     })?;
@@ -190,7 +210,10 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     }
     let message = "nobody can use the token until `peerdrop serve` runs; a link made while it \
                    runs also holds this machine's addresses, which peers need without internet";
-    Ok(reply.with("message", message).next("peerdrop serve"))
+    let reply = reply
+        .with("message", message)
+        .warn("not_serving", json!({}));
+    Ok(reply.next("peerdrop serve"))
 }
 
 /// Everything but the secret.

@@ -63,14 +63,20 @@ enum Command {
     Fetch(FetchArgs),
     /// Ask the receiver whether a transfer arrived. Sends no files. Uses the
     /// original link and route settings, including `--local`
+    ///
+    /// Example: peerdrop check nightly-report-3
     Check {
         /// The `id` that `send` or `fetch` printed
+        #[arg(value_parser = id)]
         id: String,
     },
     /// Go on with a transfer that did not finish. What arrived is not sent
     /// again. Uses the original link and route settings, including `--local`
+    ///
+    /// Example: peerdrop retry nightly-report-3
     Retry {
         /// The `id` that `send` or `fetch` printed
+        #[arg(value_parser = id)]
         id: String,
         /// Send even if the receiver no longer knows what arrived. It may then
         /// save a second copy, so ask the user first
@@ -85,8 +91,11 @@ enum Command {
         trying: Trying,
     },
     /// Stop a running transfer for good. Finished files stay
+    ///
+    /// Example: peerdrop cancel nightly-report-3
     Cancel {
         /// The `id` of the transfer
+        #[arg(value_parser = id)]
         id: String,
         /// Cancel only this item, by its path as `send` and `serve` show it, or its id.
         /// The others go on. Can be given more than once
@@ -95,8 +104,11 @@ enum Command {
     },
     /// Stop a running transfer, and keep what arrived: `retry` on the sending
     /// side goes on from there
+    ///
+    /// Example: peerdrop pause nightly-report-3
     Pause {
         /// The `id` of the transfer
+        #[arg(value_parser = id)]
         id: String,
         /// Tell the peer the app moved to the background
         #[arg(long, conflicts_with = "items")]
@@ -107,6 +119,8 @@ enum Command {
         items: Vec<String>,
     },
     /// Show the transfers started here, newest first
+    ///
+    /// Example: peerdrop list --limit 5
     List {
         #[arg(long, default_value_t = 20)]
         limit: usize,
@@ -120,17 +134,22 @@ enum Command {
     #[command(subcommand)]
     Token(tokens::TokenCommand),
     /// Show the offers that wait for an answer
+    ///
+    /// Example: peerdrop pending
     Pending {
         /// Inspect up to 50 items of this offer without accepting it
-        #[arg(long)]
+        #[arg(long, value_parser = id)]
         id: Option<String>,
         /// Continue at next_offset from the preceding page
         #[arg(long, requires = "id")]
         offset: Option<usize>,
     },
     /// Accept a waiting offer, or a pairing
+    ///
+    /// Example: peerdrop approve QUESTION --item=photos/cover.jpg
     Approve {
         /// The id from `pending`, or of an `asked` event
+        #[arg(value_parser = id)]
         id: String,
         /// Accept only this exact offered path. Repeat for several items.
         /// A directory does not select its contents
@@ -138,8 +157,11 @@ enum Command {
         items: Vec<String>,
     },
     /// Refuse a waiting offer, or a pairing
+    ///
+    /// Example: peerdrop decline QUESTION
     Decline {
         /// The id from `pending`, or of an `asked` event
+        #[arg(value_parser = id)]
         id: String,
     },
     /// Let two devices know each other from now on, so that `send --to PEER_ID`
@@ -148,6 +170,8 @@ enum Command {
     Pair(pair::PairCommand),
     /// End a pairing on this side, with what runs on it. A token that the device
     /// got from you still works after that
+    ///
+    /// Example: peerdrop unpair laptop
     Unpair {
         /// The device's id or name from `pair list`
         peer: String,
@@ -156,6 +180,8 @@ enum Command {
         revoke_tokens: bool,
     },
     /// Find peers that show themselves on this network
+    ///
+    /// Example: peerdrop discover --time 10s
     Discover {
         /// How long to look
         #[arg(long, default_value = "3s", value_parser = duration, value_name = "TIME")]
@@ -165,6 +191,8 @@ enum Command {
     /// on: counts and fixed words, but no name, id, address, link or token
     ///
     /// For one transfer, give `--trace-out` to the command that runs it.
+    ///
+    /// Example: peerdrop doctor
     Doctor {
         #[command(flatten)]
         network: network::Network,
@@ -174,17 +202,29 @@ enum Command {
     #[command(subcommand)]
     Relay(relay::RelayCommand),
     /// Show this machine's id, and whether it serves
+    ///
+    /// Example: peerdrop id
     Id,
     /// Print the skill that teaches an agent to use this version, or install it
+    ///
+    /// Example: peerdrop skill --into ~/.claude/skills
     Skill {
         /// Write it to peerdrop/SKILL.md in this folder of skills
         #[arg(long, value_name = "SKILLS_FOLDER")]
         into: Option<PathBuf>,
     },
     /// Print every command, option, reason and exit code as JSON
+    ///
+    /// Example: peerdrop describe send
     Describe {
         /// Only this command, for example `send` or `token create`
         command: Vec<String>,
+        /// What this reason means and what to do about it
+        #[arg(long, value_name = "REASON", conflicts_with = "command")]
+        reason: Option<String>,
+        /// Only the name of each command, what it does and what it changes
+        #[arg(long, conflicts_with = "reason")]
+        brief: bool,
     },
 }
 
@@ -200,20 +240,56 @@ async fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Err(error) => {
-            let mut message = reply::redact(&error.to_string());
-            for arg in std::env::args().filter(|arg| Code::parse(arg).is_ok()) {
-                message = message.replace(&arg, "***");
-            }
+            // A secret can be in what was typed.
+            let clean = |text: &str| {
+                let codes = std::env::args().filter(|arg| Code::parse(arg).is_ok());
+                codes.fold(reply::redact(text), |text, code| text.replace(&code, "***"))
+            };
+            let message = clean(&error.to_string());
             eprint!("{message}");
             // Up to the empty line before the usage, so with the missing options.
             let lines = message.lines().take_while(|line| !line.is_empty());
             let message = lines.map(str::trim).collect::<Vec<_>>().join(" ");
             let message = message.replace("error: ", "");
-            return end(&Reply::fail(Exit::Usage, "usage", message).next("peerdrop describe"));
+            return end(&usage(&error, message, clean));
         }
     };
     let reply = run(cli).await.unwrap_or_else(|reply| reply);
     end(&reply)
+}
+
+/// A wrong command line, with what is wrong in fields of their own.
+fn usage(error: &clap::Error, message: String, clean: impl Fn(&str) -> String) -> Reply {
+    use clap::error::{ContextKind, ContextValue};
+    // The command as far as it was right.
+    let mut command = Cli::command();
+    let mut about = "peerdrop describe".to_owned();
+    for arg in std::env::args().skip(1) {
+        if let Some(found) = command.find_subcommand(&arg).cloned() {
+            about = format!("{about} {arg}");
+            command = found;
+        }
+        if !command.has_subcommands() {
+            break;
+        }
+    }
+    let mut reply = Reply::fail(Exit::Usage, "usage", message);
+    for (kind, field) in [
+        (ContextKind::InvalidArg, "argument"),
+        (ContextKind::InvalidSubcommand, "argument"),
+        (ContextKind::ValidValue, "valid"),
+        (ContextKind::SuggestedArg, "suggestion"),
+        (ContextKind::SuggestedSubcommand, "suggestion"),
+        (ContextKind::SuggestedValue, "suggestion"),
+    ] {
+        let words = match error.get(kind) {
+            Some(ContextValue::String(word)) => vec![clean(word)],
+            Some(ContextValue::Strings(words)) => words.iter().map(|w| clean(w)).collect(),
+            _ => continue,
+        };
+        reply = reply.with(field, words);
+    }
+    reply.next(about)
 }
 
 fn end(reply: &Reply) -> ExitCode {
@@ -224,8 +300,12 @@ fn end(reply: &Reply) -> ExitCode {
 async fn run(cli: Cli) -> Result<Reply> {
     // These two need no home, so they work before anything is set up.
     match &cli.command {
-        Command::Describe { command } => {
-            return describe::describe(&Cli::command(), &command.join(" "));
+        Command::Describe {
+            reason: Some(reason),
+            ..
+        } => return describe::explain(reason),
+        Command::Describe { command, brief, .. } => {
+            return describe::describe(&Cli::command(), &command.join(" "), *brief);
         }
         Command::Skill { into } => return skill(into.clone()),
         _ => {}
@@ -323,6 +403,14 @@ fn peer_id(key: &[u8; 32]) -> String {
     iroh::SecretKey::from_bytes(key).public().to_string()
 }
 
+/// The id of a transfer, question or token, checked before anything uses it.
+fn id(text: &str) -> std::result::Result<String, String> {
+    match peerdrop::check_id(text) {
+        Ok(()) => Ok(text.to_owned()),
+        Err(_) => Err("an id has 1 to 64 letters, digits, `-` or `_`".into()),
+    }
+}
+
 /// A time such as 90s, 10m, 2h or 7d.
 fn duration(text: &str) -> std::result::Result<Duration, String> {
     let wrong = || format!("{text} is not a time; write it like 90s, 10m, 2h or 7d");
@@ -392,6 +480,29 @@ mod tests {
 
     fn page(path: &str) -> String {
         std::fs::read_to_string(root().join(path)).unwrap()
+    }
+
+    /// `--help` of every command shows one line that can run.
+    #[test]
+    fn every_command_has_an_example_and_says_what_it_changes() {
+        fn leaves(command: &clap::Command, name: &str, all: &mut Vec<(String, String)>) {
+            for sub in command.get_subcommands() {
+                let name = format!("{name} {}", sub.get_name());
+                match sub.has_subcommands() {
+                    true => leaves(sub, &name, all),
+                    false => all.push((name, describe::example(sub).unwrap_or_default())),
+                }
+            }
+        }
+        let mut all = Vec::new();
+        leaves(&Cli::command(), "peerdrop", &mut all);
+        assert!(all.len() > 25);
+        for (name, example) in all {
+            assert!(example.starts_with(&name), "{name}: `{example}`");
+            let right = Cli::command().try_get_matches_from(example.split_whitespace());
+            assert!(right.is_ok(), "{name}: `{example}`");
+            assert!(describe::facts(&name).is_some(), "{name} is not in FACTS");
+        }
     }
 
     const GUIDE: &str = "docs/commands.md";

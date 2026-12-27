@@ -1,0 +1,859 @@
+{
+  "commands": [
+    {
+      "careful_with": null,
+      "command": "peerdrop send",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--answer-timeout TIME": {
+          "default": "11m"
+        },
+        "--attempts ATTEMPTS": {
+          "default": "3"
+        },
+        "--ca FILE": {},
+        "--experimental-code CODE_FILE": {},
+        "--experimental-compress": {},
+        "--experimental-ranges": {},
+        "--experimental-volunteer-relays": {},
+        "--id ID": {},
+        "--local": {},
+        "--lookup SERVICE": {},
+        "--max-rate RATE": {},
+        "--no-labels": {},
+        "--progress": {},
+        "--protocol PROTOCOL": {
+          "choices": [
+            "1",
+            "2"
+          ]
+        },
+        "--relay URL": {},
+        "--relay-seed FILE": {},
+        "--route-policy POLICY": {
+          "choices": [
+            "auto",
+            "direct_only",
+            "local_only",
+            "private_only"
+          ],
+          "default": "auto"
+        },
+        "--stdin NAME": {},
+        "--text TEXT": {},
+        "--timeout TIME": {
+          "default": "1h"
+        },
+        "--to LINK_FILE": {},
+        "--trace-out FILE": {},
+        "PATHS": {}
+      },
+      "returns": [
+        "items",
+        "last_problem",
+        "left_out",
+        "number",
+        "path",
+        "protocol",
+        "resumed_bytes",
+        "state",
+        "unconfirmed",
+        "unconfirmed_items",
+        "volunteer_relay"
+      ]
+    },
+    {
+      "careful_with": [
+        "--replace"
+      ],
+      "command": "peerdrop fetch",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--answer-timeout TIME": {
+          "default": "11m"
+        },
+        "--attempts ATTEMPTS": {
+          "default": "3"
+        },
+        "--ca FILE": {},
+        "--experimental-compress": {},
+        "--experimental-reuse": {},
+        "--experimental-volunteer-relays": {},
+        "--from LINK_FILE": {
+          "required": true
+        },
+        "--id ID": {},
+        "--into FOLDER": {
+          "required": true
+        },
+        "--local": {},
+        "--lookup SERVICE": {},
+        "--no-labels": {},
+        "--progress": {},
+        "--relay URL": {},
+        "--relay-seed FILE": {},
+        "--replace": {},
+        "--route-policy POLICY": {
+          "choices": [
+            "auto",
+            "direct_only",
+            "local_only",
+            "private_only"
+          ],
+          "default": "auto"
+        },
+        "--timeout TIME": {
+          "default": "1h"
+        },
+        "--trace-out FILE": {}
+      },
+      "returns": [
+        "into",
+        "items",
+        "path",
+        "protocol",
+        "resumed_bytes",
+        "saved",
+        "state",
+        "unmarked",
+        "volunteer_relay"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop check",
+      "effect": "read",
+      "events": null,
+      "options": {
+        "ID": {
+          "required": true
+        }
+      },
+      "returns": [
+        "items",
+        "skipped",
+        "state"
+      ]
+    },
+    {
+      "careful_with": [
+        "--accept-copy"
+      ],
+      "command": "peerdrop retry",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--accept-copy": {},
+        "--answer-timeout TIME": {
+          "default": "11m"
+        },
+        "--attempts ATTEMPTS": {
+          "default": "3"
+        },
+        "--max-rate RATE": {},
+        "--progress": {},
+        "--timeout TIME": {
+          "default": "1h"
+        },
+        "--trace-out FILE": {},
+        "ID": {
+          "required": true
+        }
+      },
+      "returns": [
+        "into",
+        "items",
+        "last_problem",
+        "path",
+        "protocol",
+        "resumed_bytes",
+        "saved",
+        "state",
+        "unconfirmed",
+        "unconfirmed_items",
+        "unmarked",
+        "volunteer_relay"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop cancel",
+      "effect": "destructive",
+      "events": null,
+      "options": {
+        "--item PATH": {},
+        "ID": {
+          "required": true
+        }
+      },
+      "returns": [
+        "cancelled",
+        "items"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop pause",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--backgrounded": {},
+        "--item PATH": {},
+        "ID": {
+          "required": true
+        }
+      },
+      "returns": [
+        "items",
+        "paused"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop list",
+      "effect": "read",
+      "events": null,
+      "options": {
+        "--limit LIMIT": {
+          "default": "20"
+        }
+      },
+      "returns": [
+        "more",
+        "transfers"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop serve",
+      "effect": "write",
+      "events": [
+        "ready",
+        "code",
+        "asked",
+        "receiving",
+        "received",
+        "shared",
+        "stopped"
+      ],
+      "options": {
+        "--ca FILE": {},
+        "--experimental-code": {},
+        "--experimental-compress": {},
+        "--experimental-ranges": {},
+        "--experimental-reuse": {},
+        "--experimental-volunteer-relays": {},
+        "--inbox FOLDER": {},
+        "--local": {},
+        "--lookup SERVICE": {},
+        "--max-bytes BYTES": {},
+        "--name NAME": {
+          "default": "peerdrop"
+        },
+        "--once": {},
+        "--port PORT": {},
+        "--relay URL": {},
+        "--relay-seed FILE": {},
+        "--route-policy POLICY": {
+          "choices": [
+            "auto",
+            "direct_only",
+            "local_only",
+            "private_only"
+          ],
+          "default": "auto"
+        },
+        "--timeout TIME": {},
+        "--trace-out FILE": {}
+      },
+      "returns": [
+        "bytes",
+        "can_select",
+        "claims",
+        "code",
+        "expires_in_s",
+        "into",
+        "items",
+        "key_changed",
+        "link",
+        "names",
+        "number",
+        "paired",
+        "path",
+        "saved",
+        "state",
+        "token",
+        "tokens",
+        "unmarked",
+        "volunteer_relay"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop token create",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--ask": {},
+        "--expires TIME": {
+          "default": "24h"
+        },
+        "--first-peer": {},
+        "--into FOLDER": {},
+        "--label LABEL": {},
+        "--link-file FILE": {
+          "required": true
+        },
+        "--max-total-bytes BYTES": {},
+        "--peer PEER_ID": {},
+        "--protocol PROTOCOL": {
+          "choices": [
+            "1",
+            "2"
+          ],
+          "default": "2"
+        },
+        "--share PATH": {},
+        "--text TEXT": {},
+        "--uses USES": {}
+      },
+      "returns": [
+        "allows",
+        "asks",
+        "expires_ms",
+        "first_peer",
+        "into",
+        "label",
+        "link_file",
+        "max_total_bytes",
+        "max_uses",
+        "share"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop token list",
+      "effect": "read",
+      "events": null,
+      "options": {
+        "--limit LIMIT": {
+          "default": "50"
+        }
+      },
+      "returns": [
+        "tokens"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop token revoke",
+      "effect": "destructive",
+      "events": null,
+      "options": {
+        "ID": {
+          "required": true
+        }
+      },
+      "returns": [
+        "revoked"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop pending",
+      "effect": "read",
+      "events": null,
+      "options": {
+        "--id ID": {},
+        "--offset OFFSET": {}
+      },
+      "returns": [
+        "entries",
+        "next_offset",
+        "pending",
+        "total"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop approve",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--item PATH": {},
+        "ID": {
+          "required": true
+        }
+      },
+      "returns": [
+        "answer",
+        "items"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop decline",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "ID": {
+          "required": true
+        }
+      },
+      "returns": [
+        "answer"
+      ]
+    },
+    {
+      "careful_with": [
+        "--replace"
+      ],
+      "command": "peerdrop pair open",
+      "effect": "write",
+      "events": [
+        "ready",
+        "code",
+        "number",
+        "asked",
+        "ended"
+      ],
+      "options": {
+        "--ca FILE": {},
+        "--experimental-code": {
+          "required": true
+        },
+        "--experimental-volunteer-relays": {},
+        "--label LABEL": {},
+        "--local": {},
+        "--lookup SERVICE": {},
+        "--name NAME": {
+          "default": "peerdrop"
+        },
+        "--relay URL": {},
+        "--relay-seed FILE": {},
+        "--replace DEVICE": {},
+        "--route-policy POLICY": {
+          "choices": [
+            "auto",
+            "direct_only",
+            "local_only",
+            "private_only"
+          ],
+          "default": "auto"
+        },
+        "--timeout TIME": {
+          "default": "10m"
+        }
+      },
+      "returns": [
+        "claims",
+        "code",
+        "device",
+        "expires_in_s",
+        "fingerprint",
+        "key_changed",
+        "label",
+        "link",
+        "number",
+        "paired",
+        "paired_ms",
+        "pairing",
+        "replaces"
+      ]
+    },
+    {
+      "careful_with": [
+        "--replace"
+      ],
+      "command": "peerdrop pair join",
+      "effect": "write",
+      "events": [
+        "asked",
+        "ended"
+      ],
+      "options": {
+        "--ca FILE": {},
+        "--experimental-code CODE_FILE": {
+          "required": true
+        },
+        "--experimental-volunteer-relays": {},
+        "--label LABEL": {},
+        "--local": {},
+        "--lookup SERVICE": {},
+        "--name NAME": {
+          "default": "peerdrop"
+        },
+        "--relay URL": {},
+        "--relay-seed FILE": {},
+        "--replace DEVICE": {},
+        "--route-policy POLICY": {
+          "choices": [
+            "auto",
+            "direct_only",
+            "local_only",
+            "private_only"
+          ],
+          "default": "auto"
+        },
+        "--timeout TIME": {
+          "default": "10m"
+        },
+        "--to LINK_FILE": {}
+      },
+      "returns": [
+        "claims",
+        "code",
+        "device",
+        "expires_in_s",
+        "fingerprint",
+        "key_changed",
+        "label",
+        "link",
+        "number",
+        "paired",
+        "paired_ms",
+        "pairing",
+        "replaces"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop pair list",
+      "effect": "read",
+      "events": null,
+      "options": {},
+      "returns": [
+        "peers"
+      ]
+    },
+    {
+      "careful_with": [
+        "--revoke-tokens"
+      ],
+      "command": "peerdrop unpair",
+      "effect": "destructive",
+      "events": null,
+      "options": {
+        "--revoke-tokens": {},
+        "PEER": {
+          "required": true
+        }
+      },
+      "returns": [
+        "its_tokens",
+        "open_tokens",
+        "revoked",
+        "unpaired"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop discover",
+      "effect": "read",
+      "events": null,
+      "options": {
+        "--time TIME": {
+          "default": "3s"
+        }
+      },
+      "returns": [
+        "peers"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop doctor",
+      "effect": "read",
+      "events": null,
+      "options": {
+        "--ca FILE": {},
+        "--experimental-volunteer-relays": {},
+        "--local": {},
+        "--lookup SERVICE": {},
+        "--relay URL": {},
+        "--relay-seed FILE": {},
+        "--route-policy POLICY": {
+          "choices": [
+            "auto",
+            "direct_only",
+            "local_only",
+            "private_only"
+          ],
+          "default": "auto"
+        }
+      },
+      "returns": [
+        "home",
+        "network",
+        "problems",
+        "program",
+        "transfers"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop relay run",
+      "effect": "write",
+      "events": [
+        "ready",
+        "stopped"
+      ],
+      "options": {
+        "--acme-staging": {},
+        "--address IPV4": {},
+        "--announce": {},
+        "--bind IP": {},
+        "--cap SIZE": {},
+        "--cap-period PERIOD": {
+          "choices": [
+            "day",
+            "month"
+          ]
+        },
+        "--cert FILE": {},
+        "--cert-key FILE": {},
+        "--device-rate RATE": {},
+        "--insecure-http": {},
+        "--name NAME": {},
+        "--no-port-mapping": {},
+        "--port PORT": {},
+        "--public-port PORT": {},
+        "--save": {},
+        "--seed FILE": {},
+        "--total-rate RATE": {}
+      },
+      "returns": [
+        "announces",
+        "key",
+        "limits",
+        "port",
+        "port_mapping",
+        "public_port",
+        "reached_by",
+        "url"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop relay check",
+      "effect": "read",
+      "events": null,
+      "options": {
+        "--via URL": {},
+        "URL": {}
+      },
+      "returns": [
+        "from",
+        "key",
+        "limits",
+        "reached"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop relay status",
+      "effect": "read",
+      "events": null,
+      "options": {},
+      "returns": [
+        "announced",
+        "announces",
+        "bytes",
+        "cap_left",
+        "carries",
+        "connections",
+        "devices",
+        "entries",
+        "limits",
+        "period_ends_in_s",
+        "port_mapping",
+        "reached_by",
+        "running",
+        "set_up"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop relay install",
+      "effect": "write",
+      "events": null,
+      "options": {},
+      "returns": [
+        "installed",
+        "starts_without_login"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop relay uninstall",
+      "effect": "destructive",
+      "events": null,
+      "options": {},
+      "returns": [
+        "uninstalled"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop relay stop",
+      "effect": "write",
+      "events": null,
+      "options": {},
+      "returns": [
+        "stopped"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop id",
+      "effect": "read",
+      "events": null,
+      "options": {},
+      "returns": [
+        "serving"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop skill",
+      "effect": "write",
+      "events": null,
+      "options": {
+        "--into SKILLS_FOLDER": {}
+      },
+      "returns": [
+        "installed",
+        "skill"
+      ]
+    },
+    {
+      "careful_with": null,
+      "command": "peerdrop describe",
+      "effect": "read",
+      "events": null,
+      "options": {
+        "--brief": {},
+        "--reason REASON": {},
+        "COMMAND": {}
+      },
+      "returns": [
+        "commands",
+        "envelope",
+        "exit_codes",
+        "explained",
+        "protocols",
+        "reasons",
+        "recovery_actions",
+        "streams",
+        "version",
+        "warning_reasons"
+      ]
+    }
+  ],
+  "envelope": [
+    "argument",
+    "changed",
+    "closest",
+    "differs",
+    "dropped",
+    "event",
+    "file",
+    "id",
+    "message",
+    "next",
+    "next_steps",
+    "ok",
+    "peer",
+    "reason",
+    "recovery",
+    "suggestion",
+    "truncated",
+    "unknown",
+    "untrusted",
+    "v",
+    "valid",
+    "warnings"
+  ],
+  "exit_codes": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "reasons": [
+    "already_serving",
+    "busy",
+    "cancelled",
+    "carrier_nat",
+    "certificate",
+    "closed",
+    "code_damaged",
+    "connection_lost",
+    "delivery_gone",
+    "failed",
+    "id_in_use",
+    "io",
+    "ipv6_literal",
+    "items_failed",
+    "key_changed",
+    "link_damaged",
+    "link_file_exists",
+    "no_checker",
+    "no_port_mapping",
+    "no_route",
+    "not_found",
+    "not_pausable",
+    "not_relay",
+    "not_repeatable",
+    "not_serving",
+    "nothing_to_send",
+    "paused",
+    "port_in_use",
+    "private",
+    "protocol",
+    "relay_not_running",
+    "relay_running",
+    "relay_not_set_up",
+    "secret_on_command_line",
+    "service_failed",
+    "source_changed",
+    "timeout",
+    "unconfirmed",
+    "wrong_key",
+    "usage",
+    "user_declined",
+    "unauthorized",
+    "token_invalid",
+    "token_expired",
+    "token_used_up",
+    "delivery_conflict",
+    "busy",
+    "too_large",
+    "storage_full",
+    "unsupported",
+    "manifest_invalid",
+    "route_policy",
+    "no_answer",
+    "internal"
+  ],
+  "recovery_actions": [
+    "check",
+    "confirm_copy",
+    "retry"
+  ],
+  "warning_reasons": [
+    "left_out",
+    "not_running",
+    "not_serving",
+    "renamed",
+    "replaced",
+    "unmarked"
+  ]
+}
