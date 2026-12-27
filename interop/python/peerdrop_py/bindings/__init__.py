@@ -4,12 +4,16 @@ Each has an endpoint with the few calls that `Peer` uses, so the session above i
 Off unless a program makes such an endpoint itself.
 """
 
+import asyncio
 from contextlib import suppress
 from urllib.parse import quote
 
 from iroh import iroh_ffi as iroh
 
 from ..v2.link import parse
+
+HEAD_START = 0.25  # seconds that an address has before the next one is tried too
+AT_ONCE = 8  # attempts
 
 
 class Gone(iroh.IrohError):
@@ -36,3 +40,32 @@ def hints(link: str, name: str) -> list[str]:
             with suppress(ValueError):
                 found += parse(f"peerdrop://v2/{'0' * 64}?a={pair.partition('=')[2]}").addrs
     return found
+
+
+async def race(dial, addresses):
+    """The first connection that `dial` makes. The other attempts end, and a second connection closes."""
+    waiting, running = list(addresses), set()
+    last = Gone("no address on the local network")
+    try:
+        while waiting or running:
+            if waiting and len(running) < AT_ONCE:
+                running.add(asyncio.create_task(dial(waiting.pop(0))))
+            more = waiting and len(running) < AT_ONCE
+            done, _ = await asyncio.wait(
+                running, timeout=HEAD_START if more else None, return_when=asyncio.FIRST_COMPLETED
+            )
+            if done:
+                running.remove(first := done.pop())
+                try:
+                    return first.result()
+                except Gone as e:
+                    last = e
+                except OSError as e:
+                    last = Gone(f"no connection: {type(e).__name__}")
+        raise last
+    finally:
+        for task in running:
+            task.cancel()
+        for late in await asyncio.gather(*running, return_exceptions=True):
+            if not isinstance(late, BaseException):
+                late.close(0)

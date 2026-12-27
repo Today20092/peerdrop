@@ -8,7 +8,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from OpenSSL import SSL
 
 from ..v2 import frames, route
-from . import Gone, identity
+from . import Gone, identity, race
 from .mux import Mux
 
 HANDSHAKE = 20  # seconds
@@ -143,25 +143,23 @@ class Endpoint:
 
     async def connect(self, addr, _alpn) -> Mux:
         """To the first address that answers with the key that `addr` names."""
-        wanted, last = addr.id().to_bytes(), Gone("no address on the local network")
-        for address in filter(is_local, addr.direct_addresses()):
+        wanted = addr.id().to_bytes()
+
+        async def dial(address):
             host, _, port = address.rpartition(":")
-            try:
+            async with asyncio.timeout(HANDSHAKE):
                 reader, writer = await asyncio.open_connection(host.strip("[]"), int(port))
-            except OSError as e:
-                last = Gone(f"no connection: {type(e).__name__}")
-                continue
             channel = Channel(self._context[False], False, reader, writer)
             try:
                 peer = await channel.shake()
-            except Gone as e:
-                last = e
-                continue
-            if peer.to_bytes() == wanted:
-                return self._made(channel, True, peer, writer)
-            writer.transport.abort()
-            last = Gone("another peer answers there")
-        raise last
+                if peer.to_bytes() != wanted:
+                    raise Gone("another peer answers there")
+            except BaseException:
+                writer.transport.abort()
+                raise
+            return self._made(channel, True, peer, writer)
+
+        return await race(dial, filter(is_local, addr.direct_addresses()))
 
     def _made(self, channel, initiator, peer, writer):
         writer.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
