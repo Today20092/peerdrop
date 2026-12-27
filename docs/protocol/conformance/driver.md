@@ -18,7 +18,20 @@ receipts. The storage adapter owns retained bytes and commit. A foreign bridge h
 session on its external leg. No public Rust API or wire change is implied.
 
 Run `uv run --frozen --project interop/python pytest -q interop/python/tests/test_binding_driver.py`.
-Both drivers cover a saved file, a decline and the following stream cases.
+Both drivers play the same scenarios to the same result.
+
+| Scenario | Result at the sender |
+| --- | --- |
+| A file, and a decline | Saved, and `user_declined` |
+| A cancel by the sender or the receiver | Cancelled |
+| A full disk at the receiver | Failed, `storage_full` |
+| A file that changed after the offer | Failed, `not_received` |
+| A connection that is lost, then a retry of the same delivery | Not delivered, then saved |
+
+A simulation that offers only a public relay shows that the session enforces the policy.
+A peer that answers `local_only` gets no offer, and the file ends as not delivered.
+
+Both drivers also cover these stream cases.
 
 | Case | Required observation |
 | --- | --- |
@@ -36,6 +49,6 @@ tests the deadline on real loopback streams. Both tests shorten the 30 s clock.
 
 The simulation has no path migration, relay, packet loss, endpoint authentication
 or congestion window. It tests queue pressure separately from real transport
-flow control. Use live endpoints for identity, connection changes and retries,
+flow control. Use live endpoints for identity and connection changes,
 and devices for mobile backgrounding and handover. The current production
 binding remains iroh.

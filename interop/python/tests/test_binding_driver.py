@@ -11,7 +11,7 @@ from iroh import iroh_ffi as iroh
 from peerdrop_kit.script import SCENARIOS_V2, Connection, IrohDriver, Mismatch, Run
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.rules import Malformed
-from peerdrop_py.v2 import frames
+from peerdrop_py.v2 import frames, route
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.session import Control, Streams
 
@@ -60,19 +60,24 @@ def halves(name="client bidirectional stream 0"):
 
 
 class Simulation:
-    """One initiator and one script. No listener, proof, relay or congestion simulation."""
+    """One initiator and one script, one connection at a time. No listener, proof, relay or
+    congestion simulation. `path` is the synthetic address that both ends run on."""
 
     name = "simulation"
 
-    def __init__(self, short=False):
-        self.short = short
+    def __init__(self, short=False, path="127.0.0.1:1"):
+        self.short, self.path = short, path
         self.remote = iroh.SecretKey.from_bytes(bytes([1]) * 32).public()
         self.local = iroh.SecretKey.from_bytes(bytes([2]) * 32).public()
+        self.cleaned = set()
+        self.fresh()
+
+    def fresh(self):
+        """A connection that carries nothing yet."""
         self.control, self.back, self.data = asyncio.Queue(8), asyncio.Queue(8), asyncio.Queue(32)
         self.numbers = {"client": count(), "server": count()}
         self.opened = []
         self.done = asyncio.Event()
-        self.cleaned = set()
 
     async def peer(self, home, listen):
         assert not listen
@@ -105,14 +110,18 @@ class Simulation:
         return self.remote
 
     def paths(self):
-        return [SimpleNamespace(remote_addr="127.0.0.1:1", is_ip=True)]
+        return [SimpleNamespace(remote_addr=self.path, is_ip="://" not in self.path)]
 
     async def accept(self, endpoint):
+        # The script accepts before the sender's task first runs, so a retry finds this one.
+        if self.done.is_set():
+            self.fresh()
         return SimpleNamespace(
             accept_bi=self.control.get,
             open_bi=lambda: self.open_bi("server"),
             accept_uni=self.data.get,
             closed=self.closed,
+            close=self.hang_up,
         )
 
     async def open_bi(self, side="client"):
@@ -142,6 +151,11 @@ class Simulation:
             stream.send().feed_eof()
         self.done.set()
 
+    def hang_up(self, code, reason):
+        for stream in self.opened:
+            stream.recv().feed_eof()
+        self.done.set()
+
     async def closed(self):
         await self.done.wait()
         return f"closed by peer: {self.code}"
@@ -156,7 +170,18 @@ class ObservedRun(Run):
         self.outcome = result.get("declined"), [i["status"] for i in result["items"]]
 
 
-@pytest.mark.parametrize("name", ["a_file_is_sent", "a_decline_user_declined"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "a_file_is_sent",
+        "a_decline_user_declined",
+        "a_cancel_of_an_open_offer_is_at_once",
+        "the_receiver_cancels",
+        "a_full_disk",
+        "a_file_that_changed_is_cut_short",
+        "a_range_file_goes_on_in_a_retry",
+    ],
+)
 def test_the_same_script_and_sender(tmp_path, monkeypatch, name):
     async def check():
         live = ObservedRun(CASES[name], tmp_path / "loopback-scenario", True)
@@ -175,6 +200,26 @@ def test_the_same_script_and_sender(tmp_path, monkeypatch, name):
         assert live.outcome == sim.outcome
         assert driver.cleaned == {"script", "peer"}
         assert await sim.connections["a"].number() == 0
+
+    asyncio.run(bounded(check()))
+
+
+def test_no_offer_leaves_on_a_path_that_both_policies_forbid(tmp_path, monkeypatch):
+    """The session, not the driver, decides what a path may carry."""
+    monkeypatch.setattr(route, "CONTROL_PATH", 0.2)
+
+    async def check():
+        case = CASES["a_receiver_that_wants_no_relayed_bytes"]
+        start, hear, answer = case["steps"][:3]
+        answer = {"on": "a", "say": answer["say"] | {"route_policy": "local_only"}}
+        ends = [{"on": "a", "closed": 0}, {"report": {"items": {"a.txt": "not_delivered"}}}]
+        run = Run(
+            case | {"steps": [start, hear, answer, *ends]},
+            tmp_path,
+            True,
+            driver=Simulation(path="https://relay.invalid"),
+        )
+        await run.run()
 
     asyncio.run(bounded(check()))
 
