@@ -72,7 +72,8 @@ The `outside_focus` inventory shows gaps separately from the six jobs. The focus
 also run [host recovery cases](../../../interop/python/tests/test_app_contract.py), including
 a lost receipt and sender process exit. Those results are outside the matrix. Device,
 browser, Rust-to-Rust release, independent minimal peer, external app and changing-network runs need
-separate evidence. This runner adds no scheduled jobs or changes to CI.
+separate evidence. The full check (`scripts/check.py`) runs the live cases against the program that it
+built, which adds about a minute on a Windows PC. No job is scheduled.
 
 ## Windows release comparison, 27 December 2026
 
