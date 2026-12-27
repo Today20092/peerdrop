@@ -63,8 +63,32 @@ uv run --frozen --project interop/python pytest -q -W error interop/python/tests
 
 See [the live Wormhole recipe](../protocol/compatibility/wormhole.md#reproduce)
 and [the CLI and helper recipe](../protocol/compatibility/local-programs.md#reproduce).
+The [standalone upload example](../bindings/local-adapters.md#make-a-package-outside-the-checkout)
+also returned `acknowledged` with just the documented test script, manifest,
+upload helper and host in a fresh directory. The process had the Python
+standard library and loopback, with no checkout or installed PeerDrop package.
 The [reservation change](https://github.com/Today20092/peerdrop/pull/210)
 has its own cross-language checks and is independent of the helper trials.
+
+### Follow-up checks for the earlier studies
+
+- [Slow transfer](../protocol/routerless-handoff.md#measure-one-file-on-real-clocks).
+  Count time between actual writes. A long setup, a repeated counter or waiting
+  after the last byte cannot turn a short transfer into a ten-minute result.
+  Test a premature end and a silent source separately.
+- [Ordinary text](../protocol/extensions/text-and-previews.md#ordinary-files-across-two-implementations).
+  Four cases initially failed because a minimal Python receiver never enters
+  the persistent session callback. The test now observes the negotiated
+  capabilities on the control stream. All eight cases pass without enabling
+  a text action.
+- [Consent](../protocol/extensions/receive-grants.md#what-an-existing-push-token-can-do).
+  Check every test inbox, including partial files. A second delivery gets
+  `busy` while the first holds the last allowance. Reopen the receiver to
+  check what it actually charged and where it saved the file.
+- [Service choice](../protocol/extensions/rendezvous-review.md#when-each-side-chooses-a-different-policy).
+  Count contacts as well as outcomes for every pair of policies. A blocked
+  lookup must leave no call on the fake mailbox. A busy database and a
+  committed reservation both deny a competing writer.
 
 **Verdict** — All seven findings have fixes and regression checks in the proposed changes.
 Keep the new helper interface experimental.

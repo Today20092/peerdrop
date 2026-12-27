@@ -102,6 +102,65 @@ cancel and pause deadlines. This is guidance for the existing rule.
   Raise limits only by mutual negotiation. Skip optional experiments. A slow link does
   not justify lowering a floor or silently changing a deadline.
 
+### Measure one file on real clocks
+
+The [slow transfer runner](../../interop/studies/slow.py) uses the
+[pair harness](../../interop/python/pair_matrix.py) and the pinned 0.1.0
+Linux CLI above. The sender offers one generated 624 KiB file on v2. Rust
+uses `--max-rate 1K`. Python paces 4 KiB reads at the same target rate. The
+session clocks and deadlines are unchanged. A passing case requires more than
+600 seconds between the first and last observed writes, every gap below
+60 seconds, matching SHA-256 digests, exactly one destination file and a
+`saved` receipt. The smoke command sends 16 KiB each way without claiming
+the ten-minute result. An [offline test](../../interop/python/tests/test_study_lab.py)
+checks that setup time, an idle wait and repeated counters cannot count as movement.
+
+Use the same prerequisites as the handoff lab and set `CLI` to the verified
+executable. Run the full cases separately. Allow eleven minutes each.
+
+```sh
+sh interop/studies/isolated.sh slow "$CLI" smoke
+sh interop/studies/isolated.sh slow "$CLI" rust-to-python
+sh interop/studies/isolated.sh slow "$CLI" python-to-rust
+sh interop/studies/isolated.sh slow "$CLI" short-source
+sh interop/studies/isolated.sh slow "$CLI" silent-source
+```
+
+The last two cases offer 16 KiB to Rust and write only the first 4 KiB.
+The Python reader then returns EOF or waits indefinitely. Measure from
+the last completed write to the failure report. Require `not_received`,
+no saved receipt and no visible destination file. A partial may remain
+in the private staging directory.
+
+Both peers use `direct_only` inside the loopback-only namespace. Python
+[refuses](../../interop/python/peerdrop_py/v2/route.py#L55-L63) to promise
+`local_only` before opening an endpoint. The deadline experiment is separate
+from the hotspot workflow. Never downgrade its LAN requirement to run these tests.
+
+On 27 December 2026 UTC the [runner at 1525431](https://github.com/Today20092/peerdrop/blob/152543110e3dc714fcff0053aa674659423532e7/interop/studies/slow.py)
+used Ubuntu 26.04.1 x86-64, CPython 3.15.3 and the
+[verified Linux CLI](compatibility/bridges/targets.json). Both transfers
+saved one file of **638,976 bytes** with a matching digest and a saved receipt.
+The table uses one run per direction with a confirmed clean process exit.
+Two earlier runs lost their recording shell. Their peers also reported
+matching bytes but those timings are excluded. All times are milliseconds.
+
+| Direction | First write | Writes | First to last write | Longest gap | Whole exchange |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Rust → Python | 22 | 2,496 | 623,746 | 330 | 623,802 |
+| Python → Rust | 21 | 156 | 620,002 | 4,018 | 620,056 |
+
+The harness times the exchange from launch to return, including the scripted
+prompt and process cleanup. The first write uses that same start time. Python
+observes its own file writes as receiver and completed stream writes as sender.
+The sender's first write cannot tell us when the other device saw its first byte.
+Direct addressing bypassed discovery. These measurements exercise deadlines
+on loopback. They cannot predict throughput on a particular radio.
+
+The early EOF produced `not_received` in 1,003 ms. The silent
+reader produced the same result in 60,529 ms. Both left the
+destination unpublished after exactly 4,096 bytes sent.
+
 ## Physical evidence still needed
 
 Repeat with Android hosting for iOS and desktop, Linux hosting for Android and iOS, then
