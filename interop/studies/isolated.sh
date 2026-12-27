@@ -31,16 +31,23 @@ case "$name" in
         for file in kit.py live.py live_v2.py pair_matrix.py peerdrop_kit; do
             set -- "$@" --ro-bind "$study/../python/$file" "/interop/python/$file"
         done ;;
-    *) echo 'Expected localsend, sendme, bridge, installed, upgrade, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
+    wormhole)
+        : "${STUDY_VENV:?use a separate Wormhole test environment}"
+        set -- --ro-bind "$(realpath "$2")" /rs --ro-bind "$STUDY_VENV/bin/wormhole" /wormhole \
+            --ro-bind "$STUDY_VENV/bin/twist" /twist --ro-bind "$study/../local" /interop/local \
+            --ro-bind "$study/../../docs/bindings" /docs/bindings ;;
+    *) echo 'Expected localsend, sendme, bridge, installed, upgrade, wormhole, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
 esac
 case "$name" in
-    sendme|direct|cross_quic|channel|handoff|bridge|installed|upgrade)
+    sendme|direct|cross_quic|channel|handoff|bridge|installed|upgrade|wormhole)
         venv="${STUDY_VENV:-$study/../python/.venv}/bin/python"
         base=$("$venv" -I -c 'import sys; print(sys.base_prefix)')
         packages=$("$venv" -I -c 'import site; print(site.getsitepackages()[0])')
         py=/runtime/bin/python3
-        set -- "$@" --ro-bind "$base" /runtime --ro-bind "$packages" /packages \
-            --ro-bind "$study/../python/peerdrop_py" /peerdrop_py --setenv PYTHONPATH /packages:/ ;;
+        set -- "$@" --ro-bind "$base" /runtime --ro-bind "$packages" /packages --setenv PYTHONPATH /packages:/
+        if [ "$name" != wormhole ]; then
+            set -- "$@" --ro-bind "$study/../python/peerdrop_py" /peerdrop_py
+        fi ;;
 esac
 exec timeout -k 2 90 bwrap --die-with-parent --unshare-net --unshare-pid --unshare-ipc --unshare-uts --hostname localhost \
     --file 0 /etc/hosts --clearenv --cap-drop ALL --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
