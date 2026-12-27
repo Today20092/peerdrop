@@ -71,6 +71,19 @@ def test_a_stopped_transfer_can_look_finished():
     assert all(row == ended for row in hosted.values())
 
 
+def test_only_two_direct_programs_leave_the_relay_alone():
+    record = ROOT / "docs/protocol/compatibility/bridges/wormhole-direct-v1.json"
+    result = json.loads(record.read_bytes())
+    assert result["format"] == "peerdrop-wormhole-direct/1" and result["scope"] == "linux-loopback"
+    seen = {(row["to"], row["told_direct"], row["direct_path"]): row for row in result["observations"]}
+    assert len(result["observations"]) == len(seen) == 16
+    for (to, told, path), row in seen.items():
+        rust_forced = told in ("rust", "both")
+        assert row["arrived"] == (path or not rust_forced)
+        assert row["file_crossed_relay"] == (not path and not rust_forced)
+        assert row["relay_contacted"] == (told != "both" and (to, told, path) != ("rust", "rust", True))
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     if sys.platform != "linux":

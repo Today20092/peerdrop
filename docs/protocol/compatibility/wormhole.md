@@ -79,6 +79,27 @@ for a longer transfer: the item that the host knew about was a small one.
 A part of the file stays at the receiver in all of these. The host cannot remove it, as it
 does not know the folder that a helper chose.
 
+## When it has to be direct
+
+[A third runner](../../../interop/studies/wormhole_direct.py) sent 1 MB between the two
+programs on 2026-12-27, without the host, and counted what reached the relay. The Rust
+program has `--force-direct`. The Python one has no such switch, but takes an empty
+`--transit-helper`. The [16 observations](bridges/wormhole-direct-v1.json) were the same in
+three runs. The columns say which program was told to use no relay.
+
+| | Nobody | Only Rust | Only Python | Both |
+| --- | --- | --- | --- | --- |
+| A direct path exists | Direct. The relay was contacted too | Direct. The relay was contacted when Python received | Direct. The relay was contacted too | Direct, no contact |
+| No direct path | **The file went over the relay** | Nothing arrived. The relay was contacted | **The file went over the relay** | Nothing arrived, no contact |
+
+So an adapter that promises a direct route must tell both programs. If it controls one end
+only, `--force-direct` on the Rust program keeps the file off the relay, but the relay can
+still see that the other one is there. The empty `--transit-helper` alone promises nothing:
+that program then uses the relay that the other one names.
+
+This ran on loopback, where only the Python program could be reached. It says nothing about
+firewalls or real networks.
+
 ## Differences from Waft
 
 The source inventory uses Waft revision `2b5c9163f48a`.
@@ -90,7 +111,7 @@ scope above.
 | Selection | The [carrier](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/transfer/carrier/wormhole.rs#L12-L57) reports a code, waiting, progress and a final outcome. Keep the app in control of display and selection. |
 | Code and service selection | Waft [parses typed codes and URIs](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L104-L182) and restricts server overrides. The trial uses generated codes and fixed local addresses only. Never forward an unreviewed URL. |
 | Mailbox | [Allocation and join](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mailbox.rs#L26-L93) bound the service wait, frames and pending messages. Require a bounded wait and cleanup when the user stops. |
-| Transit | Waft [tries direct TCP before the relay](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/transit.rs#L1-L43). An implementation must enforce the chosen route before sending. This trial gives no direct-route or public relay result. |
+| Transit | Waft [tries direct TCP before the relay](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/transit.rs#L1-L43). An implementation must enforce the chosen route before sending. [Above](#when-it-has-to-be-direct) is how the two programs do that. No trial used a public relay. |
 | File and receipt | [Offer acceptance and final digest acknowledgement](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L345-L418) are separate. Preserve that distinction if either program exits early. |
 | Folder | Waft [streams ZIP data](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/zip.rs#L1-L46) and has a [separate receive path](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L705-L816). Test limits, storage failure and safe publication before enabling extraction. The Rust peer may [send a tar](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/src/transfer/v1.rs#L329-L347) or [keep a ZIP](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/src/transfer/v1.rs#L438-L454). |
 
@@ -113,7 +134,7 @@ scope above.
 
 Before retiring the existing adapter, publish the helper and host versions, audit
 the service and permission boundaries and repeat these cases in a separate app
-without Waft. Test actual code entry, direct and relayed transit, mobile support,
+without Waft. Test actual code entry, transit on real networks, mobile support,
 folder publication and recovery. Retain the prior reviewed
 package and its configuration. Revoke the new selection and restore the prior
 one if checks fail. Reconcile pending jobs before asking for fresh consent.
@@ -153,7 +174,8 @@ chmod 700 "$lab/wormhole-rs"
 STUDY_VENV="$lab/env" sh interop/studies/isolated.sh wormhole "$lab/wormhole-rs" > "$lab/result.json"
 ```
 
-For the stopped transfers, run the last line with `wormhole_stop` in place of `wormhole`.
+For the stopped transfers, run the last line with `wormhole_stop` in place of `wormhole`,
+and for the direct ones with `wormhole_direct`.
 
 Compare `observations` and the binary and package digests with the checked-in
 record. The date and Python patch level may differ. Remove the temporary
