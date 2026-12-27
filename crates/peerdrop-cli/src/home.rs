@@ -23,6 +23,9 @@ use crate::transfer::{Protocol, SAVED, lock};
 /// How often a process looks for word from another one.
 pub const POLL: Duration = Duration::from_millis(300);
 
+/// How large the log of `serve` gets, in bytes.
+const MOST_SERVED: u64 = 1 << 20;
+
 #[derive(Debug, Clone)]
 pub struct Home(PathBuf);
 
@@ -197,6 +200,7 @@ impl Home {
             "transfers",
             "say",
             "serving.json",
+            "served.jsonl",
             "outboards",
             "relay",
         ];
@@ -345,6 +349,42 @@ impl Home {
             return Ok(None);
         }
         Ok(read(&self.0.join("serving.json"))?)
+    }
+
+    /// Notes what `serve` did, for `list --served`. Only the `serve` that holds
+    /// this home writes here.
+    pub fn note_served(&self, line: &Value) -> Result<()> {
+        let path = self.0.join("served.jsonl");
+        if !path.exists() {
+            write_new(&path, b"")?;
+        }
+        let mut file = File::options().append(true).open(&path)?;
+        file.write_all(format!("{line}\n").as_bytes())?;
+        if file.metadata()?.len() > MOST_SERVED {
+            // The older half goes.
+            let all = std::fs::read_to_string(&path)?;
+            let half = all.lines().skip(all.lines().count() / 2);
+            let half: String = half.flat_map(|line| [line, "\n"]).collect();
+            let shorter = path.with_extension("tmp");
+            let _ = std::fs::remove_file(&shorter);
+            write_new(&shorter, half.as_bytes())?;
+            drop(file);
+            std::fs::rename(&shorter, &path)?;
+        }
+        Ok(())
+    }
+
+    /// What was noted, newest first.
+    pub fn served(&self) -> Result<Vec<Value>> {
+        let all = match std::fs::read_to_string(self.0.join("served.jsonl")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            all => all?,
+        };
+        // A line that a crash cut short is left out.
+        let lines = all.lines().rev();
+        Ok(lines
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect())
     }
 
     /// The port of the last `serve`, so links made then still work.
@@ -580,6 +620,23 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_of_serve_stays_small_and_keeps_the_newest() {
+        let root = tempfile::tempdir().unwrap();
+        let home = Home::open(Some(root.path().to_owned())).unwrap();
+        assert!(home.served().unwrap().is_empty());
+        let long = "x".repeat(100_000);
+        for n in 0..30 {
+            let line = serde_json::json!({ "n": n, "long": long });
+            home.note_served(&line).unwrap();
+        }
+        let size = root.path().join("served.jsonl").metadata().unwrap().len();
+        assert!(size <= MOST_SERVED, "{size}");
+        let all = home.served().unwrap();
+        assert!(all.len() > 3);
+        assert_eq!((&all[0]["n"], &all[1]["n"]), (&29.into(), &28.into()));
+    }
 
     #[test]
     fn one_command_at_a_time_can_answer_a_pending_question() {

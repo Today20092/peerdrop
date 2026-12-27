@@ -31,18 +31,20 @@ Done when `peerdrop --version` answers. If the installer says that the folder is
 ## Send to a peer that gave you a link
 
 1. Group files for one recipient in one call. For a restartable job, choose a unique `--id` before sending, for example `peerdrop send ./report.pdf ./photos --to inbox.secret --id nightly-report-3`. Keep that ID through restarts.
-2. Done when `state` is `arrived`: the receiver has checked and saved every item. An item is one file, text or empty folder. Anything else is not delivered.
+2. If the user wants to see first what would be sent, add `--dry-run`: it sends nothing. Show `entries`, and run `peerdrop retry ID` once they agree.
+3. Done when `state` is `arrived`: the receiver has checked and saved every item. An item is one file, text or empty folder. Anything else is not delivered.
 
 For LAN transfers use `--route-policy local_only` on both sides. Use `--local` to dial the IP addresses in a link without a relay or lookup. Those addresses can include public or VPN addresses. `--route-policy direct_only` allows address lookup and other networks but never a relay. `--route-policy private_only` uses only the configured services. `fetch` and `serve` have these options too. `path` in the reply says which way it went.
 
 `--max-rate 2M` sends no faster than 2 MiB per second over all files at once (K, M, G count in steps of 1024). Give it to `retry` again if you want it there.
 
-The command blocks until the end, up to `--timeout` (1h). Run it once and wait. If your shell stops commands sooner, give a shorter time, such as `--timeout 9m`, and go on with `retry`.
+The command blocks until the end, up to `--timeout` (1h). Run it once and wait. The first line on stderr has its `id`. If your shell stops commands sooner, give a shorter time, such as `--timeout 9m`, and go on with `retry`. If it runs in the background, `peerdrop check ID --wait 9m` waits for its end.
 
 ## Fetch a share
 
 1. `peerdrop fetch --from album.secret --into ./album`
-2. Done when `state` is `arrived`. `saved` holds the real paths: a shared folder keeps its own name inside yours, and a taken name gets a number. `--replace` writes over the old file instead, which is gone then: use it only if the user said so.
+2. If the user wants to see first what would come, or before any `--replace`, add `--dry-run`. `will` says what becomes of each file: `create`, `rename`, `replace` or `keep`. `peerdrop retry ID` then fetches exactly that.
+3. Done when `state` is `arrived`. `saved` holds the real paths: a shared folder keeps its own name inside yours, and a taken name gets a number. `--replace` writes over the old file instead, which is gone then: use it only if the user said so.
 
 ## Reduce network use
 
@@ -72,6 +74,7 @@ Every transfer has an `id`. Continue with that ID to avoid a second copy. `check
 | `cancelled` | Somebody stopped it for good. With `state` `partial` the other items arrived. Report it |
 | `key_changed` | The device has another identity than when it was paired: it may be somebody else. Tell the user, and name the device: `pair open` gives it in `device`, `pair join` in `message`. Only if the user says it is the same one, pair again with `--replace DEVICE` |
 | `unauthorized` | That device takes nothing from you without a link. Without a token, this also comes after a change of network |
+| A warning `earlier_unfinished` | The same was started before without your `--id`, and may have arrived too. Run `peerdrop check ID` with the `id` of the warning, and tell the user if there are two copies |
 | The id is lost | Run `peerdrop list`. Match `transfers[].paths` for sends or `into` for fetches. Use that row's `id`, `outcome` and `recovery`. An `unknown` outcome calls for `check` |
 
 Transfers are remembered in `~/.peerdrop`, or the folder in `PEERDROP_HOME`: keep it the same from one command to the next.
@@ -89,7 +92,7 @@ Use `--no-labels` with v2 `send` or `fetch` to omit the optional app and device 
    - into one folder: `peerdrop token create --into ./inbox --uses 1 --link-file inbox.secret`
    - one file or folder to fetch: `peerdrop token create --share ./album --uses 1 --link-file album.secret`
 3. Hand the link file over through a private channel.
-4. Done when `serve` prints `received` or `shared` with `"state":"arrived"`.
+4. Done when `serve` prints `received` or `shared` with `"state":"arrived"`. `peerdrop list --served` shows these again later.
 
 A token ends after 24h unless you say `--expires`, such as `7d` or `never`. For a job that repeats, choose a longer life, leave out `--uses 1`, and revoke the token when the job ends. `--first-peer` binds it to the first peer, and `--max-total-bytes` limits what it can move. `peerdrop token revoke ID` ends a token at once.
 

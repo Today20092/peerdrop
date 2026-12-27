@@ -13,7 +13,9 @@ use peerdrop::link::{Link, Mode};
 use peerdrop::nearby::{Nearby, Sighting};
 use peerdrop::state::State;
 use peerdrop::token::new_id;
-use peerdrop::wire::{DeclineReason, DeviceKind, Item, ItemResult, Offer, Profile, Status};
+use peerdrop::wire::{
+    DeclineReason, DeviceKind, Item, ItemKind, ItemResult, Offer, Profile, Status,
+};
 use peerdrop::{
     ActivePath, Answer, Canceller, Error, Event, Events, FetchOptions, Folder, FolderDelivery,
     FolderOptions, Incoming, LeftOut, Node, Outgoing, ReceiveReport, SendEnd, SendOptions,
@@ -107,6 +109,11 @@ pub struct SendArgs {
     pub compression: network::Compression,
     #[command(flatten)]
     pub ranges: network::Ranges,
+    /// Send nothing: say what would be sent, and check that the receiver can be
+    /// reached. `retry` with the `id` of the reply then sends exactly that. Only
+    /// the receiver can check the permission, when it gets the offer
+    #[arg(long, conflicts_with_all = ["stdin", "experimental_code"])]
+    pub dry_run: bool,
     /// Files and folders to send
     #[arg(required_unless_present_any = ["text", "stdin"])]
     pub paths: Vec<PathBuf>,
@@ -159,6 +166,11 @@ pub struct FetchArgs {
     pub compression: network::Compression,
     #[command(flatten)]
     pub reuse: network::Reuse,
+    /// Save nothing: say what the share holds, and what would become of each
+    /// file here. `retry` with the `id` of the reply then fetches exactly that.
+    /// It uses up nothing of the link. Needs a link for PeerDrop 2
+    #[arg(long)]
+    pub dry_run: bool,
     /// The file that holds the share's link, or `-` to read the link from stdin
     #[arg(long, value_name = "LINK_FILE")]
     pub from: String,
@@ -282,8 +294,20 @@ pub async fn send(home: &Home, mut args: SendArgs) -> Result<Reply> {
     } else {
         check_sources(&record, &items)?;
     }
-    home.save(&record)?;
-    let mut reply = run_send(home, record, Some(items), code, false, &args.trying, seen).await?;
+    let earlier = match args.id {
+        None => unfinished(home, &record)?,
+        Some(_) => None,
+    };
+    let mut reply = if args.dry_run {
+        preview_send(home, record, &args.trying).await?
+    } else {
+        home.save(&record)?;
+        started(&record, earlier.as_ref());
+        run_send(home, record, Some(items), code, false, &args.trying, seen).await?
+    };
+    if let Some(earlier) = &earlier {
+        reply = reply.warn("earlier_unfinished", way_on(earlier));
+    }
     if !skipped.is_empty() {
         let count = skipped.len();
         let skipped: Vec<_> = skipped.iter().map(ToString::to_string).collect();
@@ -404,8 +428,138 @@ pub async fn fetch(home: &Home, mut args: FetchArgs) -> Result<Reply> {
         ) = newer;
     }
     record.labels(args.no_labels)?;
+    let earlier = match args.id {
+        None => unfinished(home, &record)?,
+        Some(_) => None,
+    };
+    let reply = if args.dry_run {
+        preview_fetch(home, record, &args.trying).await?
+    } else {
+        home.save(&record)?;
+        started(&record, earlier.as_ref());
+        run_fetch(home, record, &args.trying).await?
+    };
+    Ok(match &earlier {
+        Some(earlier) => reply.warn("earlier_unfinished", way_on(earlier)),
+        None => reply,
+    })
+}
+
+/// Says the id at once: whoever is stopped before the reply can go on with it.
+fn started(record: &Record, earlier: Option<&Record>) {
+    eprintln!("transfer {}", record.id);
+    if let Some(earlier) = earlier {
+        eprintln!(
+            "the same was started before as {} and did not finish",
+            earlier.id
+        );
+    }
+}
+
+/// An earlier transfer of the same that did not finish, where a new one can
+/// make a second copy.
+fn unfinished(home: &Home, record: &Record) -> Result<Option<Record>> {
+    if record.once {
+        return Ok(None);
+    }
+    let peer = |r: &Record| parse_link(&r.link, r.protocol).map(|l| l.peer).ok();
+    let to = peer(record);
+    let same = |r: &Record| {
+        let what = |r: &Record| (r.kind, r.paths.clone(), r.text.clone(), r.into.clone());
+        let begun = r.outcome.as_deref() != Some("previewed") && r.way_on().is_some();
+        r.id != record.id && begun && !r.once && what(r) == what(record) && peer(r) == to
+    };
+    Ok(home.records()?.into_iter().find(same))
+}
+
+fn way_on(record: &Record) -> serde_json::Value {
+    json!({ "id": record.id, "recovery": record.way_on().map(Recovery::name) })
+}
+
+/// The entries that a preview or a reply lists.
+fn listed(reply: Reply, entries: Vec<serde_json::Value>, bytes: u64) -> Reply {
+    let total = entries.len();
+    let reply = reply.cut("entries", entries, SAVED);
+    reply.with("total", total).with("bytes", bytes)
+}
+
+/// Keeps `record` as it was shown, for `retry`.
+fn previewed(home: &Home, mut record: Record) -> Result<Reply> {
+    // One that went further already stays what it is.
+    record.outcome.get_or_insert_with(|| "previewed".into());
     home.save(&record)?;
-    run_fetch(home, record, &args.trying).await
+    let peer = parse_link(&record.link, record.protocol)
+        .map(|l| l.peer)
+        .unwrap_or_default();
+    let reply = Reply::ok(json!({ "state": "previewed", "peer": peer }));
+    let reply = reply.with("protocol", u8::from(record.protocol));
+    Ok(reply.recover(&record.id, record.recovery()))
+}
+
+async fn preview_send(home: &Home, record: Record, trying: &Trying) -> Result<Reply> {
+    // Any answer will do: the receiver is there, and is the one meant.
+    let asked = tokio::time::timeout(trying.timeout, ask_receiver(home, &record));
+    asked.await.map_err(|_| timed_out())??;
+    let entry = |f: &Stamp| json!({ "path": f.path, "size": f.size });
+    let entries = record.files.iter().map(entry).collect();
+    let bytes = record.files.iter().filter_map(|f| f.size).sum();
+    Ok(listed(previewed(home, record)?, entries, bytes))
+}
+
+async fn preview_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<Reply> {
+    if record.protocol != Protocol::V2 {
+        let old = "--dry-run needs a link for PeerDrop 2";
+        return Err(Reply::fail(Exit::Usage, "usage", old));
+    }
+    let into = record.into.clone().unwrap_or_default();
+    // The folder itself is not made. What is there of it has the same disk.
+    let there = into.ancestors().find(|p| p.exists()).unwrap_or(&into);
+    let folder = Folder::open(there, FolderOptions::default())?;
+    let state = home.state()?;
+    let offered = Arc::new(Mutex::new(None::<(String, Vec<Item>)>));
+    let peer = Peer::start(&record).await?;
+    let options = FetchOptions {
+        delivery_id: record.delivery.clone(),
+        ..FetchOptions::default()
+    };
+    let seen = offered.clone();
+    let choose = move |offer: Incoming| -> BoxFuture<v2::Chosen> {
+        Box::pin(async move {
+            let room = folder.delivery(&offer.peer, &offer.delivery_id);
+            peerdrop::Destination::prepare(&room, &offer.items).await?;
+            *lock(&seen) = Some((offer.delivery_id, offer.items));
+            Err(DeclineReason::UserDeclined)
+        })
+    };
+    let ask = async {
+        let session = peer.dial_v2().await?;
+        let token = peer.link.token.as_ref();
+        session.fetch(&state, token, options, choose).await
+    };
+    let got = tokio::time::timeout(trying.timeout, ask).await;
+    peer.close().await;
+    let Some((delivery, items)) = lock(&offered).take() else {
+        return Err(match got {
+            Ok(Err(error)) => error.into(),
+            _ => timed_out(),
+        });
+    };
+    record.delivery = Some(delivery);
+    let bytes = items.iter().filter_map(|i| i.size).sum();
+    let entry = |item: &Item| {
+        let taken = |path: &String| std::fs::symlink_metadata(into.join(path)).is_ok();
+        let will = match item.path.as_ref().is_some_and(taken) {
+            true if item.kind == ItemKind::Dir => "keep",
+            true if record.replace => "replace",
+            true => "rename",
+            false => "create",
+        };
+        json!({ "path": item.path, "size": item.size, "will": will })
+    };
+    let entries = items.iter().map(entry).collect();
+    let reply = listed(previewed(home, record)?, entries, bytes);
+    let reply = reply.with("into", into.display().to_string());
+    Ok(reply.untrusted(&["entries[].path"]))
 }
 
 pub async fn retry(home: &Home, id: &str, accept_copy: bool, trying: &Trying) -> Result<Reply> {
@@ -430,8 +584,52 @@ const FORGOTTEN: &str = "the receiver has no record of this transfer, though its
                          it may have saved them and forgotten. A retry may make a second copy, so \
                          ask the user first";
 
+/// Asks what became of a delivery. With `wait`, again until it has ended.
+pub async fn check(home: &Home, id: &str, wait: Option<Duration>) -> Result<Reply> {
+    let deadline = Instant::now() + wait.unwrap_or_default();
+    loop {
+        let reply = check_once(home, id).await?;
+        let pause = match reply.get("state").and_then(|state| state.as_str()) {
+            // In another process here, or at the receiver.
+            Some("running") => home::POLL,
+            Some("active") => Duration::from_secs(5),
+            _ => return Ok(reply),
+        };
+        if Instant::now() + pause > deadline {
+            return Ok(reply);
+        }
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// What the receiver says of the delivery of `record`.
+async fn ask_receiver(home: &Home, record: &Record) -> Result<Answer> {
+    let mut peer = Peer::start(record).await?;
+    let answer = if record.protocol == Protocol::V2 {
+        // Without the code of a meeting, as that works once: only this peer's
+        // own identity counts here.
+        if record.paired {
+            peer.paired = Some(home.state()?);
+        }
+        let mut session = peer.dial_v2().await?;
+        let answer = match session.check(&record.id).await {
+            Err(Error::Unsupported(_)) => Answer::Unknown,
+            answer => answer?,
+        };
+        session.close();
+        answer
+    } else {
+        let mut session = peer.dial().await?;
+        let answer = session.check(&record.id).await?;
+        session.close();
+        answer
+    };
+    peer.close().await;
+    Ok(answer)
+}
+
 /// Asks the receiver what became of a delivery, and sends nothing.
-pub async fn check(home: &Home, id: &str) -> Result<Reply> {
+async fn check_once(home: &Home, id: &str) -> Result<Reply> {
     let mut record = home.find(id)?;
     let reply = |exit, state: &str| Reply::new(exit, json!({ "id": id, "state": state }));
     if record.outcome.as_deref() == Some("arrived") {
@@ -448,30 +646,7 @@ pub async fn check(home: &Home, id: &str) -> Result<Reply> {
         }
         return Ok(reply(Exit::Partial, "not_arrived").recover(id, Recovery::Retry));
     }
-    let answer = if record.protocol == Protocol::V2 {
-        // Without the code of a meeting, as that works once: only this peer's
-        // own identity counts here.
-        let mut peer = Peer::start(&record).await?;
-        if record.paired {
-            peer.paired = Some(home.state()?);
-        }
-        let mut session = peer.dial_v2().await?;
-        let answer = match session.check(id).await {
-            Err(Error::Unsupported(_)) => Answer::Unknown,
-            answer => answer?,
-        };
-        session.close();
-        peer.close().await;
-        answer
-    } else {
-        let peer = Peer::start(&record).await?;
-        let mut session = peer.dial().await?;
-        let answer = session.check(id).await?;
-        session.close();
-        peer.close().await;
-        answer
-    };
-    Ok(match answer {
+    Ok(match ask_receiver(home, &record).await? {
         Answer::Ended(results) => {
             let (all, unknown) = outcomes(&record, &results);
             if all
@@ -660,15 +835,7 @@ pub fn list(home: &Home, limit: usize) -> Result<Reply> {
                 line["skipped"] = record.skipped.into();
                 return line;
             }
-            let next = match record.outcome.as_deref() {
-                // Its process runs still, or died before it could say.
-                None | Some("unconfirmed") => Some(Recovery::Check),
-                Some("connection_lost" | "timeout" | "items_failed" | "paused") => {
-                    Some(record.recovery())
-                }
-                Some(_) => None,
-            };
-            if let Some(next) = next {
+            if let Some(next) = record.way_on() {
                 line["recovery"] = next.name().into();
                 line["next"] = json!([reply::command(next.suggestion(&record.id))]);
             }
@@ -1747,6 +1914,18 @@ impl Record {
         }
         self.network.no_labels |= omit;
         Ok(())
+    }
+
+    /// How to go on with it, if that can help.
+    fn way_on(&self) -> Option<Recovery> {
+        match self.outcome.as_deref() {
+            // Its process runs still, or died before it could say.
+            None | Some("unconfirmed") => Some(Recovery::Check),
+            Some("connection_lost" | "timeout" | "items_failed" | "paused" | "previewed") => {
+                Some(self.recovery())
+            }
+            Some(_) => None,
+        }
     }
 
     fn recovery(&self) -> Recovery {

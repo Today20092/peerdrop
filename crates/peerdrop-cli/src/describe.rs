@@ -91,6 +91,10 @@ const FACTS: &[Facts] = &[
                 "newest first: id, kind, outcome, recovery, paths or into",
             ),
             ("more", "how many are not shown"),
+            (
+                "served",
+                "with --served: what others sent here or fetched, newest first",
+            ),
         ],
     },
     Facts {
@@ -384,13 +388,16 @@ const LAST: &str = "what went wrong last, if that is not the reason";
 const SENT: &[(&str, &str)] = &[
     (
         "state",
-        "arrived: the receiver saved every item. Or partial",
+        "arrived: the receiver saved every item. Or partial. previewed: nothing was sent",
     ),
     ("protocol", "the PeerDrop version it went by"),
     ("items", ITEMS),
     ("path", WAY),
     ("volunteer_relay", "whether a volunteer's relay carried it"),
     ("resumed_bytes", "what was there before this attempt"),
+    ("entries", "with --dry-run: path and size of up to 50 items"),
+    ("total", "with --dry-run: how many items it has"),
+    ("bytes", "with --dry-run: how many"),
     ("left_out", "what was named and is not sent, and why"),
     ("number", "compare it with the other device"),
     ("unconfirmed", "the items that may have arrived"),
@@ -399,12 +406,21 @@ const SENT: &[(&str, &str)] = &[
 ];
 
 const FETCHED: &[(&str, &str)] = &[
-    ("state", "arrived: every item is saved. Or partial"),
+    (
+        "state",
+        "arrived: every item is saved. Or partial. previewed: nothing was saved",
+    ),
     ("protocol", "the PeerDrop version it went by"),
     ("items", ITEMS),
     ("path", WAY),
     ("volunteer_relay", "whether a volunteer's relay carried it"),
     ("resumed_bytes", "what was there before this attempt"),
+    (
+        "entries",
+        "with --dry-run: path and size of up to 50 items, and what each `will` do here: create, rename (its name is taken, so it gets a number), replace or keep (the folder is there)",
+    ),
+    ("total", "with --dry-run: how many items it has"),
+    ("bytes", "with --dry-run: how many"),
     ("into", "the folder"),
     ("saved", "where the files are"),
     ("unmarked", "a file has no mark as a download"),

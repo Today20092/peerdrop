@@ -184,7 +184,9 @@ def smoke(program, skill):
                     wait("ready")
                     continue
                 reply = run(sender if verb in ("send", "fetch") else receiver, command)
-                if verb in ("send", "fetch") and reply["state"] != "arrived":
+                # A look moves nothing. `same` below finds a second copy.
+                right = "previewed" if "--dry-run" in command else "arrived"
+                if verb in ("send", "fetch") and reply["state"] != right:
                     sys.exit(f"it did not arrive: {reply}")
                 for link in receiver.glob("*.secret"):
                     shutil.copy(link, sender)
@@ -194,7 +196,7 @@ def smoke(program, skill):
                 same(sender / name, receiver / "inbox" / name)
             same(receiver / "album", sender / "downloads" / "album")
             wait("received", 2)
-            wait("shared")
+            wait("shared", 2)  # the look at it, and the fetch
             run(sender, "peerdrop skill --into skills")
             same(skill, sender / "skills" / "peerdrop" / "SKILL.md")
         finally:
