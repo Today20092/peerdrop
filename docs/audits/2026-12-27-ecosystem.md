@@ -6,7 +6,7 @@ up to 250,000 items in an offer, and one developer building packages and reports
 
 ## Results on 27 December 2026
 
-The review found 15 problems. All 15 have fixes. Line numbers refer to the review before fixes at `c7e699c`.
+The review found 15 problems. All 15 have fixes. Line numbers refer to the review before fixes at `fa89e9b`.
 The [first review](2026-12-26-ecosystem.md) covers the earlier work.
 
 | Findings | Where to repeat the check |
@@ -143,8 +143,9 @@ Four further checks exposed problems after the first audit.
   and [storage](../../crates/peerdrop/tests/v2_storage_contract.rs) cover changes during a transfer.
   [Content reuse](../benchmarks/content-reuse.md) measures generated files on loopback.
 - The [dashboard](../protocol/compatibility/dashboard.md) keeps the independent trial results separate
-  from the new [build comparisons](../protocol/compatibility/pairs.md). The six Windows reports at `45191ca`
-  and `756f08b` had no lost passes or new failures. Both Rust and Python passed 881 checks.
+  from the new [build comparisons](../protocol/compatibility/pairs.md). After the inbox fix,
+  all six Windows reports retained the passes from `45191ca` with no new failures.
+  Both Rust and Python passed 881 checks.
   The browser passed the 12 durable and eight download checks in the focused comparison.
   The archived peer failed the same three checks on both revisions. A separate
   [corrected copy](../../interop/lite-progress/check.py) passed 262 sender and 367 receiver

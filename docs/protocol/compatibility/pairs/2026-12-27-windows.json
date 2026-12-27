@@ -10,13 +10,13 @@
   "builds": {
     "python": {
       "version": "0.1.0",
-      "revision": "01c4a06ffefcd445bd47394392d194a83da1c19e",
+      "revision": "6aaa0e1122b16172aabce6635191c54f51759d90",
       "blake3": "78544a7443a0834e8ec6a08ccd4e779678cdf3e2d1cf356826ee2eec9786f918"
     },
     "rust": {
       "version": "0.1.0",
-      "revision": "01c4a06ffefcd445bd47394392d194a83da1c19e",
-      "blake3": "5f6cf4e0eabeefddd1aba6a19a4407ce4868694f13aa82b7ef91187dbdaf166a"
+      "revision": "6aaa0e1122b16172aabce6635191c54f51759d90",
+      "blake3": "ed94fd01101976b9821c6b38a39393397fe49904762e0cf87c443e133409ee38"
     }
   },
   "os": "Windows",

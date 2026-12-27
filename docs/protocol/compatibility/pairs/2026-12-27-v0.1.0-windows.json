@@ -10,7 +10,7 @@
   "builds": {
     "python": {
       "version": "0.1.0",
-      "revision": "01c4a06ffefcd445bd47394392d194a83da1c19e",
+      "revision": "6aaa0e1122b16172aabce6635191c54f51759d90",
       "blake3": "78544a7443a0834e8ec6a08ccd4e779678cdf3e2d1cf356826ee2eec9786f918"
     },
     "rust": {
