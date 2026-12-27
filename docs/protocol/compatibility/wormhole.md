@@ -1,0 +1,128 @@
+# Magic Wormhole as an optional adapter
+
+[Issue #203](https://github.com/Today20092/peerdrop/issues/203) tracks this study.
+An unchanged editor transferred generated files in both directions through a local helper.
+**Keep Waft's existing adapter.** The [18 observations](bridges/wormhole-v1.json)
+cover an isolated trial. A released public helper, independent consumer sign-off and
+a rollback rehearsal still gate [Waft #843](https://github.com/Today20092/waft/issues/843).
+
+## Application contract
+
+Follow [ADR 0001](../../adr/0001-public-transfer-api.md) and the
+[local adapter draft](../../bindings/local-adapters.md). The application must name
+`magic-wormhole-classic`, the approved package digest, operation, release, route,
+expected party and evidence. The user chooses this protocol separately. A holder
+of the code has no native PeerDrop identity, pairing, standing grant or receipt.
+Require a new decision for any other package, protocol or route. In particular, a
+decline, timeout or unsupported direct route must never initiate a second offer.
+
+The [test helper](../../../interop/studies/wormhole_helper.py) takes one upload
+stream or returns up to two checked fetch slots. It owns both disposable endpoints.
+The editor and host hashes match the [earlier installation trials](local-programs.md).
+The helper uses a private pipe or terminal to move the generated code between
+the two clients. The host gets only the selected operation's result and any
+verified fetch bytes. Neither the code nor the client output belongs in arguments,
+reports, diagnostics or persistent state. There is no native transfer in this test.
+
+## What crossed the boundary
+
+[Runner](../../../interop/studies/wormhole.py) on 2026-12-27 UTC, Ubuntu x86-64,
+CPython 3.13.18. The Python tool uses `--no-listen`. The Rust peer forces the
+loopback transit relay. A new network namespace contains only loopback. The mailbox
+and transit processes are local. No public services, accounts or Waft checkout are
+available. Each row below covers both directions unless a direction is specified.
+
+| Trial | What the runner checked |
+| --- | --- |
+| Single file | 4,096 bytes matched in the destination. Upload reported `acknowledged`. Fetch returned `received` and matching bytes. |
+| Folder | Both contents matched, 5 and 1,024 bytes. Python to Rust produced a ZIP, Rust to Python a tar. The reader checked the exact names and bytes without extracting paths. The upload uses a fixed split of one stream. The fetch returns two slots. General folder reconstruction remains unproven. |
+| Required direct route, withheld consent, removed package | The host stopped before starting a client. Outcomes were `unsupported`, `declined` and `unavailable` respectively. |
+| Cancel before connection | The test stopped a waiting sender and confirmed its exit before handing off a code. Cancellation during a transfer remains untested. |
+| Refuse the offered file | The receiver declined at its prompt and wrote nothing. The sender failed. The [Rust receiver can return success for a rejection](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/cli/src/main.rs#L1070-L1134), so checking its exit code alone would be wrong. |
+| Lost helper response | Both foreign clients completed and the file matched. The helper withheld its local reply. The host returned `unconfirmed` and no bytes. |
+| Corrupt fetch handoff | After successful transfer the helper changed one byte before returning the slot. The host rejected the digest mismatch and published nothing. This tests the local handoff only. |
+| Missing foreign acknowledgement on fetch | In this case only, an instrumented Python receiver exited after [renaming the file and before sending its final reply](https://github.com/magic-wormhole/magic-wormhole/blob/0.25.0/src/wormhole/cli/cmd_receive.py#L307-L313). The unchanged Rust sender failed, the received file matched and the host returned `unconfirmed`. |
+
+`acknowledged` describes a successful foreign exchange. `received` means the host
+has checked the requested bytes. Neither proves durable publication or PeerDrop
+`saved`. After an uncertain result, stop and ask the recipient to check before
+any new transfer. Removing approval prevents new starts. It cannot recall a file.
+
+## Differences from Waft
+
+The source inventory uses Waft revision `2b5c9163f48a`.
+These are requirements for a future replacement. The trial measured the smaller
+scope above.
+
+| Area | Behaviour to preserve or make explicit |
+| --- | --- |
+| Selection | The [carrier](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/transfer/carrier/wormhole.rs#L12-L57) reports a code, waiting, progress and a final outcome. Keep the app in control of display and selection. |
+| Code and service selection | Waft [parses typed codes and URIs](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L104-L182) and restricts server overrides. The trial uses generated codes and fixed local addresses only. Never forward an unreviewed URL. |
+| Mailbox | [Allocation and join](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mailbox.rs#L26-L93) bound the service wait, frames and pending messages. Require a bounded wait and cleanup when the user stops. |
+| Transit | Waft [tries direct TCP before the relay](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/transit.rs#L1-L43). An implementation must enforce the chosen route before sending. This trial gives no direct-route or public relay result. |
+| File and receipt | [Offer acceptance and final digest acknowledgement](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L345-L418) are separate. Preserve that distinction if either program exits early. |
+| Folder | Waft [streams ZIP data](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/zip.rs#L1-L46) and has a [separate receive path](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L705-L816). Test limits, storage failure and safe publication before enabling extraction. The Rust peer may [send a tar](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/src/transfer/v1.rs#L329-L347) or [keep a ZIP](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/src/transfer/v1.rs#L438-L454). |
+
+## Versions, licences and release boundary
+
+- Use the [MIT protocol documents](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/main/LICENSE)
+  and [classic file transfer](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/main/file-transfer-protocol.md)
+  for a clean implementation. Waft describes its [existing implementation and platform scope](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L4-L11).
+- The [Python CLI 0.25.0](https://github.com/magic-wormhole/magic-wormhole/blob/0.25.0/LICENSE),
+  [mailbox 0.8.0](https://github.com/magic-wormhole/magic-wormhole-mailbox-server/blob/0.8.0/LICENSE)
+  and [transit relay 0.5.0](https://github.com/magic-wormhole/magic-wormhole-transit-relay/blob/0.5.0/LICENSE)
+  list MIT. The [33 pinned wheels](../../../interop/studies/wormhole-requirements.txt)
+  are a disposable test environment. Review dependencies and preserve required notices
+  before distributing anything.
+- The [Rust CLI 0.8.1](https://github.com/magic-wormhole/magic-wormhole.rs/releases/tag/0.8.1)
+  [inherits](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/cli/Cargo.toml#L11)
+  [EUPL-1.2](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/Cargo.toml#L16).
+  It runs separately as an independently installed test peer. No upstream binary or
+  implementation is included here. This test does not clear bundling or linking.
+
+Before retiring the existing adapter, publish the helper and host versions, audit
+the service and permission boundaries and repeat these cases in a separate app
+without Waft. Test actual code entry, direct and relayed transit, mobile support,
+in-flight cancellation, folder publication and recovery. Retain the prior reviewed
+package and its configuration. Revoke the new selection and restore the prior
+one if checks fail. Reconcile pending jobs before asking for fresh consent.
+Keep this work outside the v2 release gate.
+
+## Reproduce
+
+Use [the recorded source](https://github.com/Today20092/peerdrop/tree/8128f03a7c0a3f4c4a9b84bb4cdf8d08d5884be6/interop)
+to reproduce the editor, driver and package digests. Later versions add
+`--help` to those programs. A new package digest needs its own review.
+
+The [offline tests](../../../interop/python/tests/test_wormhole_study.py)
+validate the recorded outcomes and check the file reader with generated archives.
+They require no Wormhole clients.
+
+```sh
+uv run --frozen --project interop/python pytest -q -W error interop/python/tests/test_wormhole_study.py
+```
+
+For the live trial use Linux x86-64 with glibc, bubblewrap, aria2, uv and CPython 3.13.
+The setup downloads the tools. Run from the repository root. If namespaces or
+a checked asset are unavailable, stop. Never substitute the public services.
+
+```sh
+set -eu
+umask 077
+lab=$(mktemp -d)
+uv venv --python 3.13 "$lab/env"
+uv pip install --python "$lab/env/bin/python" --only-binary :all: --require-hashes \
+    -r interop/studies/wormhole-requirements.txt
+uv pip check --python "$lab/env/bin/python"
+aria2c -q -d "$lab" -o peer.tgz --timeout=15 --max-tries=2 \
+    --checksum=sha-256=bc5f2491fa483237a7f2b194b1083a21c47b76513a72695dc8cefd55602db1a4 \
+    https://github.com/magic-wormhole/magic-wormhole.rs/releases/download/0.8.1/magic-wormhole-cli-x86_64-unknown-linux-gnu.tgz
+tar -xOzf "$lab/peer.tgz" -- wormhole-rs > "$lab/wormhole-rs"
+chmod 700 "$lab/wormhole-rs"
+STUDY_VENV="$lab/env" sh interop/studies/isolated.sh wormhole "$lab/wormhole-rs" > "$lab/result.json"
+```
+
+Compare `observations` and the binary and package digests with the checked-in
+record. The date and Python patch level may differ. Remove the temporary
+directory after the comparison. A timeout, missing case, mismatched pin or
+nonzero runner exit leaves the trial incomplete.

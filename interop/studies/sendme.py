@@ -1,4 +1,13 @@
-"""Fetch two small, known collections from the pinned sendme release over loopback."""
+"""sendme.py - Fetch two small, known collections from the pinned sendme release over loopback.
+
+sh interop/studies/isolated.sh sendme "$SENDME"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import asyncio
 import base64

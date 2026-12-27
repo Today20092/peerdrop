@@ -1,7 +1,15 @@
-"""An editor's side of the draft interface. Runs outside the checkout with only Python."""
+"""app.py - Read one JSON request or event example from stdin and print the editor's decision.
+
+python -I interop/local/app.py < example.json
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import json
-import sys
 
 
 def prepare(ready, request):

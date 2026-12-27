@@ -1,8 +1,16 @@
-"""Independent fixture for two inbound items, in reverse arrival order. No network."""
+"""fetch.py - Independent fixture for two inbound items, in reverse arrival order. No network.
+
+python -I interop/local/trials.py
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import json
 import os
-import sys
 
 request = json.loads(sys.stdin.buffer.readline(1025))
 if request["v"] != 1 or request["op"] != "fetch":

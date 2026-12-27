@@ -1,10 +1,18 @@
-"""Fetch the two known HashSeq children into host-selected streams."""
+"""installed_sendme.py - Fetch the two known HashSeq children into host-selected streams.
+
+sh interop/studies/isolated.sh installed sendme "$SENDME" "$CLI"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import asyncio
 import json
 import os
 from pathlib import Path
-import sys
 
 sys.path.insert(0, "/study")
 sys.path.insert(1, "/packages")

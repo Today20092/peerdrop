@@ -1,11 +1,19 @@
-"""Drop only the final reply from a generated transfer, then check with a different CLI."""
+"""upgrade.py - Drop only the final reply from a generated transfer, then check with a different CLI.
+
+sh interop/studies/isolated.sh upgrade "$CLI" "$OTHER" "$OTHER_SHA256"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import asyncio
 from hashlib import file_digest
 import json
 import os
 from pathlib import Path
-import sys
 from unittest.mock import patch
 
 from lab import check_binary, check_lab

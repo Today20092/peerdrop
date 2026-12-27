@@ -1,4 +1,13 @@
-"""Tiny direct transport lab. It neither imports nor starts an iroh endpoint."""
+"""direct.py - Tiny direct transport lab. It neither imports nor starts an iroh endpoint.
+
+sh interop/studies/isolated.sh direct
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -6,7 +15,6 @@ import socket
 import ssl
 import threading
 import subprocess
-import sys
 from time import perf_counter
 
 from blake3 import blake3

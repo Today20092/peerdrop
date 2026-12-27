@@ -1,4 +1,13 @@
-"""Two scripted transfers on one loopback QUIC session. Optional aioquic client, OpenSSL server."""
+"""cross_quic.py - Two scripted transfers on one loopback QUIC session. Optional aioquic client, OpenSSL server.
+
+STUDY_VENV="$work/peer" sh interop/studies/isolated.sh cross_quic
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import asyncio
 from pathlib import Path

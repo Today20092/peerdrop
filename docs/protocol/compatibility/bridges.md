@@ -4,6 +4,9 @@
 in a loopback lab. Select the external protocol and direction explicitly. Keep identity, grants,
 consent and results separate on each leg. Never fall back from a native refusal to a bridge.
 
+The [Magic Wormhole study](wormhole.md) records a separate, explicitly selected
+helper. It tests an external transfer without opening a native session.
+
 | Target and protocol | Both directions to test | Positive external evidence | What remains unknown |
 | --- | --- | --- | --- |
 | [LocalSend 1.19.1](https://github.com/localsend/localsend/tree/e81861cbb444a423a86262b2731c917ba7ed2eaf), [v2.2 specification](https://github.com/localsend/protocol/blob/62bd3406ec80d62f2ed46269cdc06c4dcc391083/README.md#4-file-transfer) | App uploads to adapter, adapter uploads to app | HTTPS LAN request accepted for each selected file. Record whether the optional SHA-256 was checked. | A reply alone cannot show an independent byte check or durable publication. |

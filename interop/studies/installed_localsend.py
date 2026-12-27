@@ -1,10 +1,18 @@
-"""A single generated upload to a real isolated LocalSend receiver."""
+"""installed_localsend.py - A single generated upload to a real isolated LocalSend receiver.
+
+sh interop/studies/isolated.sh installed localsend "$LOCALSEND" "$CLI"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 from contextlib import redirect_stdout
 import json
 import os
 from pathlib import Path
-import sys
 
 sys.path.insert(0, "/study")
 from lab import certificate, check_lab, context

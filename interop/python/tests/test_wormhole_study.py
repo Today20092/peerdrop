@@ -1,0 +1,112 @@
+"""Check the recorded evidence and generated files without any Wormhole installation."""
+
+from importlib import import_module
+from io import BytesIO
+import json
+from pathlib import Path
+import stat
+import sys
+import tarfile
+import zipfile
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_evidence_has_both_directions_and_never_implies_native_delivery():
+    reports = ROOT / "docs/protocol/compatibility"
+    result = json.loads((reports / "bridges/wormhole-v1.json").read_bytes())
+    assert result["format"] == "peerdrop-wormhole-study/1" and result["scope"] == "linux-loopback-relay"
+    assert result["rust_release"] == "0.8.1"
+    # Compare immutable observations. A future editor revision can change independently.
+    older = json.loads((reports / "trials/local-programs-v1.json").read_bytes())
+    for key in ("host_sha256", "adapter_host_sha256"):
+        assert {entry[key] for entry in older["installed"]} == {result[key]}
+    assert set(result["package_sha256"]) == {"upload", "fetch"}
+    assert len(set(result["package_sha256"].values())) == 2
+    expected = {}
+    for direction in ("upload", "fetch"):
+        success = "acknowledged" if direction == "upload" else "received"
+        for case, state in (
+            ("unsupported", "unsupported"),
+            ("no-consent", "declined"),
+            ("decline", "declined"),
+            ("cancel", "cancelled"),
+            ("file", success),
+            ("folder", success),
+            ("lost", "unconfirmed"),
+            ("removed", "unavailable"),
+        ):
+            expected[direction, case] = state
+    expected["fetch", "corrupt"] = expected["fetch", "missing-ack"] = "unconfirmed"
+    for row in result["observations"]:
+        direction, case = row["direction"], row["case"]
+        assert row["outcome"] == expected.pop((direction, case))
+        if case == "folder":
+            assert row["container"] == ("zip" if direction == "upload" else "tar")
+            assert row["verified_bytes"] == [5, 1024]
+        elif case == "file":
+            assert row["container"] == "file" and row["verified_bytes"] == [4096]
+        else:
+            assert set(row) == {"direction", "case", "outcome"}
+    assert not expected
+
+
+@pytest.fixture
+def fixture(monkeypatch):
+    if sys.platform != "linux":
+        pytest.skip("the disposable harness uses Linux PTYs")
+    monkeypatch.syspath_prepend(str(ROOT / "interop/studies"))
+    return import_module("wormhole_helper")
+
+
+def test_only_count_the_received_file(tmp_path, fixture):
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    real = tmp_path / "fixture"
+    real.write_bytes(fixture.SAMPLE["sample.bin"])
+    target = staged / "sample.bin"
+    target.symlink_to(real)
+    with pytest.raises(AssertionError):
+        fixture.verify(staged, fixture.SAMPLE, False)
+    target.unlink()
+    target.write_bytes(real.read_bytes())
+    assert fixture.verify(staged, fixture.SAMPLE, False) == ("file", fixture.SAMPLE)
+
+
+@pytest.mark.parametrize("to_rust", [True, False])
+@pytest.mark.parametrize("variant", ["complete", "same-size-change", "short", "missing", "extra", "link"])
+def test_archive_evidence_requires_both_regular_files_and_only_those(tmp_path, fixture, to_rust, variant):
+    data = fixture.FOLDER.copy()
+    if variant == "same-size-change":
+        data["bundle/a"] = b"other"
+    if variant == "short":
+        data["bundle/a"] = b"four"
+    if variant == "missing":
+        del data["bundle/a"]
+    if variant == "extra":
+        data["bundle/c"] = b"unexpected"
+    if to_rust:
+        with zipfile.ZipFile(tmp_path / "bundle.zip", "w") as archive:
+            for name, part in data.items():
+                entry = zipfile.ZipInfo(name.removeprefix("bundle/"))
+                if variant == "link" and name == "bundle/a":
+                    entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+                archive.writestr(entry, part)
+    else:
+        with tarfile.open(tmp_path / "bundle.tar", "w") as archive:
+            for name, part in data.items():
+                member = tarfile.TarInfo(name)
+                if variant == "link" and name == "bundle/a":
+                    member.type = tarfile.SYMTYPE
+                    member.linkname = "other"
+                    part = b""
+                member.size = len(part)
+                archive.addfile(member, BytesIO(part))
+    if variant == "complete":
+        assert fixture.verify(tmp_path, fixture.FOLDER, to_rust) == ("zip" if to_rust else "tar", fixture.FOLDER)
+    else:
+        with pytest.raises(AssertionError):
+            fixture.verify(tmp_path, fixture.FOLDER, to_rust)
+    assert not (tmp_path / "bundle").exists()

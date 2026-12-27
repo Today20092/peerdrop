@@ -1,11 +1,19 @@
-"""Run disposable, offline trials. Only the lab harness installs known test files."""
+"""trials.py - Run disposable, offline trials. Only the lab harness installs known test files.
+
+python -I interop/local/trials.py
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))

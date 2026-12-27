@@ -1,4 +1,13 @@
-"""A new, token-free recipient for each local_only trial. See the field checklist for physical runs."""
+"""handoff.py - A new, token-free recipient for each local_only trial. See the field checklist for physical runs.
+
+sh interop/studies/isolated.sh handoff "$CLI"
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 from hashlib import file_digest
 from ipaddress import ip_address

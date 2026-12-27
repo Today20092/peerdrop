@@ -38,6 +38,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - Transport studies for [direct LAN](protocol/extensions/direct-lan-study.md) and [standalone browsers](protocol/extensions/standalone-browser-study.md)
 - [Text actions, preview costs and the limits of push](protocol/extensions/text-and-previews.md)
 - [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
+- [Magic Wormhole adapter trials and remaining differences from Waft](protocol/compatibility/wormhole.md)
 - [Consent and proposed receive grants](protocol/extensions/receive-grants.md)
 
 Measurements and trials, each with its date, machine and limits.
@@ -61,6 +62,7 @@ Measurements and trials, each with its date, machine and limits.
 - Research: [how independent apps exchange files](research.md), [volunteer relays](research-volunteer-relays.md)
 - Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [26 December 2026](audits/2026-12-26-ecosystem.md), [how to run the next one](protocol/transfer-review-prompt.md)
 - [Compatibility studies, fixes and remaining checks](audits/2026-12-26-interop-studies.md)
+- [Review of extension names, upgrades and installed helpers](audits/2026-12-27-local-adapters.md)
 
 ## Work on PeerDrop
 

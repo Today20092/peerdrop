@@ -1,0 +1,126 @@
+{
+  "format": "peerdrop-wormhole-study/1",
+  "observed": "2026-12-27",
+  "scope": "linux-loopback-relay",
+  "python": "3.13.18",
+  "requirements_sha256": "7168b33cf653789c3e9c672be845ff9a559847ce64729bc620bb9baf0716c27d",
+  "rust_release": "0.8.1",
+  "rust_sha256": "e6e2df6f5a541692bc0e7a1b6eed3e8e54f6f6cc17fac18dd91ed20076cf60be",
+  "host_sha256": "e8f7873e025e1593ac853d77d397d35b428703419f65c33565dee74266855acc",
+  "adapter_host_sha256": "801c3880526bf81f3454ed1610f18bb862958f61d711bb4b5b6a9a024ff96f5d",
+  "driver_sha256": "04b996f18ae3fed97025dd886440ad4f2a4076461c86828bc8f43d532262f794",
+  "package_sha256": {
+    "upload": "19f2ecd2fb4acb86dd811426a63b2cabbf906ef341f1884c9b20a60fa6c159e3",
+    "fetch": "bea35cdef5a30181e9235e57cff8bc5e76abbc1542965c9402ca16ff2966fb69"
+  },
+  "observations": [
+    {
+      "direction": "upload",
+      "case": "unsupported",
+      "outcome": "unsupported"
+    },
+    {
+      "direction": "upload",
+      "case": "no-consent",
+      "outcome": "declined"
+    },
+    {
+      "direction": "upload",
+      "case": "cancel",
+      "outcome": "cancelled"
+    },
+    {
+      "direction": "upload",
+      "case": "decline",
+      "outcome": "declined"
+    },
+    {
+      "direction": "upload",
+      "case": "file",
+      "outcome": "acknowledged",
+      "container": "file",
+      "verified_bytes": [
+        4096
+      ]
+    },
+    {
+      "direction": "upload",
+      "case": "folder",
+      "outcome": "acknowledged",
+      "container": "zip",
+      "verified_bytes": [
+        5,
+        1024
+      ]
+    },
+    {
+      "direction": "upload",
+      "case": "lost",
+      "outcome": "unconfirmed"
+    },
+    {
+      "direction": "upload",
+      "case": "removed",
+      "outcome": "unavailable"
+    },
+    {
+      "direction": "fetch",
+      "case": "unsupported",
+      "outcome": "unsupported"
+    },
+    {
+      "direction": "fetch",
+      "case": "no-consent",
+      "outcome": "declined"
+    },
+    {
+      "direction": "fetch",
+      "case": "cancel",
+      "outcome": "cancelled"
+    },
+    {
+      "direction": "fetch",
+      "case": "decline",
+      "outcome": "declined"
+    },
+    {
+      "direction": "fetch",
+      "case": "file",
+      "outcome": "received",
+      "container": "file",
+      "verified_bytes": [
+        4096
+      ]
+    },
+    {
+      "direction": "fetch",
+      "case": "folder",
+      "outcome": "received",
+      "container": "tar",
+      "verified_bytes": [
+        5,
+        1024
+      ]
+    },
+    {
+      "direction": "fetch",
+      "case": "lost",
+      "outcome": "unconfirmed"
+    },
+    {
+      "direction": "fetch",
+      "case": "corrupt",
+      "outcome": "unconfirmed"
+    },
+    {
+      "direction": "fetch",
+      "case": "missing-ack",
+      "outcome": "unconfirmed"
+    },
+    {
+      "direction": "fetch",
+      "case": "removed",
+      "outcome": "unavailable"
+    }
+  ]
+}
