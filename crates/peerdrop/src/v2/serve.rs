@@ -451,7 +451,13 @@ impl Serving<'_> {
             if !seen.insert(id.clone()) {
                 return Err(Error::Unexpected);
             }
-            match self.handle(message, negotiated).await? {
+            let invited = matches!(message, Message::Offer(_));
+            let handled = self.handle(message, negotiated).await?;
+            if invited {
+                // A spoken code lets in one offer, also one that is declined (§11.2).
+                self.number = None;
+            }
+            match handled {
                 Handled::Over | Handled::Lost => return Ok(()),
                 Handled::Declined(reason) => {
                     self.decline(Some(id.clone()), reason).await?;
