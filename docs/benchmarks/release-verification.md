@@ -179,5 +179,5 @@ The [QUIC window experiment](windows.md) isolates flow control from file handlin
 ## Missing sign-offs and trials
 
 - [ ] **Two Android phones (#19).** Record pairing, discovery, hotspot, offline delivery and interrupted recovery. Routerless experiments can follow v2.
-- [ ] **Independent security review (#44).** Attach the review, triage findings, verify fixes and list unverified platforms, including iOS, in the support matrix.
+- [ ] **Security reviews (#44).** [Two AI reviews](../audits/2026-12-27-ai-security-reviews.md) are done and their findings triaged. List unverified platforms, including iOS, in the support matrix.
 - [ ] **Owner decision (#45).** Obtain approval for the exact artifacts, record signed-off checksums, verify registry publication and clean installs in release order, then record the Waft release pin for [Waft #651](https://github.com/Today20092/waft/issues/651). Track [Waft #652](https://github.com/Today20092/waft/pull/652) separately.

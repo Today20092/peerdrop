@@ -63,6 +63,7 @@ Measurements and trials, each with its date, machine and limits.
 - [27 December 2026 review of browser transfers, app integration and compatibility reports](audits/2026-12-27-ecosystem.md)
 - Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [26 December 2026](audits/2026-12-26-ecosystem.md), [how to run the next one](protocol/transfer-review-prompt.md)
 - [Compatibility studies, fixes and remaining checks](audits/2026-12-26-interop-studies.md)
+- [27 December 2026 security reviews by two AI models](audits/2026-12-27-ai-security-reviews.md)
 - [Review of extension names, upgrades and installed helpers](audits/2026-12-27-local-adapters.md)
 
 ## Work on PeerDrop

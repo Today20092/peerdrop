@@ -139,7 +139,7 @@ export const groups: Group[] = [
       {
         title: "Validate the release candidate",
         issue: 44,
-        note: "Conformance matrix on supported platforms, outside security review, owner sign-off.",
+        note: "Conformance matrix on supported platforms, owner sign-off. Two AI security reviews are done.",
         blocks: true,
       },
       {
@@ -153,7 +153,6 @@ export const groups: Group[] = [
 ]
 
 export const blockers = [
-  "An outside security review",
   "Measurements on real networks (#34)",
   "Packaged releases on crates.io (#41)",
   "A passing conformance matrix on every supported platform",

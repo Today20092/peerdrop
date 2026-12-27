@@ -713,8 +713,8 @@ export const behind: { title: string; body: string; sources: Source[] }[] = [
     sources: [{ label: "Status", href: "/status" }],
   },
   {
-    title: "No outside security review",
-    body: "Only the project itself has audited it.",
+    title: "No outside security review by people",
+    body: "The project and two AI models have reviewed it. No outside specialist has.",
     sources: [{ label: "Security", href: "/security" }],
   },
   {
