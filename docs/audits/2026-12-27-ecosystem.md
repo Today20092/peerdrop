@@ -114,7 +114,7 @@ The [first review](2026-12-26-ecosystem.md) covers the earlier work.
 
 ## During final verification
 
-Four further checks exposed problems after the first audit.
+Five further checks exposed problems after the first audit.
 
 - The [kit](../../interop/python/kit.py) expected a download to say `received` at completion and `saved` on a later query.
   Now it expects `received` both times. All three receipt scenarios passed with durable storage.
@@ -131,6 +131,9 @@ Four further checks exposed problems after the first audit.
   that case. The [kit](../../interop/python/peerdrop_kit/script.py) now retries an inaccessible
   or disappearing file within the existing deadline. A [persistent read error](../../interop/python/tests/test_kit.py)
   still fails the check, even when the expected inbox is empty.
+- Regenerating the dashboard on Windows gave it two headings on the site and a blank title
+  in the Markdown export. The [docs reader](../../site/src/lib/repo-docs.ts) now normalizes
+  Windows line endings before it extracts the title. Both outputs show the same single heading.
 
 ## Which work this verifies
 

@@ -74,7 +74,7 @@ export function rewriteLinks(
 
 /** Split off frontmatter and the first H1, which the page shows itself. */
 export function splitDoc(raw: string): { title: string; body: string } {
-  let body = raw.replace(/^---\n[\s\S]*?\n---\n/, "")
+  let body = raw.replaceAll("\r\n", "\n").replace(/^---\n[\s\S]*?\n---\n/, "")
   let title = ""
   body = body.replace(/^# (.+)\n+/m, (_m, h: string) => {
     title = h.replace(/`/g, "").trim()
