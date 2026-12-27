@@ -35,6 +35,39 @@ UNKNOWN = 2**64 - 1
 CORE = ["multi_transfer", "pause", "bao_ranges", "paged_manifest", "token", "fetch", "delivery"]
 FILES = {}
 
+# §11.1 and §11.7. Keep every reservation, even after promotion or retirement.
+FILES["experiments-v2.json"] = {
+    "version": 1,
+    "about": "Offline names for apps. The reserved list includes retired names. It says nothing about what to put in a hello.",
+    "reserved": [
+        "x-compress-zstd",
+        "x-content-reuse",
+        "x-exec",
+        "x-exec-mode",
+        "x-pair",
+        "x-pake-confirm",
+        "x-pake-pair",
+        "x-pake-share",
+        "x-preview",
+        "x-preview_data",
+        "x-preview_request",
+        "x-relay-list",
+        "x-relay-list_entries",
+        "x-relay-list_have",
+        "x-relay-list_taken",
+        "x-relay-seed",
+        "x-short-code",
+        "x-small-batch",
+        "x-striped",
+        "x-symlink",
+        "x-target",
+        "x-webrtc",
+    ],
+    "retired": [],
+    "app": ["x-a", "x-myapp-presence", "x-app_sync-2", "x-" + "a" * 62],
+    "invalid": ["x-", "app", "x-Upper", "x-bad name", "x-é", "x-line\n", "x-" + "a" * 63],
+}
+
 
 def frame(payload):
     return (struct.pack(">I", len(payload)) + payload).hex()

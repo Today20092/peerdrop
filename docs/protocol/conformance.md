@@ -103,6 +103,22 @@ In every message, check also that no local path of yours is in it (§6.8, v1 §3
 
 `content` may also be `{"hex": "..."}`. `asked` counts the offers that reached your person.
 
+## Check an app name
+
+Read [the list](fixtures/experiments-v2.json) directly or run the kit offline.
+
+```sh
+uv run --frozen --project interop/python python interop/python/kit.py --reservations
+```
+
+This prints one JSON object without starting an adapter. Version 1 has a sorted
+`reserved` list, a `retired` subset and two sets of examples, `app` and `invalid`.
+Pin the list with the rest of the kit. If its version is unfamiliar, update the
+reader before choosing a new name. Validate a proposed name against
+`$defs.app_experiment` in the [schema](schema/peerdrop-v2.schema.json).
+The [extension process](../extensions.md#choose-an-app-name) explains how to version
+it. This check grants no capability and needs no directory.
+
 ## Check a version 2 peer
 
 The **verification kit** runs one command against your program, with no internet, and prints one JSON report. It plays the other peer over loopback: the conversations, the malformed frames, the limits and the paths of `fixtures/*-v2.json`, and it checks every message of your peer against the [schema](schema/peerdrop-v2.schema.json). It needs [uv](https://docs.astral.sh/uv/).

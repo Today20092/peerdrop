@@ -18,6 +18,14 @@ SPEC = (FOLDER / "../peerdrop-v2.md").read_text("utf-8")
 GUIDE = (FOLDER / "../conformance.md").read_text("utf-8")
 
 
+def test_reservations_are_offline_and_cannot_mask_a_test_run():
+    command = [sys.executable, HERE.parent / "kit.py", "--reservations"]
+    result = subprocess.run(command, capture_output=True, check=True)
+    assert json.loads(result.stdout) == json.loads((FOLDER / "experiments-v2.json").read_text("utf-8"))
+    combined = subprocess.run([*command, "--", "unused"], capture_output=True)
+    assert combined.returncode == 2 and not combined.stdout
+
+
 def kit(*args, adapter):
     command = [sys.executable, HERE.parent / "kit.py", *args, "--", "python", *map(str, adapter)]
     run = subprocess.run(command, capture_output=True, encoding="utf-8", stdin=subprocess.DEVNULL)

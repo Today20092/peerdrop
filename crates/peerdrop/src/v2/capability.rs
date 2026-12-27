@@ -48,9 +48,9 @@ pub const X_COMPRESS_ZSTD: &str = "x-compress-zstd";
 /// Small-file batching (§11.9), off unless a person turns it on.
 pub const X_SMALL_BATCH: &str = "x-small-batch";
 
-/// The names of §11, and the `x-` message types of this peer: an app's own
-/// experiment may be none of them (§11.7).
-const RESERVED: [&str; 13] = [
+/// §11 takes these names even for drafts, fields and messages outside the
+/// session. Keep retired names here too. This list never populates a hello.
+const RESERVED: &[&str] = &[
     X_SHORT_CODE,
     X_PAKE_PAIR,
     X_EXEC_MODE,
@@ -59,11 +59,20 @@ const RESERVED: [&str; 13] = [
     X_COMPRESS_ZSTD,
     X_SMALL_BATCH,
     "x-content-reuse",
+    "x-striped",
+    "x-webrtc",
+    "x-exec",
+    "x-target",
     "x-pake-share",
     "x-pake-confirm",
     "x-pair",
     "x-preview_request",
     "x-preview_data",
+    "x-relay-list",
+    "x-relay-seed",
+    "x-relay-list_have",
+    "x-relay-list_entries",
+    "x-relay-list_taken",
 ];
 
 /// Whether `name` may be an app's own experiment (§11.7): an `x-` code that
@@ -89,11 +98,18 @@ mod tests {
 
     #[test]
     fn an_app_names_only_its_own_experiments() {
-        for name in ["x-waft-presence", "x-a", "x-app_sync-2"] {
+        for name in ["x-myapp-presence", "x-a", "x-app_sync-2"] {
             assert!(is_app(name), "{name}");
         }
+        let taken = ["x-webrtc", "x-striped", "x-relay-list"];
+        let allowed = taken
+            .into_iter()
+            .filter(|name| is_app(name))
+            .collect::<Vec<_>>();
+        assert!(allowed.is_empty(), "accepted reserved names {allowed:?}");
+        assert!(!ours().iter().any(|name| name.starts_with("x-")));
         let too_long = format!("x-{}", "a".repeat(63));
-        for name in ["x-", "waft", "x-Waft", "x-waft presence", too_long.as_str()] {
+        for name in ["x-", "app", "x-App", "x-app presence", too_long.as_str()] {
             assert!(!is_app(name), "{name}");
         }
         for name in RESERVED {

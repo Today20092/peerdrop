@@ -272,6 +272,43 @@ def test_spec_stands_alone():
     assert set(cited) <= headings
 
 
+@pytest.mark.parametrize("name", ["x-myapp-presence", "x-app_sync-2"])
+def test_app_experiment_spelling(name):
+    assert validator("experimental_capability").is_valid(name)
+    assert validator("capability").is_valid(name)
+
+
+def check_reservations(names, retired):
+    # Read the names from §11 independently. Skip §11.7, which gives an app example.
+    section = SPEC.split("### 11.1 ", 1)[1].split("## 12.", 1)[0]
+    section = section.split("### 11.7 ", 1)[0] + section.split("### 11.8 ", 1)[1]
+    taken = set(re.findall(r'[`"](x-[a-z0-9_-]+)[`"]', section))
+    assert set(names) == taken | set(retired)
+    assert names == sorted(set(names))
+
+
+def test_all_experiment_reservations_match_the_spec_and_schema():
+    cases = load("experiments")
+    assert cases["version"] == 1
+    check_reservations(cases["reserved"], cases["retired"])
+    assert codes("reserved_experiment") == set(cases["reserved"])
+    for group in ("app", "reserved", "invalid"):
+        for name in cases[group]:
+            assert validator("experimental_capability").is_valid(name) == (group != "invalid"), name
+            assert validator("app_experiment").is_valid(name) == (group == "app"), name
+
+
+def test_a_missing_reservation_is_detected_even_after_retirement():
+    record = load("experiments")
+    names = record["reserved"]
+    retired = record["retired"]
+    with pytest.raises(AssertionError, match="x-striped"):
+        check_reservations([name for name in names if name != "x-striped"], retired)
+    check_reservations(sorted([*names, "x-former"]), [*retired, "x-former"])
+    with pytest.raises(AssertionError, match="x-former"):
+        check_reservations(names, [*retired, "x-former"])
+
+
 def test_experiments_stay_out():
     assert codes("core_capability") == {
         "multi_transfer",

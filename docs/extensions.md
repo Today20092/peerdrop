@@ -5,11 +5,32 @@ An extension starts as an experiment. It becomes part of the stable protocol whe
 ## Start an experiment
 
 1. Open an issue. Say what people cannot do today, and why the [capabilities that exist](protocol/peerdrop-v2.md#43-capabilities) do not solve it.
-2. Choose a name that starts with `x-`, such as `x-preview`. The names in [§11 of the specification](protocol/peerdrop-v2.md#11-extensions-outside-v20) are taken.
+2. [Choose an app name](#choose-an-app-name). The names in [§11 of the specification](protocol/peerdrop-v2.md#11-extensions-outside-v20) are taken.
 3. Keep it off until a person turns it on.
 4. Make sure that a peer without it works as before.
 
 You need no permission to try an experiment in your own program.
+
+## Choose an app name
+
+Start with `x-` and your app name. Use 3 to 64 ASCII characters in all, with lowercase
+letters, digits, underscores and hyphens only. Both `x-myapp-presence` and `x-app_sync-2`
+are valid. A breaking revision gets another name such as `x-myapp-presence-2`. Offer
+both names only if you still speak both versions. Never silently reinterpret a message.
+
+Check the [version 1 list](protocol/fixtures/experiments-v2.json) in the revision you
+build against. The kit can [print it offline](protocol/conformance.md#check-an-app-name).
+Every name in `reserved` is taken, including `retired` names. Repeat this check when
+you update the kit. No server or registration is needed. If you maintain the list,
+keep earlier reservations when a draft ends or a name is promoted. Record obsolete
+names in `retired` and keep them in `reserved`. The format version describes this
+file. The kit's contract digest identifies its exact contents.
+
+Only use an app message after both sides opt in and list the same name alongside
+`multi_transfer` ([§11.7](protocol/peerdrop-v2.md#117-an-apps-own-experiments)).
+The Rust library filters an invalid or reserved app name out of both greetings.
+The Python reference peer has no private message handler. It can still transfer files
+when the remote greeting lists unfamiliar names.
 
 ## Promote it
 

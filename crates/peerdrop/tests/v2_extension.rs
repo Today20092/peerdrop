@@ -60,9 +60,24 @@ async fn meet(here: &Receiver, there: &Receiver, experiments: &[&str]) -> (Persi
 async fn both_sides_send_an_apps_messages_and_hear_its_answers() {
     let (here, there) = (
         receiver(&[APP]).await,
-        receiver(&[APP, "x-only-there"]).await,
+        receiver(&[APP, "x-only-there", "x-relay-list"]).await,
     );
-    let (ours, theirs) = meet(&here, &there, &[APP, "not-an-experiment", "x-pair"]).await;
+    let (ours, theirs) = meet(
+        &here,
+        &there,
+        &[APP, "not-an-experiment", "x-pair", "x-relay-list"],
+    )
+    .await;
+    for session in [&ours, &theirs] {
+        assert!(
+            !session
+                .negotiated()
+                .ours()
+                .capabilities
+                .iter()
+                .any(|name| name == "x-relay-list")
+        );
+    }
     let listed = &ours.negotiated().ours().capabilities;
     assert!(listed.iter().any(|c| c == APP), "{listed:?}");
     // Neither a name without `x-` nor one of §11.
