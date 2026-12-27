@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Try photo previews between two apps",
+      "detail": "Turn previews on and off in the homepage diagram. See when a gallery can show a thumbnail from a photo editor and why other apps can still share files.",
+      "href": "/#shared-language"
+    }
+  ]
+}
