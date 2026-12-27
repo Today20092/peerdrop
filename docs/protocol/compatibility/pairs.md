@@ -84,8 +84,10 @@ uv run --frozen --project interop/python python interop/python/pair_matrix.py --
 The runner installs the [archived client](../../../interop/clean-room/README.md) in its own
 virtual environment from its frozen lockfile. Each direction sends one generated 4096-byte
 file. The runner checks the inbox digest separately from the sender's saved receipt.
-Invitations contain only loopback addresses. The archived listener can bind other interfaces,
-so the runner approves only the generated offer. The archive advertises no optional features.
+The `network` field describes the loopback invitation. The runner does not observe the
+path the connection takes. The archived listener can bind other interfaces, so the runner
+approves only the generated offer. The empty `negotiated` list comes from the
+[archived client's fixed feature list](../../../interop/clean-room/app/peerdrop_lite/peer.py).
 
 Use `--only clean-room-to-rust` or `--only rust-to-clean-room` with `--clean-room` for a
 partial run. The separate `clean-room` report cannot satisfy the six default jobs or serve
