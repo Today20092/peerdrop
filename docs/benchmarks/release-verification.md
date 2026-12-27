@@ -2,6 +2,10 @@
 
 Evidence for [#95](https://github.com/Today20092/peerdrop/issues/95), starting with [048c957](https://github.com/Today20092/peerdrop/commit/048c9574fe4d97f5e6fb6ba3910effe411236de4) on 18 December 2026. **Release approval remains open.** Each pass covers only the named revision and conditions.
 
+## Windows and Linux on a real network, 27 December 2026
+
+[#34](https://github.com/Today20092/peerdrop/issues/34) between two computers: 50 GiB killed in the middle in both directions, 249,000 folders, 10,000 small files, transfers at the same time, a relay, and two simulated slower networks. [Results, budgets and what is not measured](real-network.md).
+
 ## Apple Silicon MacBook Pro, 25–26 December 2026
 
 Tested [3748a91](https://github.com/Today20092/peerdrop/commit/3748a913d4655cb3b9f8ec0a5afb884296e4676c) on macOS 27.2.1 arm64 with Rust 1.100.1 and Python 3.14.0. The peers used generated files and temporary homes. Other builds ran at the same time, so these runs cannot establish a change in speed.
