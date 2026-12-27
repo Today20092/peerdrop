@@ -12,10 +12,11 @@ from peerdrop_py.v2 import link
 
 POLICY = ("--route-policy", "local_only")
 PAYLOAD = bytes(range(256)) * 1024
+CLI = "/peerdrop"
 
 
 def command(home, *args):
-    result = run(["/app", "--home", home, *args], timeout=5, stderr=DEVNULL, stdout=PIPE, check=True)
+    result = run([CLI, "--home", home, *args], timeout=5, stderr=DEVNULL, stdout=PIPE, check=True)
     reply = json.loads(result.stdout)
     assert reply["ok"]
     return reply
@@ -27,7 +28,7 @@ def changed_device(address, source):
     Path("stale").write_text(link.write(stale), encoding="ascii")
     attempt = run(
         [
-            "/app",
+            CLI,
             "send",
             source,
             "--home",
@@ -58,7 +59,7 @@ def changed_device(address, source):
     print("changed identity refused before offer")
 
 
-def trial(method, accept):
+def trial(method, accept, source, expected):
     receiver = method + "-home"
     inbox = Path(method + "-inbox")
     inbox.mkdir()
@@ -73,6 +74,7 @@ def trial(method, accept):
         "--timeout",
         "12s",
         *POLICY,
+        program=CLI,
         stdout=PIPE,
         stderr=DEVNULL,
     ) as server:
@@ -95,8 +97,6 @@ def trial(method, accept):
         decoded = link.parse(invitation)
         assert decoded.peer == identity and decoded.addrs and decoded.token is None
         assert set(decoded.addrs) <= set(target.addrs)
-        source = Path("payload.bin")
-        source.write_bytes(PAYLOAD)
         if method == "manual":
             changed_device(target.addrs[0], source)
             assert not list(inbox.iterdir())
@@ -122,13 +122,14 @@ def trial(method, accept):
             "--trace-out",
             trace,
             *POLICY,
+            program=CLI,
             stdout=PIPE,
             stderr=DEVNULL,
         ) as sender:
             question = json.loads(server.stdout.readline())
             prompted = perf_counter_ns()
             assert question["event"] == "asked" and question["peer"] != decoded.peer and len(question["peer"]) == 64
-            assert question["items"] == 1 and question["bytes"] == len(PAYLOAD) and not list(inbox.iterdir())
+            assert question["items"] == 1 and question["bytes"] == len(expected) and not list(inbox.iterdir())
             command(receiver, "approve" if accept else "decline", question["id"])
             out, _ = sender.communicate(timeout=10)
             end = perf_counter_ns()
@@ -136,7 +137,7 @@ def trial(method, accept):
             if accept:
                 assert sender.returncode == 0 and result["ok"] and result["state"] == "arrived"
                 assert result["items"]["counts"]["saved"] == 1
-                assert (inbox / source.name).read_bytes() == PAYLOAD
+                assert (inbox / source.name).read_bytes() == expected
             else:
                 assert sender.returncode and not result["ok"] and result["reason"] == "user_declined"
                 assert not list(inbox.iterdir())
@@ -148,20 +149,24 @@ def trial(method, accept):
                 {
                     "method": method,
                     "approved": accept,
-                    "verified_bytes": len(PAYLOAD) if accept else 0,
+                    "verified_bytes": len(expected) if accept else 0,
                     "first_sender_progress_ms": first,
                     "ready_ms": (listening - begin) // 1_000_000,
                     "prompt_ms": (prompted - start) // 1_000_000,
                     "outcome_ms": (end - start) // 1_000_000,
                 }
-            )
+            ),
+            flush=True,
         )
+    return inbox / source.name if accept else None
 
 
 if __name__ == "__main__":
     check_lab()
-    with open("/app", "rb") as app:
-        print("CLI SHA-256", file_digest(app, "sha256").hexdigest())
-    trial("qr", True)
-    trial("manual", True)
-    trial("refuse", False)
+    with open(CLI, "rb") as app:
+        print("CLI SHA-256", file_digest(app, "sha256").hexdigest(), flush=True)
+    sample = Path("payload.bin")
+    sample.write_bytes(PAYLOAD)
+    trial("qr", True, sample, PAYLOAD)
+    trial("manual", True, sample, PAYLOAD)
+    trial("refuse", False, sample, PAYLOAD)

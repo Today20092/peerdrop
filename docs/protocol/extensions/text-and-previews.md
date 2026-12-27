@@ -65,9 +65,9 @@ size boundaries, wrong gestures and a missing save. Both adapters passed all 39 
 checks on contract `bf3eaaf441d26b04`. Each report covers only that subset. For Rust,
 set `CLI` to the command and `VECTORS` to its [vector helper](../../../crates/peerdrop-cli/examples/kit_vectors.rs).
 The helper handles the picture checks. The command supplies its version. This run used
-the [existing Linux CLI](../routerless-handoff.md#what-the-lab-proved) and a local helper
+the [PeerDrop 0.1.0 Linux CLI](../routerless-handoff.md#what-the-lab-proved) and a local helper
 with SHA-256 `e4ae5411500563dc04f571b97fd8e10268e451f2c84c38fd198f2c88002aabd6`.
-Their source revisions are unknown. Repeat with a pinned build before release.
+The helper's source revision is unknown. Repeat with a pinned helper before release.
 
 The Python session tests cover a token refusal, an unnegotiated fetch, successful
 selection, an interrupted answer and a push requesting a preview. [#199](https://github.com/Today20092/peerdrop/pull/199)

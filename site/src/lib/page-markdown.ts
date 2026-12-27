@@ -42,6 +42,7 @@ import {
   type Row,
 } from "../data/facts"
 import {
+  bridgeLab,
   bridgeSources,
   bridgeSteps,
   bridges,
@@ -271,6 +272,8 @@ ${steps.map((s, i) => `${i + 1}. **${s.title}** (${s.side.toLowerCase()}${s.at =
 Both apps need a shared PeerDrop version and a compatible connection. [Compatibility reports](/docs/compatibility.md)
 
 ${speakers.map((s) => `- [${s.name}](${twin(s.href)}): ${s.how}.`).join("\n")}
+
+${bridgeLab}
 
 The [bridge proposal](${bridgeSources.issue}) requires an explicit choice. An external acknowledgement cannot count as a PeerDrop saved receipt. [Bridge evidence](${bridgeSources.evidence})
 

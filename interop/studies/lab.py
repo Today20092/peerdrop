@@ -17,18 +17,23 @@ def failed(error_type, error, trace):
     print("fixture failed", error_type.__name__, "line", trace.tb_lineno, file=sys.stderr)
 
 
-def check_lab(app=None):
+def check_binary(path, expected):
+    with open(path, "rb") as binary:
+        if file_digest(binary, "sha256").hexdigest() != expected:
+            raise RuntimeError("unexpected release binary")
+
+
+def check_lab(app=None, *, bridge=False):
     sys.excepthook = failed
     if not __debug__ or Path.cwd() != Path("/tmp/lab") or Path.home() != Path.cwd():
         raise RuntimeError("use isolated.sh")
     if [row.split(":")[0].strip() for row in Path("/proc/net/dev").read_text().splitlines()[2:]] != ["lo"]:
         raise RuntimeError("requires loopback only")
-    if app:
-        targets = json.loads(Path("/targets.json").read_bytes())["targets"]
-        binary_sha256 = targets[app]["lab"]["binary_sha256"]
-        with open("/app", "rb") as binary:
-            if file_digest(binary, "sha256").hexdigest() != binary_sha256:
-                raise RuntimeError("unexpected release binary")
+    if app or bridge:
+        pins = json.loads(Path("/targets.json").read_bytes())
+        check_binary("/app", pins["targets"][app]["lab"]["binary_sha256"])
+        if bridge:
+            check_binary("/peerdrop", pins["native"]["binary_sha256"])
 
 
 @contextmanager

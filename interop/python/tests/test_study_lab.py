@@ -1,5 +1,6 @@
 """Exercise the optional lab helpers without external programs, browsers or a network."""
 
+from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
 from subprocess import PIPE
@@ -13,6 +14,17 @@ import pytest
 def study(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "studies"))
     return import_module
+
+
+def test_lab_rejects_a_different_build_before_running_it(tmp_path, study):
+    binary = tmp_path / "fixture"
+    binary.write_bytes(b"known")
+    expected = sha256(b"known").hexdigest()
+    lab = study("lab")
+    lab.check_binary(binary, expected)
+    binary.write_bytes(b"other")
+    with pytest.raises(RuntimeError, match="unexpected release binary"):
+        lab.check_binary(binary, expected)
 
 
 @pytest.mark.parametrize("abort", [False, True])

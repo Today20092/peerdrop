@@ -1,5 +1,13 @@
 {
   "version": 1,
+  "native": {
+    "release": "0.1.0",
+    "revision": "8023a16546877561512c69cc53a4f350a2128723",
+    "protocol": "/peerdrop/2",
+    "asset": "peerdrop-0.1.0-x86_64-unknown-linux-gnu.tar.gz",
+    "sha256": "7c6b2868b522c4d4a6ea3145111299f6c9a5e5423204766cf6408bb53114162d",
+    "binary_sha256": "262eb68766881c72c745715c17dd6b017c826251b16dd8bb6a325c737e6ff5b2"
+  },
   "targets": {
     "localsend": {
       "release": "1.19.1",

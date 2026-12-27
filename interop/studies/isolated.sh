@@ -16,11 +16,15 @@ case "$name" in
         if [ -n "${STUDY_LIBS:-}" ]; then
             set -- "$@" --ro-bind "$STUDY_LIBS" /browser/minibrowser-wpe/sys/lib
         fi ;;
-    localsend|sendme|handoff) set -- --ro-bind "$(realpath "${2:?provide the executable path}")" /app ;;
-    *) echo 'Expected localsend, sendme, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
+    localsend|sendme) set -- --ro-bind "$(realpath "${2:?provide the executable path}")" /app ;;
+    handoff) set -- --ro-bind "$(realpath "${2:?provide the PeerDrop executable path}")" /peerdrop ;;
+    bridge)
+        case "$2" in localsend|sendme) ;; *) exit 2 ;; esac
+        set -- --setenv BRIDGE "$2" --ro-bind "$(realpath "$3")" /app --ro-bind "$(realpath "$4")" /peerdrop ;;
+    *) echo 'Expected localsend, sendme, bridge, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
 esac
 case "$name" in
-    sendme|direct|cross_quic|channel|handoff)
+    sendme|direct|cross_quic|channel|handoff|bridge)
         venv="${STUDY_VENV:-$study/../python/.venv}/bin/python"
         base=$("$venv" -I -c 'import sys; print(sys.base_prefix)')
         packages=$("$venv" -I -c 'import site; print(site.getsitepackages()[0])')

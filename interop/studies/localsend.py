@@ -91,7 +91,8 @@ def post(ctx, route, data, status, *, query=None, consent=None):
         return json.loads(body) if status == 200 and body else None
 
 
-def upload(ctx, own, app, case):
+def upload(ctx, own, app, case, data=PAYLOAD):
+    assert data == PAYLOAD
     folder = Path.cwd() / case
     folder.mkdir()
     before = folder / FILE
@@ -117,7 +118,7 @@ def upload(ctx, own, app, case):
                 post(ctx, "cancel", b"", 200, query=query)
             else:
                 query.update(fileId="a", token=reply["files"]["a"])
-                post(ctx, "upload", PAYLOAD, 422 if case == "mismatch" else 200, query=query)
+                post(ctx, "upload", data, 422 if case == "mismatch" else 200, query=query)
         if case == "mismatch":
             # A failed checksum may be retried. End that session explicitly.
             post(ctx, "cancel", b"", 200, query={"sessionId": reply["sessionId"]})
@@ -141,6 +142,7 @@ class FixtureServer(HTTPServer):
     result: int
     checksum: str
     session: dict | None = None
+    received: bytes | None = None
     expected = "register"
     complete = False
 
@@ -206,6 +208,8 @@ class Receiver(BaseHTTPRequestHandler):
             assert body == PAYLOAD
             s.expected = "cancel"
             s.complete = s.result == 200
+            if s.complete:
+                s.received = body
             self.reply(s.result)
         elif url.path == PREFIX + "cancel":
             assert s.result == 422 and s.session and parse_qs(url.query) == {"sessionId": [s.session["sessionId"]]}
@@ -240,6 +244,7 @@ def from_app(ctx, own, app, result):
             assert server.complete
             status = p.wait(timeout=5)
             assert status == 0 if result == 200 else status > 0
+            assert server.received == (PAYLOAD if result == 200 else None)
             print(
                 "upload-from-app",
                 server.checksum,
@@ -247,6 +252,7 @@ def from_app(ctx, own, app, result):
                 {200: "bytes-checked", 422: "cancelled"}.get(result, "refused"),
                 flush=True,
             )
+            return server.received
 
 
 if __name__ == "__main__":

@@ -37,6 +37,28 @@ It accepts only generated files in a private temporary filesystem. A fresh netwo
 has just loopback. This tests application interoperability separately from LAN discovery,
 reachability, an installed app's trust settings and durable storage.
 
+### Files crossing both protocols
+
+The [test adapters](../../../interop/studies/bridge.py) connect each external program to the
+[PeerDrop 0.1.0 release](https://github.com/Today20092/peerdrop/releases/tag/v0.1.0).
+Each direction uses a temporary inbox and two separate transfers. Both sides of the
+native transfer require `local_only`, a checked identity and a fresh offer. The script
+answers prompts for these specific generated files only. The external leg has its own
+protocol and decision. Neither adapter ships with PeerDrop.
+
+| Direction exercised | How we checked the last destination |
+| --- | --- |
+| LocalSend → test adapter → PeerDrop | The adapter staged the actual HTTPS body. The receiving CLI confirmed `saved` and all 16,640 bytes matched. A separate recipient declined and wrote nothing despite the earlier HTTP 200. |
+| PeerDrop → test adapter → LocalSend | The adapter read the file saved by its local CLI and uploaded those bytes with SHA-256. All 16,640 bytes matched in LocalSend's destination. A separate decline there left the destination empty. The native receipt applies only to the adapter's inbox. |
+| sendme → test adapter → PeerDrop | The adapter selected three verified exports from two collections. Three fresh offers saved 768, 5 and 1,024 matching bytes respectively. This checks individual files. Folder layout and a collection-wide receipt are outside this trial. |
+
+For the [website progress table](../../../site/src/data/how-it-works.ts), “Lab adapter built”
+requires a verified file across both protocols. “Tested both ways” requires it in both
+directions. A test of one leg, a synthetic reply or two apps using iroh cannot meet either
+condition on its own. No release or real-network compatibility is implied.
+
+### Checks on the external leg alone
+
 | Direction | Observed | Limit |
 | --- | --- | --- |
 | [Upload to LocalSend](../../../interop/studies/localsend.py) | Registered over TLS, waited for the verified interactive prompt, then chose once for each offer. Matched 16,640 bytes with SHA-256 present and absent. A conflict preserved the existing file and saved a distinct copy. A bad digest gave 422. Decline gave 403. Cancel after preparation gave 200. Those three left no file. | The lab scripted the prompt only for the fixture. No pairing or permission carries over to a second offer. |
@@ -61,17 +83,21 @@ It neither implements the full blobs protocol nor establishes compatibility with
 
 ### Repeat on Linux
 
-Get the two named archives from the [LocalSend release](https://github.com/localsend/localsend/releases/tag/v1.19.1)
-and [sendme release](https://github.com/n0-computer/sendme/releases/tag/v0.37.3).
+Get the Linux x86-64 archives from the [LocalSend release](https://github.com/localsend/localsend/releases/tag/v1.19.1),
+[sendme release](https://github.com/n0-computer/sendme/releases/tag/v0.37.3) and
+[PeerDrop release](https://github.com/Today20092/peerdrop/releases/tag/v0.1.0).
 Compare archive SHA-256 with the [pins](bridges/targets.json) before extraction.
 The runner checks the extracted binaries again. Use Bubblewrap with network namespaces,
-OpenSSL 3 and Python 3.12 or newer. Only the sendme reader needs the repository Python environment.
+OpenSSL 3 and Python 3.12 or newer. The sendme reader and both bridge tests use the repository Python environment.
 No daemon, personal config, PIN, invitation or real file is needed.
 
 ```sh
 uv sync --frozen --project interop/python
 sh interop/studies/isolated.sh localsend /path/to/localsend-cli
 sh interop/studies/isolated.sh sendme /path/to/sendme
+sh interop/studies/isolated.sh bridge localsend /path/to/localsend-cli /path/to/peerdrop
+sh interop/studies/isolated.sh bridge sendme /path/to/sendme /path/to/peerdrop
+uv run --frozen --project interop/python pytest -q interop/python/tests/test_study_lab.py -W error
 ```
 
 The SHA-256 values below identify generated payloads. The byte checks are local observations.

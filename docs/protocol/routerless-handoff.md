@@ -57,18 +57,18 @@ These are setup options to investigate. No physical pairing below has been verif
 
 ## What the lab proved
 
-On 2026-12-26, two processes of an existing Linux x86-64 debug CLI ran with fresh homes
-inside a network namespace containing only loopback. Binary SHA-256
-`4fa425c0bb9936f47156c94a4fc54dc90c94b7a804ef01b0034a5a9f652cd73c`. The source revision of that
-binary is unknown. The [harness](../../interop/studies/handoff.py) uses the Python link codec,
+On 2026-12-26, two processes of the [PeerDrop 0.1.0 Linux x86-64 release](https://github.com/Today20092/peerdrop/releases/tag/v0.1.0)
+ran with fresh homes inside a network namespace containing only loopback. See the
+[`native` entry](compatibility/bridges/targets.json) for the source revision and the SHA-256
+of the archive and binary. The [harness](../../interop/studies/handoff.py) uses the Python link codec,
 then runs the Rust CLI on both ends. All prompts in this lab are answered by a test script.
 One illustrative run follows. Times are milliseconds from each command's start.
 
 | Case | Receiver ready | Send to question | First positive sender progress | Send to outcome | Verified destination bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| QR payload, approve | 10 | 47 | 51 | 82 | 262,144 |
-| Explicit address and checked ID, approve | 13 | 39 | 42 | 62 | 262,144 |
-| Decline | 10 | 39 | — | 51 | 0 |
+| QR payload, approve | 5 | 8 | 13 | 19 | 262,144 |
+| Explicit address and checked ID, approve | 5 | 8 | 13 | 19 | 262,144 |
+| Decline | 5 | 8 | — | 17 | 0 |
 
 An attempt with a different expected ID at the same address ended with `connection_lost`
 before an offer. The correct ID succeeded immediately afterwards. The first progress value
