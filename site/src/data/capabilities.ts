@@ -158,6 +158,14 @@ export const extensions: Capability[] = [
     spec: "114-metadata-x-exec-mode-and-x-symlink",
   },
   {
+    name: "A button for a saved text",
+    code: "x-text-intent",
+    state: "experiment",
+    summary:
+      "The sender suggests show, copy or open link, and nothing happens until you press. For apps built on the library, off by default.",
+    spec: "1110-what-to-do-with-a-saved-text-x-text-intent",
+  },
+  {
     name: "Reuse what was sent before",
     state: "experiment",
     summary:

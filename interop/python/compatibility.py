@@ -142,8 +142,8 @@ def results(reports) -> str:
     ]  # fmt: skip
     words = {"by_hand": "by hand", "pass": "rest by hand", "inapplicable": "–"}
     for id, rule in rules.items():
-        status = [next(x["status"] for x in r["rules"] if x["id"] == id) for r in reports.values()]
         if "by_hand" in rule:
+            status = [next(x["status"] for x in r["rules"] if x["id"] == id) for r in reports.values()]
             out.append(f"| `{id}` | {rule['by_hand']} | {' | '.join(words.get(s, s) for s in status)} |")
     return "\n".join(out) + "\n"
 

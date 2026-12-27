@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 #[cfg(not(target_family = "wasm"))]
 use super::Limits;
+use super::TextIntent;
 use crate::send::{Outgoing, Source, SourceReader};
 #[cfg(not(target_family = "wasm"))]
 use crate::source::{self, Keep, Paths, Rules};
@@ -64,4 +65,15 @@ pub fn from_text(text: &str) -> Outgoing {
         item,
         source: Some(source),
     }
+}
+
+/// [`from_text`], with the button that this peer's person chose for the other
+/// one (§11.10). A text that the button does not fit goes without the hint, and
+/// so does every text to a peer that does not list the experiment.
+#[must_use]
+pub fn from_text_as(text: &str, intent: TextIntent) -> Outgoing {
+    let mut outgoing = from_text(text);
+    outgoing.item.text_intent = Some(intent);
+    outgoing.item.text_intent = outgoing.item.text_action(text.as_bytes());
+    outgoing
 }

@@ -112,6 +112,7 @@ def test_not_negotiated(case):
         assert "auth" in parse(case["message"])
     elif case["capability"] in (
         "fetch", "paged_manifest", "delivery", "bao_ranges", "pause", "x-exec-mode", "x-symlink",
+        "x-text-intent",
     ):  # fmt: skip
         # This peer knows it, and `session` refuses it from a peer that does not.
         assert case["capability"] in messages.needs(parse(case["message"]))

@@ -93,6 +93,7 @@ EXPERIMENTS = {
     "x-compress-zstd": ("requires zstd", None),
     "x-relay-list": ("outside review pending", None),
     "x-small-batch": ("field measurements pending", None),
+    "x-text-intent": ("a hint for apps, no switch in the command", None),
     "x-content-reuse": ("draft", "bao_ranges"),
     "x-striped": ("draft", None),
     "x-webrtc": ("draft", None),

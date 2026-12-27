@@ -74,6 +74,14 @@ pub struct Item {
     /// The text of a link, with `x-symlink` (§11.4).
     #[serde(default, rename = "x-target", skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    /// What to do with a text, with `x-text-intent` (§11.10).
+    #[serde(
+        default,
+        rename = "x-text-intent",
+        deserialize_with = "super::text_intent::optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub text_intent: Option<super::TextIntent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +136,14 @@ impl Offer {
             manifest: None,
             page_index: None,
             first_item: None,
+        }
+    }
+
+    /// Without the hints of §11.10 if the other peer does not list them: the
+    /// files are the same.
+    pub(crate) fn keep_hints(&mut self, negotiated: &super::Negotiated) {
+        if !negotiated.has(super::capability::X_TEXT_INTENT) {
+            self.items.iter_mut().for_each(|i| i.text_intent = None);
         }
     }
 
@@ -206,6 +222,7 @@ impl Item {
             && mime.is_none_or(|mime| mime.chars().count() <= 256)
             && self.blake3.as_deref().is_none_or(valid_digest)
             && (self.exec.is_none() || self.kind == ItemKind::File)
+            && (self.text_intent.is_none() || self.kind == ItemKind::File)
             && self.target.is_some() == (self.kind == ItemKind::Symlink)
             && self
                 .target
@@ -213,14 +230,15 @@ impl Item {
                 .is_none_or(|t| (1..=4096).contains(&t.chars().count()))
     }
 
-    /// The experiments of §11.4 that it needs.
+    /// The experiments of §11.4 and §11.10 that it needs.
     pub(crate) fn needs(&self) -> impl Iterator<Item = &'static str> {
         let exec = self
             .exec
             .is_some()
             .then_some(super::capability::X_EXEC_MODE);
         let link = (self.kind == ItemKind::Symlink).then_some(super::capability::X_SYMLINK);
-        exec.into_iter().chain(link)
+        let intent = self.text_intent.map(|_| super::capability::X_TEXT_INTENT);
+        exec.into_iter().chain(link).chain(intent)
     }
 
     /// Whether this peer can take it: a kind it knows, at a path it may write.
@@ -286,6 +304,8 @@ impl From<&Item> for wire::Item {
                 .target
                 .clone()
                 .filter(|_| item.kind == ItemKind::Symlink),
+            // As `exec` (§11.10).
+            text_intent: None,
         }
     }
 }
@@ -311,6 +331,7 @@ impl TryFrom<&wire::Item> for Item {
             blake3: item.blake3.clone(),
             exec: item.exec.then_some(true),
             target: item.link.clone(),
+            text_intent: item.text_intent,
         })
     }
 }

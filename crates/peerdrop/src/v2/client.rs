@@ -81,12 +81,13 @@ impl Session {
         experiments: &[&str],
     ) -> Result<Self, Error> {
         let mut hello = Hello::ours(profile);
-        // Only those of §11.4, §11.5 and §11.7: the others have conversations
+        // Only those of §11.4, §11.5, §11.7 and §11.10: the others have conversations
         // of their own.
         let listed = [
             capability::X_EXEC_MODE,
             capability::X_SYMLINK,
             capability::X_PREVIEW,
+            capability::X_TEXT_INTENT,
         ];
         let turned_on = experiments
             .iter()
@@ -378,6 +379,7 @@ impl Hub {
         let items = items.iter().map(|outgoing| Item::try_from(&outgoing.item));
         let items = items.collect::<Result<Vec<_>, ()>>();
         let mut offer = Offer::new(new_id(), delivery_id, items.map_err(|()| invalid())?);
+        offer.keep_hints(&self.negotiated);
         if let Some(token) = token {
             offer.auth = Some(self.proof(token, Operation::Offer, stream, &offer.transfer_id)?);
         }

@@ -267,6 +267,8 @@ Waft itself is checked this way by `node scripts/peerdrop-app-check.mjs <folder 
 
 [`preview-v2.json`](fixtures/preview-v2.json) is about the experiment of [§11.5](peerdrop-v2.md#115-previews-x-preview). The kit runs its `pictures` as `experiment.preview.*` vectors, and only for a peer whose `describe` lists `x-preview` in `experiments`. For any other peer they are `unsupported`.
 
+[`text-intent-v2.json`](fixtures/text-intent-v2.json) is about the experiment of [§11.10](peerdrop-v2.md#1110-what-to-do-with-a-saved-text-x-text-intent). The kit runs its `texts` as `experiment.text_intent.*` vectors of the kind `text_intent`, and only for a peer whose `describe` lists `x-text-intent` in `experiments`. The input has the `item`, and the saved bytes in `hex`, followed by the letter `x` up to `fill_to` bytes if that is there. An adapter answers with the `action` whose button it would offer, or `null` for none. It never does the action.
+
 [`relay-list-v2.json`](fixtures/relay-list-v2.json) is about the experiment of [§11.8](peerdrop-v2.md#118-volunteer-relays-x-relay-list). The kit runs its `entries`, its `merges` (each in the order given and in reverse) and its `copies` as `experiment.relay_list.*` vectors, of the kinds `relay_entry`, `relay_merge` and `relay_copy`, and only for a peer whose `describe` lists `x-relay-list` in `experiments`. An adapter answers `relay_entry` with `valid` and, for a valid entry, its `key`, `url`, `signed` and `expires`; `relay_merge` with the merged `entries`; `relay_copy` with `refused`, or with the number of valid `entries`. The copies that are long, the differences, the seeds and the messages are for a peer's own tests.
 
 | Step | What happens |

@@ -430,7 +430,8 @@ class Peer:
         # Whether a peer that fetches may see previews of the pictures it is offered (v2 §11.5). An
         # experiment: only a person turns it on.
         self.previews = False
-        # The experiments of §11.4 that a person turned on: "x-exec-mode", "x-symlink". Both
+        # The experiments of §11.4 and §11.10 that a person turned on: "x-exec-mode", "x-symlink",
+        # "x-text-intent". Both
         # sending and receiving; an offer with a token applies only those its token names.
         self.metadata = set()
         # async (request) -> None for a no, or what `Trust.pin` takes: `label`, and as `replace` the

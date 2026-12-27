@@ -333,6 +333,12 @@ def vectors():
         input = {k: v for k, v in case.items() if k in ("hex", "pad_to")}
         wanted = {"kind": "preview", "input": input, "expected": case["expected"]}
         yield Check(f"experiment.preview.{slug(case['name'])}", None, "§11.5", vector=wanted, experiment="x-preview")
+    for case in load("text-intent")["texts"]:
+        input = {k: v for k, v in case.items() if k in ("item", "hex", "fill_to")}
+        wanted = {"kind": "text_intent", "input": input, "expected": {"action": case["action"]}}
+        yield Check(
+            f"experiment.text_intent.{slug(case['name'])}", None, "§11.10", vector=wanted, experiment="x-text-intent"
+        )
     relays = load("relay-list")
 
     def relay(kind, case, input, expected):

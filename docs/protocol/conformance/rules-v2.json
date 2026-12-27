@@ -287,7 +287,7 @@
     {
       "id": "experiment.not_negotiated",
       "section": "§4.3",
-      "rule": "A peer that implements x-exec-mode or x-symlink reads its fields and its item kind as malformed when that capability is not negotiated. Checked only of a peer whose describe lists the experiment: one without it ignores them by the core rules",
+      "rule": "A peer that implements x-exec-mode, x-symlink or x-text-intent reads its fields and its item kind as malformed when that capability is not negotiated. Checked only of a peer whose describe lists the experiment: one without it ignores them by the core rules",
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
       "checks": [
         "experiment.unagreed.*"
@@ -300,6 +300,15 @@
       "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
       "checks": [
         "experiment.preview.*"
+      ]
+    },
+    {
+      "id": "experiment.text_intent",
+      "section": "§11.10",
+      "rule": "With x-text-intent, a saved text gets a button only for a known code, the media type text/plain, a size of 1 to 65,536 bytes that is the size offered, and UTF-8 without a zero byte; a link also only as an https address of at most 2,048 bytes with a plain name and path. Every other file is saved without one. Checked only of a peer whose describe lists the experiment",
+      "levels": {"minimal-sender": "inapplicable", "minimal-receiver": "optional", "full-peer": "optional", "browser-peer": "optional", "agent-cli": "optional"},
+      "checks": [
+        "experiment.text_intent.*"
       ]
     },
     {

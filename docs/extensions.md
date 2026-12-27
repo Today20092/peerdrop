@@ -68,6 +68,7 @@ A stable capability cannot be taken out of version 2. A later version of this do
 | 2026-12-19 | `x-relay-list` | Built, off by default | The signing has no outside review |
 | 2026-12-24 | `x-small-batch` | Built, off by default | [On one PC the disk is most of the time](benchmarks/many.md#decision) |
 | 2026-12-24 | `x-striped`, `x-webrtc` | Drafts, not built | Both need measurements on real networks first |
+| 2026-12-27 | `x-text-intent` | Built, off by default | No app has the buttons yet |
 
 None is promoted and none is retired. Add a row with the pull request that decides.
 
@@ -82,6 +83,7 @@ None is promoted and none is retired. Add a row with the pull request that decid
 | `x-preview` | Built in Rust and Python, off by default ([§11.5](protocol/peerdrop-v2.md#115-previews-x-preview)). A preview is the file itself, so only pictures up to 40 KiB have one | Measurements, an independent second implementation, the command line, and thumbnails of larger pictures |
 | `x-relay-list` | The list of volunteer relays ([§11.8](protocol/peerdrop-v2.md#118-volunteer-relays-x-relay-list)). Rust and Python read, check, merge and write it. `peerdrop relay run --announce` serves it, and a device with `--experimental-volunteer-relays` fetches it and uses relays from it | An outside review of the signing and the merge, a whole transfer between two networks through a relay found in the list (#108), and measurements with more than one relay (#109) |
 | `x-small-batch` | Wire format specified in [§11.9](protocol/peerdrop-v2.md#119-small-file-batching-x-small-batch) with vectors in [`small-batch-v2.json`](protocol/fixtures/small-batch-v2.json), built in Rust and Python with bidirectional cross-peer interop tests, off by default | Many-small-file measurements on real networks (#34) before promotion |
+| `x-text-intent` | A hint for a button beside a saved text: show, copy or open link ([§11.10](protocol/peerdrop-v2.md#1110-what-to-do-with-a-saved-text-x-text-intent)). Built in the Rust library and in Python, off by default, with no switch in the command. A Rust peer gives an app the hint when it receives a push, not when it fetches. The app shows the button | An app with the buttons, tried by people, and an independent second implementation |
 | `x-striped` | Draft RFC: [`extensions/x-striped.md`](protocol/extensions/x-striped.md) (multi-stream striped Mode 3 transfer for unhashed large files) | Schema, bad-input vectors, Rust and Python implementations, and high-BDP WAN measurements (#34) |
 | `x-webrtc` | Draft RFC: [`extensions/x-webrtc.md`](protocol/extensions/x-webrtc.md) (direct WebRTC DataChannel upgrade signaled over `/peerdrop/2`) | Outside review of DTLS-to-Ed25519 binding, schema and vectors, browser + native implementations, and LAN/WAN/NAT measurements (#34; see [browser transport limits](benchmarks/browser-direct.md)) |
 | An app's own, such as `x-myapp-presence` | Its messages ride a persistent session ([§11.7](protocol/peerdrop-v2.md#117-an-apps-own-experiments)). The Rust library lists what `Host::experiments` names and sends with `Persistent::extension` | Nothing: an app's experiment stays its own |

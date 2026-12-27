@@ -48,6 +48,9 @@ pub const X_COMPRESS_ZSTD: &str = "x-compress-zstd";
 /// Small-file batching (§11.9), off unless a person turns it on.
 pub const X_SMALL_BATCH: &str = "x-small-batch";
 
+/// What to do with a saved text (§11.10), off unless a person turns it on.
+pub const X_TEXT_INTENT: &str = "x-text-intent";
+
 /// §11 takes these names even for drafts, fields and messages outside the
 /// session. Keep retired names here too. This list never populates a hello.
 const RESERVED: &[&str] = &[
@@ -58,6 +61,7 @@ const RESERVED: &[&str] = &[
     X_PREVIEW,
     X_COMPRESS_ZSTD,
     X_SMALL_BATCH,
+    X_TEXT_INTENT,
     "x-content-reuse",
     "x-striped",
     "x-webrtc",

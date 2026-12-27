@@ -736,6 +736,16 @@ def test_messages_of_the_preview_experiment():
         assert not extra.is_valid(case["message"]), case["name"]
 
 
+def test_items_of_the_text_intent_experiment():
+    """§11.10 keeps its field apart too."""
+    extra = Draft202012Validator(json.loads((FOLDER / "../schema/x-text-intent.schema.json").read_text("utf-8")))
+    hints = json.loads((FOLDER / "text-intent-v2.json").read_text("utf-8"))
+    for case in hints["malformed_items"]:
+        assert not extra.is_valid(case["item"]), case["name"]
+    for case in hints["well_formed_items"] + hints["texts"]:
+        assert extra.is_valid(case["item"]), case["name"]
+
+
 def test_items_of_the_metadata_experiments():
     """§11.4 keeps its fields apart from the schema of v2.0, which an item passes too."""
     schema = json.loads((FOLDER / "../schema/x-metadata.schema.json").read_text("utf-8"))

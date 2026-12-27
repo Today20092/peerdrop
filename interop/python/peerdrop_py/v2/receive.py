@@ -434,9 +434,9 @@ class Serving:
                 lock.release()
 
     def _metadata(self, take, record) -> list[dict]:
-        """What §11.4 lets through: only what is negotiated, so a person turned it on, and what
+        """What §11.4 and §11.10 let through: only what is negotiated, so a person turned it on, and what
         the token names, if one was proved. A link without that is skipped; a file goes without
-        its execute bit."""
+        its execute bit, and a text without its hint."""
 
         def may(name):
             granted = record is None or name in record.get("experiments", ())
@@ -444,7 +444,8 @@ class Serving:
 
         links, runs = may(capability.X_SYMLINK), may(capability.X_EXEC_MODE)
         take = [i for i in take if links or i["kind"] != "x-symlink"]
-        return [i if runs else {k: v for k, v in i.items() if k != "x-exec"} for i in take]
+        no = {n for n, ok in (("x-exec", runs), ("x-text-intent", may(capability.X_TEXT_INTENT))) if not ok}
+        return [{k: v for k, v in i.items() if k not in no} for i in take]
 
     async def _check_proof(self, message) -> tuple:
         """The id and the record of the token that this `offer` or `fetch` proves (§8.3)."""

@@ -101,6 +101,19 @@ pub(crate) fn answer(kind: &str, v: &Value) -> Option<Value> {
                 Err(reason) => json!({"reason": reason}),
             }
         }
+        // §11.10, the button for a saved text.
+        "text_intent" => {
+            let item = serde_json::from_value::<v2::Item>(v["item"].clone()).ok()?;
+            let mut saved = data_encoding::HEXLOWER
+                .decode(text("hex")?.as_bytes())
+                .ok()?;
+            if let Some(len) = v["fill_to"].as_u64() {
+                saved.resize(usize::try_from(len).ok()?, b'x');
+            }
+            let mut offered = peerdrop::wire::Item::from(&item);
+            offered.text_intent = item.text_intent;
+            json!({"action": offered.text_action(&saved)})
+        }
         // §11.8, the list of volunteer relays.
         "relay_entry" => {
             let entry = serde_json::from_value::<v2::relays::Entry>(v["entry"].clone()).ok();

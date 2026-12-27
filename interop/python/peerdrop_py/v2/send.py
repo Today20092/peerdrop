@@ -15,7 +15,22 @@ from iroh import iroh_ffi as iroh
 from .. import peer as shared
 from .. import rules
 from ..rules import Declined, Lost, Malformed
-from . import answers, bao, batch, capability, frames, hello, manifest, meet, messages, packed, pake, route, token
+from . import (
+    answers,
+    bao,
+    batch,
+    capability,
+    frames,
+    hello,
+    manifest,
+    meet,
+    messages,
+    packed,
+    pake,
+    route,
+    text_intent,
+    token,
+)
 from . import link as links
 from .data import Header
 from .manifest import Gathered, Paged
@@ -36,6 +51,7 @@ async def push(
     about=shared.ABOUT,
     code=None,
     digests=False,
+    intent=None,
 ) -> dict:
     """Sends files and folders, a short text, and a pipe: a name and an open, unbuffered file.
     `peer.pause` and `peer.cancel_items` stop some of them once the receiver accepted.
@@ -51,8 +67,11 @@ async def push(
     One attempt. After a cut, the same `delivery` goes on where the receiver stopped. `resumed`
     holds the bytes of each item that the receiver had already. With `digests`, the receiver can
     also repair what it has of a file, up to `bao.MOST` bytes, group by group (§7.4).
+
+    `intent` is the button that the person chose for `text`: "text", "clipboard" or "url" (§11.10).
+    It goes only with `peer.metadata` and to a peer that lists it, and only if the text fits it.
     """
-    sending = await offering(peer, paths, text, pipe, delivery, digests)
+    sending = await offering(peer, paths, text, pipe, delivery, digests, intent)
     conn = control = others = None
     closing = frames.DONE
 
@@ -88,11 +107,16 @@ async def push(
     return sending.report()
 
 
-async def offering(peer, paths, text, pipe, delivery, digests) -> "Sending":
+async def offering(peer, paths, text, pipe, delivery, digests, intent=None) -> "Sending":
     """A new attempt to send these."""
     left_out = []
     keep = capability.metadata(peer.metadata)
     items, sources = await asyncio.to_thread(gather, paths, text, pipe, keep, left_out)
+    for item in items:
+        if item["id"] == "text" and text is not None:
+            hinted = item | {"mime": "text/plain", "x-text-intent": intent}
+            if text_intent.action(hinted, text.encode()):
+                item |= hinted
     if digests:
         await asyncio.to_thread(add_digests, items, sources)
     offer = {
@@ -298,6 +322,10 @@ class Sending:
 
     async def prepare(self, link_token):
         """Makes the offer fit for `control`. Nothing was sent yet."""
+        # The file is the same without its hint (§11.10).
+        if not self.negotiated.has(capability.X_TEXT_INTENT):
+            for item in self.offer["items"]:
+                item.pop("x-text-intent", None)
         # Never sent to a peer that would read it as malformed (§4.4, §11.4).
         for name in messages.needs(self.offer):
             self.negotiated.require(name)

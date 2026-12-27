@@ -1,4 +1,4 @@
-//! Execute bits and links (§11.4): off unless both people turn them on, and
+//! Execute bits and links (§11.4), and hints for texts (§11.10): off unless both people turn them on, and
 //! a token permits them.
 #![allow(clippy::unwrap_used)]
 
@@ -7,7 +7,8 @@ mod common;
 use common::*;
 use peerdrop::link::Mode;
 use peerdrop::token::{Grant, Token};
-use peerdrop::v2::capability::{X_EXEC_MODE, X_SYMLINK};
+use peerdrop::v2::capability::{X_EXEC_MODE, X_SYMLINK, X_TEXT_INTENT};
+use peerdrop::v2::{TextIntent, from_text_as};
 use peerdrop::wire::{Item, ItemKind};
 use peerdrop::{Error, Outgoing, SendEnd, SendOptions, SendReport};
 
@@ -153,4 +154,35 @@ async fn a_kept_session_applies_only_what_its_host_lists() {
     assert!(!run.exec);
     assert!(offered.items.iter().all(|i| i.kind != ItemKind::Link));
     drop(ours);
+}
+
+/// A hint never stops a text: without the experiment on both sides, or with a
+/// token that does not name it, the same file arrives without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_keeps_its_hint_only_where_both_peers_and_the_token_allow_it() {
+    let receiver = Receiver::start(true).await;
+    let plain = receiver.token(Grant::Push("in".into()), None);
+    let mut granted = Token::new(Grant::Push("in".into()), plain.policy);
+    granted.experiments = vec![X_TEXT_INTENT.into()];
+    receiver.host.state.issue(&granted).unwrap();
+    let url = "https://example.invalid/notes";
+    let ours: &[&str] = &[X_TEXT_INTENT];
+    let there = ours.to_vec();
+    for (experiments, theirs, token, kept) in [
+        (ours, vec![], None, false),
+        (&[], there.clone(), None, false),
+        (ours, there.clone(), None, true),
+        (ours, there.clone(), Some(&plain), false),
+        (ours, there, Some(&granted), true),
+    ] {
+        *receiver.host.metadata.lock().unwrap() = theirs;
+        let items = vec![from_text_as(url, TextIntent::Url)];
+        let report = send(&receiver, token, experiments, items).await.unwrap();
+        assert_eq!(report.items[0].end, SendEnd::Saved);
+        let offered = receiver.host.offers.lock().unwrap().pop().unwrap();
+        let action = offered.items[0].text_action(url.as_bytes());
+        assert_eq!(action, kept.then_some(TextIntent::Url));
+    }
+    let unfit = from_text_as("http://example.invalid", TextIntent::Url);
+    assert_eq!(unfit.item.text_intent, None);
 }

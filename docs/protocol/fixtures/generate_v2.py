@@ -61,6 +61,7 @@ FILES["experiments-v2.json"] = {
         "x-striped",
         "x-symlink",
         "x-target",
+        "x-text-intent",
         "x-webrtc",
     ],
     "retired": [],
@@ -437,6 +438,7 @@ not_negotiated = [
         {**offer, "items": [{"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b.txt"}]},
         "malformed",
     ),
+    ("x-text-intent", {**offer, "items": [{**items[0], "x-text-intent": "text"}]}, "malformed"),
 ]
 
 text = compact(offer)
@@ -2714,6 +2716,87 @@ FILES["small-batch-v2.json"] = {
         )
     ],
 }
+
+
+# --- what to do with a saved text (§11.10) -------------------------------------
+
+NOTE = "Caf\u00e9 \u2615\n".encode()
+SITE = b"https://example.invalid/notes"
+
+
+def note(name, data, intent, action, fill_to=None, **fields):
+    size = max(len(data), fill_to or 0)
+    item = {"id": "1", "kind": "file", "path": "message.txt", "size": size, "mime": "text/plain"}
+    item = {k: v for k, v in (item | {"x-text-intent": intent} | fields).items() if v is not ...}
+    return {
+        "name": name,
+        "item": item,
+        "hex": data.hex(),
+        **({"fill_to": fill_to} if fill_to else {}),
+        "action": action,
+    }
+
+
+HINTED = {"id": "1", "kind": "file", "path": "message.txt", "x-text-intent": "text"}
+FILES["text-intent-v2.json"] = {
+    "about": "The experiment x-text-intent (§11.10), off unless a person turns it on. `texts` are items, the bytes that "
+    "were saved (`hex`, then the letter x up to `fill_to` bytes), and the `action` whose button a receiver may offer, or "
+    "null for none. Nothing happens before a person presses it. `malformed_items` are malformed even with the "
+    "capability negotiated, and `well_formed_items` are not.",
+    "texts": [
+        note("a text", NOTE, "text", "text"),
+        note("a text to copy", NOTE, "clipboard", "clipboard"),
+        note("a link", SITE, "url", "url"),
+        note("a link without a path", b"https://example.invalid", "url", "url"),
+        note("a link with a name of three parts", b"https://a.b2.example/", "url", "url"),
+        note("a link sent as a text", SITE, "text", "text"),
+        note("no hint", SITE, ..., None),
+        note("a hint of null", NOTE, None, None),
+        note("a later hint", NOTE, "later", None),
+        note("no media type", NOTE, "text", None, mime=...),
+        note("another media type", NOTE, "text", None, mime="text/html"),
+        note("no size", NOTE, "text", None, size=...),
+        note("another size", NOTE, "text", None, size=len(NOTE) - 1),
+        note("an empty text", b"", "text", None),
+        note("the longest text", b"", "text", "text", fill_to=65536),
+        note("a text one byte too long", b"", "text", None, fill_to=65537),
+        note("a text with a zero byte", b"a\0b", "clipboard", None),
+        note("a text that is not UTF-8", b"\xc0\x80", "clipboard", None),
+        note("the longest link", SITE, "url", "url", fill_to=2048),
+        note("a link one byte too long", SITE, "url", None, fill_to=2049),
+        note("a link over http", b"http://example.invalid", "url", None),
+        note("a link to a file", b"file:///item", "url", None),
+        note("a link that runs a script", b"javascript:alert(1)", "url", None),
+        note("a link with a user name", b"https://example.invalid@other.invalid", "url", None),
+        note("a link with a port", b"https://example.invalid:8443/", "url", None),
+        note("a link with a query", SITE + b"?a=b", "url", None),
+        note("a link with a fragment", SITE + b"#a", "url", None),
+        note("a link with an escape", SITE + b"/%2e", "url", None),
+        note("a link with a backslash", SITE + b"\\next", "url", None),
+        note("a link with a new line", SITE + b"\n", "url", None),
+        note("a link behind a byte order mark", b"\xef\xbb\xbf" + SITE, "url", None),
+        note("a link with capitals in its name", b"https://Example.invalid", "url", None),
+        note("a link with other letters in its name", "https://ex\u0430mple.invalid".encode(), "url", None),
+        note("a link to an address", b"https://127.0.0.1/", "url", None),
+        note("a link to a name of one part", b"https://localhost/", "url", None),
+        note("a link with an empty part in its name", b"https://a..invalid/", "url", None),
+        note("a link with a name part of 63 letters", b"https://" + b"a" * 63 + b".invalid", "url", "url"),
+        note("a link with a name part of 64 letters", b"https://" + b"a" * 64 + b".invalid", "url", None),
+    ],
+    "malformed_items": [
+        {"name": "a hint on a folder", "item": HINTED | {"kind": "dir"}},
+        {"name": "a hint on a kind of later", "item": HINTED | {"kind": "later"}},
+        {"name": "a hint that is no code", "item": HINTED | {"x-text-intent": "OPEN!"}},
+        {"name": "an empty hint", "item": HINTED | {"x-text-intent": ""}},
+        {"name": "a hint of 65 letters", "item": HINTED | {"x-text-intent": "a" * 65}},
+        {"name": "a hint that is not text", "item": HINTED | {"x-text-intent": ["text"]}},
+    ],
+    "well_formed_items": [
+        {"name": "a hint", "item": HINTED},
+        {"name": "a later hint", "item": HINTED | {"x-text-intent": "later"}},
+        {"name": "a hint of null on a folder, as if left out", "item": HINTED | {"kind": "dir", "x-text-intent": None}},
+    ],
+}  # fmt: skip
 
 
 def text_of(name):

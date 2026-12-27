@@ -1,0 +1,587 @@
+{
+ "about": "The experiment x-text-intent (\u00a711.10), off unless a person turns it on. `texts` are items, the bytes that were saved (`hex`, then the letter x up to `fill_to` bytes), and the `action` whose button a receiver may offer, or null for none. Nothing happens before a person presses it. `malformed_items` are malformed even with the capability negotiated, and `well_formed_items` are not.",
+ "texts": [
+  {
+   "name": "a text",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 10,
+    "mime": "text/plain",
+    "x-text-intent": "text"
+   },
+   "hex": "436166c3a920e298950a",
+   "action": "text"
+  },
+  {
+   "name": "a text to copy",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 10,
+    "mime": "text/plain",
+    "x-text-intent": "clipboard"
+   },
+   "hex": "436166c3a920e298950a",
+   "action": "clipboard"
+  },
+  {
+   "name": "a link",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 29,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f746573",
+   "action": "url"
+  },
+  {
+   "name": "a link without a path",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 23,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c6964",
+   "action": "url"
+  },
+  {
+   "name": "a link with a name of three parts",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 21,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f612e62322e6578616d706c652f",
+   "action": "url"
+  },
+  {
+   "name": "a link sent as a text",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 29,
+    "mime": "text/plain",
+    "x-text-intent": "text"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f746573",
+   "action": "text"
+  },
+  {
+   "name": "no hint",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 29,
+    "mime": "text/plain"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f746573",
+   "action": null
+  },
+  {
+   "name": "a hint of null",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 10,
+    "mime": "text/plain",
+    "x-text-intent": null
+   },
+   "hex": "436166c3a920e298950a",
+   "action": null
+  },
+  {
+   "name": "a later hint",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 10,
+    "mime": "text/plain",
+    "x-text-intent": "later"
+   },
+   "hex": "436166c3a920e298950a",
+   "action": null
+  },
+  {
+   "name": "no media type",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 10,
+    "x-text-intent": "text"
+   },
+   "hex": "436166c3a920e298950a",
+   "action": null
+  },
+  {
+   "name": "another media type",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 10,
+    "mime": "text/html",
+    "x-text-intent": "text"
+   },
+   "hex": "436166c3a920e298950a",
+   "action": null
+  },
+  {
+   "name": "no size",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "mime": "text/plain",
+    "x-text-intent": "text"
+   },
+   "hex": "436166c3a920e298950a",
+   "action": null
+  },
+  {
+   "name": "another size",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 9,
+    "mime": "text/plain",
+    "x-text-intent": "text"
+   },
+   "hex": "436166c3a920e298950a",
+   "action": null
+  },
+  {
+   "name": "an empty text",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 0,
+    "mime": "text/plain",
+    "x-text-intent": "text"
+   },
+   "hex": "",
+   "action": null
+  },
+  {
+   "name": "the longest text",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 65536,
+    "mime": "text/plain",
+    "x-text-intent": "text"
+   },
+   "hex": "",
+   "fill_to": 65536,
+   "action": "text"
+  },
+  {
+   "name": "a text one byte too long",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 65537,
+    "mime": "text/plain",
+    "x-text-intent": "text"
+   },
+   "hex": "",
+   "fill_to": 65537,
+   "action": null
+  },
+  {
+   "name": "a text with a zero byte",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 3,
+    "mime": "text/plain",
+    "x-text-intent": "clipboard"
+   },
+   "hex": "610062",
+   "action": null
+  },
+  {
+   "name": "a text that is not UTF-8",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 2,
+    "mime": "text/plain",
+    "x-text-intent": "clipboard"
+   },
+   "hex": "c080",
+   "action": null
+  },
+  {
+   "name": "the longest link",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 2048,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f746573",
+   "fill_to": 2048,
+   "action": "url"
+  },
+  {
+   "name": "a link one byte too long",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 2049,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f746573",
+   "fill_to": 2049,
+   "action": null
+  },
+  {
+   "name": "a link over http",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 22,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "687474703a2f2f6578616d706c652e696e76616c6964",
+   "action": null
+  },
+  {
+   "name": "a link to a file",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 12,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "66696c653a2f2f2f6974656d",
+   "action": null
+  },
+  {
+   "name": "a link that runs a script",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 19,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "6a6176617363726970743a616c657274283129",
+   "action": null
+  },
+  {
+   "name": "a link with a user name",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 37,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c6964406f746865722e696e76616c6964",
+   "action": null
+  },
+  {
+   "name": "a link with a port",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 29,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69643a383434332f",
+   "action": null
+  },
+  {
+   "name": "a link with a query",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 33,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f7465733f613d62",
+   "action": null
+  },
+  {
+   "name": "a link with a fragment",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 31,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f7465732361",
+   "action": null
+  },
+  {
+   "name": "a link with an escape",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 33,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f7465732f253265",
+   "action": null
+  },
+  {
+   "name": "a link with a backslash",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 34,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f7465735c6e657874",
+   "action": null
+  },
+  {
+   "name": "a link with a new line",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 30,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578616d706c652e696e76616c69642f6e6f7465730a",
+   "action": null
+  },
+  {
+   "name": "a link behind a byte order mark",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 32,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "efbbbf68747470733a2f2f6578616d706c652e696e76616c69642f6e6f746573",
+   "action": null
+  },
+  {
+   "name": "a link with capitals in its name",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 23,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f4578616d706c652e696e76616c6964",
+   "action": null
+  },
+  {
+   "name": "a link with other letters in its name",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 24,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6578d0b06d706c652e696e76616c6964",
+   "action": null
+  },
+  {
+   "name": "a link to an address",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 18,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f3132372e302e302e312f",
+   "action": null
+  },
+  {
+   "name": "a link to a name of one part",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 18,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6c6f63616c686f73742f",
+   "action": null
+  },
+  {
+   "name": "a link with an empty part in its name",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 19,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f612e2e696e76616c69642f",
+   "action": null
+  },
+  {
+   "name": "a link with a name part of 63 letters",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 79,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f6161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161612e696e76616c6964",
+   "action": "url"
+  },
+  {
+   "name": "a link with a name part of 64 letters",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "size": 80,
+    "mime": "text/plain",
+    "x-text-intent": "url"
+   },
+   "hex": "68747470733a2f2f616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161612e696e76616c6964",
+   "action": null
+  }
+ ],
+ "malformed_items": [
+  {
+   "name": "a hint on a folder",
+   "item": {
+    "id": "1",
+    "kind": "dir",
+    "path": "message.txt",
+    "x-text-intent": "text"
+   }
+  },
+  {
+   "name": "a hint on a kind of later",
+   "item": {
+    "id": "1",
+    "kind": "later",
+    "path": "message.txt",
+    "x-text-intent": "text"
+   }
+  },
+  {
+   "name": "a hint that is no code",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "x-text-intent": "OPEN!"
+   }
+  },
+  {
+   "name": "an empty hint",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "x-text-intent": ""
+   }
+  },
+  {
+   "name": "a hint of 65 letters",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "x-text-intent": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   }
+  },
+  {
+   "name": "a hint that is not text",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "x-text-intent": [
+     "text"
+    ]
+   }
+  }
+ ],
+ "well_formed_items": [
+  {
+   "name": "a hint",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "x-text-intent": "text"
+   }
+  },
+  {
+   "name": "a later hint",
+   "item": {
+    "id": "1",
+    "kind": "file",
+    "path": "message.txt",
+    "x-text-intent": "later"
+   }
+  },
+  {
+   "name": "a hint of null on a folder, as if left out",
+   "item": {
+    "id": "1",
+    "kind": "dir",
+    "path": "message.txt",
+    "x-text-intent": null
+   }
+  }
+ ]
+}

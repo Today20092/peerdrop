@@ -23,6 +23,7 @@
   "x-striped",
   "x-symlink",
   "x-target",
+  "x-text-intent",
   "x-webrtc"
  ],
  "retired": [],
