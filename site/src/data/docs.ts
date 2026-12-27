@@ -159,6 +159,14 @@ export const docSources: DocSource[] = [
       "Draft design for a hint that finds changed parts in one round trip. Not built.",
   },
   {
+    slug: "lan-bindings",
+    source: "docs/protocol/extensions/lan-bindings.md",
+    group: "Specification",
+    label: "Design: local connections without iroh",
+    description:
+      "Draft design for TLS over TCP on the local network. An experiment, built in Python.",
+  },
+  {
     slug: "agent-skill",
     source: "crates/peerdrop-cli/skill/SKILL.md",
     group: "Agents",

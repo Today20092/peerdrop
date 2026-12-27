@@ -1,0 +1,107 @@
+# Local connections without iroh: `lan-tcp`
+
+- **Status:** Draft, an experiment. Off unless a program turns it on. Not part of PeerDrop v2.0.
+- **Issue:** [#165](https://github.com/Today20092/peerdrop/issues/165). The [study](direct-lan-study.md) has the reasons and the libraries.
+- **Built in:** the Python peer. Nobody outside the project has reviewed it.
+
+An iroh endpoint stays the [common binding](../conformance/profiles.md) that every full peer needs. This page describes a second way to connect for devices on one local network where iroh does not fit: TLS 1.3 over TCP. It replaces only what [§2.1](../peerdrop-v2.md#21-what-a-transport-must-give) asks of a transport. Everything above it, from `hello` to receipts, stays byte for byte the same.
+
+MUST, MUST NOT and SHOULD have the meaning of RFC 2119.
+
+## 1. Who is on the other side
+
+1. Both peers use TLS 1.3. An older version MUST be refused. There is no 0-RTT and no session resumption, so each connection proves both keys again.
+2. Both peers show an X.509 certificate for their Ed25519 key: the key of their `peer_id`. A server MUST refuse a client that shows none, and either MUST refuse a key of another kind.
+3. The certificate signs itself. Names, dates, extensions and the issuer MUST NOT decide anything. The `peer_id` is the 32 bytes of the public key, and the TLS handshake proves that the peer holds its private half. An implementation that replaces its library's certificate check MUST keep the check of that handshake signature.
+4. The dialler MUST compare this `peer_id` with the one it wanted, before it sends anything. Another one ends the attempt.
+5. ALPN is `/peerdrop/2`. A peer that does not select it is refused. There is no version 1 here.
+
+The accepting peer learns the dialler's `peer_id` the same way, and treats it as it would over iroh. A connection grants nothing by itself.
+
+## 2. Local only
+
+A peer MUST NOT dial an address, or answer a peer at an address, outside the local network of [§9.1](../peerdrop-v2.md#91-who-may-offer). It asks no lookup service and uses no relay. The address of a TCP connection never changes, so the route stays what it was when it began. For another address, make another connection.
+
+A peer listens on a chosen address of a local network, or on all of them if it refuses the others as above.
+
+## 3. Streams over one channel
+
+After the handshake both sides send **frames** at once. A frame is a header of 7 bytes and a body. Numbers are big-endian.
+
+| Bytes | Field |
+| --- | --- |
+| 1 | Kind |
+| 4 | Stream number |
+| 2 | Length of the body |
+
+| Kind | Name | Body | What it says |
+| --- | --- | --- | --- |
+| 0 | `DATA` | 1 to 16,384 bytes | The next bytes of the stream |
+| 1 | `FIN` | None | Its sender finished the stream |
+| 2 | `RESET` | A code of 4 bytes | Its sender cut the stream off |
+| 3 | `STOP` | A code of 4 bytes | The receiver wants no more of it |
+| 4 | `CREDIT` | A count of 4 bytes | The other side may send this many bytes more on this stream, or on all together for stream `0xFFFFFFFF` |
+| 5 | `STREAMS` | A count of 4 bytes | The other side may open this many streams, counted from the first. The stream number is 0 for control streams and 2 for data streams |
+| 6 | `CLOSE` | A code of 4 bytes | The connection ends. The stream number is 0 |
+| 7 | `PING` | None | Nothing: the sender is still there. The stream number is 0 |
+
+**Numbers.** Streams have the ids that QUIC gives them. The dialler's control streams are 0, 4, 8 and so on, the acceptor's 1, 5, 9. The dialler's data streams are 2, 6, 10, the acceptor's 3, 7, 11. This keeps the stream numbers of §2.1, and so the proofs of [§8.3](../peerdrop-v2.md#83-proofs). A stream opens with the first frame that names it, and that opens those of its kind with a lower number too.
+
+**Ends.** Each direction of a control stream ends by itself. `FIN` and `RESET` are the last frame of a direction. After a `RESET` the receiver drops what it did not read yet. A `STOP` is answered with a `RESET` with the same code, unless that direction is already over. Then `STOP` and `CREDIT` count for nothing. `DATA` that still arrives after a `STOP` is dropped, and it counts for the room below.
+
+**Room.** At first each side may have 1,048,576 bytes on their way on each stream, and 16,777,216 on all together. Only bodies of `DATA` count. The receiver gives room back with `CREDIT` once the bytes left its buffer, also those it dropped. Each side may open 32 streams of each kind at first. `STREAMS` raises that and never lowers it. A receiver SHOULD give room back in large steps, such as half a window.
+
+**Turns.** A sender takes one `DATA` frame from each stream that is ready and has room, in turn, and sends all other frames first. A stalled file then never holds back a cancel.
+
+**Quiet.** A peer that sent nothing for 10 seconds sends a `PING`. A peer that heard nothing for 30 seconds gives up the connection.
+
+**The end.** `CLOSE` is the last frame, with the code that §2 gives a connection. Then the sender ends TLS and TCP. A TCP connection that ends without it was lost. A peer that waits longer than 5 seconds to send its `CLOSE` drops the connection.
+
+## 4. What to refuse
+
+Each of these ends the connection with `CLOSE` and code 1:
+
+- an unknown kind, or a body whose length does not fit its kind. The header is enough to refuse it, before the body arrives
+- `CLOSE` or `PING` with a stream number other than 0, or `STREAMS` with one other than 0 or 2
+- `DATA`, `FIN` or `RESET` on a direction that is over
+- a stream beyond the last `STREAMS`, or one of the receiver's own that it did not open
+- `DATA`, `FIN` or `RESET` from the side that only receives on a data stream, or `STOP` or `CREDIT` from the side that sends on it
+- more bytes on a stream, or on all together, than there was room for
+- a peer that causes answers and does not read them. Bound the answers that wait: this implementation keeps 1,024
+
+A peer keeps a finished stream only as part of a count, so its memory does not grow with their number. It has a limit of its own on connections whose handshake is not over, and on how long that takes. The Python peer waits 20 seconds.
+
+[`bindings-draft.json`](../fixtures/bindings-draft.json) holds a certificate, frames to accept with what they leave, and all of the above to refuse, from a [script](../fixtures/generate_bindings.py) that shares no code with an implementation.
+
+## 5. Where a peer listens
+
+A link names it with `x-lan-tcp=`, once for each address, written like [`a=`](../peerdrop-v2.md#101-links). A reader without this binding passes over it. The address of a `lan-tcp` listener MUST NOT go into `a=`, which means an iroh endpoint. A link that only has these hints is for peers with this binding. They do not go into the short link for a QR code.
+
+There is no announcement on the local network yet.
+
+## 6. Try it
+
+Two devices on one network, from `interop/python`:
+
+```sh
+uv run python lan.py receive --address 192.168.1.20 --link-file link --into inbox
+# take the file `link` to the other device: whoever reads it can send
+uv run python lan.py send --link-file link photo.jpg
+```
+
+If the sender waits 30 seconds and fails, a firewall on the receiving device often drops the connection. Allow the port that you give with `--port`.
+
+**Tried on 2026-12-27.** Windows 11 sent 200 MB and a folder of five files to Ubuntu under WSL 2 on the same PC, over their virtual network, in 2.7 seconds. The hashes on both sides are the same. The other way, Windows did not answer the connection, and its firewall settings stayed as they were. Two real devices are not tried yet.
+
+The tests run every version 2 scenario of the [kit](../conformance.md) over this binding, with iroh's endpoint forbidden, and then the attacks of section 4:
+
+```sh
+uv run --frozen --project interop/python pytest -q interop/python/tests/test_bindings.py interop/python/tests/test_binding_attacks.py
+```
+
+## 7. For a reviewer
+
+- One Ed25519 key signs TLS handshakes here and in iroh. Both are TLS 1.3 `CertificateVerify` over their own transcript. Is there a way to use one in the other?
+- One lost packet holds back every stream, as TCP keeps the order. QUIC does not have this.
+- Anybody on the network sees the certificates' sizes and times, not the certificates. A dialler shows its key to whoever answers at the address, before it knows who that is. iroh does the same.
+- What still has to happen: a second implementation, two real devices, measurements next to iroh, and this review.
