@@ -63,6 +63,9 @@ peerdrop token create --into ./inbox --expires 24h --link-file inbox.secret
 peerdrop send ./report.pdf ./photos --to inbox.secret
 ```
 
+Use a receiver link for `send`. If given a v2 share link, `send` stops with
+`link_damaged` before opening the source. A share link is for `fetch`.
+
 It is done when `state` is `arrived`: the receiver has checked and saved every file.
 
 ```json

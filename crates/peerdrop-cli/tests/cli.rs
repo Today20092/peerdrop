@@ -232,6 +232,15 @@ fn files_go_both_ways_between_two_programs() {
 }
 
 #[test]
+fn a_v2_share_link_cannot_start_a_send() {
+    let sender = Machine::new();
+    let link = format!("peerdrop://v2/{}?m=pull", "a".repeat(64));
+    let (code, reply) = sender.run(&["send", "absent", "--local", "--to", &link]);
+    assert_eq!((code, &reply["reason"]), (2, &"link_damaged".into()));
+    assert!(reply.get("id").is_none());
+}
+
+#[test]
 fn links_are_of_version_2_unless_the_other_side_needs_1() {
     let (a, b) = (Machine::new(), Machine::new());
     let mut serve = a.serve_on(&["--local", "--inbox", "open"]);
