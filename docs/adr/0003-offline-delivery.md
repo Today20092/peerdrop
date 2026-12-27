@@ -1,8 +1,11 @@
-# Defer third-party storage for offline delivery
+# Try holding on a chosen device and defer third-party storage
 
-**Proposed, awaiting the maintainer's decision for [#184](https://github.com/Today20092/peerdrop/issues/184).**
-Two peers sometimes cannot be online together. Keep [direct retry and sender-hosted fetch](../protocol/offline-delivery-baseline.md)
-as the default options and defer storing a delivery elsewhere. A storage service would need
+**Accepted for a design experiment on 2026-12-27** ([maintainer decision on #184](https://github.com/Today20092/peerdrop/issues/184#issuecomment-8127668032)).
+Keep [direct retry and sender-hosted fetch](../protocol/offline-delivery-baseline.md)
+as the defaults. When the endpoints never overlap, explore [temporary holding on a
+user-chosen peer](../protocol/extensions/x-peerdrop-hold.md), off by default.
+The holder must overlap with each endpoint in turn. Defer third-party and cloud storage.
+A storage service would need
 separate approval from both parties, an operator and new evidence of delivery that an upload
 alone cannot supply. Nothing here adds a service, account, capability or v2 release gate.
 
@@ -12,11 +15,13 @@ alone cannot supply. Nothing here adds a service, account, capability or v2 rele
 | --- | --- | --- |
 | Retry directly | Both peers can reconnect later | Sender retains the original bytes and job state. A changed source, expired permission or lost receipt can require a decision. |
 | Let the recipient fetch from the sender | The sender can host, including on an existing owner-operated device | Host supplies disk, power, uptime and bandwidth. It must still be reachable when the recipient asks. Preserve the intended version separately. |
+| Hand off to a chosen peer | The phone can reach the desktop today and the desktop can reach the recipient tomorrow | The desktop owner supplies space, power and a second transfer. A lost desktop can lose the only available copy. |
 | Temporary storage on a separate self-hosted system | The parties never overlap but agree on a trusted operator | Operator owns patching, capacity, egress, backups, deletion and incident response. Losing that host can lose availability or its records. |
 | A provider explicitly chosen by both | The parties need a time-limited pickup window and accept that provider | They also accept provider visibility, service outages, cost, abuse response, retention and jurisdiction. Neither party can force erasure of copies already made. |
 
-**Why defer.** We have evidence for the first two choices. We lack a measured need for the
-other two, an accountable operator and independent review. A payload relay forwards live
+**Why defer providers.** A user-operated peer addresses the gap without adding a service.
+We lack a measured need for a provider, an accountable operator and independent review.
+A payload relay forwards live
 traffic. A meeting service introduces endpoints. Neither has permission to keep a file.
 Neither a failed direct attempt nor a previous provider choice can opt someone into storage.
 
@@ -109,7 +114,7 @@ owns reservations and the [commit boundary](../bindings/storage.md).
 [Consent #181](https://github.com/Today20092/peerdrop/issues/181) owns local permission.
 A future provider must meet all three. Today's delivery query does not query a provider.
 
-## Evidence needed to reopen
+## Evidence needed before a provider trial
 
 The following tests exercise present-day peers only. All 5 negotiation and 13 storage
 and recovery cases passed on 2026-12-26, including missing space and read-only reconciliation.
