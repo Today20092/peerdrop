@@ -1,4 +1,10 @@
-"""One private stdio job for peerdrop-app/1."""
+"""Run one peerdrop-app/1 job over standard input and output.
+
+    uv run python sidecar.py
+
+Set PEERDROP_CLI to the local command. Send {"op":"hello","v":1} on its own line
+to list available jobs. For a complete example, run uv run python sidecar_host.py accept.
+"""
 
 import asyncio
 import json
@@ -177,6 +183,9 @@ async def run(program):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        sys.exit(0)
     root = Path(__file__).resolve().parents[2]
     default = (
         Path(os.getenv("CARGO_TARGET_DIR", root / "target"))

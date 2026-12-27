@@ -13,13 +13,12 @@ import tempfile
 from importlib.metadata import version
 from pathlib import Path
 
-import peerdrop_py
-from iroh import iroh_ffi as iroh
-from peerdrop_py.peer import Peer, Store
-from peerdrop_py.v2 import frames, link
-
 
 async def exchange(command, home):
+    from iroh import iroh_ffi as iroh
+    from peerdrop_py.peer import Peer, Store
+    from peerdrop_py.v2 import frames, link
+
     iroh.uniffi_set_default_event_loop(asyncio.get_running_loop())  # ty: ignore[invalid-argument-type]
     options = iroh.EndpointOptions(
         preset=iroh.preset_minimal(),
@@ -94,6 +93,14 @@ async def exchange(command, home):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] in (["-h"], ["--help"]):
+        print(__doc__)
+        sys.exit(0)
+    if len(sys.argv) == 1:
+        sys.exit(__doc__)
+
+    import peerdrop_py
+
     if not Path(peerdrop_py.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()):
         sys.exit("the peer did not come from this installation")
     with tempfile.TemporaryDirectory() as room:

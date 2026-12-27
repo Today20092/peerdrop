@@ -6,6 +6,7 @@
 import importlib.util
 import json
 import shutil
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -18,6 +19,13 @@ spec = importlib.util.spec_from_file_location("sdk_package", ROOT / "scripts" / 
 assert spec and spec.loader
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
+
+
+def test_example_explains_how_to_run_before_installing_the_wheel(tmp_path):
+    example = ROOT / "interop/python/examples/packed_pair.py"
+    out = subprocess.check_output([sys.executable, "-I", "-S", example, "--help"], cwd=tmp_path, timeout=10)
+    assert b"python -I packed_pair.py PATH_TO_SWAP" in out
+    assert not list(tmp_path.iterdir())
 
 
 @pytest.mark.parametrize("case", ["existing", "missing-bun"])
