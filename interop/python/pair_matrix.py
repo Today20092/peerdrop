@@ -286,7 +286,10 @@ def context_valid(report):
         fields |= {"tested", "outside_focus"}
     if report.keys() - fields:
         return False
-    if version not in (1, 2) or not (CONTEXT | {"version": version}).items() <= report.items():
+    label = report.get("kit")
+    if not isinstance(label, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", label):
+        return False
+    if version not in (1, 2) or not (CONTEXT | {"version": version, "kit": label}).items() <= report.items():
         return False
     if version == 2:
         try:
@@ -294,7 +297,8 @@ def context_valid(report):
                 return False
         except (TypeError, KeyError, ValueError):
             return False
-        if report.get("outside_focus") != COVERAGE:
+        outside = report.get("outside_focus")
+        if not isinstance(outside, dict) or not outside or not outside.items() <= COVERAGE.items():
             return False
     digest = report.get("contract_blake3")
     if not isinstance(digest, str) or not re.fullmatch("[a-f0-9]{64}", digest):
@@ -362,9 +366,13 @@ def complete(report, expected):
     )
 
 
+def current_scope(report):
+    return report["kit"] == kit.VERSION and (report["version"] == 1 or report["outside_focus"] == COVERAGE)
+
+
 def passed(report, expected):
     """A legacy pass covers only its two file transfers."""
-    return complete(report, expected) and report.get("verdict") == "pass"
+    return complete(report, expected) and report.get("verdict") == "pass" and current_scope(report)
 
 
 def compare(base, candidate, explanations=None):
@@ -373,6 +381,8 @@ def compare(base, candidate, explanations=None):
     comparable = bool(
         before
         and after
+        and current_scope(base)
+        and current_scope(candidate)
         and base["os"] == candidate["os"]
         and base["contract_blake3"] == candidate["contract_blake3"] == current
     )
@@ -437,14 +447,18 @@ def build_ids(program, revision):
         while part := stream.read(1024 * 1024):
             binary.update(part)
     source = blake3()
-    for path in sorted((HERE / "peerdrop_py").rglob("*.py")):
+    package = HERE / "peerdrop_py"
+    for path in sorted([*package.rglob("*.py"), *package.rglob("*.txt"), HERE / "pyproject.toml", HERE / "uv.lock"]):
         source.update(path.relative_to(HERE).as_posix().encode())
         source.update(blake3(path.read_bytes()).digest())
     commit = ""
     with suppress(FileNotFoundError):
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True)
-        if not head.returncode:
-            commit = head.stdout.strip()
+        inputs = ["peerdrop_py", "pyproject.toml", "uv.lock"]
+        status = subprocess.run(["git", "status", "--porcelain", "--", *inputs], cwd=HERE, capture_output=True)
+        if not status.returncode and not status.stdout:
+            head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=HERE, capture_output=True, text=True)
+            if not head.returncode:
+                commit = head.stdout.strip()
     return {
         "python": {
             "version": version,

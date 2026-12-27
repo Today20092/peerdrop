@@ -25,6 +25,23 @@ def result(tmp_path, monkeypatch):
     return asyncio.run(matrix.run(Path(__file__)))
 
 
+def test_uncommitted_python_changes_are_not_credited_to_head(tmp_path, monkeypatch):
+    source = tmp_path / "peerdrop_py"
+    source.mkdir()
+    (source / "peer.py").write_text("changed")
+    (tmp_path / "uv.lock").write_text("")
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.1.0"')
+    monkeypatch.setattr(matrix, "HERE", tmp_path)
+    monkeypatch.setattr(matrix, "rust_version", lambda _: None)
+
+    def git(args, **kwargs):
+        return SimpleNamespace(returncode=0, stdout=" M peerdrop_py/peer.py" if "status" in args else "a" * 40)
+
+    monkeypatch.setattr(matrix.subprocess, "run", git)
+    build = matrix.build_ids(Path(__file__), None)["python"]
+    assert build["revision"] is None and build["blake3"]
+
+
 def test_pair_evidence_is_distinct_from_a_role_pass(result):
     digest = result["contract_blake3"]
     assert matrix.passed(result, digest)

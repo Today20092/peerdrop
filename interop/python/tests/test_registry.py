@@ -199,6 +199,27 @@ def pair():
     return report
 
 
+def test_older_pair_scope_keeps_the_build_in_history(pair):
+    older = pair | {"kit": "0.9.0"}
+    subset = pair | {"outside_focus": {"browser-durable": "untested"}}
+    for past in (older, subset):
+        entry = registry.pair_entry(past, kit.contract(), None, TODAY)
+        assert entry["assessment"] == "historical"
+        assert entry["builds"] == pair["builds"]
+        assert not pair_matrix.passed(past, kit.contract())
+        assert not pair_matrix.compare(past, pair)["comparable"]
+    unknown = pair | {"outside_focus": {"personal": "not for release"}}
+    assert "personal" not in json.dumps(registry.pair_entry(unknown, kit.contract(), None, TODAY))
+
+
+def test_results_from_tomorrow_cannot_earn_a_badge(current, pair):
+    current["environment"]["started"] = "2026-12-27T00:00:00Z"
+    pair["tested"] = "2026-12-27"
+    role = registry.entry("peerdrop-py", current, kit.contract(), review(current), TODAY)
+    assert role["assessment"] == "unknown"
+    assert registry.pair_entry(pair, kit.contract(), None, TODAY)["assessment"] == "unknown"
+
+
 def test_pair_review_requires_exact_current_observations_and_both_builds(pair, tmp_path):
     path = tmp_path / "private-example.json"
 

@@ -4,7 +4,7 @@ import argparse
 import json
 import re
 from collections import Counter
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import kit
@@ -114,6 +114,8 @@ def entry(name, report, current, review, today):
         tested = datetime.strptime(report["environment"]["started"], "%Y-%m-%dT%H:%M:%SZ").date()
     except ValueError:
         return unknown
+    if tested > today:
+        return unknown
     system = report["environment"]["system"]
     experiments = peer.get("experiments", [])
     if not isinstance(experiments, list) or not all(isinstance(e, str) for e in experiments):
@@ -151,6 +153,8 @@ def pair_entry(report, current, review, today, source=None):
     row = {"name": "peerdrop-cli + peerdrop-py", "report": source, "assessment": "unknown"}
     if not pair_matrix.context_valid(report) or report.get("verdict") not in ("pass", "partial", "fail"):
         return row
+    if report["version"] == 2 and date.fromisoformat(report["tested"]) > today:
+        return row
     observed = pair_matrix.observations(report)
     jobs = pair_matrix.DIRECTIONS if report["version"] == 1 else pair_matrix.JOBS
     decision = review_status(report, review, today)
@@ -160,9 +164,9 @@ def pair_entry(report, current, review, today, source=None):
         status = "failed"
     elif report["verdict"] == "partial":
         status = "partial"
-    elif not pair_matrix.passed(report, report["contract_blake3"]):
+    elif not pair_matrix.complete(report, report["contract_blake3"]):
         status = "incomplete"
-    elif report["version"] == 1 or report["contract_blake3"] != current:
+    elif report["version"] == 1 or report["contract_blake3"] != current or not pair_matrix.current_scope(report):
         status = "historical"
     elif (
         decision == "independent"
@@ -202,7 +206,7 @@ def read(path):
 
 
 def directory(folder=OUT, *, pairs=(), reviews=None, today=None, search=""):
-    current, today = kit.contract(), today or date.today()
+    current, today = kit.contract(), today or datetime.now(UTC).date()
 
     def review(report):
         return reviews.get(fingerprint(report)) if reviews else None

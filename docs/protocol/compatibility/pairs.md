@@ -13,7 +13,8 @@ uv run --frozen --project interop/python pytest -q interop/python/tests/test_pai
 Set `PEERDROP_CLI` for pytest when the executable is outside the default target directory.
 Without a build, pytest skips the live cases. Pass the Rust revision only when you know
 the binary came from that commit. The BLAKE3 digest identifies the executable even if the
-revision or version is unknown. Python's digest covers the peer sources in this checkout.
+revision or version is unknown. The Python digest covers the peer sources, word list,
+project metadata and lockfile. A local edit to these inputs leaves its revision unknown.
 The report records the UTC date, build identities, OS, binding, network, storage, protocol,
 [profile](../conformance/profiles.md), kit and contract once for all its cells.
 
@@ -29,7 +30,7 @@ The report records the UTC date, build identities, OS, binding, network, storage
 Each cell records negotiated capabilities. Negotiating a feature alone cannot demonstrate
 its behavior. The Rust `agent-cli` and Python `full-peer` roles here describe the participants.
 [Role reports](README.md) have their own verdicts. The [Windows sample](pairs/2026-12-26-windows.json)
-passed all six jobs. Its Rust revision is unknown. Matrix 1 covered just the first two jobs.
+passed all six jobs. Matrix 1 covered just the first two jobs.
 
 A complete pass exits 0. A failure or a single-cell run exits 1. Run the cell's `rerun`
 command with the matching binary at the documented path. For example, this control loses a
