@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Share folders with more than 10,000 files",
+      "detail": "Sharing a very large folder failed when another device fetched it. Now all of its files arrive.",
+      "href": "/docs/commands"
+    }
+  ]
+}
