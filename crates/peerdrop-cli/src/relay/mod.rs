@@ -478,6 +478,7 @@ impl Running {
             bucket: Bucket::new(start.limits.total_rate),
             inner: inner.local_addr()?,
             open: AtomicU64::new(0),
+            places: Arc::default(),
         });
         let limits = start.limits;
         let claims = Box::new(move || Limits {

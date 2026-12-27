@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "A relay keeps room for everyone",
+      "detail": "A relay you run now closes connections that say nothing, and one device can no longer take all of its places.",
+      "href": "/docs/commands"
+    }
+  ]
+}

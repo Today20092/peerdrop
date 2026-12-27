@@ -394,6 +394,19 @@ pub(crate) fn came_from(ip: Option<IpAddr>) -> Option<IpAddr> {
     })
 }
 
+/// Where a connection comes from: the address, or for a relayed one the key.
+pub(crate) type Origin = (Option<IpAddr>, Option<EndpointId>);
+
+/// The origin of a handshake. A relay says whose key sent it. That key proves
+/// nothing yet, but one that tries again and again pushes out its own.
+pub(crate) fn origin(from: &iroh::endpoint::IncomingAddr) -> Origin {
+    match from {
+        iroh::endpoint::IncomingAddr::Ip(addr) => (came_from(Some(addr.ip())), None),
+        iroh::endpoint::IncomingAddr::Relay { endpoint_id, .. } => (None, Some(*endpoint_id)),
+        _ => (None, None),
+    }
+}
+
 /// How many connections may be in their handshake at once.
 pub(crate) const HANDSHAKES: usize = 64;
 
@@ -401,22 +414,17 @@ pub(crate) const HANDSHAKES: usize = 64;
 /// proved a key yet, so no peer is known here: when there are too many, one
 /// of the busiest source makes room. An honest one ends within a few round
 /// trips, and nobody is turned away.
-pub(crate) struct Handshakes<K>(Mutex<Vec<(K, oneshot::Sender<()>)>>);
+#[derive(Default)]
+pub(crate) struct Handshakes(Mutex<Vec<(Origin, oneshot::Sender<()>)>>);
 
-impl<K> Default for Handshakes<K> {
-    fn default() -> Self {
-        Self(Mutex::default())
-    }
-}
-
-impl<K: PartialEq + Clone> Handshakes<K> {
+impl Handshakes {
     /// The handshake has to drop the receiver when it is over, and to end when
     /// that resolves.
-    pub(crate) fn begin(&self, from: K) -> oneshot::Receiver<()> {
+    pub(crate) fn begin(&self, from: Origin) -> oneshot::Receiver<()> {
         let mut running = lock(&self.0);
         running.retain(|(_, push_out)| !push_out.is_closed());
         if running.len() >= HANDSHAKES {
-            let all: Vec<_> = running.iter().map(|(from, _)| from.clone()).collect();
+            let all: Vec<_> = running.iter().map(|(from, _)| *from).collect();
             if let Some(at) = surplus(&all) {
                 running.remove(at);
             }
@@ -429,9 +437,16 @@ impl<K: PartialEq + Clone> Handshakes<K> {
 
 /// Who leaves when there are too many, of `all` in the order they came: the
 /// first of those who share an address with the most others. So a flood from
-/// one device pushes out its own.
-pub(crate) fn surplus<T: PartialEq>(all: &[T]) -> Option<usize> {
-    let alike = |from: &T| all.iter().filter(|other| *other == from).count();
+/// one device pushes out its own. All relayed ones share the address `None`, so
+/// they never push out a direct one, and of them the busiest key goes first.
+pub(crate) fn surplus(all: &[Origin]) -> Option<usize> {
+    let alike = |from: &Origin| {
+        let there = all.iter().filter(|other| other.0 == from.0);
+        (
+            there.count(),
+            all.iter().filter(|other| *other == from).count(),
+        )
+    };
     let most = all.iter().map(alike).max()?;
     all.iter().position(|from| alike(from) == most)
 }
@@ -444,7 +459,7 @@ impl std::fmt::Debug for Server {
 
 struct Served {
     conn: Connection,
-    from: Option<IpAddr>,
+    from: Origin,
     /// Whether the host let it do something. The others are strangers.
     known: Arc<AtomicBool>,
 }
@@ -459,16 +474,9 @@ impl Server {
     pub async fn accept(&self, endpoint: &iroh::Endpoint, host: Arc<dyn Host>) {
         host.state().clone().recover().await;
         let me = endpoint.id().to_string();
-        // A relay says whose key sent the attempt. That key proves nothing
-        // yet, but one that tries again and again pushes out its own.
         let handshakes = Handshakes::default();
         while let Some(incoming) = endpoint.accept().await {
-            let from = match incoming.remote_addr() {
-                iroh::endpoint::IncomingAddr::Ip(addr) => Ok(came_from(Some(addr.ip()))),
-                iroh::endpoint::IncomingAddr::Relay { endpoint_id, .. } => Err(Some(endpoint_id)),
-                _ => Err(None),
-            };
-            let pushed_out = handshakes.begin(from);
+            let pushed_out = handshakes.begin(origin(&incoming.remote_addr()));
             let (server, me, host) = (self.clone(), me.clone(), host.clone());
             n0_future::task::spawn(async move {
                 let conn = tokio::select! {
@@ -556,7 +564,7 @@ impl Server {
         let known = Arc::new(AtomicBool::new(false));
         served.push(Served {
             conn: conn.clone(),
-            from: came_from(first),
+            from: (came_from(first), first.is_none().then_some(peer)),
             known: known.clone(),
         });
         Some(Slot {
