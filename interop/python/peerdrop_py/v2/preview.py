@@ -4,6 +4,7 @@ before it is sent or shown. Nothing here decodes a picture: a preview is the fil
 import asyncio
 import base64
 import binascii
+import contextvars
 import struct
 
 from ..rules import Lost, Malformed, _str, valid_id
@@ -14,7 +15,7 @@ MAX_SIDE = 8192
 MAX_PIXELS = 4194304  # 32 MiB for a decoder, at 8 bytes a pixel of 16-bit RGBA
 MAX_ITEMS = 8  # ids in one request
 PER_SESSION = 64  # files that one session gets read for previews, whatever their answer
-READ_WITHIN = 10  # seconds that a read may hold one of the places to prepare a preview
+READ_WITHIN = 10  # seconds the request waits for the read
 AT_ONCE = 2  # previews that a sender prepares at once, over all its sessions
 PNG = b"\x89PNG\r\n\x1a\n"
 FORMATS = ("jpeg", "png", "webp")
@@ -241,20 +242,35 @@ class Budget:
             return answer_of(transfer, id, reason="unsupported")
         if self.given >= PER_SESSION or self.preparing.locked():
             return answer_of(transfer, id, reason="busy")
-        async with self.preparing:
-            if size > MAX_BYTES:
-                return answer_of(transfer, id, reason="too_large")
-            self.given += 1  # every read counts, whatever it shows
-            try:
-                async with asyncio.timeout(READ_WITHIN):
-                    content = await asyncio.to_thread(_read, opener, MAX_BYTES + 1)
-            except (OSError, TimeoutError):
-                return answer_of(transfer, id, reason="internal")
-            try:
-                picture = check(content)
-            except Refused as e:
-                return answer_of(transfer, id, reason=e.reason)
+        if size > MAX_BYTES:
+            return answer_of(transfer, id, reason="too_large")
+        # A timeout can end our wait while the thread is still reading. The worker
+        # owns the slot until the file closes, even when the session goes away.
+        await self.preparing.acquire()
+        try:
+            read = asyncio.get_running_loop().run_in_executor(
+                None, contextvars.copy_context().run, _read, opener, MAX_BYTES + 1
+            )
+        except BaseException:
+            self.preparing.release()
+            raise
+        self.given += 1
+        read.add_done_callback(self._finished)
+        try:
+            async with asyncio.timeout(READ_WITHIN):
+                content = await asyncio.shield(read)
+        except (OSError, TimeoutError):
+            return answer_of(transfer, id, reason="internal")
+        try:
+            picture = check(content)
+        except Refused as e:
+            return answer_of(transfer, id, reason=e.reason)
         return answer_of(transfer, id, picture, content)
+
+    def _finished(self, read):
+        self.preparing.release()
+        if not read.cancelled():
+            read.exception()  # observe a late error even if nobody is waiting
 
 
 def _read(opener, most):
