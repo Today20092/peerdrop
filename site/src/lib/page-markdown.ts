@@ -18,8 +18,7 @@ import {
   kinds,
   noRanking,
   projects,
-  stack,
-  stackCheckedOn,
+  sendOrSync,
   tables,
   type Source,
 } from "../data/compare"
@@ -343,15 +342,13 @@ ${projects
   )
   .join("\n")}
 
-## Where PeerDrop fits
+## ${sendOrSync.title}
 
-PeerDrop sends a file once. Tools that keep data in sync do another job, so you can use them beside it. Each layer runs on the one below it.
+${sendOrSync.example}
 
-| Layer | ${stack.jobs.join(" | ")} |
-| --- |${" --- |".repeat(stack.jobs.length)}
-${stack.layers.map((l) => `| ${l.name}: ${l.body} | ${l.cells.join(" | ")} |`).join("\n")}
+${sendOrSync.options.map((o) => `- **${o.job} (${o.name})**. ${o.result}`).join("\n")}
 
-All of them run over the same networks: ${stack.network.join("; ")}. Checked on ${stackCheckedOn}. Sources: ${links(stack.sources)}
+Checked on ${sendOrSync.checkedOn}. Sources: ${links(sendOrSync.sources)}
 
 ${tables
   .map((t) =>
