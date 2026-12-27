@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Two programs can save to the same folder at once",
+      "detail": "When two PeerDrop programs saved to one folder at the same time, a file was sometimes left out, mostly on Windows. Every file is saved now."
+    }
+  ]
+}
