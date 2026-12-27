@@ -246,6 +246,10 @@ packets_away() { tcpdump -nr "$1" "$away" 2>/dev/null | wc -l; }
 silent() { # name
     for ns in a b; do
         local out="$(packets_away "$1-$ns.pcap")"
+        # What kind they are, without contents or addresses.
+        for kind in udp icmp tcp; do
+            [ "$out" = 0 ] || echo "      $(tcpdump -nr "$1-$ns.pcap" "$away and $kind" 2>/dev/null | wc -l) were $kind"
+        done
         check "$1: $ns sent $out packets to anyone else, DNS included" [ "$out" = 0 ]
     done
 }
@@ -256,6 +260,7 @@ sends() { # out file options...
 }
 
 echo "== private_only goes over its own relay"
+quiet on
 block down
 capture private
 servers
@@ -302,6 +307,7 @@ sleep 3
 stop_serve; stop_capture
 silent cut
 block up
+quiet off
 
 [ $failed = 0 ] && echo "all route checks passed"
 exit $failed
