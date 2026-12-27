@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-26",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Run Python transfers with asyncio debug mode on",
+      "detail": "The Python peer now finishes tracking a connection path without reporting a thread error when a transfer ends."
+    }
+  ]
+}
