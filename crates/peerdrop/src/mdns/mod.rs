@@ -459,15 +459,16 @@ impl MdnsAddressLookup {
         let callback = move |endpoint_id: &str, peer: &Peer| {
             trace!(endpoint_id, ?peer, "Received peer information from Mdns");
 
-            let sender = sender.clone();
-            let endpoint_id = endpoint_id.to_string();
-            let peer = peer.clone();
-            spawn_rt.spawn(async move {
-                sender
-                    .send(Message::Discovered(endpoint_id, peer))
-                    .await
-                    .ok();
-            });
+            let gone = peer.is_expiry();
+            let message = Message::Discovered(endpoint_id.to_string(), peer.clone());
+            // Under a flood a sighting is dropped, as the next answer repeats
+            // it. That a peer is gone is said once, so it waits for room.
+            if let Err(TrySendError::Full(message)) = sender.try_send(message)
+                && gone
+            {
+                let sender = sender.clone();
+                spawn_rt.spawn(async move { sender.send(message).await.ok() });
+            }
         };
         let endpoint_id_str = data_encoding::BASE32_NOPAD
             .encode(endpoint_id.as_bytes())

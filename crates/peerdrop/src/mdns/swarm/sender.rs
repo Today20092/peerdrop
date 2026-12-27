@@ -97,6 +97,17 @@ impl Announcer {
     }
 }
 
+/// Added by PeerDrop: the longest random wait before a question or an answer.
+/// Upstream's grows with the number of peers without an end, and anybody on the
+/// network can make names up.
+const MOST_WAIT: Duration = Duration::from_secs(2);
+
+/// `step` for each of `peers`, up to [`MOST_WAIT`].
+fn spread(step: Duration, peers: usize) -> Duration {
+    step.saturating_mul(peers.try_into().unwrap_or(u32::MAX))
+        .min(MOST_WAIT)
+}
+
 pub async fn sender(
     mut ctx: ActoCell<MdnsMsg, AcTokioRuntime>,
     sockets: Sockets,
@@ -128,7 +139,7 @@ pub async fn sender(
         let timeout = tokio::spawn(async move {
             // grow the interval from which the randomized part is draw
             // with the swarm size to keep the number of duplicates low
-            let interval = tau * swarm_size as u32 / 10;
+            let interval = spread(tau / 10, swarm_size);
             let millionth = rng().random_range(0..1_000_000);
             let delay = if first_query {
                 jitter()
@@ -193,7 +204,7 @@ pub async fn sender(
             // grow the interval from which the randomized part is draw
             // with the swarm size to keep the number of duplicates low
             // goal is "cutoff within 100ms"
-            let interval = RESPONSE_DELAY * swarm_size as u32 / cutoff;
+            let interval = spread(RESPONSE_DELAY / cutoff, swarm_size);
             let millionth = rng().random_range(0..1_000_000);
             let mut delay = interval / 1_000_000 * millionth;
             delay += extra_delay;
@@ -451,6 +462,13 @@ mod tests {
         assert_eq!(heard.add([&a].into_iter()), 1);
         assert_eq!(heard.add([&a].into_iter()), 1);
         assert_eq!(heard.add([&b].into_iter()), 2);
+    }
+
+    #[test]
+    fn a_crowd_makes_no_wait_long() {
+        let step = Duration::from_millis(50);
+        assert_eq!(spread(step, 4), step * 4);
+        assert_eq!(spread(step, usize::MAX), MOST_WAIT);
     }
 
     const J: Duration = Duration::from_millis(20);
