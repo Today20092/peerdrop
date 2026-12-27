@@ -1,5 +1,8 @@
 # Can a standalone browser start a PeerDrop session?
 
+On 2026-12-27 the owner chose to try it. [`rtc`](rtc-binding.md) is that experiment, off by default.
+The study below is as it was written before.
+
 **Decision for this study.** Keep the [current page](../../../interop/web/README.md) on iroh.
 Defer a standalone binding. The [existing WebRTC draft](x-webrtc.md) starts with a working,
 authenticated QUIC session. It cannot connect a WebRTC-only browser to an iroh-only application.
