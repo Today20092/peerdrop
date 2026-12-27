@@ -16,7 +16,7 @@ use peerdrop::v2::capability::X_SHORT_CODE;
 use peerdrop::wire::{DeclineReason, Item, Profile};
 use peerdrop::{
     Accepted, Budget, Canceller, Folder, FolderDelivery, FolderOptions, Host, Incoming, Node,
-    Outgoing, ReceiveReport, SendReport, from_paths, from_text,
+    Outgoing, Paths, ReceiveReport, SendReport, from_paths, from_text,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -329,6 +329,40 @@ impl CliHost {
         let _ = self.tell.send((event, reply));
     }
 
+    /// What a pull token shares, with the rules that `collect` has for names.
+    fn shares(
+        &self,
+        token: Option<Token>,
+        collect: fn(&[PathBuf]) -> std::io::Result<Paths>,
+    ) -> BoxFuture<std::result::Result<Vec<Outgoing>, DeclineReason>> {
+        let text = token.as_ref().map(|t| self.home.shared_text(&t.id()));
+        Box::pin(async move {
+            let Some(Token {
+                grant: Grant::Pull(path),
+                ..
+            }) = token
+            else {
+                return Err(DeclineReason::Unauthorized);
+            };
+            let text = text.transpose().map_err(|_| DeclineReason::Internal)?;
+            let read = move || {
+                let mut items = collect(&[PathBuf::from(path)])?.items;
+                if let Some(text) = text.flatten() {
+                    items.push(from_text(&text)?);
+                }
+                std::io::Result::Ok(items)
+            };
+            match tokio::task::spawn_blocking(read).await {
+                Ok(Ok(items)) => Ok(items),
+                Ok(Err(error)) => {
+                    eprintln!("the share cannot be read: {error}");
+                    Err(DeclineReason::Internal)
+                }
+                Err(_) => Err(DeclineReason::Internal),
+            }
+        })
+    }
+
     /// A folder only for what `offer` may write.
     fn folder(&self, offer: &Incoming) -> std::result::Result<PathBuf, DeclineReason> {
         match &offer.token {
@@ -449,32 +483,15 @@ impl Host for CliHost {
         _: String,
         token: Option<Token>,
     ) -> BoxFuture<std::result::Result<Vec<Outgoing>, DeclineReason>> {
-        let text = token.as_ref().map(|t| self.home.shared_text(&t.id()));
-        Box::pin(async move {
-            let Some(Token {
-                grant: Grant::Pull(path),
-                ..
-            }) = token
-            else {
-                return Err(DeclineReason::Unauthorized);
-            };
-            let text = text.transpose().map_err(|_| DeclineReason::Internal)?;
-            let read = move || {
-                let mut items = from_paths(&[PathBuf::from(path)])?.items;
-                if let Some(text) = text.flatten() {
-                    items.push(from_text(&text)?);
-                }
-                std::io::Result::Ok(items)
-            };
-            match tokio::task::spawn_blocking(read).await {
-                Ok(Ok(items)) => Ok(items),
-                Ok(Err(error)) => {
-                    eprintln!("the share cannot be read: {error}");
-                    Err(DeclineReason::Internal)
-                }
-                Err(_) => Err(DeclineReason::Internal),
-            }
-        })
+        self.shares(token, from_paths)
+    }
+
+    fn share_v2(
+        &self,
+        _: String,
+        token: Option<Token>,
+    ) -> BoxFuture<std::result::Result<Vec<Outgoing>, DeclineReason>> {
+        self.shares(token, v2::from_paths)
     }
 
     fn digest_first_offer(&self, items: Vec<Outgoing>) -> BoxFuture<Vec<Outgoing>> {

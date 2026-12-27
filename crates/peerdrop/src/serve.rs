@@ -314,6 +314,17 @@ pub trait Host: Send + Sync + 'static {
         Box::pin(async { Err(DeclineReason::Unauthorized) })
     }
 
+    /// [`share`](Self::share) for a peer that fetches over v2, where names go
+    /// as they are (§6.3) and an offer holds more items. Collect the items with
+    /// [`v2::from_paths`]. By default they are those of `share`.
+    fn share_v2(
+        &self,
+        peer: String,
+        token: Option<Token>,
+    ) -> BoxFuture<Result<Vec<Outgoing>, DeclineReason>> {
+        self.share(peer, token)
+    }
+
     /// Optionally add digests before a first v2 share offer when both peers
     /// support ranges. This can delay the offer but lets a receiver that
     /// opted into reuse request changed parts of a previous copy (§9.6).
