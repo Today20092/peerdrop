@@ -1782,6 +1782,17 @@ fn a_record_of_a_newer_version_is_kept_and_never_sent_again() {
     let found = |p: &Value| p["reason"] == "transfers_not_readable";
     assert!(problems.iter().any(found), "{checked}");
     assert_eq!(std::fs::read_to_string(&record).unwrap(), newer.to_string());
+
+    // Nor does it touch a record with a rule that it cannot keep.
+    newer["kind"] = saved["kind"].clone();
+    newer["needs"] = serde_json::json!(["later"]);
+    std::fs::write(&record, newer.to_string()).unwrap();
+    for command in [&["check", "job"][..], &["retry", "job"], &named("job")] {
+        let (code, reply) = b.run(command);
+        assert_eq!((code, &reply["reason"]), (1, &"io".into()), "{reply}");
+    }
+    assert_eq!(b.run(&["list"]).1["unreadable"][0], "job");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), newer.to_string());
     assert_eq!(names(&a.path("inbox")), ["a (2).txt", "a.txt"]);
 }
 

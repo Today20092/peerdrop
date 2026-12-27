@@ -1930,6 +1930,7 @@ impl Record {
             delivery: None,
             outcome: None,
             skipped: 0,
+            needs: [],
             extra: serde_json::Map::new(),
         }
     }
