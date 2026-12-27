@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A busy device no longer refuses a transfer by mistake",
+      "detail": "A device with much to do could make a sender wait 10 seconds and then refuse, naming a route rule that nobody had set. It now accepts the transfer."
+    }
+  ]
+}
