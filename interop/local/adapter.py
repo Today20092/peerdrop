@@ -1,4 +1,4 @@
-"""Draft local adapter host. Generated items only. Requires a trusted POSIX test directory."""
+"""Draft local adapter host. Generated items only. Requires a trusted test directory."""
 
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -12,7 +12,11 @@ import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from time import monotonic
+from time import monotonic, sleep
+
+if sys.platform == "win32":
+    import _winapi
+    import msvcrt
 
 FRAME = 1024
 MAX_ITEM = 64 * 1024
@@ -81,6 +85,64 @@ class Item:
         return len(data) == self.size and sha256(data).hexdigest() == self.digest
 
 
+def readable(ready, seconds):
+    """The open streams that have bytes or have ended, after at most `seconds`."""
+    if sys.platform != "win32":
+        return [watch for watch, _ in ready.select(seconds)]
+    # Windows cannot select on a pipe, so look at each one.
+    found = []
+    for watch in ready.get_map().values():
+        try:
+            if _winapi.PeekNamedPipe(msvcrt.get_osfhandle(watch.fd), 0)[0]:
+                found.append(watch)
+        except OSError:
+            found.append(watch)  # nobody can write any more, so a read gives the end
+    if not found:
+        sleep(min(seconds, 0.01))
+    return found
+
+
+def snapshot(path):
+    """Open a file to read. Its name goes at once, or on Windows with the last handle."""
+    if sys.platform == "win32":
+        return os.fdopen(os.open(path, os.O_RDONLY | os.O_BINARY | os.O_TEMPORARY), "rb")
+    stream = path.open("rb")
+    path.unlink()
+    return stream
+
+
+def named(handle):
+    """How the helper finds its end of an item."""
+    if sys.platform == "win32":
+        return {"handle": msvcrt.get_osfhandle(handle.fileno())}
+    return {"fd": handle.fileno()}
+
+
+def inherit(streams):
+    """Pass these items to the helper, and no other handle."""
+    if sys.platform != "win32":
+        return {"pass_fds": tuple(item["fd"] for item in streams), "start_new_session": True}
+    given = [item["handle"] for item in streams]
+    for handle in given:
+        os.set_handle_inheritable(handle, True)
+    return {"startupinfo": subprocess.STARTUPINFO(lpAttributeList={"handle_list": given})}
+
+
+def kill(child):
+    """End the helper and the programs that it started."""
+    if sys.platform != "win32":
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        return
+    tool = Path(os.environ.get("SystemRoot", "C:/Windows"), "System32/taskkill.exe")
+    try:
+        subprocess.run([tool, "/F", "/T", "/PID", str(child.pid)], capture_output=True)
+    finally:
+        child.kill()
+
+
 def consume(child, outputs, deadline, stopped):
     """Drain a bounded reply and at most two write-only item pipes concurrently."""
     if not child.stdout:
@@ -98,7 +160,7 @@ def consume(child, outputs, deadline, stopped):
             buffers[key] = bytearray()
             ready.register(stream, selectors.EVENT_READ, (key, limit))
         while ready.get_map():
-            for watch, _ in ready.select(wait_slice()):
+            for watch in readable(ready, wait_slice()):
                 key, limit = watch.data
                 data = os.read(watch.fd, min(8192, limit - len(buffers[key]) + 1))
                 if not data:
@@ -129,8 +191,7 @@ def exchange(source, operation, items, deadline, stopped):
             if operation == "upload":
                 path = Path(work) / str(slot)
                 path.write_bytes(item.source)
-                handle = stack.enter_context(path.open("rb"))
-                path.unlink()
+                handle = stack.enter_context(snapshot(path))
             else:
                 reader, writer = os.pipe()
                 stream = stack.enter_context(os.fdopen(reader, "rb"))
@@ -141,7 +202,7 @@ def exchange(source, operation, items, deadline, stopped):
             while handle.fileno() < 3:
                 handles.append(handle)
                 handle = stack.enter_context(os.fdopen(os.dup(handle.fileno()), handle.mode))
-            streams.append({"slot": slot, "fd": handle.fileno(), "size": item.size})
+            streams.append({"slot": slot, **named(handle), "size": item.size})
             handles.append(handle)
         request = json.dumps({"v": 1, "op": operation, "items": streams}).encode() + b"\n"
         with subprocess.Popen(
@@ -151,8 +212,7 @@ def exchange(source, operation, items, deadline, stopped):
             stderr=subprocess.DEVNULL,
             cwd=work,
             env={},
-            pass_fds=tuple(item["fd"] for item in streams),
-            start_new_session=True,
+            **inherit(streams),
         ) as child:
             try:
                 for handle in handles:
@@ -164,10 +224,7 @@ def exchange(source, operation, items, deadline, stopped):
                 return consume(child, outputs, deadline, stopped)
             finally:
                 if child.poll() is None:
-                    try:
-                        os.killpg(child.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
+                    kill(child)
 
 
 def transfer(approved, selection, requirements, items, *, consent, stopped=lambda: False, timeout=5):
