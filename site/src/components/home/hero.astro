@@ -12,11 +12,17 @@ import { cn } from "cn"
       Open protocol · v2 draft
     </p>
     <h1 class="text-[2.6rem] leading-[1.05] font-semibold sm:text-6xl">
-      The open foundation for file sharing.
+      One language for sharing files.
     </h1>
     <p class="max-w-xl text-lg leading-8 text-muted-foreground">
-      PeerDrop sends files directly between any two apps: encrypted, checked and
-      resumed after a cut, with no account. Put it in yours.
+      Add PeerDrop once to share files with every app that speaks the same
+      version. Both sides know how to ask permission, check the file and confirm
+      it arrived.
+    </p>
+    <p class="max-w-xl leading-7">
+      Transfers are encrypted, can resume after a break and need no account.
+      Apps connect directly when possible. Web pages use a relay that can’t read
+      the files.
     </p>
     <div class="flex flex-wrap gap-3">
       <a href="/build" class={cn(buttonVariants({ size: "lg" }), "h-11 px-4")}>
@@ -48,11 +54,5 @@ import { cn } from "cn"
       · MIT or Apache 2.0
     </p>
   </div>
-  <figure class="flex min-w-0 flex-col gap-4">
-    <SharedLayer />
-    <figcaption class="text-sm leading-6 text-muted-foreground">
-      Files go straight from one program to the other. When no direct path
-      works, a relay carries bytes it cannot read. A web page always uses one.
-    </figcaption>
-  </figure>
+  <SharedLayer />
 </section>
