@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Sending to a device by its id uses the newest version",
+      "detail": "If your computer did not see the other device on the network in time, peerdrop send used the old version 1. It now asks the device which version it speaks."
+    }
+  ]
+}

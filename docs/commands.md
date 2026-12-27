@@ -263,7 +263,7 @@ peerdrop discover
 
 The reply holds an `id` for each device. Use it as the address: `peerdrop send ./report.pdf --to ID`.
 
-When many PeerDrop devices share a network, each one answers the search only every few seconds, to keep the traffic low. `discover` can then miss a device: give it more time with `--time 10s`. `send --to ID` waits up to 30 seconds to see the device, and then connects where it saw it.
+When many PeerDrop devices share a network, each one answers the search only every few seconds, to keep the traffic low. `discover` can then miss a device: give it more time with `--time 10s`. `send --to ID` looks for the device for 3 seconds, or for 30 with `--local`, and then connects where it saw it. If it did not see the device, it asks for the version it speaks. A device that does not answer within 10 seconds gets version 1, unless you add `--protocol 2`.
 
 Some networks block this search, and some systems don't permit it. A link works there too: the person copies it or shows its QR code. Both devices can also join the hotspot of one phone. Neither needs the internet.
 
