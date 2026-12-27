@@ -1576,7 +1576,10 @@ mod tests {
             let done = done.clone();
             move || {
                 while !done.load(Ordering::Relaxed) {
-                    let _ = fs::remove_dir(&partials);
+                    // Still far more often than a real one, after each file.
+                    if fs::remove_dir(&partials).is_ok() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                 }
             }
         });
