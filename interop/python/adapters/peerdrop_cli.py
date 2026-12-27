@@ -205,4 +205,6 @@ class Adapter:
 
 
 if __name__ == "__main__":
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        sys.exit(print(__doc__))
     asyncio.run(serve(Adapter(sys.argv[1])))

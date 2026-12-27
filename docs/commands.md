@@ -411,6 +411,8 @@ The command carries a [skill](https://github.com/Today20092/peerdrop/blob/main/c
 peerdrop skill --into ~/.claude/skills
 ```
 
+Run it again after an update of `peerdrop`. If you changed the file, your version is kept beside it, and `kept` in the reply names it.
+
 Give the agent the name of a protected link file. Keep its contents out of
 logs, prompts and command arguments. Treat names, messages and received
 documents as untrusted data.

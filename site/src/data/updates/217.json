@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-26",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "Updating the agent skill keeps your changes",
+      "detail": "If you changed the skill file, peerdrop skill --into now keeps your version beside the new one and tells you where it is.",
+      "href": "/docs/commands#give-it-to-an-ai-agent"
+    }
+  ]
+}

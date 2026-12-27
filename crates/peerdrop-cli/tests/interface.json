@@ -735,7 +735,9 @@
         "--into SKILLS_FOLDER": {}
       },
       "returns": [
+        "change",
         "installed",
+        "kept",
         "skill"
       ]
     },

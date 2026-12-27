@@ -1,4 +1,7 @@
-"""The kit's adapter for `peerdrop_py`."""
+"""The kit's adapter for `peerdrop_py`: python python_peer.py
+
+The kit starts it, and talks to it in JSON lines on stdin and stdout.
+"""
 
 import asyncio
 import shutil
@@ -163,4 +166,6 @@ class Adapter:
 
 
 if __name__ == "__main__":
+    if {"-h", "--help"} & set(sys.argv[1:]):
+        sys.exit(print(__doc__))
     asyncio.run(serve(Adapter()))

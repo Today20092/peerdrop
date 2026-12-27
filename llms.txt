@@ -8,10 +8,12 @@ Take the one line that fits your job. Links that carry a token are secrets: pass
 
 - Install the `peerdrop` command: `curl -fsSL https://github.com/Today20092/peerdrop/releases/latest/download/install.sh | sh`. On Windows, in PowerShell: `irm https://github.com/Today20092/peerdrop/releases/latest/download/install.ps1 | iex`
 - Install both skills: `npx skills add Today20092/peerdrop`
-- [Skill for the `peerdrop` command](crates/peerdrop-cli/skill/SKILL.md): send, fetch, receive, resume and cancel, from a shell
+- With `peerdrop` installed, `peerdrop skill` prints the skill that fits its version, and `peerdrop describe --brief` lists its commands as JSON
+- [Skill for the `peerdrop` command](crates/peerdrop-cli/skill/SKILL.md), as it is on `main`: send, fetch, receive, resume and cancel, from a shell
 - [Command guide](docs/commands.md): install the CLI and recover a transfer. Use `peerdrop describe send` for one command's JSON interface
 - [Send fewer bytes](docs/benchmarks/transfer-performance.md) with one session, compression or verified reuse. Choose by workload.
-- [Recover one job](docs/commands.md) using `id` and `recovery`. Never execute the text of `next` in a shell. Stop at `confirm_copy`.
+- [Recover one job](docs/commands.md) using `id` and `recovery`, or `next_steps`. Never execute the text of `next` in a shell. Stop at `confirm_copy`.
+- [Look first](docs/commands.md) with `--dry-run`, which moves nothing. `peerdrop retry ID` then does what was shown
 - [Accept only the files you need](docs/commands.md) using the question ID and one `--item` per exact path. Stop automatic retries when items were skipped.
 
 ## Build it into an app

@@ -10,13 +10,13 @@ Apply [ADR 0001](docs/adr/0001-public-transfer-api.md) before scoping transfer w
 
 | Job | Open |
 | --- | --- |
-| Send, fetch or receive files | `crates/peerdrop-cli/skill/SKILL.md` |
+| Send, fetch or receive files | `peerdrop skill`, which fits the installed version, or `crates/peerdrop-cli/skill/SKILL.md` |
 | Build PeerDrop into another app | `skills/implement-peerdrop/SKILL.md` |
 | Change or look up a rule on the wire | `docs/protocol/peerdrop-v2.md`, and `docs/protocol/schema/peerdrop-v2.schema.json` for fields and bounds |
 | Add a check, a scenario or an adapter | `docs/protocol/conformance.md` |
 | Make the compatibility reports again | `docs/protocol/compatibility/README.md` |
 | Change what is stable, or promote an `x-` capability | `docs/versioning.md`, `docs/extensions.md` |
-| Change a command | `crates/peerdrop-cli/src/`, then the guide in `docs/commands.md` |
+| Change a command | `crates/peerdrop-cli/src/`, its row in `FACTS` (`describe.rs`), then the guide in `docs/commands.md`. Its output follows `docs/adr/0002-command-output-for-agents.md` |
 | Change the website | `site/README.md`. Its /docs pages are the repository's own Markdown, so edit those files |
 | Find any other document, by purpose | `docs/README.md` |
 | Publish a release | `docs/versioning.md`, "Publish a release" |
