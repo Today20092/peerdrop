@@ -20,7 +20,7 @@ use crate::lan::Lan;
 use crate::link::{Link, Mode};
 use crate::nearby::Nearby;
 use crate::private::Private;
-use crate::serve::{Handshakes, Host, Server, came_from};
+use crate::serve::{Handshakes, Host, Server, origin};
 use crate::state::State;
 use crate::token::Secret;
 use crate::v2::route::{self, Ours};
@@ -531,11 +531,7 @@ impl Node {
             }
             let (host, server, me) = (host.clone(), server.clone(), self.id());
             let node = self.clone();
-            let from = match incoming.remote_addr() {
-                IncomingAddr::Ip(addr) => came_from(Some(addr.ip())),
-                _ => None,
-            };
-            let pushed_out = handshakes.begin(from);
+            let pushed_out = handshakes.begin(origin(&incoming.remote_addr()));
             tokio::spawn(async move {
                 let conn = tokio::select! {
                     conn = tokio::time::timeout(Duration::from_secs(20), incoming) => conn,
@@ -722,7 +718,7 @@ mod tests {
     #[test]
     fn handshakes_are_bounded_and_the_busiest_address_makes_room() {
         let handshakes = Handshakes::default();
-        let from = |last| Some(IpAddr::from([192, 168, 8, last]));
+        let from = |last| (Some(IpAddr::from([192, 168, 8, last])), None);
         let mut honest = handshakes.begin(from(1));
         let mut flood: Vec<_> = (0..200).map(|_| handshakes.begin(from(2))).collect();
         let waits = |r: &mut oneshot::Receiver<()>| r.try_recv() == Err(TryRecvError::Empty);
@@ -735,17 +731,16 @@ mod tests {
         assert!(left[200 - (HANDSHAKES - 1)..].iter().all(|waits| *waits));
         // One that is over takes no place.
         drop(flood);
-        let mut next: Vec<_> = (1..HANDSHAKES).map(|_| handshakes.begin(None)).collect();
+        let nowhere = |_| handshakes.begin((None, None));
+        let mut next: Vec<_> = (1..HANDSHAKES).map(nowhere).collect();
         assert!(waits(&mut honest) && next.iter_mut().all(waits));
     }
 
-    /// What a web page, which hears of everyone through a relay, keys them by.
     #[test]
     fn a_relayed_flood_never_turns_an_honest_handshake_away_and_every_end_gives_its_place_back() {
-        type From = Result<Option<IpAddr>, Option<EndpointId>>;
-        let key = |n: u8| Err(Some(SecretKey::from_bytes(&[n; 32]).public()));
+        let key = |n: u8| (None, Some(SecretKey::from_bytes(&[n; 32]).public()));
         let waits = |r: &mut oneshot::Receiver<()>| r.try_recv() == Err(TryRecvError::Empty);
-        let handshakes = Handshakes::<From>::default();
+        let handshakes = Handshakes::default();
         let mut flood: Vec<_> = (0..HANDSHAKES).map(|_| handshakes.begin(key(1))).collect();
         let mut honest = handshakes.begin(key(2));
         assert!(
@@ -754,13 +749,16 @@ mod tests {
         );
         assert!(!waits(&mut flood[0]), "the oldest of the flood made room");
         assert!(flood[1..].iter_mut().all(waits));
+        // A direct one stays, however many keys come through a relay.
+        let mut direct = handshakes.begin((Some(IpAddr::from([192, 168, 8, 1])), None));
         // New keys each time: the oldest leaves, and the newest is in.
         let mut fresh: Vec<_> = (3..=200).map(|n| handshakes.begin(key(n))).collect();
         assert!(!waits(&mut honest) && fresh.last_mut().is_some_and(waits));
+        assert!(waits(&mut direct));
 
         // Each way a handshake ends drops its receiver: done, failed, timed
         // out, or pushed out. Then all places are free again.
-        drop((flood, honest, fresh));
+        drop((flood, honest, fresh, direct));
         let mut after: Vec<_> = (0..HANDSHAKES)
             .map(|n| handshakes.begin(key(n as u8)))
             .collect();
