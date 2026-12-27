@@ -2,6 +2,14 @@
 
 Canonical vocabulary for the PeerDrop protocol, Rust library, CLI, Python peer, and conformance tooling. Authoritative wire rules live in the linked specifications; this glossary defines terms so humans and agents use the same words everywhere.
 
+## Applications and implementations
+
+**Reference application**. Waft shows how a product uses the public PeerDrop interfaces. It has no authority over the wire rules.
+
+**Reference implementation**. The Rust library implements the specification. The Python peer independently checks that the specification is sufficient.
+
+**Compatibility adapter**. An optional implementation of a different protocol behind the application interface. Its guarantees come from the selected protocol. See [ADR 0001](docs/adr/0001-public-transfer-api.md).
+
 ## Protocol and identity
 
 **Protocol v1 / v2**:

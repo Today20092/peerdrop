@@ -2,6 +2,10 @@
 
 Issues, roadmap tracks, and contributor PR requests for `Today20092/peerdrop` live on GitHub. Use the `gh` CLI for all operations.
 
+## Route shared transfer work
+
+Use [ADR 0001](../adr/0001-public-transfer-api.md). Record the public interface, independent proof and downstream issue. Distinguish native wire changes from SDK behaviour and compatibility adapters. Link the release back to the consuming app. Return product-only requests to that app.
+
 ## Conventions
 
 - **Confirm the target repo first:** before the first write of a session (especially from a fork), verify `gh repo view --json nameWithOwner` returns `Today20092/peerdrop` (or pass `-R Today20092/peerdrop`).

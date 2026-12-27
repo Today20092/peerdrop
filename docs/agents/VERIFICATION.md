@@ -2,6 +2,10 @@
 
 Map every kind of PeerDrop change to the exact local proof command, what CI verifies, and the minimum bar for a finishable `repro-only` draft PR.
 
+## Application independence
+
+Run `uv run --frozen --project interop/python pytest -q interop/python/tests/test_independence.py` for [ADR 0001](../adr/0001-public-transfer-api.md). The Python suite checks workspace dependencies. The full check builds the standalone tools and exercises Rust and Python peers. For new adapters, record real foreign-peer outcomes separately.
+
 ## Default check commands
 
 ```sh

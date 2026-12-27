@@ -65,3 +65,4 @@ For human contributors and coding agents opening fixes or `repro-only` draft PRs
 - [Autopilot and parallel agents](agents/AUTOPILOT.md): isolated homes/ports and safely finishing external fork PRs
 - [Issue tracker](agents/issue-tracker.md) and [triage labels](agents/triage-labels.md): GitHub conventions and PR triage
 - [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index
+- [Shared transfers and the public application API](adr/0001-public-transfer-api.md) explains which changes belong upstream.

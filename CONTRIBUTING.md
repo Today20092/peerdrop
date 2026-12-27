@@ -4,6 +4,10 @@ PeerDrop welcomes fixes, protocol improvements, benchmarks, and finishable bug r
 
 Start with [AGENTS.md](AGENTS.md) if you are a coding agent, or install [skills/contribute-peerdrop/SKILL.md](skills/contribute-peerdrop/SKILL.md) for a step-by-step contribution workflow.
 
+## Where a change belongs
+
+Follow [ADR 0001](docs/adr/0001-public-transfer-api.md). Propose shared transfer features here before an app ships them. Name the public interface and how an independent developer can verify it. Keep product choices in the consuming app.
+
 ## Quick start
 
 ### Prerequisites
