@@ -225,7 +225,8 @@ def test_no_offer_leaves_on_a_path_that_both_policies_forbid(tmp_path, monkeypat
 
 
 async def bounded(job):
-    async with asyncio.timeout(10):
+    # The retry scenario alone takes 9 s on a busy computer.
+    async with asyncio.timeout(60):
         await job
 
 
