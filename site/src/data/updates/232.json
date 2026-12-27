@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Go back to an older version safely",
+      "detail": "An older peerdrop now keeps what a newer one wrote about a delivery. If it cannot read that, it says so, lists your other transfers and does not send again.",
+      "href": "/docs/commands#when-it-did-not-arrive"
+    }
+  ]
+}
