@@ -85,16 +85,20 @@ def consume(child, outputs, deadline, stopped):
     """Drain a bounded reply and at most two write-only item pipes concurrently."""
     if not child.stdout:
         raise ValueError("missing reply pipe")
+
+    def wait_slice():
+        left = deadline - monotonic()
+        if left <= 0 or stopped():
+            raise TimeoutError
+        return min(left, 0.05)
+
     buffers: dict[int | str, bytearray] = {}
     with selectors.DefaultSelector() as ready:
         for key, stream, limit in [("reply", child.stdout, FRAME), *outputs]:
             buffers[key] = bytearray()
             ready.register(stream, selectors.EVENT_READ, (key, limit))
         while ready.get_map():
-            left = deadline - monotonic()
-            if left <= 0 or stopped():
-                raise TimeoutError
-            for watch, _ in ready.select(min(left, 0.05)):
+            for watch, _ in ready.select(wait_slice()):
                 key, limit = watch.data
                 data = os.read(watch.fd, min(8192, limit - len(buffers[key]) + 1))
                 if not data:
@@ -102,7 +106,15 @@ def consume(child, outputs, deadline, stopped):
                 buffers[key].extend(data)
                 if len(buffers[key]) > limit:
                     raise ValueError("too many bytes")
-    if child.wait(timeout=max(0, deadline - monotonic())) != 0:
+    # A helper can close every pipe and keep running. Until its clean exit
+    # we still need to honour cancellation and the original deadline.
+    while True:
+        try:
+            code = child.wait(timeout=wait_slice())
+            break
+        except subprocess.TimeoutExpired:
+            continue
+    if code != 0 or stopped() or monotonic() >= deadline:
         raise ValueError("helper failed")
     return line(bytes(buffers.pop("reply"))), buffers
 

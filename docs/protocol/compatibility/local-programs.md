@@ -105,6 +105,8 @@ unfamiliar reasons, and the model preserves a missing or malformed intent even
 if there is already a receipt. The regression suite includes a deliberately wrong
 editor that returns success on an unfamiliar outcome. It also checks duplicate
 terminal records, invalid item data, cancellation after launch and a silent exit.
+The host continues checking cancellation after the last reply pipe closes.
+A stop during the wait for the process to exit leaves the result unconfirmed.
 
 No tests here install a system service, grant access to real files, contact a public
 directory or exercise a mobile app. Production authorization, package distribution

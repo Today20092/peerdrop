@@ -231,3 +231,26 @@ def test_cancellation_is_certain_only_before_dispatch(lab, tmp_path):
     after_dispatch = iter([False, True])
     assert lab.adapter.transfer(*args, consent=True, stopped=lambda: next(after_dispatch)) == ("unconfirmed", ())
     assert lab.adapter.transfer(*args, consent=True, timeout=0.1) == ("unconfirmed", ())
+
+
+@posix
+def test_cancel_while_waiting_for_exit_after_the_reply_pipe_closes(lab, tmp_path, monkeypatch):
+    # Make the stop arrive in the last wait, independent of process scheduling.
+    program = b"""import sys
+sys.stdin.readline()
+print('{"v":1,"state":"acknowledged"}')
+"""
+    pack = lab.install(tmp_path, lab.UPLOAD, program)
+    original = subprocess.Popen.wait
+    cancelled = False
+
+    def stop_during_wait(child, timeout=None):
+        nonlocal cancelled
+        if timeout is not None:
+            cancelled = True
+        return original(child, timeout)
+
+    monkeypatch.setattr(subprocess.Popen, "wait", stop_during_wait)
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer(*args, consent=True, stopped=lambda: cancelled) == ("unconfirmed", ())
+    assert cancelled
