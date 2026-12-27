@@ -1,11 +1,22 @@
-"""One real v2 item across §3.4's ten-minute limit. No clock or deadline overrides."""
+"""slow.py - Time one v2 item without changing the clock or deadlines.
+
+sh interop/studies/isolated.sh slow "$CLI" smoke
+
+Use rust-to-python or python-to-rust in place of smoke for a ten-minute run.
+Use short-source or silent-source to check an interrupted transfer.
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import asyncio
 from hashlib import file_digest
 import json
 import os
 from pathlib import Path
-import sys
 from time import monotonic_ns
 from unittest.mock import patch
 
