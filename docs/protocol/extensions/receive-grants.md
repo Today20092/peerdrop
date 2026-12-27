@@ -80,7 +80,7 @@ Prefer the explicit grant screen if repeated prompts are the problem.
 ## Evidence and gate
 
 ```sh
-uv run --frozen --project interop/python pytest -q interop/python/tests/test_v2_pair.py interop/python/tests/test_v2_pair_consent.py -W error
+uv run --frozen --project interop/python pytest -q -W error interop/python/tests/{test_v2_pair,test_v2_pair_consent,test_v2_grant_limits}.py
 PEERDROP_CLI=/absolute/path/to/peerdrop uv run --frozen --project interop/python pytest -q interop/python/tests/test_app_contract.py -W error
 ```
 
@@ -89,6 +89,29 @@ no file or partial before approval, decline, timeout, an accepted offer, unpairi
 valid token and its revocation across restarts. The [pairing scenarios](../../../interop/python/tests/test_v2_pair.py)
 include a change during an offer or a blocked read. The application checks exercise
 refusal and cancellation. They establish the **current** boundary only.
+
+### What an existing push token can do
+
+The [scoped token tests](../../../interop/python/tests/test_v2_grant_limits.py)
+run two Python peers with a paired sender and a dedicated inbox. A human
+decision is still required by the receiver's application. The first offer stays
+at its prompt while a second delivery arrives. Run the same cases with one use
+remaining, then separately with a budget of five bytes.
+
+| Step | Expected result under [§8.4](../peerdrop-v2.md#84-what-an-issuer-can-limit) |
+| --- | --- |
+| Grant names another peer, has expired or cannot cover the item | Respectively `token_invalid`, `token_expired` or `token_used_up`. No prompt or file. Pairing supplies no fallback. |
+| First delivery awaits a decision | The other delivery sees `busy`. Only the first offer prompts. Neither writes bytes. |
+| Decline the first offer | Release its reservation. A new delivery of the same size needs its own answer. |
+| Approve one offer and restart | The same delivery can recover the saved result. No additional file or prompt. A new delivery sees `token_used_up`. |
+| Reuse the delivery with a different digest at the same length or a valid grant for another folder | `delivery_conflict`. The single saved file remains in the original inbox. |
+| Choose only the two-byte item from a five-byte offer, then restart | Three bytes remain. A four-byte offer is too large. The skipped three-byte item fits in a fresh delivery with a fresh prompt. A further byte is refused. |
+
+Keep these existing limits when evaluating unattended receipt. This exercise
+does not give the application automatic approval, per-file limits, a stable
+directory handle or permission to follow a network change. In particular,
+token expiry today is checked at proof time. Do not promise the stronger
+mid-transfer stop in the proposal above.
 
 A maintainer must choose whether to pursue the grant-only design. Keep the PIN and any new
 access mechanism disabled until an independent reviewer has assessed it, both peers and the

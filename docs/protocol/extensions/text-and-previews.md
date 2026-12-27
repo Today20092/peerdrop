@@ -73,6 +73,27 @@ The Python session tests cover a token refusal, an unnegotiated fetch, successfu
 selection, an interrupted answer and a push requesting a preview. [#199](https://github.com/Today20092/peerdrop/pull/199)
 separately exercises timeout and cancellation during a slow read.
 
+### Ordinary files across two implementations
+
+Set `CLI` to the [verified 0.1.0 executable](../compatibility/bridges/targets.json).
+The [pair tests](../../../interop/python/tests/test_text_intent.py) run two
+generated `message.txt` files through the existing v2 implementation, one
+at a time. One contains non-ASCII text and a trailing newline. The other
+contains a URL with a non-ASCII path under the reserved `.invalid` domain.
+
+```sh
+PEERDROP_CLI="$CLI" uv run --frozen --project interop/python pytest -q -W error interop/python/tests/test_text_intent.py -k unextended_peer
+```
+
+Python advertises no optional capabilities when receiving. When sending,
+the [pair harness](../../../interop/python/pair_matrix.py) uses a persistent
+session and needs only `multi_transfer`. Neither direction negotiates the
+proposed intent. For each file and direction, approval requires the exact
+bytes and one saved result. Decline must return `user_declined` and leave
+no file. All eight cases passed on Linux with the 0.1.0 CLI on 27 December
+2026 UTC. These tests cover the file fallback. They do not test a browser,
+clipboard or operating system action.
+
 ## 2. Measure before adding a decoder
 
 [Today's fetch preview](../peerdrop-v2.md#115-previews-x-preview) sends the **original** small

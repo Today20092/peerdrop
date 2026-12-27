@@ -1,5 +1,6 @@
 """Draft x-text-intent. Running this file emits only generated examples for the JS study."""
 
+import asyncio
 import json
 import re
 
@@ -106,6 +107,53 @@ def test_decision(name, data, fields, options, want):
     assert decide(BASE | {"size": len(data)} | fields, data, **options) == want, name
     if want == "file" and set(fields) == {HINT} and isinstance(fields[HINT], str):
         assert HINT not in propose(data, fields[HINT], True, True)
+
+
+@pytest.mark.parametrize("receiving", [True, False], ids=["rust-to-python", "python-to-rust"])
+@pytest.mark.parametrize("approve", [True, False], ids=["save", "decline"])
+@pytest.mark.parametrize("text", ["Café ☕\n", "https://example.invalid/å"], ids=["message", "url"])
+def test_text_file_with_an_unextended_peer(tmp_path, built_cli, monkeypatch, receiving, approve, text):
+    """Exercise real peers without adding an intent field or invoking an action."""
+    import pair_matrix
+    from peerdrop_py.v2 import capability
+    from peerdrop_py.v2.session import Control
+
+    source, inbox = tmp_path / "message.txt", tmp_path / "in"
+    data = text.encode("utf-8")
+    source.write_bytes(data)
+    # The persistent Python sender needs multi_transfer. The receiver needs no capabilities.
+    features = [] if receiving else ["multi_transfer"]
+    monkeypatch.setattr(capability, "ours", lambda *args: features.copy())
+
+    # The single-transfer receiver does not enter the persistent session callback.
+    advertised, greeted = set(), Control.greeted
+
+    def observe(control, agreed):
+        advertised.add(tuple(agreed.ours["capabilities"]))
+        greeted(control, agreed)
+
+    monkeypatch.setattr(Control, "greeted", observe)
+
+    async def decide():
+        assert not (inbox / source.name).exists()
+        return approve
+
+    async def exchange():
+        peer = await pair_matrix.Receiver.open(tmp_path / "python", receiving)
+        try:
+            args = built_cli, tmp_path, peer, source, inbox
+            if receiving:
+                outcome, _ = await pair_matrix.to_python(*args, decide=decide)
+            else:
+                outcome, _ = await pair_matrix.to_rust(*args, accept=approve)
+            assert advertised == {tuple(features)}
+            assert outcome == ("saved" if approve else "user_declined")
+        finally:
+            await peer.endpoint.close()
+
+    asyncio.run(asyncio.wait_for(exchange(), timeout=30))
+    files = {p.relative_to(inbox).as_posix(): p.read_bytes() for p in inbox.rglob("*") if p.is_file()}
+    assert files == ({"message.txt": data} if approve else {})
 
 
 if __name__ == "__main__":
