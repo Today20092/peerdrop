@@ -25,9 +25,9 @@ use tokio::sync::mpsc;
 use crate::home::{Home, Items, POLL, Pending, Serving};
 use crate::links::write_link;
 use crate::network::{self, Network};
-use crate::reply::{Exit, Reply, Result};
+use crate::reply::{APPROVAL, Exit, Reply, Result};
 use crate::trace::Trace;
-use crate::transfer::{Protocol, lock, profile, received_reply, saved, sent_reply};
+use crate::transfer::{Odd, Protocol, lock, profile, received_reply, saved, sent_reply, told};
 
 /// The time a person has to answer: less than the library gives them, so that
 /// this program hears how a question ended.
@@ -81,7 +81,7 @@ pub struct ServeArgs {
 pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     args.network.compress = args.compression.experimental_compress;
     let Some(_claim) = home.claim_serving().await? else {
-        return Err(already_serving());
+        return Err(already_serving(home));
     };
     home.forget_pending()?;
     let trace = Trace::open(args.trace_out.as_deref(), &args.network)?;
@@ -232,10 +232,15 @@ fn ready(link: &Link, host: &CliHost) -> Result<()> {
     Ok(())
 }
 
-pub fn already_serving() -> Reply {
+pub fn already_serving(home: &Home) -> Reply {
     let message = "a `peerdrop serve` or `pair open` runs here already, under this machine's id; \
                    it answers for every token";
-    Reply::fail(Exit::Failed, "already_serving", message)
+    let reply = Reply::fail(Exit::Failed, "already_serving", message);
+    let reply = match home.key() {
+        Ok(key) => reply.with("peer", crate::peer_id(&key)),
+        Err(_) => reply,
+    };
+    reply.next("peerdrop pending").next("peerdrop token list")
 }
 
 /// One line for one event.
@@ -371,7 +376,8 @@ impl Host for CliHost {
                 "items": offer.items.len(),
                 "names": offer.items.iter().take(5).map(name).collect::<Vec<_>>(),
                 "into": into.display().to_string(),
-            }));
+            }))
+            .untrusted(&["names"]);
             let key = (offer.peer, offer.delivery_id);
             let now = Running {
                 conn: offer.conn.clone(),
@@ -393,10 +399,11 @@ impl Host for CliHost {
             .get_mut(&key)
             .and_then(|r| r.folder.take());
         if let Some(delivery) = folder {
-            reply = reply.with("saved", saved(&delivery));
-            if delivery.unmarked() {
-                reply = reply.with("unmarked", true);
-            }
+            let mut odd = Odd::default();
+            odd.note(&delivery, &report);
+            let count = delivery.saved().len();
+            reply = told(reply, saved(&delivery), count);
+            reply = odd.tell(reply, delivery.unmarked());
         }
         let reply = reply
             .with("id", report.delivery_id)
@@ -510,7 +517,8 @@ async fn ask(
     };
     let mut asked = serde_json::to_value(&pending).map_err(|_| DeclineReason::Internal)?;
     asked["can_select"] = offer.items.iter().any(|item| item.path.is_some()).into();
-    let tell = |asked| drop(tell.send(("asked", asked)));
+    let theirs = ["claims", "names", "paired", "key_changed"];
+    let tell = |asked: Reply| drop(tell.send(("asked", asked.untrusted(&theirs))));
     wait_for_answer(home, &pending.id, asked, tell, &offer.items).await
 }
 
@@ -551,8 +559,8 @@ async fn wait_for_answer(
     asked["id"] = id.into();
     home.ask(id, &asked).map_err(|_| DeclineReason::Internal)?;
     let question = Reply::ok(asked)
-        .next(format!("peerdrop approve {id}"))
-        .next(format!("peerdrop decline {id}"));
+        .next_with(format!("peerdrop approve {id}"), &[APPROVAL])
+        .next_with(format!("peerdrop decline {id}"), &[APPROVAL]);
     let asked = Asked(home, id.to_owned());
     tell(question);
     let answer = async {
@@ -675,10 +683,16 @@ impl Action {
 pub async fn answer(home: &Home, id: &str, action: Action) -> Result<Reply> {
     let gone = || {
         let message = format!("no offer waits with the id {id}; it was answered or it left");
-        Reply::fail(Exit::Failed, "not_found", message).next("peerdrop pending")
+        let known = home.pending().unwrap_or_default().into_iter();
+        let known = known.filter_map(|asked| asked["id"].as_str().map(str::to_owned));
+        Reply::not_found(message, id, known).next("peerdrop pending")
     };
     let (_lock, pending) = home.answering(id)?.ok_or_else(gone)?;
     let mut delay = FIRST_POLL;
+    let page = match action {
+        Action::Inspect(offset) => Some(offset),
+        _ => None,
+    };
     let word = match action {
         Action::Decline => "decline",
         Action::Approve(ref items) if items.is_empty() => "approve",
@@ -698,7 +712,23 @@ pub async fn answer(home: &Home, id: &str, action: Action) -> Result<Reply> {
                         let message = "each requested path must match exactly one item. No items were approved";
                         return Err(Reply::fail(Exit::Failed, "not_found", message).with("id", id));
                     }
-                    return Ok(Reply::ok(reply).with("id", id));
+                    let Some(offset) = page else {
+                        return Ok(Reply::ok(reply).with("id", id));
+                    };
+                    let shown = reply["entries"].as_array().map_or(0, Vec::len);
+                    let total = reply["total"].as_u64().unwrap_or(0) as usize;
+                    let next = reply["next_offset"].as_u64();
+                    let left = total.saturating_sub(offset.saturating_add(shown));
+                    let reply = Reply::ok(reply).with("id", id);
+                    let reply = reply
+                        .untrusted(&["entries[].path"])
+                        .dropped("entries", left);
+                    return Ok(match next {
+                        Some(next) => {
+                            reply.next(format!("peerdrop pending --id {id} --offset {next}"))
+                        }
+                        None => reply,
+                    });
                 }
             }
             home.take_word("request", id)?;
@@ -721,7 +751,10 @@ pub fn pending(home: &Home) -> Result<Reply> {
         let message = "offers are only asked about while `peerdrop serve` runs";
         return Err(Reply::fail(Exit::Failed, "not_serving", message).next("peerdrop serve"));
     }
-    Ok(Reply::ok(json!({ "pending": home.pending()? })))
+    let theirs = ["claims", "names", "paired", "key_changed", "replaces"];
+    let theirs = theirs.map(|field| format!("pending[].{field}"));
+    let reply = Reply::ok(json!({ "pending": home.pending()? }));
+    Ok(reply.untrusted(&theirs.each_ref().map(String::as_str)))
 }
 
 #[cfg(test)]

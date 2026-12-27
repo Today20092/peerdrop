@@ -4,7 +4,485 @@
 use clap::{Arg, Command};
 use serde_json::{Value, json};
 
-use crate::reply::{DECLINES, EXITS, Exit, REASONS, Recovery, Reply, Result, declined};
+use crate::reply::{
+    DECLINES, ENVELOPE, EXITS, Exit, REASONS, Recovery, Reply, Result, WARNINGS, closest, declined,
+};
+
+/// What a program that starts a command has to know before and after it.
+pub struct Facts {
+    command: &'static str,
+    /// `read`: changes nothing that lasts. `write`: adds something.
+    /// `destructive`: ends or removes something for good.
+    effect: &'static str,
+    /// The options with which it is `destructive`, or allows a second copy.
+    careful: &'static [&'static str],
+    /// How to take it back.
+    undo: &'static str,
+    /// The fields of its reply beside [`ENVELOPE`], in all its events.
+    returns: &'static [(&'static str, &'static str)],
+}
+
+const NOTHING: &str = "changes nothing";
+
+const FACTS: &[Facts] = &[
+    Facts {
+        command: "peerdrop send",
+        effect: "write",
+        careful: &[],
+        undo: "cannot be undone: the other person has a copy",
+        returns: SENT,
+    },
+    Facts {
+        command: "peerdrop fetch",
+        effect: "write",
+        careful: &["--replace"],
+        undo: "delete the files in `saved`. A file that --replace took the place of is gone",
+        returns: FETCHED,
+    },
+    Facts {
+        command: "peerdrop check",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[
+            (
+                "state",
+                "arrived, partial, not_arrived, active, running or unknown",
+            ),
+            ("items", ITEMS),
+            ("skipped", "how many items the receiver chose not to take"),
+        ],
+    },
+    Facts {
+        command: "peerdrop retry",
+        effect: "write",
+        careful: &["--accept-copy"],
+        undo: "as for the `send` or `fetch` that it goes on with",
+        returns: RETRIED,
+    },
+    Facts {
+        command: "peerdrop cancel",
+        effect: "destructive",
+        careful: &[],
+        undo: "cannot be undone: send again under a new id",
+        returns: &[
+            ("cancelled", "whether it ran and is stopped now"),
+            ("items", "the items that were named"),
+        ],
+    },
+    Facts {
+        command: "peerdrop pause",
+        effect: "write",
+        careful: &[],
+        undo: "peerdrop retry ID, on the side that started it",
+        returns: &[
+            ("paused", "whether it ran and is stopped now"),
+            ("items", "the items that were named"),
+        ],
+    },
+    Facts {
+        command: "peerdrop list",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[
+            (
+                "transfers",
+                "newest first: id, kind, outcome, recovery, paths or into",
+            ),
+            ("more", "how many are not shown"),
+        ],
+    },
+    Facts {
+        command: "peerdrop serve",
+        effect: "write",
+        careful: &[],
+        undo: "stop it; delete the files in `saved`",
+        returns: &[
+            ("link", "ready: where this machine is. It holds no token"),
+            ("tokens", "ready: how many tokens there are"),
+            ("code", "code: the spoken code, a secret until it is used"),
+            ("expires_in_s", "code: how long it works, in seconds"),
+            ("claims", "asked: what the sender calls itself. Not proven"),
+            (
+                "items",
+                "asked and receiving: how many. received and shared: how they ended",
+            ),
+            ("bytes", "asked: how many, if the sender knows"),
+            ("names", "asked and receiving: the first names"),
+            ("into", "asked and receiving: the folder"),
+            ("token", "asked: the id of the token it came with"),
+            ("number", "asked: compare it with the other device"),
+            ("paired", "asked: the name of the paired device"),
+            (
+                "key_changed",
+                "asked: the paired device whose name the sender has",
+            ),
+            ("can_select", "asked: whether `approve --item` works"),
+            ("state", "received and shared: arrived or partial"),
+            ("saved", "received: where the files are"),
+            ("unmarked", "received: a file has no mark as a download"),
+            ("path", WAY),
+            ("volunteer_relay", "whether a volunteer's relay carried it"),
+        ],
+    },
+    Facts {
+        command: "peerdrop token create",
+        effect: "write",
+        careful: &[],
+        undo: "peerdrop token revoke ID",
+        returns: &[
+            ("allows", TOKEN),
+            ("into", TOKEN),
+            ("share", TOKEN),
+            ("asks", TOKEN),
+            ("label", TOKEN),
+            ("expires_ms", TOKEN),
+            ("max_uses", TOKEN),
+            ("max_total_bytes", TOKEN),
+            ("first_peer", TOKEN),
+            ("link_file", "the file with the link, which is a secret"),
+        ],
+    },
+    Facts {
+        command: "peerdrop token list",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[(
+            "tokens",
+            "id, allows, limits and use of each, without secrets",
+        )],
+    },
+    Facts {
+        command: "peerdrop token revoke",
+        effect: "destructive",
+        careful: &[],
+        undo: "cannot be undone: create a new token",
+        returns: &[("revoked", "true")],
+    },
+    Facts {
+        command: "peerdrop pending",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[
+            (
+                "pending",
+                "the offers and pairings that wait, as `asked` tells them",
+            ),
+            (
+                "entries",
+                "with --id: path, kind and size of up to 50 items",
+            ),
+            ("total", "with --id: how many items it has"),
+            (
+                "next_offset",
+                "with --id: where the next page starts, or null",
+            ),
+        ],
+    },
+    Facts {
+        command: "peerdrop approve",
+        effect: "write",
+        careful: &[],
+        undo: "peerdrop cancel ID while it runs; for a pairing, peerdrop unpair",
+        returns: &[
+            ("answer", "approve"),
+            ("items", "how many items were chosen with --item"),
+        ],
+    },
+    Facts {
+        command: "peerdrop decline",
+        effect: "write",
+        careful: &[],
+        undo: "cannot be undone: the other person can ask again",
+        returns: &[("answer", "decline")],
+    },
+    Facts {
+        command: "peerdrop pair open",
+        effect: "write",
+        careful: &["--replace"],
+        undo: "peerdrop unpair PEER",
+        returns: PAIRING,
+    },
+    Facts {
+        command: "peerdrop pair join",
+        effect: "write",
+        careful: &["--replace"],
+        undo: "peerdrop unpair PEER",
+        returns: PAIRING,
+    },
+    Facts {
+        command: "peerdrop pair list",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[(
+            "peers",
+            "peer, label, fingerprint and paired of each device",
+        )],
+    },
+    Facts {
+        command: "peerdrop unpair",
+        effect: "destructive",
+        careful: &["--revoke-tokens"],
+        undo: "pair the two devices again",
+        returns: &[
+            ("unpaired", "whether it was paired"),
+            ("revoked", "the tokens that ended"),
+            ("its_tokens", "tokens for this device alone that still work"),
+            (
+                "open_tokens",
+                "tokens for anyone with the link that still work",
+            ),
+        ],
+    },
+    Facts {
+        command: "peerdrop discover",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[("peers", "id, protocol and claims of each device")],
+    },
+    Facts {
+        command: "peerdrop doctor",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[
+            ("program", "version and system"),
+            ("home", "counts of what is kept, and whether it is private"),
+            ("network", "what works on this network"),
+            ("transfers", "the newest ones, numbered"),
+            ("problems", "reason, message and next of each"),
+        ],
+    },
+    Facts {
+        command: "peerdrop relay run",
+        effect: "write",
+        careful: &[],
+        undo: "peerdrop relay stop",
+        returns: &[
+            ("url", "ready: its address"),
+            ("key", "ready: its public key"),
+            ("reached_by", RELAY),
+            ("port", RELAY),
+            ("public_port", RELAY),
+            ("port_mapping", RELAY),
+            ("limits", RELAY),
+            ("announces", RELAY),
+        ],
+    },
+    Facts {
+        command: "peerdrop relay check",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[
+            ("reached", "true"),
+            ("from", "here or another_relay"),
+            ("key", "its public key"),
+            ("limits", "what it says of its limits"),
+        ],
+    },
+    Facts {
+        command: "peerdrop relay status",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[
+            ("running", "whether a relay runs in this home"),
+            ("set_up", "whether settings are saved"),
+            ("reached_by", RELAY),
+            ("port_mapping", RELAY),
+            ("limits", RELAY),
+            ("announces", RELAY),
+            ("announced", "whether another relay took its entry"),
+            ("bytes", "carried in this period"),
+            ("period_ends_in_s", "seconds until the count starts again"),
+            ("cap_left", "bytes left in this period"),
+            ("carries", "whether it carries traffic now"),
+            ("devices", "how many are connected"),
+            ("connections", "how many are open"),
+            ("entries", "how many relays it knows"),
+        ],
+    },
+    Facts {
+        command: "peerdrop relay install",
+        effect: "write",
+        careful: &[],
+        undo: "peerdrop relay uninstall",
+        returns: &[
+            ("installed", "systemd, launchd or scheduled_task"),
+            (
+                "starts_without_login",
+                "whether it runs with nobody signed in",
+            ),
+        ],
+    },
+    Facts {
+        command: "peerdrop relay uninstall",
+        effect: "destructive",
+        careful: &[],
+        undo: "peerdrop relay install",
+        returns: &[("uninstalled", "whether it was there and is gone")],
+    },
+    Facts {
+        command: "peerdrop relay stop",
+        effect: "write",
+        careful: &[],
+        undo: "peerdrop relay run",
+        returns: &[("stopped", "true")],
+    },
+    Facts {
+        command: "peerdrop id",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[("serving", "whether `serve` runs in this home")],
+    },
+    Facts {
+        command: "peerdrop skill",
+        effect: "write",
+        careful: &[],
+        undo: "delete the file in `installed`",
+        returns: &[
+            ("skill", "the text, without --into"),
+            ("installed", "the file that was written"),
+        ],
+    },
+    Facts {
+        command: "peerdrop describe",
+        effect: "read",
+        careful: &[],
+        undo: NOTHING,
+        returns: &[
+            ("version", "of this program"),
+            ("protocols", "the PeerDrop versions it speaks"),
+            ("streams", "the commands that print a line per event"),
+            ("commands", "each command"),
+            ("envelope", "the fields that any reply can have"),
+            ("recovery_actions", "what each `recovery` means"),
+            ("exit_codes", "each exit code"),
+            ("reasons", "each reason"),
+            ("warning_reasons", "each reason in `warnings`"),
+            (
+                "explained",
+                "with --reason: the reason, when it comes and what to do",
+            ),
+        ],
+    },
+];
+
+const ITEMS: &str = "total, counts by how they ended, and `not_arrived`";
+const WAY: &str = "the way it went: direct or relay";
+const TOKEN: &str = "what the token allows";
+const RELAY: &str = "how the relay is set up";
+const LAST: &str = "what went wrong last, if that is not the reason";
+
+const SENT: &[(&str, &str)] = &[
+    (
+        "state",
+        "arrived: the receiver saved every item. Or partial",
+    ),
+    ("protocol", "the PeerDrop version it went by"),
+    ("items", ITEMS),
+    ("path", WAY),
+    ("volunteer_relay", "whether a volunteer's relay carried it"),
+    ("resumed_bytes", "what was there before this attempt"),
+    ("left_out", "what was named and is not sent, and why"),
+    ("number", "compare it with the other device"),
+    ("unconfirmed", "the items that may have arrived"),
+    ("unconfirmed_items", "how many there are"),
+    ("last_problem", LAST),
+];
+
+const FETCHED: &[(&str, &str)] = &[
+    ("state", "arrived: every item is saved. Or partial"),
+    ("protocol", "the PeerDrop version it went by"),
+    ("items", ITEMS),
+    ("path", WAY),
+    ("volunteer_relay", "whether a volunteer's relay carried it"),
+    ("resumed_bytes", "what was there before this attempt"),
+    ("into", "the folder"),
+    ("saved", "where the files are"),
+    ("unmarked", "a file has no mark as a download"),
+];
+
+/// Of a send or a fetch.
+const RETRIED: &[(&str, &str)] = &[
+    ("state", "arrived or partial"),
+    ("protocol", "the PeerDrop version it went by"),
+    ("items", ITEMS),
+    ("path", WAY),
+    ("volunteer_relay", "whether a volunteer's relay carried it"),
+    ("resumed_bytes", "what was there before this attempt"),
+    ("into", "of a fetch: the folder"),
+    ("saved", "of a fetch: where the files are"),
+    ("unmarked", "of a fetch: a file has no mark as a download"),
+    ("unconfirmed", "of a send: the items that may have arrived"),
+    ("unconfirmed_items", "of a send: how many there are"),
+    ("last_problem", LAST),
+];
+
+const PAIRING: &[(&str, &str)] = &[
+    ("link", "ready: where this machine is"),
+    ("code", "code: a secret until it is used"),
+    ("expires_in_s", "code: how long it works, in seconds"),
+    ("number", "compare it with the other device"),
+    ("pairing", "asked: true"),
+    (
+        "claims",
+        "asked: what the other device calls itself. Not proven",
+    ),
+    ("fingerprint", "of the other device"),
+    (
+        "key_changed",
+        "asked: this device was paired with another key",
+    ),
+    ("replaces", "asked: the paired device that makes room"),
+    ("device", "ended: the paired device whose name is taken"),
+    ("label", "ended: what the other device is called here"),
+    ("paired", "ended: true"),
+    ("paired_ms", "ended: when"),
+];
+
+pub fn facts(command: &str) -> Option<&'static Facts> {
+    FACTS.iter().find(|facts| facts.command == command)
+}
+
+/// The line in a command's help that shows how to run it.
+pub fn example(command: &Command) -> Option<String> {
+    let help = command.get_long_about()?.to_string();
+    let line = help.lines().find_map(|l| l.strip_prefix("Example: "));
+    line.map(str::to_owned)
+}
+
+/// One reason, and what the skill says to do about it.
+pub fn explain(reason: &str) -> Result<Reply> {
+    let all = reasons();
+    let found = all.iter().find(|line| line["reason"] == reason);
+    let Some(found) = found else {
+        let known = all.iter().filter_map(|line| line["reason"].as_str());
+        let near = closest(reason, known.map(str::to_owned));
+        let none = Reply::fail(Exit::Usage, "usage", format!("there is no reason {reason}"));
+        let none = match near {
+            Some(near) => none.with("closest", near),
+            None => none,
+        };
+        return Err(none.next("peerdrop describe"));
+    };
+    let mut found = found.clone();
+    let word = format!("`{reason}`");
+    let mut rows = crate::SKILL
+        .lines()
+        .filter_map(|l| l.strip_prefix("| ")?.split_once(" | "));
+    if let Some((_, what)) = rows.find(|(have, _)| have.contains(&word)) {
+        found["do"] = what.trim_end_matches(" |").into();
+    }
+    Ok(Reply::ok(json!({ "explained": found })))
+}
 
 /// The commands that print a line for each event, and the `event`s of theirs.
 /// Every other command prints one line.
@@ -30,36 +508,43 @@ const STREAMS: [(&str, &[&str]); 4] = [
 ];
 
 /// All of it, or the one command whose name is `only`.
-pub fn describe(root: &Command, only: &str) -> Result<Reply> {
+pub fn describe(root: &Command, only: &str, brief: bool) -> Result<Reply> {
     let mut commands = Vec::new();
     for command in root.get_subcommands() {
         walk(command, "peerdrop", &mut commands);
+    }
+    if brief {
+        for command in commands.iter_mut().filter_map(Value::as_object_mut) {
+            command.retain(|field, _| ["command", "does", "effect"].contains(&field.as_str()));
+        }
     }
     if !only.is_empty() {
         let name = format!("peerdrop {only}");
         commands.retain(|c| c["command"].as_str().is_some_and(|c| c.starts_with(&name)));
         if commands.is_empty() {
             let none = Reply::fail(Exit::Usage, "usage", format!("there is no command {only}"));
-            return Err(none.next("peerdrop describe"));
+            let names = FACTS
+                .iter()
+                .map(|f| f.command["peerdrop ".len()..].to_owned());
+            let none = match closest(only, names) {
+                Some(near) => none.with("closest", near),
+                None => none,
+            };
+            return Err(none.next("peerdrop describe --brief"));
         }
+    }
+    if brief || !only.is_empty() {
         return Ok(Reply::ok(json!({ "commands": commands })));
     }
     let exits: Vec<_> = EXITS
         .iter()
         .map(|(exit, when)| json!({ "code": *exit as u8, "when": when }))
         .collect();
-    let mut reasons: Vec<_> = REASONS
+    let envelope: serde_json::Map<_, _> = fields(ENVELOPE);
+    let warnings: Vec<_> = WARNINGS
         .iter()
         .map(|(reason, when)| json!({ "reason": reason, "when": when }))
         .collect();
-    reasons.push(json!({ "reason": "usage", "when": "the command line is wrong" }));
-    for (_, reason) in DECLINES {
-        let reply = declined(reason);
-        let line: Value = serde_json::from_str(&reply.line()).unwrap_or_default();
-        reasons.push(json!({
-            "reason": line["reason"], "when": line["message"], "exit": reply.exit as u8,
-        }));
-    }
     Ok(Reply::ok(json!({
         "version": env!("CARGO_PKG_VERSION"),
         "protocols": [
@@ -74,8 +559,31 @@ pub fn describe(root: &Command, only: &str) -> Result<Reply> {
             (Recovery::ConfirmCopy.name()): "Stop. Ask the owner before allowing a possible duplicate with --accept-copy.",
         },
         "exit_codes": exits,
-        "reasons": reasons,
+        "reasons": reasons(),
+        "envelope": envelope,
+        "warning_reasons": warnings,
     })))
+}
+
+fn fields(of: &[(&str, &str)]) -> serde_json::Map<String, Value> {
+    let field = |(name, what): &(&str, &str)| ((*name).to_owned(), Value::from(*what));
+    of.iter().map(field).collect()
+}
+
+fn reasons() -> Vec<Value> {
+    let mut reasons: Vec<_> = REASONS
+        .iter()
+        .map(|(reason, when)| json!({ "reason": reason, "when": when }))
+        .collect();
+    reasons.push(json!({ "reason": "usage", "when": "the command line is wrong" }));
+    for (_, reason) in DECLINES {
+        let reply = declined(reason);
+        let line: Value = serde_json::from_str(&reply.line()).unwrap_or_default();
+        reasons.push(json!({
+            "reason": line["reason"], "when": line["message"], "exit": reply.exit as u8,
+        }));
+    }
+    reasons
 }
 
 fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {
@@ -102,6 +610,17 @@ fn walk(command: &Command, above: &str, all: &mut Vec<Value>) {
     if !args.is_empty() {
         line["options"] = args.into();
     }
+    if let Some(example) = example(command) {
+        line["example"] = example.into();
+    }
+    if let Some(facts) = facts(&name) {
+        line["effect"] = facts.effect.into();
+        if !facts.careful.is_empty() {
+            line["careful_with"] = json!(facts.careful);
+        }
+        line["undo"] = facts.undo.into();
+        line["returns"] = fields(facts.returns).into();
+    }
     all.push(line);
 }
 
@@ -118,6 +637,11 @@ fn option(arg: &Arg) -> Value {
     let mut line = json!({ "option": name });
     if let Some(help) = arg.get_help() {
         line["does"] = help.to_string().into();
+    }
+    let choices = arg.get_possible_values();
+    if arg.get_action().takes_values() && !choices.is_empty() {
+        let choices: Vec<_> = choices.iter().map(|c| c.get_name()).collect();
+        line["choices"] = json!(choices);
     }
     if arg.is_required_set() {
         line["required"] = true.into();

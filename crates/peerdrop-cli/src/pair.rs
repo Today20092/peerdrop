@@ -19,7 +19,7 @@ use tokio::sync::mpsc;
 use crate::home::{Home, POLL, now_ms};
 use crate::links::{read_code, read_link, write_link};
 use crate::network::Network;
-use crate::reply::{Exit, Reply, Result, wire_name};
+use crate::reply::{APPROVAL, Exit, Reply, Result, wire_name};
 use crate::serve::{CODE, already_serving, question, say};
 use crate::transfer::{CONNECT, Protocol, WRONG_CODE, find_code, profile};
 
@@ -54,6 +54,8 @@ pub enum PairCommand {
         how: How,
     },
     /// Show the paired devices, and those that were unpaired
+    ///
+    /// Example: peerdrop pair list
     List,
 }
 
@@ -100,7 +102,8 @@ fn find<'a>(peers: &'a [PairedPeer], peer: &str) -> Result<&'a PairedPeer> {
     let named = |p: &&PairedPeer| p.trust == Trust::Paired && p.label == peer;
     by_id.or_else(|| peers.iter().find(named)).ok_or_else(|| {
         let none = format!("no paired device has the id or name {peer}");
-        Reply::fail(Exit::Failed, "not_found", none).next("peerdrop pair list")
+        let known = peers.iter().flat_map(|p| [p.peer.clone(), p.label.clone()]);
+        Reply::not_found(none, peer, known).next("peerdrop pair list")
     })
 }
 
@@ -125,7 +128,7 @@ pub async fn run(home: &Home, command: PairCommand) -> Result<Reply> {
 
 async fn open(home: &Home, how: How) -> Result<Reply> {
     let Some(_claim) = home.claim_serving().await? else {
-        return Err(already_serving());
+        return Err(already_serving(home));
     };
     home.forget_pending()?;
     let state = home.state()?;
@@ -223,9 +226,12 @@ impl Host for Opener {
             && how.replace.as_deref() != Some(other.peer.as_str())
         {
             let changed = Reply::from(Error::KeyChanged(other.label.clone()));
-            let _ = self
-                .tell
-                .send(("ended", changed.with("device", describe(other))));
+            let _ = self.tell.send((
+                "ended",
+                changed
+                    .with("device", describe(other))
+                    .untrusted(&["message", "device.label"]),
+            ));
             return Box::pin(async { Err(DeclineReason::Unauthorized) });
         }
         let (home, tell) = (self.home.clone(), self.tell.clone());
@@ -240,7 +246,10 @@ impl Host for Opener {
             "replaces": replaces.as_ref().map(describe),
         });
         Box::pin(async move {
-            let ask = |asked| drop(tell.send(("asked", asked)));
+            let ask = |asked: Reply| {
+                let theirs = ["claims", "key_changed.label", "replaces.label"];
+                drop(tell.send(("asked", asked.untrusted(&theirs))));
+            };
             let said = question(&home, &new_id(), asked, ask).await;
             if let Err(reason) = said {
                 let _ = tell.send(("ended", nobody_agreed(reason)));
@@ -286,7 +295,7 @@ async fn join(home: &Home, code: &str, to: Option<&str>, how: How) -> Result<Rep
         "number": pairing.number(),
         "replaces": replaces.as_ref().map(describe),
     });
-    let ask = |asked: Reply| say("asked", &asked);
+    let ask = |asked: Reply| say("asked", &asked.untrusted(&["replaces.label"]));
     let ended = match question(home, &new_id(), asked, ask).await {
         Ok(()) => {
             let ours = profile(&how.name);
@@ -311,7 +320,10 @@ fn nobody_agreed(reason: DeclineReason) -> Reply {
 }
 
 fn paired(peer: &PairedPeer) -> Reply {
-    Reply::ok(describe(peer)).next(format!("peerdrop send PATHS --to {}", peer.peer))
+    let send = format!("peerdrop send PATHS --to {}", peer.peer);
+    Reply::ok(describe(peer))
+        .untrusted(&["label"])
+        .next_with(send, &["PATHS"])
 }
 
 fn describe(peer: &PairedPeer) -> Value {
@@ -328,7 +340,7 @@ fn describe(peer: &PairedPeer) -> Value {
 fn list(home: &Home) -> Result<Reply> {
     let peers = home.state()?.peers()?;
     let peers: Vec<_> = peers.iter().map(describe).collect();
-    Ok(Reply::ok(json!({ "peers": peers })))
+    Ok(Reply::ok(json!({ "peers": peers })).untrusted(&["peers[].label"]))
 }
 
 /// Ends the trust in a device, by its id or its name here. A token is a
@@ -365,7 +377,7 @@ pub fn unpair(home: &Home, peer: &str, revoke_tokens: bool) -> Result<Reply> {
     reply = reply.with("message", message);
     if !its.is_empty() {
         let again = format!("peerdrop unpair {} --revoke-tokens", found.peer);
-        reply = reply.with("its_tokens", its).next(again);
+        reply = reply.with("its_tokens", its).next_with(again, &[APPROVAL]);
     }
     if !open.is_empty() {
         reply = reply.with("open_tokens", open).next("peerdrop token list");
