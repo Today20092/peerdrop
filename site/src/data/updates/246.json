@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Very long lists of empty folders arrive",
+      "detail": "On some disks, saving more than about 170,000 empty folders took over ten minutes and the sender gave up. They are now saved many at a time."
+    }
+  ]
+}
