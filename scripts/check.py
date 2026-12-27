@@ -261,12 +261,12 @@ def run_changed(args) -> int:
     protocol_touched = any(f.startswith("docs/protocol/") for f in files)
     py_touched = protocol_touched or any(
         f.endswith(".py")
-        or f.startswith(("interop/python/", "interop/web/", "scripts/"))
+        or f.startswith(("interop/python/", "interop/rtc/", "interop/web/", "scripts/"))
         or f in ("ruff.toml", "ty.toml")
         for f in files
     )
     py_full_tests = protocol_touched or any(
-        f.startswith(("interop/python/", "interop/web/", "scripts/")) for f in files
+        f.startswith(("interop/python/", "interop/rtc/", "interop/web/", "scripts/")) for f in files
     )
     script_tests: set[str] = {
         f

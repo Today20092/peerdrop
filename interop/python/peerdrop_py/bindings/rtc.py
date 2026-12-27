@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from ..v2 import frames
 from . import Gone, identity
+from .lan_tcp import _named, is_local
 from .mux import HEAD, MOST, Mux
 
 DOMAIN = b"peerdrop/rtc/v1\0"
@@ -29,6 +30,7 @@ CANDIDATES = 16
 CONNECT = 60  # seconds, for the other device to bring the answer back as well
 GOODBYE = 2
 FULL = 1 << 20  # bytes that may wait in the channel
+FAR = 26 << 24  # how much less a VPN counts than the local network, where strangers may offer (§9.1)
 WAITING = 8  # connections that are being made
 
 
@@ -175,7 +177,12 @@ class Channel:
             **{name[4:-1]: match[1] for name, match in value.items() if match},
             "fingerprint": print_[1].replace(":", "").lower(),
             "candidates": [
-                {"ip": ip, "port": int(port), "priority": int(priority), "type": kind}
+                {
+                    "ip": ip,
+                    "port": int(port),
+                    "priority": int(priority) - (0 if is_local(_named((ip, port))) else FAR),
+                    "type": kind,
+                }
                 for priority, ip, port, kind in found[:CANDIDATES]
             ],
         }
@@ -184,12 +191,11 @@ class Channel:
         async with asyncio.timeout(CONNECT):
             await self._until(lambda: self._dc.readyState == "open")
 
-    def address(self) -> str:
-        """Of the other device, from the pair that ICE chose."""
+    def addresses(self) -> list[str]:
+        """Of the other device, from the pair that ICE uses now."""
         assert self.pc.sctp
         ice: aioice.ice.Connection = self.pc.sctp.transport.transport._connection
-        host, port = next(iter(ice._nominated.values())).remote_addr[:2]
-        return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+        return [_named(pair.remote_addr) for pair in ice._nominated.values()]
 
     async def read(self) -> bytes:
         return await self._got.get()
@@ -216,11 +222,20 @@ class Channel:
         self._closing = asyncio.ensure_future(self.pc.close())
 
 
+class Connection(Mux):
+    """Streams over a channel whose way through the network may change."""
+
+    def paths(self):
+        found = [] if self.close_reason() else self._channel.addresses()
+        return [SimpleNamespace(remote_addr=address, is_ip=True) for address in found]
+
+
 class Started(NamedTuple):
-    """An attempt to connect. Bring `code` to the other device, and its answer into `finish`."""
+    """An attempt to connect. Bring `code` to the other device, and its answer into `finish`. Else `cancel` it."""
 
     code: str
     finish: Callable[[str], Awaitable[Mux]]
+    cancel: Callable[[], Awaitable[None]]
 
 
 class Endpoint:
@@ -249,13 +264,12 @@ class Endpoint:
     async def _made(self, channel: Channel, initiator: bool, peer: str) -> Mux:
         try:
             await channel.opened()
-            address = channel.address()
         except (EOFError, TimeoutError) as e:
             await channel.pc.close()
             raise Gone("the devices found no direct way to each other") from e
         finally:
             self._pending.discard(channel)
-        made = Mux(channel, initiator, identity.PeerId(bytes.fromhex(peer)), address, frames.ALPN)
+        made = Connection(channel, initiator, identity.PeerId(bytes.fromhex(peer)), "", frames.ALPN)
         self._open = {m for m in self._open if not m.close_reason()} | {made}
         return made
 
@@ -274,7 +288,11 @@ class Endpoint:
             await channel.pc.setRemoteDescription(_description(theirs))
             return await self._made(channel, True, to)
 
-        return Started(code, finish)
+        async def cancel():
+            self._pending.discard(channel)
+            await channel.pc.close()
+
+        return Started(code, finish, cancel)
 
     async def answer(self, code: str) -> str:
         """The answer to a code. `accept_next` then has the connection."""
@@ -326,11 +344,14 @@ class Endpoint:
         if not self._signal:
             raise Gone("nobody brings the code to the other device")
         to = str(addr.id())
+        started = await self.offer(to)
         try:
-            started = await self.offer(to)
             return await started.finish(await self._signal(to, started.code))
-        except BadCode as e:
-            raise Gone(str(e)) from e
+        except BaseException as e:
+            await started.cancel()
+            if isinstance(e, BadCode):
+                raise Gone(str(e)) from e
+            raise
 
     async def close(self):
         for made in self._open:

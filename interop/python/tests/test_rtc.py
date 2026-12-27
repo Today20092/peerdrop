@@ -6,10 +6,13 @@ import base64
 import json
 import os
 import secrets
+import subprocess
+import sys
 import threading
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from blake3 import blake3
@@ -17,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from peerdrop_py import rules
 from peerdrop_py.bindings import Gone, identity, mux, rtc
 from peerdrop_py.peer import Peer, Store
+from peerdrop_py.v2 import frames
 from peerdrop_py.v2.send import push
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
@@ -403,6 +407,24 @@ def test_codes_that_nobody_may_take():
     in_browser(check)
 
 
+def test_a_local_address_goes_before_a_vpn(monkeypatch):
+    """A stranger may only offer over the local network (§9.1), and ICE takes the way that is named first."""
+
+    async def check():
+        channel = rtc.Channel()
+        lines = [f"a=candidate:{i} 1 udp 2130706431 {ip} 9 typ host" for i, ip in enumerate(ADDRESSES)]
+        await channel.pc.setLocalDescription(await channel.pc.createOffer())
+        shown = SimpleNamespace(sdp="\r\n".join([channel.pc.localDescription.sdp.split("a=candidate")[0], *lines,
+            "a=ice-ufrag:abcd", "a=ice-pwd:" + "p" * 22, "a=fingerprint:sha-256 AB:CD"]))  # fmt: skip
+        monkeypatch.setattr(rtc.RTCPeerConnection, "localDescription", shown)
+        found = {c["ip"]: c["priority"] for c in (await channel.fields())["candidates"]}
+        assert found["192.168.1.2"] == found["fd00::1"] > found["100.64.0.1"] == found["fd7a:115c:a1e0::1"] > 0
+        await channel.pc.close()
+
+    ADDRESSES = ["100.64.0.1", "192.168.1.2", "fd7a:115c:a1e0::1", "fd00::1"]
+    asyncio.run(asyncio.wait_for(check(), 20))
+
+
 def test_only_the_answer_to_this_offer_counts():
     async def check():
         a, b, c = endpoint(), endpoint(), endpoint()
@@ -449,6 +471,77 @@ def test_an_endpoint_makes_only_a_few_connections_at_once():
             await b.answer((await a.offer(str(b.id()))).code)
         with pytest.raises(Gone, match="too many"):
             await b.answer((await a.offer(str(b.id()))).code)
+        # An offer that nobody answers leaves nothing behind.
+        mine = SimpleNamespace(id=b.id)
+        before = len(a._pending)
+        for _ in range(2):
+
+            async def lost(_, __):
+                raise Gone("the courier is gone")
+
+            a._signal = lost
+            with pytest.raises(Gone, match="courier"):
+                await a.connect(mine, frames.ALPN)
+        assert len(a._pending) == before
         await asyncio.gather(a.close(), b.close())
 
     asyncio.run(asyncio.wait_for(check(), 40))
+
+
+# --- The page and the command that a person starts ---
+
+
+def with_command(tmp_path, arguments, check):
+    """Runs `rtc.py`, and `check(page, said)` with its page open. `said()` is the next line that it prints."""
+    command = [sys.executable, str(ROOT / "interop/python/rtc.py"), "--home", str(tmp_path / "home"), *arguments]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as running:
+        try:
+            assert (lines := running.stdout)
+
+            def said():
+                return json.loads(lines.readline())
+
+            async def run(page):
+                listening = said()
+                await page.goto(listening["open"])
+                await page.locator("#status", has_text="Ready.").wait_for()
+                assert await page.text_content("#theirs") == listening["fingerprint"]
+                await check(page, said, listening["open"])
+
+            in_browser(run)
+        finally:
+            running.kill()
+
+
+def test_the_page_sends(tmp_path):
+    (tmp_path / "photo.bin").write_bytes(data := os.urandom(400_000))
+
+    async def check(page, _, address):
+        await page.set_input_files("#files", tmp_path / "photo.bin")
+        await page.click("#send button")
+        await page.locator("#status", has_text="Done.").wait_for()
+        assert await page.text_content("#results") == "photo.bin: saved on the other device"
+        # Another website may not use this program.
+        answers = await page.evaluate("fetch('offer', { method: 'POST', body: 'x' }).then((r) => r.status)")
+        foreign = await page.request.post(address + "offer", data="x", headers={"origin": "https://example.com"})
+        assert (answers, foreign.status) == (400, 403)
+
+    with_command(tmp_path, ["receive", "--yes", "--into", str(tmp_path / "in")], check)
+    assert (tmp_path / "in/photo.bin").read_bytes() == data
+
+
+def test_the_page_receives(tmp_path):
+    (tmp_path / "photo.bin").write_bytes(data := os.urandom(400_000))
+
+    async def check(page, said, _):
+        await page.click("#look")
+        await page.wait_for_selector("#question:not([hidden])")
+        assert await page.text_content("#offered") == "photo.bin (400KB)"
+        async with page.expect_download() as download:
+            await page.click("#yes")
+        assert Path(await (await download.value).path()).read_bytes() == data
+        await page.locator("#status", has_text="Done.").wait_for()
+        done = await asyncio.to_thread(said)
+        assert [i["status"] for i in done["items"]] == ["received"], done
+
+    with_command(tmp_path, ["send", str(tmp_path / "photo.bin")], check)

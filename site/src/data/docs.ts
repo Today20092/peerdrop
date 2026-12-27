@@ -167,6 +167,14 @@ export const docSources: DocSource[] = [
       "Draft design for QUIC, or TLS over TCP, on the local network. An experiment, off by default.",
   },
   {
+    slug: "rtc-binding",
+    source: "docs/protocol/extensions/rtc-binding.md",
+    group: "Specification",
+    label: "Design: straight from the browser",
+    description:
+      "Draft design for a browser that connects over WebRTC, without a relay. An experiment, off by default.",
+  },
+  {
     slug: "agent-skill",
     source: "crates/peerdrop-cli/skill/SKILL.md",
     group: "Agents",

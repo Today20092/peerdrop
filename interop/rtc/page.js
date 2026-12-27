@@ -16,6 +16,7 @@ const ENDS = {
 const WHY = {
   user_declined: "The other device said no.", no_answer: "Nobody answered on the other device.",
   too_large: "This is more than the other device takes.", busy: "The other device is busy. Try again.",
+  unauthorized: "The other device only takes files from devices on its own network.",
   route_policy: "The other device only allows a connection that this browser cannot promise.",
 };
 
