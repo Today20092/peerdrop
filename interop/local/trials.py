@@ -16,11 +16,6 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-if __name__ == "__main__" and {"-h", "--help"} & set(sys.argv[1:]):
-    print(__doc__)
-    print("    python -I interop/local/trials.py")
-    sys.exit(0)
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import adapter

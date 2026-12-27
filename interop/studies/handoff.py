@@ -16,11 +16,7 @@ from pathlib import Path
 from subprocess import DEVNULL, PIPE, run
 from time import perf_counter_ns
 
-from lab import check_lab, child, show_help
-
-if __name__ == "__main__":
-    show_help(__doc__, "PEERDROP")
-
+from lab import check_lab, child
 from peerdrop_py.v2 import link
 
 POLICY = ("--route-policy", "local_only")

@@ -59,9 +59,6 @@ def interpret(event, delivery):
 
 
 if __name__ == "__main__":
-    if {"-h", "--help"} & set(sys.argv[1:]):
-        print("python -I app.py reads one JSON object with ready and request, or event and delivery, on stdin.")
-        sys.exit(0)
     example = json.load(sys.stdin)
     if "ready" in example:
         print(json.dumps(prepare(example["ready"], example["request"])))

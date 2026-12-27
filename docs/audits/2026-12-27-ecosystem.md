@@ -142,8 +142,9 @@ The [directory](../protocol/compatibility/directory.md) now uses the evidence fr
 loopback evidence. The old test expected both to stay unmeasured.
 
 Eleven new entry points failed the [help check](../../interop/python/tests/test_help.py)
-when the trial scripts and agent commands met on the same branch. They now explain how
-to run the example before importing optional dependencies, reading a job or starting work.
+when the trial scripts and agent commands met on the same branch. The fixes from
+[#213](https://github.com/Today20092/peerdrop/pull/213) explain how to run the examples
+before importing optional dependencies, reading a job or starting work.
 Four examples also missed `--help` after another argument. For example, asking about
 a sample path could run the trial. The checks now include this form without installed packages.
 The Linux trials still require the [isolated runner](../../interop/studies/isolated.sh).

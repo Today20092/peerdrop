@@ -16,10 +16,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-from lab import check_binary, check_lab, show_help
-
-if __name__ == "__main__":
-    show_help(__doc__, "PEERDROP OTHER OTHER_SHA256")
+from lab import check_binary, check_lab
 
 sys.path.insert(0, "/interop/local")
 sys.path.insert(0, "/interop/python")

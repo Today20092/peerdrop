@@ -13,13 +13,10 @@ import gzip
 import os
 from pathlib import Path
 
-from lab import check_lab, show_help
-
-if __name__ == "__main__":
-    show_help(__doc__, "chromium CHROME_HEADLESS_SHELL BUNDLE_JS")
-
 from blake3 import blake3
 from playwright.sync_api import sync_playwright
+
+from lab import check_lab
 
 
 def measure():

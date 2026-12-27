@@ -10,16 +10,6 @@ import ssl
 import subprocess
 
 
-def show_help(description, arguments=""):
-    """Explain the runner before importing optional or Linux-only dependencies."""
-    if {"-h", "--help"}.isdisjoint(sys.argv[1:]):
-        return
-    study = Path(sys.argv[0])
-    print(f"{study.name}  {description}\n\nRun from the repository root on Linux.")
-    print(f"    sh interop/studies/isolated.sh {study.stem} {arguments}".rstrip())
-    sys.exit(0)
-
-
 def failed(error_type, error, trace):
     # Never print URLs, tickets, foreign app output, or exception text.
     while trace.tb_next:
