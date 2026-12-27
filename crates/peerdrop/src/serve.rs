@@ -188,7 +188,9 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// The experiments of v2 §11.4 that this peer applies to what it receives:
-    /// [`v2::capability::X_EXEC_MODE`], [`v2::capability::X_SYMLINK`]. Only a
+    /// [`v2::capability::X_EXEC_MODE`], [`v2::capability::X_SYMLINK`], and
+    /// [`v2::capability::X_TEXT_INTENT`] of §11.10, if the app has buttons for
+    /// [`wire::Item::text_action`](crate::wire::Item::text_action). Only a
     /// person turns one on, and only where every destination can apply it:
     /// [`Folder::metadata`](crate::Folder::metadata) says what a
     /// [`FolderDelivery`](crate::FolderDelivery) can. An offer with a token

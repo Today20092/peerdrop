@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Today20092/peerdrop/blob/main/docs/protocol/schema/x-text-intent.schema.json",
+  "title": "PeerDrop v2 §11.10: the item field of x-text-intent",
+  "description": "An experiment, apart from peerdrop-v2.schema.json because it is never part of the v2.0 contract. An offer item must pass both. Whether a saved text gets a button is beyond a schema: text-intent-v2.json holds that.",
+  "type": "object",
+  "properties": {
+    "x-text-intent": {
+      "description": "With x-text-intent. Only on a file. Known codes: text, clipboard, url. A later one offers nothing.",
+      "anyOf": [{"type": "string", "minLength": 1, "maxLength": 64, "not": {"pattern": "[^a-z0-9_-]"}}, {"type": "null"}]
+    }
+  },
+  "if": {"required": ["x-text-intent"], "properties": {"x-text-intent": {"type": "string"}}},
+  "then": {"required": ["kind"], "properties": {"kind": {"const": "file"}}}
+}

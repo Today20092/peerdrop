@@ -283,12 +283,14 @@ class Session:
                             await control.hear()
                 control.drop()
 
-    async def push(self, paths=(), text=None, pipe=None, delivery=None, digests=False, token=None, wishes=None) -> dict:
+    async def push(
+        self, paths=(), text=None, pipe=None, delivery=None, digests=False, token=None, wishes=None, intent=None
+    ) -> dict:
         """Sends like `send.push`, over this connection, with its own consent, proof and results.
         `wishes`, a `pause.Stops`, stops this transfer and no other."""
         from . import send
 
-        sending = await send.offering(self.peer, paths, text, pipe, delivery, digests)
+        sending = await send.offering(self.peer, paths, text, pipe, delivery, digests, intent)
         await sending.attempt(self.run_sending(sending, token, wishes))
         return sending.report()
 

@@ -18,8 +18,8 @@ use super::session::{Control, alone, broken};
 use super::streams::{Reader, Streams};
 use super::{
     Auth, Close, Decline, DeliveryCheck, Direction, Hello, ItemKind, ManifestAck, Message,
-    Negotiated, Offer, PairBy, PairedPeer, PreviewRequest, Proof, Refused, RefusedReason, Trust,
-    capability, meet, pair, preview,
+    Negotiated, Offer, PairBy, PairedPeer, PreviewRequest, Proof, Refused, RefusedReason,
+    TextIntent, Trust, capability, meet, pair, preview,
 };
 use crate::control::{Cancel, Canceller, Error, Events, REPLY_TIMEOUT, follow, unless};
 use crate::counted::Counted;
@@ -254,13 +254,22 @@ impl Ways<'_> {
     }
 }
 
+/// The item fields of experiments that this offer may use (§11.4, §11.10).
+#[derive(Clone, Copy)]
+struct Applies {
+    exec: bool,
+    text_intent: bool,
+}
+
 /// Converts the selected items of `offer` into the shared wire form once.
-fn wire_items(items: &[super::Item], indices: &[usize], exec: bool) -> Vec<wire::Item> {
+fn wire_items(items: &[super::Item], indices: &[usize], applies: Applies) -> Vec<wire::Item> {
     let mut out = Vec::with_capacity(indices.len());
     for &idx in indices {
         let item = &items[idx];
         let mut taken = wire::Item::from(item);
-        taken.exec = exec && item.exec == Some(true);
+        taken.exec = applies.exec && item.exec == Some(true);
+        let known = item.text_intent.filter(|i| *i != TextIntent::Unknown);
+        taken.text_intent = known.filter(|_| applies.text_intent);
         out.push(taken);
     }
     out
@@ -333,7 +342,11 @@ impl Serving<'_> {
         let apps = self.host.experiments().into_iter();
         ours.capabilities
             .extend(apps.filter(|name| capability::is_app(name)));
-        let metadata = [capability::X_EXEC_MODE, capability::X_SYMLINK];
+        let metadata = [
+            capability::X_EXEC_MODE,
+            capability::X_SYMLINK,
+            capability::X_TEXT_INTENT,
+        ];
         let turned_on = self.host.metadata().into_iter();
         let turned_on = turned_on.filter(|name| metadata.contains(name));
         ours.capabilities.extend(turned_on.map(str::to_owned));
@@ -745,7 +758,11 @@ impl Serving<'_> {
             let granted = |t: &Token| t.experiments.iter().any(|e| e == name);
             negotiated.has(name) && listed.contains(&name) && token.as_ref().is_none_or(granted)
         };
-        let (links, exec) = (may(capability::X_SYMLINK), may(capability::X_EXEC_MODE));
+        let links = may(capability::X_SYMLINK);
+        let applies = Applies {
+            exec: may(capability::X_EXEC_MODE),
+            text_intent: may(capability::X_TEXT_INTENT),
+        };
         let mut take_idx: Vec<usize> = offer
             .items
             .iter()
@@ -789,7 +806,7 @@ impl Serving<'_> {
             if t.max_uses.is_none() && t.max_total_bytes.is_none() {
                 state.reserve(t, &key, &[])
             } else {
-                let wire = wire_items(&offer.items, &take_idx, exec);
+                let wire = wire_items(&offer.items, &take_idx, applies);
                 state.reserve(t, &key, &wire)
             }
         });
@@ -850,7 +867,15 @@ impl Serving<'_> {
                 Ok(question) => question,
                 Err(reason) => return Ok(Handled::Declined(reason)),
             };
-            let taking = self.take(offer, negotiated, ways, nearby, &mut take_idx, exec, &here);
+            let taking = self.take(
+                offer,
+                negotiated,
+                ways,
+                nearby,
+                &mut take_idx,
+                applies,
+                &here,
+            );
             let asked = taking.await?;
             drop(question);
             match asked {
@@ -986,10 +1011,10 @@ impl Serving<'_> {
         ways: Ways<'_>,
         nearby: bool,
         take_idx: &mut Vec<usize>,
-        exec: bool,
+        applies: Applies,
         here: &Here,
     ) -> Result<Asked<(Accepted, Vec<wire::Item>)>, Error> {
-        let items = wire_items(&offer.items, take_idx, exec);
+        let items = wire_items(&offer.items, take_idx, applies);
         let previews = match self.previews(offer, negotiated, &items).await? {
             Ok(previews) => previews,
             Err(Asked::No(reason)) => return Ok(Asked::No(reason)),
@@ -1027,7 +1052,7 @@ impl Serving<'_> {
         if take_idx.is_empty() {
             return Ok(Asked::No(DeclineReason::UserDeclined));
         }
-        let take = wire_items(&offer.items, take_idx, exec);
+        let take = wire_items(&offer.items, take_idx, applies);
         if let Err(reason) = accepted.destination.prepare(&take).await {
             self.host.refused(reason);
             return Ok(Asked::No(reason));

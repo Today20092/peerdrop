@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from peerdrop_kit.adapter import Unsupported, event, serve, unfinished
 from peerdrop_py import rules
 from peerdrop_py.peer import Peer
-from peerdrop_py.v2 import capability, identity, link, preview, pull, relays, route, token
+from peerdrop_py.v2 import capability, identity, link, preview, pull, relays, route, text_intent, token
 from peerdrop_py.v2.manifest import Snapshot
 from peerdrop_py.v2.send import push
 
@@ -29,7 +29,13 @@ class Adapter:
         self.questions, self.tasks = {}, []
 
     async def describe(self):
-        experiments = [capability.X_EXEC_MODE, capability.X_SYMLINK, capability.X_PREVIEW, "x-relay-list"]
+        experiments = [
+            capability.X_EXEC_MODE,
+            capability.X_SYMLINK,
+            capability.X_PREVIEW,
+            "x-relay-list",
+            "x-text-intent",
+        ]
         return {"name": "peerdrop_py", "version": "0.1.0", "storage": "durable", "experiments": experiments}
 
     async def open(self, side, home, inbox, strangers, max_bytes):
@@ -129,6 +135,9 @@ class Adapter:
                 for item in sorted(input["items"], key=lambda i: i["id"]):
                     snapshot.add(item)
                 return {"snapshot_blake3": snapshot.digest()}
+            case "text_intent":  # §11.10
+                data = bytes.fromhex(input["hex"])
+                return {"action": text_intent.action(input["item"], data.ljust(input.get("fill_to", 0), b"x"))}
             case "preview":  # §11.5
                 data = bytes.fromhex(input["hex"])
                 try:

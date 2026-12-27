@@ -582,6 +582,21 @@ fn pictures_that_may_be_previews() {
 }
 
 #[test]
+fn buttons_for_saved_texts() {
+    for case in list(&load("text-intent-v2"), "texts") {
+        let mut saved = hex(case, "hex");
+        if let Some(len) = case["fill_to"].as_u64() {
+            saved.resize(usize::try_from(len).unwrap(), b'x');
+        }
+        let read: v2::Item = serde_json::from_value(case["item"].clone()).unwrap();
+        let mut item = peerdrop::wire::Item::from(&read);
+        item.text_intent = read.text_intent;
+        let got = json!(item.text_action(&saved));
+        assert_eq!(got, case["action"], "{}", text(case, "name"));
+    }
+}
+
+#[test]
 fn messages_of_previews() {
     let preview = load("preview-v2");
     let parse = |case: &Value| Message::parse(case["message"].to_string().as_bytes());
@@ -630,11 +645,21 @@ fn items_of_the_metadata_experiments() {
             .collect();
         assert_eq!(json!(skipped), case["skipped"], "{}", text(case, "name"));
     }
+    let hints = load("text-intent-v2");
+    for case in list(&hints, "malformed_items") {
+        let read = offer(&case["item"]);
+        assert_eq!(read, Err(WireError::Malformed), "{}", text(case, "name"));
+    }
+    for case in list(&hints, "well_formed_items") {
+        assert!(offer(&case["item"]).is_ok(), "{}", text(case, "name"));
+    }
+    let hint = json!({"id": "3", "kind": "file", "path": "a/t", "x-text-intent": "later"});
     let link = json!({"id": "1", "kind": "x-symlink", "path": "a/l", "x-target": "b"});
     let exec = json!({"id": "2", "kind": "file", "path": "a/f", "x-exec": true});
     for (item, capability) in [
         (link, capability::X_SYMLINK),
         (exec, capability::X_EXEC_MODE),
+        (hint, capability::X_TEXT_INTENT),
     ] {
         assert_eq!(offer(&item).unwrap().needs(), [capability]);
     }

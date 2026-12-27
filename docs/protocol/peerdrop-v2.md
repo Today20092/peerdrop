@@ -903,7 +903,7 @@ The issuer checks in this order:
 | One peer | Bound to a `peer_id` at creation, or to the first peer whose proof passes. Two first uses at once: one wins, atomically |
 | `max_uses` | A use is one **delivery**: token, holder's `peer_id` and `delivery_id` |
 | `max_total_bytes` | Counts the `size` of each accepted item once per delivery. An unknown length is counted as it arrives |
-| Experiments | Which experiments of §11.4 an offer with this token may apply. None unless named |
+| Experiments | Which experiments of §11.4 and §11.10 an offer with this token may apply. None unless named |
 
 - **Reserve, then spend.** A use and its bytes are reserved, in one atomic step over all transfers, before a person is asked (`push`) or the `offer` goes out (`pull`). They are spent, and stored durably, just before `accept` is sent (`push`) or when it arrives (`pull`). No file byte moves before that. A decline, a cancel or a lost connection before that point gives them back.
 - A spent use is never given back. Another attempt at the same delivery needs a new proof, but no new use, and bytes that were counted are not counted again.
@@ -1164,7 +1164,7 @@ Reservation prevents reuse by an app (§11.7). It confers no support or permissi
 In particular, `x-relay-list` and the names of its documents never go into a session
 greeting (§11.8). See [how to choose an app name](../extensions.md#choose-an-app-name).
 
-`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8 and `x-small-batch` in §11.9. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
+`x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8, `x-small-batch` in §11.9 and `x-text-intent` in §11.10. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
@@ -1647,6 +1647,48 @@ Each record:
 
 **Vectors.** [`small-batch-v2.json`](fixtures/small-batch-v2.json) holds the mode 2 header layout, good multi-file batches, hash mismatches, mid-batch storage errors and stopped items, mid-batch truncations, duplicate and unknown items, length mismatches, oversized and ineligible items, empty batches, trailing bytes after the sentinel, invalid record ids, and bad mode 2 headers.
 
+### 11.10 What to do with a saved text: `x-text-intent`
+
+Text travels as a small file (§6.1). With this experiment its sender may add a hint, so that the receiving app can offer one fitting button beside the saved file. The hint does nothing by itself and gives no permission. Off by default: a peer lists `x-text-intent` only when its person turned it on, and a receiver only if it has such buttons.
+
+One field on a `file` item, `"x-text-intent"`, holds a code (§3.2):
+
+| Code | The button that may be offered | What pressing it allows |
+| --- | --- | --- |
+| `"text"` | Show | Show the text as plain text, with control characters made visible. Nothing in it runs or is drawn as markup |
+| `"clipboard"` | Copy | Copy exactly these characters, once |
+| `"url"` | Open link | Show the whole address, and open it only when the person confirms |
+
+A later code offers no button, and the file is an ordinary file. On any other kind the field is malformed, whatever its code. `null` means the field is left out.
+
+```json
+{
+  "type": "offer",
+  "transfer_id": "0194f1c2-8a7b-7e10-9c3d-123456789abc",
+  "items": [
+    { "id": "1", "kind": "file", "path": "message.txt", "size": 29, "mime": "text/plain", "x-text-intent": "url" }
+  ]
+}
+```
+
+**The sender** adds the field only when its person chose that code for this text, the capability is negotiated, and the text fits the code by the rules below. Otherwise it leaves the field out and offers the same file: unlike §11.4, a missing hint never stops a transfer. It decides again at every attempt. The field is not part of `snapshot_blake3` (§6.5), or of what makes an item match (§9.4).
+
+**Without the capability**, a peer that implements this experiment reads the field as malformed (§4.3). A peer that does not implement it ignores the field (§3.2 rule 3).
+
+**When a receiver may use it.** Under the three conditions of §11.4: the capability is negotiated, the offer was taken, and a token, if there was one, permits this experiment. Otherwise it drops the hint and takes the file.
+
+**A text fits** when all of these hold for the bytes that were saved and checked against their digest. The receiver never judges by the name, and never reads a file that came to that path later:
+
+1. The item has `mime` exactly `text/plain`, and a `size` equal to the number of bytes, from 1 to 65,536.
+2. The bytes are valid UTF-8 and hold no `0x00`.
+3. For `"url"`, the whole text is one address of at most 2,048 bytes: `https://`, then a name of two or more parts separated by `.`, then nothing or a path that starts with `/`. Each part is 1 to 63 lower-case ASCII letters and digits and starts with a letter; the last is 2 to 63 letters. The path holds only ASCII letters, digits, `/`, `_` and `-`. So there is no user name, port, query, fragment, escape, address of numbers, space or new line. This keeps out addresses that look like others. It does not say that the place is safe.
+
+A text that does not fit is saved as any file, and gets no button. It is no error.
+
+**No button before the file is saved, and nothing without a press.** The receiver never opens, copies, fetches or looks up anything by itself, also with `auto_accept`, for a paired peer, or on a device that nobody watches. A program or an agent that takes files for a person does not press the button for them. A button belongs to one saved item: it does not carry over to another item, or to a new transfer of the same one. The text, the address and what was copied stay out of logs.
+
+**Schema and vectors.** [`x-text-intent.schema.json`](schema/x-text-intent.schema.json) holds the field. [`text-intent-v2.json`](fixtures/text-intent-v2.json) holds texts with the button each may get, among them addresses to refuse, and malformed items.
+
 ## 12. Vectors
 
 | File | Proves |
@@ -1671,6 +1713,7 @@ Each record:
 | [`preview-v2.json`](fixtures/preview-v2.json) | The experiment of §11.5: pictures to take and to refuse, and its messages. Not part of v2.0 |
 | [`relay-list-v2.json`](fixtures/relay-list-v2.json) | The experiment of §11.8: entries to take and to refuse, and merges in every order. Not part of v2.0 |
 | [`small-batch-v2.json`](fixtures/small-batch-v2.json) | The experiment of §11.9: mode 2 batch headers, multi-file streams, per-item failures, fail-closed rejections and framing errors. Not part of v2.0 |
+| [`text-intent-v2.json`](fixtures/text-intent-v2.json) | The experiment of §11.10: saved texts and the button each may get, and malformed items. Not part of v2.0 |
 
 [`rules-v2.json`](conformance/rules-v2.json) says which rules bind which kind of peer, and [the verification kit](conformance.md#check-a-version-2-peer) checks a peer with these files.
 

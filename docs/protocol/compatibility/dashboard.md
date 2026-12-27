@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current draft contract `deb30b80f739e46cbcbb91b7947c722c41ca8db5127d95fb372588e63452c361`. Each label covers one build and role or pair.
+Current draft contract `3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -199,6 +199,7 @@ That list also covers message types and fields.
 | [x-compress-zstd](../../extensions.md#where-the-experiments-are-now) | experimental | requires zstd |
 | [x-relay-list](../../extensions.md#where-the-experiments-are-now) | experimental | outside review pending |
 | [x-small-batch](../../extensions.md#where-the-experiments-are-now) | experimental | field measurements pending |
+| [x-text-intent](../../extensions.md#where-the-experiments-are-now) | experimental | a hint for apps, no switch in the command |
 | [x-content-reuse](../../extensions.md#where-the-experiments-are-now) | experimental | draft, needs bao_ranges |
 | [x-striped](../../extensions.md#where-the-experiments-are-now) | experimental | draft |
 | [x-webrtc](../../extensions.md#where-the-experiments-are-now) | experimental | draft |

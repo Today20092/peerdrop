@@ -91,6 +91,7 @@ impl Serving<'_> {
         let retry = known.is_some();
         let offered = items.iter().map(Item::try_from).collect::<Result<_, _>>();
         let mut offer = Offer::new(id.clone(), None, offered.unwrap_or_default());
+        offer.keep_hints(negotiated);
         if !offer.valid() || offer.contradicts_itself() {
             return declined(DeclineReason::Internal);
         }

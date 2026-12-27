@@ -48,6 +48,7 @@ def needs(message: dict) -> list[str]:
         "bao_ranges": ranges, "pause": pause, "x-preview": kind.startswith("x-preview_"),
         "x-exec-mode": any("x-exec" in i for i in offered),  # §11.4
         "x-symlink": any(i["kind"] == "x-symlink" for i in offered),
+        "x-text-intent": any("x-text-intent" in i for i in offered),  # §11.10
     }  # fmt: skip
     return [name for name, needed in needs.items() if needed]
 

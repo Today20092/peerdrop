@@ -110,7 +110,7 @@
         "x-pake-confirm", "x-pake-pair", "x-pake-share", "x-preview", "x-preview_data",
         "x-preview_request", "x-relay-list", "x-relay-list_entries", "x-relay-list_have",
         "x-relay-list_taken", "x-relay-seed", "x-short-code", "x-small-batch", "x-striped",
-        "x-symlink", "x-target", "x-webrtc"
+        "x-symlink", "x-target", "x-text-intent", "x-webrtc"
       ]
     },
     "app_experiment": {

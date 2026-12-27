@@ -159,6 +159,12 @@ pub struct Item {
     /// message.
     #[serde(skip)]
     pub link: Option<String>,
+    /// What the sender's person suggests for this short text: v2's
+    /// `x-text-intent`, where the receiver allows it (§11.10). Ask
+    /// [`text_action`](Self::text_action) before showing a button. Never in a
+    /// v1 message.
+    #[serde(skip)]
+    pub text_intent: Option<crate::v2::TextIntent>,
 }
 
 impl Item {
