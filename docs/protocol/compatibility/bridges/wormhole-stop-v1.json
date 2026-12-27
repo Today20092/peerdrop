@@ -1,0 +1,48 @@
+{
+  "format": "peerdrop-wormhole-stop/1",
+  "observed": "2026-12-27",
+  "scope": "linux-loopback-relay",
+  "python": "3.13.18",
+  "python_release": "0.25.0",
+  "rust_release": "0.8.1",
+  "rust_sha256": "e6e2df6f5a541692bc0e7a1b6eed3e8e54f6f6cc17fac18dd91ed20076cf60be",
+  "driver_sha256": "3cd6b5207c68fb3cc8f88ef2ed41f0048e082eb0cd1ddccd45302e7325f9dd8d",
+  "observations": [
+    {
+      "to": "rust",
+      "stops": "sender",
+      "stopped_exit": 0,
+      "other_exit": 1,
+      "left": [
+        "final-name"
+      ]
+    },
+    {
+      "to": "rust",
+      "stops": "receiver",
+      "stopped_exit": 0,
+      "other_exit": 1,
+      "left": [
+        "final-name"
+      ]
+    },
+    {
+      "to": "python",
+      "stops": "sender",
+      "stopped_exit": 0,
+      "other_exit": 1,
+      "left": [
+        "other-name"
+      ]
+    },
+    {
+      "to": "python",
+      "stops": "receiver",
+      "stopped_exit": 0,
+      "other_exit": 1,
+      "left": [
+        "other-name"
+      ]
+    }
+  ]
+}
