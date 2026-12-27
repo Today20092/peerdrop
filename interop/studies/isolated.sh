@@ -5,6 +5,7 @@ umask 077
 study=$(cd "$(dirname "$0")" && pwd)
 py=python3
 name=${1:-}
+limit=90
 case "$name" in
     direct|cross_quic) set -- ;;
     channel)
@@ -24,10 +25,19 @@ case "$name" in
         if [ "$name" = installed ]; then
             set -- "$@" --ro-bind "$study/../local" /interop/local --ro-bind "$study/../../docs/bindings" /docs/bindings
         fi ;;
-    upgrade)
-        set -- --ro-bind "$(realpath "$2")" /peerdrop --ro-bind "$(realpath "$3")" /other --setenv OTHER_SHA256 "$4" \
-            --ro-bind "$study/../local" /interop/local --ro-bind "$study/../../docs/bindings" /docs/bindings \
-            --ro-bind "$study/../../docs/protocol" /docs/protocol
+    upgrade|slow)
+        if [ "$name" = slow ]; then
+            case "${3:-}" in
+                smoke) ;;
+                rust-to-python|python-to-rust) limit=700 ;;
+                *) echo 'Expected smoke, rust-to-python or python-to-rust' >&2; exit 2 ;;
+            esac
+            set -- --ro-bind "$(realpath "$2")" /peerdrop --setenv DIRECTION "$3"
+        else
+            set -- --ro-bind "$(realpath "$2")" /peerdrop --ro-bind "$(realpath "$3")" /other --setenv OTHER_SHA256 "$4" \
+                --ro-bind "$study/../local" /interop/local --ro-bind "$study/../../docs/bindings" /docs/bindings
+        fi
+        set -- "$@" --ro-bind "$study/../../docs/protocol" /docs/protocol
         for file in kit.py live.py live_v2.py pair_matrix.py peerdrop_kit; do
             set -- "$@" --ro-bind "$study/../python/$file" "/interop/python/$file"
         done ;;
@@ -36,10 +46,10 @@ case "$name" in
         set -- --ro-bind "$(realpath "$2")" /rs --ro-bind "$STUDY_VENV/bin/wormhole" /wormhole \
             --ro-bind "$STUDY_VENV/bin/twist" /twist --ro-bind "$study/../local" /interop/local \
             --ro-bind "$study/../../docs/bindings" /docs/bindings ;;
-    *) echo 'Expected localsend, sendme, bridge, installed, upgrade, wormhole, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
+    *) echo 'Expected localsend, sendme, bridge, installed, upgrade, slow, wormhole, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
 esac
 case "$name" in
-    sendme|direct|cross_quic|channel|handoff|bridge|installed|upgrade|wormhole)
+    sendme|direct|cross_quic|channel|handoff|bridge|installed|upgrade|slow|wormhole)
         venv="${STUDY_VENV:-$study/../python/.venv}/bin/python"
         base=$("$venv" -I -c 'import sys; print(sys.base_prefix)')
         packages=$("$venv" -I -c 'import site; print(site.getsitepackages()[0])')
@@ -49,7 +59,7 @@ case "$name" in
             set -- "$@" --ro-bind "$study/../python/peerdrop_py" /peerdrop_py
         fi ;;
 esac
-exec timeout -k 2 90 bwrap --die-with-parent --unshare-net --unshare-pid --unshare-ipc --unshare-uts --hostname localhost \
+exec timeout -k 2 "$limit" bwrap --die-with-parent --unshare-net --unshare-pid --unshare-ipc --unshare-uts --hostname localhost \
     --file 0 /etc/hosts --clearenv --cap-drop ALL --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib \
     --symlink usr/lib64 /lib64 --ro-bind /etc/ssl/openssl.cnf /etc/ssl/openssl.cnf --ro-bind "$study" /study \
     --ro-bind "$study/../../docs/protocol/compatibility/bridges/targets.json" /targets.json \

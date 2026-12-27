@@ -27,6 +27,29 @@ def test_lab_rejects_a_different_build_before_running_it(tmp_path, study):
         lab.check_binary(binary, expected)
 
 
+def test_slow_evidence_times_bytes_instead_of_setup_or_a_final_wait(study, monkeypatch):
+    clock = study("slow")
+    now = 0
+    monkeypatch.setattr(clock, "monotonic_ns", lambda: now * 10**9)
+    moved = clock.Movement()
+    for i in range(13):
+        now = 900 + 50 * i
+        moved.wrote(i + 1)
+    now += 10
+    with pytest.raises(AssertionError):
+        moved.result(13, smoke=False)  # exactly 600 s of writes
+    moved.wrote(14)
+    assert moved.result(14, smoke=False) == {"bytes": 14, "writes": 14, "span_ms": 610000, "max_gap_ms": 50000}
+    with pytest.raises(AssertionError):
+        moved.result(15, smoke=False)  # wrong byte count
+    with pytest.raises(AssertionError):
+        moved.wrote(14)  # a repeated progress report cannot count as movement
+    now += 60
+    moved.wrote(15)
+    with pytest.raises(AssertionError):
+        moved.result(15, smoke=False)  # a full data deadline with no bytes
+
+
 @pytest.mark.parametrize("abort", [False, True])
 def test_reaps_helper_and_closes_its_pipes(abort, study):
     with study("lab").child(
