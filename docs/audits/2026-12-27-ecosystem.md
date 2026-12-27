@@ -6,7 +6,7 @@ up to 250,000 items in an offer, and one developer building packages and reports
 
 ## Results on 27 December 2026
 
-The review found 15 problems. All 15 have fixes. Line numbers refer to the review before fixes at `e64113a`.
+The review found 15 problems. All 15 have fixes. Line numbers refer to the review before fixes at `b2f09730`.
 The [first review](2026-12-26-ecosystem.md) covers the earlier work.
 
 | Findings | Where to repeat the check |
@@ -134,6 +134,17 @@ Five further checks exposed problems after the first audit.
 - Regenerating the dashboard on Windows gave it two headings on the site and a blank title
   in the Markdown export. The [docs reader](../../site/src/lib/repo-docs.ts) now normalizes
   Windows line endings before it extracts the title. Both outputs show the same single heading.
+
+## Integrating the latest trials
+
+The [directory](../protocol/compatibility/directory.md) now uses the evidence from each
+[external trial](../protocol/compatibility/bridges/targets.json). Both applications have
+loopback evidence. The old test expected both to stay unmeasured.
+
+Eleven new entry points failed the [help check](../../interop/python/tests/test_help.py)
+when the trial scripts and agent commands met on the same branch. They now explain how
+to run the example before importing optional dependencies, reading a job or starting work.
+The Linux trials still require the [isolated runner](../../interop/studies/isolated.sh).
 
 ## Which work this verifies
 
