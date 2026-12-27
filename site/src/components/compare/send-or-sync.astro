@@ -1,6 +1,7 @@
 ---
 import SourceLinks from "@/components/compare/source-links.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
+import Photo from "@/components/visuals/photo.astro"
 import { sendOrSync } from "@/data/compare"
 ---
 
@@ -41,12 +42,7 @@ import { sendOrSync } from "@/data/compare"
                     height="56"
                     viewBox={cropped ? "8 0 40 56" : "0 0 96 56"}
                   >
-                    <rect width="96" height="56" class="fill-photo-sky" />
-                    <circle cx="24" cy="16" r="8" class="fill-photo-sun" />
-                    <path
-                      d="M0 51 36 23 57 41 73 29 96 49V56H0Z"
-                      class="fill-photo-hill"
-                    />
+                    <Photo />
                   </svg>
                 </svg>
                 <span>
