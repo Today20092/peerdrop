@@ -94,7 +94,8 @@ async fn strangers_open_only_so_many_questions() {
         busy.load(Ordering::Relaxed) == 12
     })
     .await;
-    assert_eq!(asked(), 8);
+    // The last of them may still be on its way.
+    until("the others were asked about", || asked() == 8).await;
     // To ask for files is a question too.
     let (to, state) = (
         dir.path().join("got"),
