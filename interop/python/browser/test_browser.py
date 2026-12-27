@@ -73,6 +73,11 @@ def site():
     return Path(os.environ["PEERDROP_WEB"])
 
 
+def test_bundle_matches_the_current_checkout(site):
+    for asset in (Path(__file__).resolve().parents[2] / "web/peer").iterdir():
+        assert (site / asset.name).read_bytes() == asset.read_bytes(), asset.name
+
+
 @pytest.fixture(scope="session")
 def relay():
     tool = [os.environ["PEERDROP_WEB_TOOL"], "relay"]

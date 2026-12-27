@@ -174,7 +174,7 @@ def page(target, *, vectors=False) -> Path:
     subprocess.run([*cargo, "--example", "web"], cwd=ROOT, check=True)
     tool = (target / "debug/examples/web").with_suffix(".exe" if os.name == "nt" else "")
     site = target / ("web-kit" if vectors else "web")
-    subprocess.run([tool, "bundle", target / WASM / "release/peerdrop_web.wasm", site], check=True)
+    subprocess.run([tool, "bundle", target / WASM / "release/peerdrop_web.wasm", site], cwd=ROOT, check=True)
     return tool
 
 
