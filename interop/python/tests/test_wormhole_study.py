@@ -64,6 +64,11 @@ def test_a_stopped_transfer_can_look_finished():
         assert (row["stopped_exit"], row["other_exit"]) == (0, 1)
         assert row["left"] == ["final-name" if to == "rust" else "other-name"]
     assert set(seen) == {(to, who) for to in ("rust", "python") for who in ("sender", "receiver")}
+    # Through the host nothing goes on, also when the helper died.
+    hosted = {(row.pop("to"), row.pop("stops")): row for row in result["through_host"]}
+    assert set(hosted) == {(to, how) for to in ("rust", "python") for how in ("host", "crash")}
+    ended = {"outcome": "unconfirmed", "still_running": 0, "still_grows": False, "complete": False}
+    assert all(row == ended for row in hosted.values())
 
 
 @pytest.fixture

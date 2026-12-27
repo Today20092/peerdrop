@@ -50,7 +50,7 @@ any new transfer. Removing approval prevents new starts. It cannot recall a file
 
 ## Stopped in the middle
 
-[A second runner](../../../interop/studies/wormhole_stop.py) drove the two programs
+[A second runner](../../../interop/studies/wormhole_stop.py) first drove the two programs
 alone, without the host, on 2026-12-27 (Ubuntu under WSL 2, CPython 3.13.18). It sent
 400 MB and pressed Ctrl-C on one program after the first megabyte arrived. The
 [four observations](bridges/wormhole-stop-v1.json) were the same in three runs.
@@ -65,6 +65,19 @@ alone, without the host, on 2026-12-27 (Ubuntu under WSL 2, CPython 3.13.18). It
 So an adapter must not take exit code 0 or a file with the right name as success. It
 has to receive into a private folder, and publish only after it checked the size and
 the digest. The trials above do that. It also has to remove what is left.
+
+The same runner then stopped the transfer through the
+[host](../../../interop/local/adapter.py), in both directions. The host stopped the job
+after the first megabyte, or the helper died at that point. The file of 400 MB stands in
+for a longer transfer: the item that the host knew about was a small one.
+
+| What happened | What the host said | Two seconds later |
+| --- | --- | --- |
+| The host stopped the job | `unconfirmed`, no bytes | Neither program ran, and the file no longer grew |
+| The helper died | `unconfirmed`, no bytes | The same. **An earlier host left both programs running, and the file grew** |
+
+A part of the file stays at the receiver in all of these. The host cannot remove it, as it
+does not know the folder that a helper chose.
 
 ## Differences from Waft
 
@@ -101,7 +114,7 @@ scope above.
 Before retiring the existing adapter, publish the helper and host versions, audit
 the service and permission boundaries and repeat these cases in a separate app
 without Waft. Test actual code entry, direct and relayed transit, mobile support,
-cancellation through the host in the middle of a transfer, folder publication and recovery. Retain the prior reviewed
+folder publication and recovery. Retain the prior reviewed
 package and its configuration. Revoke the new selection and restore the prior
 one if checks fail. Reconcile pending jobs before asking for fresh consent.
 Keep this work outside the v2 release gate.
