@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use crate::connection::Connection;
 use bytes::BytesMut;
-use n0_future::{FuturesUnordered, StreamExt};
+use n0_future::{FuturesUnordered, StreamExt, join_all};
 use tokio::io::AsyncReadExt;
 
 use super::batch::{self, BatchBodyError, BatchNext, BatchReader};
@@ -27,6 +27,9 @@ use crate::delivery::{Intents, Journal};
 use crate::parts::PartWriter;
 use crate::receive::{Body, Cut, Destination, ItemWriter, kept};
 use crate::wire::{FailReason, Item, ItemKind, ItemResult, Status, TRAILER};
+
+/// How many empty folders or links are made at once.
+const FOLDERS_AT_ONCE: usize = 64;
 
 pub(crate) struct Run<'a> {
     pub(crate) conn: &'a Connection,
@@ -279,20 +282,26 @@ impl<'a> Run<'a> {
         done
     }
 
-    /// Makes the empty folders.
+    /// Makes the empty folders and the links. Several at once share the disk's
+    /// syncs: one by one, 249,000 folders outlast the sender's patience
+    /// (§3.4). A group is told only when all of it is on disk, as one of them
+    /// may have made the folder another one is in.
     async fn folders(&mut self, results: &mut HashMap<String, ItemResult>) -> Result<(), Error> {
         let Some(destination) = self.destination else {
             return Ok(());
         };
-        for item in self.take {
-            let mut made = match item.kind {
-                ItemKind::Dir => destination.dir(item).await,
-                ItemKind::Link => destination.link(item).await,
-                _ => continue,
-            };
-            made.id.clone_from(&item.id);
-            self.journal.note(&made)?;
-            results.insert(item.id.clone(), made);
+        let empty = |item: &&Item| matches!(item.kind, ItemKind::Dir | ItemKind::Link);
+        let empty: Vec<&Item> = self.take.iter().filter(empty).collect();
+        for group in empty.chunks(FOLDERS_AT_ONCE) {
+            let making = group.iter().map(|item| match item.kind {
+                ItemKind::Dir => destination.dir(item),
+                _ => destination.link(item),
+            });
+            for (item, mut made) in group.iter().zip(join_all(making).await) {
+                made.id.clone_from(&item.id);
+                self.journal.note(&made)?;
+                results.insert(item.id.clone(), made);
+            }
         }
         Ok(())
     }
