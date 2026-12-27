@@ -82,8 +82,9 @@ That is a shortened reply. The real one also lists every item.
 
 ```sh
 peerdrop send ./report.pdf ./photos --to inbox.secret --dry-run
-peerdrop fetch --from album.secret --into ./album --dry-run
 ```
+
+`fetch` [has it too](#share-files-for-a-program-to-fetch).
 
 - **For a send,** only the receiver can check the permission, so that happens when the files are offered.
 - **For a fetch,** `will` says what becomes of each file here: `create`, `rename` when its name is taken, `replace` with `--replace`, or `keep` for a folder that is there. The disk must have room. No use of the link is spent. It needs a link for PeerDrop 2.
@@ -230,9 +231,10 @@ This link allows one thing as well: to fetch `album`.
 peerdrop token create --share ./album --uses 1 --link-file album.secret
 ```
 
-On the other machine:
+On the other machine, look first if you like, and then fetch:
 
 ```sh
+peerdrop fetch --from album.secret --into ./downloads --dry-run
 peerdrop fetch --from album.secret --into ./downloads
 ```
 
