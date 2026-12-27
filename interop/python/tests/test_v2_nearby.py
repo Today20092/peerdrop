@@ -26,6 +26,40 @@ class Conn:
         self.callback = callback
 
 
+def test_iroh_can_drop_a_path_callback_from_a_worker_thread(tmp_path, monkeypatch):
+    """Exercise both calls the binding makes on the registered fallback loop."""
+    registered = []
+    setter = iroh.uniffi_set_default_event_loop
+
+    def register(loop):
+        registered.append(loop)
+        setter(loop)
+
+    async def go():
+        peer = await Peer.open(tmp_path)
+        try:
+            (fallback,) = registered
+            started, ended = asyncio.Event(), asyncio.Event()
+
+            async def callback():
+                started.set()
+                try:
+                    await asyncio.Future()
+                finally:
+                    ended.set()
+
+            job = await asyncio.to_thread(asyncio.run_coroutine_threadsafe, callback(), fallback)
+            await asyncio.wait_for(started.wait(), 3)
+            await asyncio.to_thread(fallback.call_soon, job.cancel)
+            await asyncio.wait_for(ended.wait(), 3)
+            assert job.cancelled()
+        finally:
+            await peer.endpoint.close()
+
+    monkeypatch.setattr(iroh, "uniffi_set_default_event_loop", register)
+    asyncio.run(go(), debug=True)
+
+
 def test_a_local_path_that_closed_at_once_still_counts(tmp_path, monkeypatch):
     """For its connection, and for 6 s for the next ones of that peer. Nobody else gains by it."""
 

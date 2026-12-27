@@ -55,6 +55,19 @@ def _fast_write(self, value):
 iroh._UniffiRustBufferBuilder.write = _fast_write
 
 
+class _CallbackLoop:
+    """iroh 2.0.0 drops a path callback from a Rust thread via call_soon.
+    Use the thread-safe entry point on that fallback only. The running loop stays unchanged.
+    """
+
+    def __init__(self, loop):
+        self._loop = loop
+        self.call_soon = loop.call_soon_threadsafe
+
+    def __getattr__(self, name):
+        return getattr(self._loop, name)
+
+
 class PathWatch(iroh.PathEventCallback):
     """Calls `found` for each local path, also one that is closed again at once."""
 
@@ -448,7 +461,8 @@ class Peer:
 
     @classmethod
     async def _open(cls, home, listen, report):
-        iroh.uniffi_set_default_event_loop(asyncio.get_running_loop())  # ty: ignore[invalid-argument-type]
+        fallback = _CallbackLoop(asyncio.get_running_loop())
+        iroh.uniffi_set_default_event_loop(fallback)  # ty: ignore[invalid-argument-type]
         store = Store(Path(home))
         port_file = store.home / "port"
 
