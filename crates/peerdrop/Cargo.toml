@@ -9,6 +9,10 @@ repository = "https://github.com/Today20092/peerdrop"
 readme = "README.md"
 keywords = ["p2p", "file-transfer", "iroh", "peerdrop"]
 
+[features]
+# An experiment without an outside review: QUIC on the local network without an iroh endpoint.
+lan-quic = ["dep:noq", "dep:rcgen", "dep:rustls", "dep:webpki"]
+
 [dependencies]
 blake3 = "1"
 bytes = "1"
@@ -45,6 +49,11 @@ tracing = "0.1.44"
 netdev = { version = "0.48.1", default-features = false }
 rustls-pki-types = "1"
 tokio = { workspace = true, features = ["rt", "time", "fs", "net"] }
+# The experimental binding `lan-quic`. The versions that iroh uses, so nothing is built twice.
+noq = { version = "1.6", default-features = false, features = ["runtime-tokio", "rustls", "ring"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std"], optional = true }
 # x-compress-zstd (§11.6). Without the old formats, which only widen what a frame can be.
 zstd = { version = "0.14", default-features = false }
 
@@ -79,6 +88,10 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"
 
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.101", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[[test]]
+name = "lan_quic"
+required-features = ["lan-quic"]
 
 [[bench]]
 name = "recovery"

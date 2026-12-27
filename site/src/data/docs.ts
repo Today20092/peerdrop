@@ -164,7 +164,7 @@ export const docSources: DocSource[] = [
     group: "Specification",
     label: "Design: local connections without iroh",
     description:
-      "Draft design for TLS over TCP on the local network. An experiment, built in Python.",
+      "Draft design for QUIC, or TLS over TCP, on the local network. An experiment, off by default.",
   },
   {
     slug: "agent-skill",

@@ -13,25 +13,29 @@ import pytest
 from iroh import iroh_ffi as iroh
 from peerdrop_kit.script import SCENARIOS_V2, Run
 from peerdrop_py import rules
-from peerdrop_py.bindings import hints, lan_tcp, with_hints
+from peerdrop_py.bindings import hints, lan_quic, lan_tcp, with_hints
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.v2 import frames
 from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.send import push
 
 
-async def peer(home, address="127.0.0.1"):
+BOTH = pytest.mark.parametrize("binding", [lan_tcp, lan_quic], ids=["tcp", "quic"])
+
+
+async def peer(home, binding=lan_tcp):
     store = Store(home)
-    return Peer(await lan_tcp.Endpoint.bind(store.secret_key(), address), store)
+    return Peer(await binding.Endpoint.bind(store.secret_key()), store)
 
 
 def invitation(to, token=None):
     return rules.Link(to.id, "push", [], to.endpoint.bound_sockets(), token)
 
 
-def test_a_folder_goes_both_ways(tmp_path):
+@BOTH
+def test_a_folder_goes_both_ways(tmp_path, binding):
     async def check():
-        a, b = await peer(tmp_path / "a"), await peer(tmp_path / "b")
+        a, b = await peer(tmp_path / "a", binding), await peer(tmp_path / "b", binding)
 
         async def yes(_):
             return True
@@ -100,8 +104,15 @@ def test_a_link_says_where_it_listens():
     assert hints(with_hints(text, "x-lan-tcp", ["home:9", "192.168.1.2:0", "%zz"]), "x-lan-tcp") == []
 
 
-def test_the_command(tmp_path):
-    command = [sys.executable, str(Path(__file__).parents[1] / "lan.py"), "--home"]
+@BOTH
+def test_the_command(tmp_path, binding):
+    command = [
+        sys.executable,
+        str(Path(__file__).parents[1] / "lan.py"),
+        "--binding",
+        binding.Endpoint.binding,
+        "--home",
+    ]
     (source := tmp_path / "photo.bin").write_bytes(data := os.urandom(100_000))
     link = ["--link-file", str(tmp_path / "link")]
     receive = [

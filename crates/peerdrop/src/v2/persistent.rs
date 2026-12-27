@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, QuicTransportConfig};
+use iroh::endpoint::QuicTransportConfig;
+
+use crate::connection::Connection;
 use n0_future::boxed::BoxFuture;
 use n0_future::time::{Instant, sleep_until, timeout};
 use n0_future::{FuturesUnordered, StreamExt};
@@ -41,7 +43,7 @@ const FAREWELL: Duration = Duration::from_secs(5);
 /// a stream holds more than 1024 parts with holes between them, and a burst of
 /// loss makes a hole per two packets of 1200 bytes, so more than about 2.3 MB
 /// is not safe (n0-computer/noq#891). It allows 20 MiB/s at 100 ms.
-const WINDOW: u32 = 2 << 20;
+pub(crate) const WINDOW: u32 = 2 << 20;
 /// How many data streams one transfer has at once. Each holds at most
 /// [`WINDOW`], so this many of them allow 160 MiB/s at 100 ms. 16 and 32 were
 /// no faster (docs/benchmarks/long-distance.md).
@@ -51,6 +53,12 @@ const STREAMS: u32 = Limits::OURS.max_concurrent_streams as u32;
 /// `STREAMS` parallel streams do not share a single 2 MiB send budget while
 /// `stream_receive_window` stays at `WINDOW` (2 MiB, n0-computer/noq#891).
 const SEND_WINDOW: u64 = (STREAMS * WINDOW) as u64;
+
+/// The same limits for the binding without iroh.
+#[cfg(feature = "lan-quic")]
+pub(crate) const ROOM: u32 = STREAMS * WINDOW;
+#[cfg(feature = "lan-quic")]
+pub(crate) const WAITING: u32 = UNFINISHED as u32;
 
 /// What an endpoint needs that carries PeerDrop, for a program that makes its
 /// own. A `Node` has it already.
@@ -127,9 +135,9 @@ pub(super) fn is_large(outgoing: &Outgoing) -> bool {
 /// The round trip of the path in use, or of the best one before that is known.
 pub(super) fn round_trip(conn: &Connection) -> Duration {
     let paths = conn.paths();
-    let used = paths.iter().find(|path| path.is_selected());
-    let rtt = used.map(|path| path.rtt());
-    let best = || paths.iter().map(|path| path.rtt()).min();
+    let used = paths.iter().find(|path| path.selected);
+    let rtt = used.map(|path| path.rtt);
+    let best = || paths.iter().map(|path| path.rtt).min();
     rtt.or_else(best).unwrap_or_default()
 }
 
@@ -559,12 +567,7 @@ impl Persistent {
         // Its own person chose this peer.
         hub.slot.keep();
         // Only a host answering an incoming request needs a proximity check.
-        let nearby = host.is_some()
-            && hub
-                .conn
-                .paths()
-                .iter()
-                .any(|path| is_local(path.remote_addr()));
+        let nearby = host.is_some() && hub.conn.paths().iter().any(|path| is_local(&path.remote));
         let running = hub.clone();
         n0_future::task::spawn(async move {
             let side = Answers {

@@ -1,14 +1,16 @@
-# Local connections without iroh: `lan-tcp`
+# Local connections without iroh: `lan-tcp` and `lan-quic`
 
 - **Status:** Draft, an experiment. Off unless a program turns it on. Not part of PeerDrop v2.0.
 - **Issue:** [#165](https://github.com/Today20092/peerdrop/issues/165). The [study](direct-lan-study.md) has the reasons and the libraries.
-- **Built in:** the Python peer. Nobody outside the project has reviewed it.
+- **Built in:** the Python peer has both. The Rust library has `lan-quic`, behind the Cargo feature of that name. Nobody outside the project has reviewed it.
 
-An iroh endpoint stays the [common binding](../conformance/profiles.md) that every full peer needs. This page describes a second way to connect for devices on one local network where iroh does not fit: TLS 1.3 over TCP. It replaces only what [§2.1](../peerdrop-v2.md#21-what-a-transport-must-give) asks of a transport. Everything above it, from `hello` to receipts, stays byte for byte the same.
+An iroh endpoint stays the [common binding](../conformance/profiles.md) that every full peer needs. This page describes two other ways to connect for devices on one local network where iroh does not fit. `lan-quic` is plain QUIC (RFC 9000), and `lan-tcp` is TLS 1.3 over TCP. Prefer `lan-quic`: it already has the streams that `lan-tcp` needs section 3 for, and a lost packet holds back only its own stream. They replace only what [§2.1](../peerdrop-v2.md#21-what-a-transport-must-give) asks of a transport. Everything above it, from `hello` to receipts, stays byte for byte the same.
 
 MUST, MUST NOT and SHOULD have the meaning of RFC 2119.
 
 ## 1. Who is on the other side
+
+These rules are the same for both bindings.
 
 1. Both peers use TLS 1.3. An older version MUST be refused. There is no 0-RTT and no session resumption, so each connection proves both keys again.
 2. Both peers show an X.509 certificate for their Ed25519 key: the key of their `peer_id`. A server MUST refuse a client that shows none, and either MUST refuse a key of another kind.
@@ -20,11 +22,15 @@ The accepting peer learns the dialler's `peer_id` the same way, and treats it as
 
 ## 2. Local only
 
-A peer MUST NOT dial an address, or answer a peer at an address, outside the local network of [§9.1](../peerdrop-v2.md#91-who-may-offer). It asks no lookup service and uses no relay. The address of a TCP connection never changes, so the route stays what it was when it began. For another address, make another connection.
+A peer MUST NOT dial an address, or answer a peer at an address, outside the local network of [§9.1](../peerdrop-v2.md#91-who-may-offer). It asks no lookup service and uses no relay. The address of a TCP connection never changes. Over `lan-quic` a peer MUST NOT follow the other one to a new address (RFC 9000 §9). So the route stays what it was when it began. For another address, make another connection.
 
 A peer listens on a chosen address of a local network, or on all of them if it refuses the others as above.
 
-## 3. Streams over one channel
+## 3. Streams
+
+**`lan-quic`** uses the streams, limits, resets and close codes of QUIC as [§2.2](../peerdrop-v2.md#22-the-iroh-binding) does with iroh, and sends no datagrams. A peer opens its streams in order. The rest of this section is not for it.
+
+**`lan-tcp`** has one channel for everything, and shares it like this.
 
 After the handshake both sides send **frames** at once. A frame is a header of 7 bytes and a body. Numbers are big-endian.
 
@@ -75,13 +81,13 @@ A peer keeps a finished stream only as part of a count, so its memory does not g
 
 ## 5. Where a peer listens
 
-A link names it with `x-lan-tcp=`, once for each address, written like [`a=`](../peerdrop-v2.md#101-links). A reader without this binding passes over it. The address of a `lan-tcp` listener MUST NOT go into `a=`, which means an iroh endpoint. A link that only has these hints is for peers with this binding. They do not go into the short link for a QR code.
+A link names it with `x-lan-tcp=` or `x-lan-quic=`, once for each address, written like [`a=`](../peerdrop-v2.md#101-links). A reader without this binding passes over it. The address of such a listener MUST NOT go into `a=`, which means an iroh endpoint. A link that only has these hints is for peers with this binding. They do not go into the short link for a QR code.
 
 There is no announcement on the local network yet.
 
 ## 6. Try it
 
-Two devices on one network, from `interop/python`:
+Two devices on one network, from `interop/python`. Add `--binding lan-quic` before `receive` and `send` for QUIC:
 
 ```sh
 uv run python lan.py receive --address 192.168.1.20 --link-file link --into inbox
@@ -99,9 +105,18 @@ The tests run every version 2 scenario of the [kit](../conformance.md) over this
 uv run --frozen --project interop/python pytest -q interop/python/tests/test_bindings.py interop/python/tests/test_binding_attacks.py
 ```
 
+The Rust library exchanges files with the Python peer over `lan-quic`, in both directions. Two QUIC libraries carry them, noq and aioquic:
+
+```sh
+cargo test -p peerdrop --features lan-quic lan_quic
+```
+
+An app calls `peerdrop::lan_quic::LanQuic`. The command has no switch for it. The Python side of `lan-quic` is only for tests: aioquic asks for the other peer's certificate behind a switch that it calls "for test purposes only".
+
 ## 7. For a reviewer
 
 - One Ed25519 key signs TLS handshakes here and in iroh. Both are TLS 1.3 `CertificateVerify` over their own transcript. Is there a way to use one in the other?
-- One lost packet holds back every stream, as TCP keeps the order. QUIC does not have this.
+- One lost packet holds back every stream of `lan-tcp`, as TCP keeps the order.
+- iroh proves the same key as a raw public key, and here a certificate carries it. An iroh endpoint and a `lan-quic` one refuse each other in the handshake.
 - Anybody on the network sees the certificates' sizes and times, not the certificates. A dialler shows its key to whoever answers at the address, before it knows who that is. iroh does the same.
-- What still has to happen: a second implementation, two real devices, measurements next to iroh, and this review.
+- What still has to happen: `lan-tcp` in a second implementation, two real devices, measurements next to iroh, and this review.
