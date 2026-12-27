@@ -1967,9 +1967,14 @@ fn a_peer_nearby_says_its_version_and_is_sent_to_by_its_id() {
     let (a, b) = (Machine::new(), Machine::new());
     let mut serve = a.serve(&["--inbox", "inbox"]);
     let id = serve.ready["peer"].as_str().unwrap().to_owned();
-    let (_, found) = b.run(&["discover"]);
-    let peers = found["peers"].as_array().unwrap();
-    let peer = peers.iter().find(|p| p["id"] == id.as_str()).expect("a");
+    // A short look may miss a peer while other tests show theirs: among many,
+    // each answers only every few seconds.
+    let look = |time| {
+        let (_, found) = b.run(&["discover", "--time", time]);
+        let mut peers = found["peers"].as_array().unwrap().iter();
+        peers.find(|p| p["id"] == id.as_str()).cloned()
+    };
+    let peer = ["3s", "10s", "20s"].into_iter().find_map(look).expect("a");
     assert_eq!(peer["protocol"], 2);
     std::fs::write(b.path("a.txt"), "x").unwrap();
     let send = ["send", "a.txt", "--to", &id, "--local"];
