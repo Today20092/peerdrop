@@ -18,13 +18,23 @@ case "$name" in
         fi ;;
     localsend|sendme) set -- --ro-bind "$(realpath "${2:?provide the executable path}")" /app ;;
     handoff) set -- --ro-bind "$(realpath "${2:?provide the PeerDrop executable path}")" /peerdrop ;;
-    bridge)
+    bridge|installed)
         case "$2" in localsend|sendme) ;; *) exit 2 ;; esac
-        set -- --setenv BRIDGE "$2" --ro-bind "$(realpath "$3")" /app --ro-bind "$(realpath "$4")" /peerdrop ;;
-    *) echo 'Expected localsend, sendme, bridge, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
+        set -- --setenv BRIDGE "$2" --ro-bind "$(realpath "$3")" /app --ro-bind "$(realpath "$4")" /peerdrop
+        if [ "$name" = installed ]; then
+            set -- "$@" --ro-bind "$study/../local" /interop/local --ro-bind "$study/../../docs/bindings" /docs/bindings
+        fi ;;
+    upgrade)
+        set -- --ro-bind "$(realpath "$2")" /peerdrop --ro-bind "$(realpath "$3")" /other --setenv OTHER_SHA256 "$4" \
+            --ro-bind "$study/../local" /interop/local --ro-bind "$study/../../docs/bindings" /docs/bindings \
+            --ro-bind "$study/../../docs/protocol" /docs/protocol
+        for file in kit.py live.py live_v2.py pair_matrix.py peerdrop_kit; do
+            set -- "$@" --ro-bind "$study/../python/$file" "/interop/python/$file"
+        done ;;
+    *) echo 'Expected localsend, sendme, bridge, installed, upgrade, direct, cross_quic, channel or handoff' >&2; exit 2 ;;
 esac
 case "$name" in
-    sendme|direct|cross_quic|channel|handoff|bridge)
+    sendme|direct|cross_quic|channel|handoff|bridge|installed|upgrade)
         venv="${STUDY_VENV:-$study/../python/.venv}/bin/python"
         base=$("$venv" -I -c 'import sys; print(sys.base_prefix)')
         packages=$("$venv" -I -c 'import site; print(site.getsitepackages()[0])')

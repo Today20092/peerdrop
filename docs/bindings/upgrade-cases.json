@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "scope": "simulation",
+  "revisions": {
+    "oldest": {"build": "draft-1", "app": "peerdrop-app/1", "operations": ["send", "check"], "required": []},
+    "previous": {"build": "draft-2", "app": "peerdrop-app/1", "operations": ["send", "check"], "required": [], "optional_label": true},
+    "current": {"build": "draft-3", "app": "peerdrop-app/1", "operations": ["send", "check", "external"], "required": [], "optional_label": true}
+  },
+  "requests": {
+    "send": {"op": "send", "delivery": "d1", "peer": "peer-a", "attempt": 1, "item": "a"},
+    "check": {"op": "check", "delivery": "d1", "peer": "peer-a"}
+  },
+  "traces": {"decline": "refused", "cancel": "cancel-before-commit", "lose": "lost-receipt"},
+  "success": [
+    {"event": "started", "attempt": 1},
+    {"event": "offered", "prompt": "q1", "items": ["a"]},
+    {"event": "accepted", "prompt": "q1", "selected": ["a"]},
+    {"event": "committed", "item": "a"},
+    {"event": "ended", "outcome": "saved"}
+  ]
+}
