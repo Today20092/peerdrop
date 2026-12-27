@@ -236,6 +236,25 @@ impl Trace {
             Event::Offered => ("offered", Facts::new()),
             Event::Path(path) => ("path", Facts::from([("way", way(path).into())])),
             Event::Accepted => ("accepted", Facts::new()),
+            Event::Planned {
+                round_trip,
+                streams,
+                files,
+                ranges,
+                batches,
+                compress,
+                ..
+            } => (
+                "planned",
+                Facts::from([
+                    ("rtt_ms", (round_trip.as_millis() as u64).into()),
+                    ("streams", (*streams).into()),
+                    ("files", (*files).into()),
+                    ("ranges", (*ranges).into()),
+                    ("batches", (*batches).into()),
+                    ("compress", (*compress).into()),
+                ]),
+            ),
             Event::Resumed(bytes) => ("resumed", Facts::from([("bytes", (*bytes).into())])),
             Event::AllSent => ("all_sent", Facts::new()),
             Event::Progress { done, total } => {

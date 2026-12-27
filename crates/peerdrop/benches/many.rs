@@ -4,12 +4,14 @@
 //! difference is what streams and messages cost beyond the disk.
 //!
 //! ```text
-//! cargo bench -p peerdrop --bench many -- [--files 10000] [--rounds 3]
+//! cargo bench -p peerdrop --bench many -- [--files 10000] [--size 1024] [--rounds 3]
 //! ```
 //!
 //! Loopback on one PC: never a claim about a real network (#34).
 //! `docs/benchmarks/many.md` holds the results.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
+
+mod usage;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,23 +26,25 @@ use peerdrop::{
     Accepted, Cancel, Destination, Folder, FolderOptions, Host, Incoming, Intent, Node,
     NodeOptions, Outgoing, ReceiveReport, SendOptions, Source, SourceReader,
 };
+use usage::{cpu_time, peak_ram};
 
-const SIZE: usize = 1024;
+/// As the reader of a file hands them on.
+const CHUNK: usize = 256 * 1024;
 /// As many files at once as a peer has data streams.
 const STREAMS: usize = 8;
 
-fn item(n: usize) -> Item {
+fn item(n: usize, size: usize) -> Item {
     Item {
         id: format!("{n}"),
         kind: ItemKind::File,
         path: Some(format!("{n}.bin")),
-        size: Some(SIZE as u64),
+        size: Some(size as u64),
         ..Item::default()
     }
 }
 
 /// Every file through the destination, `STREAMS` at a time.
-async fn disk(inbox: &Path, files: usize) -> Duration {
+async fn disk(inbox: &Path, files: usize, size: usize) -> Duration {
     let folder = Folder::open(inbox, FolderOptions::default()).unwrap();
     let to = Arc::new(folder.delivery("bench", "many"));
     let start = Instant::now();
@@ -49,8 +53,11 @@ async fn disk(inbox: &Path, files: usize) -> Duration {
         let to = to.clone();
         lanes.push(tokio::spawn(async move {
             for n in (lane..files).step_by(STREAMS) {
-                let mut writer = to.open(&item(n), 0).await.unwrap();
-                writer.write(Bytes::from(vec![7; SIZE])).await.unwrap();
+                let mut writer = to.open(&item(n, size), 0).await.unwrap();
+                for at in (0..size).step_by(CHUNK) {
+                    let bytes = Bytes::from(vec![7; CHUNK.min(size - at)]);
+                    writer.write(bytes).await.unwrap();
+                }
                 let saved = writer.commit(Intent::default()).await;
                 assert_eq!(saved.status, Status::Saved);
             }
@@ -88,10 +95,10 @@ impl Host for Takes {
 }
 
 /// One transfer of every file, timed from `send` to the last receipt.
-async fn wire(home: &Path, files: usize) -> Duration {
+async fn wire(home: &Path, files: usize, size: usize) -> Duration {
     let source = home.join("source.bin");
     std::fs::create_dir_all(home).unwrap();
-    std::fs::write(&source, vec![7; SIZE]).unwrap();
+    std::fs::write(&source, vec![7; size]).unwrap();
     let host = Arc::new(Takes {
         state: Arc::new(State::new(Files::open(home.join("state")).unwrap())),
         inbox: home.join("inbox"),
@@ -107,7 +114,7 @@ async fn wire(home: &Path, files: usize) -> Duration {
         .map(|n| {
             let source = source.clone();
             Outgoing {
-                item: item(n),
+                item: item(n, size),
                 source: Some(Source::new(move || {
                     let source = source.clone();
                     Box::pin(async move {
@@ -152,15 +159,20 @@ async fn main() {
         return;
     }
     let files = arg(&args, "--files").unwrap_or(if bench { 10_000 } else { 200 });
+    let size = arg(&args, "--size").unwrap_or(1024);
     let rounds = arg(&args, "--rounds").unwrap_or(if bench { 3 } else { 1 });
     for round in 0..rounds {
         let work = tempfile::tempdir().unwrap();
-        let on_disk = disk(&work.path().join("disk"), files).await;
-        let over_wire = wire(&work.path().join("wire"), files).await;
+        let on_disk = disk(&work.path().join("disk"), files, size).await;
+        let worked = cpu_time();
+        let over_wire = wire(&work.path().join("wire"), files, size).await;
+        let cpu = cpu_time() - worked;
         println!(
-            "{{\"round\":{round},\"files\":{files},\"disk_ms\":{},\"wire_ms\":{}}}",
+            "{{\"round\":{round},\"files\":{files},\"size\":{size},\"disk_ms\":{},\"wire_ms\":{},\"wire_cpu_ms\":{:.0},\"peak_ram_mib\":{}}}",
             on_disk.as_millis(),
-            over_wire.as_millis()
+            over_wire.as_millis(),
+            cpu * 1000.0,
+            peak_ram() >> 20
         );
     }
 }

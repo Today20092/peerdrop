@@ -15,6 +15,8 @@
 //! `docs/benchmarks/paging.md` holds the results.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
+mod usage;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
@@ -30,6 +32,7 @@ use peerdrop::{
     Accepted, Cancel, Destination, Host, Incoming, ItemWriter, Node, NodeOptions, Outgoing,
     ReceiveReport, SendEnd, SendOptions, SourceReader,
 };
+use usage::cpu_time;
 
 /// Bytes that are allocated now, and the most there were.
 static NOW: AtomicUsize = AtomicUsize::new(0);
@@ -103,33 +106,6 @@ impl Host for Anyone {
         Box::pin(async move { Ok(accepted) })
     }
     fn received(&self, _: ReceiveReport) {}
-}
-
-/// The processor time that this process has used, in seconds.
-#[cfg(windows)]
-fn cpu_time() -> f64 {
-    use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-    let mut times = [FILETIME::default(); 4];
-    let [created, ended, kernel, user] = &mut times;
-    // SAFETY: all four are writable.
-    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) };
-    assert!(ok != 0, "no process times");
-    let seconds = |t: &FILETIME| {
-        let ticks = (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-        ticks as f64 / 1e7
-    };
-    seconds(kernel) + seconds(user)
-}
-
-#[cfg(unix)]
-fn cpu_time() -> f64 {
-    // SAFETY: every bit pattern is a valid timespec.
-    let mut time: libc::timespec = unsafe { std::mem::zeroed() };
-    // SAFETY: `time` is writable.
-    let ok = unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut time) };
-    assert_eq!(ok, 0, "no process times");
-    time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
 }
 
 struct Cost {

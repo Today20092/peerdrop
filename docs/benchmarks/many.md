@@ -8,10 +8,24 @@
 `wire` minus `disk` is roughly what streams, messages and the journal cost beyond the disk.
 
 ```text
-cargo bench -p peerdrop --bench many -- [--files 10000] [--rounds 3]
+cargo bench -p peerdrop --bench many -- [--files 10000] [--size 1024] [--rounds 3]
 ```
 
 `cargo test` runs it with 200 files to check that they arrive.
+
+## 1,000 photo-sized files, 27 December 2026
+
+`--files 1000 --size 3145728`: 1,000 files of 3 MiB, 3 GB in all. The Windows PC below (Ryzen 9 3950X), internal SSD, release build, loopback, both peers in one process. Other programs were running.
+
+| Round | `disk` | `wire` | Rate of `wire` | Processor time, both peers |
+| --- | ---: | ---: | ---: | ---: |
+| 1 | 12.3 s | 46.2 s | 68 MB/s | 128 s |
+| 2 | 7.8 s | 29.3 s | 107 MB/s | 116 s |
+| 3 | 6.1 s | 29.3 s | 107 MB/s | 115 s |
+
+- Here the disk is not the limit: it takes about a quarter of the time. The rate is that of [one large file](scheduling.md#a-small-file-beside-four-large-ones) on this PC.
+- The process held 57 MiB at most.
+- No energy meter was there. Reads from the disk were not counted.
 
 ## What step 1 changed
 

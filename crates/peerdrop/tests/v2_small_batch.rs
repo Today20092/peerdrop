@@ -31,8 +31,9 @@ use peerdrop::v2::{
 };
 use peerdrop::wire::{DeclineReason, FailReason, Item, ItemKind, ItemResult, Profile, Status};
 use peerdrop::{
-    Accepted, Canceller, Destination, Folder, FolderOptions, Host, Incoming, Intent, ItemWriter,
-    Node, NodeOptions, Outgoing, ReceiveReport, SendEnd, SendOptions, Source, SourceReader,
+    Accepted, Canceller, Destination, Event, Events, Folder, FolderOptions, Host, Incoming, Intent,
+    ItemWriter, Node, NodeOptions, Outgoing, ReceiveReport, SendEnd, SendOptions, Source,
+    SourceReader,
 };
 use serde_json::Value;
 use tokio::sync::Notify;
@@ -500,11 +501,22 @@ async fn rust_to_rust_small_batch_multi_batch_mixed_and_fallback() {
             session.negotiated().has(X_SMALL_BATCH),
             sender_on && receiver_on
         );
-        let report = session
-            .send(outgoing, None, SendOptions::default())
-            .await
-            .unwrap();
+        let plan = Arc::new(std::sync::Mutex::new(None));
+        let heard = plan.clone();
+        let options = SendOptions {
+            events: Events::new(move |event| {
+                if let Event::Planned { files, batches, .. } = event {
+                    *heard.lock().unwrap() = Some((files, batches));
+                }
+            }),
+            ..SendOptions::default()
+        };
+        let report = session.send(outgoing, None, options).await.unwrap();
         assert!(report.arrived(), "{report:?}");
+        // 302 files fit batches of at most 256, and the large one goes alone.
+        let both = sender_on && receiver_on;
+        let planned = if both { (1, 2) } else { (303, 0) };
+        assert_eq!(*plan.lock().unwrap(), Some(planned));
 
         let mut got = receiver.files();
         got.sort_by(|a, b| a.0.cmp(&b.0));

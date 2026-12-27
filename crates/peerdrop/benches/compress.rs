@@ -13,6 +13,8 @@
 //! `docs/benchmarks/compression.md` holds the results.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
+mod usage;
+
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,6 +29,7 @@ use peerdrop::{
     Accepted, Cancel, Folder, FolderOptions, Host, Incoming, Node, NodeOptions, Outgoing,
     ReceiveReport, SendOptions, Source, SourceReader,
 };
+use usage::cpu_time;
 
 /// Takes every offer into its inbox.
 struct Takes {
@@ -140,28 +143,6 @@ fn ram() -> u64 {
 #[cfg(not(windows))]
 fn ram() -> u64 {
     0
-}
-
-/// The processor time that this process has used, in seconds.
-#[cfg(windows)]
-fn cpu_time() -> f64 {
-    use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-    let mut times = [FILETIME::default(); 4];
-    let [created, ended, kernel, user] = &mut times;
-    // SAFETY: all four are writable.
-    let ok = unsafe { GetProcessTimes(GetCurrentProcess(), created, ended, kernel, user) };
-    assert!(ok != 0, "no process times");
-    let seconds = |t: &FILETIME| {
-        let ticks = (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
-        ticks as f64 / 1e7
-    };
-    seconds(kernel) + seconds(user)
-}
-
-#[cfg(not(windows))]
-fn cpu_time() -> f64 {
-    0.0
 }
 
 struct Run {
