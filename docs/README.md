@@ -1,6 +1,6 @@
 # The documents of PeerDrop, by purpose
 
-Take the one that fits your job. The website shows the first three groups at [/docs](https://peerdrop-site.ayoub-abedrabbo.workers.dev/docs). Everything under "Evidence" and "Plans and records" is for people who work on PeerDrop: you need none of it to use or build with it.
+Take the one that fits your job. The website shows the first three groups at [/docs](https://peerdrop.usewaft.app/docs). Everything under "Evidence" and "Plans and records" is for people who work on PeerDrop: you need none of it to use or build with it.
 
 ## Use the command
 

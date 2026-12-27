@@ -4,7 +4,7 @@ export const repoTree = `${repo}/tree/main`
 
 /** Where the site lives, for text that is read away from it. */
 export const siteUrl = (
-  import.meta.env.SITE ?? "https://peerdrop-site.ayoub-abedrabbo.workers.dev"
+  import.meta.env.SITE ?? "https://peerdrop.usewaft.app"
 ).replace(/\/$/, "")
 
 export const site = {
