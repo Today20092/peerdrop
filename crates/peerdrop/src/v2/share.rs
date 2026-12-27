@@ -50,7 +50,7 @@ impl Serving<'_> {
             Ok(question) => question,
             Err(reason) => return declined(reason),
         };
-        let sharing = self.host.share(peer.clone(), token.cloned());
+        let sharing = self.host.share_v2(peer.clone(), token.cloned());
         let mut outgoing = match self.ask(id, sharing, ways).await? {
             Asked::Yes(outgoing) => outgoing,
             Asked::No(reason) => return declined(reason),

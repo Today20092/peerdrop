@@ -377,6 +377,38 @@ fn a_share_can_bring_a_text() {
     assert_eq!(a.run(&alone).0, 2);
 }
 
+/// The receiver makes a name fit its own system (v2 §6.3).
+#[test]
+fn a_share_offers_names_as_they_are() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (a, b) = (Machine::new(), Machine::new());
+    let _serve = a.serve(&[]);
+    // Any disk takes this name, and version 1 sends another one.
+    let name = "zero\u{200b}width.txt";
+    std::fs::create_dir(a.path("album")).unwrap();
+    std::fs::write(a.path("album").join(name), "x").unwrap();
+    link(&a, &b, &["--share", "album"]);
+    let link = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    let link = peerdrop::v2::link::parse(link.trim()).unwrap();
+    let offered = runtime.block_on(async {
+        let node = Node::start(NodeOptions::default()).await.unwrap();
+        let session = node.connect_v2(&link, SOON, None).await.unwrap();
+        let state = Arc::new(State::new(Files::open(b.path("state")).unwrap()));
+        let (tell, offered) = mpsc::channel();
+        let look = move |offer: Incoming| {
+            let paths: Vec<_> = offer.items.into_iter().filter_map(|i| i.path).collect();
+            tell.send(paths).unwrap();
+            let no: BoxFuture<Result<_, _>> = Box::pin(async { Err(DeclineReason::UserDeclined) });
+            no
+        };
+        let token = link.token.as_ref();
+        let _ = session.fetch(&state, token, Default::default(), look).await;
+        node.close().await;
+        offered.recv_timeout(SOON).unwrap()
+    });
+    assert_eq!(offered, [format!("album/{name}")]);
+}
+
 #[test]
 fn a_repeated_command_makes_one_copy() {
     let (a, b) = (Machine::new(), Machine::new());
