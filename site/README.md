@@ -97,6 +97,7 @@ One look for each job, so that a reader learns it once.
 | Dashed border | Not part of PeerDrop, or off by default |
 | Blue fill | The one main button, and the PeerDrop layer in a picture. Nothing else |
 | Icon | It names a kind of program to choose, or a state (tick, dashed ring, question mark, triangle). It never decorates a heading, and a state always has words beside it |
+| Logo | A real project's own logo, beside its name, in a picture of several projects. Saved in `public/logos/`, so a page loads nothing from another site |
 | Link | In a sentence: `text-link`, underlined. On its own line: `action-link`. Where a fact comes from: `source-link`. "→" stays on the site, "↗" leaves it, "↓" and "↑" move on this page |
 | Fold | `<details class="fold">` for detail that does not change the reader's decision. A limit or warning that does stays open |
 | Motion | None, apart from the colour change on hover. One exception: the water on /whats-new. It has a pause button, stops out of sight, and is a still picture with a reduced motion setting |
