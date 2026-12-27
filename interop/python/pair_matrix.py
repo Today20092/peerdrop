@@ -440,12 +440,17 @@ def rust_version(program):
     return None
 
 
-def build_ids(program, revision):
-    version = tomllib.loads((HERE / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+def executable_digest(program):
     binary = blake3()
     with program.open("rb") as stream:
         while part := stream.read(1024 * 1024):
             binary.update(part)
+    return binary.hexdigest()
+
+
+def build_ids(program, revision):
+    version = tomllib.loads((HERE / "pyproject.toml").read_text("utf-8"))["project"]["version"]
+    digest = executable_digest(program)
     source = blake3()
     package = HERE / "peerdrop_py"
     for path in sorted([*package.rglob("*.py"), *package.rglob("*.txt"), HERE / "pyproject.toml", HERE / "uv.lock"]):
@@ -465,7 +470,7 @@ def build_ids(program, revision):
             "revision": commit if re.fullmatch("[a-f0-9]{40}", commit) else None,
             "blake3": source.hexdigest(),
         },
-        "rust": {"version": rust_version(program), "revision": revision, "blake3": binary.hexdigest()},
+        "rust": {"version": rust_version(program), "revision": revision, "blake3": digest},
     }
 
 
@@ -494,6 +499,8 @@ async def run(program, revision=None, only=None):
         except Exception:
             # Exception text, stderr and peer replies can contain private paths and invitations.
             cell["status"] = "error"
+        if executable_digest(program) != report["builds"]["rust"]["blake3"]:
+            raise OSError("peer executable changed during the run")
     report["verdict"] = "partial" if only else "pass" if complete(report, digest) else "fail"
     return report
 
@@ -524,7 +531,10 @@ def main():
         parser.error("expected a full lower-case commit hash")
     if not args.peer.is_file():
         parser.error("the peer executable is missing")
-    report = asyncio.run(run(args.peer.resolve(), args.rust_revision, args.only))
+    try:
+        report = asyncio.run(run(args.peer.resolve(), args.rust_revision, args.only))
+    except OSError:
+        parser.error("the peer executable changed or could not be read. Rerun with a stable build.")
     print(json.dumps(report, indent=2))
     return int(report["verdict"] != "pass")
 

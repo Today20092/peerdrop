@@ -25,6 +25,20 @@ def result(tmp_path, monkeypatch):
     return asyncio.run(matrix.run(Path(__file__)))
 
 
+def test_replacing_the_executable_invalidates_the_report(tmp_path, monkeypatch):
+    program = tmp_path / "peer"
+    program.write_bytes(b"first")
+
+    async def replace(program, job):
+        program.write_bytes(b"other")
+        return {"bytes_match": True, "saved_receipt": True, "negotiated": []}
+
+    monkeypatch.setattr(matrix, "rust_version", lambda _: None)
+    monkeypatch.setattr(matrix, "exchange", replace)
+    with pytest.raises(OSError, match="executable changed"):
+        asyncio.run(matrix.run(program, only="python-to-rust"))
+
+
 def test_uncommitted_python_changes_are_not_credited_to_head(tmp_path, monkeypatch):
     source = tmp_path / "peerdrop_py"
     source.mkdir()

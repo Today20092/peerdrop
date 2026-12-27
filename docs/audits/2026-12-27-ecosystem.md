@@ -114,13 +114,18 @@ The [first review](2026-12-26-ecosystem.md) covers the earlier work.
 
 ## During final verification
 
-Two further checks exposed problems after the first audit.
+Three further checks exposed problems after the first audit.
 
 - The [kit](../../interop/python/kit.py) expected a download to say `received` at completion and `saved` on a later query.
   Now it expects `received` both times. All three receipt scenarios passed with durable storage.
   Two passed with downloads. The third needs a receipt after a browser restart, which downloads cannot supply.
 - The [agent prompt](../../site/src/pages/agents.astro) made a 320-pixel page two pixels too wide.
   Long words can now wrap. The page and five guides fit at 320, 360, 390, 768 and 1,280 pixels.
+- A shared build directory supplied an older command. The package check caught a send with
+  the wrong link. A direct test with a missing source returned `nothing_to_send` on that build
+  and `link_damaged` on the isolated build. We reran both [pair reports](../protocol/compatibility/pairs.md).
+  The runner now [discards the report](../../interop/python/tests/test_pair_matrix.py) if the
+  command's digest changes between cases.
 
 ## Verdict
 

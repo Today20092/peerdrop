@@ -5,7 +5,8 @@ data, fresh temporary homes and loopback invitations without relays. It never ne
 invitation. Each push has its own 45-second timeout. Use the executable path for your build.
 If several checkouts share a Cargo target directory, build the command in a fresh directory
 with `--target-dir target` before naming a revision. Another checkout can replace the
-executable. The runner hashes the file but cannot infer its source commit.
+executable. The runner rechecks its digest after each case and discards the report if
+it changes. Only the builder can confirm the source commit.
 
 ```sh
 cargo build --locked -p peerdrop-cli
