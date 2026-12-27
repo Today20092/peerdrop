@@ -946,6 +946,7 @@ mod tests {
         listener: TcpListener,
         tls: Tls,
         root: rustls::pki_types::CertificateDer<'static>,
+        limits: Chosen,
         dir: tempfile::TempDir,
     }
 
@@ -960,6 +961,7 @@ mod tests {
             listener: TcpListener::bind("127.0.0.1:0").await.unwrap(),
             tls: Tls::files(&cert, &key).unwrap(),
             root: made.cert.der().clone(),
+            limits: FREE,
             dir,
         }
     }
@@ -981,7 +983,7 @@ mod tests {
             tls: place.tls,
             listener: place.listener,
             public_port: at.port(),
-            limits: FREE,
+            limits: place.limits,
             key: SecretKey::from_bytes(&crate::home::parse_key(&crate::home::new_key()).unwrap()),
             clock: limits::system_clock(),
             world,
@@ -1375,6 +1377,60 @@ mod tests {
             .expect("another home relay");
         eprintln!("moved to the other relay after {:?}", begun.elapsed());
         left.running.stop().await;
+    }
+
+    /// How long 512 KiB take from one device to another over a relay with this
+    /// limit. Neither has a socket of its own, so there is no other way.
+    async fn half_a_mebibyte(device_rate: Option<u64>) -> Duration {
+        const BYTES: usize = 512 * 1024;
+        let mut place = place("localhost").await;
+        place.limits.device_rate = device_rate;
+        let relay = open(place, World::default()).await;
+        let device = async || {
+            let url = relay.running.url.parse::<iroh::RelayUrl>().unwrap();
+            let trusted = iroh::tls::CaTlsConfig::embedded().with_extra_roots([relay.root.clone()]);
+            iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .relay_mode(iroh::RelayMode::custom([url]))
+                .ca_tls_config(trusted)
+                .clear_ip_transports()
+                .alpns(vec![b"test".to_vec()])
+                .bind()
+                .await
+                .unwrap()
+        };
+        let (from, to) = (device().await, device().await);
+        tokio::time::timeout(Duration::from_secs(20), to.online())
+            .await
+            .expect("at home on the relay");
+        let accepted = async { to.accept().await.unwrap().await.unwrap() };
+        let (out, into) = tokio::join!(from.connect(to.addr(), b"test"), accepted);
+        let out = out.unwrap();
+        let begun = std::time::Instant::now();
+        let send = async {
+            let mut stream = out.open_uni().await.unwrap();
+            stream.write_all(&vec![7; BYTES]).await.unwrap();
+            stream.finish().unwrap();
+        };
+        let take = async {
+            let mut stream = into.accept_uni().await.unwrap();
+            stream.read_to_end(BYTES).await.unwrap().len()
+        };
+        let ((), got) = tokio::join!(send, take);
+        let took = begun.elapsed();
+        assert_eq!(got, BYTES);
+        relay.running.stop().await;
+        took
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn one_device_keeps_its_rate() {
+        // 512 KiB at 128 KiB a second are 4 s, less what may go at once.
+        let least = Duration::from_millis(3500);
+        let took = half_a_mebibyte(Some(128 * 1024)).await;
+        assert!(took >= least, "{took:?}");
+        // It was the limit, and not the relay or this computer.
+        let took = half_a_mebibyte(None).await;
+        assert!(took < least, "{took:?}");
     }
 
     /// How long a peer takes to be at home on a relay, by the number of relays
