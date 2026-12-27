@@ -551,6 +551,7 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     assert_eq!((code, &reply["state"]), (4, &"partial".into()), "{reply}");
     assert_eq!(reply["items"]["not_arrived"][0]["status"], "unknown");
     // A retry would make a second copy, so a person decides first.
+    assert_eq!(reply["recovery"], "confirm_copy");
     let (code, reply) = b.run(&["retry", "x"]);
     assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
     assert_eq!(reply["next"][0], "peerdrop retry x --accept-copy");
