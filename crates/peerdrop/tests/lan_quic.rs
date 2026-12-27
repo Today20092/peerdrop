@@ -10,7 +10,14 @@ use std::sync::Arc;
 
 use common::{Receiver, SOON, noise, profile};
 use peerdrop::lan_quic::LanQuic;
-use peerdrop::{ActivePath, Error, Event, Events, SendOptions, from_paths};
+use peerdrop::link::Mode;
+use peerdrop::v2::Session;
+use peerdrop::wire::DeclineReason;
+use peerdrop::{
+    ActivePath, Error, Event, Events, Node, SendOptions, SendReport, Source, SourceReader,
+    from_paths,
+};
+use tokio::io::AsyncReadExt;
 
 fn bind(key: u8) -> LanQuic {
     LanQuic::bind(&[key; 32], "127.0.0.1:0".parse().unwrap()).unwrap()
@@ -106,6 +113,133 @@ async fn an_iroh_endpoint_is_no_peer_of_this_binding() {
     link.relays.clear();
     let dialled = node.connect_v2(&link, SOON / 4, None).await;
     assert!(dialled.is_err());
+}
+
+/// Two whole chunks: the sender holds back a small one until more follows.
+const PART: usize = 512 * 1024;
+
+/// `there` over this binding too, with the key that it has over iroh.
+fn also(there: &Receiver) -> LanQuic {
+    let key = there.node.endpoint().secret_key().to_bytes();
+    let listener = LanQuic::bind(&key, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let (serving, host) = (listener.clone(), there.host.clone());
+    tokio::spawn(async move { serving.serve(host).await });
+    listener
+}
+
+/// A session with the peer behind `to`, over one of its two bindings.
+async fn reach(
+    (node, lan): (&Node, &LanQuic),
+    to: (&Receiver, &LanQuic),
+    over_lan_quic: bool,
+) -> Session {
+    let us = profile();
+    if over_lan_quic {
+        let addr = [to.1.addr().unwrap()];
+        return lan.connect(&to.1.id(), &addr, Some(&us)).await.unwrap();
+    }
+    let link = to.0.link(Mode::Push, None).await;
+    node.connect_v2(&link, SOON, Some(&us)).await.unwrap()
+}
+
+/// Sends the file as the delivery `d`, or only its first part if `stuck`. Also
+/// returns how many bytes the receiver had already.
+async fn deliver(session: Session, path: &Path, stuck: bool) -> (SendReport, u64) {
+    let mut items = from_paths(&[path.to_owned()]).unwrap().items;
+    if stuck {
+        let path = path.to_owned();
+        items[0].source = Some(Source::new(move || {
+            let path = path.clone();
+            Box::pin(async move {
+                let part = tokio::fs::File::open(path).await?.take(PART as u64);
+                let (more, never) = tokio::io::duplex(1);
+                std::mem::forget(more); // dropped, it would end the source
+                let reader: SourceReader = Box::pin(part.chain(never));
+                Ok(reader)
+            })
+        }));
+    }
+    let resumed = Arc::new(std::sync::Mutex::new(0));
+    let seen = resumed.clone();
+    let options = SendOptions {
+        delivery_id: Some("d".into()),
+        events: Events::new(move |event| {
+            if let Event::Resumed(bytes) = event {
+                *seen.lock().unwrap() = bytes;
+            }
+        }),
+        ..SendOptions::default()
+    };
+    let report = session.send(items, None, options).await.unwrap();
+    let resumed = *resumed.lock().unwrap();
+    (report, resumed)
+}
+
+/// The receiver dies in the middle, and the retry comes over the other binding.
+/// Who the sender is decides what goes on, and not how it connects (§9.4).
+async fn goes_on_over_the_other_binding(first_over_lan_quic: bool) {
+    let key = [10; 32];
+    let (node, lan) = (common::node(Some(key)).await, bind(10));
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("big");
+    let whole = noise(1_000_000);
+    std::fs::write(&path, &whole).unwrap();
+
+    let there = Receiver::start(true).await;
+    let listener = also(&there);
+    let inbox = there.host.inbox.clone();
+    let me = (&node, &lan);
+    let session = reach(me, (&there, &listener), first_over_lan_quic).await;
+    let ((cut, _), there) = tokio::join!(deliver(session, &path, true), async {
+        let long = |m: std::fs::Metadata| m.len() as usize >= PART - 32;
+        common::until("the part is on disk", || {
+            let parts = common::partials(&inbox);
+            parts.iter().flat_map(std::fs::metadata).any(long)
+        })
+        .await;
+        listener.close().await;
+        drop(listener);
+        there.restart().await
+    });
+    let listener = also(&there);
+    let to = (&there, &listener);
+    assert!(!cut.arrived() && there.names().is_empty(), "{cut:?}");
+
+    // Another peer that knows the delivery's name goes on with nothing.
+    let refuse = Some(Err(DeclineReason::UserDeclined));
+    there.host.answer.send_replace(refuse);
+    let stranger = (&common::node(Some([11; 32])).await, &bind(11));
+    let session = reach(stranger, to, !first_over_lan_quic).await;
+    let (report, resumed) = deliver(session, &path, false).await;
+    assert_eq!(report.declined, Some(DeclineReason::UserDeclined));
+    assert_eq!(resumed, 0);
+
+    // The same peer goes on.
+    there.host.answer.send_replace(Some(Ok(())));
+    let session = reach(me, to, !first_over_lan_quic).await;
+    let (report, resumed) = deliver(session, &path, false).await;
+    assert!(report.arrived(), "{report:?}");
+    assert_eq!(resumed as usize, PART - 32);
+
+    // Over the first binding again: it is saved already, so nobody is asked and
+    // there is no copy.
+    let asked = there.host.offers.lock().unwrap().len();
+    let session = reach(me, to, first_over_lan_quic).await;
+    let (report, resumed) = deliver(session, &path, false).await;
+    assert!(report.arrived(), "{report:?}");
+    assert_eq!(resumed as usize, whole.len());
+    assert_eq!(there.host.offers.lock().unwrap().len(), asked);
+    assert!(there.files() == [("big".to_owned(), whole)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_cut_over_iroh_goes_on_over_lan_quic() {
+    goes_on_over_the_other_binding(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_cut_over_lan_quic_goes_on_over_iroh() {
+    goes_on_over_the_other_binding(true).await;
 }
 
 /// The Python peer over the same binding, which another QUIC library carries.
