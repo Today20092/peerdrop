@@ -102,6 +102,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         },
         tell,
         running: Arc::default(),
+        deciding: Arc::default(),
     });
     ready(&link, &host)?;
     trace.note("ready", []);
@@ -248,7 +249,7 @@ fn answering(node: &Node, host: &Arc<CliHost>) -> BoxFuture<()> {
 async fn moved(home: &Home, node: &Node, host: &CliHost) {
     loop {
         node.moved().await;
-        if !host.busy() && home.pending().is_ok_and(|asked| asked.is_empty()) {
+        if !host.deciding() && !host.busy() && home.pending().is_ok_and(|asked| asked.is_empty()) {
             return;
         }
         tokio::time::sleep(POLL).await;
@@ -297,6 +298,8 @@ struct CliHost {
     tell: mpsc::UnboundedSender<(&'static str, Reply)>,
     /// The deliveries whose connection is still there, by peer and delivery.
     running: Arc<Mutex<HashMap<(String, String), Running>>>,
+    /// Each offer holds a copy from its arrival until it is in `running`.
+    deciding: Arc<()>,
 }
 
 struct Running {
@@ -319,6 +322,12 @@ impl CliHost {
 
     fn busy(&self) -> bool {
         !lock(&self.running).is_empty()
+    }
+
+    /// Whether an offer is between its arrival and `running`. Ask this before
+    /// `busy`, or an offer that is accepted meanwhile shows in neither.
+    fn deciding(&self) -> bool {
+        Arc::strong_count(&self.deciding) > 1
     }
 
     fn saving(&self) -> bool {
@@ -422,6 +431,7 @@ impl Host for CliHost {
         };
         let delivery = folder.delivery(&offer.peer, &offer.delivery_id);
         let running = self.running.clone();
+        let deciding = self.deciding.clone();
         let unasked = offer
             .token
             .as_ref()
@@ -451,6 +461,7 @@ impl Host for CliHost {
                 folder: Some(delivery),
             };
             lock(&running).insert(key.clone(), now);
+            drop(deciding);
             let _ = home.forget_words(&key.1);
             let _ = tell.send(("receiving", begun));
             let items = Mutex::new(items);
