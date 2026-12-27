@@ -1,0 +1,307 @@
+{
+  "format": "peerdrop-local-trials/1",
+  "observed": "2026-12-27",
+  "platform": "linux-x86_64",
+  "python": "3.15.2",
+  "native": {
+    "version": 1,
+    "scope": "loopback",
+    "app": "peerdrop-app/1",
+    "host_sha256": "654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5",
+    "driver_sha256": "1177d5cd3a0060b079b4672320d825c4d8d6ab2a87ec0a7997552ea86ba029d3",
+    "cli_v": 1,
+    "wire": "/peerdrop/2",
+    "contract_blake3": "deb30b80f739e46cbcbb91b7947c722c41ca8db5127d95fb372588e63452c361",
+    "release_sha256": "262eb68766881c72c745715c17dd6b017c826251b16dd8bb6a325c737e6ff5b2",
+    "other_sha256": "584ae112b804442ab1b6978ff94b1f792d0cd66b39afb6aa4a00ba80bb5eba84",
+    "release": "0.1.0",
+    "other_revision": "9377ccc940b42cc66279ee2a35d3ab2993865d9f",
+    "observations": [
+      {
+        "case": "accept",
+        "outcome": "saved",
+        "prompts": 1,
+        "checked": false,
+        "direction": "release-to-local"
+      },
+      {
+        "case": "decline",
+        "outcome": "declined",
+        "prompts": 1,
+        "checked": false,
+        "direction": "release-to-local"
+      },
+      {
+        "case": "cancel",
+        "outcome": "cancelled",
+        "prompts": 1,
+        "checked": false,
+        "direction": "release-to-local"
+      },
+      {
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1,
+        "checked": true,
+        "direction": "release-to-local"
+      },
+      {
+        "case": "accept",
+        "outcome": "saved",
+        "prompts": 1,
+        "checked": false,
+        "direction": "local-to-release"
+      },
+      {
+        "case": "decline",
+        "outcome": "declined",
+        "prompts": 1,
+        "checked": false,
+        "direction": "local-to-release"
+      },
+      {
+        "case": "cancel",
+        "outcome": "cancelled",
+        "prompts": 1,
+        "checked": false,
+        "direction": "local-to-release"
+      },
+      {
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1,
+        "checked": true,
+        "direction": "local-to-release"
+      }
+    ]
+  },
+  "installed": [
+    {
+      "protocol": "localsend-v2.2",
+      "operation": "upload",
+      "release": "1.19.1",
+      "host_sha256": "654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5",
+      "adapter_host_sha256": "801c3880526bf81f3454ed1610f18bb862958f61d711bb4b5b6a9a024ff96f5d",
+      "package_sha256": "263a7ce0b3ad48fefe665a90ceeeb14c11e2c1eb14959e5715784dd06671be40",
+      "adapter": "trial-1",
+      "updated": "f17c22887f47435d84770384e2257f52270f59daeda289fe4062082cede0c429",
+      "updated_outcome": "acknowledged",
+      "removed": true,
+      "outcome": "acknowledged",
+      "scope": "loopback",
+      "verified_bytes": [
+        16640
+      ],
+      "native_after_removal": "saved",
+      "release_sha256": "26b799d69d55ffd7d6da3393a39890adc373dd380231e56c52eb2bca123d0403",
+      "updated_version": "trial-2"
+    },
+    {
+      "protocol": "iroh-collection",
+      "operation": "fetch",
+      "release": "0.37.3",
+      "host_sha256": "654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5",
+      "adapter_host_sha256": "801c3880526bf81f3454ed1610f18bb862958f61d711bb4b5b6a9a024ff96f5d",
+      "package_sha256": "9121d903b1a668998c4f0147c207e33b05539accd5d4e35ffbc5d70241a8620c",
+      "adapter": "trial-1",
+      "updated": "286ec90100d2864feaad9fe237712cad17a16835535ad093ea1196ee0a61504b",
+      "updated_outcome": "received",
+      "removed": true,
+      "outcome": "received",
+      "scope": "loopback",
+      "verified_bytes": [
+        5,
+        1024
+      ],
+      "native_after_removal": "saved",
+      "release_sha256": "86d4d1cca26fd06c6e9adfb8cfb5e0d127d6dd48e845b464ec7b8c469e14f04a",
+      "updated_version": "trial-2"
+    }
+  ],
+  "replay": {
+    "scope": "simulation",
+    "app": "peerdrop-app/1",
+    "host_sha256": "654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5",
+    "engine_sha256": "96e1b6e5927abc710247f296537d90408ee3425d4cbd59a4fca8c23184753eac",
+    "profiles": {
+      "oldest": "07dc8f3dcf2ad77ba37b817097df56ed344f3b90db0539ef18e0c7910840d18f",
+      "previous": "3b3ae061e95855ed9461d49de172ee27cc7f5f92dd3a03ffc4335852b8c387d6",
+      "current": "804868d86167c2c2f3ed8342b2eb3e73631823744ddeb6429b6b51a65d984c46"
+    },
+    "direction": "host-to-engine",
+    "wire": null,
+    "native": [
+      {
+        "from": "oldest",
+        "to": "oldest",
+        "case": "accept",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "oldest",
+        "to": "oldest",
+        "case": "decline",
+        "outcome": "declined",
+        "prompts": 1
+      },
+      {
+        "from": "oldest",
+        "to": "oldest",
+        "case": "cancel",
+        "outcome": "cancelled",
+        "prompts": 1
+      },
+      {
+        "from": "oldest",
+        "to": "oldest",
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "oldest",
+        "to": "previous",
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "oldest",
+        "to": "current",
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "previous",
+        "to": "previous",
+        "case": "accept",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "previous",
+        "to": "previous",
+        "case": "decline",
+        "outcome": "declined",
+        "prompts": 1
+      },
+      {
+        "from": "previous",
+        "to": "previous",
+        "case": "cancel",
+        "outcome": "cancelled",
+        "prompts": 1
+      },
+      {
+        "from": "previous",
+        "to": "oldest",
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "previous",
+        "to": "previous",
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "previous",
+        "to": "current",
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "current",
+        "to": "current",
+        "case": "accept",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "current",
+        "to": "current",
+        "case": "decline",
+        "outcome": "declined",
+        "prompts": 1
+      },
+      {
+        "from": "current",
+        "to": "current",
+        "case": "cancel",
+        "outcome": "cancelled",
+        "prompts": 1
+      },
+      {
+        "from": "current",
+        "to": "oldest",
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "current",
+        "to": "previous",
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1
+      },
+      {
+        "from": "current",
+        "to": "current",
+        "case": "lose",
+        "outcome": "saved",
+        "prompts": 1
+      }
+    ],
+    "helpers": [
+      {
+        "protocol": "localsend-v2.2",
+        "operation": "upload",
+        "release": "1.19.1",
+        "host_sha256": "654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5",
+        "adapter_host_sha256": "801c3880526bf81f3454ed1610f18bb862958f61d711bb4b5b6a9a024ff96f5d",
+        "package_sha256": "20625b9060823f702b72539f961c5b8bb81d4997f5a94072adffda9cdb6a655a",
+        "adapter": "trial-1",
+        "updated": "9a8d55cb12f5cdaa6b11cace0bbed4a6ea8008d7b7ed95535e50dda537c14dac",
+        "updated_outcome": "acknowledged",
+        "removed": true,
+        "outcome": "acknowledged"
+      },
+      {
+        "protocol": "iroh-collection",
+        "operation": "fetch",
+        "release": "0.37.3",
+        "host_sha256": "654ea948afb7c179ed0590a4615326955f4a6de9d8d50358cddaad09e0b6abd5",
+        "adapter_host_sha256": "801c3880526bf81f3454ed1610f18bb862958f61d711bb4b5b6a9a024ff96f5d",
+        "package_sha256": "1de924b813f5517e83a15554f6d6481211214a451ea527c56ab547f35cbfd887",
+        "adapter": "trial-1",
+        "updated": "fcc96f09f571780407ae29db922f7b6d6a2f7f3a82e4e56b161224b3774c204c",
+        "updated_outcome": "received",
+        "removed": true,
+        "outcome": "received"
+      }
+    ],
+    "helper_status": "simulated"
+  },
+  "coverage": [
+    {
+      "case": "three released local engines",
+      "status": "skipped",
+      "reason": "one pinned release"
+    },
+    {
+      "case": "descriptor passing on Windows and browsers",
+      "status": "unsupported"
+    },
+    {
+      "case": "stable app major",
+      "status": "skipped",
+      "reason": "interface in draft"
+    }
+  ]
+}
