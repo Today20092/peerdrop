@@ -4,7 +4,7 @@ import SectionHeading from "@/components/site/section-heading.astro"
 import { sendOrSync } from "@/data/compare"
 ---
 
-<section class="flex flex-col gap-6">
+<section id="send-or-sync" class="flex flex-col gap-6">
   <SectionHeading title={sendOrSync.title}>{sendOrSync.example}</SectionHeading>
   <div class="grid divide-y border-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
     {sendOrSync.options.map((option) => (
