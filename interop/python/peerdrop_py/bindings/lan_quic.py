@@ -17,7 +17,7 @@ from aioquic.quic.connection import QuicConnection
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from ..v2 import frames
-from . import Gone, identity
+from . import Gone, identity, race
 from .lan_tcp import HANDSHAKE, WAITING, _named, is_local
 
 BUFFER = 1 << 20  # bytes of a stream that wait here before `write_all` does
@@ -307,26 +307,29 @@ class Endpoint:
         return SimpleNamespace(direct_addresses=self.bound_sockets)
 
     async def connect(self, addr, _alpn) -> Connection:
-        wanted, last = addr.id().to_bytes(), Gone("no address on the local network")
-        loop = asyncio.get_running_loop()
-        for address in filter(is_local, addr.direct_addresses()):
+        wanted = addr.id().to_bytes()
+
+        async def dial(address):
             host, _, port = address.rpartition(":")
             quic = QuicConnection(configuration=self._configuration(True))
             to = (host.strip("[]"), int(port))
-            _, conn = await loop.create_datagram_endpoint(lambda quic=quic: Connection(quic), remote_addr=to)
+            loop = asyncio.get_running_loop()
+            transport, conn = await loop.create_datagram_endpoint(lambda: Connection(quic), remote_addr=to)
             conn._address = to
             conn.connect(to)
             try:
                 await conn.ready()
-            except Gone as e:
-                last = e
-                continue
-            if conn.remote_id().to_bytes() == wanted:
-                self._dialled.append(conn)
-                return conn
-            conn.close(0)
-            last = Gone("another peer answers there")
-        raise last
+                if conn.remote_id().to_bytes() != wanted:
+                    raise Gone("another peer answers there")
+            except BaseException:
+                conn.close(0)
+                transport.close()
+                raise
+            return conn
+
+        conn = await race(dial, filter(is_local, addr.direct_addresses()))
+        self._dialled.append(conn)
+        return conn
 
     def _arrives(self, conn):
         if not is_local(_named(conn._address)) or self._arrived.full():

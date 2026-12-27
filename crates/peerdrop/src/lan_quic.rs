@@ -31,6 +31,8 @@ const HANDSHAKE: Duration = Duration::from_secs(20);
 /// How long an address may stay silent before the next one is tried as well
 /// (RFC 8305 §5).
 const HEAD_START: Duration = Duration::from_millis(250);
+/// Attempts that one connection makes at the same time.
+const AT_ONCE: usize = 8;
 /// Before the 32 bytes of an Ed25519 key in a certificate (RFC 8410).
 const KEY_HEAD: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
@@ -151,12 +153,16 @@ impl LanQuic {
         let mut dials = FuturesUnordered::new();
         let mut last = Error::NoRoute("no address on the local network");
         loop {
-            match addrs.next() {
-                Some(addr) => dials.push(self.dial(wanted, addr)),
-                None if dials.is_empty() => return Err(last),
-                None => {}
+            if dials.len() < AT_ONCE
+                && let Some(addr) = addrs.next()
+            {
+                dials.push(self.dial(wanted, addr));
             }
-            let wait = addrs.peek().map_or(HANDSHAKE, |_| HEAD_START);
+            if dials.is_empty() {
+                return Err(last);
+            }
+            let more = dials.len() < AT_ONCE && addrs.peek().is_some();
+            let wait = if more { HEAD_START } else { HANDSHAKE };
             match tokio::time::timeout(wait, dials.next()).await {
                 Ok(Some(Ok(lan))) => return Ok(lan),
                 Ok(Some(Err(error))) => last = error,

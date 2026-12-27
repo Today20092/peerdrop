@@ -4,8 +4,10 @@ import asyncio
 import json
 import os
 import secrets
+import socket
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +15,7 @@ import pytest
 from iroh import iroh_ffi as iroh
 from peerdrop_kit.script import SCENARIOS_V2, Run
 from peerdrop_py import rules
+from peerdrop_py import bindings
 from peerdrop_py.bindings import hints, lan_quic, lan_tcp, with_hints
 from peerdrop_py.peer import Peer, Store
 from peerdrop_py.v2 import frames
@@ -58,6 +61,69 @@ def test_a_folder_goes_both_ways(tmp_path, binding):
             await p.endpoint.close()
 
     asyncio.run(asyncio.wait_for(check(), 60))
+
+
+@BOTH
+def test_a_silent_address_does_not_hold_the_others_up(tmp_path, binding):
+    async def check():
+        a, b = await peer(tmp_path / "a", binding), await peer(tmp_path / "b", binding)
+        # It takes a TCP connection or a packet, and never answers.
+        with socket.socket(type=socket.SOCK_STREAM if binding is lan_tcp else socket.SOCK_DGRAM) as silent:
+            silent.bind(("127.0.0.1", 0))
+            if binding is lan_tcp:
+                silent.listen()
+            dead = "127.0.0.1:%d" % silent.getsockname()[1]
+            addr = SimpleNamespace(id=b.endpoint.id, direct_addresses=lambda: [dead, *b.endpoint.bound_sockets()])
+            started = time.monotonic()
+            conn, _ = await asyncio.gather(a.endpoint.connect(addr, frames.ALPN), LanTcp().accept(b.endpoint))
+            assert time.monotonic() - started < 5
+            assert conn.remote_id().to_bytes() == b.endpoint.id().to_bytes()
+        for p in (a, b):
+            await p.endpoint.close()
+
+    asyncio.run(asyncio.wait_for(check(), 60))
+
+
+def test_attempts_are_limited_and_only_one_connection_stays(monkeypatch):
+    monkeypatch.setattr(bindings, "HEAD_START", 0.001)
+    now, most, closed = 0, 0, []
+
+    async def check():
+        full, both = asyncio.Event(), asyncio.Event()
+
+        async def dial(address):
+            """20 answers once 21 is under way, and 21 is ready just as it is given up."""
+            nonlocal now, most
+            now += 1
+            most = max(most, now)
+            if now == bindings.AT_ONCE:
+                full.set()
+            try:
+                if address < 20:
+                    await full.wait()
+                    raise bindings.Gone("nobody") if address % 2 else OSError
+                if address == 20:
+                    await both.wait()
+                else:
+                    both.set()
+                    await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                if address != 21:
+                    raise
+            finally:
+                now -= 1
+            return SimpleNamespace(address=address, close=lambda _: closed.append(address))
+
+        won = await bindings.race(dial, range(30))
+        assert won.address == 20 and most == bindings.AT_ONCE and now == 0 and closed == [21]
+        with pytest.raises(bindings.Gone, match="nobody"):
+            await bindings.race(dial, [1])
+        with pytest.raises(bindings.Gone, match="OSError"):
+            await bindings.race(dial, [2])
+        with pytest.raises(bindings.Gone, match="no address"):
+            await bindings.race(dial, [])
+
+    asyncio.run(asyncio.wait_for(check(), 30))
 
 
 class LanTcp:

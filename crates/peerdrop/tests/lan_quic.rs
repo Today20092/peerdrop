@@ -112,6 +112,24 @@ async fn a_dead_address_does_not_hold_the_others_up() {
     assert!(wrong.host.offers.lock().unwrap().is_empty());
 }
 
+/// A long list of addresses is not a way to make this device send to all of them.
+#[tokio::test]
+async fn only_a_few_addresses_are_tried_at_once() {
+    let silent: Vec<_> = (0..12)
+        .map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap())
+        .collect();
+    let addrs: Vec<_> = silent.iter().map(|to| to.local_addr().unwrap()).collect();
+    let (nobody, dialler) = (bind(15).id(), bind(16));
+    let dial = dialler.connect(&nobody, &addrs, None);
+    let wait = std::time::Duration::from_secs(4);
+    assert!(tokio::time::timeout(wait, dial).await.is_err());
+    let tried = silent.iter().filter(|to| {
+        to.set_nonblocking(true).unwrap();
+        to.recv(&mut [0; 2000]).is_ok()
+    });
+    assert_eq!(tried.count(), 8);
+}
+
 #[tokio::test]
 async fn nothing_leaves_the_local_network() {
     let here = bind(5);
