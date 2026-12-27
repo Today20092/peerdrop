@@ -369,12 +369,12 @@ impl Cache {
         let (outboard, built) = loop {
             abandoned(gone)?;
             // Fast path: cache hits never wait behind another file's hashing.
-            if let Ok(outboard) = File::options().read(true).write(true).open(&path) {
+            if let Some(outboard) = whole(&path, size) {
                 break (outboard, false);
             }
             let claim = {
                 let mut inflight = lock(&self.inflight);
-                if let Ok(outboard) = File::options().read(true).write(true).open(&path) {
+                if let Some(outboard) = whole(&path, size) {
                     break (outboard, false);
                 }
                 if let Some(waiter) = inflight.get(&path) {
@@ -462,7 +462,7 @@ impl Cache {
             let mut ledger = lock(&self.making);
             let _writer = self.lock_writer(&mut ledger, gone)?;
             // A concurrent writer may have just finished this very file.
-            if let Ok(existing) = File::options().read(true).write(true).open(path) {
+            if let Some(existing) = whole(path, size) {
                 return Ok(Some((existing, false)));
             }
             if !self.make_room(&mut ledger, len)? {
@@ -504,7 +504,7 @@ impl Cache {
         let mut ledger = lock(&self.making);
         let published = (|| -> io::Result<Option<(File, bool)>> {
             let _writer = self.lock_writer(&mut ledger, gone)?;
-            if let Ok(existing) = File::options().read(true).write(true).open(path) {
+            if let Some(existing) = whole(path, size) {
                 drop(outboard);
                 if fs::remove_file(&draft).is_err() {
                     ledger.used = None;
@@ -598,6 +598,18 @@ impl Cache {
         ledger.used = Some(total);
         Ok(room)
     }
+}
+
+/// The outboard at `path`, if it is as long as one of a file of `size` bytes.
+/// One that a crash or a full disk cut short goes away, and is made again.
+fn whole(path: &Path, size: u64) -> Option<File> {
+    let outboard = File::options().read(true).write(true).open(path).ok()?;
+    if outboard.metadata().ok()?.len() == HEAD + outboard_len(size) {
+        return Some(outboard);
+    }
+    drop(outboard);
+    let _ = fs::remove_file(path);
+    None
 }
 
 /// Streams `file` into `outboard`, buffering up to `batch` hash pairs before
@@ -777,6 +789,26 @@ mod tests {
             items[0].item.blake3.as_deref(),
             Some(blake3::hash(&changed).to_hex().as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn an_outboard_that_was_cut_short_is_made_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let outboards = Outboards::open(&cache, 1 << 20).unwrap();
+        let paths = write(dir.path(), 1, 100_000);
+        let mut first = from_paths(&paths).unwrap().items;
+        assert!(outboards.digest(&mut first[0]).await.unwrap());
+        let whole = kept(&cache);
+        for entry in fs::read_dir(&cache).unwrap().flatten() {
+            if entry.file_name() != WRITER {
+                fs::write(entry.path(), b"").unwrap();
+            }
+        }
+        let mut again = from_paths(&paths).unwrap().items;
+        assert!(outboards.digest(&mut again[0]).await.unwrap());
+        assert_eq!(again[0].item.blake3, first[0].item.blake3);
+        assert_eq!(kept(&cache), whole);
     }
 
     /// Audit ticket 1: a first file that blocks past the time starts no other,

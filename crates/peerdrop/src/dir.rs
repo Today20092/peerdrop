@@ -114,6 +114,12 @@ impl Unpublished {
     /// undo it.
     pub(crate) fn publish(&self, to: &Dir, name: &str, replace: bool) -> io::Result<()> {
         let name = plain(name)?;
+        // shortcut: another process can still take the name between this check
+        // and the rename. Hold a lock on the file if two must share a folder.
+        #[cfg(unix)]
+        if !sys::is_at(&self.file, &self.at.0.0, &self.at.1)? {
+            return Err(io::Error::other("another program took the temporary name"));
+        }
         #[cfg(unix)]
         sys::rename(&self.at.0.0, &self.at.1, &to.0, name, replace)?;
         #[cfg(windows)]
@@ -245,6 +251,14 @@ mod sys {
         let flags = if folder { libc::AT_REMOVEDIR } else { 0 };
         // SAFETY: `name` is a C string, and `dir` is open.
         done(unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), flags) }).map(drop)
+    }
+
+    /// Whether `name` in `dir` is this very file.
+    pub(super) fn is_at(file: &File, dir: &File, name: &str) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        let mine = file.metadata()?;
+        let there = read(dir, name)?.metadata()?;
+        Ok((mine.dev(), mine.ino()) == (there.dev(), there.ino()))
     }
 
     pub(super) fn link(dir: &File, name: &str, target: &str) -> io::Result<()> {
@@ -760,5 +774,20 @@ mod tests {
         std::fs::set_permissions(&inbox, std::fs::Permissions::from_mode(0o700)).unwrap();
         published.unwrap();
         assert!(inbox.join("a.txt").exists());
+    }
+
+    /// Two programs that save into one folder: what one of them checked is
+    /// not what the other left under the temporary name.
+    #[test]
+    fn a_file_whose_temporary_name_was_taken_is_not_published() {
+        let folder = tempfile::tempdir().unwrap();
+        let open = || Dir::open(folder.path()).unwrap();
+        let checked = open().write("a.part", true).unwrap();
+        std::fs::remove_file(folder.path().join("a.part")).unwrap();
+        let other = open().write("a.part", true).unwrap();
+        checked.publish(&open(), "a.txt", false).unwrap_err();
+        assert!(!folder.path().join("a.txt").exists());
+        other.publish(&open(), "a.txt", false).unwrap();
+        assert!(folder.path().join("a.txt").exists());
     }
 }
