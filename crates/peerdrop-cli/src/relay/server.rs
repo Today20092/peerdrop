@@ -208,7 +208,8 @@ impl Server {
             (Method::GET, relays::LIST_PATH) => {
                 full(StatusCode::OK, JSON, relays::write_copy(&self.book.list()))
             }
-            (Method::POST, relays::LIST_PATH) => {
+            // One that is not on the list checks no relays for strangers.
+            (Method::POST, relays::LIST_PATH) if self.book.announces => {
                 let body = Limited::new(request.into_body(), relays::MAX_COPY_BYTES);
                 let Ok(body) = body.collect().await else {
                     return empty(StatusCode::PAYLOAD_TOO_LARGE);

@@ -153,6 +153,7 @@ def test_paths(windows):
         assert not rules.path_ok(path, windows), path
     for path in ("a.txt:x", "con", "a/NUL.txt", ".. /a", "a."):
         assert rules.path_ok(path, windows) != windows, path
+    assert rules.path_ok("CON .txt", windows) != windows
 
 
 @cases(PATHS["clash"])

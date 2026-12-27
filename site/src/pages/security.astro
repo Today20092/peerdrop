@@ -42,7 +42,7 @@ const exposed = [
 <Page
   title="Security"
   heading="What is protected, and what nobody has reviewed yet"
-  description="PeerDrop is built to fail closed. It has not had an outside security review. Both are true, and both are on this page."
+  description="PeerDrop is built to fail closed. No person outside the project has reviewed it. Both are true, and both are on this page."
   markdown="/security.md"
 >
   <section class="flex gap-4 rounded-xl border border-warning/50 bg-warning/10 p-5 sm:gap-6 sm:p-8">
@@ -53,15 +53,15 @@ const exposed = [
     />
     <div class="flex max-w-2xl flex-col gap-2">
       <h2 class="text-2xl font-semibold sm:text-4xl">
-        No outside security review yet
+        No outside review by people yet
       </h2>
       <p class="leading-7">
-        An independent review is planned before version 2.0. Until then, two{" "}
+        Two AI models from different companies reviewed the security, each on
+        its own. The project fixed what they found.{" "}
         <a href="#audits" class="text-link">
-          internal audits
+          Read the reviews
         </a>{" "}
-        are the only review. Read them before you rely on PeerDrop for sensitive
-        files.
+        before you rely on PeerDrop for sensitive files.
       </p>
     </div>
   </section>
@@ -110,8 +110,20 @@ const exposed = [
 
   <section id="audits" class="grid gap-x-10 gap-y-12 md:grid-cols-2">
     <div class="flex flex-col gap-3">
-      <h2 class="text-2xl font-semibold sm:text-3xl">Internal audits</h2>
+      <h2 class="text-2xl font-semibold sm:text-3xl">Reviews</h2>
       <ul class="flex flex-col gap-3 text-sm leading-6">
+        <li>
+          <a
+            href={`${repoBlob}/docs/audits/2026-12-27-ai-security-reviews.md`}
+            class="action-link"
+          >
+            27 December 2026, two AI models ↗
+          </a>
+          <span class="block text-muted-foreground">
+            Library, command, relay, discovery and Python peer. What they found,
+            what changed and what stays.
+          </span>
+        </li>
         <li>
           <a
             href={`${repoBlob}/docs/audits/2026-12-15-peerdrop.md`}

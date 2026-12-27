@@ -221,6 +221,34 @@ def test_a_code_lets_a_kept_session_send_once(tmp_path):
     run(go())
 
 
+def test_a_code_lets_a_session_of_one_transfer_offer_once(tmp_path):
+    """The same without `multi_transfer`, where the first offer was declined."""
+
+    async def go():
+        async with Meeting(tmp_path) as p:
+
+            async def no(_):
+                return False
+
+            p.a.ask, p.a.contacts_only = no, True
+            code = p.a.codes.open(FOR, 60)
+            w = await asyncio.to_thread(pake.password, FOR, code.text)
+            conn = await p.b._connect(p.link, frames.ALPN)
+            control = Control(await conn.open_bi())
+            ours = meet.greeting(hello.ours())
+            ours["capabilities"] = [c for c in ours["capabilities"] if c != "multi_transfer"]
+            negotiated = await greet(conn, control, ours)
+            await meet.join(control, p.b.codes, p.b.id, negotiated.peer_id, code, w)
+            reasons = []
+            for name in ("one", "two", "three"):
+                items = [{"id": "1", "kind": "dir", "path": name}]
+                await control.say({"type": "offer", "transfer_id": name, "items": items})
+                reasons.append((await control.hear(10))["reason"])
+            assert reasons == ["user_declined", "unauthorized", "unauthorized"]
+
+    run(go())
+
+
 def test_nobody_is_named_and_three_guesses_are_all(tmp_path):
     async def go():
         async with Meeting(tmp_path) as p:

@@ -263,6 +263,8 @@ class Serving:
             last = transfer
             is_paged = message["type"] == "offer" and "manifest" in message
             over, reason = await self.operate(message)
+            if message["type"] == "offer":
+                self.number = None  # a spoken code invites the first offer alone (§11.2)
             if reason:
                 last_paged = transfer if is_paged else None
                 self.peer.report({"event": "declined", "from": self.from_id, "reason": reason})

@@ -55,7 +55,7 @@ import {
   surveyCount,
   testReferences,
 } from "../data/how-it-works"
-import { install, repo, site, usePrompt } from "../data/site"
+import { install, repo, repoBlob, site, usePrompt } from "../data/site"
 import { asOf, blockers, groups } from "../data/status"
 import { longDate, updates } from "../data/updates"
 import { noteKinds } from "./updates"
@@ -417,7 +417,7 @@ ${table(recovery)}
 
   security: `# Security
 
-PeerDrop is built to fail closed. **There has been no outside security review.** One is planned before version 2.0.
+PeerDrop is built to fail closed. **No person outside the project has reviewed its security.** Two AI models have, each on its own: [what they found and what changed](${repoBlob}/docs/audits/2026-12-27-ai-security-reviews.md).
 
 ## What every transfer gets
 

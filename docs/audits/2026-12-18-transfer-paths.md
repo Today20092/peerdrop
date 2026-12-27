@@ -4,7 +4,7 @@ We reviewed the changes based on `452775e` in the Rust library, CLI, browser
 peer and independent Python peer. The review focused on what an authenticated
 sender, a stale local file, a failed write or a repeated command could cause.
 It included a separate read-only review of the base revision. It does not
-replace the [independent review required for release](../benchmarks/release-verification.md).
+replace the [later security reviews](2026-12-27-ai-security-reviews.md).
 
 ## What changed
 

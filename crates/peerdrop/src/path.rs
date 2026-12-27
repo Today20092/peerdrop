@@ -92,6 +92,14 @@ fn local_name(part: &str) -> String {
     }
     let kept = name.trim_end_matches(['.', ' ']).len();
     name.truncate(kept);
+    if name.is_empty() || reserved(&name) {
+        name.insert(0, '_');
+    }
+    name
+}
+
+/// Whether Windows reads `name` as a device.
+fn reserved(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end();
     let numbered = |prefix: &str| {
         stem.get(..3)
@@ -99,11 +107,7 @@ fn local_name(part: &str) -> String {
             && stem[3..].chars().count() == 1
             && stem[3..].contains(|c: char| c.is_ascii_digit() || "¹²³".contains(c))
     };
-    let reserved = RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem));
-    if name.is_empty() || reserved || numbered("COM") || numbered("LPT") {
-        name.insert(0, '_');
-    }
-    name
+    RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) || numbered("COM") || numbered("LPT")
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -194,6 +198,11 @@ fn shortened(mut name: String, most: usize, units: fn(&str) -> usize) -> Option<
     if extension.is_empty() {
         let kept = name.trim_end_matches(['.', ' ']).len();
         name.truncate(kept);
+    }
+    // What is left of the name may be that of a device, such as `CON.txt`.
+    if reserved(&format!("{name}{extension}")) {
+        name.pop();
+        name.insert(0, '_');
     }
     name.push_str(&extension);
     (!name.is_empty()).then_some(name)
@@ -308,6 +317,10 @@ mod tests {
         ] {
             assert_eq!(local_parts(name).unwrap(), [local], "{name:?}");
         }
+        assert_eq!(
+            shortened("CONTRACTS.txt".into(), 7, str::len).unwrap(),
+            "_CO.txt"
+        );
         let long = format!("{}.jpg", "é".repeat(200));
         let local = &local_parts(&long).unwrap()[0];
         assert!(local.len() <= MAX_NAME && local.ends_with(".jpg"));

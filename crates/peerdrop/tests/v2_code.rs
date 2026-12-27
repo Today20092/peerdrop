@@ -9,13 +9,20 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use common::*;
+use curve25519_dalek::edwards::{CompressedEdwardsY, EdwardsPoint};
+use curve25519_dalek::scalar::Scalar;
+use hkdf::Hkdf;
+use hmac::{Hmac, KeyInit, Mac};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use peerdrop::link::{Link, Mode};
 use peerdrop::state::{Memory, State};
 use peerdrop::v2::capability::X_SHORT_CODE;
-use peerdrop::v2::{self, Code, FrameLimits, Frames, Hello, Limits, Message, PakeShare};
+use peerdrop::v2::{
+    self, Code, FrameLimits, Frames, Hello, Limits, Message, PakeConfirm, PakeShare,
+};
 use peerdrop::wire::DeclineReason;
 use peerdrop::{Error, Node, SendOptions};
+use sha2::{Digest, Sha256};
 
 const MINUTE: Duration = Duration::from_secs(60);
 /// What `profile` and the test host call themselves, and the fields for it.
@@ -131,6 +138,35 @@ async fn a_kept_session_sends_once_by_its_code() {
     assert_eq!(arrived, [true, false]);
     assert!(receiver.report().await.arrived());
     assert_eq!(receiver.names().len(), 1);
+}
+
+/// The same in a session that carries one transfer (§4.2), where the first
+/// offer was declined.
+#[tokio::test]
+async fn a_session_of_one_transfer_is_invited_once_by_its_code() {
+    let receiver = listening().await;
+    let link = receiver.link(Mode::Push, None).await;
+    let code = open_code(&receiver, MINUTE);
+    let no = Some(Err(DeclineReason::UserDeclined));
+    receiver.host.answer.send_replace(no);
+    let mut raw = Raw2::dial(&link).await;
+    raw.greet(&[X_SHORT_CODE]).await;
+    join_by_hand(&mut raw, &code, &link.peer).await;
+    for (id, reason) in [
+        ("one", DeclineReason::UserDeclined),
+        ("two", DeclineReason::Unauthorized),
+        ("three", DeclineReason::Unauthorized),
+    ] {
+        let folder = serde_json::json!({"id": "1", "kind": "dir", "path": id});
+        let items = vec![serde_json::from_value(folder).unwrap()];
+        raw.say(&Message::Offer(v2::Offer::new(id.into(), None, items)))
+            .await;
+        let decline = v2::Decline {
+            transfer_id: Some(id.into()),
+            reason,
+        };
+        assert_eq!(raw.hear().await, Some(Message::Decline(decline)));
+    }
 }
 
 #[tokio::test]
@@ -297,6 +333,75 @@ async fn bad_points_and_orders_break_the_protocol() {
         assert_eq!(raw.hear().await, None, "{first:?}");
         assert_eq!(raw.closed().await, 1, "{first:?}");
     }
+}
+
+/// The joiner's side of the exchange (§11.2), in a session that `raw` greeted
+/// by itself: `connect_by_code` always offers a persistent one.
+async fn join_by_hand(raw: &mut Raw2, code: &v2::Code, acceptor_id: &str) {
+    const M: [u8; 32] = [
+        0xd0, 0x48, 0x03, 0x2c, 0x6e, 0xa0, 0xb6, 0xd6, 0x97, 0xdd, 0xc2, 0xe8, 0x6b, 0xda, 0x85,
+        0xa3, 0x3a, 0xda, 0xc9, 0x20, 0xf1, 0xbf, 0x18, 0xe1, 0xb0, 0xc6, 0xd1, 0x66, 0xa5, 0xce,
+        0xcd, 0xaf,
+    ];
+    const N: [u8; 32] = [
+        0xd3, 0xbf, 0xb5, 0x18, 0xf4, 0x4f, 0x34, 0x30, 0xf2, 0x9d, 0x0c, 0x92, 0xaf, 0x50, 0x38,
+        0x65, 0xa1, 0xed, 0x32, 0x81, 0xdc, 0x69, 0xb3, 0x5d, 0xd8, 0x68, 0xba, 0x85, 0xf8, 0x86,
+        0xc4, 0xab,
+    ];
+    let salt = [b"peerdrop/pake/v2\0", X_SHORT_CODE.as_bytes()].concat();
+    let params = scrypt::Params::new(15, 8, 1).unwrap();
+    let mut long = [0u8; 64];
+    scrypt::scrypt(code.expose().as_bytes(), &salt, &params, &mut long).unwrap();
+    let w = Scalar::from_bytes_mod_order_wide(&long);
+    let x = Scalar::from(42u64);
+    let m = CompressedEdwardsY(M).decompress().unwrap();
+    let n = CompressedEdwardsY(N).decompress().unwrap();
+    let share_a = (EdwardsPoint::mul_base(&x) + w * m).compress().to_bytes();
+
+    raw.say(&Message::PakeShare(PakeShare {
+        slot: Some(code.slot()),
+        share: blake3::Hash::from_bytes(share_a).to_string(),
+    }))
+    .await;
+
+    let Some(Message::PakeShare(PakeShare {
+        slot: None,
+        share: share_b_hex,
+    })) = raw.hear().await
+    else {
+        panic!("expected acceptor x-pake-share");
+    };
+    let share_b = *blake3::Hash::from_hex(&share_b_hex).unwrap().as_bytes();
+    let pb = CompressedEdwardsY(share_b).decompress().unwrap();
+    let k = (x * (pb - w * n)).mul_by_cofactor().compress().to_bytes();
+    let mut w_be = w.to_bytes();
+    w_be.reverse();
+    let initiator_id = raw._node.id();
+    let mut tt = Vec::new();
+    for part in [
+        initiator_id.as_bytes(),
+        acceptor_id.as_bytes(),
+        &share_a[..],
+        &share_b[..],
+        &k[..],
+        &w_be[..],
+    ] {
+        tt.extend_from_slice(&(part.len() as u64).to_le_bytes());
+        tt.extend_from_slice(part);
+    }
+    let digest = Sha256::digest(&tt);
+    let mut conf = [0u8; 32];
+    Hkdf::<Sha256>::new(None, &digest[16..])
+        .expand_multi_info(&[b"ConfirmationKeys", b"peerdrop/pake/v2"], &mut conf)
+        .unwrap();
+    let mut mac_a = Hmac::<Sha256>::new_from_slice(&conf[..16]).unwrap();
+    mac_a.update(&tt);
+    let ca: [u8; 32] = mac_a.finalize().into_bytes().into();
+    raw.say(&Message::PakeConfirm(PakeConfirm {
+        mac: blake3::Hash::from_bytes(ca).to_string(),
+    }))
+    .await;
+    assert!(matches!(raw.hear().await, Some(Message::PakeConfirm(_))));
 }
 
 fn share(slot: u16) -> Message {

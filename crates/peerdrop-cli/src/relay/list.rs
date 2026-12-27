@@ -31,6 +31,9 @@ const CHECKS_AT_ONCE: usize = 2;
 const MAX_ANSWER: usize = relays::MAX_COPY_BYTES;
 /// The relays that one round of announcing asks.
 const ASK_A_ROUND: usize = 8;
+/// The relays of one network (IPv4 `/24`, IPv6 `/48`) that this one takes, so
+/// that no single party fills the list. A peer uses at most two of them.
+const FROM_ONE_NETWORK: usize = 4;
 
 /// What the checks of other relays may reach. A release has one of these: the
 /// system's certificates, public names and public addresses only.
@@ -58,14 +61,30 @@ pub struct Book {
     /// The merged list, without this relay's own entry.
     held: Mutex<Vec<Entry>>,
     own: Mutex<Option<Entry>>,
-    /// When each key was last reached from here.
-    reached: Mutex<HashMap<String, u64>>,
+    /// Where and when each key was last reached from here.
+    reached: Mutex<HashMap<String, Reached>>,
     checks: Semaphore,
     /// Whether this relay tells others of itself, and lists itself.
-    announces: bool,
+    pub announces: bool,
     /// Whether another relay took this relay's entry.
     pub announced: AtomicBool,
     file: PathBuf,
+}
+
+/// A relay that answered the reach check.
+struct Reached {
+    url: String,
+    network: IpAddr,
+    at: u64,
+}
+
+/// The first address of the network that `ip` is in, as large as one party
+/// easily has.
+fn network(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => IpAddr::V4((ip.to_bits() & !0xff).into()),
+        IpAddr::V6(ip) => IpAddr::V6((ip.to_bits() >> 80 << 80).into()),
+    }
 }
 
 /// Whether a peer outside may be sent to this address.
@@ -84,7 +103,15 @@ pub fn public(ip: IpAddr) -> bool {
                 || reserved)
         }
         IpAddr::V6(ip) => {
-            !(ip.is_loopback()
+            // Only 2000::/3 is given out. 64:ff9b::/96 and the like lead to an
+            // IPv4 address, and so do Teredo and 6to4 inside it.
+            let given = ip.segments()[0] & 0xe000 == 0x2000;
+            let translated = matches!(ip.segments(), [0x2001, 0, ..] | [0x2002, ..]);
+            let documentation = matches!(ip.segments(), [0x2001, 0xdb8, ..]);
+            !(!given
+                || translated
+                || documentation
+                || ip.is_loopback()
                 || ip.is_unspecified()
                 || ip.is_multicast()
                 || ip.is_unique_local()
@@ -269,6 +296,25 @@ impl Book {
         self.key.public().to_string()
     }
 
+    #[cfg(test)]
+    pub fn secret(&self) -> &SecretKey {
+        &self.key
+    }
+
+    /// As if this relay had reached as many as it takes at `ip`.
+    #[cfg(test)]
+    pub fn fill_network(&self, ip: IpAddr) {
+        let mut reached = self.reached.lock().unwrap_or_else(|e| e.into_inner());
+        for n in 0..FROM_ONE_NETWORK {
+            let one = Reached {
+                url: String::new(),
+                network: network(ip),
+                at: self.now(),
+            };
+            reached.insert(n.to_string(), one);
+        }
+    }
+
     fn now(&self) -> u64 {
         (self.clock)()
     }
@@ -335,12 +381,37 @@ impl Book {
         }
     }
 
-    /// Whether `body` needs no new check: this relay holds an entry of that
-    /// key and reached it within a day.
+    /// Whether `body` needs no new check: this relay reached that key at that
+    /// address within a day.
     fn known(&self, body: &Body) -> bool {
         let reached = self.reached.lock().unwrap_or_else(|e| e.into_inner());
-        let lately = |at: &u64| self.now() < at + REACH_EVERY;
+        let lately = |r: &Reached| r.url == body.url && self.now() < r.at + REACH_EVERY;
         reached.get(&body.key).is_some_and(lately)
+    }
+
+    /// Reaches the relay of `body` and remembers it, unless its network has
+    /// its share of the list already.
+    async fn reach(&self, body: &Body, now: u64) -> Result<(), &'static str> {
+        let (_, at) = self.world.reach_at(&body.url, Some(&body.key), now).await?;
+        let network = network(at.ip());
+        let mut reached = self.reached.lock().unwrap_or_else(|e| e.into_inner());
+        reached.retain(|_, r| now < r.at + REACH_EVERY);
+        let near = reached
+            .iter()
+            .filter(|(key, r)| **key != body.key && r.network == network);
+        if near.count() >= FROM_ONE_NETWORK {
+            return Err("busy");
+        }
+        let url = body.url.clone();
+        reached.insert(
+            body.key.clone(),
+            Reached {
+                url,
+                network,
+                at: now,
+            },
+        );
+        Ok(())
     }
 
     /// Takes the entries of a `POST`: each valid one is reached first, and
@@ -369,10 +440,8 @@ impl Book {
                 refused.insert(body.key, "busy".to_owned());
                 continue;
             };
-            match self.world.reach(&body.url, Some(&body.key), now).await {
-                Ok(_) => {
-                    let mut reached = self.reached.lock().unwrap_or_else(|e| e.into_inner());
-                    reached.insert(body.key.clone(), now);
+            match self.reach(&body, now).await {
+                Ok(()) => {
                     taken.push(body.key);
                     fresh.push(entry);
                 }
@@ -414,18 +483,9 @@ impl Book {
             if self.known(&body) {
                 continue;
             }
-            let reached = self.world.reach(&body.url, Some(&body.key), now).await;
-            let mut all = self.reached.lock().unwrap_or_else(|e| e.into_inner());
-            match reached {
-                Ok(_) => {
-                    all.insert(body.key, now);
-                }
-                Err(_) => {
-                    all.remove(&body.key);
-                    drop(all);
-                    let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-                    held.retain(|kept| *kept != entry);
-                }
+            if self.reach(&body, now).await.is_err() {
+                let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+                held.retain(|kept| *kept != entry);
             }
         }
     }
@@ -476,5 +536,33 @@ impl Book {
             self.announced.store(true, Ordering::Relaxed);
         }
         took
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_public_addresses_are_dialled() {
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        for open in ["1.1.1.1", "2606:4700:4700::1111", "::ffff:1.1.1.1"] {
+            assert!(public(ip(open)), "{open}");
+        }
+        for closed in [
+            "10.0.0.1",
+            "::ffff:10.0.0.1",
+            "::1",
+            "fd00::1",
+            "fe80::1",
+            "64:ff9b::a00:1",
+            "2002:a00:1::1",
+            "2001:0:a00:1::1",
+            "2001:db8::1",
+        ] {
+            assert!(!public(ip(closed)), "{closed}");
+        }
+        assert_eq!(network(ip("1.2.3.4")), ip("1.2.3.0"));
+        assert_eq!(network(ip("2606:1:2:3::4")), ip("2606:1:2::"));
     }
 }

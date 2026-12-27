@@ -1134,6 +1134,46 @@ mod tests {
         b.running.stop().await;
     }
 
+    /// A key that was reached at one address says nothing of another, and one
+    /// network gets no more than its share of the list.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_relay_checks_each_address_and_takes_a_few_of_one_network() {
+        let a = named("a.test", World::default()).await;
+        let b = named("b.test", World::default()).await;
+        let mut around = world(&[&a, &b]);
+        let own = b.running.book.own().unwrap();
+        let key = SecretKey::from_bytes(&[8; 32]);
+        let claims = Box::new(Limits::default);
+        let file = a._dir.path().join("other.json");
+        let clock = limits::system_clock();
+        around.hosts.insert("elsewhere.test".into(), b.at);
+        let book = Book::new(key, None, claims, clock, around, file, true);
+        let ask = async |entry: Entry| {
+            let entries = Message::Entries {
+                entries: vec![entry],
+                want: None,
+            };
+            let text = serde_json::to_vec(&entries).unwrap();
+            let Some(Message::Taken { taken, refused }) = book.answer(&text).await else {
+                panic!("an answer to entries");
+            };
+            (taken.unwrap(), refused.unwrap().into_values().next())
+        };
+        assert_eq!(ask(own.clone()).await.0, [b.running.book.key()]);
+        let mut moved = own.read(now()).unwrap();
+        moved.url = format!("https://elsewhere.test:{}/", b.at.port());
+        moved.signed += 1;
+        let moved = Entry::sign(b.running.book.secret(), &moved);
+        assert_eq!(ask(moved).await.1.as_deref(), Some("certificate"));
+        assert_eq!(book.urls(), std::slice::from_ref(&b.running.url));
+        book.fill_network(b.at.ip());
+        let other = a.running.book.own().unwrap();
+        assert_eq!(ask(other).await.1.as_deref(), Some("busy"));
+        assert_eq!(book.count(), 1);
+        a.running.stop().await;
+        b.running.stop().await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn two_relays_learn_of_each_other_over_the_wire() {
         let (a, b) = (place("a.test").await, place("b.test").await);

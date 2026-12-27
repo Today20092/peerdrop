@@ -1168,7 +1168,7 @@ greeting (§11.8). See [how to choose an app name](../extensions.md#choose-an-ap
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
 
-Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the one device send to the other, once: in a persistent session (§4.2) only its first `offer` counts as invited by the code, and the acceptor treats each later one as a stranger's. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
+Two people say a short code to each other, and their devices prove to each other that both know it. `x-short-code` then lets the one device send to the other, once: only the first `offer` of the session counts as invited by the code, in a session of either kind (§4.2) and also if it is declined. The acceptor treats each later one as a stranger's. `x-pake-pair` is for pairing (§11.3). Both share the exchange below.
 
 **Nobody outside this project has reviewed this cryptography.** It stays off until an outside review clears it. An implementation MUST keep it behind a switch that a person turns on, and MUST NOT call it reviewed, proven or safe.
 

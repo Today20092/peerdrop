@@ -244,7 +244,7 @@ def write_all(file, data):
 
 # --- Paths (§3.5) ---
 
-_RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$)(\..*)?", re.I)
+_RESERVED = re.compile(r"(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$) *(\..*)?", re.I)
 
 
 def path_ok(path: str, windows: bool = os.name == "nt") -> bool:
