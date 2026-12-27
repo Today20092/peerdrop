@@ -1142,7 +1142,7 @@ mod tests {
         let mut around = world(&[&a, &b]);
         let own = b.running.book.own().unwrap();
         let key = SecretKey::from_bytes(&[8; 32]);
-        let claims = Box::new(|| Limits::default());
+        let claims = Box::new(Limits::default);
         let file = a._dir.path().join("other.json");
         let clock = limits::system_clock();
         around.hosts.insert("elsewhere.test".into(), b.at);

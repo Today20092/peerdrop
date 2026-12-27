@@ -1,6 +1,6 @@
 # PeerDrop interoperability dashboard
 
-Current draft contract `dd5a0b98c39d86b1e23030b9d3454c83685b619dcb73236c00d2a43d5fc32bb3`. Each label covers one build and role or pair.
+Current draft contract `6e8b0c2b6fb0f192c3a4f07891958c96856c05ac000fe425cde5cc6d93e7286b`. Each label covers one build and role or pair.
 Read the [assessment rules](directory.md) or [try an example](../minimal-v2.md).
 A saved result means the peer committed the file. A handoff cannot confirm a final save.
 
@@ -94,7 +94,7 @@ Matrix 1, Windows, iroh, loopback, durable. Tested unknown. Kit 1.1.0, contract 
 
 ### Windows · 8c9a02caa76e
 
-Report [8c9a02caa76e](pairs/2026-12-27-v0.1.0-windows.json) · `self-reported`
+Report [8c9a02caa76e](pairs/2026-12-27-v0.1.0-windows.json) · `historical`
 
 Matrix 2, Windows, iroh, loopback, durable. Tested 2026-12-27. Kit 1.1.0, contract dd5a0b98c39d.
 
@@ -126,7 +126,7 @@ Outside this run
 
 ### Windows · 1903e711bb49
 
-Report [1903e711bb49](pairs/2026-12-27-windows.json) · `self-reported`
+Report [1903e711bb49](pairs/2026-12-27-windows.json) · `historical`
 
 Matrix 2, Windows, iroh, loopback, durable. Tested 2026-12-27. Kit 1.1.0, contract dd5a0b98c39d.
 
