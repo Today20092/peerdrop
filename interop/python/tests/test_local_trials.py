@@ -1,0 +1,233 @@
+"""Offline compatibility examples for an unchanged host and explicitly installed helpers."""
+
+import importlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+from test_app_contract import API, validate
+
+LOCAL = Path(__file__).resolve().parents[2] / "local"
+posix = pytest.mark.skipif(os.name != "posix", reason="the sample uses POSIX descriptor passing")
+
+
+@pytest.fixture
+def lab(monkeypatch):
+    monkeypatch.syspath_prepend(str(LOCAL))
+    return importlib.import_module("trials")
+
+
+def test_unmodified_editor_across_three_recordings(lab):
+    for trace in lab.RECORD["traces"].values():
+        validate(lab.TRACES["examples"][trace])
+    validate(lab.RECORD["success"])
+    report = lab.run()
+    assert report["app"] == API["contract"]
+    assert report["scope"] == "simulation" and report["wire"] is None
+    assert len(report["native"]) == 18
+    revisions = {"oldest", "previous", "current"}
+    assert {(r["from"], r["to"]) for r in report["native"] if r["case"] == "lose"} == {
+        (first, second) for first in revisions for second in revisions
+    }
+    if os.name == "posix":
+        assert [r["outcome"] for r in report["helpers"]] == ["acknowledged", "received"]
+    else:
+        assert report["helper_status"] == "unsupported"
+
+
+@pytest.mark.parametrize("change", [{"app": "peerdrop-app/2"}, {"required": ["later"]}, {"operations": ["fetch"]}])
+def test_no_offer_with_new_requirements_or_unsupported_program(lab, tmp_path, change):
+    engine = lab.Replay(tmp_path, "current", lab.RECORD, lab.TRACES)
+    assert lab.ask(lab.APP, engine.ready | change, engine.send) == {"stop": "unsupported"}
+    assert not engine.record.exists() and not engine.prompts.exists()
+
+
+def test_older_program_keeps_native_and_refuses_a_new_operation(lab):
+    ready = lab.RECORD["revisions"]["oldest"]
+    assert lab.ask(lab.APP, ready, {"op": "external"}) == {"stop": "unsupported"}
+    send = lab.RECORD["requests"]["send"]
+    assert lab.ask(lab.APP, ready, send) == {"request": send}
+    assert lab.ask(lab.APP, ready, dict(send, mandatory="later")) == {"stop": "unsupported"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"outcome": "later"},
+        {"reason": "later"},
+        {"recovery": "later"},
+        {"recovery": "retry"},
+        {"required": ["later"]},
+        {"event": "pending"},
+        {"delivery": "d2"},
+    ],
+)
+def test_unknown_result_is_never_success_or_a_retry(lab, change):
+    record = {"event": "ended", "outcome": "saved", "delivery": "d1"} | change
+    result = lab.editor(lab.APP, event=record, delivery="d1")
+    assert result == {"outcome": "unconfirmed", "next": "stop"}
+
+
+def test_the_oracle_rejects_false_success(lab, tmp_path):
+    record = {"event": "ended", "outcome": "future", "delivery": "d1"}
+    broken = tmp_path / "false_success.py"
+    broken.write_text("""print('{"outcome":"saved","next":"stop"}')""", "utf-8")
+
+    def check(program):
+        assert lab.editor(program, event=record, delivery="d1") == {"outcome": "unconfirmed", "next": "stop"}
+
+    with pytest.raises(AssertionError):
+        check(broken)
+    check(lab.APP)
+
+
+@pytest.mark.parametrize("bad", ["newer", "truncated", "different", "lost", "missing-intent", "wrong-type"])
+def test_read_only_recovery_preserves_unknown_state_and_never_repeats(lab, tmp_path, bad):
+    current = lab.Replay(tmp_path, "current", lab.RECORD, lab.TRACES)
+    current.run(current.send, "lose")
+    if bad == "newer":
+        current.record.write_text(json.dumps(dict(current.intent, format=2)), "utf-8")
+    elif bad == "truncated":
+        current.record.write_bytes(b"{")
+    elif bad == "different":
+        current.record.write_text(json.dumps(dict(current.intent, request=dict(current.send, peer="other"))), "utf-8")
+    elif bad == "missing-intent":
+        current.record.unlink()
+    elif bad == "wrong-type":
+        current.record.write_text(json.dumps(dict(current.intent, format=True)), "utf-8")
+    else:
+        current.receipt.unlink()
+
+    def snapshot():
+        return {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    old = lab.Replay(tmp_path, "oldest", lab.RECORD, lab.TRACES)
+    [event] = old.run(old.check)
+    assert lab.editor(lab.APP, event=event, delivery="d1") == {"outcome": "unconfirmed", "next": "stop"}
+    assert old.run(old.send, "accept") == []
+    assert snapshot() == before
+
+
+@posix
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"evidence": "saved"},
+        {"route": "any"},
+        {"identity": "other"},
+        {"operation": "fetch"},
+        {"target": "other"},
+        {"grant": "native"},
+    ],
+)
+def test_restrictions_are_enforced_before_launch(lab, tmp_path, change, monkeypatch):
+    pack = lab.install(tmp_path, lab.UPLOAD, (LOCAL / "upload.py").read_bytes())
+    monkeypatch.setattr(lab.adapter, "exchange", lambda *_: pytest.fail("helper started"))
+    items = [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer([pack], pack.pin, lab.policy(lab.UPLOAD) | change, items, consent=True) == (
+        "unsupported",
+        (),
+    )
+    assert lab.adapter.transfer([pack], pack.pin, lab.policy(lab.UPLOAD), items, consent=False) == ("declined", ())
+
+
+@posix
+def test_editor_accepts_a_new_protocol_without_a_known_name(lab, tmp_path):
+    info = dict(lab.UPLOAD, protocol="independent-fixture")
+    report = lab.helper_trial(tmp_path / "package", lab.APP, info, (LOCAL / "upload.py").read_bytes())
+    assert report["outcome"] == report["updated_outcome"] == "acknowledged"
+    assert report["package_sha256"] != report["updated"] and report["removed"]
+
+
+@posix
+def test_listing_and_selecting_never_fetch_or_start_unapproved_code(lab, tmp_path, monkeypatch):
+    pack = lab.install(tmp_path, dict(lab.UPLOAD, protocol="new-tool"), (LOCAL / "upload.py").read_bytes())
+    monkeypatch.setattr(lab.adapter, "exchange", lambda *_: pytest.fail("helper started"))
+    assert lab.adapter.catalog([]) == {}
+    assert lab.adapter.catalog([pack])[pack.pin]["protocol"] == "new-tool"
+    assert lab.adapter.transfer([pack], "../helper", {}, [], consent=True) == ("unavailable", ())
+    (tmp_path / "helper.py").write_bytes(b"# replaced")
+    assert not lab.adapter.catalog([pack])
+    assert lab.adapter.transfer([pack], pack.pin, lab.policy(lab.UPLOAD), [], consent=True) == ("unavailable", ())
+
+
+@posix
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "",
+        "raise SystemExit(3)",
+        "print('a' * 1024)",
+        "print('null')",
+        "print('[]')",
+        """print('{"v":1,"state":"saved"}')""",
+        """print('{"v":1,"state":"acknowledged","next":"retry"}')""",
+        """print('{"v":1,"state":"declined","state":"acknowledged"}')""",
+        """print('{"v":true,"state":"acknowledged"}')""",
+        """print('{"v":1,"state":"acknowledged"}'); raise SystemExit(1)""",
+        """print('{"v":1,"state":"acknowledged"}\\n{"v":1,"state":"declined"}')""",
+    ],
+)
+def test_unusable_reply_does_not_commit(lab, tmp_path, reply):
+    program = b"import sys\nsys.stdin.readline()\n" + reply.encode()
+    pack = lab.install(tmp_path, lab.UPLOAD, program)
+    result = lab.adapter.transfer([pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)], consent=True)
+    assert result == ("unconfirmed", ())
+
+
+@posix
+@pytest.mark.parametrize("data", [b"", b"firs", b"wrong", b"first!", b"first"])
+def test_an_incomplete_or_invalid_collection_exposes_neither_item(lab, tmp_path, data):
+    # Deliver the second item correctly except when testing its absence.
+    program = f"""import json,os,sys
+req = json.load(sys.stdin)
+os.write(req['items'][0]['fd'], {data!r})
+if {data != b"first"}:
+    os.write(req['items'][1]['fd'], bytes(range(256)) * 4)
+print('{{"v":1,"state":"received"}}')
+"""
+    pack = lab.install(tmp_path, lab.FETCH, program.encode())
+    result = lab.adapter.transfer(
+        [pack], pack.pin, lab.policy(lab.FETCH), [lab.item(x) for x in lab.TREE], consent=True
+    )
+    assert result == ("unconfirmed", ())
+
+
+@posix
+def test_upload_after_the_launcher_closed_standard_input(tmp_path):
+    run = """import os, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import trials as lab
+os.close(0)
+pack = lab.install(Path.cwd(), lab.UPLOAD, (lab.HERE / "upload.py").read_bytes())
+observed = lab.adapter.transfer([pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)], consent=True)
+if observed != ("acknowledged", ()):
+    raise SystemExit(1)
+"""
+    subprocess.run(
+        [sys.executable, "-I", "-c", run, LOCAL], cwd=tmp_path, stdin=subprocess.DEVNULL, timeout=10, check=True
+    )
+
+
+@posix
+def test_an_expired_deadline_never_launches_the_helper(lab, tmp_path, monkeypatch):
+    pack = lab.install(tmp_path, lab.UPLOAD, (LOCAL / "upload.py").read_bytes())
+    monkeypatch.setattr(lab.adapter, "exchange", lambda *_: pytest.fail("helper started"))
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer(*args, consent=True, timeout=0) == ("cancelled", ())
+
+
+@posix
+def test_cancellation_is_certain_only_before_dispatch(lab, tmp_path):
+    program = b"import time\ntime.sleep(30)"
+    pack = lab.install(tmp_path, lab.UPLOAD, program)
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer(*args, consent=True, stopped=lambda: True) == ("cancelled", ())
+    after_dispatch = iter([False, True])
+    assert lab.adapter.transfer(*args, consent=True, stopped=lambda: next(after_dispatch)) == ("unconfirmed", ())
+    assert lab.adapter.transfer(*args, consent=True, timeout=0.1) == ("unconfirmed", ())
