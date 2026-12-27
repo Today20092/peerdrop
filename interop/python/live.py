@@ -61,7 +61,9 @@ class Run:
         return (self.log / "out").read_text("utf-8")
 
     def lines(self):
-        return [json.loads(x) for x in self.text().splitlines() if x.startswith("{")]
+        # The program may be in the middle of its last line.
+        whole = (self.log / "out").read_bytes().rpartition(b"\n")[0]
+        return [json.loads(x) for x in whole.splitlines() if x.startswith(b"{")]
 
     def wait(self):
         self.code = self.process.wait(LIMIT)

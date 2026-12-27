@@ -45,8 +45,9 @@ def test_reader(command):
         pytest.skip(f"{runtime} is not installed")
     cases = list(examples())
     lines = b"".join(base64.b64encode(data) + b"\n" for _, data, _ in cases)
+    # The first `go run` also compiles its standard library, which took over 120 s on a CI runner.
     result = subprocess.run(
-        [exe, *args], cwd=PROJECT.parent / "lexical", input=lines, stdout=subprocess.PIPE, check=True, timeout=120
+        [exe, *args], cwd=PROJECT.parent / "lexical", input=lines, stdout=subprocess.PIPE, check=True, timeout=400
     )
     for (name, _, expected), answer in zip(cases, result.stdout.splitlines(), strict=True):
         assert answer == (b"valid" if expected else b"malformed"), name

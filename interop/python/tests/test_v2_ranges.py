@@ -238,6 +238,43 @@ def test_only_what_is_missing_or_damaged_comes_again(tmp_path, monkeypatch):
     run(go())
 
 
+def test_ranges_that_end_together_save_the_file_once(tmp_path, monkeypatch):
+    """Windows gives no new name to a file that the other range still has open."""
+    size, taken, syncs = 5 * GROUP, [], []
+    real_take, real_sync = fetch.Fetch.take, fetch.Fetch.sync
+
+    async def take(self, *args):
+        out = await real_take(self, *args)
+        taken.append(args[0])
+        while 1 < len(taken) < 3:  # after the first, (0, 2) and (2, 4) come together
+            await asyncio.sleep(0.01)
+        return out
+
+    def sync(self):
+        syncs.append(len(syncs))
+        with open(self.partial, "rb"):
+            time.sleep(0.2 * len(syncs))  # the second one is still at it when the first is done
+        real_sync(self)
+
+    monkeypatch.setattr(fetch.Fetch, "take", take)
+    monkeypatch.setattr(fetch.Fetch, "sync", sync)
+    monkeypatch.setattr(fetch, "PIECE", 2)
+    file = tmp_path / "file.bin"
+    file.write_bytes(blake3(b"").digest(length=size))
+
+    async def go():
+        async with Pair(tmp_path) as pair:
+            inbox = pair.a.inbox = tmp_path / "inbox"
+            pair.a.ask = lambda offer: asyncio.sleep(0, True)
+            link = rules.Link(pair.a.id, "push", [], without_a_token(pair.a).addrs, None)
+            out = await send.push(pair.b, link, [file], digests=True)
+            assert [(i["status"], i.get("reason")) for i in out["items"]] == [("saved", None)]
+            assert (inbox / "file.bin").read_bytes() == file.read_bytes()
+            assert len(taken) == 3 and len(syncs) == 1
+
+    run(go())
+
+
 def test_many_isolated_groups_still_add_up_to_a_whole_file():
     """Coverage keeps every span it was given, past twice the open ranges (L1)."""
     from types import SimpleNamespace
