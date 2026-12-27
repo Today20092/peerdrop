@@ -109,7 +109,7 @@ def test_a_peer_that_remembers_nothing_is_no_broken_one():
         "scenario.a_changed_item*",
     )
     code, report = broken("forgetful", "minimal-receiver", *lost, "recovery.a_saved*")
-    assert (code, report["summary"]) == (3, {"pass": 1, "fail": 0, "unsupported": 4}), [
+    assert (code, report["summary"]) == (3, {"pass": 1, "fail": 0, "unsupported": 5}), [
         c for c in report["checks"] if c["status"] == "fail"
     ]
     assert {c["reason"] for c in report["checks"] if c["status"] == "unsupported"} == {FORGETFUL}
