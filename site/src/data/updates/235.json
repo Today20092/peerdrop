@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A transfer you just approved survives a network change",
+      "detail": "If the receiving computer changed networks at the moment you approved, the transfer was cut and the sender waited for a second approval. Now it carries on."
+    }
+  ]
+}
