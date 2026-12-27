@@ -233,7 +233,27 @@ fn the_guide_names_every_scenario() {
     }
 }
 
+/// Plays it once more when a reset came in place of the close code (#89): up to
+/// noq-proto 1.7.0, one that arrives while a connection drains replaces a code
+/// that was not read yet. A wrong code, or a second reset, still fails.
+/// Drop this once iroh here has n0-computer/noq#924.
 async fn play(scenario: Value, v2: bool) {
+    let Err(ended) = tokio::spawn(attempt(scenario.clone(), v2)).await else {
+        return;
+    };
+    let panic = ended.into_panic();
+    if panic.is::<CloseLost>() {
+        eprintln!("{}: replaying it once", scenario["name"]);
+        return attempt(scenario, v2).await;
+    }
+    std::panic::resume_unwind(panic);
+}
+
+/// What a scenario panics with when the connection was reset before its close
+/// code was read.
+struct CloseLost;
+
+async fn attempt(scenario: Value, v2: bool) {
     let mut script = Script::new(&scenario, v2).await;
     for (n, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
         script.at = format!("{} step {n}: {step}", scenario["name"]);
@@ -501,6 +521,10 @@ impl Script {
                 let closed = self.wires[on].conn.closed();
                 let closed = tokio::time::timeout(SOON * 2, closed).await;
                 let closed = closed.expect(&self.at);
+                if matches!(closed, iroh::endpoint::ConnectionError::Reset) {
+                    eprintln!("a reset hid the close at {}", self.at);
+                    std::panic::panic_any(CloseLost);
+                }
                 let iroh::endpoint::ConnectionError::ApplicationClosed(closed) = closed else {
                     panic!("the connection was lost at {}: {closed:?}", self.at);
                 };

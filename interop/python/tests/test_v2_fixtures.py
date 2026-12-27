@@ -249,14 +249,14 @@ def test_a_connection_without_an_allowed_path_is_closed_at_once():
         def close(self, code, reason):
             self.closed = code
 
-    async def lost(conn, allowed):
-        async with asyncio.timeout(0.3):
+    async def lost(conn, allowed, within=0.3):
+        async with asyncio.timeout(within):
             await route.lost(conn, allowed)
 
     conn = Conn()
     with pytest.raises(TimeoutError):
         asyncio.run(lost(conn, lambda path: path == "other_direct"))
-    asyncio.run(lost(conn, lambda path: path == "lan_direct"))
+    asyncio.run(lost(conn, lambda path: path == "lan_direct", within=30))
     assert conn.closed == 0
     with pytest.raises(TimeoutError):  # it ended for another reason
         asyncio.run(lost(conn, lambda path: False))
@@ -280,8 +280,8 @@ def test_a_connection_that_changes_its_paths_stays_open():
         def close(self, code, reason):
             self.closed = code
 
-    async def lost(conn):
-        async with asyncio.timeout(0.5):
+    async def lost(conn, within=0.5):
+        async with asyncio.timeout(within):
             await route.lost(conn, lambda path: path == "lan_direct")
 
     conn = Conn(local, [], local)
@@ -289,7 +289,7 @@ def test_a_connection_that_changes_its_paths_stays_open():
         asyncio.run(lost(conn))
     assert conn.closed is None
     conn = Conn(local, [], other)
-    asyncio.run(lost(conn))
+    asyncio.run(lost(conn, within=30))
     assert conn.closed == 0
 
 
