@@ -132,6 +132,28 @@ Four further checks exposed problems after the first audit.
   or disappearing file within the existing deadline. A [persistent read error](../../interop/python/tests/test_kit.py)
   still fails the check, even when the expected inbox is empty.
 
+## Which work this verifies
+
+- [Start a transfer](../protocol/minimal-v2.md), [review a browser share](../../interop/web/README.md)
+  or [drive the local command](../bindings/stdio.md). The [package checks](../bindings/packages.md)
+  ran in clean consumers. Two builds of the Rust crate, Python wheel and JavaScript tarball
+  produced identical bytes for each package on Windows.
+- The [transport tests](../protocol/conformance/driver.md) exercise stream ordering and backpressure.
+  [Routes](../../crates/peerdrop/tests/routes.rs), [recovery](../../crates/peerdrop/tests/v2_recovery.rs)
+  and [storage](../../crates/peerdrop/tests/v2_storage_contract.rs) cover changes during a transfer.
+  [Content reuse](../benchmarks/content-reuse.md) measures generated files on loopback.
+- The [dashboard](../protocol/compatibility/dashboard.md) keeps the independent trial results separate
+  from the new [build comparisons](../protocol/compatibility/pairs.md). The six Windows reports at `45191ca`
+  and `756f08b` had no lost passes or new failures. Both Rust and Python passed 881 checks.
+  The browser passed the 12 durable and eight download checks in the focused comparison.
+  The archived peer failed the same three checks on both revisions. A separate
+  [corrected copy](../../interop/lite-progress/check.py) passed 262 sender and 367 receiver
+  checks. Another 182 and 270, respectively, were unsupported.
+
+To reproduce the comparison, run the [compatibility script](../protocol/compatibility/README.md)
+with `--browser --out` and a separate output directory in each clean checkout. Compare the
+two directories with [compare.py](../../interop/python/compare.py).
+
 ## Verdict
 
 Keep the fixes and the regression checks. Keep compatibility claims specific to the builds, roles and storage modes tested.
