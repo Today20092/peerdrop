@@ -225,6 +225,46 @@ async fn two_holes_cost_two_groups_and_their_proofs() {
     assert_eq!(proofs, [9 * 64; 2]);
 }
 
+/// A crash leaves any number of bytes. Only whole groups of them count.
+#[tokio::test]
+async fn a_part_that_ends_around_a_group_goes_on_at_the_group() {
+    let file = Memory::new(noise(6 * MIB + 100));
+    for (kept, first) in [(0, 0), (16_383, 0), (16_384, 1), (16_385, 1)] {
+        let mut receiver = Receiver::start(true).await;
+        cut(&mut receiver, node(key()).await, &file, 4 * MIB).await;
+        let left = std::fs::File::options().write(true).open(part(&receiver));
+        left.unwrap().set_len(kept).unwrap();
+        let receiver = receiver.restart().await;
+
+        let link = receiver.link(Mode::Push, None).await;
+        let report = give(&node(key()).await, &link, vec![ranged(&file)]).await;
+        assert!(report.arrived(), "{kept}: {report:?}");
+        assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
+        let groups = file.bytes.len() as u64 / GROUP;
+        assert_eq!(file.read(), (first..=groups).collect::<Vec<_>>(), "{kept}");
+    }
+}
+
+/// The sender did not hear that these arrived, and offers them once more.
+#[tokio::test]
+async fn files_around_one_group_are_saved_once_over_a_restart() {
+    for size in [0, 16_383, 16_384, 16_385] {
+        let file = Memory::new(noise(size));
+        let receiver = Receiver::start(true).await;
+        let link = receiver.link(Mode::Push, None).await;
+        let report = give(&node(key()).await, &link, vec![ranged(&file)]).await;
+        assert!(report.arrived(), "{size}: {report:?}");
+        file.read();
+
+        let receiver = receiver.restart().await;
+        let link = receiver.link(Mode::Push, None).await;
+        let report = give(&node(key()).await, &link, vec![ranged(&file)]).await;
+        assert!(report.arrived(), "{size}: {report:?}");
+        assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
+        assert!(file.read().is_empty(), "{size}: nothing is read again");
+    }
+}
+
 #[tokio::test]
 async fn streams_share_a_file_and_put_it_together() {
     // Any size that ends inside a group, and one that does not.
