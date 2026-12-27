@@ -59,8 +59,8 @@ NO_STORAGE = """navigator.storage.getDirectory = () =>
 
 # What the page says of its storage. Only the first may promise that a stopped transfer goes on.
 KEEPS = (
-    "Files are kept only in this browser. Download the ones you want to keep. If the transfer stops, "
-    "try the same link again. Files without recovery information may start over."
+    "Files are kept only in this browser. Download the ones you want to keep. "
+    "Files without recovery information may start over."
 )
 HANDS_ON = (
     "Files go to your downloads. This page cannot see whether they are saved there. If the transfer stops, "
@@ -783,6 +783,7 @@ def test_a_shared_link_waits_for_fetch_and_consent_with_either_storage(kind, sto
                 assert await peer.files() == {}
             await sender.play({"on": "a", "hang_up": True})
             await expect(page.locator("#running button")).to_have_count(0)
+            await expect(page.locator("#running")).to_contain_text("1 file skipped")
 
     asyncio.run(go())
 
@@ -823,11 +824,82 @@ def test_the_page_only_accepts_files_it_has_shown_in_either_storage(kind, storag
             await peer.until(lambda e: e["event"] == "asked")
             card = peer.page.locator("#questions")
             await expect(card.get_by_role("checkbox")).to_have_count(200)
+            await expect(card.get_by_role("button", name="Receive 200 of 401 files")).to_be_visible()
             await card.get_by_role("button", name="Show the next 200 files").click(timeout=3000)
             await expect(card.get_by_role("checkbox")).to_have_count(400)
-            await card.get_by_role("button", name="Receive").click()
+            await card.get_by_role("button", name="Receive 400 of 401 files").click(timeout=3000)
             accepted = await sender.hear("a")
             assert [item["id"] for item in accepted["items"]] == [str(i) for i in range(1, 401)]
+
+    asyncio.run(go())
+
+
+@browsers("chromium")
+@pytest.mark.parametrize(
+    "reason, expected",
+    [
+        ("no_answer", "No one answered"),
+        ("busy", "busy"),
+        ("too_large", "too large"),
+        ("storage_full", "enough room"),
+    ],
+)
+def test_the_page_explains_the_fetch_reason(kind, reason, expected, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            link = links.write(rules.Link(await sender.id_of("a"), "pull", [], [], None))
+            await peer.page.locator("#from").fill(link)
+            await peer.page.locator("#from").press("Enter")
+            await sender.called()
+            await sender.play(meet(CAPS)[1], hear("fetch", transfer_id="$t"))
+            await sender.play(say("decline", transfer_id="$t", reason=reason), {"on": "a", "finish": True})
+            await expect(peer.page.locator("#running")).to_contain_text(expected)
+
+    asyncio.run(go())
+
+
+@browsers("chromium")
+def test_an_interrupted_fetch_needs_consent_on_another_attempt(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            needs_storage(peer)
+            page = peer.page
+            link = links.write(rules.Link(await sender.id_of("a"), "pull", [], [], None))
+            await page.locator("#from").fill(link)
+            await page.locator("#from").press("Enter")
+            for attempt in range(2):
+                await sender.called()
+                await sender.play(meet(CAPS)[1])
+                request = await sender.hear("a")
+                if attempt:
+                    assert request["delivery_id"] == "d1"
+                await sender.play(offer(file(), t=request["transfer_id"], delivery_id="d1"))
+                await expect(page.locator("#questions h2")).to_be_visible()
+                if attempt:
+                    await page.get_by_role("button", name="Decline").click()
+                    await sender.play(hear("decline", reason="user_declined"))
+                    break
+                await page.get_by_role("button", name="Receive", exact=True).click()
+                await sender.play(hear("accept"), {"on": "a", "hang_up": True})
+                again = page.get_by_role("button", name="Try again")
+                await expect(again).to_be_visible()
+                await expect(page.locator("#from")).to_have_value("")
+                assert link not in await page.content()
+                await again.press("Enter")
+            assert await peer.files() == {}
+
+    asyncio.run(go())
+
+
+@browsers("chromium")
+def test_an_interrupted_push_asks_the_sender_to_restart(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            await sender.hello()
+            assert (await sender.asks(file()))["type"] == "accept"
+            await sender.play({"on": "a", "hang_up": True})
+            await expect(peer.page.locator("#running")).to_contain_text("Ask the sender")
+            await expect(peer.page.locator("#running button")).to_have_count(0)
 
     asyncio.run(go())
 
@@ -1072,7 +1144,7 @@ def test_the_question_works_with_a_keyboard_and_names_the_sender_key(kind, site,
             card = page.get_by_role("listitem", name="Someone wants to send you 2 files")
             await expect(card).to_be_visible()
             await expect(card.get_by_text(known, exact=True)).to_be_visible()
-            receive = card.get_by_role("button", name="Receive", exact=True)
+            receive = card.get_by_role("button", name="Receive")
             # Also heard by one who goes straight to the button.
             told = f"{known} {KEEPS if peer.ready['durable'] else HANDS_ON}"
             await expect(receive).to_have_accessible_description(told)
@@ -1092,7 +1164,7 @@ def test_the_question_works_with_a_keyboard_and_names_the_sender_key(kind, site,
                 )
                 if stops[-1] == "b.txt (5 bytes)":
                     await page.keyboard.press("Space")
-            assert stops == ["a.txt (5 bytes)", "b.txt (5 bytes)", "Receive", "Decline"]
+            assert stops == ["a.txt (5 bytes)", "b.txt (5 bytes)", "Receive 1 of 2 files", "Decline"]
             await page.keyboard.press("Shift+Tab")
             await expect(receive).to_be_focused()
             await page.keyboard.press("Enter")

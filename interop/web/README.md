@@ -27,9 +27,12 @@ same tab. It holds one invitation in memory until it is used or replaced.
 The page checks it locally. **Use this receiver** fills the send form.
 **Review shared files** requests the list. Neither accepts files. Compare
 the fingerprint with the sender, review the sizes, then choose **Receive**
-or **Decline**. Only displayed, checked items are selected. **Cancel**
-stops a pending request. Use the same link to try an interrupted fetch
-again. A changed delivery stops for review.
+or **Decline**. Only displayed, checked items are selected. The button
+shows a partial selection before consent, and the result counts skipped files.
+**Cancel** stops a pending request. An interrupted fetch keeps its link in
+that tab for **Try again**, which requests a fresh review. Check existing
+downloads first. A changed delivery stops for review. For an incoming
+transfer, ask the sender to start again.
 
 The encrypted v2 connection authenticates the peer key in the link.
 It cannot vouch for a person's name or a page modified by its operator.

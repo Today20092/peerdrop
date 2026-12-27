@@ -53,7 +53,7 @@ function say(text) {
 /** Where files go and what a stop costs, which a person knows before they accept. */
 const keeps = () =>
   durable
-    ? "Files are kept only in this browser. Download the ones you want to keep. If the transfer stops, try the same link again. Files without recovery information may start over."
+    ? "Files are kept only in this browser. Download the ones you want to keep. Files without recovery information may start over."
     : "Files go to your downloads. This page cannot see whether they are saved there. If the transfer stops, it starts again from the beginning.";
 
 /** For tests, which listen to `window`. */
@@ -78,6 +78,15 @@ function ask({ question, operation, sender, fingerprint, items }) {
   const list = make("ul");
   const more = make("button", "", { type: "button" });
   const picks = [];
+  let checked = 0;
+  function selection() {
+    receive.textContent = checked === items.length ? "Receive" : `Receive ${checked} of ${count(items.length)}`;
+    receive.disabled = !checked;
+  }
+  list.onchange = ({ target }) => {
+    checked += target.checked ? 1 : -1;
+    selection();
+  };
   function showNext() {
     const first = picks.length;
     for (const item of items.slice(first, first + MOST_SHOWN)) {
@@ -89,12 +98,13 @@ function ask({ question, operation, sender, fingerprint, items }) {
       list.append(row);
       picks.push(pick);
     }
+    checked += picks.length - first;
+    selection();
     more.hidden = picks.length === items.length;
     more.textContent = `Show the next ${count(Math.min(MOST_SHOWN, items.length - picks.length))}`;
     if (first) picks[first].focus();
   }
   more.onclick = showNext;
-  showNext();
   const decide = (accept) => {
     const selected = picks.filter((pick) => pick.checked).map((pick) => pick.value);
     const some = accept && selected.length > 0;
@@ -116,10 +126,9 @@ function ask({ question, operation, sender, fingerprint, items }) {
     made.setAttribute("aria-describedby", `${key.id} ${limits.id}`);
     return made;
   };
-  row.append(
-    button("Receive", { className: "main", onclick: () => decide(true) }),
-    button("Decline", { onclick: () => decide(false) }),
-  );
+  const receive = button("Receive", { className: "main", onclick: () => decide(true) });
+  showNext();
+  row.append(receive, button("Decline", { onclick: () => decide(false) }));
   card.append(title, key);
   if (name) card.append(make("p", "The sender chose this name. Nobody checked it.", { className: "soft" }));
   card.append(list, more, limits, row);
@@ -133,7 +142,7 @@ function ask({ question, operation, sender, fingerprint, items }) {
 
 // --- Transfers ---
 
-function transfer(delivery, title, senderKey) {
+function transfer(delivery, title, senderKey, retry = transfers.get(delivery)?.retry) {
   transfers.get(delivery)?.row.remove();
   const row = make("li");
   const bar = make("progress", "", { max: 1 });
@@ -148,7 +157,7 @@ function transfer(delivery, title, senderKey) {
   row.append(bar, state, stop);
   $("running").prepend(row);
   $("transfers").hidden = false;
-  transfers.set(delivery, { row, bar, state, stop, title });
+  transfers.set(delivery, { row, bar, state, stop, title, retry });
 }
 
 const isRunning = () => transfers.size > 0;
@@ -175,7 +184,7 @@ const WHY = {
 };
 
 /** `good`: what to say of the files that arrived. */
-function over(delivery, good, bad) {
+function over(delivery, good, bad, offerRetry = false) {
   const shown = transfers.get(delivery);
   if (!shown) return;
   transfers.delete(delivery);
@@ -184,24 +193,43 @@ function over(delivery, good, bad) {
   shown.stop.remove();
   shown.state.textContent = [good, ...bad].filter(Boolean).join(" ") || "Nothing was transferred.";
   shown.state.className = bad.length ? "bad" : "soft";
+  if (offerRetry && shown.retry) {
+    const again = make("button", "Try again", { type: "button" });
+    again.onclick = () => {
+      again.remove();
+      shown.retry();
+    };
+    shown.row.append(again);
+  }
   say(`${shown.title}: ${shown.state.textContent}`);
 }
 
 function received({ operation, items, cancelled, error }) {
   const good = items.filter((item) => ["saved", "received"].includes(item.status)).length;
+  const skipped = items.filter((item) => item.status === "skipped").length;
+  const fetch = transfers.get(operation)?.retry;
   const bad = items
     .filter((item) => item.status === "failed")
     .map((item) => `${item.path} failed: ${WHY[item.reason] ?? "ask the sender to try again"}.`);
   if (cancelled) bad.push("The transfer was cancelled.");
-  else if (error) bad.push("The connection was lost. Try the same link again.");
+  else if (error) {
+    bad.push("The connection was lost.");
+    if (!fetch) bad.push("Ask the sender to send again.");
+    else if (!durable || good) bad.push("Check which files arrived before requesting them again.");
+  }
   const handed = `${count(good)} went to your downloads. Check there that they are complete.`;
-  over(operation, good && (durable ? `${count(good)} saved.` : handed), bad);
+  const result = [good && (durable ? `${count(good)} saved.` : handed), skipped && `${count(skipped)} skipped.`];
+  over(operation, result.filter(Boolean).join(" "), bad, error && !cancelled);
 }
 
 const FETCH_FAILURE = {
   changed: "This share changed. Check the files you already have before you fetch it again.",
   cancelled: "The request was cancelled.",
   declined: "Declined.",
+  no_answer: "No one answered in time.",
+  storage_full: "There is not enough room to save these files.",
+  too_large: "This transfer is too large.",
+  busy: "The other device is busy. Try later.",
   refused: "The sender refused the request. Ask for a new link.",
   unsupported: "This device cannot share files with this browser.",
   no_route: "The other device does not allow a relay. Use the PeerDrop app.",
@@ -315,7 +343,10 @@ function hear({ data }) {
   if (said.event === "interrupted") over(said.operation, "", ["The transfer could not start."]);
   if (said.event === "progress") progress(said);
   if (said.event === "received") received(said);
-  if (said.event === "fetch_failed") over(said.operation, "", [FETCH_FAILURE[said.reason]]);
+  if (said.event === "fetch_failed") {
+    const reason = said.reason === "refused" ? said.declined : said.reason;
+    over(said.operation, "", [FETCH_FAILURE[reason] ?? FETCH_FAILURE.refused], reason === "unavailable");
+  }
   if (said.event === "ended") ended(said);
   if (said.event === "files") showFiles(said.files);
   if (said.event === "download") handOver(said.download, port);
@@ -423,7 +454,7 @@ async function requestFiles(text) {
   const operation = crypto.randomUUID();
   $("from-wrong").textContent = "";
   $("from").removeAttribute("aria-invalid");
-  transfer(operation, "Requesting shared files");
+  transfer(operation, "Requesting shared files", undefined, () => requestFiles(text));
   try {
     await call("fetch", { link: unwrapped(text), operation });
     if ($("from").value === text) $("from").value = "";
