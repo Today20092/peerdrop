@@ -1,0 +1,70 @@
+---
+import SourceLinks from "@/components/compare/source-links.astro"
+import SectionHeading from "@/components/site/section-heading.astro"
+import { sendOrSync } from "@/data/compare"
+---
+
+<section id="send-or-sync" class="flex flex-col gap-6">
+  <SectionHeading title={sendOrSync.title}>{sendOrSync.example}</SectionHeading>
+  <div class="grid divide-y border-y lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+    {sendOrSync.options.map((option) => (
+      <figure class="flex flex-col items-center gap-5 py-6 text-center lg:px-8">
+        <h3 class="flex items-center gap-2 text-lg font-semibold">
+          <img src={option.logo} alt="" width="24" height="24" />
+          {option.name}
+        </h3>
+        <div
+          aria-hidden="true"
+          class="grid w-full max-w-sm grid-cols-2 gap-4 text-sm text-muted-foreground"
+        >
+          {["Laptop", "Desktop"].map((device) => {
+            const cropped = device === "Laptop" || option.sync
+            return (
+              <div class="flex flex-col items-center gap-2">
+                <svg viewBox="0 0 144 88" class="w-full max-w-36">
+                  <g
+                    class="fill-card stroke-foreground"
+                    stroke-width="2.5"
+                    stroke-linejoin="round"
+                  >
+                    <rect x="16" y="3" width="112" height="70" rx="5" />
+                    {device === "Laptop" ? (
+                      <path d="M5 73h134l-5 6H10Z" />
+                    ) : (
+                      <path d="M72 73v11m-19 0h38" />
+                    )}
+                  </g>
+                  <svg
+                    x={cropped ? 52 : 24}
+                    y="10"
+                    width={cropped ? 40 : 96}
+                    height="56"
+                    viewBox={cropped ? "8 0 40 56" : "0 0 96 56"}
+                  >
+                    <rect width="96" height="56" class="fill-photo-sky" />
+                    <circle cx="24" cy="16" r="8" class="fill-photo-sun" />
+                    <path
+                      d="M0 51 36 23 57 41 73 29 96 49V56H0Z"
+                      class="fill-photo-hill"
+                    />
+                  </svg>
+                </svg>
+                <span>
+                  {device} · {cropped ? "Cropped" : "Original"}
+                </span>
+              </div>
+            )
+          })}
+        </div>
+        <figcaption class="max-w-sm leading-7">
+          <strong class="block font-semibold">{option.job}</strong>
+          {option.result}
+        </figcaption>
+      </figure>
+    ))}
+  </div>
+  <div class="text-sm leading-6 text-muted-foreground">
+    Checked on {sendOrSync.checkedOn}.
+    <SourceLinks sources={sendOrSync.sources} about={sendOrSync.title} />
+  </div>
+</section>
