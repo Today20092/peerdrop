@@ -45,8 +45,10 @@ def built_cli():
     root = Path(__file__).resolve().parents[3]
     target = Path(os.getenv("CARGO_TARGET_DIR", root / "target"))
     program = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
-    if override := os.getenv("PEERDROP_CLI"):
+    override = os.getenv("PEERDROP_CLI")
+    if override:
         return Path(override).resolve(strict=True)
-    if not program.is_file():
+    # Empty: `scripts/check.py` still builds it, and runs these tests afterwards.
+    if override == "" or not program.is_file():
         pytest.skip("build peerdrop-cli or set PEERDROP_CLI")
     return program.resolve()

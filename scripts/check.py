@@ -409,6 +409,21 @@ def rust(args):
         return False
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
     peer = target / "debug" / ("peerdrop.exe" if os.name == "nt" else "peerdrop")
+    # They start this build, so they cannot run beside the other Python tests, which run while it is made.
+    tests = [f"tests/test_{name}.py" for name in ("app_contract", "pair_matrix", "sidecar", "text_intent")]
+    ok &= step(
+        "app and pair tests",
+        "uv",
+        "run",
+        "--frozen",
+        "pytest",
+        "-q",
+        "-rs",
+        *tests,
+        cwd=PYTHON,
+        env={"PEERDROP_CLI": str(peer)},
+        shown=10,
+    )
     python = ["python"]
     if NEEDS_ROOT:
         python = ["sudo", "-n", str(PYTHON / ".venv" / "bin" / "python")]
@@ -457,7 +472,8 @@ def main():
     ok &= step("format", "cargo", "fmt", "--check")
     ok &= check_conflict_markers()
     with ThreadPoolExecutor() as pool:  # Python needs nothing from the Rust build.
-        python = pool.submit(step, "python tests", "uv", "run", "--frozen", "pytest", "-q", "-n", "8", cwd=PYTHON)
+        tests = ("uv", "run", "--frozen", "pytest", "-q", "-n", "8")
+        python = pool.submit(step, "python tests", *tests, cwd=PYTHON, env={"PEERDROP_CLI": ""})
         ok &= step("python format", *UV_PYTHON, "ruff", "format", "--check", ".")
         ok &= step("python lint", *UV_PYTHON, "ruff", "check", ".")
         ok &= step("python types", *UV_PYTHON, "ty", "check")
