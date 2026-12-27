@@ -277,9 +277,17 @@ class Endpoint:
         """Starts a connection to the peer `to`."""
         channel = Channel()
         self._pending.add(channel)
-        code, digest = _code(
-            self._key, {"v": 1, "kind": "offer", "from": str(self._id), "to": to, **await channel.fields()}
-        )
+
+        async def cancel():
+            self._pending.discard(channel)
+            await channel.pc.close()
+
+        try:
+            fields = await channel.fields()
+        except BaseException:
+            await cancel()
+            raise
+        code, digest = _code(self._key, {"v": 1, "kind": "offer", "from": str(self._id), "to": to, **fields})
 
         async def finish(answer: str) -> Mux:
             theirs = open_code(answer, "answer", str(self._id)).fields
@@ -287,10 +295,6 @@ class Endpoint:
                 raise BadCode("this answers something else")
             await channel.pc.setRemoteDescription(_description(theirs))
             return await self._made(channel, True, to)
-
-        async def cancel():
-            self._pending.discard(channel)
-            await channel.pc.close()
 
         return Started(code, finish, cancel)
 

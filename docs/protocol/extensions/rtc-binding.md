@@ -109,5 +109,6 @@ These numbers say nothing about a real network, and they are no comparison with 
 
 - Is a signature over the fingerprint, both peer ids and the hash of the offer enough to tie DTLS to the two keys? The same key also signs TLS handshakes for iroh, with another start of the signed bytes.
 - A code shows the addresses of its device to whoever carries it. A browser hides its own behind a `.local` name, but a program does not.
+- An offer names the addresses that the other device then sends its first packets to, up to 16. So whoever brings an offer can point those packets at another machine, as with WebRTC anywhere. The packets carry no data that the sender of the offer chose, apart from the ICE name.
 - Both WebRTC stacks put a message together before this layer sees its length. Chromium stops at 256 KiB. The Python library has no limit of its own that we know of.
 - What still has to happen: Safari, two real devices, a network with NAT, measurements next to the relayed page, and this review.

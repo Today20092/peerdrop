@@ -151,10 +151,13 @@ async function start() {
       const files = [...$("files").files].map((file) => ({ path: file.name, file, modified: file.lastModified }));
       say("Connecting…");
       const link = await offer(me, other.id);
-      const mux = await link.finish(await post("offer", link.code)).catch((error) => {
+      let mux;
+      try {
+        mux = await link.finish(await post("offer", link.code));
+      } catch (error) {
         link.cancel();
         throw error;
-      });
+      }
       say("Connected. The other device has to say yes.");
       const count = counter(files.reduce((sum, { file }) => sum + file.size, 0));
       show(await send(mux, files, { report: (...moved) => (say("Sending…"), count(...moved)) }));

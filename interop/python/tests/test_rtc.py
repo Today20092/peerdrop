@@ -464,7 +464,7 @@ def test_whoever_replays_a_code_gets_no_connection(monkeypatch):
     asyncio.run(asyncio.wait_for(check(), 30))
 
 
-def test_an_endpoint_makes_only_a_few_connections_at_once():
+def test_an_endpoint_makes_only_a_few_connections_at_once(monkeypatch):
     async def check():
         a, b = endpoint(), endpoint()
         for _ in range(rtc.WAITING):
@@ -482,6 +482,15 @@ def test_an_endpoint_makes_only_a_few_connections_at_once():
             a._signal = lost
             with pytest.raises(Gone, match="courier"):
                 await a.connect(mine, frames.ALPN)
+        assert len(a._pending) == before
+
+        # Nor does one that never came to be.
+        async def nowhere(_):
+            raise Gone("no network")
+
+        with monkeypatch.context() as patch, pytest.raises(Gone, match="no network"):
+            patch.setattr(rtc.Channel, "fields", nowhere)
+            await a.offer(str(b.id()))
         assert len(a._pending) == before
         await asyncio.gather(a.close(), b.close())
 
@@ -518,6 +527,17 @@ def test_the_page_sends(tmp_path):
 
     async def check(page, _, address):
         await page.set_input_files("#files", tmp_path / "photo.bin")
+        # An attempt that the other device refuses closes its connection.
+        await page.evaluate(
+            "() => { const Real = RTCPeerConnection;"
+            " window.RTCPeerConnection = function (...a) { return (window.made = new Real(...a)); }; }"
+        )
+        await page.route("**/offer", lambda route: route.fulfill(status=400, body="too many devices"))
+        await page.click("#send button")
+        await page.locator("#status", has_text="too many devices").wait_for()
+        assert await page.evaluate("made.connectionState") == "closed"
+        await page.unroute("**/offer")
+
         await page.click("#send button")
         await page.locator("#status", has_text="Done.").wait_for()
         assert await page.text_content("#results") == "photo.bin: saved on the other device"

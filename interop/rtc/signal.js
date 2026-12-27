@@ -165,7 +165,13 @@ function adapter(pc, channel) {
 /** Starts a connection to the peer `to`. Bring `code` there, and its answer into `finish`. */
 export async function offer(me, to) {
   const link = prepare();
-  const mine = await seal(me, { v: 1, kind: "offer", from: me.id, to, ...(await gathered(link.pc)) });
+  let mine;
+  try {
+    mine = await seal(me, { v: 1, kind: "offer", from: me.id, to, ...(await gathered(link.pc)) });
+  } catch (error) {
+    link.pc.close();
+    throw error;
+  }
   return {
     code: mine.code,
     async finish(code) {
