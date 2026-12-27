@@ -20,6 +20,8 @@ These rules are the same for both bindings.
 
 The accepting peer learns the dialler's `peer_id` the same way, and treats it as it would over iroh. A connection grants nothing by itself.
 
+A [delivery](../peerdrop-v2.md#94-deliveries-and-retries) belongs to a `peer_id` and not to a connection. So one that was cut goes on over another binding, if both peers show the same key there.
+
 ## 2. Local only
 
 A peer MUST NOT dial an address, or answer a peer at an address, outside the local network of [§9.1](../peerdrop-v2.md#91-who-may-offer). It asks no lookup service and uses no relay. The address of a TCP connection never changes. Over `lan-quic` a peer MUST NOT follow the other one to a new address (RFC 9000 §9). So the route stays what it was when it began. For another address, make another connection.
