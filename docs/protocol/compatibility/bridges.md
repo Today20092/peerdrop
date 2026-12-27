@@ -73,6 +73,8 @@ checks the selected HTTPS fingerprint. Its PIN-required response terminates the 
 The [receiver](https://github.com/localsend/localsend/blob/e81861cbb444a423a86262b2731c917ba7ed2eaf/cli/src/app/receive.rs)
 distinguishes a certificate-backed peer from a self-reported identifier. None of these decisions
 authorizes the same party in PeerDrop. HTTP, browser modes, v3 and subnet probing stay out.
+The release's [multicast interface filter](https://github.com/localsend/localsend/blob/e81861cbb444a423a86262b2731c917ba7ed2eaf/packages/core/src/util/interface.rs#L89-L104)
+excludes loopback. Direct registration here cannot prove automatic discovery on a LAN.
 
 The sendme fixture reads the [BlobTicket](https://github.com/n0-computer/iroh-blobs/blob/v0.103.1/src/ticket.rs)
 through a pipe and permits only the fixed loopback addresses, no relay and HashSeq.

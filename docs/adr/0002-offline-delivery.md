@@ -20,6 +20,40 @@ other two, an accountable operator and independent review. A payload relay forwa
 traffic. A meeting service introduces endpoints. Neither has permission to keep a file.
 Neither a failed direct attempt nor a previous provider choice can opt someone into storage.
 
+## What Waft's holder can add
+
+In [Waft's `x-hold` experiment](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/docs/protocol/x-hold.md),
+an agreed third device can keep a sealed copy while the recipient is away. The sender
+can then go offline. Direct retry and sender-hosted fetch still need an overlap. A holder
+avoids a shared provider, but its owner still supplies disk and uptime. Assume the holder
+can observe the parties, transfer size, timing, expiry and copies. Its acceptance is a
+handoff. Only the intended recipient can confirm the final result.
+
+* **Reusable work to evaluate.** Negotiate each operation on a persistent session.
+  Check holder capacity and permission before transfer. Keep the original deadline when
+  copying, recheck the destination before retrieval and track each outstanding copy.
+  Cancel even an uncertain handoff. Distinguish a declined offer from an unanswered one.
+  Reconcile duplicates and missing receipts across restarts before asking again.
+* **Application decisions.** The user chooses eligible devices, who may use their space,
+  retention and per-contact limits, notifications and history. Keep that policy outside
+  the common API under [ADR 0001](0001-public-transfer-api.md). Waft's choices for
+  [holding and expiry](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/docs/protocol/x-hold.md#L53-L61)
+  impose no PeerDrop default. Revoking a holder cannot recall a copy already received.
+* **An ordinary peer.** When either greeting lacks the requested operation, do not
+  send it. Report holding as unavailable and keep the job local. A normal, separately
+  authorized transfer can still run. [Five offline checks](../../interop/python/tests/test_offline_handoff.py)
+  show the Python peer accepts the additional names in a greeting, retains its shared
+  capabilities and refuses the corresponding unnegotiated messages under
+  [§11.7](../protocol/peerdrop-v2.md#117-an-apps-own-experiments).
+
+**Can another app implement it from the text alone?** The text describes a trial.
+Independent compatibility remains unproven. Waft and its own holder are one project.
+Before adoption, have a second team work from the text alone. Publish examples for
+split metadata at the negotiated control limit, a delayed cancellation, competing copies,
+mixed-version expiry and a lost final reply after restart. Show both directions and
+recipient evidence for each item. Keep [Waft's adoption](https://github.com/Today20092/waft/issues/843)
+separate from the independent review and [promotion decision](../extensions.md).
+
 ## What the two parties would have to approve
 
 * Before accepting bytes, name the provider, recipient, maximum size, expiry, retrieval
@@ -77,10 +111,11 @@ A future provider must meet all three. Today's delivery query does not query a p
 
 ## Evidence needed to reopen
 
-The following tests exercise present-day peers only. All 13 selected cases passed on
-2026-12-26, including crash recovery, missing space and read-only reconciliation.
+The following tests exercise present-day peers only. All 5 negotiation and 13 storage
+and recovery cases passed on 2026-12-26, including missing space and read-only reconciliation.
 
 ```sh
+uv run --frozen --project interop/python pytest -q interop/python/tests/test_offline_handoff.py -W error
 uv run --frozen --project interop/python pytest -q interop/python/tests/test_v2_room.py interop/python/tests/test_v2_receipt.py -k 'a_failed_write_says or the_room_comes_back or a_crash_around or a_fetch_after or the_sender_may_ask or delivery_goes_on or two_transfers_that_fit_only' -W error
 ```
 
