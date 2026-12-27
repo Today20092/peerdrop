@@ -1030,9 +1030,11 @@ class Serving:
             await self._ask_ranges(inc, fetch)
             if not fetch.whole():
                 return
+            # A range that ends beside this one leaves the file alone: Windows renames none that is open.
+            fetch.saving = True
             await asyncio.to_thread(fetch.sync)
             if fetch.over:
-                return  # a range that ended beside this one has saved it
+                return  # stopped meanwhile
             # Nothing from here on waits, so a cancel cannot come in between.
             intend = self.peer._intend(inc, id, fetch.item["blake3"])
             self.peer._move(fetch.partial, inc.root, inc.names[id], intend)
