@@ -1,0 +1,74 @@
+---
+// Four jobs side by side, each with the layers under it. The cells stay apart,
+// because one joined bar reads as a server in the middle. The network is shared.
+import SourceLinks from "@/components/compare/source-links.astro"
+import { stack, stackCheckedOn } from "@/data/compare"
+---
+
+<div class="flex flex-col gap-4">
+  <table class="w-full table-fixed border-separate border-spacing-1 text-center text-[0.6875rem] sm:border-spacing-2 sm:text-base">
+    <caption class="pb-4 text-left text-base leading-7">
+      Each layer runs on the one below it.
+    </caption>
+    <thead>
+      <tr>
+        {stack.jobs.map((job) => (
+          <th scope="col" class="align-bottom font-semibold">
+            {job}
+          </th>
+        ))}
+      </tr>
+    </thead>
+    {stack.layers.map((layer) => (
+      <tbody>
+        <tr>
+          <th
+            scope="rowgroup"
+            colspan={stack.jobs.length}
+            class="pt-3 text-left text-sm font-normal text-muted-foreground"
+          >
+            <b class="font-semibold text-foreground">{layer.name}:</b>{" "}
+            {layer.body}
+          </th>
+        </tr>
+        <tr>
+          {layer.cells.map((cell) => (
+            <td
+              class:list={[
+                "h-14 rounded-lg py-2 sm:px-1",
+                cell === "PeerDrop"
+                  ? "bg-primary font-semibold text-primary-foreground sm:text-lg"
+                  : "border bg-card",
+              ]}
+            >
+              {cell}
+            </td>
+          ))}
+        </tr>
+      </tbody>
+    ))}
+    <tbody>
+      <tr>
+        <th
+          scope="rowgroup"
+          colspan={stack.jobs.length}
+          class="pt-3 text-left text-sm font-normal text-muted-foreground"
+        >
+          <b class="font-semibold text-foreground">Network:</b> the same for all
+        </th>
+      </tr>
+      <tr>
+        <td
+          colspan={stack.jobs.length}
+          class="h-14 rounded-lg border bg-card px-2 py-2"
+        >
+          {stack.network.join(" · ")}
+        </td>
+      </tr>
+    </tbody>
+  </table>
+  <div class="text-sm leading-6 text-muted-foreground">
+    Checked on {stackCheckedOn}.
+    <SourceLinks sources={stack.sources} about="Where PeerDrop fits" />
+  </div>
+</div>

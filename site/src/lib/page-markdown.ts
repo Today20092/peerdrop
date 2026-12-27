@@ -18,6 +18,8 @@ import {
   kinds,
   noRanking,
   projects,
+  stack,
+  stackCheckedOn,
   tables,
   type Source,
 } from "../data/compare"
@@ -340,6 +342,16 @@ ${projects
       `- **[${p.name}](${twin(p.href)})** (${kinds[p.kind].title.toLowerCase()}): choose it if ${p.choose} ${p.licence}. ${p.release}. Sources: ${links(p.releaseSources)}`
   )
   .join("\n")}
+
+## Where PeerDrop fits
+
+PeerDrop sends a file once. Tools that keep data in sync do another job, so you can use them beside it. Each layer runs on the one below it.
+
+| Layer | ${stack.jobs.join(" | ")} |
+| --- |${" --- |".repeat(stack.jobs.length)}
+${stack.layers.map((l) => `| ${l.name}: ${l.body} | ${l.cells.join(" | ")} |`).join("\n")}
+
+All of them run over the same networks: ${stack.network.join("; ")}. Checked on ${stackCheckedOn}. Sources: ${links(stack.sources)}
 
 ${tables
   .map((t) =>

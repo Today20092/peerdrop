@@ -742,3 +742,55 @@ export const behind: { title: string; body: string; sources: Source[] }[] = [
 
 export const noRanking =
   "There is no speed ranking here. We know of no test that runs PeerDrop and these tools side by side on the same machines and network."
+
+/**
+ * What each project is for, and what it runs on, from the top layer down. Each
+ * layer has one cell for each job. Read on `stackCheckedOn`.
+ */
+export const stackCheckedOn = "27 December 2026"
+export const stack: {
+  jobs: string[]
+  layers: { name: string; body: string; cells: string[] }[]
+  network: string[]
+  sources: Source[]
+} = {
+  jobs: [
+    "Send a file once",
+    "Share small records",
+    "Mirror a folder",
+    "Share a database",
+  ],
+  layers: [
+    {
+      name: "App",
+      body: "what people use",
+      cells: ["Any app or agent", "Your app", "Syncthing", "Your app"],
+    },
+    {
+      name: "Protocol",
+      body: "what the two sides agree on",
+      cells: ["PeerDrop", "iroh-docs", "Block Exchange", "Pear Hyperbee"],
+    },
+    {
+      name: "Connection",
+      body: "reaches the other device and encrypts",
+      cells: ["iroh", "iroh", "Its own", "Pear Hyperswarm"],
+    },
+  ],
+  network: ["Wi-Fi", "Internet", "VPN, such as Tailscale"],
+  sources: [
+    { label: "iroh-docs", href: "https://docs.rs/iroh-docs/latest/iroh_docs/" },
+    {
+      label: "Syncthing's protocol",
+      href: "https://docs.syncthing.net/specs/bep-v1.html",
+    },
+    {
+      label: "Hyperbee",
+      href: "https://docs.pears.com/building-blocks/hyperbee",
+    },
+    {
+      label: "The Pear stack",
+      href: "https://docs.pears.com/p2p/explanation/how-the-stack-fits-together/",
+    },
+  ],
+}
