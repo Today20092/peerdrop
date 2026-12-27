@@ -238,6 +238,39 @@ async fn a_revoked_or_replaced_selection_cannot_be_reported_as_saved() {
     }
 }
 
+/// The app let the first attempt read, and took its permission back before the
+/// retry. What came before the cut then proves nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn access_revoked_between_a_cut_and_its_retry_saves_nothing() {
+    let slot = Arc::new(Mutex::new(Some(vec![0; 2 * BUDGET as usize].into())));
+    let mut pair = Pair::sharing(selected(slot.clone())).await;
+    let sink = Sink::new(&Arc::default(), false, Ok(Status::Saved));
+    let (cut, ()) = tokio::join!(pair.fetch(&sink, FetchOptions::default()), async {
+        until("a write waits", || sink.writing.load(Relaxed)).await;
+        pair.here.close().await;
+        sink.gate.send_replace(true);
+    });
+    assert!(!cut.arrived(), "{cut:?}");
+    assert_eq!(pair.told().await, SendEnd::NotDelivered);
+
+    *slot.lock().unwrap() = None;
+    pair.here = node(Some([7; 32])).await;
+    let options = FetchOptions {
+        delivery_id: Some(cut.delivery_id.clone()),
+        ..FetchOptions::default()
+    };
+    let report = pair.fetch(&sink, options).await;
+    assert!(!report.arrived(), "{report:?}");
+    assert!(!sink.calls().contains(&"commit"));
+    let opened = sink.offsets.lock().unwrap().len();
+    assert_eq!(sink.released.load(Relaxed), opened);
+    assert!(matches!(
+        pair.told().await,
+        SendEnd::Failed(_) | SendEnd::NotDelivered
+    ));
+    pair.part().await;
+}
+
 /// The sink answers `None` to [`Destination::partial`], so nothing is asked
 /// for from the middle, however much of it was written before.
 #[tokio::test(flavor = "multi_thread")]
