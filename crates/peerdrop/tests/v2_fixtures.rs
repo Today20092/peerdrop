@@ -286,6 +286,31 @@ fn negotiated(one: Value, other: Value) -> Negotiated {
 }
 
 #[test]
+fn reserved_names_cannot_be_app_messages() {
+    let cases = load("experiments-v2");
+    let ours = Hello::ours(None);
+    for group in ["reserved", "invalid", "app"] {
+        for value in list(&cases, group) {
+            let name = value.as_str().unwrap();
+            assert!(!ours.capabilities.iter().any(|c| c == name), "{name}");
+            let message = json!({"type": name}).to_string();
+            let read = Message::parse(message.as_bytes());
+            assert_eq!(
+                matches!(read, Ok(Message::Extension(_))),
+                group == "app",
+                "{name}"
+            );
+            if group != "invalid" {
+                let theirs = hello(json!({"capabilities": ["multi_transfer", name]}));
+                let session = Negotiated::new(PEER.parse().unwrap(), ours.clone(), theirs);
+                assert!(session.has("multi_transfer"));
+                assert!(!session.has(name), "{name}");
+            }
+        }
+    }
+}
+
+#[test]
 fn capabilities_that_both_have() {
     let all = load("hello-v2");
     let names = |value: &Value| -> Vec<&'static str> {

@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Check an extension name offline",
+      "detail": "The verification kit lists the names PeerDrop reserves. The Rust library now leaves those names out of your app’s private experiments.",
+      "href": "/docs/extensions#choose-an-app-name"
+    }
+  ]
+}

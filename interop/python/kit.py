@@ -288,10 +288,15 @@ def parsed(argv):
     )
     parser.add_argument("--jobs", type=int, default=8, help="how many checks run at once (default 8)")
     parser.add_argument("--list", action="store_true", help="print the checks of the role as JSON, and run none")
+    parser.add_argument("--reservations", action="store_true", help="print the offline §11 name reservations as JSON")
     parser.add_argument(
         "--write-docs", action="store_true", help="write the table of the rules again from rules-v2.json"
     )
     args, command = parser.parse_args(argv[:cut]), argv[cut + 1 :]
+    if args.reservations:
+        if argv != ["--reservations"]:
+            parser.error("use --reservations alone")
+        return args, command
     if not args.write_docs and not args.role:
         parser.error("--role is missing")
     if not args.write_docs and not args.list and not command:
@@ -302,6 +307,9 @@ def parsed(argv):
 def main() -> int:
     sys.stdout.reconfigure(encoding="utf-8")  # ty: ignore[missing-union-attribute]
     args, command = parsed(sys.argv[1:])
+    if args.reservations:
+        print((FOLDER / "experiments-v2.json").read_text("utf-8"), end="")
+        return 0
     if args.write_docs:
         matrix.TABLE.write_text(matrix.table(), "utf-8", newline="\n")
         return 0

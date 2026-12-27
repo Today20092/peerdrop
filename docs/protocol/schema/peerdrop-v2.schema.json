@@ -101,7 +101,22 @@
       "minLength": 3,
       "maxLength": 64,
       "pattern": "^x-",
-      "not": {"pattern": "[^a-z0-9-]"}
+      "not": {"pattern": "[^a-z0-9_-]"}
+    },
+    "reserved_experiment": {
+      "description": "§11.1 names held by PeerDrop, including drafts, messages, fields and retired names. This is not a list of session capabilities.",
+      "enum": [
+        "x-compress-zstd", "x-content-reuse", "x-exec", "x-exec-mode", "x-pair",
+        "x-pake-confirm", "x-pake-pair", "x-pake-share", "x-preview", "x-preview_data",
+        "x-preview_request", "x-relay-list", "x-relay-list_entries", "x-relay-list_have",
+        "x-relay-list_taken", "x-relay-seed", "x-short-code", "x-small-batch", "x-striped",
+        "x-symlink", "x-target", "x-webrtc"
+      ]
+    },
+    "app_experiment": {
+      "description": "Use when an app chooses a private name (§11.7). Keep the general hello reader permissive.",
+      "$ref": "#/$defs/experimental_capability",
+      "not": {"$ref": "#/$defs/reserved_experiment"}
     },
     "capability": {
       "description": "Peers ignore strings they do not know.",

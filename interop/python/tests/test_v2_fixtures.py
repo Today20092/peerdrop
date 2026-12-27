@@ -56,6 +56,23 @@ def parse(message) -> dict:
     return messages.decode(json.dumps(message).encode(), OURS)
 
 
+def test_an_unfamiliar_name_in_a_greeting_does_not_enable_a_message():
+    # This peer has no app extension handler. It still accepts the peer's hello.
+    cases = json.loads((FOLDER / "experiments-v2.json").read_text("utf-8"))
+    ours = hello.ours(route_policy="direct_only")
+    assert not any(c.startswith("x-") for c in ours["capabilities"])
+    for name in cases["app"] + cases["reserved"] + ["future"]:
+        remote = parse(dict(ours, capabilities=["multi_transfer", name]))
+        session = Negotiated("ab" * 32, ours, remote)
+        session.require("multi_transfer")
+        assert not session.has(name)
+        # Known message types have their own parsers. An empty x-pair is legal
+        # there, though the session still requires the pairing operation.
+        if name not in {"x-pair", "x-pake-share", "x-pake-confirm", "x-preview_request", "x-preview_data"}:
+            with pytest.raises(Malformed, match="unknown type"):
+                parse({"type": name})
+
+
 def without_nulls(value):
     if isinstance(value, dict):
         kept = {k: v for k, v in value.items() if v is not None and "later" not in k}

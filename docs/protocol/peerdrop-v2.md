@@ -1158,6 +1158,12 @@ Nothing here is part of v2.0. A peer leaves all of it off unless its user turns 
 
 ### 11.1 Reserved experiments
 
+The [offline list](fixtures/experiments-v2.json) reserves the names this section uses
+for experiments, message types and fields, including drafts and names later retired.
+Reservation prevents reuse by an app (§11.7). It confers no support or permission.
+In particular, `x-relay-list` and the names of its documents never go into a session
+greeting (§11.8). See [how to choose an app name](../extensions.md#choose-an-app-name).
+
 `x-exec-mode` and `x-symlink` are specified in §11.4, `x-preview` in §11.5, `x-compress-zstd` in §11.6, `x-relay-list` in §11.8 and `x-small-batch` in §11.9. Draft extension RFCs outside this document reserve `x-webrtc` ([`extensions/x-webrtc.md`](extensions/x-webrtc.md)), `x-striped` ([`extensions/x-striped.md`](extensions/x-striped.md)) and `x-content-reuse` ([`extensions/x-content-reuse.md`](extensions/x-content-reuse.md)); `x-content-reuse` needs no wire format for what §9.6 allows today. An experiment becomes part of a later version when it has measurements, two independent implementations and bad-input vectors.
 
 ### 11.2 Meeting by code: `x-short-code` and `x-pake-pair`
@@ -1441,7 +1447,11 @@ An app that carries its own messages beside files, such as whether a contact is 
 - **Without it.** A peer that has not negotiated the experiment reads its message as malformed (§3.3), as with any `type` it does not know. A peer MUST NOT send it on stream 0, or inside another operation.
 - **Keeping the session.** An app MAY keep a session open while nothing runs, for peers that its person knows. It still counts each operation against `max_concurrent_transfers`.
 
-Two apps that choose the same name do not know of each other: an app puts its own name in it, such as `x-myapp-presence`. An app's experiment never becomes part of this document unless it is promoted (§11.1).
+Include an app name to avoid collisions, such as `x-myapp-presence`. The prefix
+`x-` counts toward the 64 ASCII characters and needs at least one character after it.
+Use a distinct name for an incompatible revision. An app's experiment stays private
+unless promoted (§11.1). The schema's `app_experiment` checks the name an app chooses.
+Use `capability` when reading a greeting so an unknown optional name can be ignored.
 
 ### 11.8 Volunteer relays: `x-relay-list`
 
@@ -1644,6 +1654,7 @@ Each record:
 | [`control-v2.json`](fixtures/control-v2.json) | Every message and code, malformed messages, and frames that fail before parsing (§3, §6) |
 | [`limits-v2.json`](fixtures/limits-v2.json) | Zero, floor, ceiling, one beyond each, `null` and left out, for every limit (§4.5) |
 | [`hello-v2.json`](fixtures/hello-v2.json) | The capabilities that two lists make, those a request must stop for, and labels fit to show (§4.1, §4.3, §4.4) |
+| [`experiments-v2.json`](fixtures/experiments-v2.json) | Reserved and retired names, valid app names and invalid spellings (§11.1, §11.7) |
 | [`routes-v2.json`](fixtures/routes-v2.json) | All 16 pairs of policies (§5) |
 | [`manifests-v2.json`](fixtures/manifests-v2.json) | The snapshot digest, for several page sizes, and bad manifests (§6.5) |
 | [`data-v2.json`](fixtures/data-v2.json) | Headers, and mode 0 streams with their results (§7.1 to §7.3) |
