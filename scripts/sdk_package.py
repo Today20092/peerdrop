@@ -202,6 +202,14 @@ def main():
     )
     parser.add_argument("--out", type=pathlib.Path, help="keep the tested archives and checksums in a new folder")
     args = parser.parse_args()
+    if args.out and args.out.exists():
+        parser.error("output folder already exists")
+    if args.node:
+        if not args.node.is_file():
+            parser.error("expected the path to the PeerDrop executable")
+        for tool in ("node", "bun", "pnpm"):
+            if not shutil.which(tool):
+                parser.error(f"install {tool} to test the JavaScript package")
     with tempfile.TemporaryDirectory(prefix="peerdrop-sdk-") as room:
         room = pathlib.Path(room).resolve()
         crate = pack(ROOT, room / "packed")

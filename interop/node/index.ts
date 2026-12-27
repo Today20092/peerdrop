@@ -17,6 +17,7 @@ export type Outcome =
   | "arrived"
   | "declined"
   | "cancelled"
+  | "link_damaged"
   | "failed"
   | "unconfirmed"
 
@@ -35,6 +36,7 @@ function receipt(text: string, code: unknown, { id, op }: Job): Outcome {
     return "unconfirmed"
   }
   if (!row.ok) {
+    if (code === 2 && row.reason === "link_damaged") return "link_damaged"
     if (code === 3 && row.reason === "user_declined") return "declined"
     if (code === 7 && row.reason === "cancelled") return "cancelled"
     return code === 2 ? "failed" : "unconfirmed"

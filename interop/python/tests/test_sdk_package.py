@@ -6,6 +6,7 @@
 import importlib.util
 import json
 import shutil
+import sys
 import tarfile
 import zipfile
 from pathlib import Path
@@ -17,6 +18,17 @@ spec = importlib.util.spec_from_file_location("sdk_package", ROOT / "scripts" / 
 assert spec and spec.loader
 sdk = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(sdk)
+
+
+@pytest.mark.parametrize("case", ["existing", "missing-bun"])
+def test_preflight_precedes_any_build(case, tmp_path, monkeypatch, capsys):
+    out = tmp_path if case == "existing" else tmp_path / "new"
+    monkeypatch.setattr(sys, "argv", ["sdk_package", "--out", str(out), "--node", __file__])
+    monkeypatch.setattr(sdk.shutil, "which", lambda name: None if case == "missing-bun" and name == "bun" else name)
+    monkeypatch.setattr(sdk, "pack", lambda *_: pytest.fail("started a build"))
+    with pytest.raises(SystemExit):
+        sdk.main()
+    assert ("exists" if case == "existing" else "bun") in capsys.readouterr().err
 
 
 @pytest.fixture(scope="module")

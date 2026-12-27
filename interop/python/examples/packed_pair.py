@@ -61,10 +61,10 @@ async def exchange(command, home):
             if process.returncode is None:
                 process.kill()
                 await process.wait()
-        if operation == "send" and mode == "pull":
-            if process.returncode and not output:
+        if (operation == "send") != (mode == "push"):
+            if process.returncode == 1 and output.strip() == b"link_damaged":
                 return False
-            raise RuntimeError("a send was attempted with a share link")
+            raise RuntimeError(f"the {operation} example did not reject the wrong link")
         if (process.returncode, output.strip()) == (0, b"arrived: true"):
             return True
         if process.returncode and output.strip() == b"arrived: false":
@@ -75,6 +75,7 @@ async def exchange(command, home):
     serving = asyncio.create_task(peer.serve())
     try:
         await swap("send", original, "pull")
+        await swap("fetch", home / "wrong", "push")
         if not await swap("send", original, "push") or await swap("send", original, "push") or answers != [True, False]:
             raise RuntimeError("the sender and receiver disagree about consent")
         saved = peer.inbox / original.name

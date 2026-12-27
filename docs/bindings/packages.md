@@ -37,7 +37,7 @@ and both licenses. It installs the locked runtime dependencies by hash, installs
 the wheel without an index and checks the dependency versions. The
 [Python example](../../interop/python/examples/packed_pair.py) runs in an isolated
 interpreter outside this checkout. It binds to loopback with relays off.
-It checks that a send to a share link fails, accepts a generated file once,
+It checks that both examples reject the wrong kind of link, accepts a generated file once,
 declines a second send and lets the Rust program fetch the saved file. It compares
 the bytes at both destinations. Only the test directory receives files.
 
@@ -53,7 +53,8 @@ alone cannot establish support for another OS or CPU.
 
 The [TypeScript client](../../interop/node/index.ts) starts the installed command once
 per operation. It needs no native addon or JavaScript dependencies. Run this check
-with the tools above plus pnpm, Node.js and Bun. Use the executable from this checkout.
+with the tools above plus pnpm, Node.js and Bun. Run the live package exchanges
+separately from CI and `scripts/check.py`. Use the executable from this checkout.
 Replace the final path if you set `CARGO_TARGET_DIR`. On Windows it ends in `.exe`.
 
 ```sh

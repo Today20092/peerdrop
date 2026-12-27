@@ -27,6 +27,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         (command.as_str(), link.mode),
         ("send", Mode::Push) | ("fetch", Mode::Pull)
     ) {
+        println!("link_damaged");
         return Err("use send with a receiver link or fetch with a share link".into());
     }
     let path = PathBuf::from(path);
