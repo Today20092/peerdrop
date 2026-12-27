@@ -666,6 +666,17 @@ acceptor(
     files(**{"c.txt": TEXT}),
 )  # fmt: skip
 acceptor("a_retry_in_pages_names_every_item", "§9.4", meet(caps=PAGED), paged(A, B, size=2), ack(0, 2), in_pages("accept", [A, B], [want("1", "2")]), stream("1"), stream("2"), in_pages("complete", [A, B], [saved("1", "2")]), hang_up(), meet("a2", caps=PAGED), paged(A, t="t2", on="a2"), ack(0, 1, "t2", "a2"), decline("delivery_conflict", "a2", transfer_id="t2"), {"file_count": 2})
+MIXED = [CUT_FILE, file("2", "b.txt", blake3=WHOLE)]
+one_each, together = paged(*MIXED), paged(*MIXED, size=2, t="t2", on="a2")
+GOES_ON = {"id": "1", "offset": "$offset", "prefix_blake3": {"$digest_of": BIG, "length": "$offset"}}
+acceptor(
+    "a_cut_file_goes_on_in_a_retry_with_other_pages", "§9.4",
+    meet(caps=PAGED), one_each[0], ack(0, 1), one_each[1], ack(1, 2), in_pages("accept", MIXED, [want("1", "2")]),
+    stream("2"), stream("1", BIG, send=250_000), in_pages("complete", MIXED, [[{"id": "1", **NOT_RECEIVED}, *saved("2")]]), hang_up(), {"restart": True},
+    meet("a2", caps=PAGED), together[0], ack(0, 2, "t2", "a2"), in_pages("accept", MIXED, [[GOES_ON]], t="t2", on="a2"),
+    stream("1", BIG, t="t2", on="a2", offset="$offset"), in_pages("complete", MIXED, [saved("1", "2")], t="t2", on="a2"),
+    files(**{"big": BIG, "b.txt": TEXT}),
+)  # fmt: skip
 
 TWO = start(hello(PAGED, limits={"max_items_per_page": 1}), send=["a.txt", "big"])
 

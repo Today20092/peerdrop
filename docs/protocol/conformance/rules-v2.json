@@ -576,6 +576,7 @@
         "scenario.a_cut_manifest_goes_on_*",
         "scenario.another_peer_never_hears_of_a_cut_manifest",
         "scenario.a_retry_in_pages_names_every_item",
+        "scenario.a_cut_file_goes_on_in_a_retry_with_other_pages",
         "scenario.files_are_sent_in_pages",
         "scenario.no_page_is_sent_that_the_receiver_has",
         "scenario.a_decline_between_two_pages",
