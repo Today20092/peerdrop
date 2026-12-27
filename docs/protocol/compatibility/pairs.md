@@ -3,6 +3,9 @@
 Run from a clean checkout. The [runner](../../../interop/python/pair_matrix.py) uses generated
 data, fresh temporary homes and loopback invitations without relays. It never needs a user
 invitation. Each push has its own 45-second timeout. Use the executable path for your build.
+If several checkouts share a Cargo target directory, build the command in a fresh directory
+with `--target-dir target` before naming a revision. Another checkout can replace the
+executable. The runner hashes the file but cannot infer its source commit.
 
 ```sh
 cargo build --locked -p peerdrop-cli
@@ -29,7 +32,7 @@ The report records the UTC date, build identities, OS, binding, network, storage
 
 Each cell records negotiated capabilities. Negotiating a feature alone cannot demonstrate
 its behavior. The Rust `agent-cli` and Python `full-peer` roles here describe the participants.
-[Role reports](README.md) have their own verdicts. The [Windows sample](pairs/2026-12-26-windows.json)
+[Role reports](README.md) have their own verdicts. The [Windows sample](pairs/2026-12-27-windows.json)
 passed all six jobs. Matrix 1 covered just the first two jobs.
 
 A complete pass exits 0. A failure or a single-cell run exits 1. Run the cell's `rerun`
@@ -54,7 +57,7 @@ Keep both original reports with the result. Use the same OS and contract. For ex
 compare the earlier Windows file transfers with the six-job run.
 
 ```sh
-uv run --frozen --project interop/python python interop/python/pair_matrix.py --compare docs/audits/2026-12-26-pair-windows.json docs/protocol/compatibility/pairs/2026-12-26-windows.json
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --compare docs/audits/2026-12-26-pair-windows.json docs/protocol/compatibility/pairs/2026-12-27-windows.json
 ```
 
 Comparison version 1 joins by job ID, rechecks each observation and fingerprints both inputs.
@@ -70,17 +73,17 @@ a lost receipt and sender process exit. Those results are outside the matrix. De
 browser, Rust-to-Rust release, independent minimal peer, external app and changing-network runs need
 separate evidence. This runner adds no scheduled jobs or changes to CI.
 
-## Windows release comparison, 26 December 2026
+## Windows release comparison, 27 December 2026
 
-Both the [released v0.1.0 program](pairs/2026-12-26-v0.1.0-windows.json) and the
-[development build](pairs/2026-12-26-windows.json) passed all six cases against
+Both the [released v0.1.0 program](pairs/2026-12-27-v0.1.0-windows.json) and the
+[development build](pairs/2026-12-27-windows.json) passed all six cases against
 the same Python peer on Windows 11. The version strings match. The revisions and executable
 digests differ. The [release archive](https://github.com/Today20092/peerdrop/releases/tag/v0.1.0)
 matched both the published SHA-256 and the asset digest. The comparison found no lost
 features. This matrix checks each command against Python.
 
 ```sh
-uv run --frozen --project interop/python python interop/python/pair_matrix.py --compare docs/protocol/compatibility/pairs/2026-12-26-v0.1.0-windows.json docs/protocol/compatibility/pairs/2026-12-26-windows.json
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --compare docs/protocol/compatibility/pairs/2026-12-27-v0.1.0-windows.json docs/protocol/compatibility/pairs/2026-12-27-windows.json
 ```
 
 For a direct transfer between Rust builds, set `PEERDROP_PREVIOUS_CLI` to the unpacked

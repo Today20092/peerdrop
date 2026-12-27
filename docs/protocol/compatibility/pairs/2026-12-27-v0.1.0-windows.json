@@ -10,17 +10,17 @@
   "builds": {
     "python": {
       "version": "0.1.0",
-      "revision": "584dd1dca0abbd5c5bf06a6aa380977a42298599",
-      "blake3": "eef3aa6863d17c9f515564322d5eee2ea4115c549c0285dd96bf5fe202763ba8"
+      "revision": "01c4a06ffefcd445bd47394392d194a83da1c19e",
+      "blake3": "78544a7443a0834e8ec6a08ccd4e779678cdf3e2d1cf356826ee2eec9786f918"
     },
     "rust": {
       "version": "0.1.0",
-      "revision": "584dd1dca0abbd5c5bf06a6aa380977a42298599",
-      "blake3": "8276842a0c21e4150d9f4a5b1dbf86c7d263acfc9313283bad23ad072aa3fa54"
+      "revision": "8023a16546877561512c69cc53a4f350a2128723",
+      "blake3": "aa77538d3f3125d732b94af55e222aa24f7c2c4fe7a83eff3f2679043ae9685d"
     }
   },
   "os": "Windows",
-  "tested": "2026-12-26",
+  "tested": "2026-12-27",
   "outside_focus": {
     "browser-durable": "untested",
     "browser-handed_off": "untested",

@@ -56,6 +56,7 @@ per operation. It needs no native addon or JavaScript dependencies. Run this che
 with the tools above plus pnpm, Node.js and Bun. Run the live package exchanges
 separately from CI and `scripts/check.py`. Use the executable from this checkout.
 Replace the final path if you set `CARGO_TARGET_DIR`. On Windows it ends in `.exe`.
+When testing two revisions on one machine, keep the [builds separate](../protocol/compatibility/pairs.md).
 
 ```sh
 pnpm --dir site install --frozen-lockfile

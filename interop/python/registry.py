@@ -30,8 +30,8 @@ TARGETS = json.loads((OUT / "bridges/targets.json").read_text("utf-8"))["targets
 PAIR_REPORTS = (
     "../../audits/2026-12-26-pair.json",
     "../../audits/2026-12-26-pair-windows.json",
-    "pairs/2026-12-26-v0.1.0-windows.json",
-    "pairs/2026-12-26-windows.json",
+    "pairs/2026-12-27-v0.1.0-windows.json",
+    "pairs/2026-12-27-windows.json",
 )
 EXPERIMENTS = {
     "x-short-code": "outside review pending",

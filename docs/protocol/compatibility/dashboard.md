@@ -92,13 +92,13 @@ Matrix 1, Windows, iroh, loopback, durable. Tested unknown. Kit 1.1.0, contract 
 | file | agent-cli to full-peer | pass | bao_ranges, delivery, fetch, multi_transfer, paged_manifest, pause, token |
 
 
-### Windows · 9dda543c102a
+### Windows · 42e1d71e21ac
 
-Report [9dda543c102a](pairs/2026-12-26-v0.1.0-windows.json) · `self-reported`
+Report [42e1d71e21ac](pairs/2026-12-27-v0.1.0-windows.json) · `self-reported`
 
-Matrix 2, Windows, iroh, loopback, durable. Tested 2026-12-26. Kit 1.1.0, contract bf3eaaf441d2.
+Matrix 2, Windows, iroh, loopback, durable. Tested 2026-12-27. Kit 1.1.0, contract bf3eaaf441d2.
 
-- python 0.1.0, eef3aa6863d1 at 584dd1dca0ab
+- python 0.1.0, 78544a7443a0 at 01c4a06ffefc
 - rust 0.1.0, aa77538d3f31 at 8023a1654687
 
 | Case | Sender to receiver | Result | Negotiated |
@@ -124,14 +124,14 @@ Outside this run
 - lost-receipt (untested)
 
 
-### Windows · cb2ec1221540
+### Windows · 6084de58917a
 
-Report [cb2ec1221540](pairs/2026-12-26-windows.json) · `self-reported`
+Report [6084de58917a](pairs/2026-12-27-windows.json) · `self-reported`
 
-Matrix 2, Windows, iroh, loopback, durable. Tested 2026-12-26. Kit 1.1.0, contract bf3eaaf441d2.
+Matrix 2, Windows, iroh, loopback, durable. Tested 2026-12-27. Kit 1.1.0, contract bf3eaaf441d2.
 
-- python 0.1.0, eef3aa6863d1 at 584dd1dca0ab
-- rust 0.1.0, 8276842a0c21 at 584dd1dca0ab
+- python 0.1.0, 78544a7443a0 at 01c4a06ffefc
+- rust 0.1.0, 5f6cf4e0eabe at 01c4a06ffefc
 
 | Case | Sender to receiver | Result | Negotiated |
 | --- | --- | --- | --- |
