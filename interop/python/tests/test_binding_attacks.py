@@ -115,10 +115,37 @@ def test_refused(case, size):
 def test_a_peer_that_never_reads_cannot_pile_up_answers():
     async def check():
         made = acceptor(channel := Memory(reads=False))
+
+        async def takes_all():
+            while True:
+                await made.accept_bi()
+
+        taking = asyncio.create_task(takes_all())
         for n in range(2 * mux.WORDS):
             channel.arrives.put_nowait(mux.frame(mux.FIN, 4 * n) + mux.number(mux.STOP, 4 * n, 0))
+            await asyncio.sleep(0)
         assert "does not read" in await made.closed()
+        with pytest.raises(Gone):
+            await taking
         assert len(made._words) <= mux.WORDS + 40
+
+    run(check())
+
+
+def test_streams_that_nobody_took_keep_their_places():
+    """Else a peer could open and cut off streams without end while a person decides."""
+
+    async def check():
+        made = acceptor(channel := Memory())
+        for n in range(mux.OPEN):
+            channel.arrives.put_nowait(mux.number(mux.RESET, 4 * n + 2, 0))
+        await asyncio.sleep(0.01)
+        assert not channel.said
+        for _ in range(mux.OPEN // 2):
+            await made.accept_uni()
+        await asyncio.sleep(0.01)
+        assert channel.said == mux.number(mux.STREAMS, 2, mux.OPEN + mux.OPEN // 2)
+        made.close(0)
 
     run(check())
 
