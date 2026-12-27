@@ -6,17 +6,17 @@
   "binding": "iroh",
   "storage": "durable",
   "protocol": "/peerdrop/2",
-  "contract_blake3": "bf3eaaf441d26b04acb02ffe02d359ac8e7130b061d10f04ef8190ef61f56fb9",
+  "contract_blake3": "dd5a0b98c39d86b1e23030b9d3454c83685b619dcb73236c00d2a43d5fc32bb3",
   "builds": {
     "python": {
       "version": "0.1.0",
-      "revision": "6aaa0e1122b16172aabce6635191c54f51759d90",
-      "blake3": "78544a7443a0834e8ec6a08ccd4e779678cdf3e2d1cf356826ee2eec9786f918"
+      "revision": "ef7e64ca7d15da27be90daf8e14e53051efa3dad",
+      "blake3": "073c88c5a383fb18fdc0c564725858c186048bbaeae1fbc2bd1cb353bc230018"
     },
     "rust": {
       "version": "0.1.0",
-      "revision": "6aaa0e1122b16172aabce6635191c54f51759d90",
-      "blake3": "ed94fd01101976b9821c6b38a39393397fe49904762e0cf87c443e133409ee38"
+      "revision": "ef7e64ca7d15da27be90daf8e14e53051efa3dad",
+      "blake3": "3ce022b7356eb4eaff0ca5afcc10d7d2f01ac001a2f6874823bb13349c790597"
     }
   },
   "os": "Windows",

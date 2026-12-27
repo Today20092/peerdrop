@@ -6,7 +6,7 @@ up to 250,000 items in an offer, and one developer building packages and reports
 
 ## Results on 27 December 2026
 
-The review found 15 problems. All 15 have fixes. Line numbers refer to the review before fixes at `fa89e9b`.
+The review found 15 problems. All 15 have fixes. Line numbers refer to the review before fixes at `e64113a`.
 The [first review](2026-12-26-ecosystem.md) covers the earlier work.
 
 | Findings | Where to repeat the check |
@@ -148,6 +148,9 @@ Five further checks exposed problems after the first audit.
 - The [dashboard](../protocol/compatibility/dashboard.md) keeps the independent trial results separate
   from the new [build comparisons](../protocol/compatibility/pairs.md). After the inbox fix,
   all six Windows reports retained the passes from `45191ca` with no new failures.
+  Repeating the comparison after the extension name rules changed at `c5be982`
+  also produced zero alerts. The [external trials](../protocol/compatibility/bridges.md)
+  cover loopback on one host.
   Both Rust and Python passed 881 checks.
   The browser passed the 12 durable and eight download checks in the focused comparison.
   The archived peer failed the same three checks on both revisions. A separate
