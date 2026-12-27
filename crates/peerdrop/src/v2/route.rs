@@ -325,12 +325,25 @@ pub(crate) async fn lost(
 
 /// Waits until `conn` has a path that `allowed` takes. `false` if none came in
 /// time, or the connection ended.
+///
+/// Where every path is allowed there is nothing to wait for. On a busy device
+/// iroh 1.6 may list no path of a new connection for more than 10 s, though the
+/// connection works.
 pub(crate) async fn reached(
     conn: &Connection,
     ours: &Ours,
     within: Duration,
     allowed: impl Fn(PathKind) -> bool,
 ) -> bool {
+    let every = [
+        PathKind::LanDirect,
+        PathKind::OtherDirect,
+        PathKind::PrivateRelay,
+        PathKind::PublicRelay,
+    ];
+    if every.into_iter().all(&allowed) {
+        return true;
+    }
     let found = async {
         let mut events = conn.path_events();
         loop {
