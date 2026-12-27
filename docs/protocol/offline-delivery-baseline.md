@@ -53,3 +53,5 @@ uv run --frozen --project interop/python pytest -q interop/python/tests/test_v2_
 How many users need delivery without any online overlap? Who can retain data and for how long?
 What would cancellation, expiry and deletion promise? What evidence could justify each receipt?
 The current tests establish no answer for an intermediary holding files.
+The [proposed decision](../adr/0003-offline-delivery.md) separates a provider's upload
+acknowledgement from evidence of a recipient's save and lists the cases for a future trial.

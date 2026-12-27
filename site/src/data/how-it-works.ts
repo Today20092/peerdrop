@@ -136,10 +136,12 @@ export const speakers = [
 
 export const bridgeSteps = [
   "Version chosen",
-  "Built",
+  "Lab adapter built",
   "Tested both ways",
   "Released",
 ]
+
+export const bridgeLab = `On one Linux PC, test adapters moved sample files both ways between PeerDrop ${pins.native.release} and LocalSend. With sendme we tested one direction, from sendme to PeerDrop. Neither adapter ships with PeerDrop.`
 
 // Raise done only with evidence for each consecutive step in bridges.md.
 export const bridges: {
@@ -153,14 +155,14 @@ export const bridges: {
     name: "LocalSend",
     version: pins.targets.localsend.release,
     protocol: "LocalSend v2.2 over HTTPS",
-    done: 1,
+    done: 3,
     href: "https://localsend.org",
   },
   {
     name: "sendme",
     version: pins.targets.sendme.release,
     protocol: "iroh-blobs 0.103.1",
-    done: 1,
+    done: 2,
     href: "https://github.com/n0-computer/sendme",
   },
 ]

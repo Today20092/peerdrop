@@ -152,7 +152,7 @@ def test_previews_need_both_peers_to_turn_them_on(tmp_path):
     assert "previews" not in offers[0]
 
 
-def sending(item, stuck=True) -> list:
+def sending(item, stuck=True, *, fetch=True) -> list:
     """What a sender of `item`, a picture, says when it is asked for its preview once and its
     person cancels soon after. With `stuck`, the preview never gets all the way out."""
     from peerdrop_py.v2 import send
@@ -178,8 +178,15 @@ def sending(item, stuck=True) -> list:
             return Stops()
 
     offer = {"type": "offer", "transfer_id": "t", "items": [item]}
-    out = send.Sending(Peer(), offer, {item["id"]: lambda: io.BytesIO(png(2, 2))}, False)
-    out.control, out.previews = Stuck(), preview.Budget(asyncio.Semaphore(preview.AT_ONCE))  # ty: ignore[invalid-assignment]
+
+    def open_picture():
+        assert fetch, "a push must not read a file for a preview"
+        return io.BytesIO(png(2, 2))
+
+    out = send.Sending(Peer(), offer, {item["id"]: open_picture}, False)
+    out.control = Stuck()  # ty: ignore[invalid-assignment]
+    if fetch:
+        out.previews = preview.Budget(asyncio.Semaphore(preview.AT_ONCE))
 
     async def over():
         await asyncio.sleep(0.1)
@@ -187,6 +194,12 @@ def sending(item, stuck=True) -> list:
     out._over = over
     asyncio.run(out.run())
     return out.control.said  # ty: ignore[missing-attribute]
+
+
+def test_preview_request_in_a_push_is_malformed_before_reading_the_file():
+    item = {"id": "1", "kind": "file", "path": "a.png", "size": 57}
+    with pytest.raises(Malformed):
+        sending(item, fetch=False)
 
 
 def test_a_cancel_never_lands_inside_a_preview():

@@ -13,8 +13,10 @@ signaling, on each path and after both hellos.
 
 ## Proposed examples
 
-A and B are owner-listed private services. P is public. Local discovery never contacts a service.
-The left and right lists are already known locally. Only shared, permitted entries are contacted.
+A and B are owner-listed private services. A2 is a different namespace at A. P is public.
+Both lists are known locally. Prefer a shared local option, which contacts no service.
+Otherwise each side has explicitly selected the first entry. Both must select the same
+service and namespace. Remaining entries are available choices for a person, never fallbacks.
 A dash means none. The last column shows an eligible payload **candidate** after a match.
 Every row still requires separate authentication, consent and an allowed live path.
 
@@ -24,7 +26,14 @@ Every row still requires separate authentication, consent and an allowed live pa
 | local_only | P | P | online | - | - | local-only | - |
 | private_only | A,P | A,P | online | A | private | found | private_relay |
 | private_only | A,P | B,P | online | - | - | no-service | - |
+| private_only | P,A | P,A | online | - | - | no-service | - |
+| private_only | A | A2 | online | - | - | no-service | - |
 | auto | A | B | online | - | - | no-service | - |
+| auto | A,P | B,P | online | - | - | no-service | - |
+| auto | A,P | A,P | outage | A | private | interrupted | - |
+| auto | B | B | full | B | private | busy | - |
+| auto | P | P | cancelled-in-flight | P | public | cancelled | - |
+| auto | P | P | already-expired | - | - | expired | - |
 | auto | P | P | offline | - | - | offline | - |
 | auto | P | P | expired | P | public | expired | - |
 | auto | A | A | collision | A | private | ambiguous | - |
@@ -38,10 +47,11 @@ Every row still requires separate authentication, consent and an allowed live pa
 - **Offline or interrupted.** Show the interruption. Stop at the original deadline. A restart
   cannot extend an invitation. Require an explicit retry within the remaining time.
 - **Expired or ambiguous.** Stop and request a fresh meeting. Never choose between collisions.
+- **Busy.** No capacity remains. Do not issue a code or switch to another service.
 - **Cancelled.** Stop pending work and discard late matches. No background retries.
 - **Found.** Continue ordinary connection checks. A signaling path alone cannot carry payload
   under `direct_only`.
 
 [The offline test](../../../interop/python/tests/test_rendezvous_cases.py) reads the table directly.
-Availability of real services, restart persistence, abuse limits, privacy and independent review
-remain outside this proposal.
+See the [bounded service proposal](rendezvous-review.md) for a synthetic transcript,
+operator visibility and remaining review gates.

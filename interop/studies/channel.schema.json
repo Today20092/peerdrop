@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Standalone WebRTC lab preflight and stream trace, no signaling secrets",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["binding", "policy", "consent", "signal", "association", "ordered", "reliable", "events"],
+  "properties": {
+    "binding": {"const": "pd-rtc-lab/0"},
+    "policy": {"enum": ["auto", "local_only", "private_only", "direct_only"]},
+    "consent": {"type": "boolean"},
+    "signal": {"enum": ["manual", "approved-service", "unavailable", "expired"]},
+    "association": {"enum": ["review-fixture", "unverified", "fingerprint-mismatch"]},
+    "ordered": {"type": "boolean"},
+    "reliable": {"type": "boolean"},
+    "events": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 3,
+        "prefixItems": [
+          {"enum": ["open-i", "open-a", "data", "queue", "drain", "fin", "stop", "reset", "lost", "path-change"]},
+          {"type": "integer", "minimum": 0, "maximum": 65534},
+          {"type": "integer", "minimum": 0, "maximum": 2147483647}
+        ],
+        "if": {"prefixItems": [{"enum": ["open-i", "open-a", "queue", "drain"]}]},
+        "then": {"minItems": 3},
+        "else": {"maxItems": 2}
+      }
+    }
+  }
+}

@@ -10,7 +10,7 @@ from peerdrop_py.v2.route import POLICIES
 
 PAGE = Path(__file__).resolve().parents[3] / "docs/protocol/extensions/rendezvous-cases.md"
 ROWS = [line.strip("| ").split(" | ") for line in PAGE.read_text("utf-8").splitlines() if line.startswith("| ")][2:]
-SERVICES = {"A": "private", "B": "private", "P": "public"}
+SERVICES = {"A": "private", "A2": "private", "B": "private", "P": "public"}
 
 
 class Mailbox:
@@ -19,26 +19,41 @@ class Mailbox:
 
     def query(self, name):
         self.contacts.append(name)
-        return {"online": "found", "restart": "interrupted", "expired": "expired", "collision": "ambiguous"}[
-            self.condition
-        ]
+        return {
+            "online": "found",
+            "restart": "interrupted",
+            "outage": "interrupted",
+            "expired": "expired",
+            "collision": "ambiguous",
+            "full": "busy",
+            "cancelled-in-flight": "found",  # a late answer which the endpoint must discard
+        }[self.condition]
 
 
 def meet(policy, left, right, mailbox):
     allowed = POLICIES[policy]
     if mailbox.condition in ("cancelled", "offline"):
         return "-", mailbox.condition, "-"
+    if mailbox.condition == "already-expired":
+        return "-", "expired", "-"
     common = set(left.split(",")) & set(right.split(","))
     if "local" in common and allowed.control_on("lan_direct"):
         return "local", "found", "lan_direct"
-    for name, kind in SERVICES.items():
-        if name not in common or kind not in allowed.public_lookup or kind not in allowed.signaling_relay:
-            continue
-        outcome = mailbox.query(name)
-        relay = kind + "_relay"
-        path = relay if allowed.payload_on(relay) else "other_direct"
-        return kind, outcome, path if outcome == "found" and allowed.payload_on(path) else "-"
-    return "-", "local-only" if policy == "local_only" else "no-service", "-"
+    name = left.split(",")[0]
+    kind = SERVICES.get(name)
+    if (
+        kind is None
+        or name != right.split(",")[0]
+        or kind not in allowed.public_lookup
+        or kind not in allowed.signaling_relay
+    ):
+        return "-", "local-only" if policy == "local_only" else "no-service", "-"
+    outcome = mailbox.query(name)
+    if mailbox.condition == "cancelled-in-flight":
+        return kind, "cancelled", "-"
+    relay = kind + "_relay"
+    path = relay if allowed.payload_on(relay) else "other_direct"
+    return kind, outcome, path if outcome == "found" and allowed.payload_on(path) else "-"
 
 
 @pytest.mark.parametrize("row", ROWS)
@@ -67,6 +82,7 @@ def test_proposal_keeps_failure_and_policy_cases():
         "offline",
         "expired",
         "ambiguous",
+        "busy",
         "interrupted",
         "cancelled",
         "found",

@@ -3,6 +3,7 @@ import { CircleCheck, CircleDashed } from "lucide-react"
 
 import SectionHeading from "@/components/site/section-heading.astro"
 import {
+  bridgeLab,
   bridgeSources,
   bridgeSteps,
   bridges,
@@ -136,6 +137,7 @@ import {
           </li>
         ))}
       </ul>
+      <p class="leading-7">{bridgeLab}</p>
       <p class="leading-7">
         You would choose a bridge explicitly. An answer from the other app may
         only mean it accepted the file. It can’t count as a PeerDrop “saved”
@@ -156,7 +158,7 @@ import {
           differently. Sharing a connection library alone isn’t enough.
         </p>
         <a href={bridgeSources.evidence} class="action-link mt-2">
-          What a bridge has to prove ↗
+          Results and limits of the lab tests ↗
         </a>
       </details>
       <a href={bridgeSources.issue} class="action-link">

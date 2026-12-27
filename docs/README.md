@@ -35,7 +35,9 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 ## Evidence
 
 - Transport studies for [direct LAN](protocol/extensions/direct-lan-study.md) and [standalone browsers](protocol/extensions/standalone-browser-study.md)
+- [Text actions, preview costs and the limits of push](protocol/extensions/text-and-previews.md)
 - [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
+- [Consent and proposed receive grants](protocol/extensions/receive-grants.md)
 
 Measurements and trials, each with its date, machine and limits.
 
@@ -43,9 +45,11 @@ Measurements and trials, each with its date, machine and limits.
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
-- [Offline delivery guarantees](protocol/offline-delivery-baseline.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
+- [Offline delivery guarantees](protocol/offline-delivery-baseline.md), [the storage decision](adr/0003-offline-delivery.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
+- [How a meeting service could limit what it sees and keeps](protocol/extensions/rendezvous-review.md)
 - Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)
 - Platforms: [Android](benchmarks/android.md), [browser](benchmarks/browser-direct.md), [`local_only` by system](protocol/local-only-platforms.md) and [its physical trials](protocol/local-only-trials/README.md)
+- [Routerless handoff, consent and slow links](protocol/routerless-handoff.md)
 - Agents: [can one use the command?](protocol/agent-trials.md), [can one build a peer?](protocol/agent-build-trial.md)
 - Release: [what was verified for version 2](benchmarks/release-verification.md)
 
@@ -55,6 +59,7 @@ Measurements and trials, each with its date, machine and limits.
 - [Goals of version 2](draft.md)
 - Research: [how independent apps exchange files](research.md), [volunteer relays](research-volunteer-relays.md)
 - Reviews: [15 December 2026](audits/2026-12-15-peerdrop.md), [18 December 2026](audits/2026-12-18-transfer-paths.md), [26 December 2026](audits/2026-12-26-ecosystem.md), [how to run the next one](protocol/transfer-review-prompt.md)
+- [Compatibility studies, fixes and remaining checks](audits/2026-12-26-interop-studies.md)
 
 ## Work on PeerDrop
 
