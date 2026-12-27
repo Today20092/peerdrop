@@ -82,6 +82,11 @@ pub struct Record {
     /// A receiver's selection is not a request to retry the rest.
     #[serde(default)]
     pub skipped: u64,
+    /// The fields that a program has to know before it may act on this record.
+    /// This version adds none, so a list with a name in it is not read at all.
+    #[serde(default, skip_serializing)]
+    #[expect(dead_code, reason = "reading it is the check")]
+    pub needs: [(); 0],
     /// What a newer version wrote here. It stays when this one saves.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
