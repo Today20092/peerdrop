@@ -11,8 +11,10 @@ from unittest.mock import patch
 
 from lab import check_binary, check_lab
 
-sys.path.insert(0, "/interop/python")
+if __name__ == "__main__":
+    sys.path.insert(0, "/interop/python")
 import pair_matrix
+from peerdrop_py import rules
 from peerdrop_py.v2 import frames, pause, send
 
 
@@ -41,16 +43,27 @@ class Movement:
         return {"bytes": self.total, "writes": self.count, "span_ms": span // 10**6, "max_gap_ms": self.gap // 10**6}
 
 
-async def run_pair(direction, smoke):
+async def run_pair(direction, smoke, interruption=None):
     receiving = direction == "rust-to-python"
     home = Path.cwd() / direction
     home.mkdir()
     source, inbox = home / "sample.bin", home / "inbox"
-    rate = 4096 if smoke else 1024
-    size = (16 if smoke else 624) * 1024
+    small = smoke or interruption is not None
+    rate = 4096 if small else 1024
+    size = (16 if small else 624) * 1024
     source.write_bytes(bytes(range(256)) * (size // 256))
     moved = Movement()
     cli, observed, body = pair_matrix.cli, pause.Board.moved, send.Sending._send_body
+    ends = pair_matrix.ends
+    failed_at = None
+
+    def results(report):
+        nonlocal failed_at
+        if interruption is not None:
+            (item,) = report["items"]
+            assert item["status"] == "failed" and item["reason"] == "not_received"
+            failed_at = monotonic_ns()
+        return ends(report)
 
     def local(program, folder, command, *args):
         if command in ("serve", "send"):
@@ -68,6 +81,10 @@ async def run_pair(direction, smoke):
         start = monotonic_ns()
 
         async def read(reader, requested):
+            if moved.total and interruption == "short-source":
+                return b""
+            if moved.total and interruption == "silent-source":
+                await asyncio.Future()  # the receiver must stop waiting on its own
             due = moved.total / rate - (monotonic_ns() - start) / 10**9
             if due > 0 and moved.total < size:
                 await asyncio.sleep(due)
@@ -88,15 +105,36 @@ async def run_pair(direction, smoke):
     peer = await pair_matrix.Receiver.open(home / "python", receiving, route_policy="direct_only")
     try:
         exchange = pair_matrix.to_python if receiving else pair_matrix.to_rust
-        with patch.object(pair_matrix, "cli", local), hook:
+        with patch.object(pair_matrix, "cli", local), patch.object(pair_matrix, "ends", results), hook:
+            started = monotonic_ns()
             receipt, negotiated = await exchange("/peerdrop", home, peer, source, inbox)
-        assert negotiated and receipt == "saved"
+            finished = monotonic_ns()
+        assert negotiated and started <= moved.first <= moved.last <= finished
+        if interruption is not None:
+            assert receipt is None and failed_at and moved.count == 1 and moved.total == 4096
+            assert all(entry.name == rules.PARTIALS for entry in inbox.iterdir())
+            elapsed = (failed_at - moved.last) // 10**6
+            if interruption == "silent-source":
+                assert frames.DATA * 1000 <= elapsed < 80000
+            else:
+                assert elapsed < frames.DATA * 1000
+            return {
+                "direction": direction,
+                "case": interruption,
+                "bytes_sent": moved.total,
+                "wait_ms": elapsed,
+                "reason": "not_received",
+                "saved": False,
+            }
+        assert receipt == "saved"
         assert [p.name for p in inbox.iterdir()] == [source.name]
         with source.open("rb") as sent, (inbox / source.name).open("rb") as got:
             assert file_digest(sent, "sha256").digest() == file_digest(got, "sha256").digest()
         return {
             "direction": direction,
             "rate": rate,
+            "first_write_ms": (moved.first - started) // 10**6,
+            "exchange_ms": (finished - started) // 10**6,
             **moved.result(size, smoke),
             "saved": True,
             "matched": True,
@@ -112,9 +150,12 @@ async def main():
     assert frames.DATA == 60 and frames.NO_CHANGE == 600
     mode = os.environ["DIRECTION"]
     smoke = mode == "smoke"
-    for direction in pair_matrix.DIRECTIONS if smoke else [mode]:
+    interruption = mode if mode in ("short-source", "silent-source") else None
+    directions = pair_matrix.DIRECTIONS if smoke else ["python-to-rust" if interruption else mode]
+    for direction in directions:
         assert direction in pair_matrix.DIRECTIONS
-        observation = await asyncio.wait_for(run_pair(direction, smoke), timeout=30 if smoke else 680)
+        timeout = 82 if interruption else 30 if smoke else 680
+        observation = await asyncio.wait_for(run_pair(direction, smoke, interruption), timeout=timeout)
         print(json.dumps({"smoke": smoke, "release": release["release"], **observation}), flush=True)
 
 

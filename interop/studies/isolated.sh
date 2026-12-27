@@ -28,9 +28,9 @@ case "$name" in
     upgrade|slow)
         if [ "$name" = slow ]; then
             case "${3:-}" in
-                smoke) ;;
+                smoke|short-source|silent-source) ;;
                 rust-to-python|python-to-rust) limit=700 ;;
-                *) echo 'Expected smoke, rust-to-python or python-to-rust' >&2; exit 2 ;;
+                *) echo 'Expected smoke, short-source, silent-source, rust-to-python or python-to-rust' >&2; exit 2 ;;
             esac
             set -- --ro-bind "$(realpath "$2")" /peerdrop --setenv DIRECTION "$3"
         else
