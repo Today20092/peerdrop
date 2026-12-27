@@ -610,8 +610,8 @@ pub async fn retry(home: &Home, id: &str, accept_copy: bool, trying: &Trying) ->
 }
 
 /// Why a person has to decide about a retry (§3.7).
-const FORGOTTEN: &str = "the receiver has no record of this transfer, though its bytes were sent: \
-                         it may have saved them and forgotten. A retry may make a second copy, so \
+const FORGOTTEN: &str = "the receiver cannot say what became of this transfer, though its bytes \
+                         were sent: it may have saved them. A retry may make a second copy, so \
                          ask the user first";
 
 /// Asks what became of a delivery. With `wait`, again until it has ended.
@@ -708,10 +708,14 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
                 partial
                     .with("skipped", record.skipped)
                     .with("message", REVIEW_SELECTION)
-            } else if record.repeatable() {
-                partial.recover(id, Recovery::Retry)
-            } else {
+            } else if !record.repeatable() {
                 partial.with("message", "this one-time transfer cannot be retried")
+            } else if unknown && home.has_word("sent", id) {
+                // `retry` stops here too.
+                let partial = partial.with("message", FORGOTTEN);
+                partial.recover(id, Recovery::ConfirmCopy)
+            } else {
+                partial.recover(id, Recovery::Retry)
             }
         }
         Answer::Active => {
