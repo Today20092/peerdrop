@@ -391,9 +391,22 @@ impl Drop for Delivery {
 impl Delivery {
     /// This delivery's unfinished files. Only while [`FOLDERS`] is held.
     fn partials(&self, make: bool) -> io::Result<Dir> {
-        self.dir
-            .enter_temp(PARTIALS, make)?
-            .enter_temp(&self.key, make)
+        let enter = || {
+            self.dir
+                .enter_temp(PARTIALS, make)?
+                .enter_temp(&self.key, make)
+        };
+        // Another process that saves here too may be in its `tidy`, which
+        // takes the outer folder away, or on Windows holds it for a moment.
+        for _ in 0..20 {
+            match enter() {
+                Err(e) if make || e.kind() != io::ErrorKind::NotFound => {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                entered => return entered,
+            }
+        }
+        enter()
     }
 
     /// The names of `path` on this system, short enough for this place.
@@ -1550,6 +1563,35 @@ mod tests {
                 words.next() == Some(step) && words.any(|w| w == n.to_string())
             })
             .unwrap_or_else(|| panic!("no {step} {n} in {log:?}"))
+    }
+
+    /// [`FOLDERS`] holds back this process alone.
+    #[tokio::test]
+    async fn another_program_that_tidies_the_same_folder_costs_no_file() {
+        let (root, folder) = folder(u64::MAX, None);
+        let to = folder.delivery("peer", "delivery");
+        let partials = root.path().join(PARTIALS);
+        let done = Arc::new(AtomicBool::new(false));
+        let other = std::thread::spawn({
+            let done = done.clone();
+            move || {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = fs::remove_dir(&partials);
+                }
+            }
+        });
+        let mut lost = Vec::new();
+        for n in 0..500 {
+            let item = file(&n.to_string(), &format!("{n}.txt"), Some(1));
+            let saved = to.open(&item, 0).await;
+            match saved {
+                Ok(writer) => writer.discard().await,
+                Err(reason) => lost.push((n, reason)),
+            }
+        }
+        done.store(true, Ordering::Relaxed);
+        other.join().unwrap();
+        assert!(lost.is_empty(), "{} of 500: {lost:?}", lost.len());
     }
 
     #[tokio::test(flavor = "multi_thread")]
