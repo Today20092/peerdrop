@@ -34,6 +34,18 @@ def kit(*args, adapter):
     return run.returncode, json.loads(run.stdout)
 
 
+def test_the_commands_in_the_first_guide_end_as_it_says():
+    guide = (FOLDER / "../minimal-v2.md").read_text("utf-8")
+    commands = re.findall(r"^uv run .* python (interop/python/kit\.py .*)$", guide, re.M)
+    ends = []
+    for command in commands:
+        words = [sys.executable if word == "python" else word for word in command.split()]
+        run = subprocess.run([sys.executable, *words], cwd=HERE.parents[2], capture_output=True, encoding="utf-8")
+        (check,) = json.loads(run.stdout)["checks"]
+        ends.append((run.returncode, check["status"]))
+    assert ends == [(0, "pass"), (1, "fail"), (0, "pass"), (0, "pass")]
+
+
 def broken(how, role, *only):
     only = [x for id in only for x in ("--only", id)]
     return kit("--role", role, *only, adapter=[HERE / "broken_peer.py", how])
