@@ -1,0 +1,197 @@
+"""`lan-tcp`: TLS 1.3 over TCP on the local network, with the streams of `mux`."""
+
+import asyncio
+import socket
+from types import SimpleNamespace
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from OpenSSL import SSL
+
+from ..v2 import frames, route
+from . import Gone, identity
+from .mux import Mux
+
+HANDSHAKE = 20  # seconds
+WAITING = 64  # connections that nobody accepted yet
+
+
+def context(key: Ed25519PrivateKey, server: bool) -> SSL.Context:
+    made = SSL.Context(SSL.TLS_SERVER_METHOD if server else SSL.TLS_CLIENT_METHOD)
+    made.set_min_proto_version(SSL.TLS1_3_VERSION)
+    made.set_session_cache_mode(SSL.SESS_CACHE_OFF)
+    made.set_options(SSL.OP_NO_TICKET)
+    made.use_privatekey(key)
+    made.use_certificate(identity.certificate(key))
+    # Any certificate will do: its key is what counts, and TLS proves that the peer holds it.
+    made.set_verify(SSL.VERIFY_PEER | SSL.VERIFY_FAIL_IF_NO_PEER_CERT, lambda *_: True)
+    if server:
+        made.set_alpn_select_callback(
+            lambda _, offered: frames.ALPN if frames.ALPN in offered else SSL.NO_OVERLAPPING_PROTOCOLS
+        )
+    else:
+        made.set_alpn_protos([frames.ALPN])
+    return made
+
+
+class Channel:
+    """TLS over an asyncio connection."""
+
+    def __init__(self, made: SSL.Context, server: bool, reader, writer):
+        self._reader, self._writer = reader, writer
+        self._tls = SSL.Connection(made, None)
+        self._tls.set_accept_state() if server else self._tls.set_connect_state()
+
+    async def _flush(self):
+        while True:
+            try:
+                self._writer.write(self._tls.bio_read(1 << 16))
+            except SSL.WantReadError:
+                return await self._writer.drain()
+
+    async def _more(self):
+        data = await self._reader.read(1 << 16)
+        if not data:
+            raise EOFError("the connection ended without a goodbye")
+        self._tls.bio_write(data)
+
+    async def shake(self) -> identity.PeerId:
+        """The handshake. Returns who is on the other side, or raises a Gone."""
+        try:
+            async with asyncio.timeout(HANDSHAKE):
+                while True:
+                    try:
+                        self._tls.do_handshake()
+                        break
+                    except SSL.WantReadError:
+                        await self._flush()
+                        await self._more()
+                await self._flush()
+            if self._tls.get_alpn_proto_negotiated() != frames.ALPN:
+                raise ValueError("the other peer does not speak /peerdrop/2")
+            shown = self._tls.get_peer_certificate(as_cryptography=True)
+            return identity.peer_id(shown)
+        except (SSL.Error, OSError, EOFError, TimeoutError, ValueError) as e:
+            self._writer.transport.abort()
+            raise Gone(f"no connection: {type(e).__name__}") from e
+
+    async def read(self) -> bytes:
+        while True:
+            try:
+                return self._tls.recv(1 << 16)
+            except SSL.WantReadError:
+                await self._more()
+            except SSL.ZeroReturnError:
+                return b""
+            except SSL.Error as e:
+                raise EOFError("broken TLS") from e
+
+    async def write(self, data):
+        try:
+            self._tls.sendall(data)
+        except SSL.Error as e:
+            raise EOFError("broken TLS") from e
+        await self._flush()
+
+    async def close(self):
+        try:
+            self._tls.shutdown()
+            await self._flush()
+        except (SSL.Error, OSError):
+            pass
+        self._writer.close()
+
+    def abort(self):
+        self._writer.transport.abort()
+
+
+def is_local(address) -> bool:
+    return route.kind(address, True) == "lan_direct"
+
+
+def _named(address) -> str:
+    host, port = address[0].partition("%")[0], address[1]
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+class Endpoint:
+    """Listens and dials, with the calls of iroh's `Endpoint` that `Peer` uses."""
+
+    binding = "lan-tcp"
+
+    def __init__(self, key: Ed25519PrivateKey):
+        self._id = identity.PeerId(identity.raw(key.public_key()))
+        self._context = {server: context(key, server) for server in (True, False)}
+        self._server: asyncio.Server
+        self._arrived = asyncio.Queue(WAITING)
+        self._open = set()
+
+    @classmethod
+    async def bind(cls, secret: bytes, address="127.0.0.1", port=0) -> "Endpoint":
+        """`address` is one of this device on the local network."""
+        self = cls(Ed25519PrivateKey.from_private_bytes(secret))
+        self._server = await asyncio.start_server(self._arrives, address, port)
+        return self
+
+    def id(self):
+        return self._id
+
+    def bound_sockets(self):
+        return [_named(s.getsockname()) for s in self._server.sockets]
+
+    def addr(self):
+        return SimpleNamespace(direct_addresses=self.bound_sockets)
+
+    async def connect(self, addr, _alpn) -> Mux:
+        """To the first address that answers with the key that `addr` names."""
+        wanted, last = addr.id().to_bytes(), Gone("no address on the local network")
+        for address in filter(is_local, addr.direct_addresses()):
+            host, _, port = address.rpartition(":")
+            try:
+                reader, writer = await asyncio.open_connection(host.strip("[]"), int(port))
+            except OSError as e:
+                last = Gone(f"no connection: {type(e).__name__}")
+                continue
+            channel = Channel(self._context[False], False, reader, writer)
+            try:
+                peer = await channel.shake()
+            except Gone as e:
+                last = e
+                continue
+            if peer.to_bytes() == wanted:
+                return self._made(channel, True, peer, writer)
+            writer.transport.abort()
+            last = Gone("another peer answers there")
+        raise last
+
+    def _made(self, channel, initiator, peer, writer):
+        writer.get_extra_info("socket").setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        made = Mux(channel, initiator, peer, _named(writer.get_extra_info("peername")), frames.ALPN)
+        self._open = {m for m in self._open if not m.close_reason()} | {made}
+        return made
+
+    def _arrives(self, reader, writer):
+        if not is_local(_named(writer.get_extra_info("peername"))) or self._arrived.full():
+            return writer.transport.abort()
+
+        async def refuse():
+            writer.transport.abort()
+
+        async def shake():
+            channel = Channel(self._context[True], True, reader, writer)
+            return self._made(channel, False, await channel.shake(), writer)
+
+        async def accept():
+            return SimpleNamespace(connect=shake)
+
+        self._arrived.put_nowait(SimpleNamespace(accept=accept, refuse=refuse))
+
+    async def accept_next(self):
+        return await self._arrived.get()
+
+    async def close(self):
+        self._server.close()
+        for made in self._open:
+            made.close(0)
+        await asyncio.gather(*(m.finished() for m in self._open))
+        self._arrived = asyncio.Queue(1)
+        self._arrived.put_nowait(None)

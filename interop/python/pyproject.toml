@@ -12,9 +12,11 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "cryptography>=51",
     "ifaddr>=0.2.0",
     "jsonschema>=4.23",
     "playwright==1.66.1",
+    "pyopenssl>=26.5",
     "pytest>=9.2.0",
     "pytest-xdist>=3.9.0",
     "ruff>=0.17.8",

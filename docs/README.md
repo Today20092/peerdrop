@@ -31,7 +31,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Version 1](protocol/peerdrop-v1.md): frozen. The Waft app speaks it
 - [Versions and releases](versioning.md): what may change, and how to publish
 - [Extensions](extensions.md): how an `x-` capability becomes part of PeerDrop
-- Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md)
+- Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md), [local connections without iroh](protocol/extensions/lan-bindings.md)
 
 ## Evidence
 

@@ -1,0 +1,787 @@
+{
+ "about": "Draft, not part of v2.0. Each case is what an initiator sends to a fresh acceptor that reads nothing and answers nothing by itself: `hex`, then that many zero bytes, all of it `times` times. `streams` is what each stream then holds, and how it ended. A case of `refused` makes the acceptor close with code 1.",
+ "certificates": [
+  {
+   "name": "expired, with any name: only the key counts",
+   "peer_id": "03a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8",
+   "certificate_hex": "3081c7307ba003020102020101300506032b6570300e310c300a06035504030c03616e79301e170d3030303130313030303030305a170d3031303130313030303030305a300e310c300a06035504030c03616e79302a300506032b657003210003a107bff3ce10be1d70dd18e74bc09967e4d6309ba50d5f1ddc8664125531b8300506032b65700341004e5d7041be8bf1801150683d4be57b5c4bb62834f40bb3a736810ff2f1c4ebc7f761117bed7ce3fab8075b97658ee0432fbf547679ca35ac06c0a738b666f20a"
+  }
+ ],
+ "accepted": [
+  {
+   "name": "a control stream",
+   "send": [
+    {
+     "hex": "0000000000000568656c6c6f",
+     "zeros": 0,
+     "times": 1
+    }
+   ],
+   "streams": {
+    "0": {
+     "data": "hello",
+     "end": null
+    }
+   },
+   "answer_hex": ""
+  },
+  {
+   "name": "two frames and an end",
+   "send": [
+    {
+     "hex": "0000000000000568656c6c6f",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0000000000000121",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "01000000000000",
+     "zeros": 0,
+     "times": 1
+    }
+   ],
+   "streams": {
+    "0": {
+     "data": "hello!",
+     "end": "fin"
+    }
+   },
+   "answer_hex": ""
+  },
+  {
+   "name": "an end alone",
+   "send": [
+    {
+     "hex": "01000000020000",
+     "zeros": 0,
+     "times": 1
+    }
+   ],
+   "streams": {
+    "2": {
+     "data": "",
+     "end": "fin"
+    }
+   },
+   "answer_hex": ""
+  },
+  {
+   "name": "a stream opens those before it",
+   "send": [
+    {
+     "hex": "0000000008000178",
+     "zeros": 0,
+     "times": 1
+    }
+   ],
+   "streams": {
+    "0": {
+     "data": "",
+     "end": null
+    },
+    "4": {
+     "data": "",
+     "end": null
+    },
+    "8": {
+     "data": "x",
+     "end": null
+    }
+   },
+   "answer_hex": ""
+  },
+  {
+   "name": "a reset drops what nobody read",
+   "send": [
+    {
+     "hex": "0000000000000568656c6c6f",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0200000000000400000007",
+     "zeros": 0,
+     "times": 1
+    }
+   ],
+   "streams": {
+    "0": {
+     "data": "",
+     "end": 7
+    }
+   },
+   "answer_hex": ""
+  },
+  {
+   "name": "the last streams that may open",
+   "send": [
+    {
+     "hex": "000000007c000178",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "000000007e000179",
+     "zeros": 0,
+     "times": 1
+    }
+   ],
+   "streams": {
+    "0": {
+     "data": "",
+     "end": null
+    },
+    "2": {
+     "data": "",
+     "end": null
+    },
+    "4": {
+     "data": "",
+     "end": null
+    },
+    "6": {
+     "data": "",
+     "end": null
+    },
+    "8": {
+     "data": "",
+     "end": null
+    },
+    "10": {
+     "data": "",
+     "end": null
+    },
+    "12": {
+     "data": "",
+     "end": null
+    },
+    "14": {
+     "data": "",
+     "end": null
+    },
+    "16": {
+     "data": "",
+     "end": null
+    },
+    "18": {
+     "data": "",
+     "end": null
+    },
+    "20": {
+     "data": "",
+     "end": null
+    },
+    "22": {
+     "data": "",
+     "end": null
+    },
+    "24": {
+     "data": "",
+     "end": null
+    },
+    "26": {
+     "data": "",
+     "end": null
+    },
+    "28": {
+     "data": "",
+     "end": null
+    },
+    "30": {
+     "data": "",
+     "end": null
+    },
+    "32": {
+     "data": "",
+     "end": null
+    },
+    "34": {
+     "data": "",
+     "end": null
+    },
+    "36": {
+     "data": "",
+     "end": null
+    },
+    "38": {
+     "data": "",
+     "end": null
+    },
+    "40": {
+     "data": "",
+     "end": null
+    },
+    "42": {
+     "data": "",
+     "end": null
+    },
+    "44": {
+     "data": "",
+     "end": null
+    },
+    "46": {
+     "data": "",
+     "end": null
+    },
+    "48": {
+     "data": "",
+     "end": null
+    },
+    "50": {
+     "data": "",
+     "end": null
+    },
+    "52": {
+     "data": "",
+     "end": null
+    },
+    "54": {
+     "data": "",
+     "end": null
+    },
+    "56": {
+     "data": "",
+     "end": null
+    },
+    "58": {
+     "data": "",
+     "end": null
+    },
+    "60": {
+     "data": "",
+     "end": null
+    },
+    "62": {
+     "data": "",
+     "end": null
+    },
+    "64": {
+     "data": "",
+     "end": null
+    },
+    "66": {
+     "data": "",
+     "end": null
+    },
+    "68": {
+     "data": "",
+     "end": null
+    },
+    "70": {
+     "data": "",
+     "end": null
+    },
+    "72": {
+     "data": "",
+     "end": null
+    },
+    "74": {
+     "data": "",
+     "end": null
+    },
+    "76": {
+     "data": "",
+     "end": null
+    },
+    "78": {
+     "data": "",
+     "end": null
+    },
+    "80": {
+     "data": "",
+     "end": null
+    },
+    "82": {
+     "data": "",
+     "end": null
+    },
+    "84": {
+     "data": "",
+     "end": null
+    },
+    "86": {
+     "data": "",
+     "end": null
+    },
+    "88": {
+     "data": "",
+     "end": null
+    },
+    "90": {
+     "data": "",
+     "end": null
+    },
+    "92": {
+     "data": "",
+     "end": null
+    },
+    "94": {
+     "data": "",
+     "end": null
+    },
+    "96": {
+     "data": "",
+     "end": null
+    },
+    "98": {
+     "data": "",
+     "end": null
+    },
+    "100": {
+     "data": "",
+     "end": null
+    },
+    "102": {
+     "data": "",
+     "end": null
+    },
+    "104": {
+     "data": "",
+     "end": null
+    },
+    "106": {
+     "data": "",
+     "end": null
+    },
+    "108": {
+     "data": "",
+     "end": null
+    },
+    "110": {
+     "data": "",
+     "end": null
+    },
+    "112": {
+     "data": "",
+     "end": null
+    },
+    "114": {
+     "data": "",
+     "end": null
+    },
+    "116": {
+     "data": "",
+     "end": null
+    },
+    "118": {
+     "data": "",
+     "end": null
+    },
+    "120": {
+     "data": "",
+     "end": null
+    },
+    "122": {
+     "data": "",
+     "end": null
+    },
+    "124": {
+     "data": "x",
+     "end": null
+    },
+    "126": {
+     "data": "y",
+     "end": null
+    }
+   },
+   "answer_hex": ""
+  },
+  {
+   "name": "a full window",
+   "send": [
+    {
+     "hex": "00000000024000",
+     "zeros": 16384,
+     "times": 64
+    }
+   ],
+   "streams": {
+    "2": {
+     "zeros": 1048576,
+     "end": null
+    }
+   },
+   "answer_hex": ""
+  },
+  {
+   "name": "words about a stream that is over",
+   "send": [
+    {
+     "hex": "01000000000000",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0300000000000400000003",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0300000000000400000003",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0400000000000400000009",
+     "zeros": 0,
+     "times": 1
+    }
+   ],
+   "streams": {},
+   "answer_hex": "0200000000000400000003"
+  },
+  {
+   "name": "quiet words",
+   "send": [
+    {
+     "hex": "07000000000000",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "04ffffffff000400000005",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0500000000000400000001",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0500000002000400000063",
+     "zeros": 0,
+     "times": 1
+    }
+   ],
+   "streams": {},
+   "answer_hex": ""
+  }
+ ],
+ "refused": [
+  {
+   "name": "an unknown kind",
+   "send": [
+    {
+     "hex": "08000000000000",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "data without a byte",
+   "send": [
+    {
+     "hex": "00000000000000",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "one byte too many in a frame",
+   "send": [
+    {
+     "hex": "00000000004001",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "an end with a body",
+   "send": [
+    {
+     "hex": "0100000000000178",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "a short number",
+   "send": [
+    {
+     "hex": "04000000000003616263",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "a long number",
+   "send": [
+    {
+     "hex": "020000000000056162636465",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "a ping on a stream",
+   "send": [
+    {
+     "hex": "07000000040000",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "a goodbye on a stream",
+   "send": [
+    {
+     "hex": "0600000004000400000000",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "data after the end",
+   "send": [
+    {
+     "hex": "0000000000000568656c6c6f",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "01000000000000",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0000000000000568656c6c6f",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "two ends",
+   "send": [
+    {
+     "hex": "01000000020000",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "01000000020000",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "a reset after the end",
+   "send": [
+    {
+     "hex": "01000000000000",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0200000000000400000000",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "data after a reset",
+   "send": [
+    {
+     "hex": "0200000000000400000000",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0000000000000568656c6c6f",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "a control stream too many",
+   "send": [
+    {
+     "hex": "0000000080000178",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "a data stream too many",
+   "send": [
+    {
+     "hex": "0000000082000178",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "a stream of the acceptor that it never opened",
+   "send": [
+    {
+     "hex": "0000000001000178",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "a stop of the sender's own data stream",
+   "send": [
+    {
+     "hex": "0000000002000178",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0300000002000400000000",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "credit for the sender's own data stream",
+   "send": [
+    {
+     "hex": "0000000002000178",
+     "zeros": 0,
+     "times": 1
+    },
+    {
+     "hex": "0400000002000400000001",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "room for no kind of stream",
+   "send": [
+    {
+     "hex": "0500000001000400000028",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "one byte more than the window",
+   "send": [
+    {
+     "hex": "00000000004000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "0000000000000178",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  },
+  {
+   "name": "one byte more than the window of all streams",
+   "send": [
+    {
+     "hex": "00000000004000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000044000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000084000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "000000000c4000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000104000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000144000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000184000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "000000001c4000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000204000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000244000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000284000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "000000002c4000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000304000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000344000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "00000000384000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "000000003c4000",
+     "zeros": 16384,
+     "times": 64
+    },
+    {
+     "hex": "0000000040000178",
+     "zeros": 0,
+     "times": 1
+    }
+   ]
+  }
+ ]
+}

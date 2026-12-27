@@ -1,0 +1,126 @@
+"""Experimental ways to connect without an iroh endpoint: whole transfers between two real peers."""
+
+import asyncio
+import json
+import os
+import secrets
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from iroh import iroh_ffi as iroh
+from peerdrop_kit.script import SCENARIOS_V2, Run
+from peerdrop_py import rules
+from peerdrop_py.bindings import hints, lan_tcp, with_hints
+from peerdrop_py.peer import Peer, Store
+from peerdrop_py.v2 import frames
+from peerdrop_py.v2 import link as links
+from peerdrop_py.v2.send import push
+
+
+async def peer(home, address="127.0.0.1"):
+    store = Store(home)
+    return Peer(await lan_tcp.Endpoint.bind(store.secret_key(), address), store)
+
+
+def invitation(to, token=None):
+    return rules.Link(to.id, "push", [], to.endpoint.bound_sockets(), token)
+
+
+def test_a_folder_goes_both_ways(tmp_path):
+    async def check():
+        a, b = await peer(tmp_path / "a"), await peer(tmp_path / "b")
+
+        async def yes(_):
+            return True
+
+        for p in (a, b):
+            p.inbox, p.ask = p.store.home / "in", yes
+        serving = [asyncio.create_task(p.serve()) for p in (a, b)]
+        source = tmp_path / "src"
+        source.mkdir()
+        files = {"small": b"hello", "empty": b"", "large": os.urandom(5_000_000)}
+        for name, data in files.items():
+            (source / name).write_bytes(data)
+        for sender, receiver in ((a, b), (b, a)):
+            out = await push(sender, invitation(receiver), [source])
+            assert {i["status"] for i in out["items"]} == {"saved"}, out
+            assert {f.name: f.read_bytes() for f in (receiver.inbox / "src").iterdir()} == files
+        for task in serving:
+            task.cancel()
+        for p in (a, b):
+            await p.endpoint.close()
+
+    asyncio.run(asyncio.wait_for(check(), 60))
+
+
+class LanTcp:
+    """The kit's script over this binding, on both sides."""
+
+    name = "lan-tcp"
+
+    async def peer(self, home, listen):
+        return await peer(home)
+
+    async def bind(self, alpn, relay):
+        assert alpn == frames.ALPN and relay is None
+        return await lan_tcp.Endpoint.bind(secrets.token_bytes(32))
+
+    def addresses(self, endpoint):
+        return endpoint.bound_sockets()
+
+    async def accept(self, endpoint):
+        return await (await (await endpoint.accept_next()).accept()).connect()
+
+    async def connect(self, endpoint, remote, alpn):
+        addr = SimpleNamespace(id=remote.id, direct_addresses=remote.bound_sockets)
+        return await endpoint.connect(addr, alpn)
+
+
+@pytest.mark.parametrize("scenario", SCENARIOS_V2, ids=lambda s: s["name"])
+def test_conversations(scenario, tmp_path, monkeypatch):
+    """Every one that iroh's binding has to pass, but none of them over iroh."""
+
+    def forbidden(*_, **__):
+        pytest.fail("this binding made an iroh endpoint")
+
+    monkeypatch.setattr(iroh.Endpoint, "bind", forbidden)
+    asyncio.run(Run(scenario, tmp_path, True, driver=LanTcp()).run())
+
+
+def test_a_link_says_where_it_listens():
+    """Readers that do not know the hint go on without it, and it never lands among iroh's addresses."""
+    text = links.write(links.Link("ab" * 32, "push", [], ["192.168.1.2:7"], rules.new_token()))
+    both = with_hints(text, "x-lan-tcp", ["192.168.1.2:9", "[fd00::1]:9"])
+    assert hints(both, "x-lan-tcp") == ["192.168.1.2:9", "[fd00::1]:9"]
+    assert links.parse(both) == links.parse(text)
+    assert hints(both, "x-lan-quic") == []
+    assert hints(with_hints(text, "x-lan-tcp", ["home:9", "192.168.1.2:0", "%zz"]), "x-lan-tcp") == []
+
+
+def test_the_command(tmp_path):
+    command = [sys.executable, str(Path(__file__).parents[1] / "lan.py"), "--home"]
+    (source := tmp_path / "photo.bin").write_bytes(data := os.urandom(100_000))
+    link = ["--link-file", str(tmp_path / "link")]
+    receive = [
+        *command,
+        str(tmp_path / "a"),
+        "receive",
+        *link,
+        "--address",
+        "127.0.0.1",
+        "--into",
+        str(tmp_path / "in"),
+    ]
+    with subprocess.Popen(receive, stdout=subprocess.PIPE, text=True) as receiver:
+        try:
+            assert receiver.stdout and json.loads(receiver.stdout.readline())["event"] == "listening"
+            sent = subprocess.run(
+                [*command, str(tmp_path / "b"), "send", *link, str(source)], capture_output=True, text=True, timeout=60
+            )
+            assert sent.returncode == 0, sent.stdout + sent.stderr
+        finally:
+            receiver.kill()
+    assert (tmp_path / "in" / source.name).read_bytes() == data
