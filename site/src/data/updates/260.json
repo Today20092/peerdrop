@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "peerdrop check says when to ask first",
+      "detail": "After the receiving computer stopped in the middle, check called a retry safe, and retry then asked for approval. Now check asks for it too."
+    }
+  ]
+}
