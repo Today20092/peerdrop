@@ -4,6 +4,7 @@ import asyncio
 import filecmp
 import json
 import os
+import re
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -18,7 +19,7 @@ import sidecar_host as host
 import sidecar_cli
 from peerdrop_py.v2 import link, receive, frames
 from sidecar_cli import retry_allowed
-from test_app_contract import API, EXAMPLES, validate
+from test_app_contract import API, BINDINGS, EXAMPLES, validate
 
 PROGRAM = Path(host.__file__).with_name("sidecar.py")
 HELLO = b'{"op":"hello","v":1}\n'
@@ -215,6 +216,25 @@ def test_host_rejects_a_premature_receipt(monkeypatch, op, outcome):
         asyncio.run(host.run({}, op))
 
 
+def test_host_stops_reading_a_child_that_never_ends(monkeypatch):
+    first = {"event": "started", "job": "j1"}
+    endless = AsyncMock(return_value={"event": "peer", "job": "j1"})
+    monkeypatch.setattr(host, "child", lambda env: nullcontext())
+    monkeypatch.setattr(host, "begin", AsyncMock(return_value=first))
+    monkeypatch.setattr(host, "event", endless)
+    with pytest.raises(ValueError):
+        asyncio.run(host.run({}, "discover"))
+    assert endless.await_count == 63
+
+
+def test_the_guide_names_every_ending():
+    guide = (BINDINGS / "stdio.md").read_text("utf-8").split("## How a job ends")[1].split("\n## ")[0]
+    outcomes, reasons = (set(re.findall(r"^\| `(\w+)` \|", part, re.M)) for part in guide.split("| `reason` |"))
+    assert outcomes - {"outcome"} == {*API["outcomes"], "arrived", "discovered", "profile", "refused"}
+    code = "".join(PROGRAM.with_name(name).read_text("utf-8") for name in ("sidecar.py", "sidecar_cli.py"))
+    assert reasons == set(re.findall(r'reason(?:": |=)"(\w+)"', code))
+
+
 @pytest.mark.parametrize("command,flag", [("cancel", "cancelled"), ("pause", "paused")])
 def test_stop_before_retry_claims_the_record(monkeypatch, tmp_path, command, flag):
     monkeypatch.setenv("PEERDROP_HOME", str(tmp_path))
@@ -381,7 +401,7 @@ def test_inspected_selection(env, tmp_path, built_cli, choice, previous):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("case", ["pause", "cancel", "late-cancel", "disconnect", "lost-receipt"])
+@pytest.mark.parametrize("case", ["pause", "cancel", "late-cancel", "disconnect", "lost-receipt", "crash"])
 def test_reconnect(env, tmp_path, case, monkeypatch):
     source, into = tmp_path / "payload.bin", tmp_path / "in"
     source.write_bytes(os.urandom(2 << 20))
@@ -404,6 +424,9 @@ def test_reconnect(env, tmp_path, case, monkeypatch):
         if case == "pause" and prompts == 1:
             boundary.set()
             await asyncio.Future()
+        if case == "crash":
+            boundary.set()
+            await release.wait()
         await take_streams(session, *args)
 
     async def at_receipt(session, message, entries, offer):
@@ -421,7 +444,13 @@ def test_reconnect(env, tmp_path, case, monkeypatch):
             await host.begin(child, "send", "j3", delivery="trial", link=str(invitation), source=str(source))
             assert (await host.event(child))["event"] == "running"
             await asyncio.wait_for(boundary.wait(), 15)
-            if case == "disconnect":
+            if case == "crash":
+                child.kill()
+                await child.wait()
+                # The CLI it started still holds the delivery, so nothing may start a second one.
+                held = (await host.run(env, "retry", delivery="trial", attempt=2))[-1]
+                assert held["state"] == "running" and held["recovery"] == "check", held
+            elif case == "disconnect":
                 child.stdin.close()
                 assert not await child.wait()
             elif case != "lost-receipt":
@@ -429,7 +458,7 @@ def test_reconnect(env, tmp_path, case, monkeypatch):
                 await host.stop(child, "j3", action)
                 assert (await host.event(child))["event"] == action + "_requested"
             release.set()
-            if case != "disconnect":
+            if case not in ("disconnect", "crash"):
                 end = await host.event(child)
                 assert end["event"] == "ended"
                 expected = {
@@ -448,6 +477,10 @@ def test_reconnect(env, tmp_path, case, monkeypatch):
                         await host.stop(child, "j3", "cancel")
                     await host.shutdown(child)
         checked = (await host.run(env, "check", delivery="trial"))[-1]
+        async with asyncio.timeout(40):
+            while case == "crash" and checked["outcome"] != "arrived":
+                await asyncio.sleep(0.2)
+                checked = (await host.run(env, "check", delivery="trial"))[-1]
         if case == "pause":
             assert checked.get("recovery") == "retry"
         elif case == "cancel":
