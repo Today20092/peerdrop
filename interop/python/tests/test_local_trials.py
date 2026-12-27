@@ -259,6 +259,23 @@ def test_a_stopped_helper_takes_its_own_programs_with_it(lab, tmp_path, parent):
     assert not late.exists()
 
 
+def test_a_helper_that_ended_leaves_no_program_behind(lab, tmp_path):
+    late, started = tmp_path / "late", tmp_path / "started"
+    child = f"import time; open({str(started)!r}, 'w').close(); time.sleep(2); open({str(late)!r}, 'w').close()"
+    program = f"""import os, subprocess, sys, time
+subprocess.Popen([sys.executable, '-I', '-c', {child!r}], stdout=subprocess.DEVNULL)
+while not os.path.exists({str(started)!r}):
+    time.sleep(0.01)
+os._exit(1)
+"""
+    pack = lab.install(tmp_path / "package", lab.UPLOAD, program.encode())
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer(*args, consent=True, timeout=20) == ("unconfirmed", ())
+    assert started.exists()
+    time.sleep(2.5)
+    assert not late.exists()
+
+
 def test_cancel_while_waiting_for_exit_after_the_reply_pipe_closes(lab, tmp_path, monkeypatch):
     # Make the stop arrive in the last wait, independent of process scheduling.
     program = b"""import sys

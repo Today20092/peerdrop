@@ -217,11 +217,11 @@ def confined(child):
         try:
             yield
         finally:
-            if child.poll() is None:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+            # Also when the helper is gone: its programs keep the group, and so its number.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         return
     # A job also holds the programs whose parent has gone.
     try:
