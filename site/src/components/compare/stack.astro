@@ -1,7 +1,10 @@
 ---
 // Four jobs side by side, each with the layers under it. The cells stay apart,
 // because one joined bar reads as a server in the middle. The network is shared.
+import { AppWindow, Globe, Wifi } from "lucide-react"
+
 import SourceLinks from "@/components/compare/source-links.astro"
+import StackLogo from "@/components/compare/stack-logo.astro"
 import { stack, stackCheckedOn } from "@/data/compare"
 ---
 
@@ -41,7 +44,17 @@ import { stack, stackCheckedOn } from "@/data/compare"
                   : "border bg-card",
               ]}
             >
-              {cell}
+              <span class="flex flex-col items-center gap-1.5 sm:flex-row sm:justify-center sm:gap-2.5">
+                {cell.endsWith("app") || cell.startsWith("Any app") ? (
+                  <AppWindow
+                    className="size-5 shrink-0 sm:size-6"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <StackLogo name={cell} />
+                )}
+                {cell}
+              </span>
             </td>
           ))}
         </tr>
@@ -62,7 +75,20 @@ import { stack, stackCheckedOn } from "@/data/compare"
           colspan={stack.jobs.length}
           class="h-14 rounded-lg border bg-card px-2 py-2"
         >
-          {stack.network.join(" · ")}
+          <ul class="flex flex-wrap items-center justify-center gap-x-5 gap-y-2 sm:gap-x-10">
+            {stack.network.map((name) => (
+              <li class="flex items-center gap-2">
+                {name === "Wi-Fi" ? (
+                  <Wifi className="size-5 sm:size-6" aria-hidden="true" />
+                ) : name === "Internet" ? (
+                  <Globe className="size-5 sm:size-6" aria-hidden="true" />
+                ) : (
+                  <StackLogo name={name} />
+                )}
+                {name}
+              </li>
+            ))}
+          </ul>
         </td>
       </tr>
     </tbody>

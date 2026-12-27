@@ -747,6 +747,17 @@ export const noRanking =
  * What each project is for, and what it runs on, from the top layer down. Each
  * layer has one cell for each job. Read on `stackCheckedOn`.
  */
+/** Files in public/logos/ (from favicons.page) for the names in `stack`. */
+export const logos: Record<string, string> = {
+  iroh: "iroh",
+  "iroh-docs": "iroh",
+  Syncthing: "syncthing",
+  "Block Exchange": "syncthing",
+  "Its own": "syncthing",
+  "Pear Hyperbee": "pear",
+  "Pear Hyperswarm": "pear",
+  "VPN, such as Tailscale": "tailscale",
+}
 export const stackCheckedOn = "27 December 2026"
 export const stack: {
   jobs: string[]
