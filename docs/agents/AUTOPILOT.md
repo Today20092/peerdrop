@@ -1,6 +1,6 @@
 # Autopilot & Parallel Agents
 
-Rules for running multiple coding agents safely in this repository, and the security-bounded playbook for picking up and finishing external contributor PRs.
+Rules for running multiple coding agents safely in this repository, who reviews and merges a pull request, and the security-bounded playbook for picking up and finishing external contributor PRs.
 
 ## Parallel-agent isolation rules
 
@@ -10,6 +10,35 @@ Rules for running multiple coding agents safely in this repository, and the secu
 4. **`CARGO_TARGET_DIR` contention:** two concurrent Cargo commands in the same `target/` serialize on the build lock and spike memory/disk use. Either run Cargo builds sequentially or assign separate target directories only when disk headroom stays above 30 GiB free.
 5. **Constrained worker limits (`dell-worker`):** on 8 GB hosts (4 cores, 256 GB SSD), check `free -h`, `df -h /`, and `uptime` before substantial builds. Defer new heavy jobs when available memory is below 3.5 GiB, free disk is below 30 GiB, or 5-minute CPU load is at or above 3. Prefer focused single tests (`cargo nextest run -p CRATE NAME`) and route parallel browsers, full cross-OS suites, or large release builds to a larger host (`dell-no` label). Prioritize lightweight verified tickets with `dell-ok`.
 6. **Cleanup on exit:** terminate any background `peerdrop serve` or relay processes you started and remove temporary directories created during testing.
+
+## Run many tickets from one chat
+
+1. **One orchestrator.** One chat hands out the tickets. Before it starts a ticket, it looks for that ticket's number in the open pull requests and in the unsettled T3 Code chats, and leaves a ticket that somebody already has.
+2. **Three pull requests in checks at a time.** The checks of one pull request take about 30 minutes, and GitHub queues the rest. Put small changes to documents together in one pull request.
+3. **One Cargo build at a time on a machine** (rule 4 above). Start no build when the system disk has less than 30 GiB free.
+4. **Remove a worktree and its branch** when its pull request is merged or closed.
+5. **Leave out** a ticket labelled `needs-hardware`, a ticket that needs a person outside the project, and the paid agent trials of #167 until the owner says to run them.
+
+## Review and merge
+
+Decided by the owner on 27 December 2026. This section alone says who merges.
+
+**An agent merges a pull request of this repository** when all of these hold:
+
+1. The required checks (`ci-ok` and `pr-title`) pass on the head commit.
+2. An agent that did not write the change has reviewed it and posted its findings as a comment on the pull request. The review reads the diff and the code it touches, and looks for wrong results, security holes, data loss, failure under the expected load, risky logic without a test, slowdowns, and code that need not exist. A Claude agent uses the `ponytail:ponytail-review` skill. Any other agent follows the same list.
+3. Every "must fix" finding is fixed, and the reviewer has seen the fix. After 3 rounds, stop as in step 6 below.
+
+Turn on auto-merge only after step 2.
+
+For a change to security or cryptography (token and authorization checks, path containment, the `trace.rs` allowlist, pairing, spoken codes, the relay list), and for a change to CI workflows, hooks, `scripts/check.py` or the rules in this file, the review comment also answers one question: what can a stranger now do, read or skip that they could not before?
+
+**Only the owner** does the following. No agent merges them or turns on auto-merge for them:
+
+- a pull request from a fork;
+- a release, a version bump, a tag, or publishing (`Cargo.toml` versions, crates.io, `package.yml` releases);
+- the freeze of version 2.0 (#45), and any change that makes a version 1 peer or a released version 2 peer stop working;
+- turning an experiment on by default (`x-short-code`, `x-pake-pair`, `x-relay-list` and every other `x-` capability).
 
 ## Playbook: picking up and finishing an external fork PR
 
@@ -71,11 +100,6 @@ Apply the minimal, root-cause fix while checking all PeerDrop invariants:
 
 Cap automated review-and-fix or CI-fix iterations at **3 rounds**. If checks or review still fail after round 3, stop iterating, summarize the exact failing step and blocker in a PR comment, and apply `ready-for-human`.
 
-### 7. Human gate (never bypass)
+### 7. Hand back to the owner
 
-Always stop for explicit maintainer review and merge — never auto-merge — when a PR involves:
-- **External fork PRs** (owner always reviews and merges)
-- **Security or cryptography changes** (including auth/token checks, path containment, `trace.rs` allowlist, or promoting `x-short-code`, `x-pake-pair`, `x-relay-list`)
-- **Protocol breaking changes or v2.0 freeze changes**
-- **Releases, version bumps, or publishing** (`Cargo.toml` versions, tags, crates.io, `package.yml` releases)
-- **Changes to CI workflows, hooks, or automation rules**
+A pull request from a fork is the owner's to review and merge ([Review and merge](#review-and-merge)). Apply `ready-for-human` and stop.

@@ -75,7 +75,7 @@ For human contributors and coding agents opening fixes or `repro-only` draft PRs
 
 - [Branch and Git workflow](branch-workflow.md): worktrees, Conventional Commits, `ci-ok` + `pr-title`, and merge policy
 - [Verification map](agents/VERIFICATION.md): exact local proof command and CI gate per change kind
-- [Autopilot and parallel agents](agents/AUTOPILOT.md): isolated homes/ports and safely finishing external fork PRs
+- [Autopilot and parallel agents](agents/AUTOPILOT.md): isolated homes/ports, who reviews and merges a pull request, and safely finishing external fork PRs
 - [Issue tracker](agents/issue-tracker.md) and [triage labels](agents/triage-labels.md): GitHub conventions and PR triage
 - [Domain docs](agents/domain.md) and [ADRs](adr/README.md): vocabulary rules (`GLOSSARY.md`) and decision index
 - [Shared transfers and the public application API](adr/0001-public-transfer-api.md) explains which changes belong upstream.

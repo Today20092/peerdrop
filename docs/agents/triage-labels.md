@@ -9,7 +9,7 @@ Maps canonical triage roles and PeerDrop-specific workflow labels used on GitHub
 | `needs-triage` | `needs-triage` | New issue or external PR not yet classified or routed |
 | `needs-info` | `needs-info` | Blocked on reporter for commit SHA, `peerdrop doctor`, `--trace-out`, `contract_blake3`, or steps |
 | `ready-for-agent` | `ready-for-agent` | Scoped, verifiable, and safe for an agent (or `dell-worker`) to implement |
-| `ready-for-human` | `ready-for-human` (or `human-review`) | Requires maintainer decision, security/crypto review, release approval, or protocol break sign-off |
+| `ready-for-human` | `ready-for-human` (or `human-review`) | Requires the owner: a decision, or one of the owner-only changes in [Review and merge](AUTOPILOT.md#review-and-merge) |
 | `wontfix` | `wontfix` | Out of scope or declined; close with a comment stating why |
 
 ## PeerDrop-specific labels
