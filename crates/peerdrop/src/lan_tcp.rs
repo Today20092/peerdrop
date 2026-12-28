@@ -2,7 +2,7 @@
 //! endpoint (`docs/protocol/extensions/lan-bindings.md`). An experiment, for a
 //! network that blocks UDP.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,6 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
+use crate::connection::Connection;
 use crate::control::Error;
 use crate::lan::Lan as Networks;
 use crate::lan_quic::{HANDSHAKE, peer_id, race, route, tls};
@@ -45,6 +46,11 @@ impl LanTcp {
         if !Networks::now().holds(&addr) {
             return Err(Error::NoRoute("this is no address of a local network"));
         }
+        Self::listen(key, addr)
+    }
+
+    /// [`bind`](Self::bind), also on all networks of this device.
+    pub(crate) fn listen(key: &[u8; 32], addr: SocketAddr) -> Result<Self, Error> {
         let (server, client) = tls(key)?;
         let listen = || {
             let listener = std::net::TcpListener::bind(addr)?;
@@ -70,6 +76,26 @@ impl LanTcp {
         self.listener.local_addr().map_err(Error::connection)
     }
 
+    /// Where peers on the local networks of this device can reach a
+    /// [`listen`](Self::listen) on all of them.
+    ///
+    /// shortcut: IPv4 only, until somebody has a local network without it.
+    pub(crate) fn reachable(&self) -> Vec<SocketAddr> {
+        let Ok(here) = self.addr() else {
+            return Vec::new();
+        };
+        let networks = Networks::now();
+        let ips = networks.networks().map(|net| net.addr());
+        let mut ips: Vec<_> = ips.filter(IpAddr::is_ipv4).collect();
+        // Only good on this device, so it goes if there is another.
+        if ips.iter().any(|ip| !ip.is_loopback()) {
+            ips.retain(|ip| !ip.is_loopback());
+        }
+        ips.into_iter()
+            .map(|ip| SocketAddr::new(ip, here.port()))
+            .collect()
+    }
+
     /// Connects to `peer` at the first of `addrs` that answers, and greets it.
     /// Addresses outside the local networks of this device are left out.
     pub async fn connect(
@@ -78,9 +104,18 @@ impl LanTcp {
         addrs: &[SocketAddr],
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
+        let conn = self.reach(peer, addrs).await?;
+        v2::Session::open_on(conn, self.id(), profile, route(), &[]).await
+    }
+
+    pub(crate) async fn reach(
+        &self,
+        peer: &str,
+        addrs: &[SocketAddr],
+    ) -> Result<Connection, Error> {
         let wanted: EndpointId = peer.parse().map_err(Error::connection)?;
         let conn = race(addrs, |addr| self.dial(wanted, addr)).await?;
-        v2::Session::open_on(conn.into(), self.id(), profile, route(), &[]).await
+        Ok(conn.into())
     }
 
     async fn dial(&self, wanted: EndpointId, addr: SocketAddr) -> Result<Mux, Error> {
@@ -130,7 +165,10 @@ impl LanTcp {
     /// Answers peers until [`close`](Self::close).
     pub async fn serve(&self, host: Arc<dyn Host>) {
         host.state().clone().recover().await;
-        let server = Server::on(route());
+        self.answer(host, Server::on(route())).await;
+    }
+
+    pub(crate) async fn answer(&self, host: Arc<dyn Host>, server: Server) {
         let handshakes = Handshakes::default();
         let mut closed = self.closed.subscribe();
         loop {

@@ -180,6 +180,7 @@ fn create(home: &Home, args: CreateArgs) -> Result<Reply> {
     let running = serving.is_some();
     if let Some(serving) = serving {
         (link.relays, link.addrs) = (serving.relays, serving.addrs);
+        link.lan_tcp = serving.lan_tcp;
     }
     // First the file: a token whose link nobody has is of no use.
     let written = write_link(&link, args.protocol);

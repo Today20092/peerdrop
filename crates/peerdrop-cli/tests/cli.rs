@@ -2940,3 +2940,38 @@ fn relays_of_volunteers_go_with_the_policy_auto_only() {
     let text = described.to_string();
     assert!(text.contains("--experimental-volunteer-relays") && text.contains("--relay-seed"));
 }
+
+/// Nothing arrives at the port that the link has for UDP. Then both devices need
+/// `--experimental-lan-tcp`, and the file takes that way.
+#[test]
+fn a_file_goes_over_tcp_where_udp_does_not_arrive() {
+    let (a, b) = (Machine::new(), Machine::new());
+    let mut serve = a.serve(&["--experimental-lan-tcp"]);
+    std::fs::write(b.path("photo.jpg"), noise(3_000_000)).unwrap();
+    link(&a, &b, &["--into", "inbox"]);
+    let text = std::fs::read_to_string(b.path("peer.link")).unwrap();
+    assert!(text.contains("&x-lan-tcp="));
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (start, rest) = text.split_once('?').unwrap();
+    let (query, secret) = rest.split_once('#').unwrap();
+    let kept = query
+        .split('&')
+        .filter(|hint| !hint.starts_with("a=") && !hint.starts_with("r="));
+    let query = kept.collect::<Vec<_>>().join("&");
+    let blocked = format!(
+        "{start}?{query}&a={}#{secret}",
+        silent.local_addr().unwrap()
+    );
+    std::fs::write(b.path("peer.link"), blocked).unwrap();
+
+    let send = ["send", "photo.jpg", "--to", "peer.link", "--local"];
+    let (code, sent) = b.run(&[&send[..], &["--timeout", "8s"]].concat());
+    assert_ne!(code, 0, "{sent}");
+    let (code, sent) = b.run(&[&send[..], &["--experimental-lan-tcp"]].concat());
+    assert_eq!(code, 0, "{sent}");
+    let path = sent["path"]["direct"].as_str().unwrap();
+    assert!(text.contains(&format!("&x-lan-tcp={path}")), "{path}");
+    assert_eq!(serve.until("received")["id"], sent["id"]);
+    let photo = std::fs::read(a.path("inbox/photo.jpg")).unwrap();
+    assert!(photo == noise(3_000_000));
+}

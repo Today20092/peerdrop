@@ -371,14 +371,11 @@ fn gone(conn: &Connection) {
 
 /// Where the other peer is now.
 fn here(conn: &Connection, peer: String) -> Link {
-    let mut link = Link {
-        peer,
-        mode: Mode::Push,
-        relays: Vec::new(),
-        addrs: Vec::new(),
-        hosts: Vec::new(),
-        token: None,
-    };
+    let mut link = Link::new(peer, Mode::Push);
+    // A link has addresses of an iroh endpoint. Another binding's are no use.
+    if conn.iroh().is_none() {
+        return link;
+    }
     for path in conn.paths().iter() {
         match &path.remote {
             iroh::TransportAddr::Ip(addr) => link.addrs.push(*addr),

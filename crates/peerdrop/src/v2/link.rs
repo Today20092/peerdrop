@@ -31,6 +31,9 @@ pub fn parse(text: &str) -> Result<Link, BadLink> {
             "a" => link.addrs.push(address(&value).ok_or(BadLink::Damaged)?),
             "h" if host(&value) => link.hosts.push(value),
             "r" | "h" => return Err(BadLink::Damaged),
+            // An experiment: what does not fit is passed over, as readers
+            // without it do.
+            "x-lan-tcp" => link.lan_tcp.extend(address(&value)),
             // Some readers would decode it, and see another link.
             _ if name.contains('%') => return Err(BadLink::Damaged),
             // A later version's hint.
@@ -62,6 +65,11 @@ pub fn expose(link: &Link) -> String {
     for name in link.hosts.iter().filter(|h| host(h)) {
         add("h", name);
     }
+    for addr in link.lan_tcp.iter().map(ToString::to_string) {
+        if address(&addr).is_some() {
+            add("x-lan-tcp", &addr);
+        }
+    }
     if let Some(token) = &link.token {
         text += &format!("#{}", token.expose());
     }
@@ -79,6 +87,7 @@ pub fn qr(link: &Link) -> Option<String> {
         relays: Vec::new(),
         addrs: Vec::new(),
         hosts: Vec::new(),
+        lan_tcp: Vec::new(),
         ..full.clone()
     };
     let mut direct = best_first(&full).into_iter();

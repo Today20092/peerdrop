@@ -213,7 +213,8 @@ pub(crate) async fn race<T, F: Future<Output = Result<T, Error>>>(
 ) -> Result<T, Error> {
     let networks = Networks::now();
     let near = addrs.iter().filter(|addr| networks.holds(addr));
-    let mut addrs = near.copied().peekable();
+    // A list, as an iterator with this closure would keep callers from spawning.
+    let mut addrs = near.copied().collect::<Vec<_>>().into_iter().peekable();
     let mut dials = FuturesUnordered::new();
     let mut last = Error::NoRoute("no address on the local network");
     loop {

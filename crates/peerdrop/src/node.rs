@@ -65,6 +65,12 @@ pub struct NodeOptions {
     /// travel sequentially on `mode = 2` batch streams between peers that both
     /// list it. An experiment, off unless a person turns it on.
     pub small_batch: bool,
+    /// Also listens for TCP on the local networks, on the same port number as
+    /// `port`, and says so in its links. If a peer does not answer soon and its
+    /// link says the same, it is tried there too: some networks block UDP. An
+    /// experiment without an outside review, off unless a person turns it on.
+    #[cfg(feature = "lan-tcp")]
+    pub lan_tcp: bool,
 }
 
 /// Without the key, which is a secret.
@@ -129,6 +135,8 @@ pub struct Node {
     route: Ours,
     /// The only networks that its sockets are on, under `local_only`.
     lan: Option<Lan>,
+    #[cfg(feature = "lan-tcp")]
+    tcp: Option<crate::lan_tcp::LanTcp>,
     /// Ends with the last clone of this node.
     #[cfg(target_os = "linux")]
     pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
@@ -200,6 +208,14 @@ impl Node {
             #[cfg(target_os = "linux")]
             pinned: lan.is_some().then(|| keep_pinned(&endpoint)).transpose()?,
             lan,
+            #[cfg(feature = "lan-tcp")]
+            tcp: options
+                .lan_tcp
+                .then(|| {
+                    let any = SocketAddr::from(([0, 0, 0, 0], options.port.unwrap_or(0)));
+                    crate::lan_tcp::LanTcp::listen(&endpoint.secret_key().to_bytes(), any)
+                })
+                .transpose()?,
             endpoint,
             internet: options.internet,
             route: Ours {
@@ -261,6 +277,14 @@ impl Node {
             relays: addr.relay_urls().map(ToString::to_string).collect(),
             addrs,
             hosts: Vec::new(),
+            #[cfg(feature = "lan-tcp")]
+            lan_tcp: self
+                .tcp
+                .as_ref()
+                .map(|tcp| tcp.reachable())
+                .unwrap_or_default(),
+            #[cfg(not(feature = "lan-tcp"))]
+            lan_tcp: Vec::new(),
             token,
         }
     }
@@ -310,7 +334,13 @@ impl Node {
         link.addrs
             .extend(self.resolve(&names, LOOKUP.min(within / 2)).await);
         let left = within.saturating_sub(start.elapsed());
-        self.dial(&link, left, &[v2::ALPN]).await
+        let usual = self.dial(&link, left, &[v2::ALPN]);
+        #[cfg(feature = "lan-tcp")]
+        if let Some(tcp) = self.tcp.as_ref().filter(|_| !link.lan_tcp.is_empty()) {
+            let other = tokio::time::timeout(left, tcp.reach(&link.peer, &link.lan_tcp));
+            return either(usual, async { other.await.ok()?.ok() }).await;
+        }
+        usual.await
     }
 
     /// The newest PeerDrop version that the peer behind `link` speaks: this
@@ -546,6 +576,17 @@ impl Node {
     pub async fn serve(&self, host: Arc<dyn Host>) {
         tokio::spawn(host.state().clone().recover());
         let server = Server::on(self.route.clone());
+        #[cfg(feature = "lan-tcp")]
+        if let Some(tcp) = &self.tcp {
+            return tokio::select! {
+                () = self.answer(host.clone(), server.clone()) => {}
+                () = tcp.answer(host, server) => {}
+            };
+        }
+        self.answer(host, server).await;
+    }
+
+    async fn answer(&self, host: Arc<dyn Host>, server: Server) {
         let handshakes = Handshakes::default();
         while let Some(incoming) = self.endpoint.accept().await {
             // Not even a refusal leaves the local network.
@@ -580,7 +621,42 @@ impl Node {
         if let Some(pinned) = &self.pinned {
             pinned.abort();
         }
+        #[cfg(feature = "lan-tcp")]
+        if let Some(tcp) = &self.tcp {
+            tokio::join!(tcp.close(), self.endpoint.close());
+            return;
+        }
         self.endpoint.close().await;
+    }
+}
+
+/// How long the usual way has for itself. On a local network it takes a
+/// fraction of this.
+#[cfg(feature = "lan-tcp")]
+const ALONE: Duration = Duration::from_secs(2);
+
+/// The connection of `usual`, or of `other` if that fails or takes long. The
+/// one that comes second ends before it said anything.
+#[cfg(feature = "lan-tcp")]
+async fn either<T>(
+    usual: impl Future<Output = Result<T, Error>>,
+    other: impl Future<Output = Option<T>>,
+) -> Result<T, Error> {
+    tokio::pin!(usual, other);
+    match tokio::time::timeout(ALONE, &mut usual).await {
+        Ok(Ok(made)) => return Ok(made),
+        Ok(Err(error)) => return other.await.ok_or(error),
+        Err(_) => {}
+    }
+    tokio::select! {
+        made = &mut usual => match made {
+            Ok(made) => Ok(made),
+            Err(error) => other.await.ok_or(error),
+        },
+        made = &mut other => match made {
+            Some(made) => Ok(made),
+            None => usual.await,
+        },
     }
 }
 

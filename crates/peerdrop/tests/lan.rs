@@ -13,11 +13,11 @@ use common::{Receiver, SOON, noise, profile};
 use peerdrop::lan_quic::LanQuic;
 use peerdrop::lan_tcp::LanTcp;
 use peerdrop::link::Mode;
-use peerdrop::v2::Session;
+use peerdrop::v2::{self, Session};
 use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
-    ActivePath, Error, Event, Events, Host, Node, SendOptions, SendReport, Source, SourceReader,
-    from_paths,
+    ActivePath, Error, Event, Events, FolderOptions, Host, Node, NodeOptions, SendOptions,
+    SendReport, Source, SourceReader, from_paths,
 };
 use tokio::io::AsyncReadExt;
 
@@ -501,4 +501,58 @@ async fn files_come_from_the_python_peer(binding: Binding) {
     );
     let bytes = std::fs::read(file).unwrap();
     assert!(there.files() == [("photo.bin".to_owned(), bytes)]);
+}
+
+/// A node that also listens for TCP, or not.
+fn with_tcp(lan_tcp: bool) -> NodeOptions {
+    NodeOptions {
+        lan_tcp,
+        ..NodeOptions::default()
+    }
+}
+
+/// UDP reaches nobody here, as the link has the wrong port for it. Then the file
+/// goes over TCP, if both peers turned that on, and else the usual way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_goes_over_tcp_where_udp_does_not_arrive() {
+    let there = Receiver::as_peer(with_tcp(true), true, FolderOptions::default()).await;
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("file");
+    std::fs::write(&file, noise(3_000_000)).unwrap();
+
+    let usual = there.link(Mode::Push, None).await;
+    assert!(!usual.lan_tcp.is_empty());
+    assert_eq!(
+        v2::link::parse(&v2::link::expose(&usual)),
+        Ok(usual.clone())
+    );
+    let short = v2::link::parse(&v2::link::qr(&usual).unwrap()).unwrap();
+    assert!(short.lan_tcp.is_empty(), "no room in a QR code");
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut blocked = usual.clone();
+    blocked.addrs = vec![silent.local_addr().unwrap()];
+
+    for (link, over_iroh) in [(&usual, true), (&blocked, false)] {
+        // A new one each time, as a node remembers where it reached a peer.
+        let here = Node::start(with_tcp(true)).await.unwrap();
+        let session = here.connect_v2(link, SOON, None).await.unwrap();
+        let items = from_paths(std::slice::from_ref(&file)).unwrap().items;
+        let sent = session.send(items, None, SendOptions::default());
+        assert!(sent.await.unwrap().arrived());
+        let offers = there.host.offers.lock().unwrap();
+        let last = offers.last().unwrap();
+        assert_eq!(last.conn.iroh().is_some(), over_iroh);
+        assert_eq!(last.peer, here.id());
+    }
+
+    let within = std::time::Duration::from_secs(4);
+    let without = Node::start(with_tcp(false)).await.unwrap();
+    assert!(without.link(Mode::Push, None).await.lan_tcp.is_empty());
+    let refused = without.connect_v2(&blocked, within, None).await;
+    assert!(matches!(refused, Err(Error::Timeout)));
+    // Another peer at the address is no way out either.
+    blocked.peer = without.id();
+    let here = Node::start(with_tcp(true)).await.unwrap();
+    assert!(here.connect_v2(&blocked, within, None).await.is_err());
+    assert_eq!(there.host.offers.lock().unwrap().len(), 2);
 }

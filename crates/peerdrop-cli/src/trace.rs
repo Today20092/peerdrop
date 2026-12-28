@@ -79,6 +79,7 @@ pub fn network(network: &Network) -> Facts {
             "volunteer_relays",
             network.experimental_volunteer_relays.into(),
         ),
+        ("lan_tcp", network.experimental_lan_tcp.into()),
     ])
 }
 
@@ -222,6 +223,7 @@ impl Trace {
             ("ips", link.addrs.len().into()),
             ("hosts", link.hosts.len().into()),
             ("relays", link.relays.len().into()),
+            ("lan_tcp", link.lan_tcp.len().into()),
         ]);
         for name in ["loopback", "private", "shared", "public"] {
             let count = link.addrs.iter().filter(|addr| kind(addr) == name).count();
