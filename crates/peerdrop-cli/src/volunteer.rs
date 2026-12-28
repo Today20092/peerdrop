@@ -529,10 +529,10 @@ pub fn saw(event: &Event) {
     }
 }
 
-/// End the attempt before waiting for another connection.
-pub fn ended() {
+/// A timeout waiting for a peer says nothing about the relay's speed.
+pub fn ended(arrived: bool) {
     if let Some(chosen) = CHOSEN.get() {
-        chosen.ended(Instant::now());
+        chosen.ended(arrived, Instant::now());
     }
 }
 
@@ -556,9 +556,10 @@ impl Chosen {
         }
     }
 
-    fn ended(&self, at: Instant) {
+    fn ended(&self, arrived: bool, at: Instant) {
         let last = crate::transfer::lock(&self.carrying).take();
-        if let Some(carried) = last
+        if arrived
+            && let Some(carried) = last
             && let Some((bytes, elapsed)) = carried.sample(at)
         {
             let now = crate::home::now_ms() / 1000;
@@ -800,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_last_path_counts_and_retry_waits_do_not() {
+    fn only_the_last_path_of_a_completed_transfer_counts() {
         let dir = tempfile::tempdir().unwrap();
         let url = body("a").url;
         let chosen = Chosen {
@@ -825,14 +826,18 @@ mod tests {
         transmit(0);
         let direct = ActivePath::Direct("127.0.0.1:1".parse().unwrap());
         chosen.saw(&Event::Path(direct), at(2));
-        chosen.ended(at(3));
+        chosen.ended(true, at(3));
         assert!(marks().is_empty());
         transmit(5);
-        chosen.ended(at(7));
+        chosen.ended(true, at(7));
         let first = marks();
         assert_eq!(first[&url].rate, SLOW_BYTES);
-        chosen.saw(&Event::Path(ActivePath::Relay(url)), at(73));
-        chosen.ended(at(74));
+        // Data made good progress and then the peer went silent for a minute.
+        transmit(10);
+        chosen.ended(false, at(71));
+        assert_eq!(marks(), first);
+        // No old progress may be credited to the next attempt.
+        chosen.ended(true, at(74));
         assert_eq!(marks(), first);
     }
 
