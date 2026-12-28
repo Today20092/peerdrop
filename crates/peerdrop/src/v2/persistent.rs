@@ -244,14 +244,15 @@ impl Hub {
     /// A control stream for something this side starts, once fewer than
     /// `max_concurrent_transfers` of them run.
     async fn open(&self) -> Result<Operation<'_>, Error> {
-        let over = || Error::Connection("the session is over".into());
+        let why = |error| super::route::why_closed(&self.conn, &self.ours, error);
+        let over = || why(Error::Connection("the session is over".into()));
         let slot = self.slots.acquire().await.map_err(|_| over())?;
         if self.is_ending() {
             return Err(over());
         }
         super::route::recheck_control(&self.conn, &self.ours, self.negotiated.routes())?;
         self.slot.keep();
-        let mut control = Control::open(&self.conn).await?;
+        let mut control = Control::open(&self.conn).await.map_err(why)?;
         control.greeted(&self.negotiated);
         Ok(Operation {
             control,
