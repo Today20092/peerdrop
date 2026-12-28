@@ -1144,6 +1144,7 @@ async fn run_send(
     let stops = (&Mutex::new(files), &canceller);
     let (tried, late) = bounded(home, &id, stops, trying.timeout, &peer, work).await?;
     peer.close().await;
+    let cancelled = matches!(&tried, Some(Ok(Tried::Sent(r))) if r.cancelled);
     let mut last = match tried {
         Some(Ok(Tried::Sent(report))) if report.arrived() => {
             doubt.clear();
@@ -1174,11 +1175,13 @@ async fn run_send(
     // Whatever went wrong last, these may have arrived before it.
     let names = record.files.iter().filter(|f| doubt.contains(&f.id));
     let names: Vec<_> = names.map(|f| f.path.clone()).collect();
-    let message = "the bytes were sent, but the receiver did not say that it saved them";
-    let mut reply = Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
-        .with("unconfirmed_items", doubt.len())
-        .cut("unconfirmed", names, SAVED);
-    if let Some(reason) = last.reason().filter(|r| *r != "unconfirmed") {
+    let mut reply =
+        unconfirmed()
+            .with("unconfirmed_items", doubt.len())
+            .cut("unconfirmed", names, SAVED);
+    // Keep the cause even when the final attempt itself has an unconfirmed item.
+    let problem = last.reason().filter(|r| *r != "unconfirmed");
+    if let Some(reason) = problem.or(cancelled.then_some("cancelled")) {
         reply = reply.with("last_problem", reason);
     }
     // The receiver can have said how the others ended (v2 §6.5).
@@ -1582,20 +1585,34 @@ pub fn sent_reply(report: SendReport) -> Reply {
             (name(sent), status, why)
         })
         .collect();
-    let unconfirmed = report.items.iter().any(|i| i.end == SendEnd::Unconfirmed);
+    let ends = report.items.iter().map(|i| i.end);
     let reply = if report.arrived() {
         Reply::ok(json!({ "state": "arrived" }))
-    } else if report.cancelled {
-        Reply::fail(Exit::Cancelled, "cancelled", "the transfer was cancelled")
-    } else if unconfirmed {
-        let message = "the bytes were sent, but the receiver did not say that it saved them";
-        Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
+    } else if let Some(reply) = unsure_or_cancelled(report.cancelled, ends) {
+        reply
     } else if let Some(error) = report.error {
         error.into()
     } else {
         Reply::incomplete(&all)
     };
     with_path(reply.with_items(&all), report.path.as_ref())
+}
+
+fn unconfirmed() -> Reply {
+    let message = "the bytes were sent, but the receiver did not say that it saved them";
+    Reply::fail(Exit::Unconfirmed, "unconfirmed", message)
+}
+
+/// A whole item may already be saved, even after a cancel (v2 §6.7).
+fn unsure_or_cancelled(cancelled: bool, mut ends: impl Iterator<Item = SendEnd>) -> Option<Reply> {
+    if ends.any(|end| end == SendEnd::Unconfirmed) {
+        Some(unconfirmed())
+    } else if cancelled {
+        let message = "the transfer was cancelled";
+        Some(Reply::fail(Exit::Cancelled, "cancelled", message))
+    } else {
+        None
+    }
 }
 
 /// Says which way it went at last: straight to an address, or over a relay.
@@ -1973,5 +1990,26 @@ impl Record {
         } else {
             Recovery::Check
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Same outcome as the v2 fixture a_cancel_nobody_answers.
+    #[test]
+    fn an_unconfirmed_item_outranks_a_cancel() {
+        let ends = [SendEnd::Saved, SendEnd::Unconfirmed];
+        for cancelled in [true, false] {
+            let reply = unsure_or_cancelled(cancelled, ends.into_iter()).unwrap();
+            assert_eq!(reply.exit, Exit::Unconfirmed);
+            assert_eq!(reply.reason(), Some("unconfirmed"));
+        }
+        let partial = [SendEnd::Saved, SendEnd::Cancelled];
+        let reply = unsure_or_cancelled(true, partial.into_iter()).unwrap();
+        assert_eq!(reply.exit, Exit::Cancelled);
+        assert_eq!(reply.reason(), Some("cancelled"));
+        assert!(unsure_or_cancelled(false, partial.into_iter()).is_none());
     }
 }

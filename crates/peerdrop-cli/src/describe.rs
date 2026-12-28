@@ -119,7 +119,7 @@ const FACTS: &[Facts] = &[
             ("claims", "asked: what the sender calls itself. Not proven"),
             (
                 "items",
-                "asked and receiving: how many. received and shared: how they ended",
+                "asked and receiving: how many. received and shared: how they ended. A whole file sent without a receipt stays unconfirmed even after a cancel",
             ),
             ("bytes", "asked: how many, if the sender knows"),
             ("names", "asked and receiving: the first names"),
