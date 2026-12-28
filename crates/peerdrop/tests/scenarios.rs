@@ -257,7 +257,11 @@ async fn attempt(scenario: Value, v2: bool) {
     let mut script = Script::new(&scenario, v2).await;
     for (n, step) in scenario["steps"].as_array().unwrap().iter().enumerate() {
         script.at = format!("{} step {n}: {step}", scenario["name"]);
-        script.step(step).await;
+        // At 80 s the last stream races the 60 s data deadline plus
+        // 15 s for the last word and 5 s for the connection to close.
+        let late = scenario["name"] == "a_sender_that_tells_nothing_new_gets_none"
+            && step["stream"]["offset"] == "$offset";
+        script.step(step, late).await;
     }
     // Its task would hold its sockets until the last scenario ends, and Windows
     // has only so many.
@@ -445,7 +449,7 @@ impl Script {
         self.receiver.as_ref().unwrap()
     }
 
-    async fn step(&mut self, step: &Value) {
+    async fn step(&mut self, step: &Value, late: bool) {
         let step = step.as_object().unwrap();
         let on = step.get("on").and_then(Value::as_str).unwrap_or("");
         let (what, with) = step.iter().find(|(key, _)| *key != "on").unwrap();
@@ -587,7 +591,7 @@ impl Script {
                 }
             }
             "finish" => self.wires.get_mut(on).unwrap().send.finish().unwrap(),
-            "stream" => self.stream(on, with).await,
+            "stream" => self.stream(on, with, late).await,
             "receive" => self.receive(on, with).await,
             "send_ranges" => self.send_ranges(on, with).await,
             "files" | "has_file" => {
@@ -966,7 +970,7 @@ impl Script {
     }
 
     /// Sends one data stream (§3.3), as wrong as the step says.
-    async fn stream(&mut self, on: &str, with: &Value) {
+    async fn stream(&mut self, on: &str, with: &Value, late: bool) {
         if with["hex"].is_string() {
             let mut out = self.wires[on].conn.open_uni().await.unwrap();
             // The peer may stop it before its end.
@@ -992,7 +996,16 @@ impl Script {
         header.extend(offset.to_be_bytes());
         header.extend(body_len.to_be_bytes());
         let wire = self.wires.get_mut(on).unwrap();
-        let mut out = wire.conn.open_uni().await.unwrap();
+        let mut out = match wire.conn.open_uni().await {
+            Ok(out) => out,
+            // The next step still requires the exact complete with not_received.
+            Err(iroh::endpoint::ConnectionError::ApplicationClosed(close))
+                if late && close.error_code.into_inner() == 0 =>
+            {
+                return;
+            }
+            Err(error) => panic!("opening a stream at {}: {error:?}", self.at),
+        };
         let end = with["end"].as_str().unwrap_or("finish");
         if with["before_header"] != true {
             let part = with["send"].as_u64().map_or(body.len(), |n| n as usize);
