@@ -20,6 +20,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 - [Compatibility profiles](protocol/conformance/profiles.md) and [the kit transport driver](protocol/conformance/driver.md)
 - [Interoperability dashboard](protocol/compatibility/dashboard.md), [run two peers together](protocol/compatibility/pairs.md) or [search the directory](protocol/compatibility/directory.md)
 - [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
+- [What version 2.0 supports](support.md): systems, browsers and known limits
 - [Packages](bindings/packages.md): which ones work outside this repository
 
 To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SKILL.md). The [Rust library](../crates/peerdrop/README.md) has its own guide.

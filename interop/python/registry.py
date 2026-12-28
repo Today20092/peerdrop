@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[2]
 # What the tests of each program did not show. The reports say what they did.
 LIMITS = {
     "peerdrop-py": "Reference peer. Asks for ranges only up to 4 MiB",
-    "peerdrop-cli": "No role report from Windows or macOS",
+    "peerdrop-cli": "This report is from Windows. No role report from macOS",
     "clean-room-sender": "Failed checks. A trial, not for use",
     "clean-room-receiver": "Failed checks. A trial, not for use",
     "browser-durable": "Needs a relay. Private browser storage, which the browser may delete",

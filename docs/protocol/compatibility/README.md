@@ -28,6 +28,17 @@ uv run --frozen --project interop/python python interop/python/compatibility.py 
 
 This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to evaluate public link, route and fingerprint fixtures. Normal builds omit the test export. A passing route calculation does not establish that the browser can dial directly. It still uses a relay. Inspect each report for unsupported checks and manual requirements before making a support claim.
 
+### Full browser run, 27 December 2026
+
+Every check, with the command above, on Windows with the page built from `0988041` and contract `3da505f2179d`:
+
+| Browser and storage | Passed | Failed | Unsupported | Coverage |
+| --- | ---: | ---: | ---: | --- |
+| Chromium, durable | 654 | 0 | 258 | All 912 checks |
+| Chromium, download | 594 | 0 | 318 | All 912 checks |
+
+Both verdicts are incomplete, for the reasons below. The published browser reports hold the sample, so that a pull request can compare its own with them.
+
 ### Additional Windows runs, 18 December 2026
 
 These runs used the page built from `38b1d57` with contract `f20cc9bb59d5` and a loopback relay. Keep the sampled reports above for comparison with the same cases on the base branch.
