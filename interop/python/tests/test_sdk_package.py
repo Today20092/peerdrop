@@ -5,6 +5,7 @@
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -87,10 +88,15 @@ def test_only_the_peer_and_its_metadata_ship_in_the_wheel(tmp_path):
             assert wheel.read(name) == (ROOT / license).read_bytes()
 
 
-def test_node_consumer_installs_only_compiled_code_types_and_licenses(tmp_path):
+@pytest.fixture(scope="module")
+def node_package(tmp_path_factory):
     if not shutil.which("pnpm") or not (ROOT / "site/node_modules/tsrs").is_dir():
         pytest.skip("install the locked site tools with pnpm")
-    packed = sdk.node_package(tmp_path, "0.0.0")
+    return sdk.node_package(tmp_path_factory.mktemp("consumer"), "0.0.0")
+
+
+def test_node_consumer_installs_only_compiled_code_types_and_licenses(node_package):
+    packed = node_package
     with tarfile.open(packed) as tar:
         assert set(tar.getnames()) == {
             f"package/{name}" for name in ("index.js", "index.d.ts", "LICENSE-MIT", "LICENSE-APACHE", "package.json")
@@ -98,3 +104,26 @@ def test_node_consumer_installs_only_compiled_code_types_and_licenses(tmp_path):
     manifest = json.loads((packed.parent / "node_modules/peerdrop-local/package.json").read_text("utf-8"))
     assert manifest["version"] == "0.0.0" and manifest["private"] is True
     assert not manifest.get("dependencies")
+
+
+@pytest.mark.parametrize("runtime", ["node", "bun"])
+def test_node_consumer_stops_before_opening_the_home_on_rollback(tmp_path, node_package, runtime):
+    earlier = os.getenv("PEERDROP_PREVIOUS_CLI")
+    if not earlier or not shutil.which(runtime):
+        pytest.skip(f"set PEERDROP_PREVIOUS_CLI to 0.1.0 and install {runtime}")
+    description = json.loads(subprocess.check_output([earlier, "describe"], timeout=15))
+    if description["version"] != "0.1.0":
+        pytest.skip("this control needs the 0.1.0 release")
+    assert description["v"] == 1  # Both releases use the same envelope.
+    home = tmp_path / "untouched"
+    env = dict(os.environ, PEERDROP_HOME=str(home), PEERDROP_CLI=str(Path(earlier).resolve()))
+    for operation in ("send", "fetch"):
+        result = subprocess.run(
+            [runtime, "swap.mjs", operation, tmp_path / "absent", tmp_path / "file"],
+            cwd=node_package.parent,
+            env=env,
+            capture_output=True,
+            timeout=20,
+        )
+        assert result.returncode == 1 and result.stderr.startswith(b"failed job-")
+        assert not home.exists()

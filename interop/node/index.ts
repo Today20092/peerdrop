@@ -25,6 +25,38 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
+function run(executable: string, args: string[]): Promise<{ code: unknown; text: string }> {
+  const limits =
+    args[0] === "describe" ? { timeout: 10000, maxBuffer: 1048576 } : { maxBuffer: 65536 }
+  return new Promise((resolve) => {
+    const child = execFile(
+      executable,
+      args,
+      { encoding: "utf8", windowsHide: true, ...limits },
+      (error, text) => resolve({ code: error ? error.code : 0, text })
+    )
+    child.stdin?.end()
+  })
+}
+
+// Both CLI releases use v1 JSON. Only 0.2 rejects a fetch link before offering a send.
+async function supported(executable: string): Promise<boolean> {
+  const { code, text } = await run(executable, ["describe"])
+  if (code !== 0) return false
+  try {
+    const row: unknown = JSON.parse(text)
+    return (
+      isRecord(row) &&
+      row.v === 1 &&
+      row.ok === true &&
+      typeof row.version === "string" &&
+      /^0\.2\.(0|[1-9]\d*)$/.test(row.version)
+    )
+  } catch {
+    return false
+  }
+}
+
 function receipt(text: string, code: unknown, { id, op }: Job): Outcome {
   const row: unknown = JSON.parse(text)
   if (
@@ -82,19 +114,12 @@ export async function transfer(job: Job): Promise<Outcome> {
       args.push("--protocol", "2", "--to", job.link, "--", job.source)
     else args.push("--from", job.link, "--into", job.into)
   }
-  return new Promise((resolve) => {
-    const child = execFile(
-      executable,
-      args,
-      { encoding: "utf8", windowsHide: true, maxBuffer: 65536 },
-      (error, stdout) => {
-        try {
-          resolve(receipt(stdout, error ? error.code : 0, job))
-        } catch {
-          resolve("unconfirmed")
-        }
-      }
-    )
-    child.stdin?.end()
-  })
+  // Check each time. An upgrade or rollback can replace the command at the same path.
+  if (!(await supported(executable))) return "failed"
+  const { code, text } = await run(executable, args)
+  try {
+    return receipt(text, code, job)
+  } catch {
+    return "unconfirmed"
+  }
 }
