@@ -9,6 +9,7 @@ mod windows;
 
 /// A user service manager can request a clean stop without a terminal.
 pub(crate) fn asked_to_stop() -> impl Future<Output = ()> {
+    let interrupt = tokio::signal::ctrl_c();
     // Register SIGTERM before announcing readiness, even before the first poll.
     #[cfg(unix)]
     let term = {
@@ -19,12 +20,12 @@ pub(crate) fn asked_to_stop() -> impl Future<Output = ()> {
         #[cfg(unix)]
         if let Ok(mut term) = term {
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {}
+                _ = interrupt => {}
                 _ = term.recv() => {}
             }
             return;
         }
-        let _ = tokio::signal::ctrl_c().await;
+        let _ = interrupt.await;
     }
 }
 
