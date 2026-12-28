@@ -2437,7 +2437,7 @@ async fn doctor_counts_each_final_path_and_failed_dial_once() {
     let mut expected = serde_json::json!({
         "loopback": 0, "private": 0, "shared": 0, "public": 0, "relay": 0,
         "volunteer_relay": 0, "no_route": 0, "timeout": 0, "relay_to_direct": 0,
-        "direct_percent": 0
+        "connection_lost": 0, "other": 0, "direct_percent": 0
     });
     assert_eq!(counts(), expected);
     let serve = a.serve(&[]);
@@ -2507,8 +2507,8 @@ async fn doctor_counts_each_final_path_and_failed_dial_once() {
     let path = b.path("home/connections.json");
     assert!(owner_only::is_private(&path).unwrap());
     let bytes = std::fs::read(&path).unwrap();
-    assert!(bytes.len() <= 190);
-    serde_json::from_slice::<[u64; 9]>(&bytes).unwrap();
+    assert!(bytes.len() <= 232);
+    serde_json::from_slice::<[u64; 11]>(&bytes).unwrap();
     std::fs::write(path, "damaged").unwrap();
     assert!(counts().is_null());
 }

@@ -264,7 +264,7 @@ const FACTS: &[Facts] = &[
             ("network", "what works on this network"),
             (
                 "connections",
-                "final paths, failed dials, relay-to-direct moves and direct percent, or null if unreadable",
+                "final paths, failed dials, relay-to-direct moves and direct percent among known paths, or null if unreadable",
             ),
             ("transfers", "the newest ones, numbered"),
             ("problems", "reason, message and next of each"),

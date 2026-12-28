@@ -125,7 +125,7 @@ fn way(path: &ActivePath) -> &'static str {
 }
 
 /// File order is permanent. Only these numbers survive an attempt.
-const OUTCOMES: [&str; 9] = [
+const OUTCOMES: [&str; 11] = [
     "loopback",
     "private",
     "shared",
@@ -135,6 +135,8 @@ const OUTCOMES: [&str; 9] = [
     "no_route",
     "timeout",
     "relay_to_direct",
+    "connection_lost",
+    "other",
 ];
 type Counts = [u64; OUTCOMES.len()];
 
@@ -166,9 +168,10 @@ impl Attempt {
     pub fn record(self, home: &Path, error: Option<&Error>) -> io::Result<()> {
         let outcome = match (self.last, error) {
             (Some(way), _) => way,
-            (None, _) if self.connected => return Ok(()),
+            (None, _) if self.connected => "other",
             (None, Some(Error::NoRoute(_))) => "no_route",
             (None, Some(Error::Timeout)) => "timeout",
+            (None, Some(Error::Connection(_))) => "connection_lost",
             _ => return Ok(()),
         };
         let path = home.join("connections.json");
@@ -229,7 +232,14 @@ fn read_counts(mut file: &File) -> io::Result<Counts> {
     }
     let bytes = &mut bytes[..len as usize];
     file.read_exact(bytes)?;
-    Ok(serde_json::from_slice(bytes)?)
+    let saved: Vec<u64> = serde_json::from_slice(bytes)?;
+    // The first preview had nine counters, ending with relay_to_direct.
+    if saved.len() != 9 && saved.len() != OUTCOMES.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut counts = Counts::default();
+    counts[..saved.len()].copy_from_slice(&saved);
+    Ok(counts)
 }
 
 pub fn connections(home: &Path) -> io::Result<Facts> {
@@ -484,7 +494,13 @@ mod tests {
     fn an_early_receipt_or_timeout_after_connecting_is_not_a_failed_dial() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
-        for error in [None, Some(&Error::Timeout)] {
+        owner_only::create_file(&home.join("connections.json"))
+            .unwrap()
+            .write_all(b"[0,0,0,0,0,0,2,0,0]")
+            .unwrap();
+        let lost = Error::Connection("private detail".into());
+        Attempt::default().record(home, Some(&lost)).unwrap();
+        for error in [None, Some(&Error::Timeout), Some(&lost)] {
             let mut attempt = Attempt::default();
             attempt.connected(Some(ActivePath::Direct("127.0.0.1:1".parse().unwrap())));
             attempt.record(home, error).unwrap();
@@ -493,7 +509,11 @@ mod tests {
         unknown.connected(None);
         unknown.record(home, Some(&Error::Timeout)).unwrap();
         let counts = serde_json::to_value(connections(home).unwrap()).unwrap();
-        assert_eq!(counts["loopback"], 2);
+        assert_eq!(counts["connection_lost"], 1);
+        assert_eq!(counts["no_route"], 2);
+        assert_eq!(counts["loopback"], 3);
+        assert_eq!(counts["other"], 1);
+        assert_eq!(counts["direct_percent"], 100);
         assert_eq!(counts["timeout"], 0);
     }
 
@@ -521,7 +541,7 @@ mod tests {
             json!({
                 "loopback": 12, "private": 0, "shared": 0, "public": 0, "relay": 0,
                 "volunteer_relay": 0, "no_route": 12, "timeout": 0,
-                "relay_to_direct": 12, "direct_percent": 100
+                "relay_to_direct": 12, "connection_lost": 0, "other": 0, "direct_percent": 100
             })
         );
     }
