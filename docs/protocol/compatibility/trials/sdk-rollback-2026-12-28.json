@@ -1,11 +1,11 @@
 {
   "date": "2026-12-28",
-  "client_commit": "a300627d63927dc7d146894c91aa52208cf3c82e",
+  "client_commit": "d861a40b06366dee4b39847129924738a6f562bd",
   "sha256": {
     "original_tgz": "031bcc73ea884b1a7a5fd32dab085154f04bb56e6e56cc4d4503e6ee675305ec",
-    "checked_tgz": "2c2b58d48c3e7b8a578a0aea66ccbac3241c736dcb63daa40cfd7fa078592cf8",
+    "checked_tgz": "f011c62bf1245c0c34407ff553669ecfb017933839b95350dc70ad2e30892de1",
     "unchanged_swap_mjs": "2a27ba5bee2e489254a6e3a400d34e19475848767780c0662b2f48df858eb88b",
-    "installed_index_js": "f0464ad693d8d5d91d8b844591d92034329229104e69eff91f20562bfb886226",
+    "installed_index_js": "66d7ffcf280ae8069deab7da32a87f1a9ae0109b8aefc278778dd4487fc927a8",
     "peerdrop_py_0_1_0": "4f07d8908f8f2d8fc9f083ea572ebe709c9329665ed2cf3ea533c4540911c83c",
     "linux_ordered_check_app": "d4f40951ed3042e637fbed47a11fef913456572535c0f93ffd548efe50d6f72a",
     "windows_cli_0_1_0": "ad0142dda62808480b0caf3369ce264efacc0e7108c302880a5ea25f11a82f32",
@@ -67,7 +67,7 @@
       {
         "cli": "0.1.0",
         "op": "check",
-        "outcome": "failed",
+        "outcome": "unsupported",
         "calls": [
           "0.1.0 describe"
         ]

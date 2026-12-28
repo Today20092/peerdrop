@@ -76,8 +76,8 @@ the matching bytes. The example caught the mistake on both 0.1.0 runs.
 
 The [updated client](../../bindings/packages.md#use-the-command-from-nodejs-or-bun)
 checked the program version before each operation. The same private package
-ran on Windows and Linux with Node.js and Bun. On both 0.1.0 runs it refused
-send, fetch and check before creating a home. On 0.2.0 both wrong operations
+ran on Windows and Linux with Node.js and Bun. On both 0.1.0 runs it returned
+`unsupported` for send, fetch and check before creating a home. On 0.2.0 both wrong operations
 were refused locally, the receiver could accept and decline, and send and
 fetch each delivered 65,537 matching bytes over loopback. The
 [record](trials/sdk-rollback-2026-12-28.json) gives the hashes and versions.
@@ -90,7 +90,8 @@ Run the live package example with 0.2.0 separately.
 For an existing delivery on Linux, keep one app process, home and delivery ID.
 Send once using 0.2.0, let the receiver finish, then ignore the reply in the
 app. Point the same executable path at 0.1.0 and call `check`. Only `describe`
-ran and the client returned `failed`. Restore 0.2.0 at that path and check
+ran and the client returned `unsupported`. The earlier result was still
+unknown to the app. Restore 0.2.0 at that path and check
 again. Both runtimes got `arrived`, with one send, one approval and one
 matching file. This simulates an app losing the answer after delivery.
 The earlier native study tests loss on the wire. These two releases do
