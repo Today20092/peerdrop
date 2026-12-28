@@ -1,10 +1,10 @@
 # How many volunteer relays to give the transport
 
-A peer that uses volunteer relays ([§11.8](../protocol/peerdrop-v2.md), [guide](../commands.md#run-a-relay-for-others)) gives iroh a few relays of the list, not all. These measurements chose the numbers. All of them ran on 2026-12-19 on one machine (Linux, i5-4460), with every relay and every peer on loopback, iroh 1.6. They show how iroh behaves with many relays. They do not show a real network: there is no latency, no loss and no relay that is far away.
+A peer that uses [volunteer relays](../protocol/peerdrop-v2.md) gives iroh up to eight from the list. The [command guide](../commands.md#run-a-relay-for-others) explains how to opt in. Both trials here used iroh 1.6 on loopback. Neither measured a real network.
 
 ## Time to a home relay
 
-A new peer starts with N relays and waits until its link names a relay. Five starts for each N, in milliseconds, sorted:
+On 19 December 2026 a new peer on Linux (i5-4460) started with N relays and waited until its link named a relay. Five starts for each N, in milliseconds, sorted:
 
 | Relays given | Time to a home relay (ms) | Relay connections in 5 starts |
 | ---: | --- | ---: |
@@ -13,12 +13,39 @@ A new peer starts with N relays and waits until its link names a relay. Five sta
 | 20 | 3080, 3103, 3136, 3147, 3148 | 5 |
 | 50 | 4730, 4793, 4889, 5671, 5742 | 5 |
 
-- Up to 20 relays cost no time: the 3 seconds are there with one relay too.
+- With one to twenty relays each start took about three seconds.
 - 50 relays add 1.7 to 2.7 seconds.
-- The peer holds one relay connection, whatever N is. The probes of the other relays are HTTPS requests, which this count leaves out. Probe traffic in bytes was not measured.
-- How often the home relay changes while a peer runs was not measured: on loopback every relay is equally near.
+- The connection count left out the HTTPS probes and did not track later changes of home.
 
-So the peer gives at most 8, and probes at most 12 to find them. 8 is well inside the range that costs nothing, and leaves room for relays that stop.
+## Traffic before the first home relay
+
+On 28 December 2026 we repeated the trial at `dcbf6558` on Linux under WSL 2,
+in a network namespace with only loopback up. Each row shows five starts
+in order of elapsed time and the median of each byte count. Every row had
+five relay connections in those starts. A sixth peer stayed up for 60
+one-second samples of its home relay. No sample lacked a home.
+
+| Relays given | Time to a home relay (ms) | Bytes at all relays | Bytes at the other relays | Changes of home |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | 214, 215, 217, 218, 219 | 3,735 | 0 | 0 |
+| 5 | 216, 218, 219, 220, 227 | 10,311 | 6,574 | 0 |
+| 8 | 221, 222, 223, 224, 224 | 15,237 | 11,501 | 1 |
+| 12 | 229, 231, 231, 233, 233 | 21,811 | 18,075 | 1 |
+| 20 | 247, 247, 248, 264, 274 | 34,952 | 31,218 | 0 |
+| 50 | 504, 517, 541, 570, 634 | 216,723 | 210,040 | 1 |
+
+The relay counts TCP payload in both directions, including TLS. We read
+each counter before startup and again when the link first named a relay.
+The other relays saw probes without the home connection. That column
+leaves out probes of the selected relay and all packet headers. A switch
+and return between samples would go unseen.
+
+Giving iroh eight relays took a median 223 ms and 15,237 bytes. With
+twenty it took 248 ms and 34,952 bytes. Keep eight as the limit for now.
+The command's earlier reach checks of up to twelve candidates are separate.
+These figures measure iroh after selection. The machine and network
+configuration differed from the first trial, so the two sets of times
+cannot establish a speedup.
 
 ## How the command picks those 8
 
@@ -52,8 +79,17 @@ Fetching the list has its own bound of 4 seconds, at most once an hour. So the w
 
 ## Run them again
 
+The traffic trial used the release profile with line tables and debug
+assertions for the two PeerDrop packages. Run the test in a fresh network
+namespace with no external route and its loopback interface up. The ignored
+measurement creates the relays and their temporary certificates itself.
+
 ```sh
-cargo test -p peerdrop-cli --bin peerdrop -- --include-ignored --nocapture --test-threads 1 a_peer_moves measure_the_time
+CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo test --locked --offline --release \
+  --config 'profile.release.package.peerdrop-cli.debug-assertions=true' \
+  --config 'profile.release.package.peerdrop.debug-assertions=true' \
+  -p peerdrop-cli --all-features --bin peerdrop -- \
+  --include-ignored --nocapture --test-threads 1 a_peer_moves measure_the_time
 ```
 
 ## Not measured
