@@ -1337,11 +1337,15 @@ mod tests {
     async fn a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time() {
         let place = place("localhost").await;
         let mut world = around(&[&place]);
-        let silent = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Keep the silent names in one range, separate from the working and closed ports.
+        let silent = TcpListener::bind("[::1]:0").await.unwrap();
         let silent_at = silent.local_addr().unwrap();
+        let accepted = Arc::new(AtomicU64::new(0));
+        let count = Arc::clone(&accepted);
         tokio::spawn(async move {
             let mut held = Vec::new();
             while let Ok((stream, _)) = silent.accept().await {
+                count.fetch_add(1, Ordering::Relaxed);
                 held.push(stream);
             }
         });
@@ -1352,7 +1356,7 @@ mod tests {
             .unwrap();
         let mut entries = Vec::new();
         for n in 0..10u8 {
-            let at = if n % 2 == 0 { silent_at } else { closed };
+            let at = if n == 0 { closed } else { silent_at };
             let name = format!("bad{n}.test");
             world.hosts.insert(name.clone(), at);
             let key = SecretKey::from_bytes(&[n + 1; 32]);
@@ -1377,6 +1381,7 @@ mod tests {
         let chosen = store.candidates(now()).await;
         let took = begun.elapsed();
         assert_eq!(chosen, std::slice::from_ref(&relay.running.url));
+        assert_eq!(accepted.load(Ordering::Relaxed), 2);
         let bound = crate::volunteer::PROBE + Duration::from_millis(500);
         assert!(took <= bound, "{took:?}");
         // Nothing of the list answers at all: the same bound, and no relay.
@@ -1384,6 +1389,7 @@ mod tests {
         let begun = std::time::Instant::now();
         assert!(store.candidates(now()).await.is_empty());
         assert!(begun.elapsed() <= bound, "{:?}", begun.elapsed());
+        assert_eq!(accepted.load(Ordering::Relaxed), 4);
     }
 
     #[tokio::test(flavor = "multi_thread")]

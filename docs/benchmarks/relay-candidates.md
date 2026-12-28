@@ -34,7 +34,7 @@ A transfer that needs the relay in those seconds does not go on by itself. It en
 
 ## A list that is mostly dead or hostile
 
-A list of 11 relays: one that works, five whose port is closed, and five that take a connection and never answer. The probe has 3 seconds for all of them together. The test `a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time` keeps the choice under 3.5 seconds, and the one working relay is chosen. With no working relay the choice is empty within the same bound, and the peer starts with the public relays as before.
+The test `a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time` uses one working relay and one closed port on IPv4 loopback. Nine names in a different range point to a silent listener on IPv6 loopback. Exactly two connections reach that listener per round. The probes share a 3 second budget. The test allows 3.5 seconds to choose the working relay, then the same time to return an empty list after it stops.
 
 Fetching the list has its own bound of 4 seconds, at most once an hour. So the worst start costs 7.5 seconds more than a start without volunteer relays, and a start with a fresh list 3.5 seconds at most.
 

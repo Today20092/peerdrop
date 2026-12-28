@@ -350,7 +350,11 @@ The relay also holds at most 1,024 connections at once, and 64 from one address 
 peerdrop send ./report.pdf --to inbox.secret --experimental-volunteer-relays --relay-seed seed.json
 ```
 
-It works with `--route-policy auto` only; every other policy refuses it, and then nothing is fetched. The device fetches the list at most once an hour and keeps it in `relays` of the home. It tries at most 12 relays, at once and for at most 3 seconds, and gives its transport at most 8 that answered: first those that carried a transfer well before, then others by chance, and at most two from one address range. A relay that carried a megabyte or more at less than 128 KiB/s comes last for a day. If no relay answers, the device uses the public relays as before. The reply then has `"volunteer_relay": true` beside `path`.
+Only `--route-policy auto` allows this switch. Every other policy refuses it before fetching anything. The device refreshes the list at most once an hour and keeps it in `relays` in its home folder.
+
+The device checks up to 12 relays in parallel for up to 3 seconds. Up to 4 recent successes get first chance. It tries at most two addresses per network (IPv4 /24 or IPv6 /48), including failed attempts. The fastest checks get priority, with a random order for checks in the same 50 ms interval. The transport gets up to 8 relays. A relay that carried at least 1 MiB below 128 KiB/s comes last for a day.
+
+If no volunteer answers, the device uses the public relays as before. When a volunteer carries the transfer, the reply includes `"volunteer_relay": true` beside `path`.
 
 The program has no seed built in yet, so name one with `--relay-seed FILE`: `{"type":"x-relay-seed","version":1,"made":SECONDS,"relays":["https://relay.example.org/"]}`. The other device needs nothing: it reads the relay from the link. When a relay stops, a running device moves to another of its relays; in a test on one machine that took 50 seconds. A transfer that loses its way in that time ends with `connection_lost` or `no_route`, and `peerdrop retry ID` goes on from what arrived. [Measurements](benchmarks/relay-candidates.md).
 
