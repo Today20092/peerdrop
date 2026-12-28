@@ -1489,7 +1489,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "a measurement"]
     async fn measure_the_time_to_a_home_relay_by_the_number_of_relays() {
-        for count in [1, 5, 20, 50] {
+        for count in [1, 5, 8, 12, 20, 50] {
             let mut relays = Vec::new();
             for _ in 0..count {
                 let place = place("localhost").await;
