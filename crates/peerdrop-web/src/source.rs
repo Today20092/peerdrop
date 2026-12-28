@@ -6,7 +6,7 @@ use std::task::{Context, Poll, ready};
 
 use bytes::Bytes;
 use n0_future::Stream;
-use peerdrop::wire::{Item, ItemKind, MAX_INTEGER};
+use peerdrop::wire::{Item, ItemKind};
 use peerdrop::{Outgoing, Source, SourceReader};
 use send_wrapper::SendWrapper;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -50,7 +50,8 @@ pub fn outgoing(chosen: JsValue) -> Result<Outgoing, JsError> {
         path: Some(path),
         size: Some(file.size() as u64),
         mime,
-        modified_ms: ((0.0..=MAX_INTEGER as f64).contains(&modified) && modified.fract() == 0.0)
+        modified_ms: ((0.0..=peerdrop::wire::MAX_INTEGER as f64).contains(&modified)
+            && modified.fract() == 0.0)
             .then_some(modified as u64),
         ..Item::default()
     };
