@@ -12,12 +12,13 @@ crate-type = ["cdylib"]
 
 [features]
 # Expose pure protocol calculations to the compatibility kit only.
-kit-vectors = []
+kit-vectors = ["dep:data-encoding"]
 
 # Empty on any other target, so that the workspace builds as one.
 [target.'cfg(target_family = "wasm")'.dependencies]
 blake3 = { version = "1", features = ["wasm32_simd"] }
 bytes = "1"
+data-encoding = { version = "2.8", optional = true }
 iroh = { version = "1.6", default-features = false, features = ["tls-ring"] }
 js-sys = "0.3"
 n0-future = "0.3"
