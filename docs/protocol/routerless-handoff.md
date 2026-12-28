@@ -84,11 +84,9 @@ uv run --frozen --project interop/python pytest -q interop/python/tests/test_v2_
 
 ## Constrained links
 
-Read [§3.4](peerdrop-v2.md#34-deadlines) as independent clocks. A real change in an item,
-including moving bytes of the **same** file, restarts the no-change clock. A peer's progress
-report alone cannot keep that clock alive. A 60 s data gap can end a receive earlier.
-A 30-minute transfer can complete if bytes keep moving. Keep the separate hashing, answer,
-cancel and pause deadlines. This is guidance for the existing rule.
+Under [§3.4](peerdrop-v2.md#34-deadlines), a single file can take 30 minutes
+if its bytes keep moving. A 60 s data gap can still end a receive earlier.
+The hashing, answer, cancel and pause deadlines stay separate.
 
 * The [Python clock tests](../../interop/python/tests/test_v2_deadlines.py) drive both sides
   past ten minutes with movement every 59 s. Sender and receiver stop after 600 s and

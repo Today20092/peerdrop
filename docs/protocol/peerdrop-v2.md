@@ -125,6 +125,8 @@ Every wait needs an end. These are separate clocks; one does not reset another.
 | No change in any item, whatever `progress` says | 10 min |
 | `cancel` or `pause` to `complete` | 15 s |
 
+Sending or receiving more bytes of the same file counts as a change. One clock covers all items in the transfer. A `progress` message alone does not restart it.
+
 After the data deadline, a receiver settles the items that wait as `"not_received"` and sends `complete`.
 
 A persistent session has no such limit between operations. Either peer MAY end it when nothing runs, as rule 4 of a persistent session says (§4.2).
