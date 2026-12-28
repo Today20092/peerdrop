@@ -282,6 +282,11 @@ This needs Waft 0.16.0 or later. Waft 0.15.0 reads only links of version 1: add 
 
 `--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.
 
+When `serve` reuses the saved UDP port or you choose one with `--port`,
+it also tries to listen on that port over IPv6. If IPv6 is unavailable
+or that IPv6 port is busy, the IPv4 listener still works. Get a fresh
+link after a restart if the previous address or port no longer works.
+
 With `--route-policy direct_only`, a nonempty `HTTP_PROXY`, `HTTPS_PROXY` or
 `ALL_PROXY` (including lowercase spellings) turns off HTTPS address lookup
 and fallback DNS servers for that peer. The command still uses the addresses
