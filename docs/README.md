@@ -51,7 +51,7 @@ Measurements and trials, each with its date, machine and limits.
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
 - [Offline delivery guarantees](protocol/offline-delivery-baseline.md), [the storage decision](adr/0003-offline-delivery.md), [holder proposal](protocol/extensions/x-peerdrop-hold.md), [existing systems and terminology](research-holding-2026-12-27.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
-- [How a meeting service could limit what it sees and keeps](protocol/extensions/rendezvous-review.md)
+- [Meeting by voice via an HTTPS volunteer ring](protocol/extensions/rendezvous-review.md) and [global volunteer selection, proximity and churn](research-dht-rendezvous-2026-12-27.md)
 - Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)
 - Platforms: [Android](benchmarks/android.md), [browser](benchmarks/browser-direct.md), [`local_only` by system](protocol/local-only-platforms.md) and [its physical trials](protocol/local-only-trials/README.md)
 - [Routerless handoff, consent and slow links](protocol/routerless-handoff.md)

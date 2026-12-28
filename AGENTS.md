@@ -33,6 +33,7 @@ Apply [ADR 0001](docs/adr/0001-public-transfer-api.md) before scoping transfer w
 | Run parallel agents, review and merge a PR, or safely finish an external fork PR | `docs/agents/AUTOPILOT.md` |
 | Triage GitHub issues, external PRs, and labels | `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md` |
 | Look up canonical domain terms and ADR index | `GLOSSARY.md`, `docs/agents/domain.md` |
+| Work on volunteer relays, spoken-code rendezvous, or decentralized discovery | `docs/protocol/extensions/rendezvous-review.md`, `docs/research-dht-rendezvous-2026-12-27.md`, `docs/research-volunteer-relays.md` |
 
 ## The check
 

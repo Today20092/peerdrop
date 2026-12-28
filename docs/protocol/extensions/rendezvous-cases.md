@@ -13,7 +13,9 @@ signaling, on each path and after both hellos.
 
 ## Proposed examples
 
-A and B are owner-listed private services. A2 is a different namespace at A. P is public.
+A and B are optional, owner-listed private services. A2 is a different namespace at A.
+P represents the whole public volunteer directory. Two devices can choose P through
+different starting contacts. An outage of P means no usable copy remains.
 Both lists are known locally. Prefer a shared local option, which contacts no service.
 Otherwise each side has explicitly selected the first entry. Both must select the same
 service and namespace. Remaining entries are available choices for a person, never fallbacks.
@@ -31,6 +33,8 @@ Every row still requires separate authentication, consent and an allowed live pa
 | auto | A | B | online | - | - | no-service | - |
 | auto | A,P | B,P | online | - | - | no-service | - |
 | auto | A,P | A,P | outage | A | private | interrupted | - |
+| auto | P,A | P,A | outage | P | public | interrupted | - |
+| auto | P,A | P,A | collision | P | public | ambiguous | - |
 | auto | B | B | full | B | private | busy | - |
 | auto | P | P | cancelled-in-flight | P | public | cancelled | - |
 | auto | P | P | already-expired | - | - | expired | - |
@@ -53,5 +57,5 @@ Every row still requires separate authentication, consent and an allowed live pa
   under `direct_only`.
 
 [The offline test](../../../interop/python/tests/test_rendezvous_cases.py) reads the table directly.
-See the [bounded service proposal](rendezvous-review.md) for a synthetic transcript,
-operator visibility and remaining review gates.
+It cannot establish availability after a volunteer leaves. See the
+[required test with project services offline](rendezvous-review.md#required-test-with-peerdrops-servers-offline).
