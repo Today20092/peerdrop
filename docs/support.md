@@ -43,5 +43,5 @@ The [web page](../interop/web/README.md) always needs a relay.
 - `local_only` has not been captured on real hardware while a computer changes its network, on Linux and macOS. [Details](protocol/local-only-platforms.md).
 - **`direct_only` can find no way over the internet.** It failed 6 of 6 times between a phone on mobile data and a home network, where the default found a direct way each time. Use it on one network, or where a peer has a public address.
 - The internet was crossed by one phone, once. [What was measured](benchmarks/real-network.md).
-- After a sender is killed, a `retry` in the first 30 seconds waits until the receiver drops the old connection.
+- After a `send` or `fetch` is killed, a `retry` in the first 30 seconds waits until the other side drops the old connection. It then goes on from what arrived.
 - One transfer holds at most 250,000 items, and then needs about 500 MiB of memory.
