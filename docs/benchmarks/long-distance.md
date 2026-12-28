@@ -45,7 +45,19 @@ On 28 December 2026 UTC, a Windows 11 client and an Ubuntu 26.04 server on diffe
 | [SSD](links/6450e8b42e81e8e2.json) | 6.413 s | 4.596 s | 0.706 s | 4.873 s | 3.384 s | 1–6 ms |
 | [Hard disk](links/581e8286a45061cf.json) | 7.758 s | 2.453 s | 0.910 s | 5.321 s | 9.200 s | 2–6 ms |
 
-All ten ended direct under `local_only`. Still missing are a direct link at 80 ms or more, a relayed run and a phone. At these short round trips the sender normally uses four streams. These samples cannot tell us whether eight streams or BBR3 improve a real long-distance transfer. Keep the simulated results separate until there is a comparison on such a link.
+All ten ended direct under `local_only`.
+
+### A private relay on the same LAN
+
+The same two computers ran the workloads again with `private_only`. A separate Linux network namespace gave the receiving service only a loopback interface. An SSH tunnel carried the relay's TLS traffic between the computers. The relay ran on the Linux host with its rate and volume limits off. A fresh `peerdrop doctor` report counted one relay connection and no direct connection or switch to direct for each transfer.
+
+| [Report](links/4e53fd097f7175ea.json) | 400 MiB send | 200 MiB send | 60 MiB send | 24 × 10 MiB send | 200 MiB fetch | Final round trips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Private relay | 112.983 s | 55.548 s | 2.535 s | 69.737 s | 10.075 s | 3–10 ms |
+
+The five transfers saved the exact files. These are single observations under varying load. The tunnel adds work and can hide packet loss from the transport. Neither throughput nor the zero losses reported by the client describe a public relay.
+
+We still need a direct link at 80 ms or more and a phone. At the short round trips measured here the direct sender normally uses four streams. These samples cannot tell us whether eight streams or BBR3 improve a real long-distance transfer. Keep the simulated results separate until there is a comparison on such a link.
 
 ## Measure a real link
 
