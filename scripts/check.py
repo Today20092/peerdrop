@@ -1,8 +1,8 @@
 """The one check command: secrets, formatting, lints, types, tests, site and the live exchange.
 
-    python scripts/check.py            # needs cargo-nextest and uv
-    python scripts/check.py --changed  # fast check of touched areas only
-    python scripts/check.py --real-timeouts --no-live
+    uv run --frozen --project interop/python scripts/check.py
+    uv run --frozen --project interop/python scripts/check.py --changed
+    uv run --frozen --project interop/python scripts/check.py --real-timeouts --no-live
 
 The web page also needs Rust's wasm32-unknown-unknown target, a clang that can build for it, and
 Chromium (`uv run playwright install chromium` in interop/python). Without one of them its steps
@@ -355,7 +355,7 @@ def run_changed(args) -> int:
 
     not_checked = f", but NOT CHECKED: {'; '.join(skipped)}" if skipped else ""
     print(f"{'PASSED' if ok else 'FAILED'} in {time.monotonic() - start:.0f}s ({mode_label}{not_checked})")
-    print("For full verification, run: python scripts/check.py")
+    print("For full verification, run: uv run --frozen --project interop/python scripts/check.py")
     return 0 if ok else 1
 
 

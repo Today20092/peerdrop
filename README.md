@@ -95,7 +95,7 @@ Version 2 is a draft. The command, the Rust library and the Python peer speak it
 Run one command from this folder. It checks formatting and lints, runs every Rust and Python test, and sends files between the two over v2. It needs [uv](https://docs.astral.sh/uv/) and [cargo-nextest](https://nexte.st/). GitHub runs the same command on Linux, Windows and macOS.
 
 ```sh
-python scripts/check.py
+uv run --frozen --project interop/python scripts/check.py
 ```
 
 If you change v1, also run its cross-language test from `interop/python`, with the absolute path to the built command. Allow about 1 GB of temporary space.
