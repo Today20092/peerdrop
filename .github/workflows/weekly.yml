@@ -1,0 +1,75 @@
+# Once a week, what a pull request does not run: the page in Firefox and WebKit too, the pair tests
+# against the last release, and the pair reports (#175, #168). check.yml runs the rest each night.
+name: weekly
+
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: weekly
+  cancel-in-progress: false
+
+jobs:
+  pairs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang llvm
+      - run: uv run --frozen playwright install --with-deps chromium firefox webkit
+        working-directory: interop/python
+      - name: Build the command, the page and its tool
+        run: |
+          cargo build --locked -p peerdrop-cli
+          cargo build --locked -p peerdrop-web --release --target wasm32-unknown-unknown
+          cargo build --locked -p peerdrop-web --example web
+          target/debug/examples/web bundle target/wasm32-unknown-unknown/release/peerdrop_web.wasm target/web
+      - name: Get the last release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/previous" && cd "$RUNNER_TEMP/previous"
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern 'peerdrop-*-x86_64-unknown-linux-gnu.tar.gz*'
+          sha256sum --check ./*.sha256
+          tar -xzf ./*.tar.gz
+          echo "PEERDROP_PREVIOUS_CLI=$(find "$PWD" -type f -name peerdrop)" >> "$GITHUB_ENV"
+      - name: Pair and app tests
+        working-directory: interop/python
+        run: >-
+          PEERDROP_CLI="$GITHUB_WORKSPACE/target/debug/peerdrop" uv run --frozen pytest -q -rs
+          tests/test_app_contract.py tests/test_pair_matrix.py tests/test_sidecar.py tests/test_text_intent.py
+      - name: Browser checks in Chromium, Firefox and WebKit
+        if: ${{ !cancelled() }}
+        working-directory: interop/python
+        run: >-
+          PEERDROP_WEB="$GITHUB_WORKSPACE/target/web" PEERDROP_WEB_TOOL="$GITHUB_WORKSPACE/target/debug/examples/web"
+          uv run --frozen pytest browser -q -rs -n 2
+      - name: Pair reports
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir "$RUNNER_TEMP/reports"
+          run() { uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --rust-revision "$GITHUB_SHA" "$@"; }
+          failed=0
+          run > "$RUNNER_TEMP/reports/six-jobs.json" || failed=1
+          run --clean-room > "$RUNNER_TEMP/reports/clean-room.json" || failed=1
+          run --browser target/web --web-tool target/debug/examples/web > "$RUNNER_TEMP/reports/browser.json" || failed=1
+          exit "$failed"
+      # Fixed words, digests and version numbers only, so it is safe to keep.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pair-reports
+          path: ${{ runner.temp }}/reports/*.json
+          if-no-files-found: ignore
