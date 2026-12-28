@@ -500,7 +500,7 @@ ${usePrompt}
 - [Skill to implement PeerDrop](/docs/implement.md)
 - [Message schema](${repo}/blob/main/docs/protocol/schema/peerdrop-v2.schema.json)
 - [Agent trials](/docs/agent-trials.md): 24 of 27 runs reached the right end on 27 December 2026, and no agent opened a link file. The other three wrote a safe bug report without its cause, which is fixed. One earlier run set up a relay.
-- [Agent build trial](/docs/agent-build-trial.md): a fresh agent built a Python peer from the documents. It passed the checks of that day and fails two rules of today's draft.
+- [Agent build trial](/docs/agent-build-trial.md): a fresh agent built a Python peer from the documents. It passed the checks of that day and failed two rules of draft \`3da505f2179d\`.
 `,
 
   status: `# Status of PeerDrop v2
