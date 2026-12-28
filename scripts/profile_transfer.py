@@ -42,10 +42,13 @@ def cost(stack):
             return "udp"
         if key in ("read", "write") or key.startswith(("syscall", "__syscall")):
             caller = stack[i + 1].lower() if i + 1 < len(stack) else ""
-            owner = COST.search(caller)
             if key not in ("read", "write"):
+                owner = COST.search(caller)
                 return "runtime" if owner and owner.lastgroup == "runtime" else "other"
-            if owner and owner.group() in ("mio::", "waker::"):
+            # Mio signals eventfd through Rust's File::write on Linux.
+            if caller.startswith(("<&std::fs::file ", "<std::fs::file ", "std::fs::file::")) and i + 2 < len(stack):
+                caller = stack[i + 2].lower()
+            if caller.lstrip("<").startswith(("mio::", "waker::")):
                 return "runtime"
         if key in ("read", "readv", "pread", "pread64", "write", "writev", "pwrite", "pwrite64", "fdatasync", "fsync"):
             return "file_io"

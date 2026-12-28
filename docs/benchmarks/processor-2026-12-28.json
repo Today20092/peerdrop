@@ -1,0 +1,94 @@
+{
+  "windows": [
+    {
+      "workload": "large",
+      "files": 1,
+      "elapsed_ms": 9463,
+      "cpu_ms": {
+        "receiver": {
+          "kernel": 11703,
+          "user": 4343
+        },
+        "sender": {
+          "kernel": 7734,
+          "user": 3484
+        }
+      }
+    },
+    {
+      "workload": "folder",
+      "files": 1000,
+      "elapsed_ms": 45966,
+      "cpu_ms": {
+        "receiver": {
+          "kernel": 55796,
+          "user": 19515
+        },
+        "sender": {
+          "kernel": 27000,
+          "user": 13218
+        }
+      }
+    }
+  ],
+  "wsl2": [
+    {
+      "workload": "large",
+      "files": 1,
+      "elapsed_ms": 10967,
+      "cpu_ms": {
+        "sender": {
+          "udp": 774,
+          "runtime": 599,
+          "quic": 360,
+          "other": 309,
+          "clock": 139,
+          "packet_cipher": 119,
+          "file_io": 82,
+          "hash": 53,
+          "copy_alloc": 8
+        },
+        "receiver": {
+          "runtime": 1112,
+          "quic": 415,
+          "file_io": 386,
+          "other": 380,
+          "udp": 342,
+          "clock": 243,
+          "packet_cipher": 122,
+          "hash": 93,
+          "copy_alloc": 18
+        }
+      }
+    },
+    {
+      "workload": "folder",
+      "files": 1000,
+      "elapsed_ms": 50162,
+      "cpu_ms": {
+        "sender": {
+          "udp": 2260,
+          "runtime": 1888,
+          "quic": 1341,
+          "other": 802,
+          "file_io": 631,
+          "clock": 518,
+          "packet_cipher": 394,
+          "hash": 208,
+          "copy_alloc": 52
+        },
+        "receiver": {
+          "runtime": 7264,
+          "file_io": 1882,
+          "other": 1781,
+          "quic": 1300,
+          "udp": 1142,
+          "clock": 712,
+          "packet_cipher": 342,
+          "hash": 263,
+          "copy_alloc": 74
+        }
+      }
+    }
+  ]
+}
