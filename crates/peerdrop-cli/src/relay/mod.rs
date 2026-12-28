@@ -966,6 +966,27 @@ mod tests {
         }
     }
 
+    // Keep discovery on loopback in tests until UDP shares Front's limits.
+    #[tokio::test]
+    async fn quic_discovery_binds_with_relay_tls_on_loopback() {
+        use iroh_relay::server::{QuicConfig, Server, ServerConfig};
+
+        let Tls::Files(tls) = place("localhost").await.tls else {
+            panic!("expected the relay's file certificate");
+        };
+        let mut quic = QuicConfig::new((Ipv4Addr::LOCALHOST, 0));
+        quic.server_config = Some(tls.config().as_ref().clone());
+        let mut config = ServerConfig::default();
+        config.quic = Some(quic);
+        let server = Server::spawn(config).await.unwrap();
+        let addr = server.quic_addr().unwrap();
+        assert_eq!(addr.ip(), Ipv4Addr::LOCALHOST);
+        assert_ne!(addr.port(), 0);
+        assert_eq!(server.http_addr(), None);
+        assert_eq!(server.https_addr(), None);
+        server.shutdown().await.unwrap();
+    }
+
     /// A world in which these places are where they are, and trusted.
     fn around(places: &[&Place]) -> World {
         let host = |place: &&Place| (place.name.clone(), place.listener.local_addr().unwrap());
