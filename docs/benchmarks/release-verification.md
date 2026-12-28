@@ -14,7 +14,7 @@ against that digest. The runs below use different revisions.
 | --- | --- |
 | Native peers and Chromium | On draft `3da505f2179d`, the command and Python each passed 921 automated checks on Windows. Chromium passed 654 with durable storage and 594 with downloads. No check failed. [Unsupported and manual checks](../protocol/compatibility/README.md#full-browser-run-27-december-2026) limit both browser claims. |
 | Archived build trial | Keep the [original client](../protocol/agent-build-trial.md) unchanged. Its three accepted failures cover malformed progress in both roles and `no_answer` on send. The [corrected copy](../protocol/compatibility/README.md#progress-in-the-archived-client) passed separately. |
-| Programs working together | [Windows and Linux release pairs](../protocol/compatibility/pairs.md#published-windows-and-linux-commands-28-december-2026) cover 0.1.0 and 0.2.0. The local relay refusal between the command and browser counts as unsupported. [The native library](../protocol/compatibility/pairs.md#native-rust-library-and-browser) transferred files both ways with Chromium, Firefox and WebKit on Linux. [Upgrade and rollback](../protocol/compatibility/local-programs.md#switch-between-two-published-commands) used two released programs. |
+| Programs working together | [Windows and Linux release pairs](../protocol/compatibility/pairs.md#published-windows-and-linux-commands-28-december-2026) cover 0.1.0 and 0.2.0. The local relay refusal between the command and browser counts as unsupported. [The native library](../protocol/compatibility/pairs.md#native-rust-library-and-browser) transferred files both ways with Chromium, Firefox and WebKit on Linux and Windows. [Upgrade and rollback](../protocol/compatibility/local-programs.md#switch-between-two-published-commands) used two released programs. |
 | Recovery and scale | See the [recovery trials](recovery.md), [25,000 and 250,000 entries](paging.md) and [real and simulated networks](real-network.md). The older [Windows follow-up](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7821995152) covers v1 and receiver cleanup. |
 | Routes and platforms | [Hosted checks at `abbf1ce`](https://github.com/Today20092/peerdrop/actions/runs/50230123861) covered Windows, Linux and macOS. [Linux captures and network changes at `d8e84d6e`](https://github.com/Today20092/peerdrop/actions/runs/52245462305) passed. The [agent's hand checks](../protocol/compatibility/hand-checks.md) cover `231cf5bd`. No person repeated them. |
 | Agents | The [seven jobs and their variants](../protocol/agent-trials.md) ran on Windows at `d55d18c`. They predate later changes to the command and its skill. |
@@ -26,6 +26,13 @@ and Waft comparisons to [#277](https://github.com/Today20092/peerdrop/issues/277
 They do not hold up 2.0.
 
 ## Windows WebKit receipts, 28 December 2026
+
+On Windows the local checkout `538682b1` combined #283 at `2578c78f`,
+#285 at `7f037b00`, #302 at `cf461016` and #304 at `47455bad`, with the
+compatibility dashboard regenerated. It passed the bundle check and one native round trip in
+each of Chromium headless shell 161.0.8219.4, Firefox 162.0.1 and
+WebKit 27.2 with Playwright 1.66.1. All three used the same revision
+of the page, WebAssembly, native helper and tests.
 
 While checking [#89](https://github.com/Today20092/peerdrop/issues/89), the
 browser-to-Rust leg of the [native exchange](../protocol/compatibility/pairs.md#native-rust-library-and-browser)
@@ -45,7 +52,9 @@ round trip keeps its 120-second limit.
 The revised check passed another 16 of 16 runs, including four waits of
 over 20 seconds after `all_sent`. The longest was 39.212 seconds. In 16
 separate WebKit-to-Chromium round trips the longest wait for WebKit's
-receipt was 1.814 seconds.
+receipt was 1.814 seconds. These timing runs used the page from
+`47455bad` with the native helper from the combined checkout. They
+measure the wait separately from the single-revision check above.
 
 ## Windows and Linux on a real network, 27 December 2026
 
