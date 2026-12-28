@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Respect smaller limits on the number of files",
+      "detail": "When two programs agree to send a file list in pages, a sender must now respect the receiver’s total item limit even if the list fits on one page."
+    }
+  ]
+}
