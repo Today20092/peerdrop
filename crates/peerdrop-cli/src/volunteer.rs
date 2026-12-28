@@ -529,10 +529,10 @@ pub fn saw(event: &Event) {
     }
 }
 
-/// A timeout waiting for a peer says nothing about the relay's speed.
-pub fn ended(arrived: bool) {
+/// A timeout or our own rate limit says nothing about the relay's speed.
+pub fn ended(measurable: bool) {
     if let Some(chosen) = CHOSEN.get() {
-        chosen.ended(arrived, Instant::now());
+        chosen.ended(measurable, Instant::now());
     }
 }
 
@@ -556,9 +556,9 @@ impl Chosen {
         }
     }
 
-    fn ended(&self, arrived: bool, at: Instant) {
+    fn ended(&self, measurable: bool, at: Instant) {
         let last = crate::transfer::lock(&self.carrying).take();
-        if arrived
+        if measurable
             && let Some(carried) = last
             && let Some((bytes, elapsed)) = carried.sample(at)
         {

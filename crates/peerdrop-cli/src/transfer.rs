@@ -1138,7 +1138,8 @@ async fn run_send(
             .await;
             crate::volunteer::ended(matches!(
                 &result,
-                Ok(Tried::Sent(report)) if report.error.is_none() && report.arrived()
+                Ok(Tried::Sent(report))
+                    if trying.max_rate.is_none() && report.error.is_none() && report.arrived()
             ));
             Ok(result)
         })

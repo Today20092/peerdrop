@@ -28,7 +28,9 @@ At most two probes can connect to one IPv4 /24 or IPv6 /48. The client allows up
 
 If no relay answers, the device may be offline, so the scores stay unchanged. Otherwise a failed check or timeout adds 8 penalty points, capped at 255. Each full hour since the last check halves the penalty, as does each successful check, rounding down. The one-second DNS cutoff, a local refusal such as the network cap and an entry with an invalid signature, lifetime, address or key carry no penalty. The command has no event that attributes a failed transfer to a relay.
 
-The command keeps owner-only notes for up to 512 relay URLs, with no peer or file identifiers. It times a volunteer from acceptance until delivery. A sender can queue its last byte well before delivery. When the path changes, the command discards the old sample and starts at the first report on the new path. Only the last path of a successful attempt counts. A peer that goes silent can make a fast relay look slow, so a failed, cancelled or partial attempt leaves the rate unchanged. Samples below 1 MiB are ignored. Compression, rate limits and either device can affect this speed.
+The command keeps owner-only notes for up to 512 relay URLs, with no peer or file identifiers. It times a volunteer from acceptance until delivery. A sender can queue its last byte well before delivery. When the path changes, the command discards the old sample and starts at the first report on the new path. Only the last path of a successful attempt counts.
+
+A failed, cancelled or partial attempt leaves the rate unchanged. The command ignores samples below 1 MiB. A sender using `--max-rate` also skips the measurement. Compression, a limit on the other device and either device's disk can still affect the result.
 
 - Below 128 KiB/s, the relay stays off the shortlist for a day while any unmarked relay answers. A later qualifying sample at or above the threshold clears this restriction.
 - Otherwise, the command uses a Peak EWMA of bytes per second. A lower rate takes effect at once. A higher rate moves the estimate halfway to the new sample. After a day without a sample, the rate is unknown.
