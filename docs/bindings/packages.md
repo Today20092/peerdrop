@@ -41,11 +41,19 @@ It checks that both examples reject the wrong kind of link, accepts a generated 
 declines a second send and lets the Rust program fetch the saved file. It compares
 the bytes at both destinations. Only the test directory receives files.
 
-Look for `ok: true`, `send: saved`, `refused: true` and `fetch: saved` in the
-JSON result. With `--out`, compare the two SHA-256 values in `report.json`
-with the archives before reusing them. This tests a fresh install, without
-claiming compatibility with an earlier release. Keep the previous pair of
-archives and its dependency lock together for rollback. No registry name is
+On the third send, the Python receiver calls `Peer.cancel()` while answering
+yes. This makes it accept the offer and then cancel the transfer. Stopping
+before consent would count as a decline (§6.7, rule 7). The sender must print
+`cancelled` and return a failure status. The receiver must report a saved
+item and a cancelled item. The first file must be unchanged and alone in
+the inbox. This covers cancellation by the receiver at the start of a transfer.
+Sender and mid-file cancellation remain untested here.
+
+Look for `ok: true`, `send: saved`, `refused: true`, `fetch: saved` and
+`cancelled: true` in the JSON result. With `--out`, compare the two SHA-256
+values in `report.json` with the archives before reusing them. This tests a
+fresh install, without claiming compatibility with an earlier release. Keep the
+previous archives and their dependency lock together for rollback. No registry name is
 reserved. Python uses the native iroh wheel in process, so a pure Python wheel
 alone cannot establish support for another OS or CPU.
 
@@ -69,6 +77,8 @@ and licenses, installs the tarball offline into a new project, compares the inst
 files and runs the [example](../../interop/node/swap.mjs) with both runtimes. Each
 saved result needs a second process to confirm the same ID. Tested on Windows x64
 with Node 26.15.1 and Bun 1.5.0. These are measured versions, not minimums.
+The Node and Bun examples report the receiver's cancellation with exit code 7.
+The JavaScript client has no operation for stopping a running transfer.
 
 In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.2.0.tgz`.
 Supply absolute paths to a trusted executable, a private home, your file and an

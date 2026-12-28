@@ -39,10 +39,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let soon = Duration::from_secs(20);
     let session = node.connect_v2(&link, soon, Some(&me)).await?;
     let token = link.token.as_ref();
-    let arrived = if command == "send" {
+    let (arrived, cancelled, error) = if command == "send" {
         let items = v2::from_paths(&[path])?.items;
         let report = session.send(items, token, SendOptions::default()).await?;
-        report.arrived()
+        (report.arrived(), report.cancelled, report.error)
     } else {
         // Keep this folder to carry a fetch on after a restart.
         let state = Arc::new(State::new(Files::open(path.join(".state"))?));
@@ -52,9 +52,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let to = Box::new(folder.delivery(&offer.peer, &offer.delivery_id));
             Box::pin(async move { Ok((offer.items, to as _)) })
         });
-        fetching.await?.arrived()
+        let report = fetching.await?;
+        (report.arrived(), report.cancelled, report.error)
     };
     node.close().await;
+    if !arrived && error.is_some() {
+        return Err("the transfer ended without a final result".into());
+    }
+    if cancelled && !arrived {
+        println!("cancelled");
+        return Err("the transfer was cancelled".into());
+    }
     println!("arrived: {arrived}");
     if arrived {
         Ok(())
