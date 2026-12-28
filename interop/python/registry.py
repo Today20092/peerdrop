@@ -85,13 +85,13 @@ LIBRARIES: dict[str, dict] = {
 }
 # Each: its limit, and the stable capability that it cannot do without.
 EXPERIMENTS = {
-    "x-short-code": ("outside review pending", None),
-    "x-pake-pair": ("outside review pending", None),
+    "x-short-code": ("security review pending", None),
+    "x-pake-pair": ("security review pending", None),
     "x-exec-mode": ("Unix only", None),
     "x-symlink": ("Unix only", None),
     "x-preview": ("pictures up to 40 KiB", "fetch"),
     "x-compress-zstd": ("requires zstd", None),
-    "x-relay-list": ("outside review pending", None),
+    "x-relay-list": ("security review pending", None),
     "x-small-batch": ("field measurements pending", None),
     "x-text-intent": ("a hint for apps, no switch in the command", None),
     "x-content-reuse": ("draft", "bao_ranges"),

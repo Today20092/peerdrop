@@ -11,7 +11,7 @@ PeerDrop was extracted from Waft under [Waft ADR 0019](https://github.com/Today2
 | [docs/protocol/peerdrop-v1.md](../protocol/peerdrop-v1.md) | Frozen `/peerdrop/1` wire contract, explicit non-goals (not folder sync or store-and-forward), and iroh transport binding |
 | [docs/protocol/peerdrop-v2.md](../protocol/peerdrop-v2.md) | `/peerdrop/2` standalone wire architecture, 4-level fail-closed route policy, `PDD2` streaming and Bao ranges, token proofs, and `x-` experiments |
 | [docs/versioning.md](../versioning.md) | Separate versioning tracks for protocol, Rust crate (`#[non_exhaustive]`), CLI JSON interface, and conformance kit reports |
-| [docs/extensions.md](../extensions.md) | `x-` experiment lifecycle, promotion bar (measurements, independent second peer, bad-input vectors, outside review for crypto/access) |
+| [docs/extensions.md](../extensions.md) | `x-` experiment lifecycle, promotion bar (measurements, independent second peer, bad-input vectors, security review by AI models for crypto/access) |
 | [docs/roadmap.md](../roadmap.md) | v2.0 release gates vs `Post-v2` experiments, plus closed/merged ticket decisions (`#33` into `#47`, `#39` into `#38`, browser WebRTC deferred) |
 | [docs/research.md](../research.md) | Design rationale comparing iroh, Bao verified streaming, sparse recovery, tus, Reticulum, LocalSend, croc, and WebRTC |
 

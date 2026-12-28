@@ -191,13 +191,13 @@ That list also covers message types and fields.
 | [token](../peerdrop-v2.md#43-capabilities) | stable | Required by full |
 | [fetch](../peerdrop-v2.md#43-capabilities) | stable | Required by full |
 | [delivery](../peerdrop-v2.md#43-capabilities) | stable | Required by full |
-| [x-short-code](../../extensions.md#where-the-experiments-are-now) | experimental | outside review pending |
-| [x-pake-pair](../../extensions.md#where-the-experiments-are-now) | experimental | outside review pending |
+| [x-short-code](../../extensions.md#where-the-experiments-are-now) | experimental | security review pending |
+| [x-pake-pair](../../extensions.md#where-the-experiments-are-now) | experimental | security review pending |
 | [x-exec-mode](../../extensions.md#where-the-experiments-are-now) | experimental | Unix only |
 | [x-symlink](../../extensions.md#where-the-experiments-are-now) | experimental | Unix only |
 | [x-preview](../../extensions.md#where-the-experiments-are-now) | experimental | pictures up to 40 KiB, needs fetch |
 | [x-compress-zstd](../../extensions.md#where-the-experiments-are-now) | experimental | requires zstd |
-| [x-relay-list](../../extensions.md#where-the-experiments-are-now) | experimental | outside review pending |
+| [x-relay-list](../../extensions.md#where-the-experiments-are-now) | experimental | security review pending |
 | [x-small-batch](../../extensions.md#where-the-experiments-are-now) | experimental | field measurements pending |
 | [x-text-intent](../../extensions.md#where-the-experiments-are-now) | experimental | a hint for apps, no switch in the command |
 | [x-content-reuse](../../extensions.md#where-the-experiments-are-now) | experimental | draft, needs bao_ranges |
