@@ -212,10 +212,10 @@ ${quickStart}
 
 ## What has been tested
 
-The verification kit checks each peer against the same rules over loopback, offline. Kit 1.1.0 against rules 2.0-draft.1, Windows 11, 27 December 2026. [Compatibility reports](${conformance.source.href})
+The verification kit checks each peer against the same rules over loopback, offline. ${conformance.run} [Compatibility reports](${conformance.source.href})
 
-- Rust: ${conformance.rust.passed} checks pass, ${conformance.rust.failed} fail.
-- Python, written without reading the Rust code: ${conformance.python.passed} checks pass, ${conformance.python.failed} fail.
+- Rust: ${conformance.rust.passed} checks passed, ${conformance.rust.failed} failed.
+- Python, written without reading the Rust code: ${conformance.python.passed} checks passed, ${conformance.python.failed} failed.
 - Web page: no check failed in Chromium, but some need a person. Firefox sampled, Safari not supported.
 - Waft: speaks version 2 since 0.16.0, on the Rust library, and still answers version 1. The kit has not checked the app itself.
 
@@ -409,7 +409,7 @@ ${extensions.map((e) => `- **${e.name}**${e.code ? ` (\`${e.code}\`)` : ""}, ${s
 
   performance: `# Performance
 
-Every number comes from a benchmark in the repository. Most were taken on one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over loopback. Others come from an older Linux PC, a phone, two computers on a LAN and hosted runners, so compare only rows from the same machine. They come from different days and builds, so an old figure does not show today's speed. Only single runs have crossed the internet, which #34 still tracks.
+Every number comes from a benchmark in the repository. Most were taken on one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over loopback. Others come from an older Linux PC, a phone, two computers on a LAN and hosted runners, so compare only rows from the same machine. They come from different days and builds, so an old figure does not show today's speed. Only single runs have crossed the internet. Follow the [long-distance trials in #293](https://github.com/Today20092/peerdrop/issues/293) for repeat runs.
 
 ## Throughput
 

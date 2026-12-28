@@ -14,7 +14,7 @@ const peers = [
   {
     name: "Rust",
     role: "Library and command",
-    result: `${conformance.rust.passed} checks pass, ${conformance.rust.failed} fail`,
+    result: `${conformance.rust.passed} checks passed, ${conformance.rust.failed} failed`,
     note: "The reference engine behind the peerdrop command. All seven capabilities.",
     verdict: "pass" as const,
     href: "/docs/rust",
@@ -22,7 +22,7 @@ const peers = [
   {
     name: "Python",
     role: "Full peer, from the spec alone",
-    result: `${conformance.python.passed} checks pass, ${conformance.python.failed} fail`,
+    result: `${conformance.python.passed} checks passed, ${conformance.python.failed} failed`,
     note: "Written without reading the Rust code. All seven capabilities.",
     verdict: "pass" as const,
     href: "/docs/compatibility",
@@ -78,8 +78,7 @@ const peers = [
     })}
   </ul>
   <p class="text-sm leading-6 text-muted-foreground">
-    Rust and Python: kit 1.1.0 against rules 2.0-draft.1, Windows 11, 27
-    December 2026.{" "}
+    {conformance.run}{" "}
     <a href={conformance.source.href} class="text-link">
       Compatibility reports ↗
     </a>

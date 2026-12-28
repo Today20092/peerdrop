@@ -28,7 +28,7 @@ The [web page](../interop/web/README.md) always needs a relay.
 
 | Peer | State |
 | --- | --- |
-| Python peer | A second opinion on the protocol. It passes every check, but has no stable interface |
+| Python peer | A second opinion on the protocol with no stable interface. It passed all 921 automated checks in the [report for draft `3da505f2179d`](protocol/compatibility/peerdrop-py.json) |
 | The client that an agent built from the documents | A trial, not for use. It fails two rules of the current contract |
 | Programs that speak version 1 | Go on working. Version 1 is frozen |
 

@@ -205,7 +205,7 @@ export const extensions: Capability[] = [
     code: "lan-quic, lan-tcp",
     state: "experiment",
     summary:
-      "Two devices on one network connect with plain QUIC, or with TLS over TCP. Both are built in Python, and in the Rust library behind Cargo features. Off by default, and nobody outside the project has reviewed the identity check.",
+      "Two devices on one network connect with plain QUIC or TLS over TCP. Python and the Rust library offer both. The command can try TCP with --experimental-lan-tcp. Both stay off by default. Nobody outside the project has reviewed the identity check.",
     more: { label: "The design", href: "/docs/lan-bindings" },
   },
   {

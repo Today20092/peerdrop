@@ -1,8 +1,8 @@
 /**
  * Where v2 stands, one line for each ticket on the map. From docs/roadmap.md and the GitHub issue states on
- * 27 December 2026. Update with the roadmap.
+ * 28 December 2026. Update with the roadmap.
  */
-export const asOf = "27 December 2026"
+export const asOf = "28 December 2026"
 
 export type Group = {
   name: string
@@ -97,6 +97,7 @@ export const groups: Group[] = [
     name: "Performance",
     issue: 5,
     done: [
+      "Measurements on a home network, a phone and a relay",
       "Shared disk syncs for small files, and batching (off by default)",
       "Scheduling and rate limits",
       "Compression (off by default)",
@@ -106,9 +107,9 @@ export const groups: Group[] = [
     ],
     open: [
       {
-        title: "Real-network measurements",
-        issue: 34,
-        note: "Two computers at home, a relay and simulated slow networks are measured. Only single runs have crossed the internet.",
+        title: "Repeat measurements over longer distances",
+        issue: 293,
+        note: "Only single runs have crossed the internet. Repeat them over real long-distance connections and compare them with the simulations.",
         blocks: false,
       },
     ],
