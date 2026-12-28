@@ -2796,6 +2796,20 @@ fn a_wrong_command_line_says_in_fields_what_is_wrong() {
     let (code, reply) = a.run(&["token", "revoke", "../key"]);
     assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
     assert_eq!(reply["argument"][0], "<ID>");
+    for (args, next) in [
+        (
+            &["serve", "--inbox", "install", "--bogus"][..],
+            "peerdrop describe serve",
+        ),
+        (
+            &["serve", "install", "--bogus"][..],
+            "peerdrop describe serve install",
+        ),
+    ] {
+        let (code, reply) = a.run(args);
+        assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+        assert_eq!(reply["next"][0], next);
+    }
     // A near miss of a file and of a transfer.
     std::fs::write(a.path("inbox.secret"), "x").unwrap();
     let (code, reply) = a.run(&["send", "x", "--to", "inbox.secrt"]);

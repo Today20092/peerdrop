@@ -286,16 +286,14 @@ async fn command() -> ExitCode {
 /// A wrong command line, with what is wrong in fields of their own.
 fn usage(error: &clap::Error, message: String, clean: impl Fn(&str) -> String) -> Reply {
     use clap::error::{ContextKind, ContextValue};
-    // The command as far as it was right.
-    let mut command = Cli::command();
+    // A value such as `--inbox install` is not a subcommand.
     let mut about = "peerdrop describe".to_owned();
-    for arg in std::env::args().skip(1) {
-        if let Some(found) = command.find_subcommand(&arg).cloned() {
-            about = format!("{about} {arg}");
-            command = found;
-        }
-        if !command.has_subcommands() {
-            break;
+    if let Ok(parsed) = Cli::command().ignore_errors(true).try_get_matches() {
+        let mut args = &parsed;
+        while let Some((name, child)) = args.subcommand() {
+            about.push(' ');
+            about.push_str(name);
+            args = child;
         }
     }
     let mut reply = Reply::fail(Exit::Usage, "usage", message);
