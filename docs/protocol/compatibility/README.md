@@ -26,7 +26,9 @@ For a release candidate, run the full Chromium matrix from a clean checkout. Cho
 uv run --frozen --project interop/python python interop/python/compatibility.py --out ../candidate-reports --browser-full
 ```
 
-This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to evaluate public link, route and fingerprint fixtures. Normal builds omit the test export. A passing route calculation does not establish that the browser can dial directly. It still uses a relay. Inspect each report for unsupported checks and manual requirements before making a support claim.
+This runs the native checks and both browser storage modes. It builds a separate page under `target/web-kit` with the `kit-vectors` feature. The browser loads that WebAssembly module to check public fixtures for links, address hints, fingerprints, routes, labels, manifest digests, token IDs and operation proofs. Normal builds omit the test export.
+
+These checks run before a peer opens. The page still needs a relay to connect. An answer for a token fixture says nothing about issuing or revoking a token. Inspect each report for unsupported checks and manual requirements before making a support claim.
 
 ### Full browser run, 27 December 2026
 

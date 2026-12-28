@@ -172,10 +172,19 @@ class Adapter:
         raise Unsupported("the page forgets a delivery only with time")
 
     async def vector(self, kind, input):
-        if not self.vectors or kind not in {"link", "link_hints", "fingerprint", "route"}:
+        if not self.vectors or kind not in {
+            "link",
+            "link_hints",
+            "fingerprint",
+            "route",
+            "labels",
+            "snapshot",
+            "token",
+            "proof",
+        }:
             raise Unsupported(f"the page does not show how it computes a `{kind}`")
         # Vectors run before open(). Load the instrumented module without starting
-        # a peer, so a pure link or route check never contacts a relay.
+        # a peer, so checking a public fixture never contacts a relay.
         with serve_site(self.site) as server:
             try:
                 async with async_playwright() as playwright:
