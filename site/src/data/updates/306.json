@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Recheck the network before reusing a connection",
+      "detail": "If a connection moves to a network either peer forbids, the next operation stops with no_route. When both peers still allow receipt checks, you can check a delivery without sending the file again.",
+      "href": "/docs/commands/"
+    }
+  ]
+}
