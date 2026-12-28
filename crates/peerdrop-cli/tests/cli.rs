@@ -105,7 +105,7 @@ fn declared(args: &[&str], reply: &Value) {
 
 fn ended(output: &std::process::Output) -> (i32, Value) {
     let out = String::from_utf8(output.stdout.clone()).unwrap();
-    assert_eq!(out.lines().count(), 1, "one line: {out}");
+    assert_eq!(out.lines().count(), 1, "one line from {}", output.status);
     let value: Value = serde_json::from_str(&out).unwrap();
     let code = output.status.code().unwrap();
     assert_eq!(value["v"], 1);
@@ -188,7 +188,6 @@ fn names(folder: &Path) -> Vec<String> {
     names
 }
 
-/// Whether a file of at least `len` bytes is somewhere in `folder`.
 /// The length of the longest file in `folder`, or in a folder in it.
 fn biggest(folder: &Path) -> u64 {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
@@ -199,12 +198,34 @@ fn biggest(folder: &Path) -> u64 {
     lens.max().unwrap_or(0)
 }
 
+/// Whether a file of at least `len` bytes is somewhere in `folder`.
 fn holds(folder: &Path, len: u64) -> bool {
     let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
     entries.map(|e| e.path()).any(|path| {
         let found = std::fs::metadata(&path);
         found.is_ok_and(|m| m.is_file() && m.len() >= len) || holds(&path, len)
     })
+}
+
+/// Return the running transfer once the small file is saved and another is under way.
+fn wait_for_part(mut running: Child, small: &Path, partial: &Path, at_least: u64) -> Child {
+    let begun = std::time::Instant::now();
+    while !small.exists() || !holds(partial, at_least) {
+        if let Some(status) = running.try_wait().unwrap() {
+            panic!("transfer ended before it could be stopped: {status}");
+        }
+        if begun.elapsed() >= SOON {
+            let _ = running.kill();
+            let _ = running.wait();
+            panic!(
+                "transfer timed out: small saved {}, largest partial {} bytes, wanted {at_least}",
+                small.exists(),
+                biggest(partial)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    running
 }
 
 #[test]
@@ -289,26 +310,8 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     let partial = b.path("got/.peerdrop-partial");
     let small = b.path("got/album/small");
     let start = |args: &[&str], at_least: u64| {
-        let mut running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
-        let begun = std::time::Instant::now();
-        while !small.exists() || !holds(&partial, at_least) {
-            if running.try_wait().unwrap().is_some() {
-                let out = running.wait_with_output().unwrap();
-                panic!("it ended first: {}", String::from_utf8_lossy(&out.stdout));
-            }
-            if begun.elapsed() >= SOON {
-                let _ = running.kill();
-                let _ = running.wait();
-                panic!(
-                    "{} timed out: small saved {}, largest partial {} bytes, wanted {at_least}",
-                    args[0],
-                    small.exists(),
-                    biggest(&partial)
-                );
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        running
+        let running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
+        wait_for_part(running, &small, &partial, at_least)
     };
     // Pause with the small file saved and a large one under way.
     let fetching = start(&[&fetch[..], &["--id", "album"]].concat(), 1 << 20);
@@ -962,12 +965,12 @@ fn endless(a: &Machine, b: &Machine, id: &str, protocol: &str) -> Child {
         id,
     ];
     let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
-    let start = std::time::Instant::now();
-    while !holds(&a.path("inbox/.peerdrop-partial"), 1) || !a.path("inbox/small").exists() {
-        assert!(start.elapsed() < SOON);
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    sending
+    wait_for_part(
+        sending,
+        &a.path("inbox/small"),
+        &a.path("inbox/.peerdrop-partial"),
+        1,
+    )
 }
 
 #[test]
