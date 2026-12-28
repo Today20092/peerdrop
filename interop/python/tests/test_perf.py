@@ -55,7 +55,7 @@ def builds_for(tmp_path, monkeypatch, change, *, before=edit(), leftover=edit())
         "docs/protocol/fixtures/f.json": "{}\n",
         "site/src/data/updates/1.json": "{}\n",
         "site/src/data/updates.ts": "\n",
-        "crates/peerdrop/benches/ttfb.rs": "fn main() {}\n",
+        "crates/peerdrop/benches/ttfb.rs": "//! See `docs/ttfb.md`.\nfn main() {}\n",
         "crates/peerdrop/src/lib.rs": 'const W: &str = include_str!("v2/words.txt");\n',
         "crates/peerdrop/src/v2/words.txt": "able\n",
     }
@@ -72,14 +72,22 @@ def builds_for(tmp_path, monkeypatch, change, *, before=edit(), leftover=edit())
 
     def build(tree, target, into, *, baseline=False):
         built.append(baseline)
+        into.touch()
         return str(into)
 
+    waits = []
     runs = iter(CONTROLS[0])
+
+    def run(program, out, slowdown=0):
+        waits.append(slowdown)
+        return next(runs)
+
     monkeypatch.setattr(perf, "ROOT", repo)
     monkeypatch.setattr(perf, "build", build)
-    monkeypatch.setattr(perf, "run", lambda program, out, slowdown=0: next(runs))
-    monkeypatch.setattr(sys, "argv", ["perf.py", "--base", "HEAD~1", "--out", str(tmp_path / "out")])
+    monkeypatch.setattr(perf, "run", run)
+    monkeypatch.setattr(sys, "argv", ["perf.py", "--base", "HEAD~1", "--out", str(repo / "out"), "--slowdown", "100"])
     assert perf.main() == 0
+    assert waits == [0, 100, 0]
     return len(built)
 
 
@@ -93,6 +101,7 @@ def test_a_change_to_docs_alone_measures_one_build_as_both_sides(tmp_path, monke
         "site/src/data/updates/310.json",
     )
     assert builds_for(tmp_path / "docs", monkeypatch, docs) == 1
+    assert builds_for(tmp_path / "comment", monkeypatch, edit("docs/ttfb.md")) == 1
     assert builds_for(tmp_path / "same", monkeypatch, edit()) == 1  # the same tree, as before
 
 

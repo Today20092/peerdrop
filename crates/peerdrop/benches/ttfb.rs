@@ -412,7 +412,7 @@ async fn check(work: &Path) {
     let bulk = warm.trial(work, 4, 2 * MIB, Duration::ZERO).await;
     assert_eq!(bulk.outcome, "ok", "{bulk:?}");
     // Even the undelayed debug build can take longer than 500 ms to move two MiB.
-    let bulk_delay = DELAY.max(2 * Duration::from_micros(bulk.receipt_us.unwrap()));
+    let bulk_delay = Duration::from_micros(bulk.receipt_us.unwrap()) + DELAY;
     let slow_bulk = warm.trial(work, 5, 2 * MIB, bulk_delay).await;
     warm.close().await;
     let delay = DELAY.as_micros() as u64;

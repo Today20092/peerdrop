@@ -66,7 +66,7 @@ def same_build(base):
         return False
     # Look for even a multiline include in the crate that builds ttfb.
     # shortcut: revisit if a macro starts constructing document names at compile time.
-    names = "\n".join(path.rpartition("/")[2] for path in changed)
+    names = "\n".join(path.rpartition("/")[2] + '"' for path in changed)
     found = subprocess.run(
         ["git", "grep", "-qiF", "-f", "-", "--", "crates/peerdrop/*.rs"], cwd=ROOT, input=names.encode()
     )
@@ -298,8 +298,9 @@ def main():
     target = pathlib.Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     exe = ".exe" if os.name == "nt" else ""
     print(f"building the candidate and base {base[:12]}…", flush=True)
+    control = same_build(base)  # The build itself can add a file under --out.
     candidate = build(ROOT, target, out / f"candidate{exe}")
-    if same_build(base):
+    if control:
         baseline = candidate  # The same build inputs: a control run.
     else:
         with tempfile.TemporaryDirectory(prefix="peerdrop-base-") as folder:

@@ -17,7 +17,7 @@ It takes about a minute. `--out` starts from `crates/peerdrop`. `--no-mdns` give
 
 `cargo test` runs a short version. It checks the percentiles against worked examples. It then makes the sender wait 500 ms before it opens the file, in one cold trial and one warm trial. The run fails unless the 500 ms shows up in the first-byte phase, and in no other phase.
 
-The bulk check sends 2 MiB over the same connection twice. On the second send it waits after each MiB for twice the first transfer's receipt phase, with a minimum of 500 ms. Both sends must finish within their 30-second limits. The second receipt phase must include the delay and show a lower transfer rate. The speed comparison in CI uses separate [fixed workloads and tolerances](perf.md).
+The bulk check sends 2 MiB over the same connection twice. On the second send it waits before opening the file and after each MiB. Each wait lasts 500 ms longer than the first transfer's receipt phase. Both sends must finish within their 30-second limits. The second receipt phase must include at least one wait and show a lower transfer rate. The speed comparison in CI uses separate [fixed workloads and tolerances](perf.md).
 
 ## Phases
 

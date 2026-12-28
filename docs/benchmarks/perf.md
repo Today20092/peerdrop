@@ -19,7 +19,7 @@ It needs Rust and Python, takes a few minutes for the two optimised builds and a
 
    A clean checkout uses the same binary for both sides if nothing changed or only these files changed together or alone — Markdown at the root or under `docs/`, the site's document index (`site/src/data/docs.ts`) and its update notes (`site/src/data/updates/*.json`). This avoids comparing different builds of the same source on documentation changes such as [#310](https://github.com/Today20092/peerdrop/pull/310). The reason for that runner's speed difference remains unknown.
 
-   For the documentation case, a build script or a changed file name anywhere in the benchmark crate's Rust source triggers two builds. So does a rename from another path. If a macro starts constructing document names, update `same_build` before relying on this control.
+   For the documentation case, a build script or a quoted path ending in a changed file name in the benchmark crate's Rust source triggers two builds. So does a rename from another path. If a macro starts constructing document names, update `same_build` before relying on this control.
 2. It runs base, candidate, base again on the same machine, one after another. Each runs `ttfb --perf`: two peers in one process over one kept connection, then
    - **small:** 20 warmups, then 40 transfers of 1 KiB;
    - **bulk:** 3 warmups, then 10 transfers of 32 MiB.
