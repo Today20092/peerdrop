@@ -168,7 +168,6 @@ impl Attempt {
         }
         // Keep the same file locked across the whole read and update.
         let mut file = open_counts(&path, true)?;
-        file.lock()?;
         let mut counts = read_counts(&file)?;
         for (name, count) in OUTCOMES.into_iter().zip(&mut counts) {
             let add = if name == "relay_to_direct" {
@@ -189,7 +188,23 @@ fn open_counts(path: &Path, write: bool) -> io::Result<File> {
     if !path.symlink_metadata()?.is_file() || !owner_only::is_private(path)? {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    File::options().read(true).write(write).open(path)
+    let file = File::options().read(true).write(write).open(path)?;
+    // Let simultaneous commands finish, but never hang a transfer on diagnostics.
+    let start = Instant::now();
+    loop {
+        let locked = if write {
+            file.try_lock()
+        } else {
+            file.try_lock_shared()
+        };
+        match locked {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if start.elapsed().as_millis() < 100 => {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 fn read_counts(mut file: &File) -> io::Result<Counts> {
@@ -209,10 +224,7 @@ fn read_counts(mut file: &File) -> io::Result<Counts> {
 
 pub fn connections(home: &Path) -> io::Result<Facts> {
     let counts = match open_counts(&home.join("connections.json"), false) {
-        Ok(file) => {
-            file.lock_shared()?;
-            read_counts(&file)?
-        }
+        Ok(file) => read_counts(&file)?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Counts::default(),
         Err(e) => return Err(e),
     };
@@ -366,6 +378,16 @@ impl Trace {
             ),
             Event::Resumed(bytes) => ("resumed", Facts::from([("bytes", (*bytes).into())])),
             Event::AllSent => ("all_sent", Facts::new()),
+            Event::Packets {
+                sent,
+                lost,
+                round_trip,
+                ..
+            } => {
+                let mut facts = Facts::from([("sent", (*sent).into()), ("lost", (*lost).into())]);
+                facts.extend(round_trip.map(|rtt| ("rtt_ms", (rtt.as_millis() as u64).into())));
+                ("packets", facts)
+            }
             Event::Progress { done, total } => {
                 let Some(open) = &self.0 else { return };
                 let mut open = lock(open);
@@ -433,6 +455,20 @@ mod tests {
     use super::*;
     use crate::reply::wire_name;
     use serde_json::json;
+
+    #[test]
+    fn a_busy_counter_does_not_hold_up_the_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("connections.json");
+        let busy = owner_only::create_file(&path).unwrap();
+        busy.lock().unwrap();
+        assert_eq!(
+            connections(dir.path()).err().unwrap().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(busy);
+        assert!(connections(dir.path()).is_ok());
+    }
 
     #[test]
     fn concurrent_attempts_count_only_the_last_path_and_keep_moves_separate() {

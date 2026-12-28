@@ -1005,6 +1005,13 @@ impl Peer {
         lock(&self.on).0.clone()
     }
 
+    fn finish_attempt(&self, home: &Home, error: Option<&Error>) {
+        let done = lock(&self.attempt).take();
+        if let Some(done) = done {
+            let _ = done.record(home.folder(), error);
+        }
+    }
+
     /// Starts on the networks that this device is on now, if its node can't
     /// follow there. Without success the next attempt says what is wrong.
     async fn follow(&self) {
@@ -1459,9 +1466,7 @@ async fn tries<T>(
             Ok(done) => broken(done),
             Err(error) => Some(error),
         };
-        if let Some(done) = lock(&peer.attempt).take() {
-            let _ = done.record(home.folder(), broken);
-        }
+        peer.finish_attempt(home, broken);
         let begun = attempt > 1 || tried.is_ok();
         if stopped() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
             return Ok(tried);
@@ -1522,9 +1527,7 @@ async fn bounded<T>(
     }
     late.store(true, Ordering::Relaxed);
     // Closing the node can turn a dial timeout into a generic connection error.
-    if let Some(done) = lock(&peer.attempt).take() {
-        let _ = done.record(home.folder(), Some(&Error::Timeout));
-    }
+    peer.finish_attempt(home, Some(&Error::Timeout));
     let node = peer.node();
     let end = async { tokio::join!(node.close(), &mut work).1 };
     match tokio::time::timeout(Duration::from_secs(20), end).await {

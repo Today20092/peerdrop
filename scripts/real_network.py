@@ -1,6 +1,7 @@
 """Measure PeerDrop between this computer and another one on the same network.
 
     python scripts/real_network.py HOST --here peerdrop.exe --there bin/peerdrop --work DIR > lan.csv
+    uv run --project interop/python python scripts/real_network.py HOST --here peerdrop.exe --there bin/peerdrop --report DIR
 
 HOST is a name for `ssh`, or `-` for this computer. Both need Python 3.11 and the
 same build of the command. The other computer runs `serve`. This one sends to it
@@ -13,6 +14,9 @@ The time is from the start of `send` or `fetch` to its exit, when all is saved.
 The memory is the peak resident size of each process. `--large GIB` kills both
 programs in the middle of one large file and goes on with it.
 See docs/benchmarks/real-network.md.
+
+Instead of --work, --report runs the five long-distance workloads in temporary
+folders. Only this mode accepts --route-policy. See docs/benchmarks/long-distance.md.
 """
 
 import argparse
@@ -21,11 +25,15 @@ import hashlib
 import json
 import os
 import random
+import re
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 MIB = 1 << 20
@@ -48,6 +56,42 @@ SAMPLES = {
     "phone": ["phone"],
     "together": ["desktop", "phone"],
 }
+
+# One run of each distinct workload in long-distance.md. No simulated network.
+WORKLOADS = [("send", 1, 400), ("send", 1, 200), ("send", 1, 60), ("send", 24, 10), ("fetch", 1, 200)]
+SYSTEMS = {"win32": "windows", "darwin": "macos", "linux": "linux", "android": "android"}
+for operation, files, mib in WORKLOADS:
+    INPUTS[f"{operation}-{mib}"] = (files, mib * MIB, 0)
+
+
+def encode(report: dict) -> bytes:
+    """Only these fields and values may appear, including in a contributed file."""
+    if not (
+        report.keys() == {"client", "server", "version", "contract_blake3", "samples"}
+        and report["client"] in SYSTEMS.values()
+        and report["server"] in SYSTEMS.values()
+        and re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", report["version"])
+        and re.fullmatch(r"[0-9a-f]{64}", report["contract_blake3"])
+        and isinstance(report["samples"], list)
+        and len(report["samples"]) == len(WORKLOADS)
+    ):
+        raise ValueError("invalid measurement header")
+    numbers = {"files", "file_mib", "elapsed_ms", "rtt_ms", "client_sent", "client_lost"}
+    for row, workload in zip(report["samples"], WORKLOADS, strict=True):
+        if not (
+            row.keys() == numbers | {"operation", "way"}
+            and (row["operation"], row["files"], row["file_mib"]) == workload
+            and row["way"] in ("direct", "relay", "volunteer_relay")
+            and all(type(row[k]) is int and 0 <= row[k] < 2**64 for k in numbers)
+            and row["elapsed_ms"] > 0
+            and 0 < row["client_sent"] >= row["client_lost"]
+        ):
+            raise ValueError("invalid measurement")
+    return (json.dumps(report, sort_keys=True, indent=2) + "\n").encode()
+
+
+def report_name(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:16] + ".json"
 
 
 def make(folder: Path, name: str, gib: int = 0):
@@ -132,13 +176,17 @@ class Side:
             make(folder, name, gib)
         return digest(folder)
 
-    def serve(self, shares=(), fresh=True):
+    def system(self):
+        version = subprocess.check_output([self.exe, "--version"], text=True).strip()
+        return SYSTEMS[sys.platform], version.removeprefix("peerdrop ")
+
+    def serve(self, shares=(), fresh=True, policy="local_only"):
         # Started again, it takes the port that it had, so the links still work.
         if fresh:
             self.clean()
         (self.root / "in").mkdir(parents=True, exist_ok=True)
         self.serving = subprocess.Popen(
-            [self.exe, "--home", "r", "serve", "--route-policy", "local_only"],
+            [self.exe, "--home", "r", "serve", "--route-policy", policy],
             cwd=self.root,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -162,9 +210,14 @@ class Side:
         """Ends the server, and says the most memory it held."""
         assert self.serving
         peak = peak_mib(self.serving)
-        self.serving.kill()
-        self.serving.wait()
+        self.stop()
         return peak
+
+    def stop(self):
+        if self.serving:
+            self.serving.kill()
+            self.serving.wait()
+            self.serving = None
 
     def got(self):
         return {n.name: digest(n) for n in (self.root / "in").iterdir() if not n.name.startswith(".")}
@@ -197,13 +250,13 @@ class Side:
             text=True,
         )
 
-    def start(self, way, name):
+    def start(self, way, name, policy="local_only", *extra):
         what = (
             ["send", f"out/{name}", "--to", "link-"]
             if way == "send"
             else ["fetch", "--from", f"link-{name}", "--into", "in"]
         )
-        self.running[name] = self.command(name, *what, "--route-policy", "local_only", "--id", name)
+        self.running[name] = self.command(name, *what, "--route-policy", policy, "--id", name, *extra)
 
     def move(self, way, names):
         """Sends or fetches all at the same time, each as a peer of its own."""
@@ -264,28 +317,40 @@ class Side:
 
 
 def answer(exe, root):
+    if root == "-":
+        with tempfile.TemporaryDirectory(prefix="peerdrop-") as folder:
+            print(folder, flush=True)
+            return answer(exe, folder)
     side = Side(exe, root)
-    for line in sys.stdin:
-        print(json.dumps(side.do(json.loads(line))), flush=True)
-    if side.serving:
-        side.serving.kill()
+    try:
+        for line in sys.stdin:
+            print(json.dumps(side.do(json.loads(line))), flush=True)
+    finally:
+        side.stop()
 
 
 class Far:
     """The same jobs, on the other computer."""
 
-    def __init__(self, host, exe, root):
+    def __init__(self, host, exe, root, script=None):
         self.host, self.root = host, root
-        python, script = [sys.executable], __file__
+        command = [sys.executable, __file__, "--answer", exe, root]
         if host == "-":
             Path(root).mkdir(parents=True, exist_ok=True)
         else:
-            python, script = ["ssh", "-o", "BatchMode=yes", host, "python3"], f"{root}/real_network.py"
-            subprocess.run(["ssh", "-o", "BatchMode=yes", host, "mkdir", "-p", root], check=True)
-            subprocess.run(["scp", "-q", __file__, f"{host}:{script}"], check=True)
-        self.process = subprocess.Popen(
-            [*python, script, "--answer", exe, root], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
-        )
+            ssh = ["ssh", "-o", "BatchMode=yes", host]
+            if script is None:
+                script = f"{root}/real_network.py"
+                subprocess.run([*ssh, shlex.join(["mkdir", "-p", "--", root])], check=True)
+            subprocess.run(["scp", "-q", "-o", "BatchMode=yes", __file__, f"{host}:{script}"], check=True)
+            python = ["uv", "run", "--no-project", "python"] if root == "-" else ["python3"]
+            command = [*ssh, shlex.join([*python, script, "--answer", exe, root])]
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        if root == "-":
+            assert self.process.stdout
+            self.root = self.process.stdout.readline().strip()
+            if not self.root:
+                raise RuntimeError("the other computer did not start")
 
     def link(self, name, folder):
         """Copies a link without reading it."""
@@ -293,7 +358,7 @@ class Far:
         if self.host == "-":
             shutil.copy(file, folder)
         else:
-            subprocess.run(["scp", "-q", f"{self.host}:{file}", str(folder)], check=True)
+            subprocess.run(["scp", "-q", "-o", "BatchMode=yes", f"{self.host}:{file}", str(folder)], check=True)
 
     def do(self, job):
         assert self.process.stdin and self.process.stdout
@@ -305,12 +370,94 @@ class Far:
         return json.loads(line)
 
 
+@contextmanager
+def temporary_peer(host, exe):
+    ssh = ["ssh", "-o", "BatchMode=yes", host]
+    script = subprocess.check_output([*ssh, "mktemp", "peerdrop-XXXXXXXXXX"], text=True).strip()
+    if not re.fullmatch(r"peerdrop-[a-zA-Z0-9]{10}", script):
+        raise RuntimeError("expected a temporary script name")
+    try:
+        far = Far(host, exe, "-", script)
+        with far.process:
+            yield far
+    finally:
+        subprocess.run([*ssh, "unlink", script], check=True)
+
+
+def measure(here: Side, far: Far, policy, operation, files, mib):
+    name = f"{operation}-{mib}"
+    sending = operation == "send"
+    source, target = (here, far) if sending else (far, here)
+    for side in (here, far):
+        side.do({"do": "clean", "everything": True})
+    want = source.do({"do": "prepare", "name": name})
+    far.do({"do": "serve", "shares": [] if sending else [name], "policy": policy})
+    far.link("" if sending else name, here.root)
+    trace = here.root / f"{name}.jsonl"
+    start = time.perf_counter()
+    here.start(operation, name, policy, "--trace-out", str(trace))
+    process = here.running[name]
+    with process:
+        out, _ = process.communicate()
+    elapsed = time.perf_counter() - start
+    far.do({"do": "stop"})
+    if process.returncode:
+        raise RuntimeError(f"{name} failed (exit {process.returncode})")
+    reply = json.loads(out.strip().splitlines()[-1])
+    if not reply["ok"] or reply["items"]["counts"] != {"saved": files} or target.do({"do": "got"}) != {name: want}:
+        raise RuntimeError(f"{name} did not save exactly the generated files")
+    path = reply.get("path") or {}
+    if "direct" in path:
+        way = "direct"
+    elif "relay" in path:
+        way = "volunteer_relay" if reply.get("volunteer_relay") else "relay"
+    else:
+        raise RuntimeError("no measured route")
+    events = {e["event"]: e for e in map(json.loads, trace.read_text("utf-8").splitlines())}
+    packets = events.get("packets")
+    if not packets or "rtt_ms" not in packets:
+        raise RuntimeError("missing packet or round-trip measurements; use the current CLI build")
+    return {
+        "operation": operation,
+        "files": files,
+        "file_mib": mib,
+        "way": way,
+        "elapsed_ms": round(elapsed * 1000),
+        "rtt_ms": packets["rtt_ms"],
+        "client_sent": packets["sent"],
+        "client_lost": packets["lost"],
+    }
+
+
+def contribute(options):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "interop/python"))
+    import kit
+
+    with tempfile.TemporaryDirectory(prefix="peerdrop-") as folder, temporary_peer(options.host, options.there) as far:
+        here = Side(options.here, folder)
+        client, version = here.system()
+        server, other = far.do({"do": "system"})
+        if other != version:
+            raise RuntimeError("both computers need the same PeerDrop version")
+        samples = [measure(here, far, options.route_policy or "local_only", *work) for work in WORKLOADS]
+        data = encode(
+            dict(client=client, server=server, version=version, contract_blake3=kit.contract(), samples=samples)
+        )
+    options.report.mkdir(parents=True, exist_ok=True)
+    result = options.report / report_name(data)
+    with result.open("xb") as file:
+        file.write(data)
+    print(result)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("host", nargs="?")
     parser.add_argument("--here", help="the command on this computer")
     parser.add_argument("--there", help="the command on the other one, from the home folder")
     parser.add_argument("--work", type=Path, help="an empty folder here for the inputs")
+    parser.add_argument("--report", type=Path, metavar="DIR", help="write one shareable measurement in DIR")
+    parser.add_argument("--route-policy", choices=["local_only", "direct_only", "auto"], help="for --report only")
     parser.add_argument("--far-work", default="peerdrop-real-network", help="the same on the other one")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--only", nargs="+", choices=SAMPLES, default=list(SAMPLES))
@@ -320,6 +467,12 @@ def main():
     options = parser.parse_args()
     if options.answer:
         return answer(*options.answer)
+    if options.report:
+        if not (options.host and options.here and options.there) or options.host.startswith("-") or options.work:
+            parser.error("--report needs an SSH host, --here and --there, with no --work")
+        return contribute(options)
+    if options.route_policy:
+        parser.error("--route-policy requires --report")
     if not (options.host and options.here and options.there and options.work):
         parser.error("name HOST, --here, --there and --work")
 

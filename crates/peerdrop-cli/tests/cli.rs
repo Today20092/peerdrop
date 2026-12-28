@@ -1633,6 +1633,15 @@ fn what_is_passed_on_for_help_holds_nothing_of_the_user() {
         assert!(hints["ips"].as_u64().unwrap() > 0);
         assert_eq!(hints["hosts"], 0);
         assert_eq!(hints["relays"], 0);
+        if file != "refused.trace" {
+            let stats = lines
+                .iter()
+                .find(|line| line["event"] == "packets")
+                .unwrap();
+            let sent = stats["sent"].as_u64().unwrap();
+            assert!(sent > 0 && stats["lost"].as_u64().unwrap() <= sent);
+            assert!(stats["rtt_ms"].is_u64());
+        }
         if file == "send.trace" {
             let plan = lines
                 .iter()

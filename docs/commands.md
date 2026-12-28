@@ -411,6 +411,8 @@ For a `direct_only` transfer to a link, find `dial_hints` in the trace. It count
 
 `planned` says how the sender spread the accepted files: the round trip in ms, the most streams at once, and how many whole files, ranges and batches it cut them into. [Why it chose that](benchmarks/scheduling.md#what-the-sender-decides).
 
+At the end of a transfer over QUIC, `packets` gives the number of packets this side sent and how many QUIC declared lost. These totals cover the whole connection, including any other transfers on it. A late packet can still arrive. If a path is still active, `rtt_ms` gives its round trip in whole milliseconds.
+
 If both `ips` and `hosts` are zero, ask the other person to create a fresh link after `peerdrop serve` reports `ready`. A link made earlier does not pick up addresses later. If a direct address was supplied, check that the receiving UDP port is reachable from the sending network. A successful VPN ping alone cannot confirm that.
 
 ## Take access away

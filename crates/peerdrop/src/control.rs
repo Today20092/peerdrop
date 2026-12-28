@@ -339,6 +339,16 @@ pub enum Event {
     },
     /// Every byte is over; the receiver still saves.
     AllSent,
+    /// A snapshot when the operation ends on iroh. These are this endpoint's
+    /// totals over the connection, including other transfers on that connection.
+    #[non_exhaustive]
+    Packets {
+        sent: u64,
+        /// QUIC packets this endpoint declared lost, including spurious losses.
+        lost: u64,
+        /// The last selected path, if it is still open.
+        round_trip: Option<Duration>,
+    },
 }
 
 /// The way a connection's bytes take.
@@ -382,7 +392,18 @@ pub(crate) async fn follow<T>(
                 .for_each(|path| events.emit(Event::Path(path)));
         }
         tokio::select! {
-            done = &mut work => return (done, last),
+            done = &mut work => {
+                if let Some(iroh) = conn.iroh() {
+                    let stats = iroh.stats();
+                    let round_trip = iroh.paths().iter().find(|p| p.is_selected()).map(|p| p.rtt());
+                    events.emit(Event::Packets {
+                        sent: stats.sent_packets,
+                        lost: stats.lost_packets,
+                        round_trip,
+                    });
+                }
+                return (done, last);
+            }
             Some(_) = changes.next() => {}
         }
     }

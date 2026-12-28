@@ -34,7 +34,32 @@ The last two rows are within the spread of the runs.
 
 **Tried and dropped:** 16 to 64 streams, ranges of 4 to 8 MiB, and CUBIC in place of BBR3 (a little faster without loss; not measured with it).
 
-**Not measured:** a real long-distance connection, a relay, a phone, and a slow hard disk. A transfer may now hold 16 MiB in each window, where it held 8.
+The simulation did not cover a real long-distance connection, a relay, a phone or a slow hard disk. A transfer may now hold 16 MiB in each window, where it held 8.
+
+## Real links
+
+On 28 December 2026 UTC, a Windows 11 client and an Ubuntu 26.04 server on different computers completed all five workloads twice. Both ran optimized builds reporting 0.2.0. The client included the new packet counters. The server was the published Linux binary. Each cell below is one observation, with other work running on both computers.
+
+| Temporary storage at the client | 400 MiB send | 200 MiB send | 60 MiB send | 24 × 10 MiB send | 200 MiB fetch | Final round trips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [SSD](links/b2103e39d3dff38b.json) | 8.449 s | 4.630 s | 0.792 s | 3.549 s | 2.699 s | 3–4 ms |
+| [Hard disk](links/fe00ec54a632226b.json) | 8.896 s | 3.601 s | 0.840 s | 4.157 s | 10.047 s | 2–8 ms |
+
+All ten ended direct under `local_only`. Still missing are a direct link at 80 ms or more, a relayed run and a phone. At these short round trips the sender normally uses four streams. These samples cannot tell us whether eight streams or BBR3 improve a real long-distance transfer. Keep the simulated results separate until there is a comparison on such a link.
+
+## Measure a real link
+
+Use two computers you control, with at least 1 GiB free in each temporary folder. Install uv and build the same version of the CLI on both. The initiating CLI needs the `packets` trace event. Set up a noninteractive SSH host name for the other computer, with a Unix shell, `mktemp`, `scp` and `uv` on its path. From the repository root, replace `HOST` and the two executable paths below. The remote path starts in the SSH user's home folder.
+
+```sh
+uv run --frozen --project interop/python python scripts/real_network.py HOST --here target/release/peerdrop --there bin/peerdrop --report docs/benchmarks/links
+```
+
+By default both peers restrict traffic to the local network. Add `--route-policy direct_only` for a direct connection beyond it, or `--route-policy auto` to allow public lookup and relays. A relay can carry over 1 GiB in this test. Run it only where that traffic is welcome. The route in each row is the final observed path.
+
+The command sends 400, 200 and 60 MiB, sends 24 files of 10 MiB, then fetches 200 MiB. Each transfer gets new homes and a new connection. Timing covers the CLI invocation through exit. The command checks the saved paths and SHA-256 of every generated file outside the timer. Any mismatch stops the run without a report.
+
+`rtt_ms` is the last round trip in whole milliseconds. `client_sent` and `client_lost` count QUIC packets sent and declared lost by the initiating computer. For a fetch that computer is the receiver, so the counts mostly describe the return traffic. Late packets can still arrive. `contract_blake3` identifies the protocol files of the checkout running the measurement. The [contribution guide](../../CONTRIBUTING.md#contribute-a-transfer-measurement) explains how to share the one result file.
 
 ## Repeat it
 

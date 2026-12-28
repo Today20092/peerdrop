@@ -71,6 +71,12 @@ A finishable `repro-only` PR contains at least one deterministic red artifact:
 
 Fill out the **Handoff for finishing agent** section of the PR template with the base commit SHA, exact failing command, what is proven, and what remains.
 
+## Contribute a transfer measurement
+
+Use two computers you control. Follow [the setup and command](docs/benchmarks/long-distance.md#measure-a-real-link) to write a single JSON file under `docs/benchmarks/links/`. It uses fresh homes and generated files. No result is uploaded.
+
+Review the file, leave its name and contents unchanged, and open a PR adding just that file. Mention a hard disk, phone or other relevant constraint in the PR without naming a person, device or network. Keep logs and links private. CI reads each result as data and checks its size, name, fields, values and workloads. Run the same check locally with `uv run --frozen --project interop/python pytest -q interop/python/tests/test_real_network.py`.
+
 ## Protocol and API invariants
 
 - **Four-places rule:** A rule on the wire lives in four places: the specification ([docs/protocol/peerdrop-v2.md](docs/protocol/peerdrop-v2.md)), the JSON Schema ([docs/protocol/schema/peerdrop-v2.schema.json](docs/protocol/schema/peerdrop-v2.schema.json)), the fixture generators ([docs/protocol/fixtures/generate_v2.py](docs/protocol/fixtures/generate_v2.py) and [docs/protocol/fixtures/scenarios_v2.py](docs/protocol/fixtures/scenarios_v2.py) — run them to regenerate JSON; never edit generated `*-v2.json` by hand), and both implementations (Rust in `crates/peerdrop` and Python in `interop/python/peerdrop_py`). Write Python changes from the specification, not by translating Rust.

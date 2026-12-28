@@ -1,0 +1,58 @@
+{
+  "client": "windows",
+  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787",
+  "samples": [
+    {
+      "client_lost": 303,
+      "client_sent": 295959,
+      "elapsed_ms": 8449,
+      "file_mib": 400,
+      "files": 1,
+      "operation": "send",
+      "rtt_ms": 3,
+      "way": "direct"
+    },
+    {
+      "client_lost": 0,
+      "client_sent": 147858,
+      "elapsed_ms": 4630,
+      "file_mib": 200,
+      "files": 1,
+      "operation": "send",
+      "rtt_ms": 3,
+      "way": "direct"
+    },
+    {
+      "client_lost": 106,
+      "client_sent": 44542,
+      "elapsed_ms": 792,
+      "file_mib": 60,
+      "files": 1,
+      "operation": "send",
+      "rtt_ms": 4,
+      "way": "direct"
+    },
+    {
+      "client_lost": 492,
+      "client_sent": 177897,
+      "elapsed_ms": 3549,
+      "file_mib": 10,
+      "files": 24,
+      "operation": "send",
+      "rtt_ms": 4,
+      "way": "direct"
+    },
+    {
+      "client_lost": 15,
+      "client_sent": 6175,
+      "elapsed_ms": 2699,
+      "file_mib": 200,
+      "files": 1,
+      "operation": "fetch",
+      "rtt_ms": 4,
+      "way": "direct"
+    }
+  ],
+  "server": "linux",
+  "version": "0.2.0"
+}
