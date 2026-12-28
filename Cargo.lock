@@ -2502,6 +2502,7 @@ dependencies = [
  "hickory-proto",
  "hkdf",
  "hmac",
+ "hyper-util",
  "icu_normalizer",
  "iroh",
  "iroh-base",

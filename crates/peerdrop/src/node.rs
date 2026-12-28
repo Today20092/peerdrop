@@ -116,6 +116,7 @@ impl NodeOptions {
             ));
         }
         self.private.relays()?;
+        self.private.check_lookup_proxies()?;
         self.private.certificates()?;
         Ok(())
     }

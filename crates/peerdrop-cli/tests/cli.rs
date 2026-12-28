@@ -2393,6 +2393,51 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     );
 }
 
+#[test]
+fn a_private_lookup_refuses_an_unlisted_proxy_but_respects_no_proxy() {
+    let machine = Machine::new();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let marker = "synthetic-proxy-user";
+    let proxy = format!("http://{marker}@{}", listener.local_addr().unwrap());
+    let args = [
+        "serve",
+        "--route-policy",
+        "private_only",
+        "--lookup",
+        "https://127.0.0.1:9/",
+        "--once",
+        "--timeout",
+        "2s",
+    ];
+    let start = |except: &str| {
+        let mut command = machine.command(&args);
+        command
+            .env("https_proxy", &proxy)
+            .env("HTTPS_PROXY", &proxy)
+            .env("no_proxy", except)
+            .env("NO_PROXY", except);
+        command
+    };
+    let output = start("unrelated.invalid")
+        .args(["--trace-out", "trace"])
+        .output()
+        .unwrap();
+    let (code, reply) = ended(&output);
+    assert_eq!((code, &reply["reason"]), (2, &"usage".into()));
+    assert!(reply["message"].as_str().unwrap().contains("NO_PROXY"));
+    for bytes in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(bytes).contains(marker));
+    }
+    let trace = std::fs::read_to_string(machine.path("trace")).unwrap();
+    assert!(!trace.contains(marker));
+    Serve::of(start("127.0.0.1"), &args).until("ready");
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_private_network_is_enough_and_no_other_is_used() {
     let here = std::net::IpAddr::from([127, 0, 0, 1]);

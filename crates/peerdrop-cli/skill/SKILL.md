@@ -42,6 +42,8 @@ For LAN transfers use `--route-policy local_only` on both sides. Use `--local` t
 
 With a proxy in the environment, `direct_only` uses link addresses and system DNS only. On `no_route`, try a fresh link with a reachable address. Keep the requested policy.
 
+For `private_only`, a web lookup that would go through a proxy stops with `usage`. Use a lookup the owner made directly reachable via `NO_PROXY` or a fresh link with an address. Keep the requested policy.
+
 `--max-rate 2M` sends no faster than 2 MiB per second over all files at once (K, M, G count in steps of 1024). Give it to `retry` again if you want it there.
 
 The command blocks until the end, up to `--timeout` (1h). Run it once and wait. The first line on stderr has its `id`. If your shell stops commands sooner, give a shorter time, such as `--timeout 9m`, and go on with `retry`. If it runs in the background, `peerdrop check ID --wait 9m` waits for its end.

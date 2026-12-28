@@ -318,6 +318,11 @@ peerdrop send ./report.pdf --to inbox.secret --route-policy private_only --relay
 
 All three are optional, and the first two can be given more than once. Without any, only the addresses in the link are tried. If your servers don't answer, the transfer stops with `no_route` and uses no others. The names of your servers are looked up in the system's DNS, unless you give a `dns://` server.
 
+If a private HTTP or HTTPS lookup would use an environment proxy, PeerDrop
+stops before it contacts the service. Add the lookup host to `NO_PROXY` if
+you can reach it directly, or omit that lookup. A proxy in the environment
+does not configure a relay. Use a direct HTTPS endpoint for private lookups.
+
 In the reply, `path` says which way a transfer went: `{"direct": "192.168.1.5:4000"}` or `{"relay": "https://relay.example/"}`.
 
 ## Run a relay for others
