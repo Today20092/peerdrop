@@ -298,6 +298,11 @@ def holds(path: str, digest: str) -> bool:
         return False
 
 
+def private(path, flags):
+    """An `opener`: only the owner reads what it makes, also in a folder that others can enter."""
+    return os.open(path, flags, 0o600)
+
+
 class Store:
     """One append-only file of JSON lines per record: a crash loses at most the last line."""
 
@@ -312,7 +317,7 @@ class Store:
     def append(self, kind, key, value):
         file = self.file(kind, key)
         file.parent.mkdir(exist_ok=True)
-        with open(file, "a", encoding="utf-8") as f:
+        with open(file, "a", encoding="utf-8", opener=private) as f:
             f.write("\n" + json.dumps(value))
 
     def read(self, kind, key) -> list:
@@ -322,7 +327,8 @@ class Store:
         """Replaces the record whole: a crash leaves the old one or the new one."""
         file = self.file(kind, key)
         part = file.with_suffix(".part")
-        part.write_text("".join("\n" + json.dumps(v) for v in values), "utf-8")
+        with open(part, "w", encoding="utf-8", opener=private) as f:
+            f.write("".join("\n" + json.dumps(v) for v in values))
         os.replace(part, file)
 
     def remove(self, kind, key):

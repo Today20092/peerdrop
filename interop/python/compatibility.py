@@ -137,7 +137,7 @@ def results(reports) -> str:
             out.append("Nothing, but for the rules below.")
     out += [
         "", "### What only a person can check", "",
-        "The kit cannot check these rules, or only a part of them. **No report here says that a person did.**", "",
+        "The kit cannot check these rules, or only a part of them. **No report here says that a person did.** [What an agent found](hand-checks.md) stands apart.", "",
         f"| Rule | How to check it | {' | '.join(reports)} |", "| --- | --- |" + " --- |" * len(reports),
     ]  # fmt: skip
     words = {"by_hand": "by hand", "pass": "rest by hand", "inapplicable": "–"}

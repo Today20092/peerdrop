@@ -20,6 +20,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 - [Compatibility profiles](protocol/conformance/profiles.md) and [the kit transport driver](protocol/conformance/driver.md)
 - [Interoperability dashboard](protocol/compatibility/dashboard.md), [run two peers together](protocol/compatibility/pairs.md) or [search the directory](protocol/compatibility/directory.md)
 - [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
+- [The rules that the kit leaves to a person](protocol/compatibility/hand-checks.md): how each one was checked, and what is open
 - [What version 2.0 supports](support.md): systems, browsers and known limits
 - [Packages](bindings/packages.md): which ones work outside this repository
 
