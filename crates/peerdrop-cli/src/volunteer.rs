@@ -9,18 +9,15 @@
 //! 2. At most [`TRIED`] relays are tried: first up to [`USED_BEFORE`] that
 //!    carried a transfer well, the newest first, then the others in an order
 //!    that chance gives. A relay that was slow comes last, for a day.
-//! 3. Each one is reached as §11.8 says, all at once, within [`PROBE`]. Only
-//!    those that answered are ranked, shortest check first, with a shuffle
-//!    within each 50 ms bucket.
-//! 4. Of those, at most two whose names lead into one IPv4 `/24` or one IPv6
-//!    `/48`, and at most [`CANDIDATES`] in all. A slow one is used only if no
-//!    other answered.
+//! 3. After resolution, at most two checks per IPv4 `/24` or IPv6 `/48`, all
+//!    within [`PROBE`]. Rank the answers by time, shuffled within 50 ms buckets.
+//! 4. Keep at most [`CANDIDATES`] in all. A slow one is used only if no other answered.
 //! 5. A relay that carried at least [`SLOW_BYTES`] at less than [`SLOW_RATE`]
 //!    is slow from then on, for [`SLOW_FOR`]. Latency does not show this, and
 //!    the transport chooses by latency alone.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -29,7 +26,7 @@ use peerdrop::v2::relays::{self, Body, Entry, Seed};
 use peerdrop::{ActivePath, Event};
 use serde::{Deserialize, Serialize};
 
-use crate::relay::list::World;
+use crate::relay::list::{World, network};
 use crate::reply::{Exit, Reply, Result};
 
 /// After this long the list is fetched again, in seconds.
@@ -111,49 +108,37 @@ fn order(mut bodies: Vec<Body>, notes: &Notes, now: u64, chance: impl FnMut() ->
 }
 
 /// Stable sorting keeps the shuffle within each bucket, even for past favourites.
-fn rank(
-    mut reached: Vec<(Body, SocketAddr, Duration)>,
-    chance: impl FnMut() -> u64,
-) -> Vec<(Body, SocketAddr)> {
+fn rank(mut reached: Vec<(Body, Duration)>, chance: impl FnMut() -> u64) -> Vec<Body> {
     shuffle(&mut reached, chance);
-    reached.sort_by_key(|(_, _, elapsed)| elapsed.as_millis() / 50);
-    reached
-        .into_iter()
-        .map(|(body, at, _)| (body, at))
-        .collect()
+    reached.sort_by_key(|(_, elapsed)| elapsed.as_millis() / 50);
+    reached.into_iter().map(|(body, _)| body).collect()
 }
 
-/// The range that rule 4 counts by.
-fn range(ip: IpAddr) -> Vec<u8> {
-    match ip.to_canonical() {
-        IpAddr::V4(ip) => ip.octets()[..3].to_vec(),
-        IpAddr::V6(ip) => ip.octets()[..6].to_vec(),
+/// A failed connection costs a slot too.
+fn reserve(ranges: &mut BTreeMap<IpAddr, usize>, ip: IpAddr) -> bool {
+    let used = ranges.entry(network(ip)).or_default();
+    if *used == OF_ONE_RANGE {
+        return false;
     }
+    *used += 1;
+    true
 }
 
 /// Rule 4, for relays that answered, in ranked order.
-fn spread(reached: Vec<(Body, SocketAddr)>, notes: &Notes, now: u64) -> Vec<String> {
+fn shortlist(reached: Vec<Body>, notes: &Notes, now: u64) -> Vec<String> {
     let slow = |body: &Body| {
         notes
             .marks
             .get(&body.url)
             .is_some_and(|m| now < m.slow_until)
     };
-    let any_fine = reached.iter().any(|(body, _)| !slow(body));
-    let mut ranges: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
-    let mut chosen = Vec::new();
-    for (body, at) in reached {
-        if any_fine && slow(&body) {
-            continue;
-        }
-        let of_range = ranges.entry(range(at.ip())).or_default();
-        if *of_range == OF_ONE_RANGE || chosen.len() == CANDIDATES {
-            continue;
-        }
-        *of_range += 1;
-        chosen.push(body.url);
-    }
-    chosen
+    let any_fine = reached.iter().any(|body| !slow(body));
+    reached
+        .into_iter()
+        .filter(|body| !any_fine || !slow(body))
+        .take(CANDIDATES)
+        .map(|body| body.url)
+        .collect()
 }
 
 /// Numbers from the system's randomness, stretched by xorshift.
@@ -291,12 +276,15 @@ impl Store {
             .collect();
         let mut random = chance();
         let mut probing = tokio::task::JoinSet::new();
+        let ranges = Arc::new(Mutex::new(BTreeMap::new()));
         for body in order(bodies, &notes, now, &mut random) {
             let world = self.world.clone();
+            let ranges = Arc::clone(&ranges);
             probing.spawn(async move {
                 let start = Instant::now();
-                let reached = world.reach_at(&body.url, Some(&body.key), now).await;
-                reached.ok().map(|(_, at)| (body, at, start.elapsed()))
+                let take = |ip| reserve(&mut crate::transfer::lock(&ranges), ip);
+                let reached = world.reach_at(&body.url, Some(&body.key), now, take).await;
+                reached.ok().map(|_| (body, start.elapsed()))
             });
         }
         let mut reached = Vec::new();
@@ -306,7 +294,7 @@ impl Store {
             }
         };
         let _ = tokio::time::timeout(PROBE, probed).await;
-        let chosen = spread(rank(reached, random), &notes, now);
+        let chosen = shortlist(rank(reached, random), &notes, now);
         self.keep_notes(&mut notes);
         chosen
     }
@@ -489,64 +477,43 @@ mod tests {
     }
 
     #[test]
-    fn checks_in_the_same_50_ms_bucket_shuffle_before_the_range_limit() {
-        let checked = |name, ip: &str, ms| {
-            (
-                body(name),
-                SocketAddr::new(ip.parse().unwrap(), 443),
-                Duration::from_millis(ms),
-            )
-        };
-        let reached = vec![
-            checked("a", "203.0.113.1", 1),
-            checked("b", "203.0.113.2", 50),
-            checked("c", "203.0.113.3", 49),
-        ];
-        let choose = |draw| spread(rank(reached.clone(), || draw), &Notes::default(), 0);
+    fn checks_shuffle_within_each_50_ms_bucket() {
+        let checked = |name, ms| (body(name), Duration::from_millis(ms));
+        let reached = vec![checked("a", 1), checked("b", 50), checked("c", 49)];
+        let choose = |draw| shortlist(rank(reached.clone(), || draw), &Notes::default(), 0);
         // Draws of 5 leave the three in place, draws of 0 rotate them left.
-        assert_eq!(choose(5), ["https://a/", "https://c/"]);
-        assert_eq!(choose(0), ["https://c/", "https://a/"]);
+        assert_eq!(choose(5), ["https://a/", "https://c/", "https://b/"]);
+        assert_eq!(choose(0), ["https://c/", "https://a/", "https://b/"]);
     }
 
     #[test]
-    fn at_most_two_relays_of_one_range_and_eight_in_all() {
-        let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 443);
-        let reached = vec![
-            (body("a"), at("203.0.113.1")),
-            (body("b"), at("203.0.113.2")),
-            (body("c"), at("203.0.113.3")),
-            (body("d"), at("198.51.100.1")),
-            (body("e"), at("2001:db8:1:1::1")),
-            (body("f"), at("2001:db8:1:2::1")),
-            (body("g"), at("2001:db8:1:3::1")),
-            (body("h"), at("2001:db8:2::1")),
-        ];
-        let chosen = spread(reached, &Notes::default(), 0);
-        let names: Vec<_> = chosen.iter().map(|url| &url[8..9]).collect();
-        assert_eq!(names, ["a", "b", "d", "e", "f", "h"]);
-        let many = (0..20).map(|n| (body(&format!("r{n}")), at(&format!("192.0.{n}.1"))));
-        assert_eq!(
-            spread(many.collect(), &Notes::default(), 0).len(),
-            CANDIDATES
-        );
+    fn at_most_two_probes_of_one_range_and_eight_candidates_in_all() {
+        let mut ranges = BTreeMap::new();
+        let mut allow = |ip: &str| reserve(&mut ranges, ip.parse().unwrap());
+        assert!(allow("203.0.113.1"));
+        assert!(allow("203.0.113.2"));
+        assert!(!allow("::ffff:203.0.113.3"));
+        assert!(allow("198.51.100.1"));
+        assert!(allow("2001:db8:1:1::1"));
+        assert!(allow("2001:db8:1:2::1"));
+        assert!(!allow("2001:db8:1:3::1"));
+        assert!(allow("2001:db8:2::1"));
+        let many = (0..12).map(|n| body(&format!("r{n}"))).collect();
+        assert_eq!(shortlist(many, &Notes::default(), 0).len(), CANDIDATES);
     }
 
     #[test]
     fn a_slow_relay_is_used_only_when_no_other_answered() {
-        let at = |ip: &str| SocketAddr::new(ip.parse().unwrap(), 443);
         let mut notes = Notes::default();
         let slow = Mark {
             good: 0,
             slow_until: 100,
         };
         notes.marks.insert("https://a/".into(), slow);
-        let both = vec![
-            (body("a"), at("203.0.113.1")),
-            (body("b"), at("198.51.100.1")),
-        ];
-        assert_eq!(spread(both.clone(), &notes, 50), ["https://b/"]);
-        assert_eq!(spread(both[..1].to_vec(), &notes, 50), ["https://a/"]);
-        assert_eq!(spread(both, &notes, 100).len(), 2);
+        let both = vec![body("a"), body("b")];
+        assert_eq!(shortlist(both.clone(), &notes, 50), ["https://b/"]);
+        assert_eq!(shortlist(both[..1].to_vec(), &notes, 50), ["https://a/"]);
+        assert_eq!(shortlist(both, &notes, 100).len(), 2);
     }
 
     #[test]

@@ -987,6 +987,25 @@ mod tests {
         server.shutdown().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_full_range_stops_a_relay_check_before_the_first_connection() {
+        let relay = place("many.test").await;
+        let world = around(&[&relay]);
+        let at = relay.listener.local_addr().unwrap();
+        let name = format!("https://many.test:{}/", at.port());
+        let allowed = |ip| {
+            assert_eq!(ip, at.ip());
+            false
+        };
+        let answer = world.reach_at(&name, None, now(), allowed).await;
+        assert_eq!(answer.unwrap_err(), "busy");
+        let listener = relay.listener.into_std().unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
     /// A world in which these places are where they are, and trusted.
     fn around(places: &[&Place]) -> World {
         let host = |place: &&Place| (place.name.clone(), place.listener.local_addr().unwrap());

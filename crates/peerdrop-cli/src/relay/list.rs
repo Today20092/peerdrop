@@ -80,7 +80,7 @@ struct Reached {
 
 /// The first address of the network that `ip` is in, as large as one party
 /// easily has.
-fn network(ip: IpAddr) -> IpAddr {
+pub(crate) fn network(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V4(ip) => IpAddr::V4((ip.to_bits() & !0xff).into()),
         IpAddr::V6(ip) => IpAddr::V6((ip.to_bits() >> 80 << 80).into()),
@@ -200,14 +200,18 @@ impl World {
 
     /// The reach check of §11.8 for the relay at `url`: its own entry, which
     /// names `key` if one is given, and its answer as a relay. Gives the entry,
-    /// and the address that answered.
+    /// and the address that answered. Reserve that address before connecting.
     pub async fn reach_at(
         &self,
         url: &str,
         key: Option<&str>,
         now: u64,
+        reserve: impl FnOnce(IpAddr) -> bool,
     ) -> Result<(Entry, SocketAddr), &'static str> {
         let (name, at) = self.find(url).await?;
+        if !reserve(at.ip()) {
+            return Err("busy");
+        }
         let client = self.client(&name, at)?;
         let get = |path: &str| client.get(format!("{url}{}", &path[1..])).send();
         let answer = get(relays::ENTRY_PATH).await.map_err(|error| why(&error))?;
@@ -231,7 +235,7 @@ impl World {
         key: Option<&str>,
         now: u64,
     ) -> Result<Entry, &'static str> {
-        Ok(self.reach_at(url, key, now).await?.0)
+        Ok(self.reach_at(url, key, now, |_| true).await?.0)
     }
 
     /// Sends a message of §11.8 to the relay at `url` and reads its answer.
@@ -392,7 +396,10 @@ impl Book {
     /// Reaches the relay of `body` and remembers it, unless its network has
     /// its share of the list already.
     async fn reach(&self, body: &Body, now: u64) -> Result<(), &'static str> {
-        let (_, at) = self.world.reach_at(&body.url, Some(&body.key), now).await?;
+        let (_, at) = self
+            .world
+            .reach_at(&body.url, Some(&body.key), now, |_| true)
+            .await?;
         let network = network(at.ip());
         let mut reached = self.reached.lock().unwrap_or_else(|e| e.into_inner());
         reached.retain(|_, r| now < r.at + REACH_EVERY);
