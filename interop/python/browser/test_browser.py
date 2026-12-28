@@ -1051,7 +1051,7 @@ def test_file_dates_in_the_offer(kind, site, relay, tmp_path):
             await page.get_by_label("Files", exact=True).evaluate(
                 """input => {
                     const selection = new DataTransfer();
-                    for (const lastModified of [-2000, 0, 2000]) {
+                    for (const lastModified of [-2000, 0, 2000, 2 ** 53]) {
                         selection.items.add(new File(["x"], String(lastModified), {lastModified}));
                     }
                     input.files = selection.files;
@@ -1068,6 +1068,7 @@ def test_file_dates_in_the_offer(kind, site, relay, tmp_path):
             items = {i["path"]: i for i in offered["items"]}
             assert "modified_ms" not in items["-2000"]
             assert items["0"]["modified_ms"] == 0 and items["2000"]["modified_ms"] == 2000
+            assert "modified_ms" not in items[str(2**53)]
 
     asyncio.run(go())
 

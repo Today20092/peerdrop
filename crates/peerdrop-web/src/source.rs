@@ -20,6 +20,8 @@ extern "C" {
     fn path(this: &Chosen) -> String;
     #[wasm_bindgen(method, getter)]
     fn file(this: &Chosen) -> File;
+    #[wasm_bindgen(method, getter, js_name = modified)]
+    fn original_date(this: &Chosen) -> Option<f64>;
 
     type File;
     #[wasm_bindgen(method, getter)]
@@ -41,7 +43,7 @@ pub fn outgoing(chosen: JsValue) -> Result<Outgoing, JsError> {
         return Err(JsError::new("a file without a name"));
     }
     let mime = Some(file.mime()).filter(|mime| !mime.is_empty());
-    let modified = file.modified();
+    let modified = chosen.original_date().unwrap_or_else(|| file.modified());
     let item = Item {
         id: blake3::hash(path.as_bytes()).to_hex()[..16].to_owned(),
         kind: ItemKind::File,
