@@ -51,8 +51,18 @@ alone cannot establish support for another OS or CPU.
 
 ## Use the command from Node.js or Bun
 
-The [TypeScript client](../../interop/node/index.ts) starts the installed command once
-per operation. It needs no native addon or JavaScript dependencies. Run this check
+The [TypeScript client](../../interop/node/index.ts) works with the 0.2.x command
+and version 1 of its JSON replies. Before every send, fetch or check it runs
+`peerdrop describe`, with a 10-second timeout and a 1 MiB output limit. It checks
+again even when the path is unchanged, because a rollback can replace the program.
+Use a trusted executable and change versions only **between** calls.
+
+If the check fails, the client returns `failed` without starting that operation.
+An earlier uncertain transfer is still uncertain. Restore a compatible command
+and check the same ID in the same home before doing anything else.
+See the [upgrade and rollback results](../protocol/compatibility/local-programs.md#nodejs-and-bun-after-a-rollback).
+
+The client needs no native addon or JavaScript dependencies. Run this check
 with the tools above plus pnpm, Node.js and Bun. Run the live package exchanges
 separately from CI and `scripts/check.py`. Use the executable from this checkout.
 Replace the final path if you set `CARGO_TARGET_DIR`. On Windows it ends in `.exe`.
@@ -67,7 +77,7 @@ python scripts/sdk_package.py --node target/debug/peerdrop --out ../peerdrop-wit
 The check uses the site's TypeScript compiler. It packs the compiled module, types
 and licenses, installs the tarball offline into a new project, compares the installed
 files and runs the [example](../../interop/node/swap.mjs) with both runtimes. Each
-saved result needs a second process to confirm the same ID. Tested on Windows x64
+saved result needs a separate check of the same ID. Tested on Windows x64
 with Node 26.15.1 and Bun 1.5.0. These are measured versions, not minimums.
 
 In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.2.0.tgz`.

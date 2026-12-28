@@ -1,0 +1,92 @@
+{
+  "date": "2026-12-28",
+  "client_commit": "a300627d63927dc7d146894c91aa52208cf3c82e",
+  "sha256": {
+    "original_tgz": "031bcc73ea884b1a7a5fd32dab085154f04bb56e6e56cc4d4503e6ee675305ec",
+    "checked_tgz": "2c2b58d48c3e7b8a578a0aea66ccbac3241c736dcb63daa40cfd7fa078592cf8",
+    "unchanged_swap_mjs": "2a27ba5bee2e489254a6e3a400d34e19475848767780c0662b2f48df858eb88b",
+    "installed_index_js": "f0464ad693d8d5d91d8b844591d92034329229104e69eff91f20562bfb886226",
+    "peerdrop_py_0_1_0": "4f07d8908f8f2d8fc9f083ea572ebe709c9329665ed2cf3ea533c4540911c83c",
+    "linux_ordered_check_app": "d4f40951ed3042e637fbed47a11fef913456572535c0f93ffd548efe50d6f72a",
+    "windows_cli_0_1_0": "ad0142dda62808480b0caf3369ce264efacc0e7108c302880a5ea25f11a82f32",
+    "windows_cli_0_2_0": "f9754319f6c445c21c6ec053dac0135c8927e8e4e54f7a8ab7c5a96907bc8f9b",
+    "linux_cli_0_1_0": "262eb68766881c72c745715c17dd6b017c826251b16dd8bb6a325c737e6ff5b2",
+    "linux_cli_0_2_0": "f4589a4584df1f1117e980c9980ba4e9b7355db81d43e6cc5935107d9d0edf80"
+  },
+  "cli_json": 1,
+  "versions": [
+    "0.1.0",
+    "0.2.0",
+    "0.1.0"
+  ],
+  "description_bytes": [
+    31612,
+    46536,
+    31612
+  ],
+  "control_linux_original": [
+    "wrong_link_accepted",
+    "passed",
+    "wrong_link_accepted"
+  ],
+  "guarded_client": {
+    "windows": {
+      "node": "v26.15.1",
+      "bun": "1.5.0"
+    },
+    "linux": {
+      "node": "v26.13.1",
+      "bun": "1.5.0"
+    },
+    "outcomes": [
+      "unsupported_before_home",
+      "passed",
+      "unsupported_before_home"
+    ],
+    "operations": [
+      "send",
+      "fetch",
+      "check"
+    ],
+    "send_bytes": 65537,
+    "fetch_bytes": 65537,
+    "decline_verified": true,
+    "wrong_link_refused": true
+  },
+  "linux_same_path": {
+    "steps": [
+      {
+        "cli": "0.2.0",
+        "op": "send",
+        "reply": "ignored",
+        "calls": [
+          "0.2.0 describe",
+          "0.2.0 send"
+        ]
+      },
+      {
+        "cli": "0.1.0",
+        "op": "check",
+        "outcome": "failed",
+        "calls": [
+          "0.1.0 describe"
+        ]
+      },
+      {
+        "cli": "0.2.0",
+        "op": "check",
+        "outcome": "arrived",
+        "calls": [
+          "0.2.0 describe",
+          "0.2.0 check"
+        ]
+      }
+    ],
+    "same_process": true,
+    "client_files_unchanged": true,
+    "send_calls": 1,
+    "prompts": 1,
+    "inbox_files": 1,
+    "bytes_matched": 65537
+  }
+}
