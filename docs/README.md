@@ -6,7 +6,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 
 - [Commands](commands.md): install it, send, fetch, receive, recover, and give it to an agent
 - [Connect to Waft](protocol/README.md): exchange files with the Waft app
-- [Threat model](threat-model.md) explains who can see a transfer and what to keep private
+- [Threat model](threat-model.md) explains who can see a transfer, where secrets live and how OS key storage could work
 - [Report a bug](report-a-bug.md): without names or secrets
 
 ## Build with it

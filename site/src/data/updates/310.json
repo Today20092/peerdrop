@@ -4,7 +4,7 @@
     {
       "kind": "new",
       "title": "See who can see a transfer",
-      "detail": "The threat model explains what the recipient, relays and people on the network can learn and which files to keep private.",
+      "detail": "The threat model explains what others can learn and which files to keep private. It also describes a proposal for storing keys with the operating system.",
       "href": "/docs/threat-model"
     }
   ]
