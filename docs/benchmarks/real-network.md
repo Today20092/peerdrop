@@ -2,7 +2,7 @@
 
 Measured on 27 December 2026 for [#34](https://github.com/Today20092/peerdrop/issues/34), with the `peerdrop` command on both sides. The samples are in [the CSV](real-network-2026-12-27.csv).
 
-**What is real here and what is not.** The LAN and relay results crossed a home network between two computers. The two slower networks are simulated on one computer. No direct connection over the internet has been measured yet.
+**What is real here and what is not.** The LAN and relay results crossed a home network between two computers. The two slower networks are simulated on one computer. Only one phone has crossed the internet.
 
 ## The budgets
 
@@ -64,6 +64,24 @@ Every file had the right SHA-256, and no second copy appeared. The 50 GiB `fetch
 
 A `send` whose receiver was killed needs a person: the receiver cannot prove that it did not save the file (§9.3), so the retry used `--accept-copy`.
 
+## A phone on mobile data
+
+One run on 27 December 2026: a Galaxy S25 Ultra on a mobile network, and the Ubuntu PC behind the router at home. [Every step](real-network-phone-2026-12-27.json). The programs came from the branch of [#246](https://github.com/Today20092/peerdrop/pull/246) (`4eb09e16`), so before #260 and #262 and the other changes that `main` got later that day. **It is not a run of the release candidate.**
+
+| What | Result |
+| --- | --- |
+| Fetch 100 MiB | 6.7 s |
+| Fetch 2,000 files of 1 KiB | 3.9 s |
+| Fetch 25,000 empty folders | 7.5 s |
+| Fetch and send 20 MiB with the VPN still on | 2.6 s and 6.6 s. The files did not take the VPN |
+| Send 60 MiB, killed after 6 s, then `retry` | Arrived with the right SHA-256, went on from 11,829,248 bytes, no second copy. The retry took 59.6 s |
+| Fetch 100 MiB, killed in the middle | **Not tested.** It was done after 5.7 s, before the kill at 6 s |
+| `direct_only`, fetch and send, three times each | **6 of 6 found no way** (`no_route` after 30 to 33 s) |
+
+- **The default finds a direct way.** Each transfer that arrived ended on a direct IPv4 path. The reply names only the last path, so the first bytes may have gone over a relay.
+- **`direct_only` did not work between these two networks.** That is what the policy costs: it runs without any relay, and only a relay can help two peers behind routers to find each other ([§5.1](../protocol/peerdrop-v2.md)).
+- **About half of the slow retry is a wait.** The receiver does not notice that a killed program is gone, and takes no second attempt until the old connection times out after 30 s. A copy of this case in a container, with 20 Mbit/s and 50 ms, took 53.0 s when the retry came at once: 29.7 s until the offer was accepted, then the rest of the file. After a pause of 40 s it took 23.5 s. No byte that was there came again.
+
 ## Simulated slower networks
 
 Both programs in one container on the Ubuntu PC, with `tc netem` on loopback. The delay is for the round trip. Three samples of each:
@@ -103,10 +121,10 @@ python scripts/real_network.py HOST --here peerdrop.exe --there bin/peerdrop --w
 
 `-` in place of `HOST` runs both sides on this computer, which is how the simulated networks were measured, inside a container with `tc qdisc add dev lo root netem rate 100mbit delay 20ms`.
 
-For a phone on mobile data, see [the field app](../../scripts/android/field/README.md).
+To repeat the run on a phone, see [the field app](../../scripts/android/field/README.md).
 
 ## Not measured
 
-- A direct connection over the internet, and a phone. The field app passes all its steps on an emulator, which is not a real network.
+- A `fetch` that is cut on a phone, and any phone run on the release candidate. Repeated samples, other mobile networks, and two computers in two homes.
 - The same runs on an idle PC against Waft's main version.
 - `lan` and `wan` in [`perf-tolerance.json`](perf-tolerance.json), which come from another benchmark.

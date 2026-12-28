@@ -1,0 +1,192 @@
+{
+ "extra_files": 0,
+ "results": [
+  {
+   "name": "vpn-fetch",
+   "network": "cellular vpn",
+   "seconds": 2.606516718,
+   "exit": 0,
+   "ok": true,
+   "state": "arrived",
+   "counts": {
+    "saved": 1
+   },
+   "route": "direct, IPv4"
+  },
+  {
+   "name": "vpn-send",
+   "network": "cellular vpn",
+   "seconds": 6.619960257,
+   "exit": 0,
+   "ok": true,
+   "state": "arrived",
+   "counts": {
+    "saved": 1
+   },
+   "route": "direct, IPv4",
+   "same_bytes": true
+  },
+  {
+   "name": "vpn-off",
+   "network": "cellular vpn"
+  },
+  {
+   "name": "direct-fetch-1",
+   "network": "cellular",
+   "seconds": 33.102303269,
+   "exit": 6,
+   "ok": false,
+   "reason": "no_route",
+   "counts": null,
+   "route": null
+  },
+  {
+   "name": "direct-send-1",
+   "network": "cellular",
+   "seconds": 33.108171289,
+   "exit": 6,
+   "ok": false,
+   "reason": "no_route",
+   "counts": null,
+   "route": null,
+   "same_bytes": false
+  },
+  {
+   "name": "direct-fetch-2",
+   "network": "cellular",
+   "seconds": 30.093701291,
+   "exit": 6,
+   "ok": false,
+   "reason": "no_route",
+   "counts": null,
+   "route": null
+  },
+  {
+   "name": "direct-send-2",
+   "network": "cellular",
+   "seconds": 33.092787175,
+   "exit": 6,
+   "ok": false,
+   "reason": "no_route",
+   "counts": null,
+   "route": null,
+   "same_bytes": false
+  },
+  {
+   "name": "direct-fetch-3",
+   "network": "cellular",
+   "seconds": 33.0961628,
+   "exit": 6,
+   "ok": false,
+   "reason": "no_route",
+   "counts": null,
+   "route": null
+  },
+  {
+   "name": "direct-send-3",
+   "network": "cellular",
+   "seconds": 33.067335665,
+   "exit": 6,
+   "ok": false,
+   "reason": "no_route",
+   "counts": null,
+   "route": null,
+   "same_bytes": false
+  },
+  {
+   "name": "whole-fetch",
+   "network": "cellular",
+   "seconds": 6.722330466,
+   "exit": 0,
+   "ok": true,
+   "state": "arrived",
+   "counts": {
+    "saved": 1
+   },
+   "route": "direct, IPv4"
+  },
+  {
+   "name": "tiny-fetch",
+   "network": "cellular",
+   "seconds": 3.912954582,
+   "exit": 0,
+   "ok": true,
+   "state": "arrived",
+   "counts": {
+    "saved": 2000
+   },
+   "route": "direct, IPv4"
+  },
+  {
+   "name": "tree-fetch",
+   "network": "cellular",
+   "seconds": 7.521834529,
+   "exit": 0,
+   "ok": true,
+   "state": "arrived",
+   "counts": {
+    "saved": 25000
+   },
+   "route": "direct, IPv4"
+  },
+  {
+   "name": "cut-fetch",
+   "network": "cellular",
+   "seconds": 5.714019789,
+   "exit": 0,
+   "ok": true,
+   "state": "arrived",
+   "counts": {
+    "saved": 1
+   },
+   "route": "direct, IPv4"
+  },
+  {
+   "name": "cut-fetch-retry",
+   "network": "cellular",
+   "seconds": 1.406935729,
+   "exit": 0,
+   "ok": true,
+   "state": "arrived",
+   "counts": {
+    "saved": 1
+   },
+   "route": null
+  },
+  {
+   "name": "cut-send",
+   "network": "cellular",
+   "seconds": 6.019647445,
+   "exit": 143,
+   "killed": true,
+   "same_bytes": true
+  },
+  {
+   "name": "cut-send-check",
+   "network": "cellular",
+   "seconds": 1.407586719,
+   "exit": 4,
+   "ok": false,
+   "state": "active",
+   "counts": null,
+   "route": null
+  },
+  {
+   "name": "cut-send-retry",
+   "network": "cellular",
+   "seconds": 59.555832321,
+   "exit": 0,
+   "ok": true,
+   "state": "arrived",
+   "resumed_bytes": 11829248,
+   "counts": {
+    "saved": 1
+   },
+   "route": "direct, IPv4"
+  },
+  {
+   "name": "vpn-on",
+   "network": "cellular"
+  }
+ ]
+}

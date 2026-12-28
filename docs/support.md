@@ -11,7 +11,7 @@
 | Linux, arm64 | Archive only | [The package workflow](../.github/workflows/package.yml) builds the archive and tries it |
 | macOS, Apple silicon | Supported | Every check on each commit to `main`, and [trials on a MacBook Pro](benchmarks/release-verification.md) |
 | macOS, Intel | Archive only | The package workflow builds the archive and tries it |
-| Android | No app of ours. The library works inside an app | [One Galaxy S25 Ultra](benchmarks/android.md), 18 December, with an older build |
+| Android | No app of ours. The library works inside an app | One Galaxy S25 Ultra: [18 December](benchmarks/android.md), and [27 December on mobile data](benchmarks/real-network.md#a-phone-on-mobile-data), both with older builds |
 | iPhone and iPad | **Not supported** | Nobody has tried it |
 
 ## Browsers
@@ -41,5 +41,7 @@ The [web page](../interop/web/README.md) always needs a relay.
 
 - No person outside the project has reviewed the security of PeerDrop. [What two AI models read](audits/2026-12-27-ai-security-reviews.md).
 - `local_only` has not been captured on real hardware while a computer changes its network, on Linux and macOS. [Details](protocol/local-only-platforms.md).
-- A direct connection over the internet has not been measured. [What was](benchmarks/real-network.md).
+- **`direct_only` can find no way over the internet.** It failed 6 of 6 times between a phone on mobile data and a home network, where the default found a direct way each time. Use it on one network, or where a peer has a public address.
+- The internet was crossed by one phone, once. [What was measured](benchmarks/real-network.md).
+- After a sender is killed, a `retry` in the first 30 seconds waits until the receiver drops the old connection.
 - One transfer holds at most 250,000 items, and then needs about 500 MiB of memory.
