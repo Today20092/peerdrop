@@ -511,6 +511,24 @@ pub(crate) mod tests {
         assert!(over.is_err(), "it ended for another reason");
     }
 
+    #[tokio::test]
+    async fn a_route_lost_while_waiting_for_hello_is_not_a_failed_dial() {
+        let (dialled, accepted, _nodes) = pair().await;
+        let ours = Ours::default();
+        let greeting = v2::client::greet(&dialled, Hello::ours(None), &ours);
+        let leave = async {
+            let mut control = v2::session::Control::accept(&accepted).await.unwrap();
+            assert!(matches!(
+                control.reply().await.unwrap(),
+                v2::Message::Hello(_)
+            ));
+            ours.strays.mark(&dialled);
+            dialled.close(Close::Done.into(), b"");
+        };
+        let (result, ()) = tokio::join!(greeting, leave);
+        assert!(matches!(result, Err(Error::NoRoute(_))));
+    }
+
     /// `Node::stay_local` may close first, on the same path event: the
     /// transfer still ends for its route. Another close keeps its own reason.
     #[tokio::test]
