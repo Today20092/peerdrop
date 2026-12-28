@@ -23,6 +23,9 @@ pub struct Facts {
 }
 
 const NOTHING: &str = "changes nothing";
+const STOP_ACCEPTED: &str = "whether the running transfer accepted the request";
+const STOP_ITEMS: &str =
+    "the items requested with --item. Check the transfer's final reply for each result";
 
 const FACTS: &[Facts] = &[
     Facts {
@@ -65,20 +68,14 @@ const FACTS: &[Facts] = &[
         effect: "destructive",
         careful: &[],
         undo: "cannot be undone: send again under a new id",
-        returns: &[
-            ("cancelled", "whether it ran and is stopped now"),
-            ("items", "the items that were named"),
-        ],
+        returns: &[("cancelled", STOP_ACCEPTED), ("items", STOP_ITEMS)],
     },
     Facts {
         command: "peerdrop pause",
         effect: "write",
         careful: &[],
         undo: "peerdrop retry ID, on the side that started it",
-        returns: &[
-            ("paused", "whether it ran and is stopped now"),
-            ("items", "the items that were named"),
-        ],
+        returns: &[("paused", STOP_ACCEPTED), ("items", STOP_ITEMS)],
     },
     Facts {
         command: "peerdrop list",
