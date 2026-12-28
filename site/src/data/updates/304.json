@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Keep a transfer open in its original tab",
+      "detail": "If the first tab is still using your saved files, a second tab now tells you where they are open. This fixes a problem seen in WebKit on Linux."
+    }
+  ]
+}
