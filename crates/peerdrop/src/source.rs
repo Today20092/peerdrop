@@ -404,11 +404,16 @@ fn id_of(name: &str) -> String {
 
 /// When a file last changed, as an item says it.
 pub(crate) fn modified_ms(meta: &std::fs::Metadata) -> Option<u64> {
-    let modified = meta.modified().ok();
-    let modified = modified.and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
-    modified
-        .and_then(|d| u64::try_from(d.as_millis()).ok())
-        .filter(|ms| *ms <= MAX_INTEGER)
+    let elapsed = meta
+        .modified()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?;
+    bounded_ms(elapsed.as_millis())
+}
+
+fn bounded_ms(ms: u128) -> Option<u64> {
+    u64::try_from(ms).ok().filter(|ms| *ms <= MAX_INTEGER)
 }
 
 fn file(here: &Here, cache: &Arc<DirCache>, meta: &std::fs::Metadata) -> Outgoing {
@@ -832,11 +837,10 @@ mod tests {
         file.set_modified(pre_1970).unwrap();
         assert_eq!(modified_ms(&file.metadata().unwrap()), None);
 
-        let too_large = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(MAX_INTEGER + 1));
-        if let Some(at) = too_large
-            && file.set_modified(at).is_ok()
-        {
-            assert_eq!(modified_ms(&file.metadata().unwrap()), None);
-        }
+        // A filesystem may silently clamp dates long before the wire limit.
+        let last = u128::from(MAX_INTEGER);
+        assert_eq!(bounded_ms(last), Some(MAX_INTEGER));
+        assert_eq!(bounded_ms(last + 1), None);
+        assert_eq!(bounded_ms(u128::MAX), None);
     }
 }
