@@ -115,6 +115,8 @@ def web():
             "peerdrop",
             "-p",
             "peerdrop-web",
+            "--features",
+            "peerdrop-web/kit-vectors",  # only the compatibility reports build it
             "--target",
             WASM,
             "--",
