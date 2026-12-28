@@ -48,6 +48,8 @@ before consent would count as a decline (§6.7, rule 7). The sender must print
 item and a cancelled item. The first file must be unchanged and alone in
 the inbox. This covers cancellation by the receiver at the start of a transfer.
 Sender and mid-file cancellation remain untested here.
+With `--node`, the Node and Bun examples report the receiver's cancellation
+with exit code 7. The JavaScript client cannot stop a running transfer.
 
 Look for `ok: true`, `send: saved`, `refused: true`, `fetch: saved` and
 `cancelled: true` in the JSON result. With `--out`, compare the two SHA-256
@@ -77,8 +79,6 @@ and licenses, installs the tarball offline into a new project, compares the inst
 files and runs the [example](../../interop/node/swap.mjs) with both runtimes. Each
 saved result needs a second process to confirm the same ID. Tested on Windows x64
 with Node 26.15.1 and Bun 1.5.0. These are measured versions, not minimums.
-The Node and Bun examples report the receiver's cancellation with exit code 7.
-The JavaScript client has no operation for stopping a running transfer.
 
 In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.2.0.tgz`.
 Supply absolute paths to a trusted executable, a private home, your file and an
