@@ -71,6 +71,22 @@ A peer with two volunteers is at home on one. In an earlier run, it took 50.3 se
 
 The library test `a_file_goes_on_over_another_relay_when_its_own_stops` stops the first relay while a file is arriving. It waits for the receiver to change home and tries the same delivery again, using the relay hints from the original link. It requires a positive resume offset, the other relay and an exact copy. With more candidates the new home may be outside the link. We have yet to demonstrate a switch within eight seconds or repeat the test on public relays.
 
+### The command with two volunteers, 28 December 2026
+
+At `983a05cf` we ran one sender, one receiver and two announcing TLS relays, each in its own Linux network namespace on one computer. Only the relays could reach both peers. A test name on each benchmarking address and a temporary certificate authority let the command run its normal checks. Both peers found two entries. With announcements off, the receiver found none.
+
+We cut the busy relay after the receiver had kept 1,310,688 of 5,242,883 bytes. In one trial we stopped the process. In another we dropped every packet to and from it. Each row used a fresh home for each peer and the original invitation throughout.
+
+| What the sender did | Relay stopped | All packets lost |
+| --- | ---: | ---: |
+| One attempt, time to `connection_lost` | 30.224 s | 30.225 s |
+| Explicit `peerdrop retry` at 67 s, time from cut to receipt | 68.103 s | 71.079 s |
+| Up to three attempts, time from cut to receipt without another command | 64.016 s | 63.981 s |
+
+All four recoveries used the other relay and resumed at 1,310,688 bytes. Each left one matching file. The 67 seconds were a deliberate wait before the explicit retry. These single observations do not meet the eight-second goal.
+
+With the same kind of invitation, `local_only`, `direct_only` and `private_only` each sent zero bytes from the sender to either volunteer. Each policy also refused the volunteer switch with `usage`. The positive control used `auto` with the switch, saved the file and recorded `volunteer_relay` on both sides.
+
 ## A list that is mostly dead or hostile
 
 The test `a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time` uses one past success and three names for a closed port on IPv4 loopback. Seven names in a different range point to a silent listener on IPv6 loopback. Exactly two connections reach that listener per round. The probes share a 3 second budget. The test allows 3.5 seconds to choose the working relay, then the same time to return an empty list without changing scores after it stops.
@@ -96,4 +112,4 @@ CARGO_PROFILE_RELEASE_DEBUG=line-tables-only cargo test --locked --offline --rel
 
 - A real network: relays at different distances, a slow relay, packet loss.
 - How often a nearby relay with a slow uplink gets chosen on a real network, or how much the local scores improve transfers.
-- A whole transfer through a volunteer relay from the command. The reach check refuses a relay at a private address, so it cannot run on one machine. It needs a relay with a name and a trusted certificate (#109).
+- Recovery between independent public volunteers on different networks (#109).

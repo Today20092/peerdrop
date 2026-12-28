@@ -84,6 +84,22 @@ The first run of the workflow, and the first with a relay that anyone could use:
 - **The relay counted 1,909,598,652 bytes** for 832 MiB of files, each byte once in and once out (1,744,830,464) and the protocol around it.
 - **The page on the runner was slower than a day before** (5.5 to 6.1 MB/s on loopback, against 10.3 to 11.5), with both relays alike: another runner, not the relay.
 
+### Limits in three isolated Linux networks, 28 December 2026
+
+At `983a05cf` two commands with no direct route used a named TLS relay under `private_only`. All three sends saved the same number of bytes, 1,048,579, and matched their generated inputs. We set one limit at a time.
+
+| Limit | Time to receipt |
+| --- | ---: |
+| None | 1.040 s |
+| 128 KiB/s per device | 8.423 s |
+| 256 KiB/s total | 7.602 s |
+
+The total includes both legs. These are single runs on one computer, including startup.
+
+With a 512 KiB daily cap the first send ended `unconfirmed` and left no complete file. A new 4 KiB send timed out both before and after a clean relay restart. Both status readings showed 535,267 bytes, zero remaining and no forwarding. The [relay](../../crates/peerdrop-cli/src/relay/front.rs) counts a read of up to 16 KiB before it decides whether to forward it. The counter can therefore exceed the cap.
+
+For a separate test of the command choosing and changing volunteers, see [two volunteers](relay-candidates.md#the-command-with-two-volunteers-28-december-2026).
+
 ## What a volunteer can offer
 
 | The volunteer has | Works for | How |
@@ -99,7 +115,7 @@ The first run of the workflow, and the first with a relay that anyone could use:
 
 - **The page from an HTTPS site through a volunteer relay.** The page has used `wss://` to a relay with a trusted certificate, but was itself loaded from `localhost`.
 - **The relay's own Let's Encrypt (`--name` alone).** It needs port 443 of the home's address, which the home that was measured gives to another machine.
-- **A whole transfer from the command through a relay it found in the list**, between two networks.
+- **A whole transfer through a volunteer from the list on the public internet.** The isolated test used a local seed and a temporary certificate authority.
 - **Let's Encrypt for an IP address.** Whether iroh's ACME client can get one is not tested.
 - **A second place.** Hosted runners and one home so far, on two days.
 - **A second router** for the finding that a home's public address does not lead back inside.
