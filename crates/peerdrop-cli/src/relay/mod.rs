@@ -652,9 +652,9 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
         "limits": limits_shown(limits),
         "announces": settings.announce,
     });
+    let stopping = crate::service::asked_to_stop();
     crate::serve::say("ready", &Reply::ok(ready).next("peerdrop relay check"));
 
-    let stopping = crate::service::asked_to_stop();
     tokio::pin!(stopping);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let (mut next_round, mut next_look, mut next_note) = (0, 0, 0);

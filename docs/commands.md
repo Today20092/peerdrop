@@ -125,12 +125,15 @@ only, run `peerdrop serve --route-policy local_only` yourself.
 Linux uses a systemd user unit tied to the graphical session. A headless
 login will not start it automatically. macOS uses a launchd user agent and
 Windows uses an interactive scheduled task for your account. Its console
-may appear, but the scheduled receiver prints no events. Windows expands
+may appear. Uninstall the task before installing again, even if the old
+receiver stopped. The background receiver prints no events. Windows expands
 environment variables in task paths, so use paths with at most one percent
 sign each. Let active transfers finish before uninstalling or signing out.
-Check `peerdrop serve status`
-after login. Its `serving` field tells you whether a receiver is running in
-this home, including one you started by hand.
+Allow a few seconds for startup after installation or login, then check
+`peerdrop serve status`. Its `serving` field tells you whether a receiver is
+running in this home, including one you started by hand. A registered job
+can still show `false` if it is starting or has stopped. If the service
+manager refuses to stop it, the registration stays in place.
 
 For notifications, read `peerdrop list --arrivals --limit 10`. The newest
 completed incoming deliveries come first. A partial delivery, even one with

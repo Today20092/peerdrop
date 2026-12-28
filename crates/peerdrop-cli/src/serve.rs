@@ -56,7 +56,7 @@ enum ServiceCommand {
 pub struct ServeArgs {
     #[command(subcommand)]
     service: Option<ServiceCommand>,
-    // The interactive Windows task has no consumer for names or link events.
+    // A service has no consumer for names or link events.
     #[arg(long, hide = true, conflicts_with = "inbox")]
     pub no_events: bool,
     #[command(flatten)]
@@ -106,7 +106,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         return match command {
             ServiceCommand::Install => {
                 if home.serving()?.is_some() {
-                    return Err(already_serving(home));
+                    return Err(already_serving(home).next("peerdrop serve status"));
                 }
                 service.install(
                     &std::env::current_exe()?,
@@ -146,6 +146,7 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         deciding: Arc::default(),
         reporting: Arc::default(),
     });
+    let stopping = crate::service::asked_to_stop();
     ready(&link, &host)?;
     trace.note("ready", []);
     let mut slot = None;
@@ -169,7 +170,6 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
         }
     };
     tokio::pin!(until);
-    let stopping = crate::service::asked_to_stop();
     tokio::pin!(stopping);
     let completed = |event: &str| matches!(event, "received" | "shared");
     let report = |event: &'static str, reply: &Reply| {
@@ -187,7 +187,12 @@ pub async fn serve(home: &Home, mut args: ServeArgs) -> Result<Reply> {
     let mut serving = answering(&node, &host);
     let last = loop {
         tokio::select! {
-            () = &mut serving => break Reply::ok(json!({})),
+            () = &mut serving => break if args.no_events {
+                // The manager can restart an unexpected exit. Normal stops have their own branch.
+                Reply::fail(Exit::Failed, "service_failed", "the receiver stopped listening")
+            } else {
+                Reply::ok(json!({}))
+            },
             () = &mut until => break if args.once {
                 Reply::fail(Exit::Unreachable, "timeout", "no transfer came in time")
             } else {

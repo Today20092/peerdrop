@@ -8,19 +8,24 @@ use crate::reply::{APPROVAL, Exit, Reply, Result};
 mod windows;
 
 /// A user service manager can request a clean stop without a terminal.
-pub(crate) async fn asked_to_stop() {
+pub(crate) fn asked_to_stop() -> impl Future<Output = ()> {
+    // Register SIGTERM before announcing readiness, even before the first poll.
     #[cfg(unix)]
-    {
+    let term = {
         use tokio::signal::unix::{SignalKind, signal};
-        if let Ok(mut term) = signal(SignalKind::terminate()) {
+        signal(SignalKind::terminate())
+    };
+    async move {
+        #[cfg(unix)]
+        if let Ok(mut term) = term {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
                 _ = term.recv() => {}
             }
             return;
         }
+        let _ = tokio::signal::ctrl_c().await;
     }
-    let _ = tokio::signal::ctrl_c().await;
 }
 
 #[derive(Clone, Copy)]
@@ -40,7 +45,7 @@ impl Service {
     fn command(self) -> &'static str {
         match self {
             Self::Relay => "relay run",
-            Self::Serve => "serve",
+            Self::Serve => "serve --no-events",
         }
     }
 
@@ -65,7 +70,6 @@ impl Service {
             ),
         };
         let quote = |path: &Path| {
-            // The ':' prefix disables variable expansion. Specifiers still apply.
             let text = path.display().to_string().replace('%', "%%");
             format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
         };
@@ -77,7 +81,7 @@ impl Service {
              Wants=network-online.target\n\
              \n\
              [Service]\n\
-             ExecStart=:{} --home {} {}\n\
+             ExecStart={} --home {} {}\n\
              {output}\
              Restart=on-failure\n\
              RestartSec=30\n\
@@ -85,7 +89,8 @@ impl Service {
              [Install]\n\
              WantedBy={target}\n",
             quote(program),
-            quote(home),
+            // systemd expands variables in arguments, but resolves the executable literally.
+            quote(home).replace('$', "$$"),
             self.command()
         )
     }
@@ -229,10 +234,7 @@ impl Service {
             _ => Err(Reply::fail(
                 Exit::Failed,
                 "service_failed",
-                format!(
-                    "this system has no service that this command knows; run `peerdrop {}` from your own",
-                    self.command()
-                ),
+                "this system has no supported service manager. Start PeerDrop yourself",
             )),
         }
     }
@@ -247,9 +249,13 @@ impl Service {
                 if !file.exists() {
                     return Ok(done.with("uninstalled", false));
                 }
-                tool("systemctl", &["--user", "disable", "--now", &unit])?;
+                let stopped = tool("systemctl", &["--user", "disable", "--now", &unit]);
+                if matches!(self, Self::Serve) {
+                    stopped?;
+                }
                 std::fs::remove_file(&file)?;
-                tool("systemctl", &["--user", "daemon-reload"])?;
+                // The job is already disabled, stopped and removed.
+                let _ = tool("systemctl", &["--user", "daemon-reload"]);
                 Ok(done)
             }
             "macos" => {
@@ -258,7 +264,10 @@ impl Service {
                 if !file.exists() {
                     return Ok(done.with("uninstalled", false));
                 }
-                tool("launchctl", &["unload", "-w", &file.display().to_string()])?;
+                let stopped = tool("launchctl", &["unload", "-w", &file.display().to_string()]);
+                if matches!(self, Self::Serve) {
+                    stopped?;
+                }
                 std::fs::remove_file(&file)?;
                 Ok(done)
             }
@@ -306,7 +315,7 @@ mod tests {
             Path::new("/home/a/100%.peerdrop"),
         );
         assert!(unit.contains(
-            "ExecStart=:\"/opt/my apps/peerdrop\" --home \"/home/a/100%%.peerdrop\" relay run\n"
+            "ExecStart=\"/opt/my apps/peerdrop\" --home \"/home/a/100%%.peerdrop\" relay run\n"
         ));
         assert!(unit.contains("Restart=on-failure") && unit.contains("WantedBy=default.target"));
         assert!(!unit.contains("StandardOutput"));
@@ -320,7 +329,7 @@ mod tests {
             Path::new(r#"/home/a/100% "$HOME"\data"#),
         );
         assert!(unit.lines().any(|line| line ==
-            r#"ExecStart=:"/opt/my $apps/%%h/peerdrop" --home "/home/a/100%% \"$HOME\"\\data" serve"#));
+            r#"ExecStart="/opt/my $apps/%%h/peerdrop" --home "/home/a/100%% \"$$HOME\"\\data" serve --no-events"#));
         assert!(unit.contains("StandardOutput=null\nStandardError=null\n"));
         assert!(unit.contains("PartOf=graphical-session.target\n"));
         assert!(unit.contains("WantedBy=graphical-session.target\n"));
@@ -354,6 +363,7 @@ mod tests {
             \t\t<string>--home</string>\n\
             \t\t<string>/Users/a/one &lt;home&gt;</string>\n\
             \t\t<string>serve</string>\n\
+            \t\t<string>--no-events</string>\n\
             \t</array>"
         ));
         assert!(agent.contains("<key>StandardOutPath</key>\n\t<string>/dev/null</string>"));

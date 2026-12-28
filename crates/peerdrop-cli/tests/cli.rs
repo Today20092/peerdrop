@@ -265,10 +265,14 @@ fn the_background_receiver_is_removed_only_after_the_manager_stops_it() {
     };
     // Both the user directory and the only service manager on PATH belong to this test.
     let tool = a.path(manager);
-    std::fs::write(&tool, "#!/bin/sh\n[ ! -f refuse ]\n").unwrap();
+    std::fs::write(
+        &tool,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> calls\n[ ! -f refuse ]\n",
+    )
+    .unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let run = |word| {
-        let args = ["serve", word];
+    let run = |service, word| {
+        let args = [service, word];
         let out = a
             .command(&args)
             .env("HOME", a.path(""))
@@ -279,17 +283,49 @@ fn the_background_receiver_is_removed_only_after_the_manager_stops_it() {
         declared(&args, &reply);
         (code, reply)
     };
-    let (code, reply) = run("install");
+    let (code, reply) = run("serve", "install");
     assert_eq!((code, &reply["installed"]), (0, &kind.into()), "{reply}");
     let unit = std::fs::read(a.path(file)).unwrap();
-    assert_eq!(run("status").1["serving"], false);
+    let calls = std::fs::read_to_string(a.path("calls")).unwrap();
+    if cfg!(target_os = "linux") {
+        assert_eq!(
+            calls,
+            "--user daemon-reload\n--user enable peerdrop-serve.service\n--user restart peerdrop-serve.service\n"
+        );
+    } else {
+        let path = a.path(file);
+        let path = path.display();
+        assert_eq!(calls, format!("unload {path}\nload -w {path}\n"));
+    }
+    assert_eq!(run("serve", "status").1["serving"], false);
     std::fs::write(a.path("refuse"), "").unwrap();
-    assert_eq!(run("uninstall").1["reason"], "service_failed");
+    assert_eq!(run("serve", "uninstall").1["reason"], "service_failed");
     assert_eq!(std::fs::read(a.path(file)).unwrap(), unit);
+    // The pre-existing relay command also permits manual cleanup without a manager.
+    let relay = a.path(&file.replace("serve", "relay"));
+    std::fs::write(&relay, "").unwrap();
+    assert_eq!(run("relay", "uninstall").1["uninstalled"], true);
+    assert!(!relay.exists());
     std::fs::remove_file(a.path("refuse")).unwrap();
-    assert_eq!(run("uninstall").1["uninstalled"], true);
+    assert_eq!(run("serve", "uninstall").1["uninstalled"], true);
     assert!(!a.path(file).exists());
-    assert_eq!(run("uninstall").1["uninstalled"], false);
+    assert_eq!(run("serve", "uninstall").1["uninstalled"], false);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_background_receiver_accepts_a_stop_at_readiness() {
+    let a = Machine::new();
+    let mut serving = a.serve(&[]);
+    let stopped = Command::new("kill")
+        .arg("-TERM")
+        .arg(serving.child.id().to_string())
+        .status()
+        .unwrap();
+    assert!(stopped.success());
+    assert_eq!(serving.until("stopped")["ok"], true);
+    assert!(serving.child.wait().unwrap().success());
+    assert_eq!(a.run(&["serve", "status"]).1["serving"], false);
 }
 
 #[test]

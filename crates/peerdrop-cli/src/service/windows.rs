@@ -90,7 +90,7 @@ fn receiver_xml(program: &Path, home: &Path) -> Result<String> {
     <RestartOnFailure><Interval>PT1M</Interval><Count>255</Count></RestartOnFailure>
   </Settings>
   <Actions Context="Receiver">
-    <Exec><Command>{command}</Command><Arguments>{args} --no-events</Arguments></Exec>
+    <Exec><Command>{command}</Command><Arguments>{args}</Arguments></Exec>
   </Actions>
 </Task>"#
     ))
