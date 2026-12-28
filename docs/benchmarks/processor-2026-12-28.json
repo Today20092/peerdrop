@@ -90,5 +90,101 @@
         }
       }
     }
+  ],
+  "wsl2_runtime_ms": [
+    {
+      "workload": "large",
+      "role": "sender",
+      "syscall_under_spawn_task": 29,
+      "other_runtime_syscall": 261,
+      "epoll_wait": 146,
+      "futex": 14,
+      "wakeup_writes": 80,
+      "other_runtime": 69
+    },
+    {
+      "workload": "large",
+      "role": "receiver",
+      "syscall_under_spawn_task": 227,
+      "other_runtime_syscall": 465,
+      "epoll_wait": 120,
+      "futex": 25,
+      "wakeup_writes": 83,
+      "other_runtime": 192
+    },
+    {
+      "workload": "folder",
+      "role": "sender",
+      "syscall_under_spawn_task": 102,
+      "other_runtime_syscall": 801,
+      "epoll_wait": 496,
+      "futex": 31,
+      "wakeup_writes": 163,
+      "other_runtime": 295
+    },
+    {
+      "workload": "folder",
+      "role": "receiver",
+      "syscall_under_spawn_task": 3290,
+      "other_runtime_syscall": 2539,
+      "epoll_wait": 329,
+      "futex": 305,
+      "wakeup_writes": 159,
+      "other_runtime": 642
+    }
+  ],
+  "lan": [
+    {
+      "workload": "large",
+      "files": 1,
+      "byte_count": 1073741824,
+      "protocol": 2,
+      "path": "direct",
+      "saved": true,
+      "integrity": true,
+      "sender_elapsed_ms": 26533,
+      "server_finished_signal_ms": 28999,
+      "windows_sender_cpu_ms": {
+        "kernel": 15640,
+        "user": 6671
+      },
+      "dell_receiver_sampled_ms": {
+        "other": 4736,
+        "packet_cipher": 2808,
+        "quic": 2678,
+        "runtime": 2402,
+        "file_io": 1093,
+        "hash": 872,
+        "udp": 725,
+        "copy_alloc": 301,
+        "clock": 77
+      }
+    },
+    {
+      "workload": "folder",
+      "files": 1000,
+      "byte_count": 3145728000,
+      "protocol": 2,
+      "path": "direct",
+      "saved": true,
+      "integrity": true,
+      "sender_elapsed_ms": 63901,
+      "server_finished_signal_ms": 65812,
+      "windows_sender_cpu_ms": {
+        "kernel": 43171,
+        "user": 18062
+      },
+      "dell_receiver_sampled_ms": {
+        "other": 11490,
+        "runtime": 11300,
+        "quic": 6204,
+        "file_io": 5621,
+        "packet_cipher": 4765,
+        "hash": 2259,
+        "udp": 1914,
+        "copy_alloc": 775,
+        "clock": 224
+      }
+    }
   ]
 }

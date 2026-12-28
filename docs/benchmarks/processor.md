@@ -1,6 +1,6 @@
 # Where a local transfer spends CPU time
 
-**Try grouping writes on the existing receiver first.** On Linux under WSL 2,
+**Count blocking tasks per chunk on the existing receiver first.** On Linux under WSL 2,
 22% of the folder receiver's samples were in system calls directly under
 blocking task submission. UDP calls took 7.7% on that receiver and were the
 largest single-file sender cost. On Windows the kernel accounted for 71–72%
@@ -11,8 +11,8 @@ On 28 December 2026 the command sent a generated 1 GiB file and then a folder
 of 1,000 files of 3 MiB each. Each transfer used a fresh sender and receiver,
 private temporary homes, one attempt, `local_only` and a direct path. Both the
 saved receipt and a SHA-256 digest covering every path and every file had to
-match. These runs were on **one computer**. A two-computer LAN CPU profile is
-still missing. See the separate [LAN transfer measurements](real-network.md).
+match. The first two tables cover one computer. A [separate LAN run](#two-computers-on-a-lan)
+uses a Windows sender and an Ubuntu receiver.
 
 ### Time for each workload
 
@@ -60,11 +60,14 @@ named caller for an unresolved leaf and resolves static program addresses
 with `addr2line`. The first recognized name in a symbol takes precedence over
 later type arguments. The script follows a read or write through the standard
 library's file wrapper to identify Mio wakeups. Recounting the original samples
-moved 485 ms of writes to the event counter from file I/O to runtime work.
+moved 485 ms of writes to the event counter from file I/O to runtime work
+across both ends of both transfers. The JSON's `wsl2_runtime_ms` breaks down
+the runtime row without adding to the totals.
 
 Of 7,264 ms in the folder receiver's runtime group, 5,829 had a generic
 `syscall` under a runtime or synchronization caller. In 3,290 of those the
-caller scheduled a blocking task. The rest of the group included 329 ms in
+immediate caller was the blocking pool's `spawn_task`. The same rule counted
+227 ms on the single-file receiver. The rest of the folder receiver's runtime group included 329 ms in
 `epoll_wait`, 305 ms in named futex functions, 159 ms in wakeup writes and
 642 ms in other runtime code. A generic call doesn't identify the kernel
 operation. Calls without a recognized runtime caller stay in “Other”.
@@ -94,6 +97,34 @@ elapsed-time samples include parked threads. They cannot supply the Linux
 table's CPU percentages. A Windows CPU-only stack profile is still missing.
 Compare costs within each run. The profilers add different overheads.
 
+## Two computers on a LAN
+
+The same Windows build sent each workload once over Wi-Fi to a wired
+Ubuntu desktop with a Core i5-4460. The receiver ran the Linux build above.
+Both used `local_only` and a fresh home. The sender reported a direct v2 path
+and a saved receipt for every file. The digests of the paths and contents
+matched. Other tests ran on the Windows PC during these samples.
+
+| Input | Sender elapsed | Windows user CPU | Windows kernel CPU | Ubuntu sampled CPU |
+| --- | ---: | ---: | ---: | ---: |
+| 1 GiB | 26.533 s | 6.671 s | 15.640 s | 15.692 s |
+| 1,000 files of 3 MiB | 63.901 s | 18.062 s | 43.171 s | 44.552 s |
+
+The receiver spent 15.3% of the file samples and 25.4% of the folder samples
+in the runtime. Other or unresolved samples accounted for 30.2% and 25.8%.
+The [raw counts](processor-2026-12-28.json) under `lan` stay separate from
+the WSL estimates. The CPU, filesystem and network all changed.
+
+To repeat this trial, use the same inputs and build flags below. Start
+`serve --once --route-policy local_only` under `gprofng collect app -p 1`
+on the receiver. Create a one-use link for a new folder, copy the file
+privately and send from Windows with `--attempts 1 --route-policy local_only`.
+Measure only the sender process with `GetProcessTimes`. The sender clock
+stops at process exit. The separate finish signal in the JSON includes the
+time for the receiver to exit and report over SSH. Compare the digests after
+both commands finish. The [network benchmark](real-network.md) describes
+the two machines.
+
 ## Did UDP batching happen?
 
 In a separate 64 MiB check, both systems sent several packets in one call.
@@ -117,10 +148,11 @@ Neither showed a receive containing several segments in that check.
 The estimates below assume a 10% cut to one cost with all other work unchanged.
 They describe pooled WSL 2 CPU savings. Transfer time may stay the same.
 The [folder writer](../../crates/peerdrop/src/folder.rs) submits a blocking
-task for each chunk. To estimate the effect of grouping writes, count only
-the 3,290 ms above and 227 ms on the single-file receiver under
-`Spawner::spawn_task`. That is 12.4% of all samples. The share attributable
-to writes alone is unknown. Measure submissions as well as CPU time.
+task for each chunk. Generic calls under `spawn_task` on the two receivers
+accounted for 3,517 ms, or 12.4% of all samples. The share attributable to
+writes alone is unknown. Count submissions before deciding whether to group
+writes. That experiment is local to the receiver. UDP batching has the larger
+pooled estimate but also depends on the operating system and network.
 
 | Cost | Next experiment | Estimated total CPU saved | Wire change |
 | --- | --- | ---: | --- |
