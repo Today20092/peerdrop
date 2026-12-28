@@ -85,7 +85,13 @@ def builds_for(tmp_path, monkeypatch, change, *, before=edit(), leftover=edit())
 
 def test_a_change_to_docs_alone_measures_one_build_as_both_sides(tmp_path, monkeypatch):
     """#89: docs-only pull requests built the same code twice, and the two builds' speeds differed."""
-    docs = edit("README.md", "SECURITY.md", "docs/a.md", "docs/protocol/new.md", "site/src/data/updates/2.json")
+    docs = edit(
+        "SECURITY.md",
+        "docs/README.md",
+        "docs/threat-model.md",
+        "site/src/data/docs.ts",
+        "site/src/data/updates/310.json",
+    )
     assert builds_for(tmp_path / "docs", monkeypatch, docs) == 1
     assert builds_for(tmp_path / "same", monkeypatch, edit()) == 1  # the same tree, as before
 
@@ -95,7 +101,9 @@ def test_anything_the_build_may_read_or_uncommitted_work_makes_two_builds(tmp_pa
         (repo / "crates/peerdrop/src/v2/words.txt").rename(repo / "docs/words.md")
 
     def reads_a_doc(repo):
-        (repo / "crates/peerdrop/src/lib.rs").write_text('const D: &str = include_str!("../../../docs/a.md");\n')
+        (repo / "crates/peerdrop/src/lib.rs").write_text(
+            'const D: &str = include_str!(\n    "../../../docs/a.md"\n);\n'
+        )
 
     doc = edit("docs/a.md")
     cases = {

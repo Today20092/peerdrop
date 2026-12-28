@@ -34,16 +34,19 @@ NAMES = ("base", "candidate", "base again")
 REQUIRED = {"small": (40, "startup_us"), "bulk": (10, "bytes_per_s")}
 
 
-def git(*args, cwd=None):
-    return subprocess.run(["git", *args], cwd=cwd or ROOT, text=True, capture_output=True, check=True).stdout.strip()
+def git(*args):
+    output = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, check=True).stdout
+    return output.rstrip(b"\n").decode(errors="replace")
 
 
 def unread(path):
-    """A path no build of `ttfb` reads: Markdown at the root or under docs/, or a site update note."""
+    """Documentation, its site index and update notes."""
+    if not path.isascii() or not path.isprintable():
+        return False
     folder, _, name = path.rpartition("/")
     if name.endswith(".md"):
         return folder in ("", "docs") or folder.startswith("docs/")
-    return folder == "site/src/data/updates" and name.endswith(".json")
+    return path == "site/src/data/docs.ts" or (folder == "site/src/data/updates" and name.endswith(".json"))
 
 
 def same_build(base):
@@ -59,17 +62,15 @@ def same_build(base):
         return False
     if not changed:
         return True
-    # shortcut: a changed file's name on an `include_*!` line, or any build.rs, makes two builds; a
-    # file read another way (a macro over several lines, a proc macro) is missed. Add the reader here.
     if git("ls-files", "--", "*build.rs"):
         return False
+    # Look for even a multiline include in the crate that builds ttfb.
+    # shortcut: revisit if a macro starts constructing document names at compile time.
+    names = "\n".join(path.rpartition("/")[2] for path in changed)
     found = subprocess.run(
-        ["git", "grep", "-hE", "include_(str|bytes)!", "--", "*.rs"], cwd=ROOT, text=True, capture_output=True
+        ["git", "grep", "-qiF", "-f", "-", "--", "crates/peerdrop/*.rs"], cwd=ROOT, input=names.encode()
     )
-    names = {path.rpartition("/")[2] for path in changed}
-    return found.returncode == 1 or (
-        found.returncode == 0 and not any(name in line for line in found.stdout.splitlines() for name in names)
-    )
+    return found.returncode == 1
 
 
 def percentile(values, p):
