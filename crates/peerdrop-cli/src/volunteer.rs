@@ -7,11 +7,12 @@
 //!    and relays of the seed and from two relays that worked before, within
 //!    [`FETCH`]. What does not answer in time is left out.
 //! 2. At most [`TRIED`] relays are tried: first up to [`USED_BEFORE`] that
-//!    carried a transfer well, the newest first, then the others in an order
-//!    that chance gives. A relay that was slow comes last, for a day.
+//!    carried a transfer well and have no probe penalty, the newest first.
+//!    A relay that was slow comes last, for a day.
 //! 3. After resolution, at most two checks per IPv4 `/24` or IPv6 `/48`, all
 //!    within [`PROBE`]. Rank the answers by time, shuffled within 50 ms buckets.
-//! 4. Keep at most [`CANDIDATES`] in all. A slow one is used only if no other answered.
+//! 4. Keep at most [`CANDIDATES`], preferring reliable relays and comparing
+//!    measured rates across the cut. Only use slow ones if no other answered.
 //! 5. A relay that carried at least [`SLOW_BYTES`] at less than [`SLOW_RATE`]
 //!    is slow from then on, for [`SLOW_FOR`]. Latency does not show this, and
 //!    the transport chooses by latency alone.
@@ -66,13 +67,59 @@ struct Notes {
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 struct Mark {
     /// When it last carried a transfer well.
-    #[serde(default)]
     good: u64,
     /// It comes last until then.
-    #[serde(default)]
     slow_until: u64,
+    /// Bytes per second, with drops felt immediately and gains smoothed.
+    rate: u64,
+    /// Probe penalty at the last check. Halve each hour and on each success.
+    errors: u8,
+    checked: u64,
+}
+
+impl Mark {
+    fn recent_rate(self, now: u64) -> Option<u64> {
+        (self.rate >= SLOW_RATE && self.good > 0 && now.checked_sub(self.good)? < SLOW_FOR)
+            .then_some(self.rate)
+    }
+
+    fn penalty(self, now: u64) -> u8 {
+        let hours = now.saturating_sub(self.checked) / 3600;
+        self.errors.checked_shr(hours.min(8) as u32).unwrap_or(0)
+    }
+}
+
+impl Notes {
+    fn mark(&self, body: &Body) -> Mark {
+        self.marks.get(&body.url).copied().unwrap_or_default()
+    }
+
+    fn probed(
+        &mut self,
+        url: &str,
+        result: std::result::Result<Duration, &str>,
+        now: u64,
+    ) -> Option<Duration> {
+        // A local limit or somebody else's key at this URL is not a failed relay.
+        let mark = match result {
+            Err("busy" | "wrong_key") => return None,
+            Ok(_) => self.marks.get_mut(url),
+            Err(_) => Some(self.marks.entry(url.to_owned()).or_default()),
+        };
+        if let Some(mark) = mark {
+            let errors = mark.penalty(now);
+            mark.errors = if result.is_ok() {
+                errors / 2
+            } else {
+                errors.saturating_add(8)
+            };
+            mark.checked = if mark.errors == 0 { 0 } else { now };
+        }
+        result.ok()
+    }
 }
 
 /// The list and the notes of one home, in its folder `relays`.
@@ -92,10 +139,12 @@ fn shuffle<T>(items: &mut [T], mut chance: impl FnMut() -> u64) {
 
 /// The sample to probe (rule 2).
 fn order(mut bodies: Vec<Body>, notes: &Notes, now: u64, chance: impl FnMut() -> u64) -> Vec<Body> {
-    let mark = |body: &Body| notes.marks.get(&body.url).copied().unwrap_or_default();
+    let mark = |body: &Body| notes.mark(body);
     shuffle(&mut bodies, chance);
     let (slow, fine): (Vec<_>, Vec<_>) = bodies.into_iter().partition(|b| now < mark(b).slow_until);
-    let (mut used, others): (Vec<_>, Vec<_>) = fine.into_iter().partition(|b| mark(b).good > 0);
+    let (mut used, others): (Vec<_>, Vec<_>) = fine
+        .into_iter()
+        .partition(|b| mark(b).good > 0 && mark(b).penalty(now) == 0);
     used.sort_by_key(|body| std::cmp::Reverse(mark(body).good));
     let later = used.split_off(used.len().min(USED_BEFORE));
     // Those used longer ago stand with the ones never used, where chance put them.
@@ -125,17 +174,40 @@ fn reserve(ranges: &mut BTreeMap<IpAddr, usize>, ip: IpAddr) -> bool {
 }
 
 /// Rule 4, for relays that answered, in ranked order.
-fn shortlist(reached: Vec<Body>, notes: &Notes, now: u64) -> Vec<String> {
-    let slow = |body: &Body| {
-        notes
-            .marks
-            .get(&body.url)
-            .is_some_and(|m| now < m.slow_until)
-    };
-    let any_fine = reached.iter().any(|body| !slow(body));
+fn shortlist(
+    mut reached: Vec<Body>,
+    notes: &Notes,
+    now: u64,
+    mut chance: impl FnMut() -> u64,
+) -> Vec<String> {
+    let fine = |body: &Body| now >= notes.mark(body).slow_until;
+    if reached.iter().any(fine) {
+        reached.retain(fine);
+    }
+    let penalty = |body: &Body| notes.mark(body).penalty(now);
+    reached.sort_by_key(penalty);
+    if reached.len() > CANDIDATES {
+        // A map has no preferred first relay. Compare pairs across its cutoff
+        // so that winning changes membership, leaving unknown rates alone.
+        let (kept, spare) = reached.split_at_mut(CANDIDATES);
+        let measured = |group: &[Body]| {
+            group
+                .iter()
+                .enumerate()
+                .filter_map(|(i, body)| Some((i, notes.mark(body).recent_rate(now)?)))
+                .collect::<Vec<_>>()
+        };
+        let (mut inside, mut outside) = (measured(kept), measured(spare));
+        shuffle(&mut inside, &mut chance);
+        shuffle(&mut outside, chance);
+        for ((i, rate), (j, other)) in inside.into_iter().zip(outside) {
+            if other / 2 >= rate && penalty(&kept[i]) == penalty(&spare[j]) {
+                std::mem::swap(&mut kept[i], &mut spare[j]);
+            }
+        }
+    }
     reached
         .into_iter()
-        .filter(|body| !any_fine || !slow(body))
         .take(CANDIDATES)
         .map(|body| body.url)
         .collect()
@@ -181,19 +253,41 @@ impl Store {
         Ok(Self::new(dir.to_owned(), world, seed))
     }
 
-    fn notes(&self) -> Notes {
-        let text = std::fs::read(self.dir.join("notes.json")).ok();
-        text.and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default()
+    fn notes(&self, now: u64) -> Notes {
+        use std::io::Read;
+        // 512 URLs of at most 255 bytes and their numeric marks fit easily.
+        let read = || {
+            let file = std::fs::File::open(self.dir.join("notes.json")).ok()?;
+            let mut text = Vec::new();
+            file.take(relays::MAX_COPY_BYTES as u64 + 1)
+                .read_to_end(&mut text)
+                .ok()?;
+            if text.len() > relays::MAX_COPY_BYTES {
+                return None;
+            }
+            let notes: Notes = serde_json::from_slice(&text).ok()?;
+            (notes.marks.len() <= MARKS).then_some(notes)
+        };
+        let mut notes = read().unwrap_or_default();
+        if notes.fetched > now {
+            notes.fetched = 0;
+        }
+        notes.marks.retain(|url, mark| {
+            relays::relay_url(url)
+                && mark.good <= now
+                && mark.checked <= now
+                && mark.slow_until <= now.saturating_add(SLOW_FOR)
+        });
+        notes
     }
 
     fn keep_notes(&self, notes: &mut Notes) {
-        // The ones that were good longest ago go first.
+        // Evict stale observations first, retaining active slow cutoffs.
         while notes.marks.len() > MARKS {
             let oldest = notes
                 .marks
                 .iter()
-                .min_by_key(|(_, mark)| mark.good.max(mark.slow_until));
+                .min_by_key(|(_, mark)| mark.good.max(mark.slow_until).max(mark.checked));
             let Some(oldest) = oldest.map(|(url, _)| url.clone()) else {
                 break;
             };
@@ -203,9 +297,13 @@ impl Store {
     }
 
     fn write(&self, name: &str, text: &[u8]) {
-        let temporary = self.dir.join(format!("{name}.tmp"));
-        if std::fs::write(&temporary, text).is_ok() {
-            let _ = std::fs::rename(temporary, self.dir.join(name));
+        let temporary = self
+            .dir
+            .join(format!("{name}.{}.tmp", peerdrop::token::new_id()));
+        if crate::home::write_new(&temporary, text).is_ok()
+            && std::fs::rename(&temporary, self.dir.join(name)).is_err()
+        {
+            let _ = std::fs::remove_file(temporary);
         }
     }
 
@@ -268,7 +366,7 @@ impl Store {
     /// The relays for the transport of a peer that starts now (rules 1 to 4).
     /// Empty when no relay of the list answered.
     pub async fn candidates(&self, now: u64) -> Vec<String> {
-        let mut notes = self.notes();
+        let mut notes = self.notes(now);
         let list = self.list(now, &mut notes).await;
         let bodies = list
             .iter()
@@ -277,43 +375,52 @@ impl Store {
         let mut random = chance();
         let mut probing = tokio::task::JoinSet::new();
         let ranges = Arc::new(Mutex::new(BTreeMap::new()));
+        let deadline = tokio::time::Instant::now() + PROBE;
         for body in order(bodies, &notes, now, &mut random) {
             let world = self.world.clone();
             let ranges = Arc::clone(&ranges);
             probing.spawn(async move {
                 let start = Instant::now();
                 let take = |ip| reserve(&mut crate::transfer::lock(&ranges), ip);
-                let reached = world.reach_at(&body.url, Some(&body.key), now, take).await;
-                reached.ok().map(|_| (body, start.elapsed()))
+                let check = world.reach_at(&body.url, Some(&body.key), now, take);
+                let result = tokio::time::timeout_at(deadline, check)
+                    .await
+                    .unwrap_or(Err("timeout"))
+                    .map(|_| start.elapsed());
+                (body, result)
             });
         }
         let mut reached = Vec::new();
-        let probed = async {
-            while let Some(answer) = probing.join_next().await {
-                reached.extend(answer.ok().flatten());
+        while let Some(answer) = probing.join_next().await {
+            if let Ok((body, result)) = answer
+                && let Some(elapsed) = notes.probed(&body.url, result, now)
+            {
+                reached.push((body, elapsed));
             }
-        };
-        let _ = tokio::time::timeout(PROBE, probed).await;
-        let chosen = shortlist(rank(reached, random), &notes, now);
+        }
+        let chosen = shortlist(rank(reached, &mut random), &notes, now, random);
         self.keep_notes(&mut notes);
         chosen
     }
 
     /// Writes down how the relay at `url` carried `bytes` in `time` (rule 5).
     pub fn measured(&self, url: &str, bytes: u64, time: Duration, now: u64) {
-        if bytes < SLOW_BYTES {
+        if bytes < SLOW_BYTES || time.is_zero() {
             return;
         }
-        let mut notes = self.notes();
+        let mut notes = self.notes(now);
         let mark = notes.marks.entry(url.to_owned()).or_default();
-        let rate = bytes as f64 / time.as_secs_f64().max(0.001);
-        if rate < SLOW_RATE as f64 {
-            mark.slow_until = now + SLOW_FOR;
+        let per_second = u128::from(bytes) * 1_000_000_000 / time.as_nanos().max(1_000_000);
+        let rate = u64::try_from(per_second).unwrap_or(u64::MAX);
+        if rate < SLOW_RATE {
+            mark.slow_until = now.saturating_add(SLOW_FOR);
+            mark.rate = 0;
         } else {
-            *mark = Mark {
-                good: now,
-                slow_until: 0,
-            };
+            // Peak EWMA for a cost: a drop in speed is a rise in cost.
+            let previous = mark.recent_rate(now).unwrap_or(rate);
+            mark.rate = rate.min(previous.midpoint(rate));
+            mark.good = now;
+            mark.slow_until = 0;
         }
         self.keep_notes(&mut notes);
     }
@@ -324,8 +431,38 @@ impl Store {
 struct Chosen {
     store: Store,
     urls: Vec<String>,
-    /// The relay that carries bytes now, since when, and the bytes then and now.
-    carrying: Mutex<Option<(String, Instant, u64, u64)>>,
+    carrying: Mutex<Option<Carrying>>,
+}
+
+struct Carrying {
+    url: String,
+    first: Option<(Instant, u64)>,
+    last: (Instant, u64),
+}
+
+impl Carrying {
+    fn observe(&mut self, event: &Event, at: Instant) {
+        let done = match event {
+            Event::Accepted => 0,
+            Event::Progress { done, .. } => *done,
+            _ => return,
+        };
+        // A retry resets the counter. On a mid-transfer path change only
+        // progress after the first report is attributable to this relay.
+        if done == 0 || done < self.last.1 || self.first.is_none() {
+            self.first = Some((at, done));
+        }
+        self.last = (at, done);
+    }
+
+    fn sample(&self) -> Option<(u64, Duration)> {
+        let (start, from) = self.first?;
+        let (end, to) = self.last;
+        Some((
+            to.saturating_sub(from),
+            end.saturating_duration_since(start),
+        ))
+    }
 }
 
 static CHOSEN: OnceLock<Arc<Chosen>> = OnceLock::new();
@@ -366,49 +503,38 @@ pub fn saw(event: &Event) {
     let Some(chosen) = CHOSEN.get() else {
         return;
     };
-    let mut carrying = chosen.carrying.lock().unwrap_or_else(|e| e.into_inner());
-    match event {
-        Event::Path(path) => {
-            let before = carrying.take();
-            if let ActivePath::Relay(url) = path
-                && let Some(ours) = chosen.urls.iter().find(|ours| same(ours, url))
-            {
-                let done = before.as_ref().map_or(0, |(.., done)| *done);
-                *carrying = Some((ours.clone(), Instant::now(), done, done));
-            }
-            note(chosen, before);
+    let mut carrying = crate::transfer::lock(&chosen.carrying);
+    if let Event::Path(path) = event {
+        let before = carrying.take();
+        if let ActivePath::Relay(url) = path
+            && let Some(ours) = chosen.urls.iter().find(|ours| same(ours, url))
+        {
+            *carrying = Some(Carrying {
+                url: ours.clone(),
+                first: None,
+                last: (Instant::now(), 0),
+            });
         }
-        Event::Progress { done, .. } => {
-            if let Some((_, _, from, to)) = carrying.as_mut() {
-                // The first progress on this path says where its bytes begin.
-                if *to == *from && *from == 0 {
-                    *from = *done;
-                }
-                *to = *done;
-            }
-        }
-        _ => {}
+        note(chosen, before);
+    } else if let Some(current) = carrying.as_mut() {
+        current.observe(event, Instant::now());
     }
 }
 
 /// Call when the process ends, so that the last relay is measured too.
 pub fn ended() {
     if let Some(chosen) = CHOSEN.get() {
-        let last = chosen
-            .carrying
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        let last = crate::transfer::lock(&chosen.carrying).take();
         note(chosen, last);
     }
 }
 
-fn note(chosen: &Chosen, carried: Option<(String, Instant, u64, u64)>) {
-    if let Some((url, since, from, to)) = carried {
+fn note(chosen: &Chosen, carried: Option<Carrying>) {
+    if let Some(carried) = carried
+        && let Some((bytes, elapsed)) = carried.sample()
+    {
         let now = crate::home::now_ms() / 1000;
-        chosen
-            .store
-            .measured(&url, to.saturating_sub(from), since.elapsed(), now);
+        chosen.store.measured(&carried.url, bytes, elapsed, now);
     }
 }
 
@@ -440,9 +566,14 @@ mod tests {
         let all: Vec<Body> = names.iter().map(|name| body(name)).collect();
         let mut notes = Notes::default();
         let mut mark = |name: &str, good, slow_until| {
-            notes
-                .marks
-                .insert(format!("https://{name}/"), Mark { good, slow_until });
+            notes.marks.insert(
+                format!("https://{name}/"),
+                Mark {
+                    good,
+                    slow_until,
+                    ..Mark::default()
+                },
+            );
         };
         // Five worked before; only the four newest are tried first.
         for (name, at) in [("a", 10), ("b", 50), ("c", 30), ("d", 40), ("e", 20)] {
@@ -480,7 +611,14 @@ mod tests {
     fn checks_shuffle_within_each_50_ms_bucket() {
         let checked = |name, ms| (body(name), Duration::from_millis(ms));
         let reached = vec![checked("a", 1), checked("b", 50), checked("c", 49)];
-        let choose = |draw| shortlist(rank(reached.clone(), || draw), &Notes::default(), 0);
+        let choose = |draw| {
+            shortlist(
+                rank(reached.clone(), || draw),
+                &Notes::default(),
+                0,
+                counting(),
+            )
+        };
         // Draws of 5 leave the three in place, draws of 0 rotate them left.
         assert_eq!(choose(5), ["https://a/", "https://c/", "https://b/"]);
         assert_eq!(choose(0), ["https://c/", "https://a/", "https://b/"]);
@@ -499,7 +637,10 @@ mod tests {
         assert!(!allow("2001:db8:1:3::1"));
         assert!(allow("2001:db8:2::1"));
         let many = (0..12).map(|n| body(&format!("r{n}"))).collect();
-        assert_eq!(shortlist(many, &Notes::default(), 0).len(), CANDIDATES);
+        assert_eq!(
+            shortlist(many, &Notes::default(), 0, counting()).len(),
+            CANDIDATES
+        );
     }
 
     #[test]
@@ -508,20 +649,31 @@ mod tests {
         let slow = Mark {
             good: 0,
             slow_until: 100,
+            ..Mark::default()
         };
         notes.marks.insert("https://a/".into(), slow);
         let both = vec![body("a"), body("b")];
-        assert_eq!(shortlist(both.clone(), &notes, 50), ["https://b/"]);
-        assert_eq!(shortlist(both[..1].to_vec(), &notes, 50), ["https://a/"]);
-        assert_eq!(shortlist(both, &notes, 100).len(), 2);
+        assert_eq!(
+            shortlist(both.clone(), &notes, 50, counting()),
+            ["https://b/"]
+        );
+        assert_eq!(
+            shortlist(both[..1].to_vec(), &notes, 50, counting()),
+            ["https://a/"]
+        );
+        assert_eq!(shortlist(both, &notes, 100, counting()).len(), 2);
+    }
+
+    fn store(dir: &tempfile::TempDir) -> Store {
+        let seed = Seed::parse(br#"{"type":"x-relay-seed","version":1,"made":0}"#).unwrap();
+        Store::new(dir.path().to_owned(), World::default(), seed)
     }
 
     #[test]
     fn a_relay_that_carried_file_bytes_slowly_is_remembered_for_a_day() {
         let dir = tempfile::tempdir().unwrap();
-        let seed = Seed::parse(br#"{"type":"x-relay-seed","version":1,"made":0}"#).unwrap();
-        let store = Store::new(dir.path().to_owned(), World::default(), seed);
-        let mark = |url: &str| store.notes().marks.get(url).copied();
+        let store = store(&dir);
+        let mark = |url: &str| store.notes(2000).marks.get(url).copied();
         // Too few bytes say nothing.
         store.measured("https://a/", SLOW_BYTES - 1, Duration::from_secs(600), 1000);
         assert_eq!(mark("https://a/"), None);
@@ -530,6 +682,7 @@ mod tests {
         let slow = Mark {
             good: 0,
             slow_until: 1000 + SLOW_FOR,
+            ..Mark::default()
         };
         assert_eq!(mark("https://a/"), Some(slow));
         // 1 MiB in 8 s is 128 KiB/s: fine, and what was slow is forgiven.
@@ -538,9 +691,132 @@ mod tests {
             mark("https://a/"),
             Some(Mark {
                 good: 2000,
-                slow_until: 0
+                rate: SLOW_RATE,
+                ..Mark::default()
             })
         );
+    }
+
+    #[test]
+    fn rates_drop_at_once_recover_by_halves_and_expire() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let url = "https://a/";
+        let sample = |bytes, now| {
+            store.measured(url, bytes, Duration::from_secs(1), now);
+            store.notes(now).marks[url].rate
+        };
+        assert_eq!(sample(5 * SLOW_BYTES, 1), 5 * SLOW_BYTES);
+        assert_eq!(sample(SLOW_BYTES, 2), SLOW_BYTES);
+        assert_eq!(sample(5 * SLOW_BYTES, 3), 3 * SLOW_BYTES);
+        assert_eq!(sample(u64::MAX, 3 + SLOW_FOR), u64::MAX);
+        assert_eq!(sample(u64::MAX, 4 + SLOW_FOR), u64::MAX);
+        store.measured(url, SLOW_BYTES, Duration::from_secs(9), u64::MAX);
+        assert_eq!(store.notes(u64::MAX).marks[url].slow_until, u64::MAX);
+    }
+
+    #[test]
+    fn two_choices_can_replace_the_quickest_check_but_keep_unknown_rates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let choose = |now, draw| {
+            let checks = (0..9).map(|n| (body(&format!("r{n}")), Duration::from_millis(n * 50)));
+            shortlist(
+                rank(checks.collect(), counting()),
+                &store.notes(now),
+                now,
+                || draw,
+            )
+        };
+        let near = body("r0").url;
+        let far = body("r8").url;
+        store.measured(&near, SLOW_BYTES, Duration::from_secs(4), 1);
+        let original = choose(1, 0);
+        assert!(original.contains(&near) && !original.contains(&far));
+        store.measured(&far, SLOW_BYTES, Duration::from_secs(2), 1);
+        assert!(!choose(1, 0).contains(&near));
+        assert!(choose(1, 0).contains(&far));
+        assert_eq!(choose(1 + SLOW_FOR, 0), original);
+        // Two possible incumbents. Only one loses to the challenger.
+        store.measured(&body("r1").url, SLOW_BYTES, Duration::from_secs(1), 1);
+        assert_eq!(choose(1, 0), original);
+        assert!(!choose(1, 1).contains(&near));
+    }
+
+    #[test]
+    fn failed_probes_cost_a_slot_until_successes_or_time_clear_the_penalty() {
+        let mut notes = Notes::default();
+        let relays: Vec<_> = (0..9).map(|n| body(&format!("r{n}"))).collect();
+        let url = &relays[0].url;
+        let kept =
+            |notes: &Notes, now| shortlist(relays.clone(), notes, now, counting()).contains(url);
+        for reason in ["busy", "wrong_key"] {
+            assert_eq!(notes.probed(url, Err(reason), 1), None);
+        }
+        assert!(notes.marks.is_empty());
+        let ok = Duration::from_millis(1);
+        assert_eq!(notes.probed(url, Err("timeout"), 1), None);
+        assert_eq!(notes.probed(url, Ok(ok), 1), Some(ok));
+        assert!(!kept(&notes, 1));
+        assert!(kept(&notes, 1 + 3 * 3600));
+        for _ in 0..3 {
+            assert_eq!(notes.probed(url, Ok(ok), 1), Some(ok));
+        }
+        assert!(kept(&notes, 1));
+        for _ in 0..40 {
+            assert_eq!(notes.probed(url, Err("closed"), 1), None);
+        }
+        assert_eq!(notes.marks[url].errors, u8::MAX);
+        assert!(kept(&notes, u64::MAX));
+    }
+
+    #[test]
+    fn rates_exclude_waits_and_do_not_carry_across_attempts_or_paths() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut relay = Carrying {
+            url: body("a").url,
+            first: None,
+            last: (start, 0),
+        };
+        let progress = |done| Event::Progress { done, total: None };
+        relay.observe(&progress(3 * SLOW_BYTES), at(10));
+        relay.observe(&progress(4 * SLOW_BYTES), at(12));
+        assert_eq!(relay.sample(), Some((SLOW_BYTES, Duration::from_secs(2))));
+        relay.observe(&Event::Accepted, at(40));
+        relay.observe(&progress(SLOW_BYTES), at(41));
+        relay.observe(&Event::AllSent, at(80));
+        assert_eq!(relay.sample(), Some((SLOW_BYTES, Duration::from_secs(1))));
+        relay.observe(&progress(1), at(100));
+        assert_eq!(relay.sample(), Some((0, Duration::ZERO)));
+    }
+
+    #[test]
+    fn old_notes_stay_private_and_bad_or_excess_marks_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = store(&dir);
+        let path = dir.path().join("notes.json");
+        let old = br#"{"marks":{
+            "https://a/":{"good":1,"slow_until":2},
+            "https://bad/path":{"good":1},
+            "https://future/":{"checked":42}
+        }}"#;
+        std::fs::write(&path, old).unwrap();
+        let mut notes = store.notes(1);
+        assert_eq!(notes.marks.len(), 1);
+        assert_eq!(notes.marks["https://a/"].slow_until, 2);
+        for n in 0..MARKS {
+            let _ = notes.probed(&body(&format!("r{n}")).url, Err("closed"), 1);
+        }
+        store.keep_notes(&mut notes);
+        assert!(peerdrop::owner_only::is_private(&path).unwrap());
+        assert_eq!(store.notes(1).marks.len(), MARKS);
+        std::fs::write(&path, b"{").unwrap();
+        assert!(store.notes(1).marks.is_empty());
+        let mut oversized = old.to_vec();
+        oversized.resize(relays::MAX_COPY_BYTES + 1, b' ');
+        std::fs::write(&path, oversized).unwrap();
+        assert!(store.notes(1).marks.is_empty());
     }
 
     #[test]

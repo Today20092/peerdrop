@@ -352,7 +352,9 @@ peerdrop send ./report.pdf --to inbox.secret --experimental-volunteer-relays --r
 
 Only `--route-policy auto` allows this switch. Every other policy refuses it before fetching anything. The device refreshes the list at most once an hour and keeps it in `relays` in its home folder.
 
-The device checks up to 12 relays in parallel for up to 3 seconds. Up to 4 recent successes get first chance. It tries at most two addresses per network (IPv4 /24 or IPv6 /48), including failed attempts. The fastest checks get priority, with a random order for checks in the same 50 ms interval. The transport gets up to 8 relays. A relay that carried at least 1 MiB below 128 KiB/s comes last for a day.
+The device checks up to 12 relays in parallel for up to 3 seconds. Up to 4 past successes without a current penalty get first chance. It tries at most two addresses per network (IPv4 /24 or IPv6 /48), including failed attempts. Recent failed checks lower a relay's priority. Otherwise quicker checks come first, in random order within each 50 ms interval.
+
+The transport gets up to 8 relays. When more qualify, the device compares random pairs with recent file speeds. A relay just outside the list can replace one inside if it carried bytes at least twice as fast and has the same failure penalty. A relay that carried at least 1 MiB below 128 KiB/s is a last resort for a day, unless a later transfer clears it. These observations stay on this device. The transport chooses the live relay.
 
 If no volunteer answers, the device uses the public relays as before. When a volunteer carries the transfer, the reply includes `"volunteer_relay": true` beside `path`.
 

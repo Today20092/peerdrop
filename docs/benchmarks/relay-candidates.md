@@ -22,9 +22,17 @@ So the peer gives at most 8, and probes at most 12 to find them. 8 is well insid
 
 ## How the command picks those 8
 
-With `--experimental-volunteer-relays` in `auto`, up to 4 recent successes get first chance at the 12 probes. The command times each complete reach check, including DNS, TLS, the signed entry and `/ping`. It groups successful checks into 50 ms buckets (under 50 ms, 50 to under 100 ms, and so on), shuffles within each bucket and takes the quickest buckets first. This measures startup work, not a single round trip or file speed.
+With `--experimental-volunteer-relays` in `auto`, up to 4 recent successes without a probe penalty get first chance at the 12 probes. The command times each complete reach check, including DNS, TLS, the signed entry and `/ping`. It groups successful checks into 50 ms buckets (under 50 ms, 50 to under 100 ms, and so on), shuffles within each bucket and takes the quickest buckets first among equally reliable relays.
 
-At most two probes can connect to one IPv4 /24 or IPv6 /48. After each name resolves, the client counts the address before it opens the connection. A failed attempt uses its slot. A relay marked slow for file bytes stays off the shortlist while any unmarked relay answers. iroh still chooses the home relay from the shortlist.
+At most two probes can connect to one IPv4 /24 or IPv6 /48. After each name resolves, the client counts the address before it opens the connection. A failed attempt uses its slot. Only relays that answer qualify. A failed check or timeout adds 8 penalty points, capped at 255. Each full hour since the last check halves the penalty, as does each successful check, rounding down. A local refusal such as the network cap and a mismatched entry key carry no penalty. The command has no event that attributes a failed transfer to a relay.
+
+The command keeps owner-only notes for up to 512 relay URLs, with no peer or file identifiers. It measures file progress on a chosen volunteer from acceptance to the last progress report. After a path change it starts at the first report on the new path. Samples below 1 MiB are ignored. Compression, rate limits and either device can affect this speed.
+
+- Below 128 KiB/s, the relay stays off the shortlist for a day while any unmarked relay answers. A later qualifying sample at or above the threshold clears this restriction.
+- Otherwise, the command uses a Peak EWMA of bytes per second. A lower rate takes effect at once. A higher rate moves the estimate halfway to the new sample. After a day without a sample, the rate is unknown.
+- When more than 8 qualify, the command applies Power of Two Choices across the cutoff. It shuffles relays with known speeds separately inside and outside the first 8, then pairs them without replacement. For equal penalties, a challenger with at least twice the estimated speed takes the slot. The twofold margin limits changes from small differences. Unknown rates keep their positions.
+
+For example, a 256 KiB/s relay with the quickest check can lose its slot to a 512 KiB/s relay in ninth place. This is a fixed test case. The thresholds have not been tuned on a live network. With 8 or fewer eligible relays there is no contest for slots. [iroh receives a map](../../crates/peerdrop/src/node.rs) and still chooses and switches its own home relay.
 
 ## A relay that stops
 
@@ -47,5 +55,5 @@ cargo test -p peerdrop-cli --bin peerdrop -- --include-ignored --nocapture --tes
 ## Not measured
 
 - A real network: relays at different distances, a slow relay, packet loss.
-- Whether a relay that is near but slow gets chosen. iroh chooses by latency alone, so the peer remembers a relay that carried file bytes slowly and puts it last for a day. That rule is tested with fixed numbers, not on a line.
+- How often a nearby relay with a slow uplink gets chosen on a real network, or how much the local scores improve transfers.
 - A whole transfer through a volunteer relay from the command. The reach check refuses a relay at a private address, so it cannot run on one machine. It needs a relay with a name and a trusted certificate (#109).
