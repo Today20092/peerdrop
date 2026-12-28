@@ -1,0 +1,44 @@
+"""A nested stack must spend its CPU time once, including when it lacks a symbol."""
+
+import importlib
+from pathlib import Path
+
+import pytest
+
+
+@pytest.fixture
+def profiler(monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "scripts"))
+    return importlib.import_module("profile_transfer")
+
+
+def test_exclusive_costs(profiler):
+    tree = """Functions Call Tree.
+0.100 100.00   +-<Total>
+0.090  90.00     +-tokio::runtime::task::poll
+0.070  70.00     |  +-noq_proto::send
+0.020  20.00     |    +-sendmsg
+0.020  20.00     |    |  +-<static>@0xac784 (<libc.so.6>)
+0.015  15.00     |    +-ring::aead::seal
+0.010  10.00     +-fsync
+"""
+    assert profiler.cpu_ms(tree, None) == {
+        "runtime": 20,
+        "quic": 35,
+        "packet_cipher": 15,
+        "udp": 20,
+        "file_io": 10,
+        "other": 0,
+    }
+    assert profiler.cost(["memcpy", "noq_proto::send"]) == "copy_alloc"
+    assert profiler.cost(["blake3::Hasher::update"]) == "hash"
+    assert profiler.cost(["syscall", "tokio::runtime::blocking"]) == "runtime"
+    assert profiler.cost(["syscall"]) == "other"
+
+
+@pytest.mark.parametrize(
+    "tree", ["no samples", "0.005 100.00   +-sendmsg", "0.001 100.00   +-<Total>\n0.100 100.00     +-read"]
+)
+def test_broken_profile_fails_instead_of_reporting_zeroes(profiler, tree):
+    with pytest.raises(ValueError):
+        profiler.cpu_ms(tree, None)
