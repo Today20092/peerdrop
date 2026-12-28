@@ -82,13 +82,13 @@ Two more peers have their own runs, so that the six jobs and their comparisons k
 meaning. Each prints its own report, which `--compare` does not take. Each report lists
 what it leaves out under `outside_focus`. `--only JOB` makes a partial run.
 
-| Cell | Observed on Windows, 27 December 2026 |
+| Cell | Observed on Windows, 28 December 2026 (UTC) |
 | --- | --- |
 | `clean-room-to-rust`, `rust-to-clean-room` | `pass`. One generated 4 KiB file, matching digest and one saved receipt |
 | `rust-to-browser`, `browser-to-rust` | `unsupported` on a local relay. Both sides refuse the route and no file arrives |
 
-The [clean-room report](pairs/2026-12-27-clean-room-windows.json) and the
-[browser report](pairs/2026-12-27-browser-windows.json) are what the two commands below printed.
+The [clean-room report](pairs/2026-12-28-clean-room-windows.json) and the
+[browser report](pairs/2026-12-28-browser-windows.json) are what the two commands below printed.
 
 ### Archived minimal peer
 
