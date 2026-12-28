@@ -23,15 +23,13 @@ Rules for running multiple coding agents safely in this repository, who reviews 
 
 Decided by the owner on 27 December 2026. This section alone says who merges.
 
-**An agent merges a pull request of this repository** when all of these hold:
+**An agent merges a pull request of this repository** when the required checks (`ci-ok` and `pr-title`) pass on the head commit. It may turn on auto-merge. No separate review is needed for an ordinary change.
 
-1. The required checks (`ci-ok` and `pr-title`) pass on the head commit.
-2. An agent that did not write the change has reviewed the head commit and posted its findings as a comment on the pull request. The review reads the diff and the code it touches, and looks for wrong results, security holes, data loss, failure under the expected load, risky logic without a test, slowdowns, and code that need not exist. An agent that has the `ponytail:ponytail-review` skill uses it. A push after the review needs the reviewer to look at the new commits.
-3. Every "must fix" finding is fixed, and the reviewer has seen the fix. After 3 rounds, stop as in [the loop cap](#6-loop-cap-maximum-3-rounds).
+**Two kinds of change need a review first:** security or cryptography (token and authorization checks, path containment, the `trace.rs` allowlist, pairing, spoken codes, the relay list), and the checks themselves (CI workflows, hooks, `scripts/check.py`, the rules in this file). For these:
 
-Turn on auto-merge only when all three hold, and turn it off before you push again.
-
-For a change to security or cryptography (token and authorization checks, path containment, the `trace.rs` allowlist, pairing, spoken codes, the relay list), and for a change to CI workflows, hooks, `scripts/check.py` or the rules in this file, the review comment also answers one question: what can a stranger now do, read or skip that they could not before?
+1. An agent that did not write the change reviews the head commit and posts its findings as a comment on the pull request. The comment also answers: what can a stranger now do, read or skip that they could not before?
+2. Every "must fix" finding is fixed. After 3 rounds, stop as in [the loop cap](#6-loop-cap-maximum-3-rounds).
+3. Turn on auto-merge only after that, and turn it off before you push again.
 
 **Only the owner** does the following. No agent merges them or turns on auto-merge for them:
 
