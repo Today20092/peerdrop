@@ -128,6 +128,9 @@ The following v2 options are experimental and off by default. Discover them on t
 | --- | --- | --- | --- |
 | Logs or other compressible data | Add `--experimental-compress` to `send` or `serve` | Add `--experimental-compress` to `fetch` or `serve` | Enable the flag on **both** sides. Sampling and packing take CPU. Encrypted length can reveal compressibility. |
 | New version of a file from the same peer | Add `--experimental-ranges` to `send` or `serve` | Add `--experimental-reuse` to `fetch` or `serve` | The sender may learn that a previous copy is still present. The receiver needs space for a verified copy. |
+| A local network that blocks UDP | Add `--experimental-lan-tcp` to `send` or `serve` | Add `--experimental-lan-tcp` to `fetch` or `serve` | Enable the flag on **both** sides, and make the link with it on. The device also listens for TCP on its networks, and the link names its IPv4 addresses there. The way it proves who answers has had no outside review. |
+
+With `--experimental-lan-tcp`, the usual connection goes first. If it fails or takes more than 2 seconds, the device also tries TCP. That helps only on the same local network, and a QR code has no room for it. A firewall can still refuse the port. `serve --port PORT` sets one number for both UDP and TCP. [How it works](protocol/extensions/lan-bindings.md).
 
 For example, a share owner can run `peerdrop serve --experimental-ranges`. After the owner grants access, run `peerdrop fetch --from album.secret --into ./photos --experimental-reuse` for each new version, with a **new** delivery ID. Keep the same destination and authenticated share owner. A new unpaired CLI `send` normally has a fresh identity, so repeated fetches from a stable host are a better fit. The receiver keeps the old file unless you explicitly request `--replace`.
 

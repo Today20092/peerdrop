@@ -121,4 +121,6 @@ Only when the user asks to host one. A relay carries other people's encrypted tr
 
 `peerdrop describe relay run` lists the options: `--device-rate`, `--total-rate`, `--cap` (`500K`, `2M` and `20G` count in steps of 1024; a plain number is bytes), own certificates, an address in place of a name. `--announce` is an experiment: use it only if the user asks. The file `relay/key` in the home is a secret.
 
+If two devices on one local network cannot connect, the network may block UDP. With the user's approval, add `--experimental-lan-tcp` to `serve` and to `send` or `fetch`, and make a new link: old links do not have the TCP address. It is an experiment without an outside review.
+
 `--experimental-volunteer-relays` on `send`, `fetch` or `serve` uses relays that volunteers run. Turn it on only if the user asks: such a relay sees the device's IP address, its id and how much it sends, never file content. It needs `--relay-seed FILE` and the default route policy. `"volunteer_relay": true` in the reply says that one was used.

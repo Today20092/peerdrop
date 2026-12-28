@@ -87,11 +87,22 @@ A link names it with `x-lan-tcp=` or `x-lan-quic=`, once for each address, writt
 
 A dialler SHOULD NOT wait for one address to fail before it tries the next. It gives each a head start of about 250 milliseconds, and goes on at once when one fails. It MUST limit how many it tries at the same time: 8 is enough. The first connection that proves the wanted `peer_id` stays. The dialler ends the others before it sends any message there.
 
+A peer that also has iroh SHOULD give the usual way a head start, and use `lan-tcp` when that fails or takes long. The Rust library waits 2 seconds, then tries both, and keeps the first connection that proves the wanted `peer_id`. So `lan-tcp` costs nothing where UDP works.
+
 There is no announcement on the local network yet.
 
 ## 6. Try it
 
-Two devices on one network, from `interop/python`. Add `--binding lan-quic` before `receive` and `send` for QUIC:
+**With the command.** Both devices turn it on, and the link has to come from a `serve` with the option:
+
+```sh
+peerdrop serve --experimental-lan-tcp
+peerdrop token create --into ./inbox --link-file inbox.secret
+# take the file to the other device over a private channel
+peerdrop send photo.jpg --to inbox.secret --experimental-lan-tcp
+```
+
+**With the Python peer.** Two devices on one network, from `interop/python`. Add `--binding lan-quic` before `receive` and `send` for QUIC:
 
 ```sh
 uv run python lan.py receive --address 192.168.1.20 --link-file link --into inbox
@@ -130,7 +141,7 @@ cargo test -p peerdrop --features lan-tcp --lib mux::
 cargo test -p peerdrop --features lan-tcp --test lan
 ```
 
-An app calls `peerdrop::lan_quic::LanQuic` or `peerdrop::lan_tcp::LanTcp`. The command has no switch for it. The Python side of `lan-quic` is only for tests: aioquic asks for the other peer's certificate behind a switch that it calls "for test purposes only".
+An app calls `peerdrop::lan_quic::LanQuic` or `peerdrop::lan_tcp::LanTcp`. With `NodeOptions::lan_tcp` a `Node` uses `lan-tcp` by itself, as section 5 says. There is no switch for `lan-quic`. The Python side of `lan-quic` is only for tests: aioquic asks for the other peer's certificate behind a switch that it calls "for test purposes only".
 
 ## 7. For a reviewer
 

@@ -29,6 +29,9 @@ pub struct Link {
     pub addrs: Vec<SocketAddr>,
     /// Names with a port, which only [v2 links](crate::v2::link) have.
     pub hosts: Vec<String>,
+    /// Where it listens for TCP on a local network (`x-lan-tcp`), an experiment
+    /// of v2 links.
+    pub lan_tcp: Vec<SocketAddr>,
     pub token: Option<Secret>,
 }
 
@@ -52,6 +55,7 @@ impl Link {
             relays: Vec::new(),
             addrs: Vec::new(),
             hosts: Vec::new(),
+            lan_tcp: Vec::new(),
             token: None,
         }
     }
@@ -100,12 +104,8 @@ impl Link {
         }
         let token = token.map(|token| Secret::parse(token).map_err(|_| BadLink::Damaged));
         let link = Self {
-            peer: peer.to_owned(),
-            mode: Mode::Push,
-            relays: Vec::new(),
-            addrs: Vec::new(),
-            hosts: Vec::new(),
             token: token.transpose()?,
+            ..Self::new(peer.to_owned(), Mode::Push)
         };
         Ok((link, query))
     }
