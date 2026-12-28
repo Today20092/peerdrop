@@ -70,7 +70,7 @@ files and runs the [example](../../interop/node/swap.mjs) with both runtimes. Ea
 saved result needs a second process to confirm the same ID. Tested on Windows x64
 with Node 26.15.1 and Bun 1.5.0. These are measured versions, not minimums.
 
-In your own app, install the local tarball with `pnpm add ./peerdrop-local-0.1.0.tgz`.
+In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.2.0.tgz`.
 Supply absolute paths to a trusted executable, a private home, your file and an
 invitation file. Keep the delivery ID and home across restarts.
 
