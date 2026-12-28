@@ -1,8 +1,8 @@
 /**
  * Where v2 stands, one line for each ticket on the map. From docs/roadmap.md and the GitHub issue states on
- * 25 December 2026. Update with the roadmap.
+ * 27 December 2026. Update with the roadmap.
  */
-export const asOf = "25 December 2026"
+export const asOf = "27 December 2026"
 
 export type Group = {
   name: string
@@ -108,8 +108,8 @@ export const groups: Group[] = [
       {
         title: "Real-network measurements",
         issue: 34,
-        note: "LAN, WAN, lossy and relay benchmarks on real hardware. First LAN, phone and relay results exist.",
-        blocks: true,
+        note: "Two computers at home, a relay and simulated slow networks are measured. Only single runs have crossed the internet.",
+        blocks: false,
       },
     ],
   },
@@ -121,15 +121,9 @@ export const groups: Group[] = [
       "Install outside the repository",
       "A peer built by a fresh agent",
       "Extension process, security policy and compatibility reports",
+      "Both crates ready for a registry (nothing is published yet)",
     ],
-    open: [
-      {
-        title: "Registry packages",
-        issue: 41,
-        note: "Both crates package and verify together. The command has preview downloads on GitHub. Nothing is on crates.io yet; needs human review.",
-        blocks: true,
-      },
-    ],
+    open: [],
   },
   {
     name: "Release",
@@ -139,22 +133,27 @@ export const groups: Group[] = [
       {
         title: "Validate the release candidate",
         issue: 44,
-        note: "Conformance matrix on supported platforms, owner sign-off. Two AI security reviews are done.",
+        note: "One last full check of the exact version on the supported systems. Two AI security reviews are done.",
         blocks: true,
       },
       {
         title: "Publish the stable contract",
         issue: 45,
-        note: "Freeze the specification and publish packages. Waft moves to v2 after this.",
+        note: "Freeze the specification and publish the packages, once the owner says yes.",
         blocks: true,
+      },
+      {
+        title: "Test on more devices",
+        issue: 277,
+        note: "Two Android phones together, a phone hotspot, and a download that stops on a phone and goes on. Listed as not tested until done.",
+        blocks: false,
       },
     ],
   },
 ]
 
 export const blockers = [
-  "Measurements on real networks (#34)",
-  "Packaged releases on crates.io (#41)",
-  "A passing conformance matrix on every supported platform",
-  "A frozen specification, migration notes and the owner's sign-off (#44, #45)",
+  "A correct specification, documentation and website",
+  "The last full check of the exact version (#44)",
+  "The owner's yes to freeze and publish (#45)",
 ]

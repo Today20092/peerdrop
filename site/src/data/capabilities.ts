@@ -194,10 +194,26 @@ export const extensions: Capability[] = [
   },
   {
     name: "Direct from a browser",
+    code: "rtc",
+    state: "experiment",
+    summary:
+      "A browser and a Python peer connect over WebRTC, with no relay. The two exchange signed codes first. Our web page does not use it, and it has not been tried between two real devices.",
+    more: { label: "The design", href: "/docs/rtc-binding" },
+  },
+  {
+    name: "Local network without iroh",
+    code: "lan-quic, lan-tcp",
+    state: "experiment",
+    summary:
+      "Two devices on one network connect with plain QUIC, or with TLS over TCP. Python has both. The Rust library has QUIC, behind a Cargo feature. Off by default, and nobody outside the project has reviewed the identity check.",
+    more: { label: "The design", href: "/docs/lan-bindings" },
+  },
+  {
+    name: "Upgrade a browser to a direct path",
     code: "x-webrtc",
     state: "draft",
     summary:
-      "A written design for WebRTC from a web page. No code exists, and building it is deferred. In a test on one PC a page took about 6 MB/s and its relay carried about 24 MB/s, so the page was the limit.",
+      "A written design that starts over a relay and moves the file bytes to WebRTC. No code exists. In a test on one PC a page took about 6 MB/s and its relay carried about 24 MB/s, so the page was the limit.",
     more: { label: "The design", href: "/docs/x-webrtc" },
   },
   {
@@ -215,7 +231,8 @@ export const doesNot: string[] = [
   "Store files for a peer that is offline. Both sides are online during a transfer.",
   "Run accounts, contact lists or a central server of its own.",
   "Decide your interface, history or contacts. That is your app's job.",
-  "Go direct from a web page yet. Browsers always use a relay.",
+  "Run on iPhone or iPad. Nobody has tried it there.",
+  "Go direct from our web page yet. It always uses a relay.",
   "Sign its archives. Each has a checksum.",
 ]
 

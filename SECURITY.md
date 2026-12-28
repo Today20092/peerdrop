@@ -8,7 +8,7 @@
 2. Select **Report a vulnerability**.
 3. Say which commit and system you used, what an attacker can do, and the steps to repeat it.
 
-If GitHub does not show that button, private reporting is not turned on yet. Then [open an issue](https://github.com/Today20092/peerdrop/issues/new) that says only that you have a security report. Leave out the details. A maintainer will then give you a private place to send them.
+If you cannot use that button, [open an issue](https://github.com/Today20092/peerdrop/issues/new) that says only that you have a security report. Leave out the details. A maintainer will then give you a private place to send them.
 
 Never send a real link, token, spoken code or key, also not in private. Make new ones for the report.
 

@@ -19,12 +19,12 @@ const src = (file: string, label = file.split("/").pop() ?? file) => ({
 
 export const headline: Measurement[] = [
   {
-    value: "~120",
-    unit: "MB/s",
-    label: "direct, one PC",
+    value: "23.9",
+    unit: "s",
+    label: "for 1 GiB on a home network",
     detail:
-      "Native to native over loopback, 32 MiB. One Windows 11 PC, not a network. 15 December 2026.",
-    source: src("docs/benchmarks/browser-direct.md"),
+      "A Windows 11 PC on Wi-Fi to a Linux PC on a cable, median of 3 (23.1 to 26.8 s). 27 December 2026.",
+    source: src("docs/benchmarks/real-network.md"),
   },
   {
     value: "32",
@@ -58,6 +58,24 @@ export type Row = {
 }
 
 export const throughput: Row[] = [
+  {
+    label: "1 GiB, LAN, to Linux",
+    value: "23.9 s",
+    note: "Windows 11 (Ryzen 9 3950X) on Wi-Fi to Linux (i5-4460) on a cable, local only, median of 3 (23.1 to 26.8 s). 27 December 2026.",
+    source: src("docs/benchmarks/real-network.md"),
+  },
+  {
+    label: "1 GiB, LAN, to Windows",
+    value: "20.1 s",
+    note: "The same two computers and day, the other way with fetch. Median of 3 (16.5 to 21.7 s).",
+    source: src("docs/benchmarks/real-network.md"),
+  },
+  {
+    label: "400 MiB over a long way",
+    value: "5.8 s",
+    note: "One file with a simulated round trip of 100 ms, in containers on one PC, median of 5. Was 23.3 s. 25 December 2026.",
+    source: src("docs/benchmarks/long-distance.md"),
+  },
   {
     label: "Direct, loopback",
     value: "about 120 MB/s",
@@ -159,6 +177,12 @@ export const latency: Row[] = [
 
 export const scale: Row[] = [
   {
+    label: "10,000 files of 1 KiB, LAN",
+    value: "4.9 s to Linux, 19.7 s to Windows",
+    note: "Windows 11 on Wi-Fi and Linux on a cable, median of 3 each way. Windows takes longer to write the files. 27 December 2026.",
+    source: src("docs/benchmarks/real-network.md"),
+  },
+  {
     label: "10,000 files of 1 KiB",
     value: "about 25 s",
     note: "Loopback, one Windows 11 PC, SSD. About 0.6 ms per file beyond the disk. 15 December 2026.",
@@ -210,6 +234,12 @@ export const recovery: Row[] = [
     source: src("docs/benchmarks/recovery.md"),
   },
   {
+    label: "50 GiB between two computers",
+    value: "resumed both ways",
+    note: "Both programs killed at about half, on a home network. SHA-256 matched, no second copy. 27 December 2026.",
+    source: src("docs/benchmarks/real-network.md"),
+  },
+  {
     label: "Phone killed four times",
     value: "every retry resumed",
     note: "Galaxy S25 Ultra, Android 17. All hashes matched, no duplicate copies. 18 December 2026.",
@@ -218,7 +248,7 @@ export const recovery: Row[] = [
 ]
 
 export const conformance = {
-  rust: { passed: 880, failed: 0, unsupported: 0 },
-  python: { passed: 880, failed: 0, unsupported: 0 },
+  rust: { passed: 921, failed: 0, unsupported: 0 },
+  python: { passed: 921, failed: 0, unsupported: 0 },
   source: src("docs/protocol/compatibility/README.md"),
 }

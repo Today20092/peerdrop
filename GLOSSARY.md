@@ -13,7 +13,7 @@ Canonical vocabulary for the PeerDrop protocol, Rust library, CLI, Python peer, 
 ## Protocol and identity
 
 **Protocol v1 / v2**:
-The two PeerDrop wire protocols: `/peerdrop/1` (frozen; spoken by Waft and PeerDrop) and `/peerdrop/2` (draft until v2.0; default in `peerdrop`, the Rust library, and the Python peer). See [peerdrop-v1.md](docs/protocol/peerdrop-v1.md), [peerdrop-v2.md](docs/protocol/peerdrop-v2.md), and [versioning.md](docs/versioning.md).
+The two PeerDrop wire protocols: `/peerdrop/1` (frozen; still answered by Waft and PeerDrop) and `/peerdrop/2` (draft until v2.0; default in `peerdrop`, the Rust library, and the Python peer). See [peerdrop-v1.md](docs/protocol/peerdrop-v1.md), [peerdrop-v2.md](docs/protocol/peerdrop-v2.md), and [versioning.md](docs/versioning.md).
 _Avoid_: legacy protocol, new protocol
 
 **Peer**:

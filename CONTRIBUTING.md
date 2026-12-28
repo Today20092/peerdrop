@@ -15,7 +15,7 @@ Follow [ADR 0001](docs/adr/0001-public-transfer-api.md). Propose shared transfer
 - **Rust 1.92+** and a C compiler
 - **`cargo-nextest`** (Rust test runner)
 - **`uv`** (Python environment, Ruff, ty, pytest, and the verification kit)
-- **Node 22+ and `pnpm`** (only needed for `site/` and docs builds)
+- **Node 22.23.4+ and `pnpm`** (only needed for `site/` and docs builds)
 - **WebAssembly + Chromium** (optional locally; required for browser tests and in CI): `rustup target add wasm32-unknown-unknown`, LLVM (`clang` and `llvm-ar`), and `uv run --frozen playwright install chromium` inside `interop/python`
 
 ### Set up a checkout or worktree
