@@ -33,6 +33,9 @@ const HANDSHAKE: Duration = Duration::from_secs(20);
 const HEAD_START: Duration = Duration::from_millis(250);
 /// Attempts that one connection makes at the same time.
 const AT_ONCE: usize = 8;
+/// What the system may hold of a burst before this process reads it, as iroh's
+/// socket. With the system's own default, a fast transfer loses packets.
+const SOCKET_BUFFER: usize = 7 << 20;
 /// Before the 32 bytes of an Ed25519 key in a certificate (RFC 8410).
 const KEY_HEAD: [u8; 12] = [
     0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
@@ -111,7 +114,12 @@ impl LanQuic {
         let mut client = client;
         client.transport_config(transport);
         Ok(Self {
-            endpoint: noq::Endpoint::server(server, addr).map_err(Error::connection)?,
+            endpoint: socket(addr)
+                .and_then(|socket| {
+                    let config = noq::EndpointConfig::default();
+                    noq::Endpoint::new(config, Some(server), socket, Arc::new(noq::TokioRuntime))
+                })
+                .map_err(Error::connection)?,
             client,
             id: SecretKey::from_bytes(key).public(),
         })
@@ -231,6 +239,15 @@ fn route() -> Ours {
         relayless: true,
         ..Ours::default()
     }
+}
+
+fn socket(addr: SocketAddr) -> std::io::Result<std::net::UdpSocket> {
+    let socket = std::net::UdpSocket::bind(addr)?;
+    // The system may give less, and then it is only slower.
+    let options = socket2::SockRef::from(&socket);
+    let _ = options.set_recv_buffer_size(SOCKET_BUFFER);
+    let _ = options.set_send_buffer_size(SOCKET_BUFFER);
+    Ok(socket)
 }
 
 /// The limits of [`v2::transport`], which only iroh's endpoint takes.
@@ -415,6 +432,14 @@ mod tests {
         let made = CertificateParams::default().self_signed(&pair).unwrap();
         let secret = PrivatePkcs8KeyDer::from(pair.serialize_der());
         (vec![made.der().clone()], secret.into())
+    }
+
+    #[test]
+    fn the_socket_holds_more_than_the_system_gives_by_itself() {
+        let addr = SocketAddr::from(([127, 0, 0, 1], 0));
+        let holds = |socket| socket2::SockRef::from(&socket).recv_buffer_size().unwrap();
+        let plain = holds(std::net::UdpSocket::bind(addr).unwrap());
+        assert!(holds(socket(addr).unwrap()) > plain);
     }
 
     /// Whether a client with this certificate and protocol gets a connection.
