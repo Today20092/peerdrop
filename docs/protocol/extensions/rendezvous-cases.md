@@ -3,7 +3,7 @@
 **Proposed UX cases only.** This is an offline decision exercise for
 [#187](https://github.com/Today20092/peerdrop/issues/187). It creates no service, code format,
 wire field or new permission. The [current experiment](../peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair)
-remains disabled by default and awaits [outside review](../pairing-review-index.md).
+remains disabled by default and awaits its [security review](../pairing-review-index.md).
 
 A meeting place lets two programs find one another. [Magic Wormhole's mailbox](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/main/server-protocol.md#concepts)
 distinguishes a short lookup name from the place messages go. Here a match supplies only a

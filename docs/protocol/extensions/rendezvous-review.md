@@ -10,7 +10,7 @@ no account, shared link, or project-operated server. A group may explicitly choo
 
 This decision supersedes the earlier private-only draft and covers the design direction only.
 There is no new default service, wire format, or permission. [Codes and pairing](../pairing-review-index.md)
-stay off by default pending [independent review](https://github.com/Today20092/peerdrop/issues/169).
+stay off by default pending their [security review](https://github.com/Today20092/peerdrop/issues/169).
 
 ## How volunteers help
 
@@ -337,7 +337,7 @@ and two clients (Rust and text-only Python). Off by default, behind its own swit
 | A look at the node's memory, logs and both traces | No words, `pdt_` token, long-lived `peer_id` (public `x-short-code`), file name or metadata |
 
 Before promotion: bundle this with [#169](https://github.com/Today20092/peerdrop/issues/169)
-(codes/pairing) and `x-relay-list` into one unified outside security review after v2.0 freezes,
+(codes/pairing) and `x-relay-list` into one [security review](../../extensions.md#promote-it) after v2.0 freezes,
 and satisfy [the extension rules](../../extensions.md#promote-it).
 
 ## Where #187 stands
@@ -347,7 +347,7 @@ and satisfy [the extension rules](../../extensions.md#promote-it).
 | Opt-in HTTPS volunteer ring (HRW `W=3/R=5`, crowded room, ephemeral ID) + optional private group | **Direction agreed (2026-12-27), superseding the private-only comment.** Ready to specify schema & offline churn simulation after v2.0 freezes. |
 | Global relay proximity/throughput selection & volunteer onboarding (`#106`, `#108`) | Aligned in [research-dht-rendezvous-2026-12-27.md](../../research-dht-rendezvous-2026-12-27.md): QUIC NAT assist, LE IP certs, 50 ms buckets, Peak EWMA, dual-relay failover. |
 | Policy before lookup, refusals, one use, expiry and attempt counts | Covered by the design, the offline table and the endpoint tests. No real directory node or client yet. |
-| Experiment, schema, fixtures, fresh installs without project services, bundled outside review | **Open.** No deployment or v2.0 wire change. |
+| Experiment, schema, fixtures, fresh installs without project services, bundled security review | **Open.** No deployment or v2.0 wire change. |
 
 ## What was actually tested
 
