@@ -43,10 +43,10 @@ def cost(stack):
         if key in ("read", "write") or key.startswith(("syscall", "__syscall")):
             caller = stack[i + 1].lower() if i + 1 < len(stack) else ""
             owner = COST.search(caller)
-            if owner and owner.lastgroup == "runtime":
-                return "runtime"
             if key not in ("read", "write"):
-                return "other"
+                return "runtime" if owner and owner.lastgroup == "runtime" else "other"
+            if owner and owner.group() in ("mio::", "waker::"):
+                return "runtime"
         if key in ("read", "readv", "pread", "pread64", "write", "writev", "pwrite", "pwrite64", "fdatasync", "fsync"):
             return "file_io"
         match = COST.search(key)

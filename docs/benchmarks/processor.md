@@ -37,8 +37,9 @@ folder run weighs more. Percentages are rounded separately.
 The script subtracts child time before counting a frame. It uses the closest
 named caller for an unresolved leaf and resolves static program addresses
 with `addr2line`. The first recognized name in a symbol takes precedence over
-later type arguments. A runtime caller can identify a wakeup on a read, write
-or generic system call. Other generic calls stay in “Other”.
+later type arguments. A plain read or write counts as a wakeup only when its
+caller is in Mio or a waker. Generic system calls with a runtime caller
+count as runtime work. Other generic calls stay in “Other”.
 Inlined code and unnamed library routines can hide small copies or arithmetic.
 File calls include metadata writes by the command. A CPU sample cannot tell us
 how long a disk or peer took to respond.

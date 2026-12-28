@@ -40,6 +40,8 @@ def test_exclusive_costs(profiler):
     assert profiler.cost(["write", "mio::sys::Waker::wake"]) == "runtime"
     assert profiler.cost(["read", "mio::sys::Waker::reset"]) == "runtime"
     assert profiler.cost(["write", "std::fs::File::write"]) == "file_io"
+    assert profiler.cost(["write", "tokio::runtime::blocking::pool::Inner::run"]) == "file_io"
+    assert profiler.cost(["read", "tokio::runtime::blocking::pool::Inner::run"]) == "file_io"
 
 
 @pytest.mark.parametrize(
