@@ -42,6 +42,10 @@ LOAD = """async () => {
 }"""
 
 
+# Two pages find each other by a `.local` name. A hosted macOS runner does not resolve those.
+ARGS = ["--disable-features=WebRtcHideLocalIpsWithMdns"] if sys.platform == "darwin" else []
+
+
 def fixture(name):
     return json.loads((FOLDER / name).read_text("utf-8"))
 
@@ -62,7 +66,7 @@ def in_browser(check, pages=1, seconds=60):
     async def run():
         async with async_playwright() as p:
             try:
-                browser = await p.chromium.launch()
+                browser = await p.chromium.launch(args=ARGS)
             except PlaywrightError as e:
                 if "playwright install" in str(e):
                     pytest.skip("no Chromium: uv run playwright install chromium")
