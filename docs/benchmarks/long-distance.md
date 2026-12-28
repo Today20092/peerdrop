@@ -42,8 +42,8 @@ On 28 December 2026 UTC, a Windows 11 client and an Ubuntu 26.04 server on diffe
 
 | Temporary storage at the client | 400 MiB send | 200 MiB send | 60 MiB send | 24 × 10 MiB send | 200 MiB fetch | Final round trips |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| [SSD](links/b2103e39d3dff38b.json) | 8.449 s | 4.630 s | 0.792 s | 3.549 s | 2.699 s | 3–4 ms |
-| [Hard disk](links/fe00ec54a632226b.json) | 8.896 s | 3.601 s | 0.840 s | 4.157 s | 10.047 s | 2–8 ms |
+| [SSD](links/6450e8b42e81e8e2.json) | 6.413 s | 4.596 s | 0.706 s | 4.873 s | 3.384 s | 1–6 ms |
+| [Hard disk](links/581e8286a45061cf.json) | 7.758 s | 2.453 s | 0.910 s | 5.321 s | 9.200 s | 2–6 ms |
 
 All ten ended direct under `local_only`. Still missing are a direct link at 80 ms or more, a relayed run and a phone. At these short round trips the sender normally uses four streams. These samples cannot tell us whether eight streams or BBR3 improve a real long-distance transfer. Keep the simulated results separate until there is a comparison on such a link.
 
@@ -59,7 +59,9 @@ By default both peers restrict traffic to the local network. Add `--route-policy
 
 The command sends 400, 200 and 60 MiB, sends 24 files of 10 MiB, then fetches 200 MiB. Each transfer gets new homes and a new connection. Timing covers the CLI invocation through exit. The command checks the saved paths and SHA-256 of every generated file outside the timer. Any mismatch stops the run without a report.
 
-`rtt_ms` is the last round trip in whole milliseconds. `client_sent` and `client_lost` count QUIC packets sent and declared lost by the initiating computer. For a fetch that computer is the receiver, so the counts mostly describe the return traffic. Late packets can still arrive. `contract_blake3` identifies the protocol files of the checkout running the measurement. The [contribution guide](../../CONTRIBUTING.md#contribute-a-transfer-measurement) explains how to share the one result file.
+`rtt_ms` is the last round trip in whole milliseconds. `client_sent` and `client_lost` count QUIC packets sent and declared lost by the initiating computer. For a fetch that computer is the receiver, so the counts mostly describe the return traffic. Late packets can still arrive.
+
+`client_sha256` and `server_sha256` identify the two executables, even when they print the same version. `contract_blake3` identifies the protocol files of the checkout running the measurement. The [contribution guide](../../CONTRIBUTING.md#contribute-a-transfer-measurement) explains how to share the one result file.
 
 ## Repeat it
 

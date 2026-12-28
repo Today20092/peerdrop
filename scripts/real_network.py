@@ -67,11 +67,14 @@ for operation, files, mib in WORKLOADS:
 def encode(report: dict) -> bytes:
     """Only these fields and values may appear, including in a contributed file."""
     if not (
-        report.keys() == {"client", "server", "version", "contract_blake3", "samples"}
+        report.keys() == {"client", "server", "version", "client_sha256", "server_sha256", "contract_blake3", "samples"}
         and report["client"] in SYSTEMS.values()
         and report["server"] in SYSTEMS.values()
         and re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", report["version"])
-        and re.fullmatch(r"[0-9a-f]{64}", report["contract_blake3"])
+        and all(
+            isinstance(report[key], str) and re.fullmatch(r"[0-9a-f]{64}", report[key])
+            for key in ("client_sha256", "server_sha256", "contract_blake3")
+        )
         and isinstance(report["samples"], list)
         and len(report["samples"]) == len(WORKLOADS)
     ):
@@ -178,7 +181,9 @@ class Side:
 
     def system(self):
         version = subprocess.check_output([self.exe, "--version"], text=True).strip()
-        return SYSTEMS[sys.platform], version.removeprefix("peerdrop ")
+        with Path(self.exe).open("rb") as file:
+            build = hashlib.file_digest(file, "sha256").hexdigest()
+        return SYSTEMS[sys.platform], version.removeprefix("peerdrop "), build
 
     def serve(self, shares=(), fresh=True, policy="local_only"):
         # Started again, it takes the port that it had, so the links still work.
@@ -435,13 +440,21 @@ def contribute(options):
 
     with tempfile.TemporaryDirectory(prefix="peerdrop-") as folder, temporary_peer(options.host, options.there) as far:
         here = Side(options.here, folder)
-        client, version = here.system()
-        server, other = far.do({"do": "system"})
+        client, version, client_sha256 = here.system()
+        server, other, server_sha256 = far.do({"do": "system"})
         if other != version:
             raise RuntimeError("both computers need the same PeerDrop version")
         samples = [measure(here, far, options.route_policy or "local_only", *work) for work in WORKLOADS]
         data = encode(
-            dict(client=client, server=server, version=version, contract_blake3=kit.contract(), samples=samples)
+            {
+                "client": client,
+                "server": server,
+                "version": version,
+                "client_sha256": client_sha256,
+                "server_sha256": server_sha256,
+                "contract_blake3": kit.contract(),
+                "samples": samples,
+            }
         )
     options.report.mkdir(parents=True, exist_ok=True)
     result = options.report / report_name(data)

@@ -33,6 +33,8 @@ def test_report_emits_only_measured_facts():
         "client": "windows",
         "server": "linux",
         "version": "0.2.0",
+        "client_sha256": "b" * 64,
+        "server_sha256": "c" * 64,
         "contract_blake3": "a" * 64,
         "samples": [
             dict(operation=op, files=count, file_mib=size, **sample)
@@ -61,6 +63,8 @@ def test_report_emits_only_measured_facts():
             network.encode(report | {"samples": [first | change, *report["samples"][1:]]})
     for change in [
         {"server": "my-laptop"},
+        {"client_sha256": "D" * 64},
+        {"server_sha256": "c" * 63},
         {"version": "private"},
         {"contract_blake3": "invalid"},
         {"host": "private"},
@@ -69,3 +73,16 @@ def test_report_emits_only_measured_facts():
     ]:
         with pytest.raises(ValueError):
             network.encode(report | change)
+
+
+def test_the_build_id_covers_the_executable(tmp_path, monkeypatch):
+    import hashlib
+
+    path = tmp_path / "peer"
+    monkeypatch.setattr(network.subprocess, "check_output", lambda *args, **kwargs: "peerdrop 0.2.0\n")
+    peer = network.Side(path, str(tmp_path))
+    for content in (b"this build", b"another build with the same version"):
+        path.write_bytes(content)
+        _, version, sha256 = peer.system()
+        assert version == "0.2.0"
+        assert sha256 == hashlib.sha256(content).hexdigest()
