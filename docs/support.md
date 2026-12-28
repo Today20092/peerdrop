@@ -37,6 +37,17 @@ The [web page](../interop/web/README.md) always needs a relay.
 - **Experiments.** Every `x-` capability, `lan-tcp`, `lan-quic` and `rtc` are off unless somebody turns them on. A test in the Rust library and one in the Python peer check that no `hello` lists one by default. [Where each one is](extensions.md#where-the-experiments-are-now).
 - **Spoken codes and pairing.** Off by default until a cryptographer outside the project has reviewed them.
 
+## Not tested
+
+These need more devices. Version 2.0 does not wait for them, and [#277](https://github.com/Today20092/peerdrop/issues/277) keeps the list.
+
+- Two Android phones with each other: pairing, discovery, offline transfer and recovery.
+- A phone hotspot with no router.
+- A `fetch` on a phone that is stopped in the middle and then goes on. On a computer it works.
+- The exact release version on a phone. Both phone runs used older builds.
+- Direct Wi-Fi compared with a VPN, and a desktop and a phone that send at the same time.
+- The speed and memory of Waft before and after its move to version 2.
+
 ## Known limits
 
 - No person outside the project has reviewed the security of PeerDrop. [What two AI models read](audits/2026-12-27-ai-security-reviews.md).

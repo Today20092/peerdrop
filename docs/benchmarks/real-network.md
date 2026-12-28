@@ -80,7 +80,7 @@ One run on 27 December 2026: a Galaxy S25 Ultra on a mobile network, and the Ubu
 
 - **The default finds a direct way.** Each transfer that arrived ended on a direct IPv4 path. The reply names only the last path, so the first bytes may have gone over a relay.
 - **`direct_only` did not work between these two networks.** That is what the policy costs: it runs without any relay, and only a relay can help two peers behind routers to find each other ([§5.1](../protocol/peerdrop-v2.md)).
-- **About half of the slow retry is a wait.** The receiver does not notice that a killed program is gone, and takes no second attempt until the old connection times out after 30 s. A copy of this case in a container, with 20 Mbit/s and 50 ms, took 53.0 s when the retry came at once: 29.7 s until the offer was accepted, then the rest of the file. After a pause of 40 s it took 23.5 s. A killed `fetch` in the same container waited 30.1 s too, and then went on from what it had.
+- **About half of the slow retry is a wait.** The receiver does not notice that a killed program is gone, and takes no second attempt until the old connection times out after 30 s. That is the rule of [§9.4](../protocol/peerdrop-v2.md), which lets one attempt of a delivery run at a time, and not a fault. A copy of this case in a container, with 20 Mbit/s and 50 ms, took 53.0 s when the retry came at once: 29.7 s until the offer was accepted, then the rest of the file. After a pause of 40 s it took 23.5 s. A killed `fetch` in the same container waited 30.1 s too, and then went on from what it had.
 
 ## Simulated slower networks
 
