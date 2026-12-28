@@ -1106,7 +1106,13 @@ def test_page_and_native_library_exchange_one_file_each_way(kind, site, relay, t
                     assert receiver.stdout
                     peer = (await asyncio.to_thread(receiver.stdout.readline)).decode().strip()
                     await page.send(links.write(rules.Link(peer, "push", [], [], None)), [path], "back")
-                    receipt = await page.until(lambda e: e["event"] == "ended")
+                    # Windows WebKit can take another 40 s to get the receipt after all_sent.
+                    await page.until(
+                        lambda e: (
+                            e.get("delivery") == "back" and (e.get("state") == "all_sent" or e["event"] == "ended")
+                        )
+                    )
+                    receipt = await page.until(lambda e: e["event"] == "ended" and e["delivery"] == "back", seconds=60)
                     assert receipt["items"] == [{"path": path.name, "end": "saved"}]
                     out, _ = await asyncio.to_thread(receiver.communicate, timeout=30)
                     assert receiver.returncode == 0 and json.loads(out)["saved"] is True

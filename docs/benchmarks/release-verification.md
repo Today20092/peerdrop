@@ -25,6 +25,28 @@ from untested platforms including iOS. The owner moved the remaining device
 and Waft comparisons to [#277](https://github.com/Today20092/peerdrop/issues/277).
 They do not hold up 2.0.
 
+## Windows WebKit receipts, 28 December 2026
+
+While checking [#89](https://github.com/Today20092/peerdrop/issues/89), the
+browser-to-Rust leg of the [native exchange](../protocol/compatibility/pairs.md#native-rust-library-and-browser)
+hit the test's 20-second deadline. We repeated the round trip 16 times on
+Windows with Playwright WebKit and the local relay, continuing to observe
+after a timeout. All 16 saved the correct 1,048,579 bytes. Twelve return
+receipts took 6.52 to 6.61 seconds and four took 44.80 to 46.83 seconds.
+
+In a separate slow run the page reported `all_sent` at 6.205 seconds and
+the receipt at 44.235 seconds. The cause of the delay is unknown.
+`all_sent` means the sender handed the data to the transport. It does
+not prove delivery. The test now allows 20 seconds to reach that event or
+finish, then up to 60 seconds for the matching receipt. It still requires
+`saved`, a successful receiver exit and identical file contents. The whole
+round trip keeps its 120-second limit.
+
+The revised check passed another 16 of 16 runs, including four waits of
+over 20 seconds after `all_sent`. The longest was 39.212 seconds. In 16
+separate WebKit-to-Chromium round trips the longest wait for WebKit's
+receipt was 1.814 seconds.
+
 ## Windows and Linux on a real network, 27 December 2026
 
 [#34](https://github.com/Today20092/peerdrop/issues/34) between two computers: 50 GiB killed in the middle in both directions, 249,000 folders, 10,000 small files, transfers at the same time, a relay, and two simulated slower networks. [Results, budgets and what is not measured](real-network.md).

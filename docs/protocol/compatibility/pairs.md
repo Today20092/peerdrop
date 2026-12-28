@@ -147,7 +147,8 @@ receiver that expects its peer ID. It checks the saved receipt and the file
 on disk.
 
 On 28 December 2026 both directions passed in Chromium, Firefox and WebKit on
-Linux. This covers a local relay, with no claim about Safari, a public relay
+Linux and Windows. Some [Windows WebKit receipts](../../benchmarks/release-verification.md#windows-webkit-receipts-28-december-2026)
+took over 40 seconds. This covers a local relay, with no claim about Safari, a public relay
 or the command's private relay policy. With the page and web tool built and
 `PEERDROP_WEB` and `PEERDROP_WEB_TOOL` set as in the browser suite, run
 
