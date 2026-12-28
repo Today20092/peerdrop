@@ -122,8 +122,9 @@ The service runs plain `peerdrop serve` with the selected home, default
 cannot add foreground options to a service command. For a local network
 only, run `peerdrop serve --route-policy local_only` yourself.
 
-Linux uses a systemd user unit tied to the graphical session. A headless
-login will not start it automatically. Choose a program path without quotes
+Linux uses a systemd user unit tied to the graphical session. Automatic
+startup requires a desktop that starts `graphical-session.target`. A headless
+login will not start it. Choose a program path without quotes
 or backslashes on Linux. macOS uses a launchd user agent and
 Windows uses an interactive scheduled task for your account. Its console
 may appear. Uninstall the task before installing again, even if the old

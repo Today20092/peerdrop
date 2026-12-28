@@ -137,13 +137,22 @@ fn receiver(xml: Option<String>) -> Result<bool> {
             "could not start Windows PowerShell to manage the receiver task",
         )
     })?;
-    match output.status.code() {
+    receiver_result(output.status.code(), xml.is_some())
+}
+
+fn receiver_result(code: Option<i32>, installing: bool) -> Result<bool> {
+    match code {
         Some(0) => Ok(true),
-        Some(44) if xml.is_none() => Ok(false),
+        Some(44) if !installing => Ok(false),
+        _ if installing => Err(Service::Serve.after_install(Reply::fail(
+            Exit::Failed,
+            "service_failed",
+            "Windows could not register or start the receiver. An existing task may use another home.",
+        ))),
         _ => Err(Reply::fail(
             Exit::Failed,
             "service_failed",
-            "Windows could not update the receiver task. Before installing again, run peerdrop serve uninstall",
+            "Windows could not stop or remove the receiver task",
         )),
     }
 }
@@ -151,6 +160,19 @@ fn receiver(xml: Option<String>) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_install_never_authorizes_removing_an_existing_task() {
+        let reply = receiver_result(Some(1), true).unwrap_err();
+        let steps = reply.get("next_steps").unwrap();
+        assert_eq!(steps[0]["args"][2], "status");
+        assert_eq!(steps[1]["args"][2], "uninstall");
+        assert_eq!(steps[1]["ready"], false);
+        assert_eq!(steps[1]["needs"], serde_json::json!(["approval"]));
+        assert!(receiver_result(Some(44), true).is_err());
+        assert!(!receiver_result(Some(44), false).unwrap());
+        assert!(receiver_result(Some(1), false).is_err());
+    }
 
     #[test]
     fn relay_keeps_its_command() {

@@ -177,13 +177,17 @@ fn tool(name: &str, args: &[&str]) -> Result<()> {
 
 impl Service {
     fn installed(self, how: &str, file: Option<&Path>, lingers: bool) -> Reply {
-        let name = self.name();
         let mut reply = Reply::ok(serde_json::json!({
             "installed": how, "starts_without_login": lingers
         }));
         if let Some(file) = file {
             reply = reply.with("file", file.display().to_string());
         }
+        self.after_install(reply)
+    }
+
+    fn after_install(self, reply: Reply) -> Reply {
+        let name = self.name();
         reply
             .next(format!("peerdrop {name} status"))
             .next_with(format!("peerdrop {name} uninstall"), &[APPROVAL])
