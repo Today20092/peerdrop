@@ -139,6 +139,8 @@ page against the [scripted peer](README.md) with real bytes.
 
 Both x86-64 releases ran against the same peers on Windows 11 with kit 1.1.0
 and contract `3da505f2179d`. The Python jobs kept every negotiated feature.
+Use the BLAKE3 digest in each report to identify the peer. Revision
+`6fca02ed` records the checkout before a rebase that changed only extension docs.
 
 | Peer | 0.1.0 | 0.2.0 | Comparison |
 | --- | --- | --- | --- |
