@@ -283,6 +283,24 @@ fn the_background_receiver_is_removed_only_after_the_manager_stops_it() {
         declared(&args, &reply);
         (code, reply)
     };
+    #[cfg(target_os = "linux")]
+    for name in ["bad'path", "bad\\path", "bad\"path"] {
+        let path = a.path(name);
+        std::fs::hard_link(env!("CARGO_BIN_EXE_peerdrop"), &path)
+            .or_else(|_| std::fs::copy(env!("CARGO_BIN_EXE_peerdrop"), &path).map(|_| ()))
+            .unwrap();
+        let out = Command::new(&path)
+            .args(["serve", "install"])
+            .current_dir(a.path(""))
+            .env("PEERDROP_HOME", a.path("home"))
+            .env("HOME", a.path(""))
+            .env("PATH", a.path(""))
+            .output()
+            .unwrap();
+        assert_eq!(ended(&out).1["reason"], "service_failed");
+        assert!(!a.path(file).exists() && !a.path("calls").exists());
+        std::fs::remove_file(path).unwrap();
+    }
     let (code, reply) = run("serve", "install");
     assert_eq!((code, &reply["installed"]), (0, &kind.into()), "{reply}");
     let unit = std::fs::read(a.path(file)).unwrap();

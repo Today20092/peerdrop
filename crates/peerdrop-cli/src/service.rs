@@ -199,6 +199,14 @@ impl Service {
         }
         match std::env::consts::OS {
             "linux" => {
+                // systemd rejects these in the executable even inside a quoted string.
+                if program.to_string_lossy().contains(['\\', '\'', '"']) {
+                    return Err(Reply::fail(
+                        Exit::Failed,
+                        "service_failed",
+                        "systemd requires a program path without quotes or backslashes",
+                    ));
+                }
                 let folder = user_folder(".config/systemd/user")?;
                 std::fs::create_dir_all(&folder)?;
                 let unit = self.unit_name();
