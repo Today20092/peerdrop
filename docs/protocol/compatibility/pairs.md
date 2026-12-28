@@ -155,18 +155,21 @@ or the command's private relay policy. With the page and web tool built and
 uv run --frozen --project interop/python python -m pytest -q interop/python/browser/test_browser.py -k native_library
 ```
 
-## Two published Windows commands, 28 December 2026
+## Published Windows and Linux commands, 28 December 2026
 
-Both x86-64 releases ran against the same peers on Windows 11 with kit 1.1.0
+Both x86-64 releases ran on Windows 11 and Ubuntu 26.04.1 with kit 1.1.0
 and contract `3da505f2179d`. The Python jobs kept every negotiated feature.
-Use the BLAKE3 digest in each report to identify the peer. Revision
-`6fca02ed` records the checkout before a rebase that changed only extension docs.
+Use the BLAKE3 digest in each report to identify the peer. The Linux reports
+use checkout `8ed5309d`. The Windows reports record `6fca02ed` before
+a rebase that changed only extension docs.
 
 | Peer | 0.1.0 | 0.2.0 | Comparison |
 | --- | --- | --- | --- |
-| Python | [6 passed](pairs/2026-12-28-releases/v0.1.0-python.json) | [6 passed](pairs/2026-12-28-releases/v0.2.0-python.json) | Pass |
-| Archived client | [2 passed](pairs/2026-12-28-releases/v0.1.0-clean-room.json) | [2 passed](pairs/2026-12-28-releases/v0.2.0-clean-room.json) | Pass |
-| Browser, local relay | [2 refusals](pairs/2026-12-28-releases/v0.1.0-browser.json) | [2 refusals](pairs/2026-12-28-releases/v0.2.0-browser.json) | Unsupported |
+| Windows, Python | [6 passed](pairs/2026-12-28-releases/v0.1.0-python.json) | [6 passed](pairs/2026-12-28-releases/v0.2.0-python.json) | Pass |
+| Windows, archived client | [2 passed](pairs/2026-12-28-releases/v0.1.0-clean-room.json) | [2 passed](pairs/2026-12-28-releases/v0.2.0-clean-room.json) | Pass |
+| Windows, browser over local relay | [2 refusals](pairs/2026-12-28-releases/v0.1.0-browser.json) | [2 refusals](pairs/2026-12-28-releases/v0.2.0-browser.json) | Unsupported |
+| Linux, Python | [6 passed](pairs/2026-12-28-linux/v0.1.0-python.json) | [6 passed](pairs/2026-12-28-linux/v0.2.0-python.json) | Pass |
+| Linux, archived client | [2 passed](pairs/2026-12-28-linux/v0.1.0-clean-room.json) | [2 passed](pairs/2026-12-28-linux/v0.2.0-clean-room.json) | Pass |
 
 Use the [offline comparison](#compare-two-reports-offline) with both files from
 one row. A later contract requires a fresh run. See also the
