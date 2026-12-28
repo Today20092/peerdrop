@@ -23,7 +23,7 @@
   <a href="docs/README.md">All documents</a>
 </p>
 
-PeerDrop lets two programs send files to each other without an account. It runs over [iroh](https://www.iroh.computer): both peers authenticate their connection, and encrypted data travels directly or through a relay. You don't need to install [Waft](https://github.com/Today20092/waft), the app it came from.
+PeerDrop gives any app, device, browser, or AI agent one open, encrypted, account-free protocol to send files and folders straight to any other peer, with user-controlled routing, resumable transfers, and cryptographic proof of what was actually saved. It runs over [iroh](https://www.iroh.computer): both peers authenticate their connection, and encrypted data travels directly or through a relay. You don't need to install [Waft](https://github.com/Today20092/waft), the app it came from.
 
 ## Send a file
 

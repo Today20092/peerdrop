@@ -286,3 +286,30 @@ def test_spent_uses_keep_the_token_file_small(tmp_path, limit):
     deliver(f"d{many - 1}")  # the latest delivery may still go on for free
     with pytest.raises(Declined, match="token_used_up"):
         deliver("one more")
+
+
+def test_modified_ms_omits_out_of_range_timestamps(tmp_path, monkeypatch):
+    """Pre-1970 and > 2^53-1 timestamps are omitted from offers (§6.1), matching Rust."""
+    from types import SimpleNamespace
+
+    from peerdrop_py import peer
+    from peerdrop_py.v2 import send as v2_send
+
+    assert peer.modified_ms(SimpleNamespace(st_mtime_ns=-1_000_000)) is None
+    assert peer.modified_ms(SimpleNamespace(st_mtime_ns=0)) == 0
+    assert peer.modified_ms(SimpleNamespace(st_mtime_ns=(rules.MAX_INT + 1) * 1_000_000)) is None
+
+    sample = tmp_path / "archive.txt"
+    sample.write_bytes(b"old")
+    monkeypatch.setattr(peer, "modified_ms", lambda _stat: None)
+
+    items, _ = peer.collect([sample])
+    assert len(items) == 1
+    assert items[0]["size"] == 3
+    assert "modified_ms" not in items[0]
+
+    v2_items, sources = v2_send.gather([sample], None, None)
+    assert len(v2_items) == 1
+    assert "modified_ms" not in v2_items[0]
+    with sources[v2_items[0]["id"]]() as handle:
+        assert handle.read() == b"old"

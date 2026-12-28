@@ -69,6 +69,7 @@ A reliable, ordered, encrypted stream transport that proves both peers' identiti
 - **ALPN:** `/peerdrop/2`. A peer that also speaks another version offers both names. There is no downgrade inside a connection.
 - **Streams:** control streams are QUIC bidirectional streams, data streams are QUIC unidirectional streams on the same connection.
 - **Flow control:** on QUIC stacks that end the connection when one stream accumulates more than 1,024 reorder gaps (such as `noq`), a receiver SHOULD cap each stream's receive window at 2 MiB so a single stream's loss bursts cannot reach that disconnect limit. On QUIC stacks without a 1,024-gap disconnect limit, a receiver MAY grant larger per-stream receive windows (for example sized to the link's bandwidth-delay product). In all cases, the connection's aggregate send and receive windows SHOULD scale with `max_concurrent_streams` — and with `max_concurrent_transfers` when `multi_transfer` is negotiated — so that the connection window holds the per-stream windows of all concurrent data streams that the effective limits allow and a file waiting on a slow disk does not stall sibling streams or transfers.
+- **Keep-alive:** §3.4 allows waits of up to 11 minutes for a person to answer, 5 minutes while hashing existing bytes, and open idle periods in a persistent session (§4.2). A peer SHOULD enable QUIC keep-alives (for example every 10 s) and set an idle timeout longer than that interval, so NAT bindings and default transport idle limits (often 30 s) do not drop a waiting connection.
 - **Opening a stream sends nothing.** The other side sees a stream once its first byte arrives, so the opener always speaks first.
 
 ## 3. Control messages
@@ -370,7 +371,7 @@ The file sender names what it has.
 | `path` | Yes | §6.3 |
 | `size` | No | Exact bytes of a file. Left out: the length is unknown (a pipe) |
 | `seekable` | No | `false`: the sender can read this file only once, from the start. Default `true` with `size`. Without `size` it is always `false` |
-| `modified_ms` | No | Last change, in milliseconds since 1970 UTC |
+| `modified_ms` | No | Last change, in milliseconds since 1970 UTC. Leave out if before 1970 UTC, above `2^53 - 1`, or unknown |
 | `mime` | No | A hint, at most 256 characters. Never a reason to open a file |
 | `blake3` | No | Digest of the whole file. Needed for `ranges` (§7.4) |
 

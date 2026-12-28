@@ -816,4 +816,27 @@ mod tests {
         reader.read_to_end(&mut grown).await.unwrap();
         assert_eq!(grown, b"hello world!");
     }
+
+    #[test]
+    fn modified_ms_omits_pre_1970_and_out_of_range_times() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("archive.txt");
+        let file = std::fs::File::create(&path).unwrap();
+
+        file.set_modified(SystemTime::UNIX_EPOCH).unwrap();
+        assert_eq!(modified_ms(&file.metadata().unwrap()), Some(0));
+
+        let pre_1970 = SystemTime::UNIX_EPOCH - Duration::from_secs(1);
+        file.set_modified(pre_1970).unwrap();
+        assert_eq!(modified_ms(&file.metadata().unwrap()), None);
+
+        let too_large = SystemTime::UNIX_EPOCH.checked_add(Duration::from_millis(MAX_INTEGER + 1));
+        if let Some(at) = too_large
+            && file.set_modified(at).is_ok()
+        {
+            assert_eq!(modified_ms(&file.metadata().unwrap()), None);
+        }
+    }
 }

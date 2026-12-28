@@ -209,7 +209,7 @@ def gather(paths, text, pipe, keep=(), left_out=None) -> tuple[list[dict], dict]
             try:
                 shared.still_there(file)
                 stat = os.fstat(f.fileno())
-                if (stat.st_size, shared.modified_ms(stat)) != (item["size"], item["modified_ms"]):
+                if (stat.st_size, shared.modified_ms(stat)) != (item["size"], item.get("modified_ms")):
                     raise OSError("the file changed")
             except OSError:
                 f.close()
