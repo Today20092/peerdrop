@@ -17,8 +17,8 @@ An observer can see addresses on its part of the path, timing and traffic volume
 Choose a policy on **both devices** before connecting. Each device can already have made lookups before it learns the other's policy. The session uses only paths both allow and stops sending files if none remain. See [§5](protocol/peerdrop-v2.md) for the exact rules.
 
 - `auto` is the default. It allows public services and relayed transfers.
-- `direct_only` keeps file bytes off relays. The policy still permits public lookup and relay signalling.
-- `private_only` limits lookup and relays to the owner's list. Direct paths can still cross the internet.
+- `direct_only` keeps file bytes off relays. The policy permits public lookup and relay signalling. The Rust library and command disable relays altogether, including for signalling.
+- `private_only` limits lookup and relays to the owner's list. System DNS still sees those servers' names unless you [supply a `dns://` resolver](commands.md#use-only-your-own-servers). Direct paths can still cross the internet.
 - `local_only` limits connections to local paths and excludes lookup services and relays. The command's [`--local` option alone](commands.md#stay-on-this-network) still allows nonlocal addresses in a link.
 
 [Platform limits](protocol/local-only-platforms.md#what-differs-by-platform) matter even with `local_only`. On macOS, encrypted packets can take another route until the next network check, which runs about every 100 ms during a transfer. A VPN that looks like a network card can count as local. The OS chooses the interface for nearby discovery, which can be a VPN.
@@ -35,7 +35,7 @@ For a bug report, use `doctor` or `--trace-out`. The [diagnostic allowlist](../c
 
 This proposal covers the device identity and the secret part of issued and held tokens. It changes no defaults today. Candidates for review are [Keychain](https://developer.apple.com/documentation/security/keychain-services) on macOS and iOS, Windows Credential Manager, [Linux Secret Service](https://specifications.freedesktop.org/secret-service/latest/) and [Android Keystore](https://developer.android.com/privacy-and-security/keystore). Each platform must demonstrate what it can hold. For example, Android Keystore can keep keys inside the system. We would need a separate design for protecting stored token data there.
 
-Keep the existing identity, grant and transfer records authoritative. A record would identify its secret by an opaque reference scoped to the home and purpose. Keep names and link contents out of lookup labels. Revocation, expiry and use limits would still apply even if an old secret was restored. A backup of secrets alone must never bring back an expired or revoked grant.
+Keep the existing identity, grant and transfer records authoritative. Move both the link secret and the key used to resume a transfer out of each transfer record and into the selected store. A record would identify each secret by an opaque reference scoped to the home and purpose. Keep names and link contents out of lookup labels. Revocation, expiry and use limits would still apply even if an old secret was restored. A backup of secrets alone must never bring back an expired or revoked grant.
 
 - **Headless use.** Keep owner-only files as the default, including on machines without a desktop. Choose OS storage explicitly per home.
 - **Failure.** If the selected store is locked, unavailable, denies access or lacks the expected identity, stop the operation. Never silently switch stores or generate a replacement. Creating a new identity would require an explicit decision and peers would need to verify it again.
