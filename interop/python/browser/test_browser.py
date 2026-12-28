@@ -29,6 +29,7 @@ from peerdrop_py.v2 import link as links
 from peerdrop_py.v2.data import Header
 from peerdrop_py.v2.identity import fingerprint
 from playwright.async_api import async_playwright, expect
+from playwright.sync_api import sync_playwright
 
 GROUP = 16384
 BIG = {"pattern": 40 * GROUP + 5}
@@ -1319,8 +1320,30 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
         # Exercise incoming controls through the adapter as well as the
         # scenarios in the published sample. Each needs the local operation.
         only = [*only, "scenario.a_receiver_cancels", "scenario.a_receiver_pauses_one"]
+    check_kit(site, relay, storage, only)
+
+
+@pytest.mark.parametrize("storage", ("durable", "handed_off"))
+def test_firefox_stops_at_a_changed_file_and_remembers_a_crash(storage, site, relay):
+    with sync_playwright() as playwright:
+        if not Path(playwright.firefox.executable_path).exists():
+            pytest.skip("Playwright has no firefox here")
+    only = ["scenario.a_file_that_changed_is_cut_short", "scenario.a_file_is_sent"]
+    if storage == "durable":
+        only += [
+            "scenario.a_cut_manifest_goes_on_after_a_restart",
+            "scenario.a_cut_manifest_goes_on_in_other_pages",
+            "scenario.what_a_crash_cut_short_is_unknown",
+            "scenario.an_unknown_item_is_taken_again",
+        ]
+    assert check_kit(site, relay, storage, only, "--firefox") == set(only)
+
+
+def check_kit(site, relay, storage, only, *flags):
     here = Path(__file__).resolve().parents[1]
-    adapter = ["python", here / "adapters/browser_peer.py", site, *(["--downloads"] if storage == "handed_off" else [])]
+    adapter = ["python", here / "adapters/browser_peer.py", site, *flags]
+    if storage == "handed_off":
+        adapter.append("--downloads")
     command = [sys.executable, here / "kit.py", "--role", "browser-peer", "--relay", relay, "--jobs", "1"]
     command += [x for id in only for x in ("--only", id)]
     run = subprocess.run(
@@ -1336,3 +1359,4 @@ def test_the_kit_finds_nothing_wrong(storage, site, relay):
     else:
         assert run.returncode == 0 and not other, other
     assert report["peer"]["storage"] == storage
+    return {check["test_id"] for check in report["checks"]}
