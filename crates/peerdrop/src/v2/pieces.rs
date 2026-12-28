@@ -1,8 +1,8 @@
 //! Ranges between a stream and a file (§7.5): one is sent, one is taken, and
 //! what is on disk is checked. Each holds at most a few hundred KiB.
 
+use crate::connection::SendStream;
 use bytes::{Bytes, BytesMut};
-use iroh::endpoint::SendStream;
 use tokio::io::AsyncReadExt;
 
 use super::ranges::{GROUP, GroupRange};

@@ -2,8 +2,8 @@
 //! files sequentially onto one `mode = 2` data stream while preserving
 //! per-item BLAKE3 verification, durable commit, and fail-closed framing.
 
+use crate::connection::RecvStream;
 use bytes::{Bytes, BytesMut};
-use iroh::endpoint::RecvStream;
 use tokio::io::AsyncReadExt;
 
 use super::{AcceptItem, Close, Item, ItemKind};

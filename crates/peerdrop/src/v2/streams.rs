@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::connection::RecvStream;
 use bytes::{Bytes, BytesMut};
-use iroh::endpoint::RecvStream;
 
 use crate::connection::Connection;
 use n0_future::boxed::BoxFuture;
@@ -165,6 +165,8 @@ async fn read_header(mut stream: RecvStream) -> Result<Option<Arrived>, WireErro
 mod tests {
     use std::time::Duration;
 
+    use tokio::io::AsyncReadExt;
+
     use super::*;
     use crate::v2::Mode;
     use crate::v2::route::tests::pair;
@@ -199,8 +201,11 @@ mod tests {
             }
             // Each is stopped at its deadline, and goes, as a write to it fails.
             // QUIC lets no new stream in while the sender holds them.
+            n0_future::time::sleep(patience * 2).await;
             for stream in &mut stuck {
-                assert!(stream.stopped().await.unwrap().is_some());
+                while stream.write_all(&[0]).await.is_ok() {
+                    n0_future::time::sleep(patience / 50).await;
+                }
             }
             drop(stuck);
             let mut good = dialled.open_uni().await.unwrap();
@@ -215,13 +220,9 @@ mod tests {
         let mut arrived = arrived.expect("a place came back").unwrap();
         assert_eq!(arrived.header, header);
         let mut body = arrived.first.to_vec();
-        let rest = arrived.stream.read_to_end(64);
-        body.extend(
-            n0_future::time::timeout(patience, rest)
-                .await
-                .unwrap()
-                .unwrap(),
-        );
+        let rest = arrived.stream.read_to_end(&mut body);
+        let read = n0_future::time::timeout(patience, rest).await;
+        read.unwrap().unwrap();
         assert_eq!(body, b"hello");
         drop(sending.await.unwrap());
     }

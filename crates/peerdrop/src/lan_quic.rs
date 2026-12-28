@@ -27,7 +27,7 @@ use crate::v2::{self, RoutePolicy};
 use crate::wire::Profile;
 
 /// How long a handshake may take, as over iroh.
-const HANDSHAKE: Duration = Duration::from_secs(20);
+pub(crate) const HANDSHAKE: Duration = Duration::from_secs(20);
 /// How long an address may stay silent before the next one is tried as well
 /// (RFC 8305 §5).
 const HEAD_START: Duration = Duration::from_millis(250);
@@ -107,11 +107,14 @@ impl LanQuic {
         if !Networks::now().holds(&addr) {
             return Err(Error::NoRoute("this is no address of a local network"));
         }
-        let (mut server, client) = configs(key)?;
+        let (server, client) = tls(key)?;
+        let server = QuicServerConfig::try_from(server).map_err(Error::connection)?;
+        let client = QuicClientConfig::try_from(client).map_err(Error::connection)?;
+        let mut server = noq::ServerConfig::with_crypto(Arc::new(server));
+        let mut client = noq::ClientConfig::new(Arc::new(client));
         let transport = Arc::new(transport());
         // Another address would be another route. Then dial again.
         server.migration(false).transport_config(transport.clone());
-        let mut client = client;
         client.transport_config(transport);
         Ok(Self {
             endpoint: socket(addr)
@@ -144,39 +147,8 @@ impl LanQuic {
         profile: Option<&Profile>,
     ) -> Result<v2::Session, Error> {
         let wanted: EndpointId = peer.parse().map_err(Error::connection)?;
-        let networks = Networks::now();
-        let near = addrs.iter().filter(|addr| networks.holds(addr));
-        let lan = self.race(wanted, near.copied()).await?;
+        let lan = race(addrs, |addr| self.dial(wanted, addr)).await?;
         v2::Session::open_on(lan.into(), self.id(), profile, route(), &[]).await
-    }
-
-    /// The first connection to `wanted`. The other attempts end with it, before
-    /// any of them said more than who this peer is.
-    async fn race(
-        &self,
-        wanted: EndpointId,
-        addrs: impl Iterator<Item = SocketAddr>,
-    ) -> Result<Lan, Error> {
-        let mut addrs = addrs.peekable();
-        let mut dials = FuturesUnordered::new();
-        let mut last = Error::NoRoute("no address on the local network");
-        loop {
-            if dials.len() < AT_ONCE
-                && let Some(addr) = addrs.next()
-            {
-                dials.push(self.dial(wanted, addr));
-            }
-            if dials.is_empty() {
-                return Err(last);
-            }
-            let more = dials.len() < AT_ONCE && addrs.peek().is_some();
-            let wait = if more { HEAD_START } else { HANDSHAKE };
-            match tokio::time::timeout(wait, dials.next()).await {
-                Ok(Some(Ok(lan))) => return Ok(lan),
-                Ok(Some(Err(error))) => last = error,
-                Ok(None) | Err(_) => {}
-            }
-        }
     }
 
     async fn dial(&self, wanted: EndpointId, addr: SocketAddr) -> Result<Lan, Error> {
@@ -233,7 +205,37 @@ impl LanQuic {
     }
 }
 
-fn route() -> Ours {
+/// The first connection to an address on the local network. The other attempts
+/// end with it, before any of them said more than who this peer is.
+pub(crate) async fn race<T, F: Future<Output = Result<T, Error>>>(
+    addrs: &[SocketAddr],
+    dial: impl Fn(SocketAddr) -> F,
+) -> Result<T, Error> {
+    let networks = Networks::now();
+    let near = addrs.iter().filter(|addr| networks.holds(addr));
+    let mut addrs = near.copied().peekable();
+    let mut dials = FuturesUnordered::new();
+    let mut last = Error::NoRoute("no address on the local network");
+    loop {
+        if dials.len() < AT_ONCE
+            && let Some(addr) = addrs.next()
+        {
+            dials.push(dial(addr));
+        }
+        if dials.is_empty() {
+            return Err(last);
+        }
+        let more = dials.len() < AT_ONCE && addrs.peek().is_some();
+        let wait = if more { HEAD_START } else { HANDSHAKE };
+        match tokio::time::timeout(wait, dials.next()).await {
+            Ok(Some(Ok(made))) => return Ok(made),
+            Ok(Some(Err(error))) => last = error,
+            Ok(None) | Err(_) => {}
+        }
+    }
+}
+
+pub(crate) fn route() -> Ours {
     Ours {
         policy: RoutePolicy::LocalOnly,
         relayless: true,
@@ -265,7 +267,8 @@ fn transport() -> noq::TransportConfig {
     config
 }
 
-fn configs(key: &[u8; 32]) -> Result<(noq::ServerConfig, noq::ClientConfig), Error> {
+/// Both sides of TLS (§1 of the document), for either binding.
+pub(crate) fn tls(key: &[u8; 32]) -> Result<(rustls::ServerConfig, rustls::ClientConfig), Error> {
     #[expect(deprecated, reason = "iroh uses the same algorithms")]
     let provider = Arc::new(ring::default_provider());
     let secret = PrivatePkcs8KeyDer::from([&SECRET_HEAD[..], key].concat());
@@ -302,18 +305,11 @@ fn configs(key: &[u8; 32]) -> Result<(noq::ServerConfig, noq::ClientConfig), Err
     client.enable_sni = false;
     client.resumption = rustls::client::Resumption::disabled();
 
-    Ok((
-        noq::ServerConfig::with_crypto(Arc::new(
-            QuicServerConfig::try_from(server).map_err(Error::connection)?,
-        )),
-        noq::ClientConfig::new(Arc::new(
-            QuicClientConfig::try_from(client).map_err(Error::connection)?,
-        )),
-    ))
+    Ok((server, client))
 }
 
 /// Whose certificate it is, or `None` without an Ed25519 key.
-fn peer_id(shown: &CertificateDer<'_>) -> Option<EndpointId> {
+pub(crate) fn peer_id(shown: &CertificateDer<'_>) -> Option<EndpointId> {
     let shown = webpki::EndEntityCert::try_from(shown).ok()?;
     let key = shown.subject_public_key_info();
     let key = key.as_ref().strip_prefix(&KEY_HEAD)?;

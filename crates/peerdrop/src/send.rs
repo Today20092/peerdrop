@@ -5,8 +5,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::connection::SendStream;
 use bytes::Bytes;
-use iroh::endpoint::SendStream;
 
 use crate::connection::Connection;
 use n0_future::boxed::BoxFuture;

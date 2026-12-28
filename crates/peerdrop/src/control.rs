@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::connection::{RecvStream, SendStream};
 use iroh::TransportAddr;
-use iroh::endpoint::{RecvStream, SendStream};
 
 use crate::connection::Connection;
 use n0_future::StreamExt;

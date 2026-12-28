@@ -1,13 +1,17 @@
 //! What a session asks of its transport (v2 §2.1), whichever binding made it.
 
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bytes::Bytes;
 use iroh::endpoint::{
-    AcceptBi, AcceptUni, ConnectionError, OpenBi, OpenUni, PathEvent, VarInt,
-    WeakConnectionHandle as IrohWeak,
+    self, ConnectionError, PathEvent, ReadError, VarInt, WeakConnectionHandle as IrohWeak,
+    WriteError,
 };
 use iroh::{EndpointId, TransportAddr};
 use n0_future::{Stream, StreamExt};
+use tokio::io::{AsyncRead, ReadBuf};
 
 /// A connection to another peer, with its identity proved. Make one of an iroh
 /// connection with `into`.
@@ -19,15 +23,19 @@ enum Binding {
     Iroh(iroh::endpoint::Connection),
     #[cfg(feature = "lan-quic")]
     Lan(crate::lan_quic::Lan),
+    #[cfg(feature = "lan-tcp")]
+    Tcp(crate::mux::Mux),
 }
 
-/// Calls the same method of either binding.
+/// Calls the same method of each binding.
 macro_rules! either {
     ($self:ident, $conn:ident => $call:expr) => {
         match &$self.0 {
             Binding::Iroh($conn) => $call,
             #[cfg(feature = "lan-quic")]
             Binding::Lan(crate::lan_quic::Lan { conn: $conn, .. }) => $call,
+            #[cfg(feature = "lan-tcp")]
+            Binding::Tcp($conn) => $call,
         }
     };
 }
@@ -57,6 +65,13 @@ impl From<crate::lan_quic::Lan> for Connection {
     }
 }
 
+#[cfg(feature = "lan-tcp")]
+impl From<crate::mux::Mux> for Connection {
+    fn from(conn: crate::mux::Mux) -> Self {
+        Self(Binding::Tcp(conn))
+    }
+}
+
 /// One way that packets take.
 pub(crate) struct Path {
     pub(crate) remote: TransportAddr,
@@ -72,6 +87,8 @@ impl Connection {
             Binding::Iroh(conn) => Some(conn),
             #[cfg(feature = "lan-quic")]
             Binding::Lan(_) => None,
+            #[cfg(feature = "lan-tcp")]
+            Binding::Tcp(_) => None,
         }
     }
 
@@ -82,6 +99,8 @@ impl Connection {
             Binding::Iroh(conn) => conn.remote_id(),
             #[cfg(feature = "lan-quic")]
             Binding::Lan(lan) => lan.peer,
+            #[cfg(feature = "lan-tcp")]
+            Binding::Tcp(conn) => conn.peer(),
         }
     }
 
@@ -91,6 +110,8 @@ impl Connection {
             Binding::Iroh(conn) => conn.alpn(),
             #[cfg(feature = "lan-quic")]
             Binding::Lan(_) => crate::v2::ALPN,
+            #[cfg(feature = "lan-tcp")]
+            Binding::Tcp(_) => crate::v2::ALPN,
         }
     }
 
@@ -114,20 +135,20 @@ impl Connection {
         either!(self, conn => conn.close(code, reason));
     }
 
-    pub(crate) fn open_bi(&self) -> OpenBi<'_> {
-        either!(self, conn => conn.open_bi())
+    pub(crate) async fn open_bi(&self) -> Result<(SendStream, RecvStream), ConnectionError> {
+        either!(self, conn => conn.open_bi().await.map(|(send, recv)| (send.into(), recv.into())))
     }
 
-    pub(crate) fn open_uni(&self) -> OpenUni<'_> {
-        either!(self, conn => conn.open_uni())
+    pub(crate) async fn open_uni(&self) -> Result<SendStream, ConnectionError> {
+        either!(self, conn => conn.open_uni().await.map(Into::into))
     }
 
-    pub(crate) fn accept_bi(&self) -> AcceptBi<'_> {
-        either!(self, conn => conn.accept_bi())
+    pub(crate) async fn accept_bi(&self) -> Result<(SendStream, RecvStream), ConnectionError> {
+        either!(self, conn => conn.accept_bi().await.map(|(send, recv)| (send.into(), recv.into())))
     }
 
-    pub(crate) fn accept_uni(&self) -> AcceptUni<'_> {
-        either!(self, conn => conn.accept_uni())
+    pub(crate) async fn accept_uni(&self) -> Result<RecvStream, ConnectionError> {
+        either!(self, conn => conn.accept_uni().await.map(Into::into))
     }
 
     pub(crate) fn set_receive_window(&self, window: VarInt) {
@@ -152,6 +173,13 @@ impl Connection {
                 .collect(),
             #[cfg(feature = "lan-quic")]
             Binding::Lan(lan) => lan.path().into_iter().collect(),
+            #[cfg(feature = "lan-tcp")]
+            Binding::Tcp(conn) => vec![Path {
+                remote: TransportAddr::Ip(conn.remote()),
+                selected: true,
+                // Not measured. On a local network it is short.
+                rtt: Duration::ZERO,
+            }],
         }
     }
 
@@ -170,6 +198,10 @@ impl Connection {
                 .filter_map(|()| None)
                 .boxed()
             }
+            #[cfg(feature = "lan-tcp")]
+            Binding::Tcp(conn) => n0_future::stream::once_future(conn.closed())
+                .filter_map(|_| None)
+                .boxed(),
         };
         events
     }
@@ -183,6 +215,8 @@ impl Connection {
             Binding::Iroh(conn) => WeakBinding::Iroh(conn.weak_handle()),
             #[cfg(feature = "lan-quic")]
             Binding::Lan(lan) => WeakBinding::Lan(lan.weak()),
+            #[cfg(feature = "lan-tcp")]
+            Binding::Tcp(conn) => WeakBinding::Tcp(conn.weak()),
         })
     }
 }
@@ -196,6 +230,8 @@ enum WeakBinding {
     Iroh(IrohWeak),
     #[cfg(feature = "lan-quic")]
     Lan(crate::lan_quic::WeakLan),
+    #[cfg(feature = "lan-tcp")]
+    Tcp(crate::mux::WeakMux),
 }
 
 impl WeakConnection {
@@ -204,6 +240,143 @@ impl WeakConnection {
             WeakBinding::Iroh(weak) => weak.upgrade().map(Into::into),
             #[cfg(feature = "lan-quic")]
             WeakBinding::Lan(weak) => weak.upgrade().map(Into::into),
+            #[cfg(feature = "lan-tcp")]
+            WeakBinding::Tcp(weak) => weak.upgrade().map(Into::into),
+        }
+    }
+}
+
+/// What this side sends on a stream. Dropped, it ends the stream in order.
+#[derive(Debug)]
+pub(crate) enum SendStream {
+    Quic(endpoint::SendStream),
+    #[cfg(feature = "lan-tcp")]
+    Mux(crate::mux::SendHalf),
+}
+
+impl From<endpoint::SendStream> for SendStream {
+    fn from(stream: endpoint::SendStream) -> Self {
+        Self::Quic(stream)
+    }
+}
+
+#[cfg(feature = "lan-tcp")]
+impl From<crate::mux::SendHalf> for SendStream {
+    fn from(stream: crate::mux::SendHalf) -> Self {
+        Self::Mux(stream)
+    }
+}
+
+impl SendStream {
+    /// The number that QUIC gives it.
+    pub(crate) fn id(&self) -> u64 {
+        match self {
+            Self::Quic(stream) => stream.id().into(),
+            #[cfg(feature = "lan-tcp")]
+            Self::Mux(stream) => stream.id(),
+        }
+    }
+
+    /// How many of `bytes` it took.
+    pub(crate) async fn write(&mut self, bytes: &[u8]) -> Result<usize, WriteError> {
+        match self {
+            Self::Quic(stream) => stream.write(bytes).await,
+            #[cfg(feature = "lan-tcp")]
+            Self::Mux(stream) => {
+                let taken = Bytes::copy_from_slice(bytes);
+                stream.write_chunk(taken).await.map(|()| bytes.len())
+            }
+        }
+    }
+
+    pub(crate) async fn write_all(&mut self, bytes: &[u8]) -> Result<(), WriteError> {
+        match self {
+            Self::Quic(stream) => stream.write_all(bytes).await,
+            #[cfg(feature = "lan-tcp")]
+            Self::Mux(stream) => stream.write_chunk(Bytes::copy_from_slice(bytes)).await,
+        }
+    }
+
+    pub(crate) async fn write_chunk(&mut self, bytes: Bytes) -> Result<(), WriteError> {
+        match self {
+            Self::Quic(stream) => stream.write_chunk(bytes).await,
+            #[cfg(feature = "lan-tcp")]
+            Self::Mux(stream) => stream.write_chunk(bytes).await,
+        }
+    }
+
+    pub(crate) fn finish(&mut self) -> Result<(), endpoint::ClosedStream> {
+        match self {
+            Self::Quic(stream) => stream.finish(),
+            #[cfg(feature = "lan-tcp")]
+            Self::Mux(stream) => stream.finish(),
+        }
+    }
+
+    pub(crate) fn reset(&mut self, code: VarInt) -> Result<(), endpoint::ClosedStream> {
+        match self {
+            Self::Quic(stream) => stream.reset(code),
+            #[cfg(feature = "lan-tcp")]
+            Self::Mux(stream) => stream.reset(code),
+        }
+    }
+}
+
+/// What the other side sends on a stream. Dropped before the end, it stops the
+/// stream.
+#[derive(Debug)]
+pub(crate) enum RecvStream {
+    Quic(endpoint::RecvStream),
+    #[cfg(feature = "lan-tcp")]
+    Mux(crate::mux::RecvHalf),
+}
+
+impl From<endpoint::RecvStream> for RecvStream {
+    fn from(stream: endpoint::RecvStream) -> Self {
+        Self::Quic(stream)
+    }
+}
+
+#[cfg(feature = "lan-tcp")]
+impl From<crate::mux::RecvHalf> for RecvStream {
+    fn from(stream: crate::mux::RecvHalf) -> Self {
+        Self::Mux(stream)
+    }
+}
+
+impl RecvStream {
+    pub(crate) async fn read_chunk(&mut self, most: usize) -> Result<Option<Bytes>, ReadError> {
+        match self {
+            Self::Quic(stream) => stream.read_chunk(most).await,
+            #[cfg(feature = "lan-tcp")]
+            Self::Mux(stream) => stream.read_chunk(most).await,
+        }
+    }
+
+    pub(crate) fn stop(&mut self, code: VarInt) -> Result<(), endpoint::ClosedStream> {
+        match self {
+            Self::Quic(stream) => stream.stop(code),
+            #[cfg(feature = "lan-tcp")]
+            Self::Mux(stream) => stream.stop(code),
+        }
+    }
+}
+
+impl AsyncRead for RecvStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        match self.get_mut() {
+            Self::Quic(stream) => AsyncRead::poll_read(Pin::new(stream), cx, buf),
+            #[cfg(feature = "lan-tcp")]
+            Self::Mux(stream) => stream.poll_chunk(cx, buf.remaining()).map(|read| {
+                if let Some(bytes) = read? {
+                    buf.put_slice(&bytes);
+                }
+                Ok(())
+            }),
         }
     }
 }

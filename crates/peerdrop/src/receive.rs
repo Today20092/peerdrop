@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use crate::connection::RecvStream;
 use bytes::{Bytes, BytesMut};
-use iroh::endpoint::RecvStream;
 
 use crate::connection::Connection;
 use n0_future::boxed::BoxFuture;
