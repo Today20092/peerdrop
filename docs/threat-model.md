@@ -1,0 +1,45 @@
+# Who you trust when you use PeerDrop
+
+## What version 2 protects today
+
+PeerDrop encrypts the transfer between two programs and checks the key at each end. You decide whose key to trust. If a nearby name or a QR code is all you have, compare fingerprints face to face or by phone. See [version 2, §§2 and 8.1](protocol/peerdrop-v2.md).
+
+**Anyone who sees a secret link** can use its token within the issuer's limits to offer files to one destination or fetch from one share. A browser leaves the fragment out of the request to the web server. A compromised page or app that opens the link can still copy the token or substitute another destination. The messaging app, browser extensions and synced history may also have a copy. See [§§8.2 and 10.1](protocol/peerdrop-v2.md).
+
+**A malicious sender** can choose a harmful file and supply a matching digest. Verification checks that the bytes match the offer. The receiver limits writes to the destination, checks sizes and avoids silent replacement. Windows and macOS download marks depend on filesystem support. A file can arrive without a mark on a disk that cannot store one. See [§§6.3 and 9.2](protocol/peerdrop-v2.md).
+
+**A malicious receiver** can see names in the offer before accepting, keep or forward anything it receives, or lie about saving it. Even with an honest receiver, `received` alone says nothing about a final save. See [§§6.1 and 6.8](protocol/peerdrop-v2.md).
+
+## Who sees network traffic
+
+An observer can see addresses on its part of the path, timing and traffic volume. A relay also sees endpoint IDs. It can delay or drop traffic, but the peers' encryption protects file names and contents. Nearby discovery advertises the endpoint ID and addresses on the local network. See [§§2, 10.2 and 11.8](protocol/peerdrop-v2.md).
+
+Choose a policy on **both devices** before connecting. Each device can already have made lookups before it learns the other's policy. The session uses only paths both allow and stops sending files if none remain. See [§5](protocol/peerdrop-v2.md) for the exact rules.
+
+- `auto` is the default. It allows public services and relayed transfers.
+- `direct_only` keeps file bytes off relays. The policy still permits public lookup and relay signalling.
+- `private_only` limits lookup and relays to the owner's list. Direct paths can still cross the internet.
+- `local_only` limits connections to local paths and excludes lookup services and relays. The command's [`--local` option alone](commands.md#stay-on-this-network) still allows nonlocal addresses in a link.
+
+[Platform limits](protocol/local-only-platforms.md#what-differs-by-platform) matter even with `local_only`. On macOS, encrypted packets can take another route until the next network check, which runs about every 100 ms during a transfer. A VPN that looks like a network card can count as local. The OS chooses the interface for nearby discovery, which can be a VPN.
+
+## What stays on the device
+
+Keep the [command's home](../crates/peerdrop-cli/src/home.rs) private, including transfer records. The Rust [`owner_only` helper](../crates/peerdrop/src/owner_only.rs) uses Unix permissions or Windows access lists for secrets such as keys, tokens, secret links and their replacement files. Use a filesystem that enforces permissions. FAT lacks them. These controls cannot exclude an administrator or a program running as you.
+
+For a bug report, use `doctor` or `--trace-out`. The [diagnostic allowlist](../crates/peerdrop-cli/src/trace.rs) admits numbers, flags and fixed words. It numbers peers and transfers and excludes raw error text. Other command output can reveal names and secrets.
+
+**Non-goals** include anonymity, guaranteed availability, malware detection, control over copies after delivery and protection from a compromised device. See [Security](../SECURITY.md) for review limits and private reporting.
+
+## Proposal for optional OS key storage
+
+This proposal covers the device identity and the secret part of issued and held tokens. It changes no defaults today. Candidates for review are [Keychain](https://developer.apple.com/documentation/security/keychain-services) on macOS and iOS, Windows Credential Manager, [Linux Secret Service](https://specifications.freedesktop.org/secret-service/latest/) and [Android Keystore](https://developer.android.com/privacy-and-security/keystore). Each platform must demonstrate what it can hold. For example, Android Keystore can keep keys inside the system. We would need a separate design for protecting stored token data there.
+
+Keep the existing identity, grant and transfer records authoritative. A record would identify its secret by an opaque reference scoped to the home and purpose. Keep names and link contents out of lookup labels. Revocation, expiry and use limits would still apply even if an old secret was restored. A backup of secrets alone must never bring back an expired or revoked grant.
+
+- **Headless use.** Keep owner-only files as the default, including on machines without a desktop. Choose OS storage explicitly per home.
+- **Failure.** If the selected store is locked, unavailable, denies access or lacks the expected identity, stop the operation. Never silently switch stores or generate a replacement. Creating a new identity would require an explicit decision and peers would need to verify it again.
+- **Backup and export.** Explain recovery options before switching. Do not assume a home backup includes an OS-held identity. Allow export only on explicit request to a protected backup where supported. If export is unavailable, say so before migration. Restore explicitly and check the original fingerprint before use.
+- **Migration and rollback.** Stop other programs using the home. On request, copy the identity, reopen the destination and verify the same peer ID before switching the saved selection atomically. Keep the source until the user confirms cleanup. After interruption, follow the last committed selection. Stop if it is unclear. Roll back only on request after verifying the old copy. After cleanup, returning requires a supported reverse migration or a verified backup.
+
+**Review plan.** Use temporary homes, disposable identities and test grants on each candidate OS. Check headless startup, locked, missing and denied stores, backup and restore, refused export and concurrent use. Interrupt each migration step and test rollback before and after cleanup. Verify the peer ID stays the same, revoked grants stay revoked, failures leave no unexpected file copy, and diagnostics disclose no secrets. The proposal needs a review and platform tests before use.

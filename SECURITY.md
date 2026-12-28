@@ -1,5 +1,7 @@
 # Security
 
+See the [threat model](docs/threat-model.md) for who can see a transfer and what to keep private.
+
 ## Report a vulnerability
 
 **Do not put the details in a public issue.** Report it in private, on GitHub:
