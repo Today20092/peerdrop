@@ -7,19 +7,19 @@ Three things have versions of their own. A new version of one does not mean a ne
 | What | Its version | Today |
 | --- | --- | --- |
 | The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 is frozen. 2 is a draft |
-| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.1.0`, not published |
-| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.1.0`, a preview |
+| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.2.0`, available by Git tag |
+| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.2.0`, a preview |
 
 ## Publish a release
 
 A tag on GitHub publishes the command. Nothing goes to crates.io.
 
-1. Raise `version` in `crates/peerdrop-cli/Cargo.toml` by the rules below, and merge it. The first release has the number that is there.
+1. Raise the command and library versions in their Cargo manifests by the rules below. Update the command's library requirement, the lockfile and this table, then merge.
 2. Tag that commit on `main`. The message of the tag becomes the notes: what changed, on the wire too, and what to do about it.
    ```sh
-   git tag -a v0.1.0 && git push origin v0.1.0
+   git tag -a v0.2.0 && git push origin v0.2.0
    ```
-3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view v0.1.0` shows 12 files.
+3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view v0.2.0` shows 12 files.
 
 If a release is broken, delete it with `gh release delete`, so that the installers go back to the one before, and publish the fix under a new number.
 
