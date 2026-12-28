@@ -2,6 +2,29 @@
 
 Evidence for [#95](https://github.com/Today20092/peerdrop/issues/95), starting with [048c957](https://github.com/Today20092/peerdrop/commit/048c9574fe4d97f5e6fb6ba3910effe411236de4) on 18 December 2026. **Release approval remains open.** Each pass covers only the named revision and conditions.
 
+## What still gates the candidate
+
+[Ticket #44](https://github.com/Today20092/peerdrop/issues/44) calls for one
+full check after the specification, documentation and site changes land.
+Record the exact commit, the contract digest, the full check and the hosted
+Windows, Linux, macOS and route jobs together. Recheck the peer reports
+against that digest. The runs below use different revisions.
+
+| Check | Evidence and limits |
+| --- | --- |
+| Native peers and Chromium | On draft `3da505f2179d`, the command and Python each passed 921 automated checks on Windows. Chromium passed 654 with durable storage and 594 with downloads. No check failed. [Unsupported and manual checks](../protocol/compatibility/README.md#full-browser-run-27-december-2026) limit both browser claims. |
+| Archived build trial | Keep the [original client](../protocol/agent-build-trial.md) unchanged. Its three accepted failures cover malformed progress in both roles and `no_answer` on send. The [corrected copy](../protocol/compatibility/README.md#progress-in-the-archived-client) passed separately. |
+| Programs working together | [Windows and Linux release pairs](../protocol/compatibility/pairs.md#published-windows-and-linux-commands-28-december-2026) cover 0.1.0 and 0.2.0. The local relay refusal between the command and browser counts as unsupported. [The native library](../protocol/compatibility/pairs.md#native-rust-library-and-browser) transferred files both ways with Chromium, Firefox and WebKit on Linux. [Upgrade and rollback](../protocol/compatibility/local-programs.md#switch-between-two-published-commands) used two released programs. |
+| Recovery and scale | See the [recovery trials](recovery.md), [25,000 and 250,000 entries](paging.md) and [real and simulated networks](real-network.md). The older [Windows follow-up](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7821995152) covers v1 and receiver cleanup. |
+| Routes and platforms | [Hosted checks at `abbf1ce`](https://github.com/Today20092/peerdrop/actions/runs/50230123861) covered Windows, Linux and macOS. [Linux captures and network changes at `d8e84d6e`](https://github.com/Today20092/peerdrop/actions/runs/52245462305) passed. The [agent's hand checks](../protocol/compatibility/hand-checks.md) cover `231cf5bd`. No person repeated them. |
+| Agents | The [seven jobs and their variants](../protocol/agent-trials.md) ran on Windows at `d55d18c`. They predate later changes to the command and its skill. |
+| Security and experiments | [Two independent AI reviews](../audits/2026-12-27-ai-security-reviews.md) covered `625924ec`. The findings were triaged. No outside person reviewed PeerDrop. [Experimental capabilities](../extensions.md#where-the-experiments-are-now) stay out of the default greeting. |
+
+The [support list](../support.md) separates the Android runs on older builds
+from untested platforms including iOS. The owner moved the remaining device
+and Waft comparisons to [#277](https://github.com/Today20092/peerdrop/issues/277).
+They do not hold up 2.0.
+
 ## Windows and Linux on a real network, 27 December 2026
 
 [#34](https://github.com/Today20092/peerdrop/issues/34) between two computers: 50 GiB killed in the middle in both directions, 249,000 folders, 10,000 small files, transfers at the same time, a relay, and two simulated slower networks. [Results, budgets and what is not measured](real-network.md).
@@ -174,14 +197,10 @@ The [QUIC window experiment](windows.md) isolates flow control from file handlin
 - [ ] **Waft comparison ([#34](https://github.com/Today20092/peerdrop/issues/34)).** [Windows, five samples per side](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7821773472), Waft `d4e71835` vs `e978c683`, covered tiny and large sends, pairing, counts and 10k files. Counts passed. Folder time rose from 15.20 to 20.83 s and peak memory from 108,456 to 136,316 KB. Large sends improved on Windows but slowed on the [shared Linux runner](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7822021318). Repeat on idle hosts, isolate memory by workload and separate wire and save time. Include 25k/250k metadata on both Waft revisions. The [desktop paging samples](android.md#separate-desktop-metadata-measurements) and [offer preparation experiment](https://github.com/Today20092/peerdrop/pull/98) measure PeerDrop separately.
 - [ ] **Network controls (#34).** The same Windows comparison measured simulated 50/100 ms delays, 100 ms with 1% loss and a local relay. Keep [compression](compression.md), [reuse](content-reuse.md) and [mixed sends](recovery.md) separate from physical results. Set memory and success limits before repeating. Vary aggregate send, connection receive and stream receive windows independently, then stream count. Check loss disconnects. [LAN, relay and simulated lossy links](real-network.md) are measured. Direct WAN is not.
 - [ ] **Fault coverage.** The [CLI report](../protocol/compatibility/peerdrop-cli.json) at `867a37e` passes all four mandatory cancellation rules in §6.7. The [Android trial](android.md#recovery-26) covers pause and storage faults. Verify expiry and cleanup of the unrelated 25 MiB partial that survived retries after an earlier timeout.
-- [ ] **Compatibility (#44).** On 27 December the command and the Python peer passed all 921 checks on Windows. Chromium passed 654 with durable storage and 594 with downloads, none failed, and 258 and 318 are unsupported ([the runs](../protocol/compatibility/README.md#full-browser-run-27-december-2026)). The independent client still fails the malformed progress checks and maps `no_answer` to `internal`. Repeat the [build trial](../protocol/agent-build-trial.md) against the candidate and complete the [manual checks](../protocol/compatibility/README.md). At `38b1d57` Chromium passed 635 durable and 578 download checks with 138 and 195 unsupported. Firefox passed 97 sampled checks. The [Windows follow-up](https://github.com/Today20092/peerdrop/issues/95#issuecomment-7821995152) records 51 v1 passes and receiver cleanup in `77777f9`.
-- [ ] **Platforms and agents (#44).** [Hosted checks](https://github.com/Today20092/peerdrop/actions/runs/50230123861) passed on Windows, Linux and macOS at `abbf1ce`. [Linux route simulations](https://github.com/Today20092/peerdrop/actions/runs/50230123949) leave physical interface changes on Linux and macOS unverified. Capture both interfaces, rerun public fixtures, check diagnostic redaction and repeat the [seven agent jobs](../protocol/agent-trials.md) on the candidate.
 - [ ] **Flaky checks ([#89](https://github.com/Today20092/peerdrop/issues/89)).** The [receipt test fix](https://github.com/Today20092/peerdrop/pull/119) held across the Mac repeats. Verify the paused-fetch fix under load and investigate the Windows pause-close and recent-peer failures, the original paged-decline reset and intermittent speed drops.
 - [ ] **Release materials (#45).** Run the [integration example](../../crates/peerdrop/examples/share.rs) from a clean project. Freeze the reviewed specification, regenerate all reports against one contract, and attach migration notes, support limits and archive checksums for that revision.
 - [ ] **One Android phone (#26).** [#100](https://github.com/Today20092/peerdrop/pull/100) used `867a37e` plus the trial host and pause changes. Five outputs matched SHA-256 after backgrounding, force-stops, directory denial and injected quota failure. [Direct LAN](android.md#direct-lan-samples-34) covered one 10k directory and three 48 MiB sends. Repeat with provider permission revocation, controlled Wi-Fi with VPN off/on and concurrent phone and desktop sends.
 
 ## Missing sign-offs and trials
 
-- [ ] **Two Android phones (#19).** Record pairing, discovery, hotspot, offline delivery and interrupted recovery. Routerless experiments can follow v2.
-- [ ] **Security reviews (#44).** [Two AI reviews](../audits/2026-12-27-ai-security-reviews.md) are done and their findings triaged. The [support list](../support.md) names the platforms that nobody verified, iOS included.
 - [ ] **Owner decision (#45).** Obtain approval for the exact artifacts, record signed-off checksums, verify registry publication and clean installs in release order, then record the Waft release pin for [Waft #651](https://github.com/Today20092/waft/issues/651). Track [Waft #652](https://github.com/Today20092/waft/pull/652) separately.

@@ -171,8 +171,10 @@ a rebase that changed only extension docs.
 | Linux, Python | [6 passed](pairs/2026-12-28-linux/v0.1.0-python.json) | [6 passed](pairs/2026-12-28-linux/v0.2.0-python.json) | Pass |
 | Linux, archived client | [2 passed](pairs/2026-12-28-linux/v0.1.0-clean-room.json) | [2 passed](pairs/2026-12-28-linux/v0.2.0-clean-room.json) | Pass |
 
-Use the [offline comparison](#compare-two-reports-offline) with both files from
-one row. A later contract requires a fresh run. See also the
+To reproduce the last column, use the [offline comparison](#compare-two-reports-offline)
+at `8ed5309d` with both files from one row. The comparison checks the local
+contract too. It returns `alert` with a different draft. Rerun the pairs
+on that draft before drawing a conclusion. See also the
 [upgrade and rollback results](local-programs.md#switch-between-two-published-commands).
 
 ## Windows release comparison, 27 December 2026
