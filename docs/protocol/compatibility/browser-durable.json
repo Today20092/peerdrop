@@ -26,22 +26,22 @@
    "interop/python/adapters/browser_peer.py",
    "target/web"
   ],
-  "commit": "ad485443f8533c0be6be142b056342148e8ad51b"
+  "commit": "5fa072613740a514b1902d95d7773a12c1013370"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "d6b2613b49a0b0de5bb9cef5c7b9bca275f50d2d24f1bb5030492d1d8d1fb2e6"
+  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787"
  },
  "environment": {
-  "system": "Linux",
-  "release": "7.0.0-48-generic",
-  "machine": "x86_64",
-  "started": "2026-12-20T00:21:36Z"
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "started": "2026-12-28T01:15:34Z"
  },
  "tools": {
-  "python": "3.14.4",
-  "iroh": "1.2.0",
+  "python": "3.15.3",
+  "iroh": "2.0.0",
   "blake3": "1.0.12",
   "jsonschema": "4.26.0"
  },

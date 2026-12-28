@@ -12,6 +12,8 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "aioquic>=1.10",
+    "aiortc>=1.18",
     "cryptography>=51",
     "ifaddr>=0.2.0",
     "jsonschema>=4.23",

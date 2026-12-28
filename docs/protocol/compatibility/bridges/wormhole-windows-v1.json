@@ -1,0 +1,32 @@
+{
+  "format": "peerdrop-wormhole-windows/1",
+  "observed": "2026-12-28",
+  "scope": "windows-loopback-relay",
+  "windows": "10.0.26200",
+  "python": "3.14.11",
+  "python_release": "0.25.0",
+  "driver_sha256": "c606b9c2f1a6e0fbb144705c962effdafe17a45f26b6cad305867cda4c0ff861",
+  "adapter_host_sha256": "a88e0153e80f4dbb3d08ed5fdebbd848e3d65afc40b3f02c3211bddcef1e7cc0",
+  "observations": [
+    {
+      "direction": "upload",
+      "case": "file",
+      "outcome": "acknowledged"
+    },
+    {
+      "direction": "fetch",
+      "case": "file",
+      "outcome": "received"
+    },
+    {
+      "direction": "upload",
+      "case": "stop",
+      "outcome": "unconfirmed"
+    },
+    {
+      "direction": "fetch",
+      "case": "stop",
+      "outcome": "unconfirmed"
+    }
+  ]
+}

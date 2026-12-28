@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "improved",
+      "title": "See when a photo edit reaches your other computer",
+      "detail": "The comparison page shows what happens after you crop a photo you sent with PeerDrop or shared in a Syncthing folder.",
+      "href": "/compare#send-or-sync"
+    }
+  ]
+}

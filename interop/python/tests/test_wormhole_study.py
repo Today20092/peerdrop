@@ -53,6 +53,50 @@ def test_evidence_has_both_directions_and_never_implies_native_delivery():
     assert not expected
 
 
+def test_a_stopped_transfer_can_look_finished():
+    record = ROOT / "docs/protocol/compatibility/bridges/wormhole-stop-v1.json"
+    result = json.loads(record.read_bytes())
+    assert result["format"] == "peerdrop-wormhole-stop/1" and result["scope"] == "linux-loopback-relay"
+    assert result["rust_release"] == "0.8.1" and result["python_release"] == "0.25.0"
+    seen = {(row["to"], row["stops"]): row for row in result["observations"]}
+    assert len(result["observations"]) == 4
+    for (to, _), row in seen.items():
+        assert (row["stopped_exit"], row["other_exit"]) == (0, 1)
+        assert row["left"] == ["final-name" if to == "rust" else "other-name"]
+    assert set(seen) == {(to, who) for to in ("rust", "python") for who in ("sender", "receiver")}
+    # Through the host nothing goes on, also when the helper died.
+    hosted = {(row.pop("to"), row.pop("stops")): row for row in result["through_host"]}
+    assert set(hosted) == {(to, how) for to in ("rust", "python") for how in ("host", "crash")}
+    ended = {"outcome": "unconfirmed", "still_running": 0, "still_grows": False, "complete": False}
+    assert all(row == ended for row in hosted.values())
+
+
+def test_only_two_direct_programs_leave_the_relay_alone():
+    record = ROOT / "docs/protocol/compatibility/bridges/wormhole-direct-v1.json"
+    result = json.loads(record.read_bytes())
+    assert result["format"] == "peerdrop-wormhole-direct/1" and result["scope"] == "linux-loopback"
+    seen = {(row["to"], row["told_direct"], row["direct_path"]): row for row in result["observations"]}
+    assert len(result["observations"]) == len(seen) == 16
+    for (to, told, path), row in seen.items():
+        rust_forced = told in ("rust", "both")
+        assert row["arrived"] == (path or not rust_forced)
+        assert row["file_crossed_relay"] == (not path and not rust_forced)
+        assert row["relay_contacted"] == (told != "both" and (to, told, path) != ("rust", "rust", True))
+
+
+def test_the_host_drives_a_real_program_on_windows():
+    record = ROOT / "docs/protocol/compatibility/bridges/wormhole-windows-v1.json"
+    result = json.loads(record.read_bytes())
+    assert result["format"] == "peerdrop-wormhole-windows/1" and result["scope"] == "windows-loopback-relay"
+    seen = [(row["direction"], row["case"], row["outcome"]) for row in result["observations"]]
+    assert seen == [
+        ("upload", "file", "acknowledged"),
+        ("fetch", "file", "received"),
+        ("upload", "stop", "unconfirmed"),
+        ("fetch", "stop", "unconfirmed"),
+    ]
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     if sys.platform != "linux":

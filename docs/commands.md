@@ -81,7 +81,7 @@ That is a shortened reply. The real one also lists every item.
 
 ### Look first
 
-`--dry-run` moves nothing. It names each file, checks that the other side can be reached and prints an `id`. `peerdrop retry ID` then does exactly what was shown.
+`--dry-run` moves nothing. It names each file, checks that the other side can be reached and prints an `id`. `peerdrop retry ID` then does exactly what was shown. For a send it does not test the permission: only the receiver can, when it gets the offer. It does not go with `--trace-out`.
 
 ```sh
 peerdrop send ./report.pdf ./photos --to inbox.secret --dry-run

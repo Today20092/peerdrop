@@ -303,7 +303,7 @@ struct CliHost {
 }
 
 struct Running {
-    conn: iroh::endpoint::Connection,
+    conn: peerdrop::Connection,
     /// Where it saves, until it has ended.
     folder: Option<FolderDelivery>,
 }
@@ -659,7 +659,7 @@ async fn watch(
     home: Home,
     all: Arc<Mutex<HashMap<(String, String), Running>>>,
     key: (String, String),
-    conn: iroh::endpoint::Connection,
+    conn: peerdrop::Connection,
     items: Items,
     canceller: Canceller,
 ) {

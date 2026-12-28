@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width">
+    <title>PeerDrop: straight from the browser</title>
+    <link rel="stylesheet" href="page.css">
+    <script type="module" src="page.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>PeerDrop, straight from the browser</h1>
+      <p class="soft">An experiment. Nobody outside the project has checked its security yet.</p>
+
+      <section id="send" hidden>
+        <h2>Send files to the other device</h2>
+        <form>
+          <label for="files">Files</label>
+          <input id="files" type="file" multiple required>
+          <div class="row"><button class="main">Send</button></div>
+        </form>
+      </section>
+
+      <section id="receive" hidden>
+        <h2>The other device wants to send you files</h2>
+        <div class="row"><button class="main" id="look">See what it is</button></div>
+      </section>
+
+      <section id="question" hidden>
+        <h2 tabindex="-1">Save these files?</h2>
+        <ul id="offered"></ul>
+        <div class="row">
+          <button class="main" id="yes">Save them</button>
+          <button id="no">No</button>
+        </div>
+      </section>
+
+      <section>
+        <p id="status" role="status">Loading…</p>
+        <progress id="progress" aria-label="Sent or received" hidden></progress>
+        <ul id="results"></ul>
+        <p class="soft">This browser: <span id="mine">…</span><br>The other device: <span id="theirs">…</span></p>
+        <p class="soft">Compare both numbers with what the other device shows. If they differ, somebody is in between.</p>
+      </section>
+    </main>
+  </body>
+</html>

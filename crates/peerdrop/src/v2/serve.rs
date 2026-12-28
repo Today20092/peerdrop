@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::endpoint::Connection;
+use crate::connection::Connection;
 use n0_future::boxed::BoxFuture;
 use tokio::sync::watch;
 

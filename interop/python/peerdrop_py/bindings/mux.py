@@ -69,6 +69,7 @@ class Stream:
         self.got = bytearray()
         self.may_take, self.eaten = WINDOW, 0
         self.received, self.reset_with, self.stopping = not receives, None, False
+        self.accepted = True  # not while a stream of the other side waits for this one to take it
 
     def changed(self):
         self.moved.set()
@@ -282,6 +283,9 @@ class Mux:
         if stream is None:
             self._new[kind].put_nowait(None)  # also for the next one who asks
             self.alive()
+        stream.accepted = True
+        if stream.number not in self._streams:
+            self._free(kind)
         return stream
 
     def close(self, code, _reason=b""):
@@ -317,9 +321,13 @@ class Mux:
         """Once both directions are over. A place for another one is free then."""
         if not (stream.sent and stream.received) or self._streams.pop(stream.number, None) is None:
             return
-        if stream.number & 1 != self._ours:
-            self._over[stream.number & 2] += 1
-            self._tell(stream.number & 2)
+        # One that nobody took yet still waits in memory, so it keeps its place.
+        if stream.number & 1 != self._ours and stream.accepted:
+            self._free(stream.number & 2)
+
+    def _free(self, kind):
+        self._over[kind] += 1
+        self._tell(kind)
 
     def _tell(self, kind, at_once=False):
         """How many streams the other side may open, counted from the first."""
@@ -399,6 +407,7 @@ class Mux:
             raise Broken("more streams than there was room for")
         for new in range(self._theirs[way], index + 1):  # it also opened those before this one
             stream = self._streams[new << 2 | id & 3] = Stream(self, new << 2 | id & 3, not way, True)
+            stream.accepted = False
             if not way:
                 self._turns.append(stream)
             self._new[way].put_nowait(stream)

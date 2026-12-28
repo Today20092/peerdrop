@@ -155,7 +155,7 @@ impl Hub {
             report: Mutex::default(),
         };
         let paths = self.conn.paths();
-        let nearby = paths.iter().any(|path| is_local(path.remote_addr()));
+        let nearby = paths.iter().any(|path| is_local(&path.remote));
         let mut serving = Serving {
             conn: &self.conn,
             control,

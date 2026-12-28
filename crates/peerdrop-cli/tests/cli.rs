@@ -551,6 +551,7 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     assert_eq!((code, &reply["state"]), (4, &"partial".into()), "{reply}");
     assert_eq!(reply["items"]["not_arrived"][0]["status"], "unknown");
     // A retry would make a second copy, so a person decides first.
+    assert_eq!(reply["recovery"], "confirm_copy");
     let (code, reply) = b.run(&["retry", "x"]);
     assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
     assert_eq!(reply["next"][0], "peerdrop retry x --accept-copy");
@@ -1782,6 +1783,17 @@ fn a_record_of_a_newer_version_is_kept_and_never_sent_again() {
     let found = |p: &Value| p["reason"] == "transfers_not_readable";
     assert!(problems.iter().any(found), "{checked}");
     assert_eq!(std::fs::read_to_string(&record).unwrap(), newer.to_string());
+
+    // Nor does it touch a record with a rule that it cannot keep.
+    newer["kind"] = saved["kind"].clone();
+    newer["needs"] = serde_json::json!(["later"]);
+    std::fs::write(&record, newer.to_string()).unwrap();
+    for command in [&["check", "job"][..], &["retry", "job"], &named("job")] {
+        let (code, reply) = b.run(command);
+        assert_eq!((code, &reply["reason"]), (1, &"io".into()), "{reply}");
+    }
+    assert_eq!(b.run(&["list"]).1["unreadable"][0], "job");
+    assert_eq!(std::fs::read_to_string(&record).unwrap(), newer.to_string());
     assert_eq!(names(&a.path("inbox")), ["a (2).txt", "a.txt"]);
 }
 
@@ -1800,6 +1812,12 @@ fn a_preview_changes_nothing_and_retry_does_just_that() {
     let (code, new) = b.run(&[&fetch[..], &["--into", "none/yet"]].concat());
     assert_eq!((code, &new["entries"][0]["will"]), (0, &"create".into()));
     assert!(!b.path("none").exists(), "a preview makes no folder");
+    let (code, no) = b.run(&[&fetch[..], &["--into", "got", "--trace-out", "t"]].concat());
+    assert_eq!(
+        (code, &no["reason"]),
+        (2, &"usage".into()),
+        "a preview has no trace"
+    );
     let (code, seen) = b.run(&[&fetch[..], &["--into", "got"]].concat());
     assert_eq!((code, &seen["state"]), (0, &"previewed".into()), "{seen}");
     assert_eq!((&seen["total"], &seen["bytes"]), (&2.into(), &6.into()));

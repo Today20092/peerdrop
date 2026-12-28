@@ -31,7 +31,7 @@
  "role": "minimal-sender",
  "summary": {
   "pass": 260,
-  "fail": 1,
+  "fail": 2,
   "unsupported": 182
  },
  "peer": {
@@ -48,22 +48,22 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "ad485443f8533c0be6be142b056342148e8ad51b"
+  "commit": "5fa072613740a514b1902d95d7773a12c1013370"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "d6b2613b49a0b0de5bb9cef5c7b9bca275f50d2d24f1bb5030492d1d8d1fb2e6"
+  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787"
  },
  "environment": {
-  "system": "Linux",
-  "release": "7.0.0-48-generic",
-  "machine": "x86_64",
-  "started": "2026-12-20T00:19:43Z"
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "started": "2026-12-28T01:13:21Z"
  },
  "tools": {
-  "python": "3.14.4",
-  "iroh": "1.2.0",
+  "python": "3.15.3",
+  "iroh": "2.0.0",
   "blake3": "1.0.12",
   "jsonschema": "4.26.0"
  },
@@ -238,6 +238,12 @@
    "status": "inapplicable"
   },
   {
+   "id": "experiment.text_intent",
+   "spec_section": "§11.10",
+   "level": "inapplicable",
+   "status": "inapplicable"
+  },
+  {
    "id": "experiment.relay_list",
    "spec_section": "§11.8",
    "level": "optional",
@@ -377,7 +383,7 @@
    "id": "answer.decline_heard",
    "spec_section": "§6.4",
    "level": "mandatory",
-   "status": "pass"
+   "status": "fail"
   },
   {
    "id": "answer.decline_said",
@@ -730,6 +736,15 @@
   }
  ],
  "checks": [
+  {
+   "test_id": "scenario.a_decline_no_answer",
+   "status": "fail",
+   "spec_section": "§6.4",
+   "reason": "the peer did not do what the check expects",
+   "expected": "run next_command to see it",
+   "actual": "run next_command to see it",
+   "next_command": "uv run --frozen --project interop/python python interop/python/kit.py --role minimal-sender --only scenario.a_decline_no_answer -- uv run --frozen --project interop/clean-room/app python interop/clean-room/app/adapter.py"
+  },
   {
    "test_id": "malformed.initiator.progress_with_both_forms",
    "status": "fail",

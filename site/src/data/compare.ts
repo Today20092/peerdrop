@@ -742,3 +742,35 @@ export const behind: { title: string; body: string; sources: Source[] }[] = [
 
 export const noRanking =
   "There is no speed ranking here. We know of no test that runs PeerDrop and these tools side by side on the same machines and network."
+
+export const sendOrSync = {
+  title: "Send a copy or sync a folder?",
+  example:
+    "You crop a photo on your laptop and save it. Does the copy on your desktop change too?",
+  options: [
+    {
+      name: peerdrop.name,
+      logo: "/brand/symbol-color.svg",
+      job: "Send a file once",
+      sync: false,
+      result:
+        "Your desktop keeps the original. To share the edit, send the photo again.",
+    },
+    {
+      name: "Syncthing",
+      logo: "/logos/syncthing.svg",
+      job: "Keep a folder in sync",
+      sync: true,
+      result:
+        "Your desktop gets the edited photo automatically the next time the folder syncs.",
+    },
+  ],
+  checkedOn: "27 December 2026",
+  sources: [
+    spec("6-transfers", "PeerDrop transfers"),
+    {
+      label: "Syncthing's protocol",
+      href: "https://docs.syncthing.net/specs/bep-v1.html",
+    },
+  ],
+}

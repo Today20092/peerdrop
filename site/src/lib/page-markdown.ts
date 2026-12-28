@@ -18,6 +18,7 @@ import {
   kinds,
   noRanking,
   projects,
+  sendOrSync,
   tables,
   type Source,
 } from "../data/compare"
@@ -171,6 +172,12 @@ export const pageMarkdown: Record<string, string> = {
 > ${site.description}
 
 PeerDrop is an open protocol (version 2 is a draft), a Rust library and the \`peerdrop\` command. A Python peer was written from the specification alone. Code under MIT or Apache 2.0; the specification also under CC0. Source: ${repo}
+
+## One language for sharing files
+
+A photo editor can share files with a gallery, a backup app or an AI agent by implementing PeerDrop once. Each app needs a common protocol version and a way to connect. The apps agree on optional features when they connect.
+
+For example, a gallery that can fetch a shared album can request thumbnails before downloading photos if both apps enable [previews](/docs/spec.md#115-previews-x-preview). Without previews it can still download the photos. [How extensions work](/docs/extensions.md)
 
 ## What it does
 
@@ -340,6 +347,14 @@ ${projects
       `- **[${p.name}](${twin(p.href)})** (${kinds[p.kind].title.toLowerCase()}): choose it if ${p.choose} ${p.licence}. ${p.release}. Sources: ${links(p.releaseSources)}`
   )
   .join("\n")}
+
+## ${sendOrSync.title}
+
+${sendOrSync.example}
+
+${sendOrSync.options.map((o) => `- **${o.job} (${o.name})**. ${o.result}`).join("\n")}
+
+Checked on ${sendOrSync.checkedOn}. Sources: ${links(sendOrSync.sources)}
 
 ${tables
   .map((t) =>

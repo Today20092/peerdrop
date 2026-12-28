@@ -20,6 +20,8 @@ Take the one that fits your job. The website shows the first three groups at [/d
 - [Compatibility profiles](protocol/conformance/profiles.md) and [the kit transport driver](protocol/conformance/driver.md)
 - [Interoperability dashboard](protocol/compatibility/dashboard.md), [run two peers together](protocol/compatibility/pairs.md) or [search the directory](protocol/compatibility/directory.md)
 - [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
+- [The rules that the kit leaves to a person](protocol/compatibility/hand-checks.md): how each one was checked, and what is open
+- [What version 2.0 supports](support.md): systems, browsers and known limits
 - [Packages](bindings/packages.md): which ones work outside this repository
 
 To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SKILL.md). The [Rust library](../crates/peerdrop/README.md) has its own guide.
@@ -31,7 +33,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [Version 1](protocol/peerdrop-v1.md): frozen. The Waft app speaks it
 - [Versions and releases](versioning.md): what may change, and how to publish
 - [Extensions](extensions.md): how an `x-` capability becomes part of PeerDrop
-- Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md), [local connections without iroh](protocol/extensions/lan-bindings.md)
+- Drafts of extensions: [content reuse](protocol/extensions/x-content-reuse.md), [striped transfers](protocol/extensions/x-striped.md), [WebRTC](protocol/extensions/x-webrtc.md), [local connections without iroh](protocol/extensions/lan-bindings.md), [straight from the browser](protocol/extensions/rtc-binding.md)
 
 ## Evidence
 
@@ -40,10 +42,11 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
 - [Magic Wormhole adapter trials and remaining differences from Waft](protocol/compatibility/wormhole.md)
 - [Consent and proposed receive grants](protocol/extensions/receive-grants.md)
+- [Should PeerDrop import files that FreeHole shared over Freenet?](protocol/extensions/freehole-adapter.md)
 
 Measurements and trials, each with its date, machine and limits.
 
-- Speed: [what saves bytes and time](benchmarks/transfer-performance.md), [time to first byte](benchmarks/ttfb.md), [time to pair](benchmarks/pair.md), [many small files](benchmarks/many.md), [very large lists](benchmarks/paging.md), [scheduling and rate limits](benchmarks/scheduling.md), [compression](benchmarks/compression.md), [content reuse](benchmarks/content-reuse.md), [QUIC flow control](benchmarks/windows.md), [one large file over a long way](benchmarks/long-distance.md)
+- Speed: [two computers on a real network](benchmarks/real-network.md), [what saves bytes and time](benchmarks/transfer-performance.md), [time to first byte](benchmarks/ttfb.md), [time to pair](benchmarks/pair.md), [many small files](benchmarks/many.md), [very large lists](benchmarks/paging.md), [scheduling and rate limits](benchmarks/scheduling.md), [compression](benchmarks/compression.md), [content reuse](benchmarks/content-reuse.md), [QUIC flow control](benchmarks/windows.md), [one large file over a long way](benchmarks/long-distance.md)
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)

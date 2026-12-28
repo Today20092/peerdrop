@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::HEXLOWER;
-use iroh::endpoint::{Connection, PathEvent};
+use iroh::endpoint::PathEvent;
+
+use crate::connection::Connection;
 use iroh::{EndpointId, TransportAddr};
 use n0_future::boxed::BoxFuture;
 use n0_future::time::Instant;
@@ -99,7 +101,7 @@ async fn had_local_path(conn: &Connection) -> bool {
     use n0_future::StreamExt;
     use v2::route::is_local;
     let mut events = conn.path_events();
-    let open = || conn.paths().iter().any(|path| is_local(path.remote_addr()));
+    let open = || conn.paths().iter().any(|path| is_local(&path.remote));
     let mut found = open();
     while !found {
         found = match events.next().await {
@@ -514,7 +516,13 @@ impl Server {
     }
 
     /// Serves one connection to its end. `me` is this endpoint's own id.
-    pub async fn serve(&self, conn: Connection, me: &str, host: &dyn Host) -> Result<(), Error> {
+    pub async fn serve(
+        &self,
+        conn: impl Into<Connection>,
+        me: &str,
+        host: &dyn Host,
+    ) -> Result<(), Error> {
+        let conn = conn.into();
         let Some(slot) = self.take(&conn) else {
             turn_away(&conn);
             return Ok(());
@@ -567,13 +575,10 @@ impl Server {
             served.retain(|s| s.conn.stable_id() != id);
         }
         // The first one, before iroh finds better ones.
-        let first = conn
-            .paths()
-            .iter()
-            .find_map(|path| match path.remote_addr() {
-                TransportAddr::Ip(addr) => Some(addr.ip()),
-                _ => None,
-            });
+        let first = conn.paths().iter().find_map(|path| match &path.remote {
+            TransportAddr::Ip(addr) => Some(addr.ip()),
+            _ => None,
+        });
         let known = Arc::new(AtomicBool::new(false));
         served.push(Served {
             conn: conn.clone(),

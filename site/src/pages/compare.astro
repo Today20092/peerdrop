@@ -4,6 +4,7 @@ import { Gauge, TriangleAlert } from "lucide-react"
 import CompareTable from "@/components/compare/compare-table.astro"
 import Overview from "@/components/compare/overview.astro"
 import ProjectList from "@/components/compare/project-list.astro"
+import SendOrSync from "@/components/compare/send-or-sync.astro"
 import SourceLinks from "@/components/compare/source-links.astro"
 import SectionHeading from "@/components/site/section-heading.astro"
 import { behind, checkedOn, noRanking, tables } from "@/data/compare"
@@ -30,6 +31,8 @@ import Page from "@/layouts/page.astro"
       and a kit that checks your peer.
     </p>
   </section>
+
+  <SendOrSync />
 
   <section class="flex flex-col gap-6 lg:hidden">
     <SectionHeading title="Each project" />

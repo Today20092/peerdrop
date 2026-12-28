@@ -55,6 +55,8 @@ Old and new binaries alternated, one round each:
 
 Ship step 1. Defer step 2 (`x-small-batch` wire framing) until #34 measures 10,000 files on real hardware and networks: on loopback, the disk takes three quarters of the time, so batching streams could save at most the last quarter.
 
+On a real network ([27 December 2026](real-network.md#lan)), 10,000 files of 1 KiB took 4.9 s to Linux and 19.7 s to Windows: the disk decides there too.
+
 ## Open files on Linux, 18 December 2026
 
 One Dell Inspiron 3847 (i5-4460, 8 GB, Patriot P210 SATA SSD, ext4), Ubuntu, release build, loopback, both peers in one process, on top of 452775e. Not a real network.

@@ -2489,7 +2489,7 @@ dependencies = [
 
 [[package]]
 name = "peerdrop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "acto",
  "bao-tree",
@@ -2511,11 +2511,13 @@ dependencies = [
  "n0-future",
  "n0-watcher",
  "netdev",
+ "noq",
  "noq-proto",
  "rand",
  "rcgen",
  "rustls",
  "rustls-pki-types",
+ "rustls-webpki",
  "scrypt",
  "serde",
  "serde_json",
@@ -2533,7 +2535,7 @@ dependencies = [
 
 [[package]]
 name = "peerdrop-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "clap",
@@ -2566,6 +2568,7 @@ version = "0.1.0"
 dependencies = [
  "blake3",
  "bytes",
+ "data-encoding",
  "iroh",
  "iroh-relay",
  "js-sys",

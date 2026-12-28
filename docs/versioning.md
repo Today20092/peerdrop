@@ -7,19 +7,19 @@ Three things have versions of their own. A new version of one does not mean a ne
 | What | Its version | Today |
 | --- | --- | --- |
 | The protocol between two peers | A whole number, in `/peerdrop/1` and `/peerdrop/2` | 1 is frozen. 2 is a draft |
-| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.1.0`, not published |
-| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.1.0`, a preview |
+| The Rust library, `peerdrop` | [Cargo's rules](https://doc.rust-lang.org/cargo/reference/semver.html) | `0.2.0`, available by Git tag |
+| The command, `peerdrop-cli`, and its JSON output | `peerdrop --version` | `0.2.0`, a preview |
 
 ## Publish a release
 
 A tag on GitHub publishes the command. Nothing goes to crates.io.
 
-1. Raise `version` in `crates/peerdrop-cli/Cargo.toml` by the rules below, and merge it. The first release has the number that is there.
+1. Raise the command and library versions in their Cargo manifests by the rules below. Update the command's library requirement, the lockfile and this table, then merge.
 2. Tag that commit on `main`. The message of the tag becomes the notes: what changed, on the wire too, and what to do about it.
    ```sh
-   git tag -a v0.1.0 && git push origin v0.1.0
+   git tag -a v0.2.0 && git push origin v0.2.0
    ```
-3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view v0.1.0` shows 12 files.
+3. The `package` workflow builds and tries the archive of every system. Only if all pass does it publish them, with the two installers. Done when `gh release view v0.2.0` shows 12 files.
 
 If a release is broken, delete it with `gh release delete`, so that the installers go back to the one before, and publish the fix under a new number.
 
@@ -78,6 +78,8 @@ Before `1.0.0`, a change that removes or renames one of these raises the middle 
 **New fields, events and reasons may come at any time.** Your script must ignore a field or event that it does not know, and treat an unknown `reason` by the exit code.
 
 **A delivery outlives the program's version.** Each transfer has a record in `~/.peerdrop`. An older program keeps the fields it does not know when it saves the record. When it cannot read a record, it leaves the file as it is: `check`, `retry` and a send with that id stop with `io`, and `list` shows the id in `unreadable`. Go back to the newer version and run `peerdrop check ID`. Do not send the files again before that.
+
+**A new field that limits what a program may do with a transfer goes into `needs` too.** `"needs": ["allowed_until"]` in a record says that only a program that knows `allowed_until` may act on it. An older one treats the whole record as one that it cannot read. No version writes `needs` yet. Versions from before this rule keep `needs`, but do not obey it.
 
 These are for people, and may change at any time: the text in `message`, what goes to stderr, and `--help`. The options of an experiment, such as `--experimental-code`, may also change at any time.
 

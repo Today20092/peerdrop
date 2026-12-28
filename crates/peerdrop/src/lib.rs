@@ -10,6 +10,7 @@
 //! `§` in these docs is a section of it.
 
 mod client;
+mod connection;
 mod control;
 mod counted;
 mod delivery;
@@ -19,6 +20,8 @@ mod dir;
 mod folder;
 #[cfg(not(target_family = "wasm"))]
 mod lan;
+#[cfg(feature = "lan-quic")]
+pub mod lan_quic;
 pub mod link;
 #[cfg(not(target_family = "wasm"))]
 mod mdns;
@@ -43,6 +46,7 @@ pub mod v2;
 pub mod wire;
 
 pub use client::{Answer, FetchOptions, Probed, SendOptions, Session, check_id};
+pub use connection::Connection;
 pub use control::{ActivePath, Cancel, Canceller, Error, Event, Events};
 pub use delivery::Intent;
 #[cfg(not(target_family = "wasm"))]

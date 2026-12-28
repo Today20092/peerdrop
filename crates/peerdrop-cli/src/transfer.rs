@@ -115,7 +115,7 @@ pub struct SendArgs {
     /// Send nothing: say what would be sent, and check that the receiver can be
     /// reached. `retry` with the `id` of the reply then sends exactly that. Only
     /// the receiver can check the permission, when it gets the offer
-    #[arg(long, conflicts_with_all = ["stdin", "experimental_code"])]
+    #[arg(long, conflicts_with_all = ["stdin", "experimental_code", "trace_out"])]
     pub dry_run: bool,
     /// Files and folders to send
     #[arg(required_unless_present_any = ["text", "stdin"])]
@@ -172,7 +172,7 @@ pub struct FetchArgs {
     /// Save nothing: say what the share holds, and what would become of each
     /// file here. `retry` with the `id` of the reply then fetches exactly that.
     /// It uses up nothing of the link. Needs a link for PeerDrop 2
-    #[arg(long)]
+    #[arg(long, conflicts_with = "trace_out")]
     pub dry_run: bool,
     /// The file that holds the share's link, or `-` to read the link from stdin
     #[arg(long, value_name = "LINK_FILE")]
@@ -610,8 +610,8 @@ pub async fn retry(home: &Home, id: &str, accept_copy: bool, trying: &Trying) ->
 }
 
 /// Why a person has to decide about a retry (§3.7).
-const FORGOTTEN: &str = "the receiver has no record of this transfer, though its bytes were sent: \
-                         it may have saved them and forgotten. A retry may make a second copy, so \
+const FORGOTTEN: &str = "the receiver cannot say what became of this transfer, though its bytes \
+                         were sent: it may have saved them. A retry may make a second copy, so \
                          ask the user first";
 
 /// Asks what became of a delivery. With `wait`, again until it has ended.
@@ -708,10 +708,14 @@ async fn check_once(home: &Home, id: &str) -> Result<Reply> {
                 partial
                     .with("skipped", record.skipped)
                     .with("message", REVIEW_SELECTION)
-            } else if record.repeatable() {
-                partial.recover(id, Recovery::Retry)
-            } else {
+            } else if !record.repeatable() {
                 partial.with("message", "this one-time transfer cannot be retried")
+            } else if unknown && home.has_word("sent", id) {
+                // `retry` stops here too.
+                let partial = partial.with("message", FORGOTTEN);
+                partial.recover(id, Recovery::ConfirmCopy)
+            } else {
+                partial.recover(id, Recovery::Retry)
             }
         }
         Answer::Active => {
@@ -1930,6 +1934,7 @@ impl Record {
             delivery: None,
             outcome: None,
             skipped: 0,
+            needs: [],
             extra: serde_json::Map::new(),
         }
     }

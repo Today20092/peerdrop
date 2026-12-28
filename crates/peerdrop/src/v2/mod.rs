@@ -100,7 +100,7 @@ mod paging;
 mod pair;
 mod pake;
 mod pause;
-mod persistent;
+pub(crate) mod persistent;
 mod pieces;
 pub mod preview;
 mod profile;

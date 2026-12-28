@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bytes::{Bytes, BytesMut};
-use iroh::endpoint::{Connection, RecvStream};
+use iroh::endpoint::RecvStream;
+
+use crate::connection::Connection;
 use n0_future::boxed::BoxFuture;
 use n0_future::{FuturesUnordered, StreamExt};
 use tokio::sync::mpsc;

@@ -11,7 +11,6 @@ if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
 
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -204,10 +203,9 @@ def run():
                 for second in RECORD["revisions"] if decision == "lose" else [first]:
                     results.append(native_case(root / str(len(results)), app, first, decision, second))
         helpers = []
-        if os.name == "posix":
-            for info, program in ((UPLOAD, "upload.py"), (FETCH, "fetch.py")):
-                helpers.append(helper_trial(root / "local", app, info, (HERE / program).read_bytes()))
-            native_case(root / "after-removal", app, "current", "accept", "current")
+        for info, program in ((UPLOAD, "upload.py"), (FETCH, "fetch.py")):
+            helpers.append(helper_trial(root / "local", app, info, (HERE / program).read_bytes()))
+        native_case(root / "after-removal", app, "current", "accept", "current")
         assert digest(app.read_bytes()) == before
         return {
             "scope": "simulation",
@@ -219,7 +217,7 @@ def run():
             "wire": None,
             "native": results,
             "helpers": helpers,
-            "helper_status": "simulated" if helpers else "unsupported",
+            "helper_status": "simulated",
         }
 
 

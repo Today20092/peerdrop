@@ -309,7 +309,8 @@ async fn one_that_is_stopped_leaves_the_others_alone() {
     two.part().await;
 }
 
-/// A destination whose files take nothing while `open` is false.
+/// A destination that makes no folder, and whose files take nothing, while
+/// `open` is false.
 struct Stalled {
     inner: Box<dyn Destination>,
     open: watch::Receiver<bool>,
@@ -338,7 +339,11 @@ impl Destination for Stalled {
     }
 
     fn dir(&self, item: &Item) -> BoxFuture<ItemResult> {
-        self.inner.dir(item)
+        let (making, mut open) = (self.inner.dir(item), self.open.clone());
+        Box::pin(async move {
+            open.wait_for(|open| *open).await.unwrap();
+            making.await
+        })
     }
 
     fn text(&self, item: &Item) -> BoxFuture<ItemResult> {
@@ -405,6 +410,39 @@ async fn a_slow_disk_holds_up_its_own_transfer_alone() {
     let (slow, ()) = tokio::join!(slow, beside);
     arrived(slow);
     assert_eq!(common::files_in(&got).len(), 6);
+    two.part().await;
+}
+
+/// One by one, the most folders an offer can hold outlast the sender's
+/// patience on a disk that takes some milliseconds for each.
+#[tokio::test]
+async fn empty_folders_are_made_several_at_once() {
+    let two = Two::meet().await;
+    let shared = two.there.home().join("shared");
+    for n in 0..100 {
+        std::fs::create_dir_all(shared.join(format!("{n}"))).unwrap();
+    }
+    *two.there.host.share.lock().unwrap() = vec![shared];
+    two.there
+        .host
+        .shares_openly
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (open, opened) = watch::channel(false);
+    let got = two.folder.path().join("got");
+    let stalled = Stalled {
+        inner: folder(&got),
+        open: opened,
+    };
+    let fetching = fetch(&two.ours, &two.here, None, Box::new(stalled));
+    let several = async {
+        // The destination holds one, and each folder that waits another.
+        until("folders that wait together", || open.receiver_count() > 10).await;
+        open.send_replace(true);
+    };
+    let (fetched, ()) = tokio::join!(fetching, several);
+    arrived(fetched);
+    let made = std::fs::read_dir(got.join("shared")).unwrap().count();
+    assert_eq!(made, 100);
     two.part().await;
 }
 

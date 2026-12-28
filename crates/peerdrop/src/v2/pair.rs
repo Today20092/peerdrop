@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use iroh::endpoint::Connection;
+use crate::connection::Connection;
 use serde::{Deserialize, Serialize};
 
 use super::client::{close, greet};
@@ -169,13 +169,13 @@ impl Pairing {
     /// Experimental: the cryptography of the code has had no outside review.
     /// Use it only where a person turned it on.
     pub async fn open(
-        conn: Connection,
+        conn: impl Into<Connection>,
         me: &str,
         link: &Link,
         state: &State,
         code: Option<&Code>,
     ) -> Result<Self, Error> {
-        Self::open_on(conn, me, link, state, code, Ours::default()).await
+        Self::open_on(conn.into(), me, link, state, code, Ours::default()).await
     }
 
     /// [`open`](Self::open) on an endpoint that keeps to `route`.
@@ -380,7 +380,7 @@ fn here(conn: &Connection, peer: String) -> Link {
         token: None,
     };
     for path in conn.paths().iter() {
-        match path.remote_addr() {
+        match &path.remote {
             iroh::TransportAddr::Ip(addr) => link.addrs.push(*addr),
             iroh::TransportAddr::Relay(url) => link.relays.push(url.to_string()),
             _ => {}

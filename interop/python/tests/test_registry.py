@@ -84,6 +84,7 @@ def test_published_dashboard_matches_the_reports():
 def current():
     # Synthetic review case with exactly the checks of the current kit.
     report = json.loads((OUT / "peerdrop-py.json").read_text("utf-8"))
+    report["environment"]["started"] = f"{TODAY.isoformat()}T00:00:00Z"
     report["kit"] = {
         "version": kit.VERSION,
         "matrix": registry.matrix.MATRIX["version"],

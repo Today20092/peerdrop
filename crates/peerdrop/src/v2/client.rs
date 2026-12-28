@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use iroh::endpoint::Connection;
+use crate::connection::Connection;
 
 use super::persistent::{Hub, Persistent, digests_pay, round_trip};
 use super::route::{CONTROL_PATH, Ours, PAYLOAD_PATH, reached};
@@ -40,36 +40,36 @@ impl Session {
     /// The route policy of this side is `auto`. Another one has to hold before
     /// the endpoint exists, so it takes a [`Node`](crate::Node).
     pub async fn open(
-        conn: Connection,
+        conn: impl Into<Connection>,
         me: impl Into<String>,
         profile: Option<&Profile>,
     ) -> Result<Self, Error> {
-        Self::open_on(conn, me, profile, Ours::default(), &[]).await
+        Self::open_on(conn.into(), me, profile, Ours::default(), &[]).await
     }
 
     /// [`open`](Self::open) for a peer whose
     /// [`Host::keeps_parts`](crate::Host::keeps_parts) is `false`.
     pub async fn open_without_storage(
-        conn: Connection,
+        conn: impl Into<Connection>,
         me: impl Into<String>,
         profile: Option<&Profile>,
     ) -> Result<Self, Error> {
         let hello = Hello::ours(profile).without_storage();
-        Self::greeted(conn, me.into(), hello, Ours::default()).await
+        Self::greeted(conn.into(), me.into(), hello, Ours::default()).await
     }
 
     /// [`open`](Self::open), listing this app's own `experiments` (§11.7), as
     /// [`Host::experiments`](crate::Host::experiments) does on the other side.
     /// A name that is not an `x-` code, or that §11 takes, is left out.
     pub async fn open_with(
-        conn: Connection,
+        conn: impl Into<Connection>,
         me: impl Into<String>,
         profile: Option<&Profile>,
         experiments: &[&str],
     ) -> Result<Self, Error> {
         let apps = experiments.iter().filter(|name| capability::is_app(name));
         let apps: Vec<_> = apps.copied().collect();
-        Self::open_on(conn, me, profile, Ours::default(), &apps).await
+        Self::open_on(conn.into(), me, profile, Ours::default(), &apps).await
     }
 
     /// [`open`](Self::open) on an endpoint that keeps to `route`.
@@ -122,12 +122,12 @@ impl Session {
     /// Experimental: the cryptography has had no outside review. Use it only
     /// where a person turned it on.
     pub async fn open_by_code(
-        conn: Connection,
+        conn: impl Into<Connection>,
         me: &str,
         state: &State,
         code: &Code,
     ) -> Result<Self, Error> {
-        Self::open_by_code_on(conn, me, state, code, Ours::default()).await
+        Self::open_by_code_on(conn.into(), me, state, code, Ours::default()).await
     }
 
     /// [`open_by_code`](Self::open_by_code) on an endpoint that keeps to `route`.
@@ -423,7 +423,8 @@ impl Hub {
 /// connection on [`ALPN`](super::ALPN) that this side opened and that carries
 /// nothing else: the answer ends it. `None`: it hides.
 #[cfg(not(target_family = "wasm"))]
-pub async fn probe(conn: &Connection) -> Result<Option<Probed>, Error> {
+pub async fn probe(conn: impl Into<Connection>) -> Result<Option<Probed>, Error> {
+    let conn = &conn.into();
     let asking = async {
         let mut control = Control::open(conn).await?;
         control.say(&Message::Probe).await?;

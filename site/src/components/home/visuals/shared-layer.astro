@@ -1,143 +1,128 @@
 ---
-// The idea in one picture: four kinds of program, the same PeerDrop block in
-// each, and two files going straight from block to block. The blocks stay apart
-// on purpose: test readers took one joined slab for a server in the middle.
-const programs = [
-  { name: "Phone app", x: 57 },
-  { name: "Web page", x: 179 },
-  { name: "Terminal", x: 301 },
-  { name: "Agent", x: 423 },
-]
-// The o of the wordmark, around 0,0.
-const drop = "M24.5 0A24.5 24.5 0 1 0 0 24.5H21.5Q24.5 24.5 24.5 21.5Z"
-const photos = ["translate(57 168) scale(1.4)", "translate(297 176) scale(1.4)"]
-const documents = [
-  "translate(423 192) scale(.95)",
-  "translate(175 175) scale(1.5)",
+import { Bot, HardDrive, Images } from "lucide-react"
+
+import Photo from "@/components/visuals/photo.astro"
+
+const apps = [
+  { name: "Gallery", icon: Images },
+  { name: "Backup", icon: HardDrive },
+  { name: "AI agent", icon: Bot },
 ]
 ---
 
-<svg
-  viewBox="0 78 480 286"
-  class="h-auto w-full"
-  role="img"
-  aria-label="A phone app, a web page, a terminal and an agent each have the same PeerDrop block. A photo goes from the phone app to the terminal, and a document goes from the agent to the web page."
->
-  <g
-    text-anchor="middle"
-    class="fill-foreground font-sans text-[15px] font-semibold"
+<figure id="shared-language" class="mx-auto w-full max-w-xl">
+  <figcaption class="sr-only">
+    A photo editor can share a file with a gallery, a backup app or an AI agent.
+    Each app has its own PeerDrop implementation.
+  </figcaption>
+  <div
+    aria-hidden="true"
+    class="grid auto-rows-fr grid-cols-[2fr_1fr_2fr] items-end text-center text-sm font-semibold sm:text-base"
   >
-    {programs.map((p) => (
-      <text x={p.x} y="96">
-        {p.name}
-      </text>
-    ))}
-  </g>
-
-  <g class="fill-card stroke-foreground" stroke-width="2.2">
-    <rect x="29" y="108" width="56" height="108" rx="10"></rect>
-    <rect x="125" y="114" width="108" height="102" rx="8"></rect>
-    <rect
-      x="247"
-      y="114"
-      width="108"
-      height="102"
-      rx="8"
-      class="fill-term"
-    ></rect>
-    <rect x="381" y="128" width="84" height="88" rx="16"></rect>
-    <path d="M49 117H65M125 134H233M423 128V117M413 167H433"></path>
-    <path
-      d="M134 124h.1M142 124h.1M150 124h.1"
-      stroke-width="4"
-      stroke-linecap="round"
-    ></path>
-  </g>
-  <g class="fill-foreground">
-    <circle cx="423" cy="113" r="5"></circle>
-    <circle cx="407" cy="152" r="5"></circle>
-    <circle cx="439" cy="152" r="5"></circle>
-  </g>
-  <path
-    d="M257 126l6 5l-6 5M269 137h12"
-    class="fill-none stroke-term-command"
-    stroke-width="2.4"
-  ></path>
-
-  <g class="fill-primary">
-    {programs.map((p) => (
-      <rect x={p.x - 57} y="214" width="114" height="42" rx="7" />
-    ))}
-  </g>
-  <g class="fill-primary-foreground">
-    {programs.map((p) => (
-      <path
-        d={drop}
-        transform={`translate(${p.x} 237) scale(.42) rotate(225)`}
-      />
-    ))}
-  </g>
-
-  <g
-    class="fill-none stroke-primary"
-    stroke-width="3"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  >
-    <path d="M57 256V278Q57 292 71 292H170M188 292H287Q301 292 301 278V264M293 272L301 263L309 272"></path>
-    <path d="M423 256V312Q423 326 409 326H193Q179 326 179 312V264M171 272L179 263L187 272"></path>
-  </g>
-  <g class="fill-background">
-    <rect x="96" y="274" width="44" height="36"></rect>
-    <rect x="344" y="308" width="36" height="36"></rect>
-  </g>
-
-  {[...photos, "translate(118 292) scale(1.15)"].map((t) => (
-    <g transform={t}>
-      <rect
-        x="-13"
-        y="-11"
-        width="26"
-        height="22"
-        rx="3"
-        class="fill-photo-sky"
-      />
-      <circle cx="-5" cy="-4" r="2.6" class="fill-photo-sun" />
-      <path
-        d="M-13 8L-3 -1L3 4L7 0L13 6V8A3 3 0 0 1 10 11H-10A3 3 0 0 1 -13 8Z"
-        class="fill-photo-hill"
-      />
-    </g>
-  ))}
-  {[...documents, "translate(362 326) scale(1.1)"].map((t) => (
-    <g
-      transform={t}
-      class="fill-card stroke-foreground"
-      stroke-width="1.8"
-      stroke-linejoin="round"
+    <div class="row-span-2 mb-2 overflow-hidden rounded-xl border bg-card">
+      <div class="flex flex-col items-center gap-3 px-2 py-4">
+        <svg viewBox="0 0 96 56" class="w-24 max-w-full rounded-md sm:w-28">
+          <Photo />
+        </svg>
+        Photo editor
+      </div>
+      <div class="bg-primary text-sm leading-7 text-primary-foreground">
+        PeerDrop
+      </div>
+    </div>
+    {/* Lift the paths by the row margin plus half the PeerDrop strip. */}
+    <svg
+      viewBox="0 0 100 300"
+      preserveAspectRatio="none"
+      class="relative bottom-[1.375rem] col-start-2 row-span-3 row-start-1 h-full w-full overflow-visible fill-none stroke-muted-foreground"
+      stroke-width="2"
     >
-      <path d="M-10 -13H4L10 -7V13H-10Z" />
-      <path d="M-5 -2H5M-5 3H5M-5 8H2" />
-    </g>
-  ))}
-  {[
-    [331, 198],
-    [213, 198],
-  ].map(([x, y]) => (
-    <g>
-      <circle cx={x} cy={y} r="8" class="fill-badge-success" />
       <path
-        d={`M${x - 4} ${y}l3 3l5 -6`}
-        class="fill-none stroke-badge-check"
-        stroke-width="2"
+        d="M0 200H100M0 200C50 200 50 300 100 300"
+        vector-effect="non-scaling-stroke"
       />
-    </g>
-  ))}
+      <path
+        class="gallery-path"
+        d="M0 200C50 200 50 100 100 100"
+        vector-effect="non-scaling-stroke"
+      />
+    </svg>
+    {apps.map(({ name, icon: Icon }) => (
+      <div class="col-start-3 my-2 overflow-hidden rounded-xl border bg-card">
+        <div class="flex min-h-12 flex-wrap items-center justify-center gap-x-2 px-1 py-2">
+          <span class:list={[name === "Gallery" && "gallery-icon"]}>
+            <Icon aria-hidden="true" className="size-5 sm:size-6" />
+          </span>
+          {name === "Gallery" && (
+            <svg viewBox="0 0 96 56" class="thumbnail hidden w-9 rounded-sm">
+              <Photo />
+            </svg>
+          )}
+          {name}
+        </div>
+        <div class="bg-primary text-sm leading-7 text-primary-foreground">
+          PeerDrop
+        </div>
+      </div>
+    ))}
+  </div>
+  <fieldset class="mt-4 min-w-0">
+    <legend class="text-lg font-semibold">Try photo previews</legend>
+    <p class="mt-1 leading-6 text-muted-foreground">
+      The editor shares an album. Turn on previews in both apps to see a
+      thumbnail in the gallery before downloading.
+    </p>
+    <div class="my-3 flex flex-wrap gap-3">
+      {["Photo editor", "Gallery"].map((app, index) => (
+        <label class="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg border bg-card px-3 font-medium hover:border-muted-foreground has-checked:border-primary has-checked:bg-accent has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-ring">
+          <input
+            type="checkbox"
+            class="size-4 accent-primary"
+            checked={index === 0}
+          />
+          {app}
+        </label>
+      ))}
+    </div>
+    <output class="grid leading-6 **:transition-none" aria-live="polite">
+      <span class="without-preview col-start-1 row-start-1">
+        <strong>No preview.</strong> Downloads still work.
+      </span>
+      <span class="with-preview invisible col-start-1 row-start-1">
+        <strong>Preview available.</strong> Both apps agreed.
+      </span>
+    </output>
+  </fieldset>
+  <p class="mt-3 text-sm leading-6 text-muted-foreground">
+    Previews are optional and off by default.{" "}
+    <a class="text-link inline-block" href="/docs/extensions">
+      How extensions work
+    </a>
+  </p>
+</figure>
 
-  <g class="fill-primary">
-    <path d={drop} transform="translate(134 355) scale(.24) rotate(225)"></path>
-    <text x="146" y="360" class="font-sans text-[15px] font-semibold">
-      PeerDrop, the same in every app
-    </text>
-  </g>
-</svg>
+<style>
+  @supports not selector(:has(*)) {
+    fieldset {
+      display: none;
+    }
+  }
+  figure:has(input:checked):not(:has(input:not(:checked))) {
+    .gallery-path {
+      stroke: var(--primary);
+      stroke-width: 3;
+    }
+    .gallery-icon {
+      display: none;
+    }
+    .thumbnail {
+      display: block;
+    }
+    .without-preview {
+      visibility: hidden;
+    }
+    .with-preview {
+      visibility: visible;
+    }
+  }
+</style>
