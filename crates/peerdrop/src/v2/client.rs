@@ -448,7 +448,8 @@ pub(super) async fn greet(
     mut hello: Hello,
     ours: &Ours,
 ) -> Result<(Control, Negotiated), Error> {
-    let mut control = Control::open(conn).await?;
+    let why = |error| super::route::why_closed(conn, ours, error);
+    let mut control = Control::open(conn).await.map_err(why)?;
     hello.route_policy = ours.policy;
     if ours.compress {
         hello.capabilities.push(capability::X_COMPRESS_ZSTD.into());
@@ -456,8 +457,11 @@ pub(super) async fn greet(
     if ours.small_batch {
         hello.capabilities.push(capability::X_SMALL_BATCH.into());
     }
-    control.say(&Message::Hello(hello.clone())).await?;
-    let theirs = match control.reply().await? {
+    control
+        .say(&Message::Hello(hello.clone()))
+        .await
+        .map_err(why)?;
+    let theirs = match control.reply().await.map_err(why)? {
         Message::Hello(theirs) => theirs,
         Message::Decline(decline) if decline.transfer_id.is_none() => {
             return Err(Error::Declined(decline.reason));

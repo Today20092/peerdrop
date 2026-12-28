@@ -520,6 +520,8 @@ pub(crate) mod tests {
         let read = Error::Connection("connection lost".into());
         ours.strays.mark(&accepted);
         accepted.close(Close::Done.into(), b"");
+        let greeting = v2::client::greet(&accepted, Hello::ours(None), &ours).await;
+        assert!(matches!(greeting, Err(Error::NoRoute(_))));
         assert!(matches!(
             lost(&accepted, &ours, |_| true, None).await,
             Error::NoRoute(_)
@@ -533,6 +535,8 @@ pub(crate) mod tests {
             Error::Timeout
         ));
         dialled.closed().await;
+        let other = v2::client::greet(&dialled, Hello::ours(None), &ours).await;
+        assert!(matches!(other, Err(Error::Connection(_))));
         assert!(matches!(
             why_closed(&dialled, &ours, read.clone()),
             Error::Connection(_)
