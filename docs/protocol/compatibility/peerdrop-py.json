@@ -65,7 +65,7 @@
  ],
  "role": "full-peer",
  "summary": {
-  "pass": 880,
+  "pass": 921,
   "fail": 0,
   "unsupported": 0
  },
@@ -77,7 +77,8 @@
    "x-exec-mode",
    "x-symlink",
    "x-preview",
-   "x-relay-list"
+   "x-relay-list",
+   "x-text-intent"
   ],
   "capabilities": [
    "bao_ranges",
@@ -92,22 +93,22 @@
    "python",
    "interop/python/adapters/python_peer.py"
   ],
-  "commit": "ad485443f8533c0be6be142b056342148e8ad51b"
+  "commit": "5fa072613740a514b1902d95d7773a12c1013370"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "d6b2613b49a0b0de5bb9cef5c7b9bca275f50d2d24f1bb5030492d1d8d1fb2e6"
+  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787"
  },
  "environment": {
-  "system": "Linux",
-  "release": "7.0.0-48-generic",
-  "machine": "x86_64",
-  "started": "2026-12-20T00:17:19Z"
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "started": "2026-12-28T01:10:08Z"
  },
  "tools": {
-  "python": "3.14.4",
-  "iroh": "1.2.0",
+  "python": "3.15.3",
+  "iroh": "2.0.0",
   "blake3": "1.0.12",
   "jsonschema": "4.26.0"
  },
@@ -277,6 +278,12 @@
   {
    "id": "experiment.preview",
    "spec_section": "§11.5",
+   "level": "optional",
+   "status": "pass"
+  },
+  {
+   "id": "experiment.text_intent",
+   "spec_section": "§11.10",
    "level": "optional",
    "status": "pass"
   },
@@ -1356,6 +1363,11 @@
    "spec_section": "§6.4"
   },
   {
+   "test_id": "scenario.a_decline_no_answer",
+   "status": "pass",
+   "spec_section": "§6.4"
+  },
+  {
    "test_id": "scenario.a_decline_manifest_invalid",
    "status": "pass",
    "spec_section": "§6.4"
@@ -1957,6 +1969,11 @@
   },
   {
    "test_id": "scenario.a_retry_in_pages_names_every_item",
+   "status": "pass",
+   "spec_section": "§9.4"
+  },
+  {
+   "test_id": "scenario.a_cut_file_goes_on_in_a_retry_with_other_pages",
    "status": "pass",
    "spec_section": "§9.4"
   },
@@ -3037,6 +3054,11 @@
   },
   {
    "test_id": "experiment.unagreed.acceptor.13_x-symlink",
+   "status": "pass",
+   "spec_section": "§4.3"
+  },
+  {
+   "test_id": "experiment.unagreed.acceptor.14_x-text-intent",
    "status": "pass",
    "spec_section": "§4.3"
   },
@@ -4679,6 +4701,196 @@
    "test_id": "experiment.preview.a_jpeg_whose_frame_segment_is_too_short_for_its_size",
    "status": "pass",
    "spec_section": "§11.5"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text_to_copy",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_without_a_path",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_name_of_three_parts",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_sent_as_a_text",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.no_hint",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_hint_of_null",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_later_hint",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.no_media_type",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.another_media_type",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.no_size",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.another_size",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.an_empty_text",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.the_longest_text",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text_one_byte_too_long",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text_with_a_zero_byte",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text_that_is_not_utf_8",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.the_longest_link",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_one_byte_too_long",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_over_http",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_to_a_file",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_that_runs_a_script",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_user_name",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_port",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_query",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_fragment",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_an_escape",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_backslash",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_new_line",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_behind_a_byte_order_mark",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_capitals_in_its_name",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_other_letters_in_its_name",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_to_an_address",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_to_a_name_of_one_part",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_an_empty_part_in_its_name",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_name_part_of_63_letters",
+   "status": "pass",
+   "spec_section": "§11.10"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_name_part_of_64_letters",
+   "status": "pass",
+   "spec_section": "§11.10"
   },
   {
    "test_id": "experiment.relay_list.entry.an_entry_with_its_limits",

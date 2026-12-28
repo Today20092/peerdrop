@@ -13,7 +13,7 @@ These reports show what three version 2 peers of this repository do when the [ve
 | `peerdrop-py` | The [Python peer](../../../interop/python/README.md), written from the specification |
 | `clean-room-sender`, `clean-room-receiver` | The [client that a fresh agent built](../../../interop/clean-room/README.md) from the documents. It claims the two smallest roles, so it has two reports. Nobody maintains it |
 
-The [web page](../../../interop/web/README.md) has two **partial** reports from Chromium 159.0.8154.6 on Windows.
+The [web page](../../../interop/web/README.md) has two **partial** reports from Chromium 161.0.8219.4 on Windows.
 All 12 selected [durable storage checks](browser-durable.json) and all 8 [download checks](browser-handed_off.json) passed.
 Only the durable run covers recovery after a crash. Neither run establishes full browser conformance.
 The selected checks are `BROWSER` in [compatibility.py](../../../interop/python/compatibility.py). The [browser tests](../../../interop/python/browser/test_browser.py) run those checks and also verify that the receiver can pause and cancel a transfer in durable mode.
@@ -164,14 +164,14 @@ To compare a change with what is published, give `docs/protocol/compatibility` a
 
 ## Results
 
-Kit 1.1.0, rules 2.0-draft.1, contract `d6b2613b49a0`. Commit `ad485443f853`, Linux 7.0.0-48-generic, 2026-12-20.
+Kit 1.1.0, rules 2.0-draft.1, contract `3da505f2179d`. Commit `5fa072613740`, Windows 11, 2026-12-28.
 
 | Report | Role | Verdict | Checks: pass | fail | unsupported | Rules: pass | fail | unsupported | by hand only |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **pass** | 880 | 0 | 0 | 95 | 0 | 0 | 11 |
-| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 880 | 0 | 0 | 95 | 0 | 0 | 11 |
-| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 1 | 182 | 40 | 1 | 13 | 5 |
-| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 270 | 55 | 1 | 20 | 10 |
+| [peerdrop-cli](peerdrop-cli.json) | `agent-cli` | **pass** | 921 | 0 | 0 | 96 | 0 | 0 | 11 |
+| [peerdrop-py](peerdrop-py.json) | `full-peer` | **pass** | 921 | 0 | 0 | 96 | 0 | 0 | 11 |
+| [clean-room-sender](clean-room-sender.json) | `minimal-sender` | **fail** | 260 | 2 | 182 | 39 | 2 | 13 | 5 |
+| [clean-room-receiver](clean-room-receiver.json) | `minimal-receiver` | **fail** | 366 | 1 | 310 | 55 | 1 | 21 | 10 |
 
 ### What peerdrop-cli did not show
 
@@ -187,6 +187,7 @@ Nothing, but for the rules below.
 | --- | --- | --- | --- | --- | --- |
 | `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 41 of 42 | `malformed.initiator.progress_with_both_forms` |
 | `experiment.relay_list` | With x-relay-list, an entry counts only if its body and signature have their forms, its times hold at this moment and the signature of its key verifies over the exact bytes; a copy is refused whole when it is too large or of another version; and a merge gives the same list for any order of the copies. Checked only of a peer whose describe lists the experiment | optional | **unsupported** | 0 of 98 | the peer does not implement x-relay-list |
+| `answer.decline_heard` | The sender tells its user the reason of a decline, and an unknown one as internal | mandatory | **fail** | 3 of 4 | `scenario.a_decline_no_answer` |
 
 It has no support for these optional capabilities, so their rules were not checked:
 
@@ -202,8 +203,9 @@ It has no support for these optional capabilities, so their rules were not check
 | Rule | What it says | Level | Result | Checks passed | Why |
 | --- | --- | --- | --- | --- | --- |
 | `control.malformed` | A malformed message is not answered, and the connection closes with code 1 | mandatory | **fail** | 47 of 48 | `malformed.acceptor.progress_with_both_forms` |
-| `experiment.not_negotiated` | A peer that implements x-exec-mode, x-symlink or x-text-intent reads its fields and its item kind as malformed when that capability is not negotiated. Checked only of a peer whose describe lists the experiment: one without it ignores them by the core rules | optional | **unsupported** | 0 of 2 | the peer does not implement x-exec-mode; the peer does not implement x-symlink |
+| `experiment.not_negotiated` | A peer that implements x-exec-mode, x-symlink or x-text-intent reads its fields and its item kind as malformed when that capability is not negotiated. Checked only of a peer whose describe lists the experiment: one without it ignores them by the core rules | optional | **unsupported** | 0 of 3 | the peer does not implement x-exec-mode; the peer does not implement x-symlink; the peer does not implement x-text-intent |
 | `experiment.preview` | With x-preview, a picture is sent or shown only if its header passes: JPEG, PNG or WebP by its first bytes, at most 40,960 bytes, 8,192 pixels a side, 4,194,304 pixels and one frame. SVG, HTML and everything else are refused. Checked only of a peer whose describe lists the experiment | optional | **unsupported** | 0 of 39 | the peer does not implement x-preview |
+| `experiment.text_intent` | With x-text-intent, a saved text gets a button only for a known code, the media type text/plain, a size of 1 to 65,536 bytes that is the size offered, and UTF-8 without a zero byte; a link also only as an https address of at most 2,048 bytes with a plain name and path. Every other file is saved without one. Checked only of a peer whose describe lists the experiment | optional | **unsupported** | 0 of 38 | the peer does not implement x-text-intent |
 | `experiment.relay_list` | With x-relay-list, an entry counts only if its body and signature have their forms, its times hold at this moment and the signature of its key verifies over the exact bytes; a copy is refused whole when it is too large or of another version; and a merge gives the same list for any order of the copies. Checked only of a peer whose describe lists the experiment | optional | **unsupported** | 0 of 98 | the peer does not implement x-relay-list |
 
 It has no support for these optional capabilities, so their rules were not checked:
