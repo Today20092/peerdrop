@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Send on a local network that blocks UDP",
+      "detail": "With `--experimental-lan-tcp` on both devices, PeerDrop also tries TCP when the usual connection does not get through. It is an experiment and off by default, as nobody outside the project has reviewed it yet."
+    }
+  ]
+}
