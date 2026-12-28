@@ -1044,6 +1044,35 @@ def test_installed_share_target_experiment_with_either_storage(kind, storage, si
 
 
 @browsers()
+def test_file_dates_in_the_offer(kind, site, relay, tmp_path):
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (peer, sender):
+            page = peer.page
+            await page.get_by_label("Files", exact=True).evaluate(
+                """input => {
+                    const selection = new DataTransfer();
+                    for (const lastModified of [-2000, 0, 2000]) {
+                        selection.items.add(new File(["x"], String(lastModified), {lastModified}));
+                    }
+                    input.files = selection.files;
+                    input.dispatchEvent(new Event("change", {bubbles: true}));
+                }"""
+            )
+            link = links.write(rules.Link(await sender.id_of("a"), "push", [], [], None))
+            await page.get_by_label("Link of the receiver").fill(link)
+            await page.get_by_role("button", name="Send").click()
+            await sender.called()
+            await sender.play(meet()[1])
+            offered = await sender.hear("a")
+            await sender.play(say("decline", transfer_id=offered["transfer_id"], reason="user_declined"))
+            items = {i["path"]: i for i in offered["items"]}
+            assert "modified_ms" not in items["-2000"]
+            assert items["0"]["modified_ms"] == 0 and items["2000"]["modified_ms"] == 2000
+
+    asyncio.run(go())
+
+
+@browsers()
 def test_the_person_sends_a_file(kind, site, relay, tmp_path):
     async def go():
         async with opened(kind, site, relay, tmp_path) as (peer, sender):

@@ -6,7 +6,7 @@ use std::task::{Context, Poll, ready};
 
 use bytes::Bytes;
 use n0_future::Stream;
-use peerdrop::wire::{Item, ItemKind};
+use peerdrop::wire::{Item, ItemKind, MAX_INTEGER};
 use peerdrop::{Outgoing, Source, SourceReader};
 use send_wrapper::SendWrapper;
 use tokio::io::{AsyncRead, ReadBuf};
@@ -41,13 +41,15 @@ pub fn outgoing(chosen: JsValue) -> Result<Outgoing, JsError> {
         return Err(JsError::new("a file without a name"));
     }
     let mime = Some(file.mime()).filter(|mime| !mime.is_empty());
+    let modified = file.modified();
     let item = Item {
         id: blake3::hash(path.as_bytes()).to_hex()[..16].to_owned(),
         kind: ItemKind::File,
         path: Some(path),
         size: Some(file.size() as u64),
         mime,
-        modified_ms: Some(file.modified() as u64),
+        modified_ms: ((0.0..=MAX_INTEGER as f64).contains(&modified) && modified.fract() == 0.0)
+            .then_some(modified as u64),
         ..Item::default()
     };
     let file = Arc::new(SendWrapper::new(file));
