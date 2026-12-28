@@ -3,7 +3,8 @@
 from hashlib import sha256
 from importlib import import_module
 from pathlib import Path
-from subprocess import PIPE
+import platform
+from subprocess import PIPE, run
 import sys
 from types import SimpleNamespace
 
@@ -76,3 +77,26 @@ def test_cancel_before_an_upload_cannot_be_evidence_of_a_checksum_rejection(stud
     with pytest.raises(AssertionError):
         ls.Receiver.do_POST(request)
     assert not server.complete
+
+
+def test_offered_collection_passes_the_reader_of_the_other_direction(study):
+    sendme = study("sendme")
+    root, body = sendme.collection(sendme.TREE)
+    assert sendme.verify(body, root, sendme.TREE) == sendme.TREE
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or platform.machine() != "x86_64", reason="the handoff traces a Linux x86-64 program"
+)
+def test_ticket_reaches_a_program_without_being_on_its_command_line(study):
+    # echo prints what it was given. The handoff itself checks the command line that others see.
+    script = study("sendme").__file__
+    ticket = "blob" + "a" * 200
+    done = run(
+        [sys.executable, script, "--hand-over", "/bin/echo", "first"],
+        input=ticket,
+        capture_output=True,
+        text=True,
+        timeout=20,
+    )
+    assert (done.returncode, done.stdout) == (0, f"first {ticket}\n")

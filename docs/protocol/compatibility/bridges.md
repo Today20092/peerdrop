@@ -54,6 +54,7 @@ protocol and decision. Neither adapter ships with PeerDrop.
 | LocalSend → test adapter → PeerDrop | The adapter staged the actual HTTPS body. The receiving CLI confirmed `saved` and all 16,640 bytes matched. A separate recipient declined and wrote nothing despite the earlier HTTP 200. |
 | PeerDrop → test adapter → LocalSend | The adapter read the file saved by its local CLI and uploaded those bytes with SHA-256. All 16,640 bytes matched in LocalSend's destination. A separate decline there left the destination empty. The native receipt applies only to the adapter's inbox. |
 | sendme → test adapter → PeerDrop | The adapter selected three verified exports from two collections. Three fresh offers saved 768, 5 and 1,024 matching bytes respectively. This checks individual files. Folder layout and a collection-wide receipt are outside this trial. |
+| PeerDrop → test adapter → sendme | Added 2026-12-27. The adapter offered the 768 bytes it saved by its local CLI as a new collection. The unmodified `sendme receive` exported all of them. The native receipt applies only to the adapter's inbox. |
 
 For the [website progress table](../../../site/src/data/how-it-works.ts), “Lab adapter built”
 requires a verified file across both protocols. “Tested both ways” requires it in both
@@ -64,10 +65,23 @@ condition on its own. No release or real-network compatibility is implied.
 
 | Direction | Observed | Limit |
 | --- | --- | --- |
-| [Upload to LocalSend](../../../interop/studies/localsend.py) | Registered over TLS, waited for the verified interactive prompt, then chose once for each offer. Matched 16,640 bytes with SHA-256 present and absent. A conflict preserved the existing file and saved a distinct copy. A bad digest gave 422. Decline gave 403. Cancel after preparation gave 200. Those three left no file. | The lab scripted the prompt only for the fixture. No pairing or permission carries over to a second offer. |
-| Upload from LocalSend | Direct IP, register, prepare, upload. The CLI omitted SHA-256. The receiver compared all 16,640 bytes itself. The CLI stopped on simulated 401 and 429. On a simulated upload 422 it sent cancel for that session. | The lab supplied these three responses. It did not exercise a configured PIN, rate limiter or radio. |
+| [Upload to LocalSend](../../../interop/studies/localsend.py) | Registered over TLS, waited for the verified interactive prompt, then chose once for each offer. Matched 16,640 bytes with SHA-256 present and absent. A conflict preserved the existing file and saved a distinct copy. A bad digest gave 422. Decline gave 403. Cancel after preparation gave 200. A body cut off halfway published nothing. Those four left no file. Plain HTTP and TLS without a client certificate were refused. | The lab scripted the prompt only for the fixture. No pairing or permission carries over to a second offer. |
+| Upload from LocalSend | Direct IP, register, prepare, upload. The CLI omitted SHA-256. The receiver compared all 16,640 bytes itself. The CLI stopped on simulated 401 and 429. On a simulated upload 422 it sent cancel for that session. Interrupted after the bytes and before the reply, it sent no cancel. With nothing listening it exited with an error. It sent the file to a receiver whose announced fingerprint did not match its certificate. | The lab supplied the three statuses. It did not exercise a PIN, rate limiter or radio. |
 | [Fetch from sendme](../../../interop/studies/sendme.py) | A single file and a nested collection. Stopped a read then fetched again. Verified the root, metadata and every BLAKE3 digest before exclusive creation, compared the exports, refused an existing destination and rejected truncated, changed or trailing data. | The reader accepts exactly two known manifests, one whole chunk per blob, 4,096 response bytes at most. No range proofs or general extraction. |
-| Fetch by sendme | **Blocked.** Its [receive command](https://github.com/n0-computer/sendme/blob/265c1e3cb77606b35a707fc8de70cd59785ac41f/src/main.rs) accepts the ticket as a positional argument. | Require a file, pipe or in-process receiver before attempting this direction. A successful provider test says nothing about that export. |
+| [Fetch by sendme](../../../interop/studies/sendme.py) | A single file and a nested collection exported with matching bytes. A corrupt or truncated response, a cancel halfway and an unavailable provider exported nothing. A taken name stayed as it was, but the files before it were exported. | The provider answers the two requests this release makes, for blobs of one chunk. It is no general blobs provider. |
+
+#### LocalSend trust, PIN and limits
+
+The receiver serves HTTPS only and requires a client certificate. With `send --to`, the sender
+knows an address and no identity. It takes the fingerprint from the certificate that answers and
+ignores the one in the reply, so the first contact is
+[trust on first use](https://github.com/localsend/localsend/blob/e81861cbb444a423a86262b2731c917ba7ed2eaf/packages/core/src/http/client/server_cert_verifier.rs).
+Neither side has PeerDrop's mutual authentication by way of this. An adapter that uploads must
+compare the certificate with a fingerprint its user chose.
+
+The release's command line receiver has
+[no PIN setting](https://github.com/localsend/localsend/blob/e81861cbb444a423a86262b2731c917ba7ed2eaf/cli/src/app/mod.rs),
+so a real PIN check and the 429 after wrong PINs remain untested. They need the desktop or phone app.
 
 The fixture uses fresh certificates, pins the other leaf and requires TLS 1.3. On the CLI
 side [initial discovery](https://github.com/localsend/localsend/blob/e81861cbb444a423a86262b2731c917ba7ed2eaf/packages/core/src/http/client/server_cert_verifier.rs#L58-L63)
@@ -79,7 +93,20 @@ authorizes the same party in PeerDrop. HTTP, browser modes, v3 and subnet probin
 The release's [multicast interface filter](https://github.com/localsend/localsend/blob/e81861cbb444a423a86262b2731c917ba7ed2eaf/packages/core/src/util/interface.rs#L89-L104)
 excludes loopback. Direct registration here cannot prove automatic discovery on a LAN.
 
-The sendme fixture reads the [BlobTicket](https://github.com/n0-computer/iroh-blobs/blob/v0.103.1/src/ticket.rs)
+`sendme receive` takes a ticket as an argument only, and other processes can read an argument. The
+lab starts the unmodified release with a placeholder. Before its first instruction, it writes the
+ticket from a pipe into the new stack and points the argument there. The command line that the
+kernel shows keeps the placeholder, and the fixture checks that. This needs Linux on x86-64 and
+the right to trace a child. It is a lab method. A shipped adapter needs sendme to read a ticket
+from a file or standard input.
+
+The policy before this handoff is a loopback-only provider address, no relay and
+`--relay disabled`. The adapter cannot switch off the release's own lookup and publishing
+services, so it cannot promise a local route on a normal network. Only the lab's network
+namespace does. A failed or cancelled receive leaves its `.sendme-recv-*` store, which the adapter
+removes.
+
+The sendme reader reads the [BlobTicket](https://github.com/n0-computer/iroh-blobs/blob/v0.103.1/src/ticket.rs)
 through a pipe and permits only the fixed loopback addresses, no relay and HashSeq.
 It uses the [blobs ALPN and GetRequest::all](https://github.com/n0-computer/iroh-blobs/blob/v0.103.1/src/protocol.rs)
 and checks the [collection metadata](https://github.com/n0-computer/iroh-blobs/blob/v0.103.1/src/format/collection.rs)
@@ -105,6 +132,10 @@ sh interop/studies/isolated.sh bridge sendme /path/to/sendme /path/to/peerdrop
 uv run --frozen --project interop/python pytest -q interop/python/tests/test_study_lab.py -W error
 ```
 
+On Ubuntu under WSL 2 set the sysctl given in [local programs](local-programs.md#run-again-on-the-current-contract).
+The 2026-12-27 runs used Ubuntu 26.04 on kernel 6.18.58.1 under WSL 2, the three pinned archives
+and PeerDrop's `main` at `64df092c` for the test code.
+
 The SHA-256 values below identify generated payloads. The byte checks are local observations.
 
 | Bytes | SHA-256 |
@@ -113,6 +144,20 @@ The SHA-256 values below identify generated payloads. The byte checks are local 
 | 768 | `f3a25aa93aa2fbba28d79260535bbd6a5eb0fc1c24a8b0f04e12b484c1dfe363` |
 | 5 | `a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e` |
 | 1,024 | `785b0751fc2c53dc14a4ce3d800e69ef9ce1009eb327ccf458afe09c242c26c9` |
+
+### Windows
+
+The pinned releases were not run on Windows, natively or through the
+[sample host](../../bindings/local-adapters.md). The host passes handles but limits no network, and
+from source neither program can be kept on loopback:
+
+- LocalSend binds its server to
+  [every interface](https://github.com/localsend/localsend/blob/e81861cbb444a423a86262b2731c917ba7ed2eaf/packages/core/src/http/server/mod.rs)
+  and announces itself by multicast.
+- sendme 0.37.3 starts iroh 1.7.0 with the `N0` preset, which publishes to and resolves from a
+  public service, also with `--relay disabled`.
+
+A run there needs firewall rules set by an administrator, or a disposable machine.
 
 Keep public adapters deferred. The lab enforces isolation outside the apps. It cannot certify
 a route policy on a normal network. A live adapter still needs preflight for lookups and relays,

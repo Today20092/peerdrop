@@ -11,13 +11,15 @@ if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
 
 from contextlib import contextmanager, closing
 from hashlib import sha256
-from http.client import HTTPSConnection
+from http.client import BadStatusLine, HTTPConnection, HTTPSConnection
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import secrets
 import select
+import signal
+import ssl
 from subprocess import DEVNULL
 import termios
 import time
@@ -31,6 +33,7 @@ FILE = "sample.bin"
 PAYLOAD = bytes(range(256)) * 65
 DIGEST = sha256(PAYLOAD).hexdigest()
 CAP = 65536
+INTERRUPT = 0  # not a status: the fixture interrupts the sender where it would answer
 
 
 def info(cert):
@@ -100,6 +103,39 @@ def post(ctx, route, data, status, *, query=None, consent=None):
         return json.loads(body) if status == 200 and body else None
 
 
+def refused(cert, app):
+    """What the receiver turns away: plain HTTP, and TLS from a client with no certificate."""
+    folder = Path.cwd() / "refused"
+    folder.mkdir()
+    anonymous = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    anonymous.load_verify_locations(cadata=cert)
+    with receiver(folder):
+        for case, connection in (
+            ("plain-http", HTTPConnection(HOST, PORT, timeout=6)),
+            ("no-certificate", HTTPSConnection(HOST, PORT, context=anonymous, timeout=6)),
+        ):
+            with closing(connection):
+                try:
+                    connection.request("POST", PREFIX + "register", json.dumps(app).encode())
+                    connection.getresponse()
+                except TimeoutError:
+                    raise
+                # The TLS 1.3 alert for a missing certificate can arrive as a reset instead.
+                except (OSError, BadStatusLine):
+                    pass
+                else:
+                    raise AssertionError(f"{case} accepted")
+            print("upload-to-app", case, "refused", flush=True)
+
+
+def cut(ctx, query):
+    """Stop halfway through the body, as a cancelled sender would."""
+    with closing(HTTPSConnection(HOST, PORT, context=ctx, timeout=6)) as conn:
+        conn.putrequest("POST", PREFIX + "upload?" + urlencode(query))
+        conn.putheader("Content-Length", str(len(PAYLOAD)))
+        conn.endheaders(PAYLOAD[: len(PAYLOAD) // 2])
+
+
 def upload(ctx, own, app, case, data=PAYLOAD):
     assert data == PAYLOAD
     folder = Path.cwd() / case
@@ -127,7 +163,11 @@ def upload(ctx, own, app, case, data=PAYLOAD):
                 post(ctx, "cancel", b"", 200, query=query)
             else:
                 query.update(fileId="a", token=reply["files"]["a"])
-                post(ctx, "upload", data, 422 if case == "mismatch" else 200, query=query)
+                if case == "cut":
+                    cut(ctx, query)
+                    time.sleep(1)  # long enough for the receiver to have published it
+                else:
+                    post(ctx, "upload", data, 422 if case == "mismatch" else 200, query=query)
         if case == "mismatch":
             # A failed checksum may be retried. End that session explicitly.
             post(ctx, "cancel", b"", 200, query={"sessionId": reply["sessionId"]})
@@ -149,6 +189,7 @@ class FixtureServer(HTTPServer):
     app: dict
     own: dict
     result: int
+    sender: int
     checksum: str
     session: dict | None = None
     received: bytes | None = None
@@ -216,6 +257,11 @@ class Receiver(BaseHTTPRequestHandler):
             assert s.session and parse_qs(url.query) == {k: [v] for k, v in s.session.items()}
             assert body == PAYLOAD
             s.expected = "cancel"
+            if s.result == INTERRUPT:
+                s.complete = True
+                os.kill(s.sender, signal.SIGINT)  # the bytes arrived, and the answer has not
+                self.close_connection = True
+                return
             s.complete = s.result == 200
             if s.complete:
                 s.received = body
@@ -228,30 +274,48 @@ class Receiver(BaseHTTPRequestHandler):
             self.reply(404)
 
 
-def from_app(ctx, own, app, result):
+def sender():
+    """The app sends the file to the fixture's address."""
     Path(FILE).write_bytes(PAYLOAD)
+    return child(
+        "--alias",
+        "Fixture",
+        "--port",
+        "53318",
+        "send",
+        "--to",
+        HOST,
+        FILE,
+        stdout=DEVNULL,
+        stderr=DEVNULL,
+        stdin=DEVNULL,
+    )
+
+
+def unavailable():
+    with sender() as p:
+        assert p.wait(timeout=20) > 0
+    print("upload-from-app unavailable refused", flush=True)
+
+
+def from_app(ctx, own, app, result):
     with FixtureServer((HOST, PORT), Receiver) as server:
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         server.timeout = 0.2
         server.app, server.own, server.result = app, own, result
-        with child(
-            "--alias",
-            "Fixture",
-            "--port",
-            "53318",
-            "send",
-            "--to",
-            HOST,
-            FILE,
-            stdout=DEVNULL,
-            stderr=DEVNULL,
-            stdin=DEVNULL,
-        ) as p:
+        with sender() as p:
+            server.sender = p.pid
             until = time.monotonic() + 12
             while time.monotonic() < until and p.poll() is None and not server.complete:
                 server.handle_request()
             assert server.complete
             status = p.wait(timeout=5)
+            if result == INTERRUPT:
+                assert status == -signal.SIGINT
+                for _ in range(5):
+                    server.handle_request()  # a cancel here would fail the fixture
+                print("upload-from-app interrupted no-cancel-sent", flush=True)
+                return
             assert status == 0 if result == 200 else status > 0
             assert server.received == (PAYLOAD if result == 200 else None)
             print(
@@ -268,7 +332,13 @@ if __name__ == "__main__":
     check_lab("localsend")
     _, remote = certificate(Path(".config/localsend-cli"), "ec")
     key, local = certificate(Path("fixture"), "ec")
-    for name in ("match", "absent", "mismatch", "declined", "cancel", "conflict"):
+    refused(remote, info(local))
+    for name in ("match", "absent", "mismatch", "declined", "cancel", "cut", "conflict"):
         upload(context(False, key, remote), info(local), info(remote), name)
-    for status in (200, 401, 429, 422):
+    for status in (200, 401, 429, 422, INTERRUPT):
         from_app(context(True, key, remote), info(local), info(remote), status)
+    # `send --to` knows the address only. It takes the identity from whatever certificate answers.
+    _, other = certificate(Path("other"), "ec")
+    print("upload-from-app next: the announced fingerprint is not the certificate's", flush=True)
+    from_app(context(True, key, remote), info(other), info(remote), 200)
+    unavailable()

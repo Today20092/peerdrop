@@ -49,6 +49,7 @@
         "sha256": "bf0abcf4e4317498ed14eb304bac948ccea0446a2bb8cd725012ad80fa5268fb",
         "binary_sha256": "86d4d1cca26fd06c6e9adfb8cfb5e0d127d6dd48e845b464ec7b8c469e14f04a",
         "observed": [
+          "fetch-by-app",
           "fetch-from-app"
         ]
       }
