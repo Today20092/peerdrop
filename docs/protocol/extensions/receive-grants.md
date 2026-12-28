@@ -1,7 +1,8 @@
 # Who may leave a file without another prompt?
 
-**Design for [#181](https://github.com/Today20092/peerdrop/issues/181) · awaiting a maintainer decision.**
-No permission, protocol or command change is approved here. Line numbers below are from
+**Design for [#181](https://github.com/Today20092/peerdrop/issues/181) · direction accepted by the maintainer on
+2026-12-27. Nothing is built.** This approves no protocol or command change, and no new way in
+before [what must be ready](#what-must-be-ready-first). Line numbers below are from
 revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
 
 ## The goal
@@ -9,17 +10,18 @@ revision [64df092](https://github.com/Today20092/peerdrop/tree/64df092c).
 Let chosen people, such as a relative's or a friend's phone, always drop files here. The
 receiver picks each one, can say "until I turn it off", and can stop it at any time.
 
-## Where the decisions stand
+## What is decided
 
-| Question | State |
+| Question | Decision |
 | --- | --- |
-| A standing grant for chosen people | Wanted by the owner |
+| A standing grant for chosen people | Yes |
+| How long | An end date, or until the receiver turns it off |
 | When to build it | After version 2.0, and after [what must be ready](#what-must-be-ready-first) |
 | `token create` | Stays as it is |
 | A LAN PIN | No |
-| Must it work away from home? | **Open for the owner.** Proposal: yes, as an explicit choice per grant. The local network stays the default ([routes](#routes-local-network-or-from-anywhere)) |
+| Where from | Both. The local network is the default. **From anywhere** is a choice for each allowed device ([routes](#routes-local-network-or-from-anywhere)) |
 
-The proposed grant is a record on the receiver, for one paired `peer_id` and one folder. It has
+The grant is a record on the receiver, for one paired `peer_id` and one folder. It has
 no secret and is not on the wire, because the transport already proves who sends.
 
 ## What exists today
@@ -270,14 +272,12 @@ record.
 
 ## Open questions
 
-1. **For the owner:** must a grant work away from home? Proposal: yes, by the explicit choice
-   above.
-2. Are the starting limits and the 90 days right?
-3. Should an unattended token stop new writes at expiry, as a grant would, or keep §8.4?
-4. Should a new token without `--uses` or `--max-total-bytes` warn?
-5. Should the command record the token in `list --served`? Today it records no token
+1. Are the starting limits and the 90 days right? Review them before building.
+2. Should an unattended token stop new writes at expiry, as a grant would, or keep §8.4?
+3. Should a new token without `--uses` or `--max-total-bytes` warn?
+4. Should the command record the token in `list --served`? Today it records no token
    ([serve.rs:193](../../../crates/peerdrop-cli/src/serve.rs#L193)).
-6. How can a host show that an approval came from a person?
+5. How can a host show that an approval came from a person?
 
 ## Evidence and gate
 
@@ -316,7 +316,7 @@ the same cases with one use remaining, then separately with a budget of five byt
 2. **Pairing has passed its outside review** ([#169](https://github.com/Today20092/peerdrop/issues/169)).
    A grant stands on pairing, which stays off by default until then
    ([§11](../peerdrop-v2.md#11-extensions-outside-v20)).
-3. **The grant has its own decision and outside review**, under
+3. **The grant has its own outside review**, and the result is recorded under
    [the extension rules](../../extensions.md). It is a new way to get access, and the pairing
    review does not cover it.
 4. **The gaps above are closed for grants:** one check when revoking and accepting meet, stop
