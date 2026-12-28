@@ -130,7 +130,7 @@ export const extensions: Capability[] = [
     code: "x-short-code, x-pake-pair",
     state: "off",
     summary:
-      "Meet by a short code such as 417-abandon-zebra-useful, then pair for later. Built in Rust and Python on SPAKE2 (RFC 9382). Off until someone outside the project reviews the cryptography.",
+      "Meet by a short code such as 417-abandon-zebra-useful, then pair for later. Built in Rust and Python on SPAKE2 (RFC 9382). Off until a last review by several AI models from different companies. No person outside the project has reviewed the cryptography.",
     spec: "112-meeting-by-code-x-short-code-and-x-pake-pair",
   },
   {

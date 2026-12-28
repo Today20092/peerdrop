@@ -35,7 +35,7 @@ The `offer` control message listing the items (`file`, `dir`, `text`) in a trans
 _Avoid_: upload request, push manifest (use `offer` for the message and manifest/paged manifest for its item list)
 
 **Slot**:
-A public integer (`1`–`999`, no leading zeros) paired with three secret words in the experimental spoken-code rendezvous (`x-short-code` / `x-pake-pair`), advertised in mDNS TXT (`slot=<n>`) so nearby peers locate the code without a central server. Off by default pending outside cryptography review. See [peerdrop-v2.md §11.2](docs/protocol/peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair).
+A public integer (`1`–`999`, no leading zeros) paired with three secret words in the experimental spoken-code rendezvous (`x-short-code` / `x-pake-pair`), advertised in mDNS TXT (`slot=<n>`) so nearby peers locate the code without a central server. Off by default pending a last review by several AI models (#169). See [peerdrop-v2.md §11.2](docs/protocol/peerdrop-v2.md#112-meeting-by-code-x-short-code-and-x-pake-pair).
 _Avoid_: room number, channel
 
 **Control vs Data Stream**:

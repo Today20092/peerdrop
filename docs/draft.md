@@ -10,7 +10,7 @@ Design **PeerDrop v2** (`/peerdrop/2`, `peerdrop://v2/...`) as a clean, lean, op
 
 - **One tiny mandatory baseline** (one verified file, accept/decline/cancel, whole-file BLAKE3 check, truthful per-item outcomes) so any third-party app can implement it quickly.
 - **Seven core negotiated capabilities** (`multi_transfer`, `pause`, `bao_ranges`, `paged_manifest`, `token`, `fetch`, `delivery`) specified in one authoritative wire document ([peerdrop-v2.md](protocol/peerdrop-v2.md)).
-- **Security extensions that stay off until an outside review** (one shared SPAKE2/RFC 9382 construction for short codes and pairing) and a **post-v2.0 experimental track** (WebRTC, routerless mobile discovery, previews, exec/symlinks, compression, batching, content reuse) that never blocks the v2.0 release.
+- **Security extensions that stay off until a last review by several AI models** (one shared SPAKE2/RFC 9382 construction for short codes and pairing) and a **post-v2.0 experimental track** (WebRTC, routerless mobile discovery, previews, exec/symlinks, compression, batching, content reuse) that never blocks the v2.0 release.
 
 Normative wire fields, byte layouts, and numeric ceilings live **only** in [peerdrop-v2.md](protocol/peerdrop-v2.md). Schedule and dependencies live in [roadmap.md](roadmap.md).
 

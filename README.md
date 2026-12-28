@@ -93,7 +93,7 @@ Version 2 is a draft. The command, the Rust library and the Python peer speak it
 Before you rely on it:
 
 - **No person outside the project has reviewed the security.** [What was reviewed](SECURITY.md#what-nobody-outside-the-project-has-reviewed).
-- **Spoken codes and pairing are off by default** until an outside cryptographer has reviewed them. Use a link.
+- **Spoken codes and pairing are off by default** until a last review by several AI models from different companies. Use a link.
 - **iPhone and iPad are not supported.** Nobody has tried them. Android has no app of ours, and two Android phones with each other are not tested.
 
 [What version 2.0 supports](docs/support.md) lists every system and browser with its proof.

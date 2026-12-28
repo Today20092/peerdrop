@@ -35,7 +35,7 @@ The [web page](../interop/web/README.md) always needs a relay.
 ## Not part of 2.0
 
 - **Experiments.** Every `x-` capability, `lan-tcp`, `lan-quic` and `rtc` are off unless somebody turns them on. A test in the Rust library and one in the Python peer check that no `hello` lists one by default. [Where each one is](extensions.md#where-the-experiments-are-now).
-- **Spoken codes and pairing.** Off by default until a cryptographer outside the project has reviewed them.
+- **Spoken codes and pairing.** Off by default until a last review by several AI models from different companies. No person outside the project has reviewed their cryptography.
 
 ## Not tested
 

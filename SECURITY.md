@@ -37,7 +37,7 @@ The [December 2026 internal review](docs/audits/2026-12-18-transfer-paths.md)
 lists the controls checked during transfer optimization, the fixes and the
 limits of the testing.
 
-Spoken codes and pairing use cryptography that we built from [RFC 9382](https://www.rfc-editor.org/rfc/rfc9382). They are off by default for that reason, and stay off until a cryptographer outside the project clears them. `--experimental-code` turns them on. Use a link for anything that matters.
+Spoken codes and pairing use cryptography that we built from [RFC 9382](https://www.rfc-editor.org/rfc/rfc9382). No person outside the project has reviewed it, so they are off by default. They stay off until a last review by several AI models from different companies, each on its own ([#169](https://github.com/Today20092/peerdrop/issues/169)). Version 2.0 does not wait for that review. `--experimental-code` turns them on. Use a link for anything that matters.
 
 The access tokens and the writing of received files have tests, and have had no outside review either. The transport's encryption comes from [iroh](https://www.iroh.computer), which is a project of its own.
 

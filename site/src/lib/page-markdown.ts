@@ -442,7 +442,7 @@ ${guarantees.map((g) => `- **${g.title}.** ${g.body}`).join("\n")}
 
 ## Not reviewed from outside
 
-- Spoken codes and pairing (SPAKE2, RFC 9382): off by default until an outside review.
+- Spoken codes and pairing (SPAKE2, RFC 9382): off by default until a last review by several AI models from different companies. No person outside the project has reviewed them.
 - Access tokens, and writing received files: tested and audited inside the project only.
 - The volunteer relay list: signing and merging tested, off by default.
 - Local-only during network changes: not verified on Linux and macOS.
