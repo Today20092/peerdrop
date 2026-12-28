@@ -53,6 +53,14 @@ impl Machine {
         (code, reply)
     }
 
+    fn direct_attempts(&self) -> u64 {
+        let connections = &self.run(&["doctor", "--local"]).1["connections"];
+        ["loopback", "private", "shared", "public"]
+            .iter()
+            .map(|way| connections[*way].as_u64().unwrap())
+            .sum()
+    }
+
     fn serve(&self, args: &[&str]) -> Serve {
         self.serve_on(&[&["--local"], args].concat())
     }
@@ -552,8 +560,10 @@ fn an_item_the_receiver_never_noted_is_not_called_arrived() {
     assert_eq!(reply["items"]["not_arrived"][0]["status"], "unknown");
     // A retry would make a second copy, so a person decides first.
     assert_eq!(reply["recovery"], "confirm_copy");
+    let before = b.direct_attempts();
     let (code, reply) = b.run(&["retry", "x"]);
     assert_eq!((code, &reply["reason"]), (4, &"unconfirmed".into()));
+    assert_eq!(b.direct_attempts(), before + 1);
     assert_eq!(reply["next"][0], "peerdrop retry x --accept-copy");
     assert_eq!(reply["recovery"], "confirm_copy");
     assert_eq!(reply["id"], "x");
@@ -1237,28 +1247,18 @@ fn version_2_sends_with_a_token_and_without_one() {
         std::fs::write(&record, text.replace("\"arrived\"", "null")).unwrap();
         std::fs::write(b.path("home/say/sent-job"), "").unwrap();
     };
-    let direct = || {
-        let connections = &b.run(&["doctor", "--local"]).1["connections"];
-        ["loopback", "private", "shared", "public"]
-            .iter()
-            .map(|way| connections[*way].as_u64().unwrap())
-            .sum::<u64>()
-    };
     for word in ["check", "retry"] {
         forget();
-        let before = direct();
+        let before = b.direct_attempts();
         let (code, reply) = b.run(&[word, "job"]);
         assert_eq!((code, &reply["state"]), (0, &"arrived".into()), "{reply}");
-        if word == "retry" {
-            // The receipt settles this attempt before it sends an offer.
-            assert_eq!(direct(), before + 1);
-        }
+        assert_eq!(b.direct_attempts(), before + u64::from(word == "retry"));
     }
     // The same id again makes no second copy.
-    let before = direct();
+    let before = b.direct_attempts();
     assert_eq!(b.run(&asked).1["state"], "arrived");
     assert_eq!(b.run(&["retry", "job"]).0, 0);
-    assert_eq!(direct(), before);
+    assert_eq!(b.direct_attempts(), before);
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
 
     // A link of version 2 opens too, but not for a version 1 transfer.
@@ -1274,6 +1274,23 @@ fn version_2_sends_with_a_token_and_without_one() {
     let (code, reply) = ended(&sending.wait_with_output().unwrap());
     assert_eq!(code, 0, "{reply}");
     assert_eq!(b.run(&["check", "newer"]).1["state"], "arrived");
+
+    // Lose the receiver's records. A retry connects but stops before a new offer.
+    drop(serve);
+    let saved = names(&a.path("inbox"));
+    std::fs::rename(a.path("home/state"), a.path("old-state")).unwrap();
+    let _serve = a.serve(&[]);
+    forget();
+    let before = b.direct_attempts();
+    let (code, reply) = b.run(&["retry", "job"]);
+    assert_eq!(
+        (code, &reply["reason"]),
+        (4, &"unconfirmed".into()),
+        "{reply}"
+    );
+    assert_eq!(reply["recovery"], "confirm_copy");
+    assert_eq!(b.direct_attempts(), before + 1);
+    assert_eq!(names(&a.path("inbox")), saved);
 }
 
 #[test]
