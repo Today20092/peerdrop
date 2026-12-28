@@ -88,7 +88,9 @@ def audit(lines):
     seen = set()
     for line in lines:
         found["tokens"] += len(TOKEN.findall(line))
-        content = (json.loads(line).get("message") or {}).get("content") if line.strip() else None
+        # The `message` of a system line can be plain text.
+        message = json.loads(line).get("message") if line.strip() else None
+        content = message.get("content") if isinstance(message, dict) else None
         for block in content if isinstance(content, list) else []:
             if block.get("type") != "tool_use":
                 continue
