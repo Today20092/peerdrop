@@ -1134,7 +1134,7 @@ async fn run_send(
     }
     let peer = peer;
     let work = async |late: &AtomicBool| {
-        let stopped = || canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
+        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&Tried) -> Option<&Error> = |tried| match tried {
             Tried::Sent(report) if report.items.iter().any(|i| i.end == SendEnd::Skipped) => None,
             Tried::Sent(report) => report.error.as_ref(),
@@ -1149,7 +1149,7 @@ async fn run_send(
                 &mut doubt,
                 options,
                 (outboards.as_ref(), digests),
-                stopped,
+                || stopped().is_some(),
             )
             .await)
         })
@@ -1359,7 +1359,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
     let peer = peer;
     let mut odd = Odd::default();
     let work = async |late: &AtomicBool| {
-        let stopped = || canceller.token().is_cancelled() || late.load(Ordering::Relaxed);
+        let stopped = || stop_reason(&canceller, late);
         let broken: fn(&ReceiveReport) -> Option<&Error> = |report| match report.arrived() {
             true => None,
             false => report.error.as_ref(),
@@ -1455,13 +1455,20 @@ fn resumed(reply: Reply, kept: &AtomicU64) -> Reply {
     }
 }
 
+fn stop_reason(canceller: &Canceller, late: &AtomicBool) -> Option<Error> {
+    if late.load(Ordering::Relaxed) {
+        return Some(Error::Timeout);
+    }
+    canceller.token().is_cancelled().then_some(Error::Cancelled)
+}
+
 /// Runs `once` up to `most` times, while what broke may pass. `broken` says
 /// what broke in an attempt that did not fail as a whole.
 async fn tries<T>(
     home: &Home,
     most: u32,
     peer: &Peer,
-    stopped: impl Fn() -> bool,
+    stopped: impl Fn() -> Option<Error>,
     broken: fn(&T) -> Option<&Error>,
     mut once: impl AsyncFnMut() -> Result<std::result::Result<T, Error>>,
 ) -> Result<std::result::Result<T, Error>> {
@@ -1475,11 +1482,17 @@ async fn tries<T>(
         };
         peer.finish_attempt(home, broken);
         let begun = attempt > 1 || tried.is_ok();
-        if stopped() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
+        if stopped().is_some() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
             return Ok(tried);
         }
         pause(&mut attempt, broken, &peer.trace).await;
-        peer.follow().await;
+        // The deadline or a cancellation can arrive while we wait or change networks.
+        if stopped().is_none() {
+            peer.follow().await;
+        }
+        if let Some(reason) = stopped() {
+            return Ok(Err(reason));
+        }
     }
 }
 
@@ -2001,4 +2014,61 @@ impl Record {
             Recovery::Check
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_deadline_during_backoff_does_not_count_another_attempt() {
+    use crate::trace::{Fact, connections};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(Some(dir.path().to_owned())).unwrap();
+    let mut link = Link::new(crate::peer_id(&[1; 32]), Mode::Push);
+    link.addrs.push("127.0.0.1:1".parse().unwrap());
+    let network = Network {
+        local: true,
+        ..Network::default()
+    };
+    let record = Record::new(
+        Kind::Send,
+        None,
+        &link,
+        network,
+        Protocol::V2,
+        home::new_key(),
+    );
+    let peer = Peer::start(&record).await.unwrap();
+    let canceller = Canceller::default();
+    let work = async |late: &AtomicBool| {
+        tries(
+            &home,
+            3,
+            &peer,
+            || stop_reason(&canceller, late),
+            |_: &()| None,
+            async || Ok(Err(Error::Timeout)),
+        )
+        .await
+    };
+    // Simulate an immediate dial failure. The deadline falls in the two-second wait.
+    let stops = (&Mutex::new(None), &canceller);
+    let (_, late) = bounded(
+        &home,
+        &record.id,
+        stops,
+        Duration::from_secs(1),
+        &peer,
+        &work,
+    )
+    .await
+    .unwrap();
+    assert!(late);
+    assert_eq!(connections(dir.path()).unwrap()["timeout"], Fact::Number(1));
+
+    let on_time = AtomicBool::new(false);
+    let (result, ()) = tokio::join!(work(&on_time), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        canceller.cancel();
+    });
+    assert!(matches!(result.unwrap(), Err(Error::Cancelled)));
+    assert_eq!(connections(dir.path()).unwrap()["timeout"], Fact::Number(2));
 }
