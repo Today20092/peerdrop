@@ -1,20 +1,58 @@
-# Should a service help two devices meet?
+# Meeting by voice without a required operator
 
-**Proposal for [#187](https://github.com/Today20092/peerdrop/issues/187). Nothing here is built
-or approved. Defer a public service.** A small private service, which each owner selects, is the
-only thing proposed for an experiment. This page defines no server API, schema or code format
-yet. [Existing code and pairing experiments](../pairing-review-index.md) stay off until an
-outside review ([#169](https://github.com/Today20092/peerdrop/issues/169)).
+**Direction agreed for [#187](https://github.com/Today20092/peerdrop/issues/187), 2026-12-27.**
+Anyone can contribute infrastructure. No single operator should be indispensable.
+After v2, investigate a volunteer-run distributed hash table (DHT) for two strangers
+on different networks who can share only a spoken code. A group may choose a
+[self-hosted directory](#optional-private-directory) instead.
 
-## What the owner has to decide
+This decision covers the design direction only. There is no new service, wire format,
+default address or permission. [Codes and pairing](../pairing-review-index.md) stay
+off by default pending [independent review](https://github.com/Today20092/peerdrop/issues/169).
 
-| # | Question | Recommended | Why |
-| --- | --- | --- | --- |
-| 1 | Try a meeting service at all? | Yes, as a private, self-hosted experiment. No public service and no default address. | Nobody then runs a service for strangers, or has to handle their abuse. |
-| 2 | Must a client prove that it belongs to the group? | Yes, with one access token for each group. | Without it, anyone who reaches the service can [read every address in it](#who-can-ask-the-service). |
-| 3 | Who picks the slot? | The service, at random, in the same step that stores the address. | Two devices cannot get the same slot. |
-| 4 | What survives a service restart? | Nothing. It gives out no slot for the first 10 minutes. | No disk, no saved addresses and no clock to trust. |
-| 5 | Can the operator see the device's long-lived peer ID? | Yes in the private experiment, and say so. Decide again before any public service. | A new key for each meeting would change how `serve` and pairing work. |
+## How volunteers help
+
+| Role | What it does | Who decides |
+| --- | --- | --- |
+| Discovery | Returns a short-lived contact hint for a public meeting number. | A volunteer opts in to directory work. Each device chooses the directory before lookup. |
+| Relay | Forwards encrypted traffic if the selected route allows it. | A volunteer can offer this, discovery or both. Each role needs separate consent and limits. |
+| Authentication | Checks that both devices know the words using the existing password-authenticated key exchange (PAKE). | Only the endpoints perform the check. The receiver still decides whether to accept the file. |
+
+Neither a directory answer nor a relay's signature grants access. A host offering
+both roles can correlate addresses, timing and traffic volume. Never send the words,
+a value that lets observers check them, a permission token or file details to the directory.
+
+### A meeting when one host leaves
+
+1. Both users explicitly choose the same public directory network and namespace.
+   Each device joins through independently replaceable starting contacts. They can
+   start with different lists. The [volunteer relay list](../peerdrop-v2.md#118-volunteer-relays-x-relay-list)
+   is a model for distributing operator entries. An existing entry gives no permission
+   to run discovery. Keep individual meetings out of that list.
+2. The listener chooses a public locator. The DHT routes it to a small set of hosts
+   that keep the same temporary hint. For a trial, compare three independent hosts
+   A, B and C. Count operators separately from addresses. This number is a test input.
+3. A leaves. The sender looks up the locator through the same network and finds the
+   hint through B or C. Identical copies count once. Conflicting live hints stop the
+   operation. Never try each candidate with the words. A single reply cannot prove
+   global uniqueness.
+4. The endpoints check the code and ask for consent. Preserve the original expiry,
+   single use and durable attempt counts across replicas, routes and restarts.
+   If no valid answer survives, report the failure. A link or local meeting remains
+   a separate choice.
+
+The current 1–999 slot range has no global allocator here. Compare it with a longer
+public number in a short time window. Measure overlap, clock disagreement and
+time to speak and find it. Keep the three words secret. The [research note](../../research-dht-rendezvous-2026-12-27.md)
+compares examples and explains why today's DHT lookup for a known device ID
+cannot do this job by itself.
+
+Before any public trial, specify the network and record format, how to avoid
+publishing a long-lived ID, and limits on record size, copies, lifetime, requests,
+storage and bandwidth per operator. Measure the cost to a home host. A public
+record may be copied beyond its lifetime. Endpoints must reject expired answers
+even if a volunteer retains them. Never assume that private group access controls
+or the private capacity estimates below apply on a public network.
 
 ## What happens today
 
@@ -32,20 +70,12 @@ Checked in the code at revision `64df092c`. Line numbers move.
 | `serve` uses the device's stored key, so its peer ID stays the same between runs. | [serve.rs:222](../../../crates/peerdrop-cli/src/serve.rs#L222), [home.rs:258-259](../../../crates/peerdrop-cli/src/home.rs#L258-L259) |
 | `local_only` allows no lookup. `private_only` allows private lookup only. | [route.rs:121-139](../../../crates/peerdrop/src/v2/route.rs#L121-L139), [§5.1](../peerdrop-v2.md#51-the-four-policies) |
 
-## Agree on one place before any lookup
+## Policy for both options
 
-Both users would separately select the same preconfigured service and namespace (a group
-name), such as their organization's file transfer group. One entry holds the `https` address of
-the service, the group name and the group's access token. An administrator hands it over, or each
-owner adds it and confirms it. It works like the `--relay` and `--lookup` lists of
-`private_only` today ([network.rs:67-77](../../../crates/peerdrop-cli/src/network.rs#L67-L77)):
-a service on the owner's own list is private, and every other one is public.
-
-The listening device shows the code and, apart from it, the name of the entry. The sender selects
-the entry of that name from its own list. There is no directory lookup, hostname made from a
-code, automatic enrollment, relay-list import, redirect or search of other entries. The code
-itself keeps its format and says nothing about the service, so nobody can send a client to a
-service of their choice with a code.
+Show the chosen directory and namespace separately from the code. A spoken code
+cannot select an operator, supply a hostname or authorize any network contact.
+Check policy before even asking for starting contacts. The volunteer directory
+is public for this experiment, including when a device allows DHT lookup for known IDs.
 Recheck [route policy](../peerdrop-v2.md#5-route-policy) on each device **before DNS,
 registration or lookup**, again before dialing, at negotiation and on every path change.
 The stricter combination wins. Treat a service as public unless that device's owner listed
@@ -85,7 +115,16 @@ all 16 ordered pairs of current policies. For each pair they check three choices
 These are candidate permissions. The test counts calls on a fake mailbox. A real
 client still has to enforce the actual route before any bytes move.
 
-## What goes to the service
+## Optional private directory
+
+A group can choose a self-hosted service and reserve short numbers centrally
+within that group. Both users separately confirm an entry with the same HTTPS
+address, group name and group access token. The service sees the listener's
+long-lived ID. Its outage affects the group. Never switch to or from this option
+automatically. The following transcript, limits and risk estimates apply only
+to this private alternative. They remain proposals.
+
+### What goes to the service
 
 The listening device registers one **contact hint**. The sender registers nothing.
 
@@ -118,7 +157,7 @@ address, and they can then use up the three guesses of each code. They also use 
 requests that the service admits in those 10 minutes. The access token stops this for outsiders.
 It does not stop a member of the group, or the operator.
 
-## Synthetic transcript
+### Synthetic transcript
 
 The short name and meeting place serve different purposes in the
 [Magic Wormhole mailbox design](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/main/server-protocol.md#concepts).
@@ -145,7 +184,7 @@ request a fresh meeting from the users. A lookup cannot extend an expiry. If a c
 namespace mismatch or expired deadline before contact, it stops locally. Expiry learned from
 the selected service stops the attempt just as firmly.
 
-## Proposed limits
+### Proposed limits
 
 Use these limits for planning. No service capacity or public defaults have been established.
 
@@ -174,7 +213,7 @@ one use even if the file transfer fails, expiry checks and refusal when state ca
 stored. Neither a service restart nor another namespace resets those decisions. Pairing
 still prompts. A [receive grant](receive-grants.md) would be a separate decision.
 
-## What the operator sees
+### What the operator sees
 
 Assume that the operator reads everything that reaches the service, and keeps it.
 
@@ -198,7 +237,7 @@ trace takes no hint, address, group name, service address or token: the
 fixed words. A promise about logs cannot be checked from outside. The private service is for
 people who trust its operator with the table above.
 
-## Guessing risk
+### Guessing risk
 
 Three words from 2,048 give `2048^3 = 2^33 = 8,589,934,592` codes. The slot is public and adds
 nothing. Each exchange tests one code. This depends on the unreviewed cryptography of §11.2.
@@ -228,7 +267,7 @@ A bad service can also refuse, delay or give a wrong hint. A wrong hint cannot p
 without a right guess, and the exchange binds both peer IDs, so passing messages on between the
 two devices fails.
 
-## Compared with the Magic Wormhole mailbox server
+### Compared with the Magic Wormhole mailbox server
 
 Read at [protocols `566ee9e`](https://github.com/magic-wormhole/magic-wormhole-protocols/tree/566ee9e9a20f251256cf8b343ec3bbcb599efecd)
 and [server `b0c1b82`](https://github.com/magic-wormhole/magic-wormhole-mailbox-server/tree/b0c1b822909416f0b8876f760ed7efb1ad952c9e).
@@ -245,7 +284,28 @@ and [server `b0c1b82`](https://github.com/magic-wormhole/magic-wormhole-mailbox-
 | Addresses | [Any server involved learns both IP addresses](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/security.md#ip-address-leakage-and-anonymity). | The same, plus the peer ID and address hints. |
 | Guessing | 16 bits by default and [one guess: 1 in 65,536](https://github.com/magic-wormhole/magic-wormhole-protocols/blob/566ee9e9a20f251256cf8b343ec3bbcb599efecd/security.md#code-interception-attacks). | 33 bits and three guesses: 1 in 2.86 billion, about 43,700 times less likely. |
 
-## The experiment, only after approval
+## Required test with PeerDrop's servers offline
+
+**Pending.** A local simulation cannot pass this test. Run it after design review
+and implementation. Use generated files and disposable homes on separate networks.
+
+1. Start with two fresh installs, no cached contacts, pairing, shared link or private
+   service. Give each a different set of independent volunteer starting contacts.
+   Keep all project-operated services and default provider lookup and relays offline
+   from before first launch. Record attempted contacts as well as successful ones.
+2. Use only a spoken code between the people. Remove one directory operator after
+   registration and before lookup. Require a successful match, endpoint authentication,
+   receiver approval and verified delivery. Repeat Rust to Python and Python to Rust
+   with fresh state. Also remove one starting-contact provider before first launch.
+3. Fail the test on any dependency on a particular operator, attempted default fallback,
+   or disclosure of secret words or file metadata to the directory. Record the revision,
+   operator roles, aggregate contact counts, discovery and connection times, actual
+   path and delivery result. Keep personal identifiers and secrets out of evidence.
+4. As a negative control, remove all reachable directory copies. Require a bounded
+   failure with no offer or fallback. Test relay loss separately. A surviving hint
+   alone cannot restore a transfer path.
+
+## Other checks before promotion
 
 Not built. It needs, in one change: a section of the specification, a schema, generated
 fixtures that a service and a client must accept or refuse, a service, and two clients, one in
@@ -271,10 +331,10 @@ codes does not approve this service.
 
 | Criterion | State |
 | --- | --- |
-| Same service and namespace, 999 slots, simultaneous allocations, collisions, expiry, capacity, restarts, private discovery | Covered on paper. No capacity is measured |
-| Hints apart from payload and authorization, what operators see, no words or file metadata, bounds on storage, requests, retention and abuse | Covered on paper. A member or a bad operator can still stop meetings |
+| Volunteer discovery first, optional self-hosting | Direction agreed. Public locator, record privacy, resource limits, operator diversity and failure handling need trials |
+| Private namespace, slot reservations, operator visibility and limits | Proposed for groups only. No measured capacity |
 | Policy before lookup, refusals, one use, expiry and attempt counts | Covered by the design, the offline table and the endpoint tests. No real service or client |
-| Experiment, schema, fixtures, Rust and Python across networks, outside review | **Open.** Waits for the owner's decision |
+| Experiment, schema, fixtures, fresh installs without project services, outside review | **Open.** No deployment or protocol change approved |
 
 ## What was actually tested
 
@@ -297,10 +357,10 @@ This tests a possible single-host primitive without sleeping, issuing codes or
 selecting a production database. It does not measure throughput, random
 selection, network failures, clock recovery or a crash during a write.
 
-The second command runs existing endpoint tests with generated inputs. On 2026-12-27, at
-revision `64df092c`, the first gave 37 passed and the second 3 passed. Neither runs a real
-service. The offline reservation test shows one way to reserve a slot with a database. The
-proposal above keeps slots in memory instead, so it needs no database.
+The second command runs existing endpoint tests with generated inputs. On 2026-12-27
+the first gave 39 passes, including a public outage and a collision with a private
+alternative available. The second gave 3 passes. Neither runs a real service.
+The reservation test uses a database. The private alternative keeps slots in memory.
 
 [Relay hosting](https://github.com/Today20092/peerdrop/issues/106) and
 [relay policy](https://github.com/Today20092/peerdrop/issues/108) confer no approval for a
