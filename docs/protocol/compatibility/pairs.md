@@ -78,9 +78,15 @@ a minute on a Windows PC. No job is scheduled.
 
 ## Other peers
 
-Two more peers have their own runs, so that the six jobs and their comparisons keep their
-meaning. Each prints its own report, which `--compare` does not take. Each report lists
+Two more peers have their own reports. Compare two runs of the same kind with
+`--compare BASE CANDIDATE`. The runner checks the roles, builds, storage, network,
+contract and both directions. It rejects a mixed pair of reports. Each report lists
 what it leaves out under `outside_focus`. `--only JOB` makes a partial run.
+
+For the browser, two unchanged route refusals give `unsupported` and exit 0. That
+confirms the route policy held. It gives no evidence of a successful transfer.
+A missing direction, an unexpected delivery or a refusal without an empty inbox
+gives `alert` and exits 1. Only the six-job report counts toward the Python matrix.
 
 | Cell | Observed on Windows, 28 December 2026 (UTC) |
 | --- | --- |

@@ -230,6 +230,43 @@ def test_comparison_needs_matching_scope_and_both_full_reports(result):
         assert matrix.compare(result, broken)["verdict"] == "alert"
 
 
+@pytest.mark.parametrize(("scope", "expected"), [("browser", "unsupported"), ("clean-room", "pass")])
+def test_compare_other_peers_checks_both_directions_and_keeps_refusals_separate(scope, expected, result):
+    path = matrix.HERE.parents[1] / f"docs/protocol/compatibility/pairs/2026-12-28-{scope}-windows.json"
+    base = json.loads(path.read_text())
+    base["contract_blake3"] = matrix.kit.contract()
+    candidate = deepcopy(base)
+    candidate["cells"].reverse()
+    compared = matrix.compare(base, candidate)
+    assert compared["verdict"] == expected
+    assert [row["id"] for row in compared["cells"]] == list(matrix.SCOPES[scope])
+    assert all(row["candidate"] == expected and f"--{scope}" in row["rerun"] for row in compared["cells"])
+    assert not matrix.passed(base, matrix.kit.contract())
+    for other in (result, base | {"scope": []}, base | {"network": "loopback"}, base | {"outside_focus": {}}):
+        assert not matrix.compare(base, other)["comparable"]
+        assert not matrix.compare(other, base)["comparable"]
+    first, second = base["cells"]
+    for change in (
+        {"status": "skipped"},
+        {"sender": "private-example"},
+        {"refused_route" if scope == "browser" else "saved_receipt": 1},
+        {"inbox_empty" if scope == "browser" else "bytes_match": False},
+        {"extra": "private-example"},
+    ):
+        broken = base | {"cells": [first | change, second]}
+        alert = matrix.compare(base, broken)
+        assert alert["verdict"] == "alert" and alert["cells"][0]["needs_explanation"]
+        assert "private-example" not in json.dumps(alert)
+    for change in (
+        {"cells": [first]},
+        {"cells": [first, first, second]},
+        {"verdict": "partial"},
+        {"builds": base["builds"] | {"web" if scope == "browser" else "clean-room": {"blake3": "broken"}}},
+    ):
+        assert matrix.compare(base, base | change)["verdict"] == "alert"
+        assert matrix.compare(base | change, base)["verdict"] == "alert"
+
+
 def test_one_bad_adapter_result_fails_only_that_job(result, monkeypatch):
     async def adapter(program, job):
         cell = next(c for c in result["cells"] if c["id"] == job)
