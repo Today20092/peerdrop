@@ -1356,7 +1356,7 @@ mod tests {
             .unwrap();
         let mut entries = Vec::new();
         for n in 0..10u8 {
-            let at = if n == 0 { closed } else { silent_at };
+            let at = if n < 3 { closed } else { silent_at };
             let name = format!("bad{n}.test");
             world.hosts.insert(name.clone(), at);
             let key = SecretKey::from_bytes(&[n + 1; 32]);
@@ -1377,6 +1377,8 @@ mod tests {
         let notes = json!({ "fetched": now() }).to_string();
         std::fs::write(dir.path().join("notes.json"), notes).unwrap();
         let store = store(dir.path(), &world, &[]);
+        // Three closed names in the same range must not displace a favourite.
+        store.measured(&relay.running.url, 2 << 20, Duration::from_secs(1), now());
         let begun = std::time::Instant::now();
         let chosen = store.candidates(now()).await;
         let took = begun.elapsed();
@@ -1384,12 +1386,15 @@ mod tests {
         assert_eq!(accepted.load(Ordering::Relaxed), 2);
         let bound = crate::volunteer::PROBE + Duration::from_millis(500);
         assert!(took <= bound, "{took:?}");
-        // Nothing of the list answers at all: the same bound, and no relay.
+        // If nobody answers, even the previous favourite should keep its score.
+        let scores = || std::fs::read(dir.path().join("notes.json")).unwrap();
+        let before = scores();
         relay.running.stop().await;
         let begun = std::time::Instant::now();
         assert!(store.candidates(now()).await.is_empty());
         assert!(begun.elapsed() <= bound, "{:?}", begun.elapsed());
         assert_eq!(accepted.load(Ordering::Relaxed), 4);
+        assert_eq!(scores(), before);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -373,29 +373,64 @@ impl Store {
             .filter_map(|entry| entry.read(now).ok())
             .collect();
         let mut random = chance();
-        let mut probing = tokio::task::JoinSet::new();
-        let ranges = Arc::new(Mutex::new(BTreeMap::new()));
-        let deadline = tokio::time::Instant::now() + PROBE;
-        for body in order(bodies, &notes, now, &mut random) {
+        let mut resolving = tokio::task::JoinSet::new();
+        let begun = tokio::time::Instant::now();
+        let deadline = begun + PROBE;
+        let ordered = order(bodies, &notes, now, &mut random);
+        for (priority, body) in ordered.into_iter().enumerate() {
             let world = self.world.clone();
-            let ranges = Arc::clone(&ranges);
+            resolving.spawn(async move {
+                let start = Instant::now();
+                let found =
+                    tokio::time::timeout_at(begun + PROBE / 3, world.resolve_probe(&body.url))
+                        .await
+                        .unwrap_or(Err("timeout"));
+                (priority, body, found, start.elapsed())
+            });
+        }
+        // A quick DNS answer must not take a favourite's place in its range.
+        let mut resolved = Vec::new();
+        while let Some(answer) = resolving.join_next().await {
+            if let Ok(answer) = answer {
+                resolved.push(answer);
+            }
+        }
+        resolved.sort_unstable_by_key(|answer| answer.0);
+        let mut probing = tokio::task::JoinSet::new();
+        let mut ranges = BTreeMap::new();
+        let mut results = Vec::new();
+        for (_, body, found, lookup) in resolved {
+            let probe = match found {
+                Ok(probe) if reserve(&mut ranges, probe.ip()) => probe,
+                Ok(_) => continue,
+                Err(reason) => {
+                    results.push((body, Err(reason)));
+                    continue;
+                }
+            };
+            let world = self.world.clone();
             probing.spawn(async move {
                 let start = Instant::now();
-                let take = |ip| reserve(&mut crate::transfer::lock(&ranges), ip);
-                let check = world.reach_at(&body.url, Some(&body.key), now, take);
+                let check = world.check_probe(probe, Some(&body.key), now);
                 let result = tokio::time::timeout_at(deadline, check)
                     .await
                     .unwrap_or(Err("timeout"))
-                    .map(|_| start.elapsed());
+                    .map(|_| lookup + start.elapsed());
                 (body, result)
             });
         }
-        let mut reached = Vec::new();
         while let Some(answer) = probing.join_next().await {
-            if let Ok((body, result)) = answer
-                && let Some(elapsed) = notes.probed(&body.url, result, now)
-            {
-                reached.push((body, elapsed));
+            if let Ok(answer) = answer {
+                results.push(answer);
+            }
+        }
+        let mut reached = Vec::new();
+        // A local outage can make every relay look bad.
+        if results.iter().any(|(_, result)| result.is_ok()) {
+            for (body, result) in results {
+                if let Some(elapsed) = notes.probed(&body.url, result, now) {
+                    reached.push((body, elapsed));
+                }
             }
         }
         let chosen = shortlist(rank(reached, &mut random), &notes, now, random);
@@ -437,7 +472,7 @@ struct Chosen {
 struct Carrying {
     url: String,
     first: Option<(Instant, u64)>,
-    last: (Instant, u64),
+    done: u64,
 }
 
 impl Carrying {
@@ -449,17 +484,17 @@ impl Carrying {
         };
         // A retry resets the counter. On a mid-transfer path change only
         // progress after the first report is attributable to this relay.
-        if done == 0 || done < self.last.1 || self.first.is_none() {
+        if done == 0 || done < self.done || self.first.is_none() {
             self.first = Some((at, done));
         }
-        self.last = (at, done);
+        self.done = done;
     }
 
-    fn sample(&self) -> Option<(u64, Duration)> {
+    fn sample(&self, end: Instant) -> Option<(u64, Duration)> {
         let (start, from) = self.first?;
-        let (end, to) = self.last;
+        // A sender can queue the last byte long before the peer gets it.
         Some((
-            to.saturating_sub(from),
+            self.done.saturating_sub(from),
             end.saturating_duration_since(start),
         ))
     }
@@ -512,7 +547,7 @@ pub fn saw(event: &Event) {
             *carrying = Some(Carrying {
                 url: ours.clone(),
                 first: None,
-                last: (Instant::now(), 0),
+                done: 0,
             });
         }
         note(chosen, before);
@@ -531,7 +566,7 @@ pub fn ended() {
 
 fn note(chosen: &Chosen, carried: Option<Carrying>) {
     if let Some(carried) = carried
-        && let Some((bytes, elapsed)) = carried.sample()
+        && let Some((bytes, elapsed)) = carried.sample(Instant::now())
     {
         let now = crate::home::now_ms() / 1000;
         chosen.store.measured(&carried.url, bytes, elapsed, now);
@@ -771,24 +806,30 @@ mod tests {
     }
 
     #[test]
-    fn rates_exclude_waits_and_do_not_carry_across_attempts_or_paths() {
+    fn rates_include_delivery_after_writes_and_reset_on_retries_or_path_changes() {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
         let mut relay = Carrying {
             url: body("a").url,
             first: None,
-            last: (start, 0),
+            done: 0,
         };
         let progress = |done| Event::Progress { done, total: None };
         relay.observe(&progress(3 * SLOW_BYTES), at(10));
         relay.observe(&progress(4 * SLOW_BYTES), at(12));
-        assert_eq!(relay.sample(), Some((SLOW_BYTES, Duration::from_secs(2))));
+        assert_eq!(
+            relay.sample(at(12)),
+            Some((SLOW_BYTES, Duration::from_secs(2)))
+        );
         relay.observe(&Event::Accepted, at(40));
         relay.observe(&progress(SLOW_BYTES), at(41));
         relay.observe(&Event::AllSent, at(80));
-        assert_eq!(relay.sample(), Some((SLOW_BYTES, Duration::from_secs(1))));
+        assert_eq!(
+            relay.sample(at(90)),
+            Some((SLOW_BYTES, Duration::from_secs(50)))
+        );
         relay.observe(&progress(1), at(100));
-        assert_eq!(relay.sample(), Some((0, Duration::ZERO)));
+        assert_eq!(relay.sample(at(100)), Some((0, Duration::ZERO)));
     }
 
     #[test]

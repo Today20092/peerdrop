@@ -24,9 +24,11 @@ So the peer gives at most 8, and probes at most 12 to find them. 8 is well insid
 
 With `--experimental-volunteer-relays` in `auto`, up to 4 recent successes without a probe penalty get first chance at the 12 probes. The command times each complete reach check, including DNS, TLS, the signed entry and `/ping`. It groups successful checks into 50 ms buckets (under 50 ms, 50 to under 100 ms, and so on), shuffles within each bucket and takes the quickest buckets first among equally reliable relays.
 
-At most two probes can connect to one IPv4 /24 or IPv6 /48. After each name resolves, the client counts the address before it opens the connection. A failed attempt uses its slot. Only relays that answer qualify. A failed check or timeout adds 8 penalty points, capped at 255. Each full hour since the last check halves the penalty, as does each successful check, rounding down. A local refusal such as the network cap and a mismatched entry key carry no penalty. The command has no event that attributes a failed transfer to a relay.
+At most two probes can connect to one IPv4 /24 or IPv6 /48. The client allows up to one second of the three for parallel DNS lookups. It reserves addresses in the original order, so a quick lookup cannot displace a past success. A failed connection uses its slot. Only relays that answer qualify.
 
-The command keeps owner-only notes for up to 512 relay URLs, with no peer or file identifiers. It measures file progress on a chosen volunteer from acceptance to the last progress report. After a path change it starts at the first report on the new path. Samples below 1 MiB are ignored. Compression, rate limits and either device can affect this speed.
+If no relay answers, the device may be offline, so the scores stay unchanged. Otherwise a failed check or timeout adds 8 penalty points, capped at 255. Each full hour since the last check halves the penalty, as does each successful check, rounding down. A local refusal such as the network cap and an entry with an invalid signature, lifetime, address or key carry no penalty. The command has no event that attributes a failed transfer to a relay.
+
+The command keeps owner-only notes for up to 512 relay URLs, with no peer or file identifiers. It times a chosen volunteer from acceptance until the command finishes or the path changes. A sender can queue its last byte well before delivery. After a path change it starts at the first report on the new path. Samples below 1 MiB are ignored. Compression, rate limits, closing the connection and either device can affect this speed.
 
 - Below 128 KiB/s, the relay stays off the shortlist for a day while any unmarked relay answers. A later qualifying sample at or above the threshold clears this restriction.
 - Otherwise, the command uses a Peak EWMA of bytes per second. A lower rate takes effect at once. A higher rate moves the estimate halfway to the new sample. After a day without a sample, the rate is unknown.
@@ -42,7 +44,7 @@ A transfer that needs the relay in those seconds does not go on by itself. It en
 
 ## A list that is mostly dead or hostile
 
-The test `a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time` uses one working relay and one closed port on IPv4 loopback. Nine names in a different range point to a silent listener on IPv6 loopback. Exactly two connections reach that listener per round. The probes share a 3 second budget. The test allows 3.5 seconds to choose the working relay, then the same time to return an empty list after it stops.
+The test `a_list_that_is_mostly_dead_or_hostile_costs_a_bounded_time` uses one past success and three names for a closed port on IPv4 loopback. Seven names in a different range point to a silent listener on IPv6 loopback. Exactly two connections reach that listener per round. The probes share a 3 second budget. The test allows 3.5 seconds to choose the working relay, then the same time to return an empty list without changing scores after it stops.
 
 Fetching the list has its own bound of 4 seconds, at most once an hour. So the worst start costs 7.5 seconds more than a start without volunteer relays, and a start with a fresh list 3.5 seconds at most.
 
