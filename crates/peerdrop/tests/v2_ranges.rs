@@ -20,8 +20,8 @@ use peerdrop::v2::tree::{Builder, Part, Walk};
 use peerdrop::v2::{self, Outboards};
 use peerdrop::wire::FailReason;
 use peerdrop::{
-    Canceller, Event, Events, FolderOptions, Node, Outgoing, PartReader, SendEnd, SendOptions,
-    SendReport, Source, SourceReader, Stored,
+    ActivePath, Canceller, Event, Events, FolderOptions, Node, NodeOptions, Outgoing, PartReader,
+    SendEnd, SendOptions, SendReport, Source, SourceReader, Stored,
 };
 
 const MIB: usize = 1 << 20;
@@ -198,8 +198,24 @@ fn proof(file: &Memory, range: (u64, u64)) -> usize {
 /// Two groups apart from each other, after both peers came back.
 #[tokio::test]
 async fn two_holes_cost_two_groups_and_their_proofs() {
+    repair_two_holes(NodeOptions::default(), None).await;
+}
+
+#[cfg(feature = "lan-tcp")]
+#[tokio::test(flavor = "multi_thread")]
+async fn two_holes_cost_the_same_on_tcp_fallback() {
+    let options = NodeOptions {
+        lan_tcp: true,
+        ..NodeOptions::default()
+    };
+    // Only the retry can use TCP. Its only UDP address never answers.
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    repair_two_holes(options, Some(silent.local_addr().unwrap())).await;
+}
+
+async fn repair_two_holes(options: NodeOptions, silent: Option<std::net::SocketAddr>) {
     let file = Memory::new(noise(6 * MIB + 100));
-    let mut receiver = Receiver::start(true).await;
+    let mut receiver = Receiver::as_peer(options.clone(), true, FolderOptions::default()).await;
     cut(&mut receiver, node(key()).await, &file, 4 * MIB).await;
     let path = part(&receiver);
     let mut bytes = std::fs::read(&path).unwrap();
@@ -211,10 +227,27 @@ async fn two_holes_cost_two_groups_and_their_proofs() {
     std::fs::write(&path, bytes).unwrap();
     let receiver = receiver.restart().await;
 
-    let link = receiver.link(Mode::Push, None).await;
-    let report = give(&node(key()).await, &link, vec![ranged(&file)]).await;
-    assert!(report.arrived(), "{report:?}");
+    let mut link = receiver.link(Mode::Push, None).await;
+    if let Some(addr) = silent {
+        assert!(!link.lan_tcp.is_empty());
+        link.addrs = vec![addr];
+    }
+    let sender = Node::start(NodeOptions {
+        key: key(),
+        ..options
+    })
+    .await
+    .unwrap();
+    let report = give(&sender, &link, vec![ranged(&file)]).await;
+    if silent.is_some() {
+        assert!(
+            matches!(report.path, Some(ActivePath::Direct(addr)) if link.lan_tcp.contains(&addr))
+        );
+    }
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].end, SendEnd::Saved);
     assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
+    assert!(partials(&receiver.host.inbox).is_empty());
     let mut sent = holes.to_vec();
     sent.extend(there..=6 * MIB as u64 / GROUP);
     assert_eq!(file.read(), sent);
