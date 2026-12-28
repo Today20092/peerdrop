@@ -77,7 +77,7 @@ Fill out the **Handoff for finishing agent** section of the PR template with the
 - **Version 1 is frozen:** Programs speaking `/peerdrop/1` must keep working. See [docs/protocol/peerdrop-v1.md](docs/protocol/peerdrop-v1.md) and [docs/versioning.md](docs/versioning.md).
 - **`#[non_exhaustive]` match arms:** Public growing types in `peerdrop` are `#[non_exhaustive]`. Matches in the CLI and browser crates end in `_`, so the compiler will not warn when you add a variant. Update them yourself in `crates/peerdrop-cli/src/{reply,trace,transfer,doctor}.rs` and `crates/peerdrop-web/src/{host,lib}.rs`.
 - **CLI JSON contract stability:** Command names, option names, JSON field names and types, `reason` codes, and exit codes are a public interface (`peerdrop describe` prints the contract). See [docs/versioning.md](docs/versioning.md#the-command-and-its-json).
-- **Experiments stay opt-in:** New protocol extensions start with `x-` and stay off by default until promoted under [docs/extensions.md](docs/extensions.md). Spoken codes and pairing (`--experimental-code`) stay off by default until an outside cryptography review clears them.
+- **Experiments stay opt-in:** New protocol extensions start with `x-` and stay off by default until promoted under [docs/extensions.md](docs/extensions.md). Spoken codes and pairing (`--experimental-code`) stay off by default until their last [security review](docs/extensions.md#promote-it).
 
 ## Privacy and security rules
 
@@ -85,6 +85,14 @@ Fill out the **Handoff for finishing agent** section of the PR template with the
 - **Use generated data and temp homes.** Tests and benchmarks use generated files, local loopback peers, and temporary `PEERDROP_HOME` directories.
 - **Share only allowlisted diagnostics.** For runtime bug reports, attach `peerdrop doctor` output and `--trace-out trace.jsonl` (allowlist defined in `crates/peerdrop-cli/src/trace.rs`). Read [docs/report-a-bug.md](docs/report-a-bug.md) before posting. When sharing `kit.py` output, scrub local paths from `adapter`, `next_command`, and `peer_log`.
 - **Report vulnerabilities privately.** Never post security flaws in public issues or PRs. Follow [SECURITY.md](SECURITY.md).
+
+## Review the security
+
+Anybody may review the security of PeerDrop. You need no permission and no invitation. The project cannot pay a reviewer, so AI models review each experiment that adds cryptography or a new way to get access, before it turns on by default ([the rule](docs/extensions.md#promote-it)). A review by a person is worth more, and is welcome at any time.
+
+- **Where to start:** [what nobody outside the project has reviewed](SECURITY.md#what-nobody-outside-the-project-has-reviewed), the [evidence for spoken codes and pairing](docs/protocol/pairing-review-index.md) and the [reviews by AI models](docs/audits/2026-12-27-ai-security-reviews.md).
+- **You found a flaw:** report it in private, as [SECURITY.md](SECURITY.md#report-a-vulnerability) says.
+- **You found none, or the flaw is fixed:** open an issue or a pull request that names the commit you read, what you checked and what you left out. We add it to [`docs/audits/`](docs/audits/).
 
 ## Pull request titles
 
