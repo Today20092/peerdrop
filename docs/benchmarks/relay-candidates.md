@@ -42,10 +42,10 @@ and return between samples would go unseen.
 
 Giving iroh eight relays took a median 223 ms and 15,237 bytes. With
 twenty it took 248 ms and 34,952 bytes. Keep eight as the limit for now.
-The command's earlier reach checks of up to twelve candidates are separate.
-These figures measure iroh after selection. The machine and network
-configuration differed from the first trial, so the two sets of times
-cannot establish a speedup.
+The test gives iroh every relay in the row directly. It skips the command's
+selection and reach checks. In normal use the command probes at most twelve
+and gives iroh at most eight. The machine and network configuration differed
+from the first trial, so the two sets of times cannot establish a speedup.
 
 ## How the command picks those 8
 
