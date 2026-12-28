@@ -373,33 +373,22 @@ impl Store {
             .filter_map(|entry| entry.read(now).ok())
             .collect();
         let mut random = chance();
-        let mut resolving = tokio::task::JoinSet::new();
         let begun = tokio::time::Instant::now();
         let deadline = begun + PROBE;
         let ordered = order(bodies, &notes, now, &mut random);
-        for (priority, body) in ordered.into_iter().enumerate() {
-            let world = self.world.clone();
-            resolving.spawn(async move {
-                let start = Instant::now();
-                let found =
-                    tokio::time::timeout_at(begun + PROBE / 3, world.resolve_probe(&body.url))
-                        .await
-                        .unwrap_or(Err("timeout"));
-                (priority, body, found, start.elapsed())
-            });
-        }
-        // A quick DNS answer must not take a favourite's place in its range.
-        let mut resolved = Vec::new();
-        while let Some(answer) = resolving.join_next().await {
-            if let Ok(answer) = answer {
-                resolved.push(answer);
-            }
-        }
-        resolved.sort_unstable_by_key(|answer| answer.0);
+        let resolving = ordered.into_iter().map(|body| async move {
+            let start = Instant::now();
+            let found =
+                tokio::time::timeout_at(begun + PROBE / 3, self.world.resolve_probe(&body.url))
+                    .await
+                    .unwrap_or(Err("busy"));
+            (body, found, start.elapsed())
+        });
         let mut probing = tokio::task::JoinSet::new();
         let mut ranges = BTreeMap::new();
         let mut results = Vec::new();
-        for (_, body, found, lookup) in resolved {
+        // join_all keeps the shortlist order even if DNS answers in reverse.
+        for (body, found, lookup) in n0_future::join_all(resolving).await {
             let probe = match found {
                 Ok(probe) if reserve(&mut ranges, probe.ip()) => probe,
                 Ok(_) => continue,
@@ -535,41 +524,46 @@ pub(crate) fn same(ours: &str, theirs: &str) -> bool {
 
 /// Follows a transfer's events, to measure the relay that carries it.
 pub fn saw(event: &Event) {
-    let Some(chosen) = CHOSEN.get() else {
-        return;
-    };
-    let mut carrying = crate::transfer::lock(&chosen.carrying);
-    if let Event::Path(path) = event {
-        let before = carrying.take();
-        if let ActivePath::Relay(url) = path
-            && let Some(ours) = chosen.urls.iter().find(|ours| same(ours, url))
-        {
-            *carrying = Some(Carrying {
-                url: ours.clone(),
-                first: None,
-                done: 0,
-            });
-        }
-        note(chosen, before);
-    } else if let Some(current) = carrying.as_mut() {
-        current.observe(event, Instant::now());
+    if let Some(chosen) = CHOSEN.get() {
+        chosen.saw(event, Instant::now());
     }
 }
 
-/// Call when the process ends, so that the last relay is measured too.
+/// End the attempt before waiting for another connection.
 pub fn ended() {
     if let Some(chosen) = CHOSEN.get() {
-        let last = crate::transfer::lock(&chosen.carrying).take();
-        note(chosen, last);
+        chosen.ended(Instant::now());
     }
 }
 
-fn note(chosen: &Chosen, carried: Option<Carrying>) {
-    if let Some(carried) = carried
-        && let Some((bytes, elapsed)) = carried.sample(Instant::now())
-    {
-        let now = crate::home::now_ms() / 1000;
-        chosen.store.measured(&carried.url, bytes, elapsed, now);
+impl Chosen {
+    fn saw(&self, event: &Event, at: Instant) {
+        let mut carrying = crate::transfer::lock(&self.carrying);
+        if let Event::Path(path) = event {
+            // Queued bytes may still travel on the new path.
+            *carrying = None;
+            if let ActivePath::Relay(url) = path
+                && let Some(ours) = self.urls.iter().find(|ours| same(ours, url))
+            {
+                *carrying = Some(Carrying {
+                    url: ours.clone(),
+                    first: None,
+                    done: 0,
+                });
+            }
+        } else if let Some(current) = carrying.as_mut() {
+            current.observe(event, at);
+        }
+    }
+
+    fn ended(&self, at: Instant) {
+        let last = crate::transfer::lock(&self.carrying).take();
+        if let Some(carried) = last
+            && let Some((bytes, elapsed)) = carried.sample(at)
+        {
+            let now = crate::home::now_ms() / 1000;
+            self.store.measured(&carried.url, bytes, elapsed, now);
+        }
     }
 }
 
@@ -803,6 +797,43 @@ mod tests {
         }
         assert_eq!(notes.marks[url].errors, u8::MAX);
         assert!(kept(&notes, u64::MAX));
+    }
+
+    #[test]
+    fn only_the_last_path_counts_and_retry_waits_do_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = body("a").url;
+        let chosen = Chosen {
+            store: store(&dir),
+            urls: vec![url.clone()],
+            carrying: Mutex::new(None),
+        };
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let transmit = |second| {
+            chosen.saw(&Event::Path(ActivePath::Relay(url.clone())), at(second));
+            chosen.saw(&Event::Accepted, at(second));
+            chosen.saw(
+                &Event::Progress {
+                    done: 2 * SLOW_BYTES,
+                    total: None,
+                },
+                at(second + 1),
+            );
+        };
+        let marks = || chosen.store.notes(crate::home::now_ms() / 1000).marks;
+        transmit(0);
+        let direct = ActivePath::Direct("127.0.0.1:1".parse().unwrap());
+        chosen.saw(&Event::Path(direct), at(2));
+        chosen.ended(at(3));
+        assert!(marks().is_empty());
+        transmit(5);
+        chosen.ended(at(7));
+        let first = marks();
+        assert_eq!(first[&url].rate, SLOW_BYTES);
+        chosen.saw(&Event::Path(ActivePath::Relay(url)), at(73));
+        chosen.ended(at(74));
+        assert_eq!(marks(), first);
     }
 
     #[test]

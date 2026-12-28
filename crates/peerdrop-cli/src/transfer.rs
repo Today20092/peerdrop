@@ -1451,6 +1451,7 @@ async fn tries<T>(
     let mut attempt = 1;
     loop {
         let tried = once().await?;
+        crate::volunteer::ended();
         let broken = match &tried {
             Ok(done) => broken(done),
             Err(error) => Some(error),
