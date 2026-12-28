@@ -105,7 +105,13 @@ fn declared(args: &[&str], reply: &Value) {
 
 fn ended(output: &std::process::Output) -> (i32, Value) {
     let out = String::from_utf8(output.stdout.clone()).unwrap();
-    assert_eq!(out.lines().count(), 1, "one line from {}", output.status);
+    assert_eq!(
+        out.lines().count(),
+        1,
+        "expected one line from {}, got {} bytes",
+        output.status,
+        out.len()
+    );
     let value: Value = serde_json::from_str(&out).unwrap();
     let code = output.status.code().unwrap();
     assert_eq!(value["v"], 1);
@@ -208,17 +214,23 @@ fn holds(folder: &Path, len: u64) -> bool {
 }
 
 /// Return the running transfer once the small file is saved and another is under way.
-fn wait_for_part(mut running: Child, small: &Path, partial: &Path, at_least: u64) -> Child {
+fn wait_for_part(b: &Machine, args: &[&str], small: &Path, partial: &Path, at_least: u64) -> Child {
+    let name = args[0];
+    let mut running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
     let begun = std::time::Instant::now();
     while !small.exists() || !holds(partial, at_least) {
         if let Some(status) = running.try_wait().unwrap() {
-            panic!("transfer ended before it could be stopped: {status}");
+            let (_, reply) = ended(&running.wait_with_output().unwrap());
+            panic!(
+                "{name} ended before it could be stopped: {status}, reason {}",
+                reply["reason"]
+            );
         }
         if begun.elapsed() >= SOON {
             let _ = running.kill();
             let _ = running.wait();
             panic!(
-                "transfer timed out: small saved {}, largest partial {} bytes, wanted {at_least}",
+                "{name} timed out: small saved {}, largest partial {} bytes, wanted {at_least}",
                 small.exists(),
                 biggest(partial)
             );
@@ -309,10 +321,7 @@ fn a_fetch_is_paused_stopped_in_part_and_goes_on_later() {
     let fetch = ["fetch", "--from", "peer.link", "--into", "got", "--local"];
     let partial = b.path("got/.peerdrop-partial");
     let small = b.path("got/album/small");
-    let start = |args: &[&str], at_least: u64| {
-        let running = b.command(args).stdout(Stdio::piped()).spawn().unwrap();
-        wait_for_part(running, &small, &partial, at_least)
-    };
+    let start = |args: &[&str], at_least: u64| wait_for_part(&b, args, &small, &partial, at_least);
     // Pause with the small file saved and a large one under way.
     let fetching = start(&[&fetch[..], &["--id", "album"]].concat(), 1 << 20);
     let (code, reply) = b.run(&["pause", "album"]);
@@ -964,9 +973,9 @@ fn endless(a: &Machine, b: &Machine, id: &str, protocol: &str) -> Child {
         "--id",
         id,
     ];
-    let sending = b.command(&send).stdout(Stdio::piped()).spawn().unwrap();
     wait_for_part(
-        sending,
+        b,
+        &send,
         &a.path("inbox/small"),
         &a.path("inbox/.peerdrop-partial"),
         1,
