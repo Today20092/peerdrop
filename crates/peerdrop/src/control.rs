@@ -364,7 +364,7 @@ pub enum ActivePath {
 
 impl ActivePath {
     /// `None` while `conn` has no path, or one of another kind.
-    fn of(conn: &Connection) -> Option<Self> {
+    pub(crate) fn of(conn: &Connection) -> Option<Self> {
         let paths = conn.paths();
         match &paths.iter().find(|path| path.selected)?.remote {
             TransportAddr::Ip(addr) => Some(Self::Direct(*addr)),

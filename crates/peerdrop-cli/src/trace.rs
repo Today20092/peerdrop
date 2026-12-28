@@ -140,11 +140,20 @@ type Counts = [u64; OUTCOMES.len()];
 
 #[derive(Default)]
 pub struct Attempt {
+    connected: bool,
     last: Option<&'static str>,
     moves: u64,
 }
 
 impl Attempt {
+    // A retry may settle a receipt or time out before it sends an offer.
+    pub fn connected(&mut self, path: Option<ActivePath>) {
+        self.connected = true;
+        if let Some(path) = path {
+            self.path(&path);
+        }
+    }
+
     pub fn path(&mut self, path: &ActivePath) {
         if matches!(self.last, Some("relay" | "volunteer_relay"))
             && matches!(path, ActivePath::Direct(_))
@@ -157,6 +166,7 @@ impl Attempt {
     pub fn record(self, home: &Path, error: Option<&Error>) -> io::Result<()> {
         let outcome = match (self.last, error) {
             (Some(way), _) => way,
+            (None, _) if self.connected => return Ok(()),
             (None, Some(Error::NoRoute(_))) => "no_route",
             (None, Some(Error::Timeout)) => "timeout",
             _ => return Ok(()),
@@ -471,6 +481,23 @@ mod tests {
     }
 
     #[test]
+    fn an_early_receipt_or_timeout_after_connecting_is_not_a_failed_dial() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        for error in [None, Some(&Error::Timeout)] {
+            let mut attempt = Attempt::default();
+            attempt.connected(Some(ActivePath::Direct("127.0.0.1:1".parse().unwrap())));
+            attempt.record(home, error).unwrap();
+        }
+        let mut unknown = Attempt::default();
+        unknown.connected(None);
+        unknown.record(home, Some(&Error::Timeout)).unwrap();
+        let counts = serde_json::to_value(connections(home).unwrap()).unwrap();
+        assert_eq!(counts["loopback"], 2);
+        assert_eq!(counts["timeout"], 0);
+    }
+
+    #[test]
     fn concurrent_attempts_count_only_the_last_path_and_keep_moves_separate() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
@@ -478,7 +505,7 @@ mod tests {
             for _ in 0..12 {
                 scope.spawn(|| {
                     let mut attempt = Attempt::default();
-                    attempt.path(&ActivePath::Relay("https://example.invalid".into()));
+                    attempt.connected(Some(ActivePath::Relay("https://example.invalid".into())));
                     attempt.path(&ActivePath::Direct("10.0.0.1:1".parse().unwrap()));
                     attempt.path(&ActivePath::Direct("127.0.0.1:1".parse().unwrap()));
                     attempt.record(home, Some(&Error::Timeout)).unwrap();

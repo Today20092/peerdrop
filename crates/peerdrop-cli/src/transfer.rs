@@ -1038,13 +1038,16 @@ impl Peer {
     async fn dial(&self) -> std::result::Result<Session, Error> {
         let mut session = self.node().connect(&self.dialled(), CONNECT).await?;
         session.greet(&profile("peerdrop")).await?;
+        if let Some(attempt) = lock(&self.attempt).as_mut() {
+            attempt.connected(session.active_path());
+        }
         Ok(session)
     }
 
     async fn dial_v2(&self) -> std::result::Result<v2::Session, Error> {
         let node = self.node();
         let us = (!self.network.no_labels).then(|| profile("peerdrop"));
-        match (&self.code, &self.paired) {
+        let session = match (&self.code, &self.paired) {
             (Some((code, state)), _) => {
                 let session = node
                     .connect_by_code(&self.link, CONNECT, state, code)
@@ -1062,7 +1065,11 @@ impl Peer {
                     .await
             }
             (None, None) => node.connect_v2(&self.dialled(), CONNECT, us.as_ref()).await,
+        }?;
+        if let Some(attempt) = lock(&self.attempt).as_mut() {
+            attempt.connected(session.active_path());
         }
+        Ok(session)
     }
 
     async fn close(&self) {
