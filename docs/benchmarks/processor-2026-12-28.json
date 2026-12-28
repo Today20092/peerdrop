@@ -133,6 +133,12 @@
       "other_runtime": 642
     }
   ],
+  "lan_sha256": {
+    "windows_sender": "682567b69d613f91c3ea74f1db53a4a699d3b7a885e4ec79692b80821eb1af4e",
+    "ubuntu_receiver": "ba264291cfef7d0452045e5fc2432222acb67b52be10cd661d4100c7831ca2a4",
+    "profile_transfer.py": "68bf67acdcbe4e6d300696e9f8a03cc63ef545c0033817e6bb40f35105569f6c",
+    "real_network.py": "9349b2324a8c2225856c4486380a31289718f794dda2a03578ad08ff38112cd2"
+  },
   "lan": [
     {
       "workload": "large",

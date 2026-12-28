@@ -172,6 +172,12 @@ for its CPU too and keep the same receipt and integrity checks.
 
 ## Reproduce
 
+The command below profiles two local processes. Separate one-off scripts
+produced the runtime breakdown and the LAN rows. The repository includes
+the measurements and method for both. The JSON records the SHA-256 of
+each LAN executable and both shared measurement scripts. The Ubuntu
+receiver's binary matched the one used in WSL, including its line tables.
+
 Build the command first with `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`
 in the environment and `cargo build --locked --release -p peerdrop-cli`.
 Keep the Windows PDB alongside the executable. Reserve more than 6 GiB of
