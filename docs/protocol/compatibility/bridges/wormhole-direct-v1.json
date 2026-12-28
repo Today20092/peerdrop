@@ -1,0 +1,140 @@
+{
+  "format": "peerdrop-wormhole-direct/1",
+  "observed": "2026-12-27",
+  "scope": "linux-loopback",
+  "python": "3.13.18",
+  "python_release": "0.25.0",
+  "rust_release": "0.8.1",
+  "rust_sha256": "e6e2df6f5a541692bc0e7a1b6eed3e8e54f6f6cc17fac18dd91ed20076cf60be",
+  "driver_sha256": "ed67acd12124ae99875a4b8a7a86ec5892140eaab6762fbf2a9147f541430490",
+  "observations": [
+    {
+      "to": "rust",
+      "told_direct": "nobody",
+      "direct_path": true,
+      "arrived": true,
+      "relay_contacted": true,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "rust",
+      "told_direct": "nobody",
+      "direct_path": false,
+      "arrived": true,
+      "relay_contacted": true,
+      "file_crossed_relay": true
+    },
+    {
+      "to": "rust",
+      "told_direct": "rust",
+      "direct_path": true,
+      "arrived": true,
+      "relay_contacted": false,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "rust",
+      "told_direct": "rust",
+      "direct_path": false,
+      "arrived": false,
+      "relay_contacted": true,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "rust",
+      "told_direct": "python",
+      "direct_path": true,
+      "arrived": true,
+      "relay_contacted": true,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "rust",
+      "told_direct": "python",
+      "direct_path": false,
+      "arrived": true,
+      "relay_contacted": true,
+      "file_crossed_relay": true
+    },
+    {
+      "to": "rust",
+      "told_direct": "both",
+      "direct_path": true,
+      "arrived": true,
+      "relay_contacted": false,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "rust",
+      "told_direct": "both",
+      "direct_path": false,
+      "arrived": false,
+      "relay_contacted": false,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "python",
+      "told_direct": "nobody",
+      "direct_path": true,
+      "arrived": true,
+      "relay_contacted": true,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "python",
+      "told_direct": "nobody",
+      "direct_path": false,
+      "arrived": true,
+      "relay_contacted": true,
+      "file_crossed_relay": true
+    },
+    {
+      "to": "python",
+      "told_direct": "rust",
+      "direct_path": true,
+      "arrived": true,
+      "relay_contacted": true,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "python",
+      "told_direct": "rust",
+      "direct_path": false,
+      "arrived": false,
+      "relay_contacted": true,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "python",
+      "told_direct": "python",
+      "direct_path": true,
+      "arrived": true,
+      "relay_contacted": true,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "python",
+      "told_direct": "python",
+      "direct_path": false,
+      "arrived": true,
+      "relay_contacted": true,
+      "file_crossed_relay": true
+    },
+    {
+      "to": "python",
+      "told_direct": "both",
+      "direct_path": true,
+      "arrived": true,
+      "relay_contacted": false,
+      "file_crossed_relay": false
+    },
+    {
+      "to": "python",
+      "told_direct": "both",
+      "direct_path": false,
+      "arrived": false,
+      "relay_contacted": false,
+      "file_crossed_relay": false
+    }
+  ]
+}
