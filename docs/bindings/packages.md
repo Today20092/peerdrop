@@ -77,8 +77,9 @@ python scripts/sdk_package.py --node target/debug/peerdrop --out ../peerdrop-wit
 The check uses the site's TypeScript compiler. It packs the compiled module, types
 and licenses, installs the tarball offline into a new project, compares the installed
 files and runs the [example](../../interop/node/swap.mjs) with both runtimes. Each
-saved result needs a separate check of the same ID. Tested on Windows x64
-with Node 26.15.1 and Bun 1.5.0. These are measured versions, not minimums.
+saved result needs a separate check of the same ID. Tests used Node 26.15.1
+on Windows x64, Node 26.13.1 on Linux x64 and Bun 1.5.0 on both systems.
+These versions record the trials. They do not set minimums.
 
 In your own app, install the tarball you built, for example `pnpm add ./peerdrop-local-0.2.0.tgz`.
 Supply absolute paths to a trusted executable, a private home, your file and an

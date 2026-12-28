@@ -117,6 +117,7 @@ def test_node_consumer_stops_before_opening_the_home_on_rollback(tmp_path, node_
     assert description["v"] == 1  # Both releases use the same envelope.
     home = tmp_path / "untouched"
     env = dict(os.environ, PEERDROP_HOME=str(home), PEERDROP_CLI=str(Path(earlier).resolve()))
+    # The old CLI can also fail on an absent file. Opening its home would give it away.
     for operation in ("send", "fetch"):
         result = subprocess.run(
             [runtime, "swap.mjs", operation, tmp_path / "absent", tmp_path / "file"],
@@ -127,3 +128,12 @@ def test_node_consumer_stops_before_opening_the_home_on_rollback(tmp_path, node_
         )
         assert result.returncode == 1 and result.stderr.startswith(b"failed job-")
         assert not home.exists()
+    check = node_package.parent / f"check-{runtime}.mjs"
+    check.write_text(
+        'import { transfer } from "peerdrop-local"\n'
+        "const { PEERDROP_CLI: executable, PEERDROP_HOME: home } = process.env\n"
+        'console.log(await transfer({ executable, home, id: "existing", op: "check" }))\n',
+        "utf-8",
+    )
+    assert subprocess.check_output([runtime, check], env=env, timeout=20).strip() == b"failed"
+    assert not home.exists()

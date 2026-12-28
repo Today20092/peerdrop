@@ -66,19 +66,6 @@ The two package revisions use the same executable with different manifests. Both
 require separate approvals and destination selections. A changed executable also
 invalidates approval. Fresh native transfers use the same editor after removal.
 
-## Run again on the current contract
-
-The [second record](trials/local-programs-v1-b339cd6.json) repeats every run above on
-27 December 2026 with commit `b339cd6` and contract `deb30b80f739`. Each case had the same
-outcome as before. The other CLI is the Linux package that CI built for commit `9377ccc`,
-so its source is known this time. The editor differs from the first record only because
-`--help` was added to it. The first record stays as it was, because other evidence refers to it.
-
-The runs used Ubuntu 26.04 under WSL 2. Its kernel adds an unused `tunl0` device to each
-new network namespace, and the harness then stops with `RuntimeError`, as it accepts only
-loopback. Set `sysctl net.core.fb_tunnels_only_for_init_net=1` as root for the run, then
-set it back to `0`.
-
 ## Node.js and Bun after a rollback
 
 On 28 December 2026 the same [example](../../../interop/node/swap.mjs) ran with
@@ -108,6 +95,19 @@ again. Both runtimes got `arrived`, with one send, one approval and one
 matching file. This simulates an app losing the answer after delivery.
 The earlier native study tests loss on the wire. These two releases do
 not establish a three-release support window.
+
+## Run again on the current contract
+
+The [second record](trials/local-programs-v1-b339cd6.json) repeats every run above on
+27 December 2026 with commit `b339cd6` and contract `deb30b80f739`. Each case had the same
+outcome as before. The other CLI is the Linux package that CI built for commit `9377ccc`,
+so its source is known this time. The editor differs from the first record only because
+`--help` was added to it. The first record stays as it was, because other evidence refers to it.
+
+The runs used Ubuntu 26.04 under WSL 2. Its kernel adds an unused `tunl0` device to each
+new network namespace, and the harness then stops with `RuntimeError`, as it accepts only
+loopback. Set `sysctl net.core.fb_tunnels_only_for_init_net=1` as root for the run, then
+set it back to `0`.
 
 ## Reproduce
 
