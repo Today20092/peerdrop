@@ -248,7 +248,7 @@ export const recovery: Row[] = [
 ]
 
 export const conformance = {
-  run: "These Rust and Python results cover draft 3da505f2179d, tested with kit 1.1.0 on Windows 11 on 27 December 2026. Later drafts need a new run.",
+  run: "These Rust and Python results cover draft 3da505f2179d, tested with kit 1.1.0 on Windows 11 on 28 December 2026 (UTC). Later drafts need a new run.",
   rust: { passed: 921, failed: 0, unsupported: 0 },
   python: { passed: 921, failed: 0, unsupported: 0 },
   source: src("docs/protocol/compatibility/README.md"),
