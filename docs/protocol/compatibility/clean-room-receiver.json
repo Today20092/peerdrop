@@ -57,7 +57,7 @@
  "summary": {
   "pass": 366,
   "fail": 1,
-  "unsupported": 270
+  "unsupported": 310
  },
  "peer": {
   "name": "peerdrop-lite",
@@ -73,22 +73,22 @@
    "python",
    "interop/clean-room/app/adapter.py"
   ],
-  "commit": "ad485443f8533c0be6be142b056342148e8ad51b"
+  "commit": "5fa072613740a514b1902d95d7773a12c1013370"
  },
  "kit": {
   "version": "1.1.0",
   "matrix": "2.0-draft.1",
-  "contract_blake3": "d6b2613b49a0b0de5bb9cef5c7b9bca275f50d2d24f1bb5030492d1d8d1fb2e6"
+  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787"
  },
  "environment": {
-  "system": "Linux",
-  "release": "7.0.0-48-generic",
-  "machine": "x86_64",
-  "started": "2026-12-20T00:20:31Z"
+  "system": "Windows",
+  "release": "11",
+  "machine": "AMD64",
+  "started": "2026-12-28T01:14:15Z"
  },
  "tools": {
-  "python": "3.14.4",
-  "iroh": "1.2.0",
+  "python": "3.15.3",
+  "iroh": "2.0.0",
   "blake3": "1.0.12",
   "jsonschema": "4.26.0"
  },
@@ -261,6 +261,13 @@
   {
    "id": "experiment.preview",
    "spec_section": "§11.5",
+   "level": "optional",
+   "status": "unsupported",
+   "reason": "see its checks"
+  },
+  {
+   "id": "experiment.text_intent",
+   "spec_section": "§11.10",
    "level": "optional",
    "status": "unsupported",
    "reason": "see its checks"
@@ -1188,6 +1195,12 @@
    "reason": "the peer does not announce the capability that this is about"
   },
   {
+   "test_id": "scenario.a_cut_file_goes_on_in_a_retry_with_other_pages",
+   "status": "unsupported",
+   "spec_section": "§9.4",
+   "reason": "the peer does not announce the capability that this is about"
+  },
+  {
    "test_id": "scenario.a_share_is_fetched_with_its_token",
    "status": "unsupported",
    "spec_section": "§6.9",
@@ -1450,6 +1463,12 @@
    "status": "unsupported",
    "spec_section": "§4.3",
    "reason": "the peer does not implement x-symlink"
+  },
+  {
+   "test_id": "experiment.unagreed.acceptor.14_x-text-intent",
+   "status": "unsupported",
+   "spec_section": "§4.3",
+   "reason": "the peer does not implement x-text-intent"
   },
   {
    "test_id": "tokens.only_its_peer",
@@ -1810,6 +1829,234 @@
    "status": "unsupported",
    "spec_section": "§11.5",
    "reason": "the peer does not implement x-preview"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text_to_copy",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_without_a_path",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_name_of_three_parts",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_sent_as_a_text",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.no_hint",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_hint_of_null",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_later_hint",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.no_media_type",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.another_media_type",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.no_size",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.another_size",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.an_empty_text",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.the_longest_text",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text_one_byte_too_long",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text_with_a_zero_byte",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_text_that_is_not_utf_8",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.the_longest_link",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_one_byte_too_long",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_over_http",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_to_a_file",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_that_runs_a_script",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_user_name",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_port",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_query",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_fragment",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_an_escape",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_backslash",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_new_line",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_behind_a_byte_order_mark",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_capitals_in_its_name",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_other_letters_in_its_name",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_to_an_address",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_to_a_name_of_one_part",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_an_empty_part_in_its_name",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_name_part_of_63_letters",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
+  },
+  {
+   "test_id": "experiment.text_intent.a_link_with_a_name_part_of_64_letters",
+   "status": "unsupported",
+   "spec_section": "§11.10",
+   "reason": "the peer does not implement x-text-intent"
   },
   {
    "test_id": "experiment.relay_list.entry.an_entry_with_its_limits",
