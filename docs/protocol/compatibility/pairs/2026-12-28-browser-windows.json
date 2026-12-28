@@ -1,0 +1,59 @@
+{
+  "version": 2,
+  "profile": "peerdrop-profiles/1",
+  "kit": "1.1.0",
+  "network": "loopback-relay",
+  "binding": "iroh",
+  "storage": "per-cell",
+  "protocol": "/peerdrop/2",
+  "contract_blake3": "3da505f2179d1a480ed71509cf920e6496ad600c7e90df074c4203ebabbf3787",
+  "builds": {
+    "rust": {
+      "version": "0.1.0",
+      "revision": "4356fa478422b8b08a814be12a6a05bf9c998eb6",
+      "blake3": "7a741c6aa69bea90bb1ce1c4f7fb880e136d9f957ed6cd505bb4dec206a75830"
+    },
+    "web": {
+      "blake3": "260f2d9ebcf829b0508051dbc9f040bacba6d5aea32a6dd61fc48136bb5c25a8"
+    }
+  },
+  "os": "Windows",
+  "tested": "2026-12-28",
+  "outside_focus": {
+    "python-both-ways": "untested",
+    "browser-to-browser": "untested",
+    "firefox-and-webkit": "untested",
+    "page-without-storage": "untested",
+    "public-relay": "needs-the-internet",
+    "folder-from-page": "unsupported",
+    "pipe-from-page": "unsupported",
+    "direct-route": "unsupported",
+    "android-ios": "hardware-unavailable"
+  },
+  "cells": [
+    {
+      "id": "rust-to-browser",
+      "direction": "rust-to-browser",
+      "case": "file",
+      "sender": "agent-cli",
+      "receiver": "browser-durable",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --browser WEB --web-tool TOOL --only rust-to-browser",
+      "status": "unsupported",
+      "inbox_empty": true,
+      "refused_route": true
+    },
+    {
+      "id": "browser-to-rust",
+      "direction": "browser-to-rust",
+      "case": "file",
+      "sender": "browser-durable",
+      "receiver": "agent-cli",
+      "rerun": "uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --browser WEB --web-tool TOOL --only browser-to-rust",
+      "status": "unsupported",
+      "inbox_empty": true,
+      "refused_route": true
+    }
+  ],
+  "scope": "browser",
+  "verdict": "unsupported"
+}

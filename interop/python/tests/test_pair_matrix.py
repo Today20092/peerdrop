@@ -11,6 +11,45 @@ import pair_matrix as matrix
 import pytest
 
 
+@pytest.mark.parametrize("missing", [None, "bytes_match", "saved_receipt"])
+def test_clean_room_has_separate_evidence(monkeypatch, missing):
+    async def exchange(program, job, **options):
+        evidence = {"bytes_match": True, "saved_receipt": True}
+        if missing and job == "rust-to-clean-room":
+            del evidence[missing]
+        return evidence
+
+    monkeypatch.setattr(matrix, "exchange", exchange)
+    monkeypatch.setattr(matrix, "rust_version", lambda _: None)
+    report = asyncio.run(matrix.run(Path(__file__), scope="clean-room"))
+    assert report["verdict"] == ("fail" if missing else "pass")
+    assert report["builds"].keys() == {"clean-room", "rust"}
+    assert [c["id"] for c in report["cells"]] == ["clean-room-to-rust", "rust-to-clean-room"]
+    assert not matrix.passed(report, report["contract_blake3"])
+    assert not matrix.delivered(report["cells"][0])
+
+
+def test_clean_room_partial_keeps_private_failure_out(monkeypatch):
+    async def fail(*args):
+        raise ValueError("private invitation")
+
+    monkeypatch.setattr(matrix, "minimal_exchange", fail)
+    monkeypatch.setattr(matrix, "rust_version", lambda _: None)
+    report = asyncio.run(matrix.run(Path(__file__), only="clean-room-to-rust", scope="clean-room"))
+    assert report["verdict"] == "partial"
+    assert [c["status"] for c in report["cells"]] == ["error", "skipped"]
+    assert "private invitation" not in json.dumps(report)
+
+
+def test_clean_room_real_pairs_and_control(built_cli):
+    assert matrix.prepare_clean_room()
+    report = asyncio.run(matrix.run(built_cli, scope="clean-room"))
+    assert report["verdict"] == "pass", report
+    control = asyncio.run(matrix.run(built_cli, scope="clean-room", accept=False))
+    seen = [(c["status"], c.get("bytes_match"), c.get("saved_receipt")) for c in control["cells"]]
+    assert control["verdict"] == "fail" and seen == [("fail", False, False)] * 2, control
+
+
 @pytest.fixture
 def result(tmp_path, monkeypatch):
     async def success(program, job):
