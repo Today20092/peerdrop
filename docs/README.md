@@ -12,6 +12,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 
 - [First verified transfer](protocol/minimal-v2.md) and [host application examples](bindings/application.md)
 - [Try a host and child process](bindings/stdio.md) with a generated file
+- [Try the MCP tools over standard streams](bindings/mcp-stdio.md) with one generated transfer
 - [Install a local transfer helper](bindings/local-adapters.md) and [check upgrades and rollbacks](protocol/compatibility/local-programs.md)
 - [Use it from another language](bindings.md): WebAssembly, UniFFI or a C ABI around the Rust library
 - [Sources and storage of your own](bindings/storage.md): what a provider must do, and what the sender hears

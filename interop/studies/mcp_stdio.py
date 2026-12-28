@@ -5,7 +5,19 @@
 #     "mcp==1.30.0",
 # ]
 # ///
-"""Opt-in stdio study for one generated loopback job."""
+"""mcp_stdio.py offers one generated loopback job over MCP standard streams.
+
+uv run interop/studies/mcp_stdio.py
+
+With no job, the server refuses transfers. See docs/bindings/mcp-stdio.md
+for the SDK client and the opt-in send and fetch checks.
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import asyncio
 import io
@@ -15,7 +27,6 @@ import mmap
 import os
 from pathlib import Path
 import re
-import sys
 
 from anyio import wrap_file
 from mcp import types
