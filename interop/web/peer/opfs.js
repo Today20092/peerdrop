@@ -81,7 +81,9 @@ async function lock(file) {
     try {
       return await file.createSyncAccessHandle();
     } catch (error) {
-      if (error.name !== "NoModificationAllowedError") throw error;
+      // WebKit reports an already open state log as InvalidStateError.
+      const busyLog = error.name === "InvalidStateError" && LOGS.includes(file.name);
+      if (error.name !== "NoModificationAllowedError" && !busyLog) throw error;
       if (Date.now() > end) throw new InUse("the files are open in another tab");
     }
   }

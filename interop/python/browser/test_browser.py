@@ -464,11 +464,23 @@ def test_a_saved_file_can_be_downloaded_and_removed(kind, site, relay, tmp_path)
                     hear("complete", on=f"a{n}", items=[{"id": "1", "status": "saved"}]),
                 )
             assert await peer.files() == {"a.txt": b"hell1", "a (2).txt": b"hell2"}
+            # Check the name on the detached link before the browser can change it.
+            await page.evaluate("""() => {
+                const click = HTMLAnchorElement.prototype.click;
+                HTMLAnchorElement.prototype.click = function () {
+                    window.requestedName = this.download;
+                    return click.call(this);
+                };
+            }""")
             async with page.expect_download() as coming:
                 await page.get_by_role("button", name="Download a (2).txt").click()
             download = await coming.value
             assert Path(await download.path()).read_bytes() == b"hell2"
-            assert download.suggested_filename == "a (2).txt"
+            assert await page.evaluate("window.requestedName") == "a (2).txt"
+            if kind == "webkit" and sys.platform == "linux":  # WebKit replaces the space.
+                assert download.suggested_filename in ("a (2).txt", "a_(2).txt")
+            else:
+                assert download.suggested_filename == "a (2).txt"
             await page.get_by_role("button", name="Remove a.txt").click()
             await page.get_by_text("a.txt was removed.").wait_for()
             await reload(peer)
