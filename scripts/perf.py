@@ -34,8 +34,42 @@ NAMES = ("base", "candidate", "base again")
 REQUIRED = {"small": (40, "startup_us"), "bulk": (10, "bytes_per_s")}
 
 
-def git(*args, cwd=ROOT):
-    return subprocess.run(["git", *args], cwd=cwd, text=True, capture_output=True, check=True).stdout.strip()
+def git(*args, cwd=None):
+    return subprocess.run(["git", *args], cwd=cwd or ROOT, text=True, capture_output=True, check=True).stdout.strip()
+
+
+def unread(path):
+    """A path no build of `ttfb` reads: Markdown at the root or under docs/, or a site update note."""
+    folder, _, name = path.rpartition("/")
+    if name.endswith(".md"):
+        return folder in ("", "docs") or folder.startswith("docs/")
+    return folder == "site/src/data/updates" and name.endswith(".json")
+
+
+def same_build(base):
+    """Whether the base builds the same `ttfb` as this checkout, so one build can serve as both.
+
+    Only with nothing uncommitted or untracked, and every changed path `unread`. A rename counts
+    as its two paths, so moving a file out of the build is a change to the build.
+    """
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        return False
+    changed = [path for path in git("diff", "--name-only", "--no-renames", "-z", base, "HEAD").split("\0") if path]
+    if not all(map(unread, changed)):
+        return False
+    if not changed:
+        return True
+    # shortcut: a changed file's name on an `include_*!` line, or any build.rs, makes two builds; a
+    # file read another way (a macro over several lines, a proc macro) is missed. Add the reader here.
+    if git("ls-files", "--", "*build.rs"):
+        return False
+    found = subprocess.run(
+        ["git", "grep", "-hE", "include_(str|bytes)!", "--", "*.rs"], cwd=ROOT, text=True, capture_output=True
+    )
+    names = {path.rpartition("/")[2] for path in changed}
+    return found.returncode == 1 or (
+        found.returncode == 0 and not any(name in line for line in found.stdout.splitlines() for name in names)
+    )
 
 
 def percentile(values, p):
@@ -264,8 +298,8 @@ def main():
     exe = ".exe" if os.name == "nt" else ""
     print(f"building the candidate and base {base[:12]}…", flush=True)
     candidate = build(ROOT, target, out / f"candidate{exe}")
-    if git("rev-parse", f"{base}^{{tree}}") == git("rev-parse", "HEAD^{tree}") and not git("status", "--porcelain"):
-        baseline = candidate  # The same files: a control run.
+    if same_build(base):
+        baseline = candidate  # The same build inputs: a control run.
     else:
         with tempfile.TemporaryDirectory(prefix="peerdrop-base-") as folder:
             tree = pathlib.Path(folder, "tree")

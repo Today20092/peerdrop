@@ -16,6 +16,8 @@ It needs Rust and Python, takes a few minutes for the two optimised builds and a
 ## What it does
 
 1. It builds the `ttfb` benchmark ([`ttfb.rs`](../../crates/peerdrop/benches/ttfb.rs)) twice in one target folder: from this checkout (the candidate) and from the base commit, in a temporary worktree. The base gets this checkout's `ttfb.rs`, so both sides measure the same way. An empty Cargo feature in the temporary base manifest separates the two versions of the PeerDrop library in the build cache. Both still share the compiled dependencies. A base from before `ttfb` existed does not build: the run is incomplete.
+
+   When the base and this checkout differ only in Markdown at the top level or under `docs/`, or in site update notes (`site/src/data/updates/*.json`), with nothing uncommitted or untracked, the candidate's build serves as both sides, as it does when nothing differs. A docs-only pull request raised the speed alert again and again (#89); the cause is not proven, and this does not explain other noise on CI. Any other path, including a rename from one, makes two builds. So does any `build.rs`, or a changed file's name on an `include_str!` or `include_bytes!` line of a `.rs` file. A file the build reads some other way, such as an `include_str!` split over lines or a proc macro, is not caught: add its reader to `same_build` in `perf.py`.
 2. It runs base, candidate, base again on the same machine, one after another. Each runs `ttfb --perf`: two peers in one process over one kept connection, then
    - **small:** 20 warmups, then 40 transfers of 1 KiB;
    - **bulk:** 3 warmups, then 10 transfers of 32 MiB.
@@ -52,6 +54,7 @@ The report gives each run's two numbers, every raw sample, and the command that 
 
 - each control is `quiet`, and so are controls 3 and 4 under tolerances made from controls 1 and 2 alone;
 - [`perf/slowdown.json`](perf/slowdown.json) is a run with `--slowdown 100`: the candidate waits 100 ms before the first byte and after each MiB (a benchmark-only delay, like the 500 ms one of `ttfb`'s own check). It is `slower` in both numbers, and its report has the raw samples and the command to run it again;
+- a change to docs alone builds once and measures that build as both sides; a benchmark, source data, manifest, lockfile, fixture, rename out of the build, included doc, `build.rs`, or uncommitted or untracked file builds twice;
 - a timed-out trial or a missing build is `incomplete`, base runs that disagree are `noisy`, and a network without tolerances is not compared.
 
 `cargo test --bench ttfb` checks that the delay lands where it should: before the first byte, and in the bulk phase after each MiB.
