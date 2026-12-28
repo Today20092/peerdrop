@@ -44,7 +44,7 @@ These need more devices. Version 2.0 does not wait for them, and [#277](https://
 - Two Android phones with each other: pairing, discovery, offline transfer and recovery.
 - A phone hotspot with no router.
 - A `fetch` on a phone that is stopped in the middle and then goes on. On a computer it works.
-- The exact release version on a phone. Both phone runs used older builds.
+- The exact release version on a phone. Both phone runs used older builds, the last one `4eb09e16` from the branch of [#246](https://github.com/Today20092/peerdrop/pull/246).
 - Direct Wi-Fi compared with a VPN, and a desktop and a phone that send at the same time.
 - The speed and memory of Waft before and after its move to version 2.
 
