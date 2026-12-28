@@ -160,3 +160,47 @@ does not run a desktop helper in a browser or mobile app. In those deployments a
 bundled adapter still needs an app update or a separately reviewed host integration.
 [Waft adoption](https://github.com/Today20092/waft/issues/843) waits for that review
 and a released public interface under [ADR 0001](../adr/0001-public-transfer-api.md).
+
+## Keep the editor through a command upgrade
+
+On 28 December 2026, one unchanged editor used each helper on Linux x86-64.
+The [six runs and their digests](../protocol/compatibility/trials/helpers-upgrade-2026-12-28.json)
+cover the two releases in both orders and a control that kept 0.1.0.
+Each run had a fresh home and only loopback networking.
+
+| Helper | Before and after changing the command | Native transfer after removal |
+| --- | --- | --- |
+| LocalSend 1.19.1 | Both uploads acknowledged. The receiver's 16,640 bytes matched on disk. | One prompt, 16,640 bytes saved |
+| sendme 0.37.3 | Both fetches returned the expected 5 and 1,024 bytes. | One prompt, 16,640 bytes saved |
+
+The [driver](../../interop/studies/installed.py) asks each real command for its
+operations with `describe`. The local wrapper adds the helper picker. Neither
+release installs helpers itself. After the swap, the editor can still find
+the approved helper. Replacing its package invalidates the old approval.
+The new one needs fresh consent and cannot promise a remote save. Removing
+the helper leaves the native command available.
+
+To repeat this study, follow the [isolated Linux setup](../protocol/compatibility/bridges.md)
+at revision `68e183f1`. Use the two pinned helper binaries and the verified
+Linux x86-64 executables for [0.1.0](https://github.com/Today20092/peerdrop/releases/tag/v0.1.0)
+and [0.2.0](https://github.com/Today20092/peerdrop/releases/tag/v0.2.0).
+Set `CLI_010`, `CLI_020`, `LOCALSEND` and `SENDME` to their paths.
+
+```sh
+pin=f4589a4584df1f1117e980c9980ba4e9b7355db81d43e6cc5935107d9d0edf80
+uv sync --frozen --project interop/python
+run_peerdrop_installed_study() {
+    uv run --frozen --project interop/python sh interop/studies/isolated.sh installed "$@"
+}
+run_peerdrop_installed_study localsend "$LOCALSEND" "$CLI_010"
+run_peerdrop_installed_study sendme "$SENDME" "$CLI_010"
+for direction in forward reverse; do
+    run_peerdrop_installed_study localsend "$LOCALSEND" "$CLI_010" "$CLI_020" "$pin" "$direction"
+    run_peerdrop_installed_study sendme "$SENDME" "$CLI_010" "$CLI_020" "$pin" "$direction"
+done
+```
+
+The first JSON line measures the native send. The second records the package
+digests, programs and outcomes. The contract digest identifies the test kit.
+These results cover two CLI releases with the draft editor. The full window
+of three published app builds, desktop discovery and phone support remain untested.
