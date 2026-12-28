@@ -1,0 +1,17 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "new",
+      "title": "Receive files when you sign in",
+      "detail": "Run peerdrop serve install on a Linux desktop, Mac or Windows PC to start your receiver at login. It keeps your existing permissions and uses automatic routing. Check completed deliveries with peerdrop list --arrivals.",
+      "href": "/docs/commands#receive-at-login"
+    },
+    {
+      "kind": "fixed",
+      "title": "See when removing a background service needs approval",
+      "detail": "If a receiver or relay is already installed, the suggested uninstall step now tells an agent to ask first. Let active transfers finish before you remove the service.",
+      "href": "/docs/commands#receive-at-login"
+    }
+  ]
+}
