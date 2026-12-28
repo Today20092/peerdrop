@@ -48,10 +48,7 @@ Apply labels from [docs/agents/triage-labels.md](agents/triage-labels.md) as app
 ## 5. Merge policy and auto-merge
 
 - **Squash-only into `main`:** every PR squash-merges using the Conventional Commit PR title.
-- **Auto-merge (owner PRs):** owner-authored PRs that pass the required checks (`ci-ok` and `pr-title`) and do not hit a human gate may enable auto-merge.
-- **Owner-gated PRs (never auto-merge):**
-  - External fork PRs (including finished `repro-only` PRs) always wait for explicit owner review and merge.
-  - Release PRs, version bumps, security/cryptography changes, and protocol breaking changes always wait for explicit owner approval. See [docs/agents/AUTOPILOT.md](agents/AUTOPILOT.md#7-human-gate-never-bypass).
+- **Who merges:** [Review and merge](agents/AUTOPILOT.md#review-and-merge) says when an agent merges a pull request, when it may turn on auto-merge, and what only the owner does.
 
 ## 6. Repository controls
 

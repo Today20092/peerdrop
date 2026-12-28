@@ -30,7 +30,7 @@ Apply [ADR 0001](docs/adr/0001-public-transfer-api.md) before scoping transfer w
 | Contribute a fix or finishable `repro-only` draft PR | `CONTRIBUTING.md`, `skills/contribute-peerdrop/SKILL.md` |
 | Map a change kind to its local proof command and CI gate | `docs/agents/VERIFICATION.md` |
 | Work in a worktree, branch, or PR (`ci-ok` gate) | `docs/branch-workflow.md` |
-| Run parallel agents or safely finish an external fork PR | `docs/agents/AUTOPILOT.md` |
+| Run parallel agents, review and merge a PR, or safely finish an external fork PR | `docs/agents/AUTOPILOT.md` |
 | Triage GitHub issues, external PRs, and labels | `docs/agents/issue-tracker.md`, `docs/agents/triage-labels.md` |
 | Look up canonical domain terms and ADR index | `GLOSSARY.md`, `docs/agents/domain.md` |
 
