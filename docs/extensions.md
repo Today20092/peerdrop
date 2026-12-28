@@ -71,6 +71,7 @@ A stable capability cannot be taken out of version 2. A later version of this do
 | 2026-12-27 | `x-text-intent` | Built, off by default | No app has the buttons yet |
 | 2026-12-27 | [`lan-tcp` and `lan-quic`](protocol/extensions/lan-bindings.md) | Built, off by default | Other ways to connect, for programs without iroh. No outside review yet |
 | 2026-12-27 | [`rtc`](protocol/extensions/rtc-binding.md) | Built, off by default | A browser reaches the other device without a relay. No outside review and no NAT yet |
+| 2026-12-27 | [`x-peerdrop-hold`](protocol/extensions/x-peerdrop-hold.md) | Design only, off by default | Try a chosen device when sender and recipient never overlap. Defer providers under [ADR 0003](adr/0003-offline-delivery.md). |
 
 None is promoted and none is retired. Add a row with the pull request that decides.
 
@@ -78,6 +79,7 @@ None is promoted and none is retired. Add a row with the pull request that decid
 
 | Experiment | State | What is missing |
 | --- | --- | --- |
+| [`x-peerdrop-hold`](protocol/extensions/x-peerdrop-hold.md) | Proposed, unreserved. Separate from Waft's `x-hold` | Reviewed access and sealing design, schema, vectors, independent peers and interrupted large-file trials |
 | `x-short-code`, `x-pake-pair` | Built in Rust and Python, off by default | An outside review of the cryptography ([evidence index](protocol/pairing-review-index.md)) |
 | `x-content-reuse` | Not needed on the wire for local probing: [§9.6](protocol/peerdrop-v2.md#96-reusing-what-a-peer-sent-before) reuses a copy with the messages that exist (built in the Rust library, off by default; [results](benchmarks/content-reuse.md)). Draft 1-RTT top-tree hint RFC: [`extensions/x-content-reuse.md`](protocol/extensions/x-content-reuse.md) | A measurement on real networks (#34) that a 1-RTT top-tree hint pays off, plus both implementations and bad-input vectors |
 | `x-exec-mode`, `x-symlink` | Built in Rust and Python, off by default, applied only on Unix ([§11.4](protocol/peerdrop-v2.md#114-metadata-x-exec-mode-and-x-symlink)). A Rust peer applies them when it receives a push; when it fetches it lists neither, so it gets no links and no execute bits that way. A Python peer applies them both ways, and lists `x-symlink` only where `os.symlink` takes `dir_fd` | Measurements, an independent second implementation, and the CLI and kit adapters |
@@ -88,7 +90,7 @@ None is promoted and none is retired. Add a row with the pull request that decid
 | `x-text-intent` | A hint for a button beside a saved text: show, copy or open link ([§11.10](protocol/peerdrop-v2.md#1110-what-to-do-with-a-saved-text-x-text-intent)). Built in the Rust library and in Python, off by default, with no switch in the command. A Rust peer gives an app the hint when it receives a push, not when it fetches. The app shows the button | An app with the buttons, tried by people, and an independent second implementation |
 | `x-striped` | Draft RFC: [`extensions/x-striped.md`](protocol/extensions/x-striped.md) (multi-stream striped Mode 3 transfer for unhashed large files) | Schema, bad-input vectors, Rust and Python implementations, and high-BDP WAN measurements (#34) |
 | `x-webrtc` | Draft RFC: [`extensions/x-webrtc.md`](protocol/extensions/x-webrtc.md) (direct WebRTC DataChannel upgrade signaled over `/peerdrop/2`) | Outside review of DTLS-to-Ed25519 binding, schema and vectors, browser + native implementations, and LAN/WAN/NAT measurements (#34; see [browser transport limits](benchmarks/browser-direct.md)) |
-| [`lan-tcp` and `lan-quic`](protocol/extensions/lan-bindings.md), transports and not capabilities | `lan-tcp` is built in the Python peer, which passes every version 2 scenario over it. `lan-quic` is built in the Rust library behind a Cargo feature, and exchanges files with the Python peer. `x-lan-tcp` and `x-lan-quic` in a link say where a peer listens | `lan-tcp` in Rust, and an outside review of the identity check |
+| [`lan-tcp` and `lan-quic`](protocol/extensions/lan-bindings.md), transports and not capabilities | Both are built in the Python peer, which passes every version 2 scenario over them, and in the Rust library behind Cargo features. The two exchange files over each. `x-lan-tcp` and `x-lan-quic` in a link say where a peer listens | An outside review of the identity check |
 | [`rtc`](protocol/extensions/rtc-binding.md), a transport and not a capability | A plain JavaScript peer in the browser and the Python peer connect over WebRTC with two signed codes. The Python peer passes every version 2 scenario over it | A Rust peer, two real devices, NAT, Safari, and an outside review of the codes |
 | An app's own, such as `x-myapp-presence` | Its messages ride a persistent session ([§11.7](protocol/peerdrop-v2.md#117-an-apps-own-experiments)). The Rust library lists what `Host::experiments` names and sends with `Persistent::extension` | Nothing: an app's experiment stays its own |
 

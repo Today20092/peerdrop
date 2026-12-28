@@ -220,7 +220,7 @@ It has no support for these optional capabilities, so their rules were not check
 
 ### What only a person can check
 
-The kit cannot check these rules, or only a part of them. **No report here says that a person did.**
+The kit cannot check these rules, or only a part of them. **No report here says that a person did.** [What an agent found](hand-checks.md) stands apart.
 
 | Rule | How to check it | peerdrop-cli | peerdrop-py | clean-room-sender | clean-room-receiver |
 | --- | --- | --- | --- | --- | --- |

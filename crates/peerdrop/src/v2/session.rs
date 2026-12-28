@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use iroh::endpoint::{RecvStream, SendStream};
+use crate::connection::{RecvStream, SendStream};
 
 use crate::connection::Connection;
 use n0_future::time::Instant;
@@ -52,7 +52,7 @@ impl Control {
 
     /// The number that a proof covers (§2.1).
     pub(crate) fn number(&self) -> u64 {
-        self.send.id().into()
+        self.send.id()
     }
 
     /// The `hello`s are over: their limits count from here on.

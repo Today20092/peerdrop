@@ -250,6 +250,17 @@ def test_resume_and_damaged_partial(tmp_path):
     run(go())
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows takes the rights from the folder")
+def test_records_are_private_in_a_folder_that_others_can_enter(tmp_path):
+    from peerdrop_py.peer import Store
+
+    tmp_path.chmod(0o755)
+    store = Store(tmp_path)
+    store.append("tokens", "one", {})
+    store.rewrite("tokens", "two", [{}])
+    assert [f.stat().st_mode & 0o077 for f in (tmp_path / "tokens").iterdir()] == [0, 0]
+
+
 @pytest.mark.parametrize("limit", ["max_uses", "max_total_bytes"])
 def test_spent_uses_keep_the_token_file_small(tmp_path, limit):
     """Many deliveries on one token leave a bounded record, and each still counts (§8)."""

@@ -1,0 +1,37 @@
+{
+  "format": "peerdrop-wormhole-folder/1",
+  "observed": "2026-12-28",
+  "scope": "linux-loopback-relay",
+  "python": "3.13.18",
+  "python_release": "0.25.0",
+  "rust_release": "0.8.1",
+  "rust_sha256": "e6e2df6f5a541692bc0e7a1b6eed3e8e54f6f6cc17fac18dd91ed20076cf60be",
+  "driver_sha256": "f642bd9acbe86631e0579e478edf10a1a8dd40d28185d47383f03fd83cc1ebc8",
+  "module_sha256": "2e10f221bd2a7a3d80b238c3cb3bc72eb1c5fbf6dfacc20b30dc0d7d15f1c837",
+  "observations": [
+    {
+      "to": "rust",
+      "container": "zip",
+      "verified_bytes": [
+        5,
+        262144,
+        5
+      ],
+      "empty_folder_kept": true,
+      "cut_archives_refused": 7,
+      "stop_left_nothing": true
+    },
+    {
+      "to": "python",
+      "container": "tar",
+      "verified_bytes": [
+        5,
+        262144,
+        5
+      ],
+      "empty_folder_kept": true,
+      "cut_archives_refused": 7,
+      "stop_left_nothing": true
+    }
+  ]
+}

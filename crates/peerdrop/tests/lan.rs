@@ -1,41 +1,165 @@
-//! Transfers over QUIC on the local network, without an iroh endpoint
+//! Transfers over QUIC or TCP on the local network, without an iroh endpoint
 //! (`docs/protocol/extensions/lan-bindings.md`).
 #![allow(clippy::unwrap_used)]
 
 mod common;
 
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::Arc;
 
 use common::{Receiver, SOON, noise, profile};
 use peerdrop::lan_quic::LanQuic;
+use peerdrop::lan_tcp::LanTcp;
 use peerdrop::link::Mode;
 use peerdrop::v2::Session;
-use peerdrop::wire::DeclineReason;
+use peerdrop::wire::{DeclineReason, Profile};
 use peerdrop::{
-    ActivePath, Error, Event, Events, Node, SendOptions, SendReport, Source, SourceReader,
+    ActivePath, Error, Event, Events, Host, Node, SendOptions, SendReport, Source, SourceReader,
     from_paths,
 };
 use tokio::io::AsyncReadExt;
 
-fn bind(key: u8) -> LanQuic {
-    LanQuic::bind(&[key; 32], "127.0.0.1:0".parse().unwrap()).unwrap()
+#[derive(Clone)]
+enum Lan {
+    Quic(LanQuic),
+    Tcp(LanTcp),
+}
+use Binding::{Quic, Tcp};
+
+#[derive(Clone, Copy, PartialEq)]
+enum Binding {
+    Quic,
+    Tcp,
+}
+
+macro_rules! each {
+    ($self:ident, $lan:ident => $call:expr) => {
+        match $self {
+            Lan::Quic($lan) => $call,
+            Lan::Tcp($lan) => $call,
+        }
+    };
+}
+
+impl Lan {
+    fn bind(binding: Binding, key: &[u8; 32], addr: &str) -> Result<Self, Error> {
+        let addr = addr.parse().unwrap();
+        match binding {
+            Quic => LanQuic::bind(key, addr).map(Lan::Quic),
+            Tcp => LanTcp::bind(key, addr).map(Lan::Tcp),
+        }
+    }
+
+    fn id(&self) -> String {
+        each!(self, lan => lan.id())
+    }
+
+    fn addr(&self) -> SocketAddr {
+        each!(self, lan => lan.addr()).unwrap()
+    }
+
+    async fn connect(
+        &self,
+        peer: &str,
+        addrs: &[SocketAddr],
+        us: Option<&Profile>,
+    ) -> Result<Session, Error> {
+        each!(self, lan => lan.connect(peer, addrs, us).await)
+    }
+
+    async fn serve(&self, host: Arc<dyn Host>) {
+        each!(self, lan => lan.serve(host).await);
+    }
+
+    async fn close(&self) {
+        each!(self, lan => lan.close().await);
+    }
+}
+
+/// Runs a test over each binding.
+macro_rules! over_both {
+    ($($test:ident)*) => {
+        mod quic {
+            $(#[tokio::test(flavor = "multi_thread")]
+            async fn $test() {
+                super::$test(super::Quic).await;
+            })*
+        }
+        mod tcp {
+            $(#[tokio::test(flavor = "multi_thread")]
+            async fn $test() {
+                super::$test(super::Tcp).await;
+            })*
+        }
+    };
+}
+
+over_both! {
+    files_arrive_without_an_iroh_connection
+    another_peer_at_the_address_gets_nothing
+    a_dead_address_does_not_hold_the_others_up
+    only_a_few_addresses_are_tried_at_once
+    nothing_leaves_the_local_network
+    a_file_cut_over_iroh_goes_on_here
+    a_file_cut_here_goes_on_over_iroh
+    files_go_to_the_python_peer
+    files_come_from_the_python_peer
+}
+
+fn bind(binding: Binding, key: u8) -> Lan {
+    Lan::bind(binding, &[key; 32], "127.0.0.1:0").unwrap()
+}
+
+/// An address that takes what comes and never answers.
+enum Silent {
+    Udp(std::net::UdpSocket),
+    Tcp(std::net::TcpListener),
+}
+
+impl Silent {
+    fn new(binding: Binding) -> Self {
+        let any = "127.0.0.1:0";
+        match binding {
+            Quic => Self::Udp(std::net::UdpSocket::bind(any).unwrap()),
+            Tcp => Self::Tcp(std::net::TcpListener::bind(any).unwrap()),
+        }
+    }
+
+    fn addr(&self) -> SocketAddr {
+        match self {
+            Self::Udp(socket) => socket.local_addr().unwrap(),
+            Self::Tcp(listener) => listener.local_addr().unwrap(),
+        }
+    }
+
+    fn was_tried(&self) -> bool {
+        match self {
+            Self::Udp(socket) => {
+                socket.set_nonblocking(true).unwrap();
+                socket.recv(&mut [0; 2000]).is_ok()
+            }
+            Self::Tcp(listener) => {
+                listener.set_nonblocking(true).unwrap();
+                listener.accept().is_ok()
+            }
+        }
+    }
 }
 
 /// A receiver that also listens on this binding.
-async fn listening(key: u8) -> (Receiver, LanQuic) {
+async fn listening(binding: Binding, key: u8) -> (Receiver, Lan) {
     let there = Receiver::start(true).await;
-    let listener = bind(key);
+    let listener = bind(binding, key);
     let (serving, host) = (listener.clone(), there.host.clone());
     tokio::spawn(async move { serving.serve(host).await });
     (there, listener)
 }
 
-#[tokio::test]
-async fn files_arrive_without_an_iroh_connection() {
-    let (there, listener) = listening(1).await;
-    let here = bind(2);
+async fn files_arrive_without_an_iroh_connection(binding: Binding) {
+    let (there, listener) = listening(binding, 1).await;
+    let here = bind(binding, 2);
     let home = tempfile::tempdir().unwrap();
     let folder = home.path().join("photos");
     std::fs::create_dir(&folder).unwrap();
@@ -43,7 +167,7 @@ async fn files_arrive_without_an_iroh_connection() {
     for (name, bytes) in &files {
         std::fs::write(folder.join(name), bytes).unwrap();
     }
-    let addr = listener.addr().unwrap();
+    let addr = listener.addr();
     let session = here
         .connect(&listener.id(), &[addr], Some(&profile()))
         .await
@@ -76,11 +200,10 @@ async fn files_arrive_without_an_iroh_connection() {
     assert_eq!(offers[0].peer, here.id());
 }
 
-#[tokio::test]
-async fn another_peer_at_the_address_gets_nothing() {
-    let (there, listener) = listening(3).await;
-    let here = bind(4);
-    let addr = [listener.addr().unwrap()];
+async fn another_peer_at_the_address_gets_nothing(binding: Binding) {
+    let (there, listener) = listening(binding, 3).await;
+    let here = bind(binding, 4);
+    let addr = [listener.addr()];
     let wrong = here.connect(&here.id(), &addr, None).await;
     assert!(matches!(wrong, Err(Error::Connection(_))));
     assert!(there.host.offers.lock().unwrap().is_empty());
@@ -88,18 +211,15 @@ async fn another_peer_at_the_address_gets_nothing() {
 
 /// An address where nobody answers costs a moment, and only the peer that was
 /// wanted hears of the offer.
-#[tokio::test]
-async fn a_dead_address_does_not_hold_the_others_up() {
-    let (wrong, other) = listening(12).await;
-    let (there, listener) = listening(13).await;
-    let dead = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let addrs = [
-        dead.local_addr().unwrap(),
-        other.addr().unwrap(),
-        listener.addr().unwrap(),
-    ];
+async fn a_dead_address_does_not_hold_the_others_up(binding: Binding) {
+    let (wrong, other) = listening(binding, 12).await;
+    let (there, listener) = listening(binding, 13).await;
+    let dead = Silent::new(binding);
+    let addrs = [dead.addr(), other.addr(), listener.addr()];
     let start = std::time::Instant::now();
-    let session = bind(14).connect(&listener.id(), &addrs, None).await;
+    let session = bind(binding, 14)
+        .connect(&listener.id(), &addrs, None)
+        .await;
     assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 
     let home = tempfile::tempdir().unwrap();
@@ -113,35 +233,28 @@ async fn a_dead_address_does_not_hold_the_others_up() {
 }
 
 /// A long list of addresses is not a way to make this device send to all of them.
-#[tokio::test]
-async fn only_a_few_addresses_are_tried_at_once() {
-    let silent: Vec<_> = (0..12)
-        .map(|_| std::net::UdpSocket::bind("127.0.0.1:0").unwrap())
-        .collect();
-    let addrs: Vec<_> = silent.iter().map(|to| to.local_addr().unwrap()).collect();
-    let (nobody, dialler) = (bind(15).id(), bind(16));
+async fn only_a_few_addresses_are_tried_at_once(binding: Binding) {
+    let silent: Vec<_> = (0..12).map(|_| Silent::new(binding)).collect();
+    let addrs: Vec<_> = silent.iter().map(Silent::addr).collect();
+    let (nobody, dialler) = (bind(binding, 15).id(), bind(binding, 16));
     let dial = dialler.connect(&nobody, &addrs, None);
     let wait = std::time::Duration::from_secs(4);
     assert!(tokio::time::timeout(wait, dial).await.is_err());
-    let tried = silent.iter().filter(|to| {
-        to.set_nonblocking(true).unwrap();
-        to.recv(&mut [0; 2000]).is_ok()
-    });
+    let tried = silent.iter().filter(|to| to.was_tried());
     assert_eq!(tried.count(), 8);
 }
 
-#[tokio::test]
-async fn nothing_leaves_the_local_network() {
-    let here = bind(5);
+async fn nothing_leaves_the_local_network(binding: Binding) {
+    let here = bind(binding, 5);
     let far = [
         "192.0.2.7:9".parse().unwrap(),
         "100.64.0.1:9".parse().unwrap(),
     ];
     let start = std::time::Instant::now();
-    let refused = here.connect(&bind(6).id(), &far, None).await;
+    let refused = here.connect(&bind(binding, 6).id(), &far, None).await;
     assert!(matches!(refused, Err(Error::NoRoute(_))));
     assert!(start.elapsed().as_secs() < 3, "it dialled");
-    let public = LanQuic::bind(&[5; 32], "0.0.0.0:0".parse().unwrap());
+    let public = Lan::bind(binding, &[5; 32], "0.0.0.0:0");
     assert!(matches!(public, Err(Error::NoRoute(_))));
 }
 
@@ -149,11 +262,12 @@ async fn nothing_leaves_the_local_network() {
 /// connection by mistake.
 #[tokio::test]
 async fn an_iroh_endpoint_is_no_peer_of_this_binding() {
-    let (there, listener) = listening(7).await;
+    let binding = Quic;
+    let (there, listener) = listening(binding, 7).await;
     let node = common::node(None).await;
     let mut link = there.link(peerdrop::link::Mode::Push, None).await;
     link.peer = listener.id();
-    link.addrs = vec![listener.addr().unwrap()];
+    link.addrs = vec![listener.addr()];
     link.relays.clear();
     let dialled = node.connect_v2(&link, SOON / 4, None).await;
     assert!(dialled.is_err());
@@ -163,23 +277,19 @@ async fn an_iroh_endpoint_is_no_peer_of_this_binding() {
 const PART: usize = 512 * 1024;
 
 /// `there` over this binding too, with the key that it has over iroh.
-fn also(there: &Receiver) -> LanQuic {
+fn also(binding: Binding, there: &Receiver) -> Lan {
     let key = there.node.endpoint().secret_key().to_bytes();
-    let listener = LanQuic::bind(&key, "127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = Lan::bind(binding, &key, "127.0.0.1:0").unwrap();
     let (serving, host) = (listener.clone(), there.host.clone());
     tokio::spawn(async move { serving.serve(host).await });
     listener
 }
 
 /// A session with the peer behind `to`, over one of its two bindings.
-async fn reach(
-    (node, lan): (&Node, &LanQuic),
-    to: (&Receiver, &LanQuic),
-    over_lan_quic: bool,
-) -> Session {
+async fn reach((node, lan): (&Node, &Lan), to: (&Receiver, &Lan), here: bool) -> Session {
     let us = profile();
-    if over_lan_quic {
-        let addr = [to.1.addr().unwrap()];
+    if here {
+        let addr = [to.1.addr()];
         return lan.connect(&to.1.id(), &addr, Some(&us)).await.unwrap();
     }
     let link = to.0.link(Mode::Push, None).await;
@@ -221,19 +331,19 @@ async fn deliver(session: Session, path: &Path, stuck: bool) -> (SendReport, u64
 
 /// The receiver dies in the middle, and the retry comes over the other binding.
 /// Who the sender is decides what goes on, and not how it connects (§9.4).
-async fn goes_on_over_the_other_binding(first_over_lan_quic: bool) {
+async fn goes_on_over_the_other_binding(binding: Binding, first_here: bool) {
     let key = [10; 32];
-    let (node, lan) = (common::node(Some(key)).await, bind(10));
+    let (node, lan) = (common::node(Some(key)).await, bind(binding, 10));
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("big");
     let whole = noise(1_000_000);
     std::fs::write(&path, &whole).unwrap();
 
     let there = Receiver::start(true).await;
-    let listener = also(&there);
+    let listener = also(binding, &there);
     let inbox = there.host.inbox.clone();
     let me = (&node, &lan);
-    let session = reach(me, (&there, &listener), first_over_lan_quic).await;
+    let session = reach(me, (&there, &listener), first_here).await;
     let ((cut, _), there) = tokio::join!(deliver(session, &path, true), async {
         let long = |m: std::fs::Metadata| m.len() as usize >= PART - 32;
         common::until("the part is on disk", || {
@@ -245,22 +355,22 @@ async fn goes_on_over_the_other_binding(first_over_lan_quic: bool) {
         drop(listener);
         there.restart().await
     });
-    let listener = also(&there);
+    let listener = also(binding, &there);
     let to = (&there, &listener);
     assert!(!cut.arrived() && there.names().is_empty(), "{cut:?}");
 
     // Another peer that knows the delivery's name goes on with nothing.
     let refuse = Some(Err(DeclineReason::UserDeclined));
     there.host.answer.send_replace(refuse);
-    let stranger = (&common::node(Some([11; 32])).await, &bind(11));
-    let session = reach(stranger, to, !first_over_lan_quic).await;
+    let stranger = (&common::node(Some([11; 32])).await, &bind(binding, 11));
+    let session = reach(stranger, to, !first_here).await;
     let (report, resumed) = deliver(session, &path, false).await;
     assert_eq!(report.declined, Some(DeclineReason::UserDeclined));
     assert_eq!(resumed, 0);
 
     // The same peer goes on.
     there.host.answer.send_replace(Some(Ok(())));
-    let session = reach(me, to, !first_over_lan_quic).await;
+    let session = reach(me, to, !first_here).await;
     let (report, resumed) = deliver(session, &path, false).await;
     assert!(report.arrived(), "{report:?}");
     assert_eq!(resumed as usize, PART - 32);
@@ -268,7 +378,7 @@ async fn goes_on_over_the_other_binding(first_over_lan_quic: bool) {
     // Over the first binding again: it is saved already, so nobody is asked and
     // there is no copy.
     let asked = there.host.offers.lock().unwrap().len();
-    let session = reach(me, to, first_over_lan_quic).await;
+    let session = reach(me, to, first_here).await;
     let (report, resumed) = deliver(session, &path, false).await;
     assert!(report.arrived(), "{report:?}");
     assert_eq!(resumed as usize, whole.len());
@@ -276,18 +386,16 @@ async fn goes_on_over_the_other_binding(first_over_lan_quic: bool) {
     assert!(there.files() == [("big".to_owned(), whole)]);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_file_cut_over_iroh_goes_on_over_lan_quic() {
-    goes_on_over_the_other_binding(false).await;
+async fn a_file_cut_over_iroh_goes_on_here(binding: Binding) {
+    goes_on_over_the_other_binding(binding, false).await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_file_cut_over_lan_quic_goes_on_over_iroh() {
-    goes_on_over_the_other_binding(true).await;
+async fn a_file_cut_here_goes_on_over_iroh(binding: Binding) {
+    goes_on_over_the_other_binding(binding, true).await;
 }
 
-/// The Python peer over the same binding, which another QUIC library carries.
-fn python(home: &Path, args: &[&str]) -> Command {
+/// The Python peer over the same binding, written from the specification alone.
+fn python(binding: Binding, home: &Path, args: &[&str]) -> Command {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../interop/python");
     // Not through `uv run`, which may leave it behind when it is killed.
     let found = Command::new("uv")
@@ -298,11 +406,18 @@ fn python(home: &Path, args: &[&str]) -> Command {
         .unwrap();
     let mut command = Command::new(String::from_utf8(found.stdout).unwrap().trim());
     command
-        .args(["lan.py", "--binding", "lan-quic", "--home"])
+        .args(["lan.py", "--binding", name(binding), "--home"])
         .arg(home)
         .args(args)
         .current_dir(folder);
     command
+}
+
+fn name(binding: Binding) -> &'static str {
+    match binding {
+        Quic => "lan-quic",
+        Tcp => "lan-tcp",
+    }
 }
 
 struct Running(Child);
@@ -314,8 +429,7 @@ impl Drop for Running {
     }
 }
 
-#[tokio::test]
-async fn files_go_to_the_python_peer() {
+async fn files_go_to_the_python_peer(binding: Binding) {
     let home = tempfile::tempdir().unwrap();
     let at = |name: &str| home.path().join(name).to_str().unwrap().to_owned();
     let file = home.path().join("photo.bin");
@@ -330,16 +444,23 @@ async fn files_go_to_the_python_peer() {
         "--into",
         &inbox,
     ];
-    let _python = Running(python(&home.path().join("state"), &listen).spawn().unwrap());
+    let _python = Running(
+        python(binding, &home.path().join("state"), &listen)
+            .spawn()
+            .unwrap(),
+    );
     let written = || std::fs::read_to_string(&link).is_ok_and(|text| text.ends_with('\n'));
     common::until("the link of the Python peer", written).await;
 
     let text = std::fs::read_to_string(&link).unwrap();
     let link = peerdrop::v2::link::parse(&text).unwrap();
     assert!(link.addrs.is_empty(), "those would be of an iroh endpoint");
-    let (_, hint) = text.split_once("x-lan-quic=").unwrap();
+    let (_, hint) = text.split_once(&format!("x-{}=", name(binding))).unwrap();
     let addr = hint.split(['&', '#']).next().unwrap().parse().unwrap();
-    let session = bind(8).connect(&link.peer, &[addr], None).await.unwrap();
+    let session = bind(binding, 8)
+        .connect(&link.peer, &[addr], None)
+        .await
+        .unwrap();
     let items = from_paths(std::slice::from_ref(&file)).unwrap().items;
     let sent = session.send(items, link.token.as_ref(), SendOptions::default());
     let report = sent.await.unwrap();
@@ -348,15 +469,18 @@ async fn files_go_to_the_python_peer() {
     assert!(arrived == std::fs::read(file).unwrap());
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn files_come_from_the_python_peer() {
-    let (there, listener) = listening(9).await;
+async fn files_come_from_the_python_peer(binding: Binding) {
+    let (there, listener) = listening(binding, 9).await;
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join("photo.bin");
     std::fs::write(&file, noise(3_000_000)).unwrap();
     let link = home.path().join("link");
-    let addr = listener.addr().unwrap();
-    let text = format!("peerdrop://v2/{}?m=push&x-lan-quic={addr}\n", listener.id());
+    let addr = listener.addr();
+    let text = format!(
+        "peerdrop://v2/{}?m=push&x-{}={addr}\n",
+        listener.id(),
+        name(binding)
+    );
     std::fs::write(&link, text).unwrap();
     let send = [
         "send",
@@ -367,7 +491,7 @@ async fn files_come_from_the_python_peer() {
     let state = home.path().join("state");
     let send = send.map(str::to_owned);
     let sent = tokio::task::spawn_blocking(move || {
-        python(&state, &send.each_ref().map(String::as_str)).output()
+        python(binding, &state, &send.each_ref().map(String::as_str)).output()
     });
     let sent = sent.await.unwrap().unwrap();
     assert!(

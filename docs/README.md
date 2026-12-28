@@ -20,6 +20,7 @@ Take the one that fits your job. The website shows the first three groups at [/d
 - [Compatibility profiles](protocol/conformance/profiles.md) and [the kit transport driver](protocol/conformance/driver.md)
 - [Interoperability dashboard](protocol/compatibility/dashboard.md), [run two peers together](protocol/compatibility/pairs.md) or [search the directory](protocol/compatibility/directory.md)
 - [Compatibility reports](protocol/compatibility/README.md): what each peer here passes
+- [The rules that the kit leaves to a person](protocol/compatibility/hand-checks.md): how each one was checked, and what is open
 - [What version 2.0 supports](support.md): systems, browsers and known limits
 - [Packages](bindings/packages.md): which ones work outside this repository
 
@@ -41,6 +42,7 @@ To write a peer, follow the steps in [the skill](../skills/implement-peerdrop/SK
 - [External bridge targets](protocol/compatibility/bridges.md) and [independent pairing review index](protocol/pairing-review-index.md)
 - [Magic Wormhole adapter trials and remaining differences from Waft](protocol/compatibility/wormhole.md)
 - [Consent and proposed receive grants](protocol/extensions/receive-grants.md)
+- [Should PeerDrop import files that FreeHole shared over Freenet?](protocol/extensions/freehole-adapter.md)
 
 Measurements and trials, each with its date, machine and limits.
 
@@ -48,7 +50,7 @@ Measurements and trials, each with its date, machine and limits.
 - Speed in CI: [how a slowdown is caught](benchmarks/perf.md)
 - [Score sanitized transfer and fresh-agent trials](benchmarks/trials.md) with synthetic examples
 - Recovery: [resume and repair](benchmarks/recovery.md), [preparing a retry](benchmarks/retry.md), [soak test](benchmarks/soak.md)
-- [Offline delivery guarantees](protocol/offline-delivery-baseline.md), [the storage decision](adr/0003-offline-delivery.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
+- [Offline delivery guarantees](protocol/offline-delivery-baseline.md), [the storage decision](adr/0003-offline-delivery.md), [holder proposal](protocol/extensions/x-peerdrop-hold.md), [existing systems and terminology](research-holding-2026-12-27.md) and [proposed meeting cases](protocol/extensions/rendezvous-cases.md)
 - [Meeting by voice via an HTTPS volunteer ring](protocol/extensions/rendezvous-review.md) and [global volunteer selection, proximity and churn](research-dht-rendezvous-2026-12-27.md)
 - Relays: [how fast one is](benchmarks/relay.md), [how many to offer](benchmarks/relay-candidates.md)
 - Platforms: [Android](benchmarks/android.md), [browser](benchmarks/browser-direct.md), [`local_only` by system](protocol/local-only-platforms.md) and [its physical trials](protocol/local-only-trials/README.md)

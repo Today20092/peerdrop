@@ -52,7 +52,7 @@ Run loopback fault injection separately from real desktop-to-desktop, physical m
 
 ## Out of Scope
 
-Continuous folder synchronization, public swarming, cloud storage, offline holding relays, social identity, and Waft-specific contact or History policy remain application features. No mandatory Pear, Reticulum, or WebRTC runtime. No production claims from loopback measurements.
+Continuous folder synchronization, public swarming, cloud storage, social identity, and Waft-specific contact or History policy remain application features. [Holding on a chosen device](protocol/extensions/x-peerdrop-hold.md) is a separate post-v2 experiment. No mandatory Pear, Reticulum, or WebRTC runtime. No production claims from loopback measurements.
 
 ## Further Notes
 

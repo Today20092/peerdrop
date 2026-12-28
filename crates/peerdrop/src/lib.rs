@@ -22,9 +22,13 @@ mod folder;
 mod lan;
 #[cfg(feature = "lan-quic")]
 pub mod lan_quic;
+#[cfg(feature = "lan-tcp")]
+pub mod lan_tcp;
 pub mod link;
 #[cfg(not(target_family = "wasm"))]
 mod mdns;
+#[cfg(feature = "lan-tcp")]
+mod mux;
 #[cfg(not(target_family = "wasm"))]
 pub mod nearby;
 #[cfg(not(target_family = "wasm"))]

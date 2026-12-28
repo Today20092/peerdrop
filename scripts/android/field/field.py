@@ -62,7 +62,9 @@ def plan(root: Path) -> list:
         fetch("whole-fetch", "down100"),
         fetch("tiny-fetch", "tiny"),
         fetch("tree-fetch", "tree"),
-        fetch("cut-fetch", "down100", kill_after_ms=6000),
+        # A fast phone has all of it after 6 s.
+        fetch("cut-fetch", "down100", kill_after_ms=2500),
+        again("cut-fetch", "check", "asking what arrived"),
         again("cut-fetch", "retry", "going on after a stop"),
         send("cut-send", 60, kill_after_ms=6000),
         again("cut-send", "check", "asking what arrived"),
@@ -99,6 +101,7 @@ def main():
     parser.add_argument("--bind", required=True)
     parser.add_argument("--phone", required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--only", nargs="+", default=[""], help="the steps whose names start so")
     options = parser.parse_args()
     exe, done = options.exe.resolve(), threading.Event()
 
@@ -145,7 +148,9 @@ def main():
                     if not self.allowed():
                         return
                     if self.path == "/plan":
-                        self.reply(json.dumps(plan(root)).encode(), "application/json")
+                        keep = ("link-", "vpn-o", *options.only)
+                        steps = [step for step in plan(root) if step["name"].startswith(keep)]
+                        self.reply(json.dumps(steps).encode(), "application/json")
                     elif self.path == "/field.apk":
                         self.reply(options.apk.read_bytes(), "application/vnd.android.package-archive")
                     elif self.path == "/":

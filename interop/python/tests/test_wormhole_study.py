@@ -97,6 +97,28 @@ def test_the_host_drives_a_real_program_on_windows():
     ]
 
 
+def test_a_folder_comes_back_from_both_programs():
+    record = ROOT / "docs/protocol/compatibility/bridges/wormhole-folder-v1.json"
+    result = json.loads(record.read_bytes())
+    assert result["format"] == "peerdrop-wormhole-folder/1" and result["scope"] == "linux-loopback-relay"
+    assert result["rust_release"] == "0.8.1" and result["python_release"] == "0.25.0"
+    assert [(row["to"], row["container"]) for row in result["observations"]] == [("rust", "zip"), ("python", "tar")]
+    for row in result["observations"]:
+        assert row["verified_bytes"] == [5, 262144, 5] and row["empty_folder_kept"]
+        assert row["cut_archives_refused"] == 7 and row["stop_left_nothing"]
+
+
+def test_a_changed_byte_fails_both_programs():
+    record = ROOT / "docs/protocol/compatibility/bridges/wormhole-corrupt-v1.json"
+    result = json.loads(record.read_bytes())
+    assert result["format"] == "peerdrop-wormhole-corrupt/1" and result["scope"] == "linux-loopback-relay"
+    assert result["rust_release"] == "0.8.1" and result["python_release"] == "0.25.0"
+    assert [row["to"] for row in result["observations"]] == ["rust", "python"]
+    for row in result["observations"]:
+        assert row["receiver_failed"] and row["sender_failed"]
+        assert row["left"] == ["final-name" if row["to"] == "rust" else "other-name"]
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     if sys.platform != "linux":
