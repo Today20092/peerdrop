@@ -287,6 +287,10 @@ it also tries to listen on that port over IPv6. If IPv6 is unavailable
 or that IPv6 port is busy, the IPv4 listener still works. Get a fresh
 link after a restart if the previous address or port no longer works.
 
+On an IPv6-only network, ask for a link with a reachable IPv6 address.
+An IPv4 address alone can time out even when a gateway translates between
+IPv6 and IPv4. See the [NAT64 trial](benchmarks/real-network.md#ipv6-and-an-ipv4-receiver).
+
 With `--route-policy direct_only`, a nonempty `HTTP_PROXY`, `HTTPS_PROXY` or
 `ALL_PROXY` (including lowercase spellings) turns off HTTPS address lookup
 and fallback DNS servers for that peer. The command still uses the addresses

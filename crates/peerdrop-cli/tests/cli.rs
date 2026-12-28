@@ -2431,7 +2431,9 @@ fn a_private_lookup_refuses_an_unlisted_proxy_but_respects_no_proxy() {
     }
     let trace = std::fs::read_to_string(machine.path("trace")).unwrap();
     assert!(!trace.contains(marker));
-    Serve::of(start("127.0.0.1"), &args).until("ready");
+    let mut serving = Serve::of(start("127.0.0.1"), &args);
+    serving.until("ready");
+    assert_eq!(serving.until("stopped")["reason"], "timeout");
     assert_eq!(
         listener.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
