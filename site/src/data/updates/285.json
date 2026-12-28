@@ -4,7 +4,17 @@
     {
       "kind": "fixed",
       "title": "Respect smaller limits on the number of files",
-      "detail": "When two programs agree to send a file list in pages, a sender must now respect the receiver’s total item limit even if the list fits on one page."
+      "detail": "When both programs support paging, the total item limit also applies to a list that fits in one message. The sender checks first. The receiver closes with code 1 if the offer exceeds the limit. Without paging, the per-message limit also applies to delivery receipts."
+    },
+    {
+      "kind": "fixed",
+      "title": "Report invalid invitations consistently",
+      "detail": "The Python peer reports token_invalid for a proof in the wrong form and for a grant reserved for another peer, even after expiry. It checks expiry before binding an invitation to its first peer."
+    },
+    {
+      "kind": "improved",
+      "title": "Set limits for extensions to protocol messages",
+      "detail": "The draft limits senders to 64 levels of nested objects and arrays. Numbers must fit in a finite 64-bit floating-point value."
     }
   ]
 }

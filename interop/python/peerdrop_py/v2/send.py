@@ -178,10 +178,15 @@ async def asked(control, delivery) -> dict:
 async def statuses(control, delivery) -> list[dict]:
     """The pages of an answer. Of one that breaks off, those before that still count (§6.5)."""
     pages = []
+    seen = 0
     while not pages or len(pages) < pages[0].get("total_pages", 1):
         try:
             page = await control.hear(frames.FIRST_MESSAGE)
             answers.check_status([*pages, page], delivery)
+            if "page_index" in page:
+                seen += len(page["items"])
+                if seen > control.negotiated.limits["max_total_items"]:
+                    raise Malformed("more items than this peer takes")
         except (Malformed, Lost, iroh.IrohError):
             if not pages:
                 raise

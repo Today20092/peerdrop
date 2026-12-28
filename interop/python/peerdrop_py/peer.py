@@ -725,9 +725,8 @@ class Peer:
         mac = rules.token_mac(secret, challenge, self.id, peer, operation)
         if not rules.same_mac(mac, auth["mac"]):
             raise Declined("token_invalid")
-        self._admit(record, operation)
-        if "first_peer" in record:  # restricted grants require v2 proofs
-            raise Declined("token_invalid")
+        # Restricted grants require v2 proofs.
+        self._admit(record, operation, theirs="first_peer" not in record)
         return auth["token_id"], record
 
     @staticmethod
