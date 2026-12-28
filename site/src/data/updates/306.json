@@ -4,8 +4,8 @@
     {
       "kind": "fixed",
       "title": "Recheck the network before reusing a connection",
-      "detail": "If a connection moves to a network either peer forbids, the next operation stops with no_route. When both peers still allow receipt checks, you can check a delivery without sending the file again.",
-      "href": "/docs/commands/"
+      "detail": "Apps that keep a session open now check the network again before each operation. If the session closes because the path is no longer allowed, later attempts report no_route. You can still check a receipt when both peers allow it.",
+      "href": "/docs/other-languages/"
     }
   ]
 }

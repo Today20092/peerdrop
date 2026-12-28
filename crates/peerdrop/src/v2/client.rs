@@ -486,7 +486,8 @@ async fn route(
         return Ok(());
     }
     // It may be that there is no connection at all any more.
-    Err(conn.close_reason().map_or(NO_ROUTE, Error::connection))
+    let error = conn.close_reason().map_or(NO_ROUTE, Error::connection);
+    Err(super::route::why_closed(conn, ours, error))
 }
 
 /// Ends the connection for `error`, and returns it.

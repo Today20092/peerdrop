@@ -298,11 +298,17 @@ async fn a_warm_session_rechecks_both_peers_control_policy_before_reuse() {
     // Only the wider side sees the move. The receiver still sees a LAN path.
     peerdrop::v2::see_paths_as(peer, Some(PathKind::OtherDirect));
     let result = warm.check("f").await;
-    peerdrop::v2::see_paths_as(peer, None);
     assert!(matches!(result, Err(Error::NoRoute(_))), "{result:?}");
     tokio::time::timeout(SOON, warm.closed()).await.unwrap();
     let later = warm.check("g").await;
     assert!(matches!(later, Err(Error::NoRoute(_))), "{later:?}");
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("one");
+    std::fs::write(&file, b"never offered").unwrap();
+    let items = peerdrop::v2::from_paths(&[file]).unwrap().items;
+    let send = warm.send(items, None, SendOptions::default()).await.err();
+    peerdrop::v2::see_paths_as(peer, None);
+    assert!(matches!(send, Some(Error::NoRoute(_))), "{send:?}");
     assert!(receiver.host.offers.lock().unwrap().is_empty());
 }
 
