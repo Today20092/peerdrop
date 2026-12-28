@@ -69,7 +69,7 @@ For example, a 256 KiB/s relay with the quickest check can lose its slot to a 51
 
 A peer with two volunteers is at home on one. In an earlier run, it took 50.3 seconds to change home after that relay stopped. The full link now gives the home relay first and the first different candidate from the checked list second. Both may receive connection attempts. A QR code keeps at most one. The transport still has one home at a time.
 
-The library test `a_file_goes_on_over_another_relay_when_its_own_stops` stops the first relay while a file is arriving. It waits for the receiver to change home and tries the same delivery again, using the relay hints from the original link. It requires a positive resume offset, the other relay and an exact copy. With more candidates the new home may be outside the link. The test gives no upper bound of eight seconds and makes no claim about a public relay.
+The library test `a_file_goes_on_over_another_relay_when_its_own_stops` stops the first relay while a file is arriving. It waits for the receiver to change home and tries the same delivery again, using the relay hints from the original link. It requires a positive resume offset, the other relay and an exact copy. With more candidates the new home may be outside the link. We have yet to demonstrate a switch within eight seconds or repeat the test on public relays.
 
 ## A list that is mostly dead or hostile
 

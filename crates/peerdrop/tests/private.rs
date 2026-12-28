@@ -272,7 +272,8 @@ async fn a_file_goes_on_over_another_relay_when_its_own_stops() {
         Box::pin(async { Ok(reader) })
     });
     let inbox = receiver.host.inbox.clone();
-    let (cut, ()) = tokio::join!(attempt(Some(stuck)), async {
+    let sending = tokio::time::timeout(5 * SOON, attempt(Some(stuck)));
+    let (cut, ()) = tokio::join!(sending, async {
         let long = |m: std::fs::Metadata| m.len() as usize >= PART - 32;
         until("the part is on disk", || {
             let parts = common::partials(&inbox);
@@ -281,6 +282,7 @@ async fn a_file_goes_on_over_another_relay_when_its_own_stops() {
         .await;
         gone.stop_relay().await;
     });
+    let cut = cut.expect("the first attempt did not end after the relay stopped");
     assert!(!cut.arrived(), "{cut:?}");
     assert!(receiver.files().is_empty());
     receiver.report().await;

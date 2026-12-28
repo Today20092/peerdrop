@@ -360,7 +360,7 @@ If no volunteer answers, the device uses the public relays as before. When a vol
 
 The program has no seed built in yet. Name one with `--relay-seed FILE`. A seed can look like `{"type":"x-relay-seed","version":1,"made":SECONDS,"relays":["https://relay.example.org/"]}`.
 
-The full link names the current relay first and one other volunteer if available. The other device needs no seed. Following the link can contact both relays, so both operators may see the connection. A QR code includes at most one relay.
+The full link names the current relay first and one other volunteer if available. The other device needs no seed. Following the link can contact both relays, so both operators may see the connection. A QR code takes the first relay that fits. If the current relay's address is too long, the code can name only the backup. Share the full link to keep both.
 
 If a relay stops, a running device can move to another one. In one test the move took 50 seconds. After `connection_lost` or `no_route`, use `peerdrop retry ID` to continue the same delivery. The original link can reach the other relay if the receiver moved there. An older link or a QR code may name only the lost relay. [Measurements](benchmarks/relay-candidates.md).
 
