@@ -102,6 +102,21 @@ To repeat just this part, verify both release archives first. In the upgrade com
 below, use the 0.1.0 executable for `CLI`, the 0.2.0 executable for `OTHER` and
 its unpacked SHA-256 from the observations for `OTHER_SHA256`.
 
+### Host tests with each command
+
+The [stdio host tests](../../../interop/python/tests/test_sidecar.py)
+ran at `8ed5309d` with each Linux release. Each passed 47 tests and skipped
+the two that need another build. With both releases supplied, all five
+`test_inspected_selection` cases passed, including 0.1.0 sending to 0.2.0
+and 0.2.0 sending to 0.1.0. The chosen file arrived and the other stayed out.
+
+To repeat the mixed run, set `PEERDROP_CLI` to the 0.2.0 executable and
+`PEERDROP_PREVIOUS_CLI` to 0.1.0, then run
+
+```sh
+uv run --frozen --project interop/python python -m pytest -q interop/python/tests/test_sidecar.py -k test_inspected_selection
+```
+
 ## Reproduce
 
 For an exact match to the recorded editor, driver and helper digests, use the

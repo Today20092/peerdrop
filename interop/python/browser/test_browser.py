@@ -1069,6 +1069,56 @@ def test_the_person_sends_a_file(kind, site, relay, tmp_path):
 
 
 @browsers()
+def test_page_and_native_library_exchange_one_file_each_way(kind, site, relay, tmp_path):
+    """These two peers both allow the test relay. The private-only CLI has its own refusal test."""
+    tool = os.environ["PEERDROP_WEB_TOOL"]
+    path = tmp_path / "payload.bin"
+    path.write_bytes(os.urandom(MIB + 3))
+
+    async def go():
+        async with opened(kind, site, relay, tmp_path) as (page, _):
+            with subprocess.Popen([tool, "send", relay, page.id, path], stdout=subprocess.PIPE) as sender:
+                try:
+                    asked = await page.until(lambda e: e["event"] == "asked")
+                    if page.ready["durable"]:
+                        await page.answer(asked["question"])
+                        status = "saved"
+                    else:
+                        async with page.page.expect_download() as coming:
+                            await page.answer(asked["question"])
+                        download = await coming.value
+                        assert Path(await download.path()).read_bytes() == path.read_bytes()
+                        status = "received"
+                    out, _ = await asyncio.to_thread(sender.communicate, timeout=30)
+                    assert sender.returncode == 0 and json.loads(out)["arrived"] is True
+                finally:
+                    if sender.poll() is None:
+                        sender.kill()
+            result = await page.until(lambda e: e["event"] == "received")
+            assert [(i["path"], i["status"]) for i in result["items"]] == [(path.name, status)]
+            if status == "saved":
+                await reload(page)
+                assert await page.files() == {path.name: path.read_bytes()}
+
+            folder = tmp_path / "native"
+            with subprocess.Popen([tool, "receive", relay, page.id, folder], stdout=subprocess.PIPE) as receiver:
+                try:
+                    assert receiver.stdout
+                    peer = (await asyncio.to_thread(receiver.stdout.readline)).decode().strip()
+                    await page.send(links.write(rules.Link(peer, "push", [], [], None)), [path], "back")
+                    receipt = await page.until(lambda e: e["event"] == "ended")
+                    assert receipt["items"] == [{"path": path.name, "end": "saved"}]
+                    out, _ = await asyncio.to_thread(receiver.communicate, timeout=30)
+                    assert receiver.returncode == 0 and json.loads(out)["saved"] is True
+                    assert (folder / "inbox" / path.name).read_bytes() == path.read_bytes()
+                finally:
+                    if receiver.poll() is None:
+                        receiver.kill()
+
+    asyncio.run(go())
+
+
+@browsers()
 def test_two_browser_profiles_exchange_a_file_in_both_directions(kind, site, relay, tmp_path):
     """The real page at both ends, with separate identities and only the test relay."""
 

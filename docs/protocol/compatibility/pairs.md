@@ -135,6 +135,26 @@ So no file has passed between the command and a page here. Under the default pol
 would meet on public relays, which this runner does not contact. The role reports check the
 page against the [scripted peer](README.md) with real bytes.
 
+### Native Rust library and browser
+
+The [browser suite](../../../interop/python/browser/test_browser.py) tests
+the library separately. Both peers use only the same loopback relay. The
+native [web tool](../../../crates/peerdrop-web/examples/web.rs) sends a
+1,048,579-byte generated file to a page. The test accepts the offer, checks
+the receipt and reads the bytes again after a reload, or checks the download
+when the page has no private storage. The page then sends to a fresh native
+receiver that expects its peer ID. It checks the saved receipt and the file
+on disk.
+
+On 28 December 2026 both directions passed in Chromium, Firefox and WebKit on
+Linux. This covers a local relay, with no claim about Safari, a public relay
+or the command's private relay policy. With the page and web tool built and
+`PEERDROP_WEB` and `PEERDROP_WEB_TOOL` set as in the browser suite, run
+
+```sh
+uv run --frozen --project interop/python python -m pytest -q interop/python/browser/test_browser.py -k native_library
+```
+
 ## Two published Windows commands, 28 December 2026
 
 Both x86-64 releases ran against the same peers on Windows 11 with kit 1.1.0
