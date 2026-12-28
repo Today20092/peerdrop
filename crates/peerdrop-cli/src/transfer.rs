@@ -1615,6 +1615,22 @@ fn unsure_or_cancelled(cancelled: bool, mut ends: impl Iterator<Item = SendEnd>)
     }
 }
 
+// Same outcome as the v2 fixture a_cancel_nobody_answers.
+#[test]
+fn an_unconfirmed_item_outranks_a_cancel() {
+    let ends = [SendEnd::Saved, SendEnd::Unconfirmed];
+    for cancelled in [true, false] {
+        let reply = unsure_or_cancelled(cancelled, ends.into_iter()).unwrap();
+        assert_eq!(reply.exit, Exit::Unconfirmed);
+        assert_eq!(reply.reason(), Some("unconfirmed"));
+    }
+    let partial = [SendEnd::Saved, SendEnd::Cancelled];
+    let reply = unsure_or_cancelled(true, partial.into_iter()).unwrap();
+    assert_eq!(reply.exit, Exit::Cancelled);
+    assert_eq!(reply.reason(), Some("cancelled"));
+    assert!(unsure_or_cancelled(false, partial.into_iter()).is_none());
+}
+
 /// Says which way it went at last: straight to an address, or over a relay.
 fn with_path(reply: Reply, path: Option<&ActivePath>) -> Reply {
     match path {
@@ -1990,26 +2006,5 @@ impl Record {
         } else {
             Recovery::Check
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Same outcome as the v2 fixture a_cancel_nobody_answers.
-    #[test]
-    fn an_unconfirmed_item_outranks_a_cancel() {
-        let ends = [SendEnd::Saved, SendEnd::Unconfirmed];
-        for cancelled in [true, false] {
-            let reply = unsure_or_cancelled(cancelled, ends.into_iter()).unwrap();
-            assert_eq!(reply.exit, Exit::Unconfirmed);
-            assert_eq!(reply.reason(), Some("unconfirmed"));
-        }
-        let partial = [SendEnd::Saved, SendEnd::Cancelled];
-        let reply = unsure_or_cancelled(true, partial.into_iter()).unwrap();
-        assert_eq!(reply.exit, Exit::Cancelled);
-        assert_eq!(reply.reason(), Some("cancelled"));
-        assert!(unsure_or_cancelled(false, partial.into_iter()).is_none());
     }
 }
