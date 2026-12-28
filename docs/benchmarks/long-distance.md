@@ -47,6 +47,18 @@ On 28 December 2026 UTC, a Windows 11 client and an Ubuntu 26.04 server on diffe
 
 All ten ended direct under `local_only`.
 
+### Two homes over a VPN
+
+Two Windows 11 computers on different home networks ran the same optimized build on 28 December 2026 UTC. Under `direct_only`, each connection used the shared address in the link. Tailscale reported a direct connection between the homes at the start and end of the run.
+
+| [Report](links/bb1c9c55873fd2fe.json) | 400 MiB send | 200 MiB send | 60 MiB send | 24 × 10 MiB send | 200 MiB fetch | Final round trips |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Direct over Tailscale | 11.656 s | 5.421 s | 1.849 s | 7.212 s | 41.033 s | 5–9 ms |
+
+The four sends used four streams each. All five transfers saved the expected files. The 200 MiB fetch took over seven times as long as the send in the other direction. This single run cannot tell us why. It leaves the case where Tailscale itself needs a relay untested.
+
+The test used `real_network.py` on both computers. A PowerShell launcher started the Windows peer over SSH in a temporary directory. The workload generator, timers, hash checks and report writer were unchanged.
+
 ### A private relay on the same LAN
 
 The same two computers ran the workloads again with `private_only`. A separate Linux network namespace gave the receiving service only a loopback interface. An SSH tunnel carried the relay's TLS traffic between the computers. The relay ran on the Linux host with its rate and volume limits off. A fresh `peerdrop doctor` report counted one relay connection and no direct connection or switch to direct for each transfer.
