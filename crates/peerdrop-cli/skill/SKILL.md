@@ -98,6 +98,12 @@ Use `--no-labels` with v2 `send` or `fetch` to omit the optional app and device 
 3. Hand the link file over through a private channel.
 4. Done when `serve` prints `received` or `shared` with `"state":"arrived"`. `peerdrop list --served` shows these again later.
 
+`peerdrop serve status` checks for a running receiver in this home.
+`peerdrop list --arrivals --limit 10` gives completion times and saved counts for fully arrived deliveries without names or paths. Check `list --served` for partial deliveries.
+Only when the user asks for a receiver at login, run `peerdrop serve install`.
+It uses plain `serve` with default routing and no public inbox. Keep a foreground process for custom options.
+`peerdrop serve uninstall` removes the login registration and keeps the home.
+
 A token ends after 24h unless you say `--expires`, such as `7d` or `never`. For a job that repeats, choose a longer life, leave out `--uses 1`, and revoke the token when the job ends. `--first-peer` binds it to the first peer, and `--max-total-bytes` limits what it can move. `peerdrop token revoke ID` ends a token at once.
 
 With `--ask`, each offer waits for an answer. Use the question ID from `peerdrop pending`. If `can_select` is true, inspect up to 50 entries with `peerdrop pending --id ID`. Continue with `--offset N` using `next_offset` until null.

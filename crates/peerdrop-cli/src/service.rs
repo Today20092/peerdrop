@@ -3,7 +3,25 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::reply::{Exit, Reply, Result};
+use crate::reply::{APPROVAL, Exit, Reply, Result};
+
+mod windows;
+
+/// A user service manager can request a clean stop without a terminal.
+pub(crate) async fn asked_to_stop() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Service {
@@ -34,13 +52,6 @@ impl Service {
         format!("org.peerdrop.{}", self.name())
     }
 
-    fn task_name(self) -> &'static str {
-        match self {
-            Self::Relay => "PeerDrop Relay",
-            Self::Serve => "PeerDrop Serve",
-        }
-    }
-
     /// The systemd user unit that runs `program` on the home `home`.
     fn unit(self, program: &Path, home: &Path) -> String {
         // A relay may have enabled lingering, so default.target can start before login.
@@ -54,11 +65,8 @@ impl Service {
             ),
         };
         let quote = |path: &Path| {
-            let text = path
-                .display()
-                .to_string()
-                .replace('%', "%%")
-                .replace('$', "$$");
+            // The ':' prefix disables variable expansion. Specifiers still apply.
+            let text = path.display().to_string().replace('%', "%%");
             format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
         };
         format!(
@@ -69,7 +77,7 @@ impl Service {
              Wants=network-online.target\n\
              \n\
              [Service]\n\
-             ExecStart={} --home {} {}\n\
+             ExecStart=:{} --home {} {}\n\
              {output}\
              Restart=on-failure\n\
              RestartSec=30\n\
@@ -131,35 +139,6 @@ impl Service {
             text(home)
         )
     }
-
-    /// What the scheduled task runs on Windows. A path may not hold a quote there.
-    fn task(self, program: &Path, home: &Path) -> String {
-        // Double trailing backslashes before a closing Windows argument quote.
-        let home = home.display().to_string();
-        let trailing = &home[home.trim_end_matches('\\').len()..];
-        format!(
-            "\"{}\" --home \"{home}{trailing}\" {}",
-            program.display(),
-            self.command()
-        )
-    }
-
-    fn task_args(self, run: &str) -> Vec<&str> {
-        let mut args = vec![
-            "/Create",
-            "/F",
-            "/TN",
-            self.task_name(),
-            "/SC",
-            "ONLOGON",
-            "/TR",
-            run,
-        ];
-        if matches!(self, Self::Serve) {
-            args.extend(["/IT", "/RL", "LIMITED"]);
-        }
-        args
-    }
 }
 
 fn valid_path(path: &Path) -> bool {
@@ -191,6 +170,19 @@ fn tool(name: &str, args: &[&str]) -> Result<()> {
 }
 
 impl Service {
+    fn installed(self, how: &str, file: Option<&Path>, lingers: bool) -> Reply {
+        let name = self.name();
+        let mut reply = Reply::ok(serde_json::json!({
+            "installed": how, "starts_without_login": lingers
+        }));
+        if let Some(file) = file {
+            reply = reply.with("file", file.display().to_string());
+        }
+        reply
+            .next(format!("peerdrop {name} status"))
+            .next_with(format!("peerdrop {name} uninstall"), &[APPROVAL])
+    }
+
     /// Registers and starts this job only on an explicit install request.
     pub(crate) fn install(self, program: &Path, home: &Path) -> Result<Reply> {
         if !valid_path(program) || !valid_path(home) {
@@ -200,17 +192,6 @@ impl Service {
                 "the service needs absolute paths that can be written as a single line of text",
             ));
         }
-        let name = self.name();
-        let done = |how: &str, file: Option<&Path>| {
-            let reply = Reply::ok(serde_json::json!({ "installed": how }));
-            let reply = match file {
-                Some(file) => reply.with("file", file.display().to_string()),
-                None => reply,
-            };
-            reply
-                .next(format!("peerdrop {name} status"))
-                .next(format!("peerdrop {name} uninstall"))
-        };
         match std::env::consts::OS {
             "linux" => {
                 let folder = user_folder(".config/systemd/user")?;
@@ -219,11 +200,17 @@ impl Service {
                 let file = folder.join(&unit);
                 std::fs::write(&file, self.unit(program, home))?;
                 tool("systemctl", &["--user", "daemon-reload"])?;
-                tool("systemctl", &["--user", "enable", "--now", &unit])?;
+                if matches!(self, Self::Serve) {
+                    // An already active unit can still be serving the old home.
+                    tool("systemctl", &["--user", "enable", &unit])?;
+                    tool("systemctl", &["--user", "restart", &unit])?;
+                } else {
+                    tool("systemctl", &["--user", "enable", "--now", &unit])?;
+                }
                 // Without it the unit stops when the user's last session ends.
                 let lingers =
                     matches!(self, Self::Relay) && tool("loginctl", &["enable-linger"]).is_ok();
-                Ok(done("systemd", Some(&file)).with("starts_without_login", lingers))
+                Ok(self.installed("systemd", Some(&file), lingers))
             }
             "macos" => {
                 let folder = user_folder("Library/LaunchAgents")?;
@@ -233,13 +220,11 @@ impl Service {
                 let path = file.display().to_string();
                 let _ = tool("launchctl", &["unload", &path]);
                 tool("launchctl", &["load", "-w", &path])?;
-                Ok(done("launchd", Some(&file)).with("starts_without_login", false))
+                Ok(self.installed("launchd", Some(&file), false))
             }
             "windows" => {
-                let run = self.task(program, home);
-                tool("schtasks", &self.task_args(&run))?;
-                tool("schtasks", &["/Run", "/TN", self.task_name()])?;
-                Ok(done("scheduled_task", None).with("starts_without_login", false))
+                windows::install(self, program, home)?;
+                Ok(self.installed("scheduled_task", None, false))
             }
             _ => Err(Reply::fail(
                 Exit::Failed,
@@ -262,9 +247,9 @@ impl Service {
                 if !file.exists() {
                     return Ok(done.with("uninstalled", false));
                 }
-                let _ = tool("systemctl", &["--user", "disable", "--now", &unit]);
+                tool("systemctl", &["--user", "disable", "--now", &unit])?;
                 std::fs::remove_file(&file)?;
-                let _ = tool("systemctl", &["--user", "daemon-reload"]);
+                tool("systemctl", &["--user", "daemon-reload"])?;
                 Ok(done)
             }
             "macos" => {
@@ -273,16 +258,11 @@ impl Service {
                 if !file.exists() {
                     return Ok(done.with("uninstalled", false));
                 }
-                let _ = tool("launchctl", &["unload", "-w", &file.display().to_string()]);
+                tool("launchctl", &["unload", "-w", &file.display().to_string()])?;
                 std::fs::remove_file(&file)?;
                 Ok(done)
             }
-            "windows" => {
-                let task = self.task_name();
-                let _ = tool("schtasks", &["/End", "/TN", task]);
-                let gone = tool("schtasks", &["/Delete", "/F", "/TN", task]).is_ok();
-                Ok(done.with("uninstalled", gone))
-            }
+            "windows" => Ok(done.with("uninstalled", windows::uninstall(self)?)),
             _ => Ok(done.with("uninstalled", false)),
         }
     }
@@ -291,6 +271,19 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn install_can_check_status_but_must_not_undo_itself() {
+        for service in [Service::Serve, Service::Relay] {
+            let reply = service.installed("scheduled_task", None, false);
+            let steps = reply.get("next_steps").unwrap();
+            assert_eq!(steps[0]["args"][2], "status");
+            assert_eq!(steps[0]["ready"], true);
+            assert_eq!(steps[1]["args"][2], "uninstall");
+            assert_eq!(steps[1]["ready"], false);
+            assert_eq!(steps[1]["needs"], serde_json::json!(["approval"]));
+        }
+    }
 
     #[test]
     fn service_paths_must_be_absolute_and_cannot_add_directives() {
@@ -313,7 +306,7 @@ mod tests {
             Path::new("/home/a/100%.peerdrop"),
         );
         assert!(unit.contains(
-            "ExecStart=\"/opt/my apps/peerdrop\" --home \"/home/a/100%%.peerdrop\" relay run\n"
+            "ExecStart=:\"/opt/my apps/peerdrop\" --home \"/home/a/100%%.peerdrop\" relay run\n"
         ));
         assert!(unit.contains("Restart=on-failure") && unit.contains("WantedBy=default.target"));
         assert!(!unit.contains("StandardOutput"));
@@ -323,11 +316,11 @@ mod tests {
     fn the_receiver_unit_only_starts_at_login_and_discards_events() {
         assert_eq!(Service::Serve.unit_name(), "peerdrop-serve.service");
         let unit = Service::Serve.unit(
-            Path::new("/opt/my apps/peerdrop"),
+            Path::new("/opt/my $apps/%h/peerdrop"),
             Path::new(r#"/home/a/100% "$HOME"\data"#),
         );
         assert!(unit.lines().any(|line| line ==
-            r#"ExecStart="/opt/my apps/peerdrop" --home "/home/a/100%% \"$$HOME\"\\data" serve"#));
+            r#"ExecStart=:"/opt/my $apps/%%h/peerdrop" --home "/home/a/100%% \"$HOME\"\\data" serve"#));
         assert!(unit.contains("StandardOutput=null\nStandardError=null\n"));
         assert!(unit.contains("PartOf=graphical-session.target\n"));
         assert!(unit.contains("WantedBy=graphical-session.target\n"));
@@ -365,46 +358,5 @@ mod tests {
         ));
         assert!(agent.contains("<key>StandardOutPath</key>\n\t<string>/dev/null</string>"));
         assert!(agent.contains("<key>StandardErrorPath</key>\n\t<string>/dev/null</string>"));
-    }
-
-    #[test]
-    fn a_task_quotes_its_paths() {
-        assert_eq!(Service::Relay.task_name(), "PeerDrop Relay");
-        let task = Service::Relay.task(
-            Path::new(r"C:\Program Files\peerdrop.exe"),
-            Path::new(r"C:\Users\a\.peerdrop"),
-        );
-        assert_eq!(
-            task,
-            r#""C:\Program Files\peerdrop.exe" --home "C:\Users\a\.peerdrop" relay run"#
-        );
-    }
-
-    #[test]
-    fn the_receiver_task_requires_a_logged_in_user() {
-        let run = Service::Serve.task(
-            Path::new(r"C:\Program Files\peerdrop.exe"),
-            Path::new(r"C:\my home\"),
-        );
-        assert_eq!(
-            run,
-            r#""C:\Program Files\peerdrop.exe" --home "C:\my home\\" serve"#
-        );
-        assert_eq!(
-            Service::Serve.task_args(&run),
-            [
-                "/Create",
-                "/F",
-                "/TN",
-                "PeerDrop Serve",
-                "/SC",
-                "ONLOGON",
-                "/TR",
-                &run,
-                "/IT",
-                "/RL",
-                "LIMITED"
-            ]
-        );
     }
 }

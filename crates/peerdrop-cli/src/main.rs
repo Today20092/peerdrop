@@ -131,6 +131,9 @@ enum Command {
         /// What `serve` received and shared here instead
         #[arg(long)]
         served: bool,
+        /// Only the times and saved counts of completed incoming deliveries
+        #[arg(long, conflicts_with = "served")]
+        arrivals: bool,
     },
     /// Receive files, and let others fetch what you share
     ///
@@ -271,8 +274,13 @@ async fn command() -> ExitCode {
             return end(&usage(&error, message, clean));
         }
     };
+    let quiet = matches!(&cli.command, Command::Serve(args) if args.no_events);
     let reply = run(cli).await.unwrap_or_else(|reply| reply);
-    end(&reply)
+    if quiet {
+        ExitCode::from(reply.exit as u8)
+    } else {
+        end(&reply)
+    }
 }
 
 /// A wrong command line, with what is wrong in fields of their own.
@@ -372,7 +380,13 @@ async fn dispatch(home: &Home, command: Command) -> Result<Reply> {
         }
         Command::List {
             limit,
+            arrivals: true,
+            ..
+        } => serve::arrivals(&home, limit),
+        Command::List {
+            limit,
             served: true,
+            ..
         } => serve::served(&home, limit),
         Command::List { limit, .. } => transfer::list(&home, limit),
         Command::Serve(args) => serve::serve(&home, args).await,
@@ -523,10 +537,10 @@ mod tests {
         fn leaves(command: &clap::Command, name: &str, all: &mut Vec<(String, String)>) {
             for sub in command.get_subcommands() {
                 let name = format!("{name} {}", sub.get_name());
-                match sub.has_subcommands() {
-                    true => leaves(sub, &name, all),
-                    false => all.push((name, describe::example(sub).unwrap_or_default())),
+                if !sub.is_subcommand_required_set() {
+                    all.push((name.clone(), describe::example(sub).unwrap_or_default()));
                 }
+                leaves(sub, &name, all);
             }
         }
         let mut all = Vec::new();

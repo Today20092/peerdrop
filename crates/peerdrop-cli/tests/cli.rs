@@ -90,7 +90,11 @@ fn declared(args: &[&str], reply: &Value) {
         words.starts_with(&name.collect::<Vec<_>>())
     };
     // A command that is not there has only the fields of an error.
-    let returns = commands.iter().find(is).map(|c| &c["returns"]);
+    let returns = commands
+        .iter()
+        .filter(is)
+        .max_by_key(|c| c["command"].as_str().unwrap().len())
+        .map(|c| &c["returns"]);
     for field in reply.as_object().unwrap().keys() {
         let known = returns.is_some_and(|r| r.get(field).is_some())
             || interface()["envelope"].get(field).is_some();
@@ -210,7 +214,9 @@ fn holds(folder: &Path, len: u64) -> bool {
 #[test]
 fn files_go_both_ways_between_two_programs() {
     let (a, b) = (Machine::new(), Machine::new());
+    assert_eq!(a.run(&["serve", "status"]).1["serving"], false);
     let mut serve = a.serve(&[]);
+    assert_eq!(a.run(&["serve", "status"]).1["serving"], true);
     std::fs::create_dir(b.path("trip")).unwrap();
     std::fs::write(b.path("trip/note.txt"), "hello").unwrap();
     std::fs::write(b.path("trip/photo.jpg"), noise(3_000_000)).unwrap();
@@ -229,6 +235,107 @@ fn files_go_both_ways_between_two_programs() {
     let saved = got["saved"][0].as_str().unwrap();
     assert!(!saved.starts_with(r"\\?\"), "a path to paste: {saved}");
     assert_eq!(serve.until("shared")["state"], "arrived");
+    let (code, events) = a.run(&["list", "--arrivals"]);
+    assert_eq!(code, 0, "{events}");
+    let rows = events["arrivals"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{events}");
+    assert_eq!(rows[0]["saved"], 2);
+    assert!(rows[0]["at_ms"].is_u64());
+    assert_eq!(rows[0].as_object().unwrap().len(), 2);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn the_background_receiver_is_removed_only_after_the_manager_stops_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let a = Machine::new();
+    let (manager, file, kind) = if cfg!(target_os = "linux") {
+        (
+            "systemctl",
+            ".config/systemd/user/peerdrop-serve.service",
+            "systemd",
+        )
+    } else {
+        (
+            "launchctl",
+            "Library/LaunchAgents/org.peerdrop.serve.plist",
+            "launchd",
+        )
+    };
+    // Both the user directory and the only service manager on PATH belong to this test.
+    let tool = a.path(manager);
+    std::fs::write(&tool, "#!/bin/sh\n[ ! -f refuse ]\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |word| {
+        let args = ["serve", word];
+        let out = a
+            .command(&args)
+            .env("HOME", a.path(""))
+            .env("PATH", a.path(""))
+            .output()
+            .unwrap();
+        let (code, reply) = ended(&out);
+        declared(&args, &reply);
+        (code, reply)
+    };
+    let (code, reply) = run("install");
+    assert_eq!((code, &reply["installed"]), (0, &kind.into()), "{reply}");
+    let unit = std::fs::read(a.path(file)).unwrap();
+    assert_eq!(run("status").1["serving"], false);
+    std::fs::write(a.path("refuse"), "").unwrap();
+    assert_eq!(run("uninstall").1["reason"], "service_failed");
+    assert_eq!(std::fs::read(a.path(file)).unwrap(), unit);
+    std::fs::remove_file(a.path("refuse")).unwrap();
+    assert_eq!(run("uninstall").1["uninstalled"], true);
+    assert!(!a.path(file).exists());
+    assert_eq!(run("uninstall").1["uninstalled"], false);
+}
+
+#[test]
+fn the_background_receiver_does_not_print_links_or_events() {
+    let a = Machine::new();
+    let output = a
+        .command(&[
+            "serve",
+            "--no-events",
+            "--local",
+            "--route-policy",
+            "local_only",
+            "--port",
+            "0",
+            "--timeout",
+            "1s",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+    assert!(!interface().to_string().contains("--no-events"));
+    assert_eq!(a.run(&["serve", "--no-events", "--inbox", "here"]).0, 2);
+}
+
+#[test]
+fn arrival_notices_only_report_counts_and_times_of_completed_receives() {
+    let a = Machine::new();
+    let _ = a.run(&["list"]);
+    let log = [
+        r#"{"event":"received","state":"arrived","at_ms":1,"counts":{"saved":1}}"#,
+        r#"{"event":"received","state":"partial","at_ms":2,"counts":{"saved":2}}"#,
+        r#"{"event":"received","state":"arrived","at_ms":3,"counts":{"saved":3},"id":"untrusted","saved":["$(untrusted)"]}"#,
+        r#"{"event":"received","state":"arrived","at_ms":4,"counts":{"saved":"untrusted"}}"#,
+    ];
+    std::fs::write(a.path("home/served.jsonl"), log.join("\n")).unwrap();
+    let (code, reply) = a.run(&["list", "--arrivals", "--limit", "1"]);
+    assert_eq!(code, 0, "{reply}");
+    assert_eq!(
+        reply["arrivals"],
+        serde_json::json!([{"at_ms": 3, "saved": 3}])
+    );
+    assert_eq!(reply["dropped"]["arrivals"], 1);
+    assert!(!reply.to_string().contains("untrusted"));
+    assert_eq!(a.run(&["list", "--arrivals", "--served"]).0, 2);
+    assert_eq!(a.run(&["serve", "--inbox", "here", "status"]).0, 2);
 }
 
 #[test]

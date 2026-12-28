@@ -564,24 +564,6 @@ async fn map_port(port: u16) -> Option<(portmapper::Client, std::net::SocketAddr
     Some((client, external))
 }
 
-#[cfg(unix)]
-async fn asked_to_stop() {
-    use tokio::signal::unix::{SignalKind, signal};
-    let Ok(mut term) = signal(SignalKind::terminate()) else {
-        let _ = tokio::signal::ctrl_c().await;
-        return;
-    };
-    tokio::select! {
-        _ = tokio::signal::ctrl_c() => {}
-        _ = term.recv() => {}
-    }
-}
-
-#[cfg(not(unix))]
-async fn asked_to_stop() {
-    let _ = tokio::signal::ctrl_c().await;
-}
-
 async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     let files = Files::of(home)?;
     let settings = args.settings.over(files.settings()?.unwrap_or_default());
@@ -672,7 +654,7 @@ async fn run_relay(home: &Home, args: RunArgs) -> Result<Reply> {
     });
     crate::serve::say("ready", &Reply::ok(ready).next("peerdrop relay check"));
 
-    let stopping = asked_to_stop();
+    let stopping = crate::service::asked_to_stop();
     tokio::pin!(stopping);
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let (mut next_round, mut next_look, mut next_note) = (0, 0, 0);
