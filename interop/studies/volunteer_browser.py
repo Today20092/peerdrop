@@ -1,9 +1,19 @@
-"""Run through volunteer_browser.sh. The ordinary pair runner still expects private_only to refuse."""
+"""volunteer_browser.py checks browser transfers over an isolated Linux relay.
+
+bash interop/studies/volunteer_browser.sh CLI WEB_DIRECTORY
+
+See docs/protocol/compatibility/pairs.md for the offline setup.
+"""
+
+import sys
+
+if __name__ == "__main__" and {"-h", "--help"}.intersection(sys.argv[1:]):
+    print(__doc__)
+    raise SystemExit(0)
 
 import asyncio
 import json
 import os
-import sys
 import time
 from importlib.metadata import version
 from pathlib import Path

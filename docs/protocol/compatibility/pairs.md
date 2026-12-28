@@ -119,13 +119,20 @@ sender, and `malformed.acceptor.progress_with_both_forms` as a receiver.
 
 This [separate Linux study](../../../interop/studies/volunteer_browser.py) runs the command,
 Chromium, an HTTPS page and an HTTPS relay in a network namespace with only loopback.
-It requires Bash, unprivileged user namespaces, util-linux, iproute2, OpenSSL 3,
-NSS `certutil` and the kit's Playwright Chromium. Build the command and the page
-as in [VERIFICATION.md](../../agents/VERIFICATION.md). Run as a regular user, with
-the checkout, builds and browser outside `/run` and `/tmp`.
+It requires Bash, GNU coreutils, uv, util-linux, iproute2, OpenSSL 3, NSS `certutil`
+and the kit's Playwright Chromium. The host must allow a regular user to create
+user namespaces, mount a temporary filesystem there and set up loopback.
+Some Ubuntu AppArmor profiles restrict these operations. Use a test environment
+that allows them and leave the host policy in place.
+
+Build the command and page as in [VERIFICATION.md](../../agents/VERIFICATION.md).
+Keep the checkout, builds, environment and browser outside `/run` and `/tmp`.
+Sync the dependencies before the offline run. Use a fresh output filename
+and record the revisions used for the command, page and study with the report.
 
 ```sh
-bash interop/studies/volunteer_browser.sh target/debug/peerdrop target/web > ../volunteer-pairs.json
+uv sync --frozen --project interop/python
+(set -C && bash interop/studies/volunteer_browser.sh target/debug/peerdrop target/web > ../volunteer-pairs.json)
 ```
 
 The script creates a temporary certificate authority and trusts it only in its test home.
