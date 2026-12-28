@@ -1,0 +1,10 @@
+{
+  "date": "2026-12-27",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "A dry run no longer ignores --trace-out",
+      "detail": "A dry run never wrote the trace file and did not say so. The two options now stop with an error. To see why a send fails, run the real command with --trace-out."
+    }
+  ]
+}
