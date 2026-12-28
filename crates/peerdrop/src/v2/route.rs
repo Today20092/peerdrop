@@ -50,8 +50,8 @@ pub(crate) struct Ours {
     pub(crate) strays: Strays,
 }
 
-/// Connections that `Node::stay_local` closed for leaving the local network.
-/// Its watcher and [`lost`] race on one path event: whichever closes, the
+/// Connections closed for leaving the permitted networks.
+/// A session check or `Node::stay_local` may race [`lost`]: whichever closes, the
 /// transfer still ends with [`Error::NoRoute`]. Each is forgotten with its
 /// connection.
 #[derive(Debug, Clone, Default)]
@@ -283,6 +283,25 @@ fn seen_as(peer: iroh::EndpointId) -> Option<PathKind> {
 /// connection if no path follows.
 fn strayed(now: Vec<PathKind>, allowed: impl Fn(PathKind) -> bool) -> bool {
     !now.is_empty() && !now.into_iter().any(allowed)
+}
+
+/// A kept session may have changed networks while idle or waiting for a slot.
+pub(super) fn recheck_control(
+    conn: &Connection,
+    ours: &Ours,
+    routes: Permissions,
+) -> Result<(), Error> {
+    if routes.direct_paths == Direct::Any && routes.signaling_relay == Services::All {
+        return Ok(());
+    }
+    let allowed = |path| routes.control_on(path);
+    if strayed(kinds(conn, ours, needs_lan(allowed)), allowed) && conn.close_reason().is_none() {
+        #[cfg(not(target_family = "wasm"))]
+        ours.strays.mark(conn);
+        conn.close(Close::Done.into(), b"");
+        return Err(LEFT);
+    }
+    Ok(())
 }
 
 /// Request a negotiated pause while control is allowed. Otherwise close.

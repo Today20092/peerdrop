@@ -249,6 +249,7 @@ impl Hub {
         if self.is_ending() {
             return Err(over());
         }
+        super::route::recheck_control(&self.conn, &self.ours, self.negotiated.routes())?;
         self.slot.keep();
         let mut control = Control::open(&self.conn).await?;
         control.greeted(&self.negotiated);
