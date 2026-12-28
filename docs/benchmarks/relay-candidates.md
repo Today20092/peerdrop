@@ -20,6 +20,12 @@ A new peer starts with N relays and waits until its link names a relay. Five sta
 
 So the peer gives at most 8, and probes at most 12 to find them. 8 is well inside the range that costs nothing, and leaves room for relays that stop.
 
+## How the command picks those 8
+
+With `--experimental-volunteer-relays` in `auto`, up to 4 recent successes get first chance at the 12 probes. The command times each complete reach check, including DNS, TLS, the signed entry and `/ping`. It groups successful checks into 50 ms buckets (under 50 ms, 50 to under 100 ms, and so on), shuffles within each bucket and takes the quickest buckets first. This measures startup work, not a single round trip or file speed.
+
+The address comes back with the successful check, so the limit of 2 per IPv4 /24 or IPv6 /48 applies to the shortlist. More than 2 probes can reach the same subnet. A relay marked slow for file bytes stays off the shortlist while any unmarked relay answers. iroh still chooses the home relay from the shortlist.
+
 ## A relay that stops
 
 A peer with two relays is at home on one. That relay stops. The peer's link named the other relay 50.3 seconds later (one run).

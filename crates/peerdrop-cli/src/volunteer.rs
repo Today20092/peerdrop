@@ -10,7 +10,8 @@
 //!    carried a transfer well, the newest first, then the others in an order
 //!    that chance gives. A relay that was slow comes last, for a day.
 //! 3. Each one is reached as §11.8 says, all at once, within [`PROBE`]. Only
-//!    those that answered are used.
+//!    those that answered are ranked, shortest check first, with a shuffle
+//!    within each 50 ms bucket.
 //! 4. Of those, at most two whose names lead into one IPv4 `/24` or one IPv6
 //!    `/48`, and at most [`CANDIDATES`] in all. A slow one is used only if no
 //!    other answered.
@@ -85,17 +86,18 @@ pub struct Store {
     seed: Seed,
 }
 
-/// The order in which relays are tried (rule 2). `chance` gives numbers that
-/// nobody else chose.
-fn order(bodies: Vec<Body>, notes: &Notes, now: u64, mut chance: impl FnMut() -> u64) -> Vec<Body> {
-    let mark = |body: &Body| notes.marks.get(&body.url).copied().unwrap_or_default();
-    let mut shuffled = bodies;
+fn shuffle<T>(items: &mut [T], mut chance: impl FnMut() -> u64) {
     // Fisher and Yates.
-    for last in (1..shuffled.len()).rev() {
-        shuffled.swap(last, (chance() % (last as u64 + 1)) as usize);
+    for last in (1..items.len()).rev() {
+        items.swap(last, (chance() % (last as u64 + 1)) as usize);
     }
-    let (slow, fine): (Vec<_>, Vec<_>) =
-        shuffled.into_iter().partition(|b| now < mark(b).slow_until);
+}
+
+/// The sample to probe (rule 2).
+fn order(mut bodies: Vec<Body>, notes: &Notes, now: u64, chance: impl FnMut() -> u64) -> Vec<Body> {
+    let mark = |body: &Body| notes.marks.get(&body.url).copied().unwrap_or_default();
+    shuffle(&mut bodies, chance);
+    let (slow, fine): (Vec<_>, Vec<_>) = bodies.into_iter().partition(|b| now < mark(b).slow_until);
     let (mut used, others): (Vec<_>, Vec<_>) = fine.into_iter().partition(|b| mark(b).good > 0);
     used.sort_by_key(|body| std::cmp::Reverse(mark(body).good));
     let later = used.split_off(used.len().min(USED_BEFORE));
@@ -104,6 +106,20 @@ fn order(bodies: Vec<Body>, notes: &Notes, now: u64, mut chance: impl FnMut() ->
         .chain(others)
         .chain(later)
         .chain(slow)
+        .take(TRIED)
+        .collect()
+}
+
+/// Stable sorting keeps the shuffle within each bucket, even for past favourites.
+fn rank(
+    mut reached: Vec<(Body, SocketAddr, Duration)>,
+    chance: impl FnMut() -> u64,
+) -> Vec<(Body, SocketAddr)> {
+    shuffle(&mut reached, chance);
+    reached.sort_by_key(|(_, _, elapsed)| elapsed.as_millis() / 50);
+    reached
+        .into_iter()
+        .map(|(body, at, _)| (body, at))
         .collect()
 }
 
@@ -115,7 +131,7 @@ fn range(ip: IpAddr) -> Vec<u8> {
     }
 }
 
-/// Rule 4, for relays that answered, in the order they were tried.
+/// Rule 4, for relays that answered, in ranked order.
 fn spread(reached: Vec<(Body, SocketAddr)>, notes: &Notes, now: u64) -> Vec<String> {
     let slow = |body: &Body| {
         notes
@@ -273,16 +289,14 @@ impl Store {
             .iter()
             .filter_map(|entry| entry.read(now).ok())
             .collect();
-        let tried: Vec<Body> = order(bodies, &notes, now, chance())
-            .into_iter()
-            .take(TRIED)
-            .collect();
+        let mut random = chance();
         let mut probing = tokio::task::JoinSet::new();
-        for (place, body) in tried.iter().cloned().enumerate() {
+        for body in order(bodies, &notes, now, &mut random) {
             let world = self.world.clone();
             probing.spawn(async move {
+                let start = Instant::now();
                 let reached = world.reach_at(&body.url, Some(&body.key), now).await;
-                reached.ok().map(|(_, at)| (place, body, at))
+                reached.ok().map(|(_, at)| (body, at, start.elapsed()))
             });
         }
         let mut reached = Vec::new();
@@ -292,12 +306,7 @@ impl Store {
             }
         };
         let _ = tokio::time::timeout(PROBE, probed).await;
-        reached.sort_by_key(|(place, ..)| *place);
-        let reached = reached
-            .into_iter()
-            .map(|(_, body, at)| (body, at))
-            .collect();
-        let chosen = spread(reached, &notes, now);
+        let chosen = spread(rank(reached, random), &notes, now);
         self.keep_notes(&mut notes);
         chosen
     }
@@ -469,16 +478,34 @@ mod tests {
     }
 
     #[test]
-    fn chance_decides_among_relays_that_were_never_used() {
+    fn chance_selects_at_most_twelve_unused_relays() {
         let all: Vec<Body> = (0..20).map(|n| body(&format!("r{n}"))).collect();
-        let firsts: std::collections::BTreeSet<String> = (0..40)
-            .map(|_| {
-                order(all.clone(), &Notes::default(), 0, chance())[0]
-                    .url
-                    .clone()
-            })
-            .collect();
-        assert!(firsts.len() > 5, "{firsts:?}");
+        let notes = Notes::default();
+        let first = order(all.clone(), &notes, 0, || 0);
+        let second = order(all, &notes, 0, || 1);
+        assert_eq!(first.len(), 12);
+        assert_eq!(first[0].url, "https://r1/");
+        assert_eq!(second[0].url, "https://r0/");
+    }
+
+    #[test]
+    fn checks_in_the_same_50_ms_bucket_shuffle_before_the_range_limit() {
+        let checked = |name, ip: &str, ms| {
+            (
+                body(name),
+                SocketAddr::new(ip.parse().unwrap(), 443),
+                Duration::from_millis(ms),
+            )
+        };
+        let reached = vec![
+            checked("a", "203.0.113.1", 1),
+            checked("b", "203.0.113.2", 50),
+            checked("c", "203.0.113.3", 49),
+        ];
+        let choose = |draw| spread(rank(reached.clone(), || draw), &Notes::default(), 0);
+        // Draws of 5 leave the three in place, draws of 0 rotate them left.
+        assert_eq!(choose(5), ["https://a/", "https://c/"]);
+        assert_eq!(choose(0), ["https://c/", "https://a/"]);
     }
 
     #[test]
