@@ -266,7 +266,7 @@ async fn hear_from(
                 let limits = n.limits();
                 let whole = match &message {
                     Message::Offer(offer) => offer.page_index.is_none(),
-                    Message::DeliveryStatus(status) => status.page_index.is_none(),
+                    Message::DeliveryStatus(status) => status.paging() == Ok(None),
                     _ => false,
                 };
                 if whole && n.has(capability::PAGED_MANIFEST) {
