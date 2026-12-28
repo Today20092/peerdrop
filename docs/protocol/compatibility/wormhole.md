@@ -3,7 +3,7 @@
 [Issue #203](https://github.com/Today20092/peerdrop/issues/203) tracks this study.
 An unchanged editor transferred generated files in both directions through a local helper.
 **Keep Waft's existing adapter.** The [18 observations](bridges/wormhole-v1.json)
-cover an isolated trial. A released public helper, independent consumer sign-off and
+and the later ones below cover isolated trials. A released public helper, independent consumer sign-off and
 a rollback rehearsal still gate [Waft #843](https://github.com/Today20092/waft/issues/843).
 
 ## Application contract
@@ -35,7 +35,7 @@ available. Each row below covers both directions unless a direction is specified
 | Trial | What the runner checked |
 | --- | --- |
 | Single file | 4,096 bytes matched in the destination. Upload reported `acknowledged`. Fetch returned `received` and matching bytes. |
-| Folder | Both contents matched, 5 and 1,024 bytes. Python to Rust produced a ZIP, Rust to Python a tar. The reader checked the exact names and bytes without extracting paths. The upload uses a fixed split of one stream. The fetch returns two slots. General folder reconstruction remains unproven. |
+| Folder | Both contents matched, 5 and 1,024 bytes. Python to Rust produced a ZIP, Rust to Python a tar. The reader checked the exact names and bytes without extracting paths. The upload uses a fixed split of one stream. The fetch returns two slots. [Below](#rebuilding-a-folder) a whole folder is rebuilt. |
 | Required direct route, withheld consent, removed package | The host stopped before starting a client. Outcomes were `unsupported`, `declined` and `unavailable` respectively. |
 | Cancel before connection | The test stopped a waiting sender and confirmed its exit before handing off a code. [Below](#stopped-in-the-middle) is what happens later. |
 | Refuse the offered file | The receiver declined at its prompt and wrote nothing. The sender failed. The [Rust receiver can return success for a rejection](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/cli/src/main.rs#L1070-L1134), so checking its exit code alone would be wrong. |
@@ -111,6 +111,67 @@ upload was `acknowledged` and a fetch `received` with the right bytes. A stop by
 while the sender waited gave `unconfirmed`, in both directions. The Rust program was not
 tried on Windows.
 
+## Changed on the way
+
+[A fifth runner](../../../interop/studies/wormhole_corrupt.py) stood before the relay and
+changed one byte of a 1 MB file, without the host. In both directions, both programs failed.
+The [two observations](bridges/wormhole-corrupt-v1.json) were the same in three runs. The
+Rust receiver again left a part of the file **under its final name**, and the Python receiver
+under another name.
+
+## Rebuilding a folder
+
+A folder arrives as one file: a zip from the Python sender, a tar from the Rust one.
+[`wormhole_folder.py`](../../../interop/studies/wormhole_folder.py) turns that file into a
+folder. It uses the standard library alone, and a host would call it after its own checks.
+
+```python
+made = rebuild(received, "zip", destination, "bundle", max_bytes=..., max_entries=...)
+```
+
+| Risk | What it does |
+| --- | --- |
+| A path that leaves the folder | Refuses `..`, a leading `/`, a drive, `\` and every name that PeerDrop refuses on Windows. It makes no links, and refuses links and devices in the archive |
+| Two entries for one file | Refuses the archive. Case and Unicode form do not count, so it is the same on every system |
+| A name that is taken | Takes `bundle (2)`. It never replaces a file or a folder |
+| Too much | `max_bytes` counts what is written, whatever the archive claims. `max_entries` counts files and folders |
+| A cut archive | Refuses a zip or a tar that has no end |
+| A stop or any error | Publishes nothing and removes its `.wormhole-` folder |
+
+A host that is killed leaves that `.wormhole-` folder behind. The module does not check free
+space, and does not keep permissions or times. It trusts that no other program changes the
+destination while it works. Call it only after the transfer ended well: a cut file can
+arrive under its final name.
+
+[A sixth runner](../../../interop/studies/wormhole_rebuild.py) sent a folder with a nested
+file, a name that is not ASCII and an empty folder between the two programs, then rebuilt
+what arrived. The [two observations](bridges/wormhole-folder-v1.json) were the same in three
+runs: all files and the empty folder came back, seven cut copies of each archive were
+refused, and a stop during the rebuild left nothing. The module runs after the programs and
+is not part of the sample host, which takes items of 64 KiB at most. Offline tests cover the
+refusals in the table. No trial rebuilt an archive on Windows from a real program.
+
+## What still needs a person
+
+- **Where a code is typed.** `peerdrop-adapter/1` carries no invitation across the host, so
+  an application has no way to show a code or to take a typed one. Somebody has to decide
+  whether the helper or the application asks for it. No trial had a person type a code.
+- **A released public helper.** Publishing is the owner's step. The helper in this study is
+  a test fixture.
+- **A second application** without Waft that signs off, and a rollback rehearsal in it.
+- **Real networks,** a public relay, firewalls and mobile.
+
+To try code entry by hand, make the [Windows lab](#reproduce) and go into the `lab` folder
+in four terminals. The first two run the services, the third sends a folder, and the fourth
+asks you to type the code that the third shows.
+
+```sh
+Scripts/twist wormhole-mailbox --port=tcp:4000:interface=127.0.0.1
+Scripts/twist transitrelay --port=tcp:4001:interface=127.0.0.1
+Scripts/wormhole --relay-url ws://127.0.0.1:4000/v1 --transit-helper tcp:127.0.0.1:4001 send ../docs/bindings
+Scripts/wormhole --relay-url ws://127.0.0.1:4000/v1 --transit-helper tcp:127.0.0.1:4001 receive
+```
+
 ## Differences from Waft
 
 The source inventory uses Waft revision `2b5c9163f48a`.
@@ -124,7 +185,7 @@ scope above.
 | Mailbox | [Allocation and join](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mailbox.rs#L26-L93) bound the service wait, frames and pending messages. Require a bounded wait and cleanup when the user stops. |
 | Transit | Waft [tries direct TCP before the relay](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/transit.rs#L1-L43). An implementation must enforce the chosen route before sending. [Above](#when-it-has-to-be-direct) is how the two programs do that. No trial used a public relay. |
 | File and receipt | [Offer acceptance and final digest acknowledgement](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L345-L418) are separate. Preserve that distinction if either program exits early. |
-| Folder | Waft [streams ZIP data](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/zip.rs#L1-L46) and has a [separate receive path](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L705-L816). Test limits, storage failure and safe publication before enabling extraction. The Rust peer may [send a tar](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/src/transfer/v1.rs#L329-L347) or [keep a ZIP](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/src/transfer/v1.rs#L438-L454). |
+| Folder | [Above](#rebuilding-a-folder) rebuilds one after it arrived. Waft [streams ZIP data](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/zip.rs#L1-L46) and has a [separate receive path](https://github.com/Today20092/waft/blob/2b5c9163f48ab8d43f824c2f5d2a0ec04331e499/crates/waft-core/src/wormhole/mod.rs#L705-L816). Test limits, storage failure and safe publication before enabling extraction. The Rust peer may [send a tar](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/src/transfer/v1.rs#L329-L347) or [keep a ZIP](https://github.com/magic-wormhole/magic-wormhole.rs/blob/0.8.1/src/transfer/v1.rs#L438-L454). |
 
 ## Versions, licences and release boundary
 
@@ -162,7 +223,8 @@ validate the recorded outcomes and check the file reader with generated archives
 They require no Wormhole clients.
 
 ```sh
-uv run --frozen --project interop/python pytest -q -W error interop/python/tests/test_wormhole_study.py
+uv run --frozen --project interop/python pytest -q -W error interop/python/tests/test_wormhole_study.py \
+    interop/python/tests/test_wormhole_folder.py
 ```
 
 For the live trial use Linux x86-64 with glibc, bubblewrap, aria2, uv and CPython 3.13.
@@ -185,8 +247,8 @@ chmod 700 "$lab/wormhole-rs"
 STUDY_VENV="$lab/env" sh interop/studies/isolated.sh wormhole "$lab/wormhole-rs" > "$lab/result.json"
 ```
 
-For the stopped transfers, run the last line with `wormhole_stop` in place of `wormhole`,
-and for the direct ones with `wormhole_direct`.
+For the other runners, run the last line with `wormhole_stop`, `wormhole_direct`,
+`wormhole_corrupt` or `wormhole_rebuild` in place of `wormhole`.
 
 On Windows, from the repository root:
 
