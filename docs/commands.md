@@ -123,7 +123,8 @@ cannot add foreground options to a service command. For a local network
 only, run `peerdrop serve --route-policy local_only` yourself.
 
 Linux uses a systemd user unit tied to the graphical session. A headless
-login will not start it automatically. macOS uses a launchd user agent and
+login will not start it automatically. Choose a program path without quotes
+or backslashes on Linux. macOS uses a launchd user agent and
 Windows uses an interactive scheduled task for your account. Its console
 may appear. Uninstall the task before installing again, even if the old
 receiver stopped. The background receiver prints no events. Windows expands
