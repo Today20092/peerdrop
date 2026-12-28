@@ -410,14 +410,20 @@ async fn check(work: &Path) {
     // Two MiB: the wait after the first falls inside the bulk phase, even if the
     // receiver notes the first byte late (GitHub's Mac, 1 MiB: 496 ms of 500).
     let bulk = warm.trial(work, 4, 2 * MIB, Duration::ZERO).await;
-    let slow_bulk = warm.trial(work, 5, 2 * MIB, DELAY).await;
+    assert_eq!(bulk.outcome, "ok", "{bulk:?}");
+    // Even the undelayed debug build can take longer than 500 ms to move two MiB.
+    let bulk_delay = DELAY.max(2 * Duration::from_micros(bulk.receipt_us.unwrap()));
+    let slow_bulk = warm.trial(work, 5, 2 * MIB, bulk_delay).await;
     warm.close().await;
     let delay = DELAY.as_micros() as u64;
     assert!(plain.first_byte_us.unwrap() < delay, "{plain:?}");
     assert!(slow.first_byte_us.unwrap() >= delay, "{slow:?}");
     assert!(slow.receipt_us.unwrap() < delay, "{slow:?}");
-    assert!(bulk.receipt_us.unwrap() < delay, "{bulk:?}");
-    assert!(slow_bulk.receipt_us.unwrap() >= delay, "{slow_bulk:?}");
+    assert_eq!(slow_bulk.outcome, "ok", "{slow_bulk:?}");
+    assert!(
+        slow_bulk.receipt_us.unwrap() >= bulk_delay.as_micros() as u64,
+        "{slow_bulk:?}"
+    );
     assert!(slow_bulk.bytes_per_s < bulk.bytes_per_s, "{slow_bulk:?}");
     assert_eq!((plain.discovery_us, plain.connection_us), (None, None));
     println!("A delay of {DELAY:?} before the first byte shows up in that phase alone.");
