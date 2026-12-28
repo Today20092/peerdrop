@@ -16,6 +16,7 @@
         "--dry-run": {},
         "--experimental-code CODE_FILE": {},
         "--experimental-compress": {},
+        "--experimental-lan-tcp": {},
         "--experimental-ranges": {},
         "--experimental-volunteer-relays": {},
         "--id ID": {},
@@ -84,6 +85,7 @@
         "--ca FILE": {},
         "--dry-run": {},
         "--experimental-compress": {},
+        "--experimental-lan-tcp": {},
         "--experimental-reuse": {},
         "--experimental-volunteer-relays": {},
         "--from LINK_FILE": {
@@ -254,6 +256,7 @@
         "--ca FILE": {},
         "--experimental-code": {},
         "--experimental-compress": {},
+        "--experimental-lan-tcp": {},
         "--experimental-ranges": {},
         "--experimental-reuse": {},
         "--experimental-volunteer-relays": {},
@@ -436,6 +439,7 @@
         "--experimental-code": {
           "required": true
         },
+        "--experimental-lan-tcp": {},
         "--experimental-volunteer-relays": {},
         "--label LABEL": {},
         "--local": {},
@@ -490,6 +494,7 @@
         "--experimental-code CODE_FILE": {
           "required": true
         },
+        "--experimental-lan-tcp": {},
         "--experimental-volunteer-relays": {},
         "--label LABEL": {},
         "--local": {},
@@ -581,6 +586,7 @@
       "events": null,
       "options": {
         "--ca FILE": {},
+        "--experimental-lan-tcp": {},
         "--experimental-volunteer-relays": {},
         "--local": {},
         "--lookup SERVICE": {},

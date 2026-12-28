@@ -237,8 +237,17 @@ enum Command {
 
 const SKILL: &str = include_str!("../skill/SKILL.md");
 
+/// On a thread of its own: the commands need more stack than the 1 MiB that a
+/// main thread has on Windows. Linux gives it 8 MiB.
+fn main() -> ExitCode {
+    let thread = std::thread::Builder::new().stack_size(8 << 20);
+    let command = thread.spawn(command).expect("a thread for the command");
+    // A panic has said why, and 101 is the code of one.
+    command.join().unwrap_or(ExitCode::from(101))
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn command() -> ExitCode {
     let cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) if !error.use_stderr() => {
@@ -325,9 +334,7 @@ async fn run(cli: Cli) -> Result<Reply> {
     }
     let home = Home::open(cli.home)?;
     let _ = volunteer::DIR.set(home.folder().join("relays"));
-    // On the heap: the commands together are too large for the 1 MiB of a
-    // main thread on Windows, once this function holds them a second time.
-    let reply = Box::pin(dispatch(&home, cli.command)).await;
+    let reply = dispatch(&home, cli.command).await;
     // The relay that carried the last bytes is measured too.
     volunteer::ended();
     reply

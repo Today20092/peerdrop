@@ -127,6 +127,8 @@ pub struct Serving {
     pub peer: String,
     pub relays: Vec<String>,
     pub addrs: Vec<std::net::SocketAddr>,
+    #[serde(default)]
+    pub lan_tcp: Vec<std::net::SocketAddr>,
 }
 
 /// An offer that waits for `approve` or `decline`.

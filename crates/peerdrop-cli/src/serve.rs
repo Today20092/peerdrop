@@ -235,6 +235,7 @@ async fn open(home: &Home, args: &ServeArgs) -> Result<(Node, Option<Nearby>, Li
         peer: link.peer.clone(),
         relays: link.relays.clone(),
         addrs: link.addrs.clone(),
+        lan_tcp: link.lan_tcp.clone(),
     })?;
     Ok((node, nearby, link))
 }

@@ -24,7 +24,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 iroh = "1.6"
 iroh-relay = { version = "1.6", features = ["server"] }
 n0-future = "0.3"
-peerdrop = { version = "0.2.0", path = "../peerdrop" }
+peerdrop = { version = "0.2.0", path = "../peerdrop", features = ["lan-tcp"] }
 portmapper = "0.20"
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }

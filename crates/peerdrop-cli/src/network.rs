@@ -93,6 +93,13 @@ pub struct Network {
     #[arg(long, value_name = "FILE", value_parser = file, requires = "experimental_volunteer_relays")]
     #[serde(default)]
     pub relay_seed: Option<PathBuf>,
+    /// Also listen for TCP on this local network, and try it if the other
+    /// device does not answer soon: some networks block UDP. Both devices need
+    /// this option, and a link made with it. An experiment (x-lan-tcp): it has
+    /// had no outside review
+    #[arg(long)]
+    #[serde(default)]
+    pub experimental_lan_tcp: bool,
 }
 
 impl Network {
@@ -104,7 +111,8 @@ impl Network {
             && self.relays.is_empty()
             && self.lookup.is_empty()
             && self.ca.is_none()
-            && !self.experimental_volunteer_relays;
+            && !self.experimental_volunteer_relays
+            && !self.experimental_lan_tcp;
         unspecified
             || (self.local == saved.local
                 && self.route == saved.route
@@ -112,7 +120,8 @@ impl Network {
                 && self.lookup == saved.lookup
                 && self.ca == saved.ca
                 && self.experimental_volunteer_relays == saved.experimental_volunteer_relays
-                && self.relay_seed == saved.relay_seed)
+                && self.relay_seed == saved.relay_seed
+                && self.experimental_lan_tcp == saved.experimental_lan_tcp)
     }
 
     fn options(&self, key: [u8; 32], port: Option<u16>) -> Result<NodeOptions> {
@@ -144,6 +153,7 @@ impl Network {
             compress: self.compress,
             small_batch: false,
             volunteers: Vec::new(),
+            lan_tcp: self.experimental_lan_tcp,
         };
         options.check().map_err(invalid)?;
         Ok(options)

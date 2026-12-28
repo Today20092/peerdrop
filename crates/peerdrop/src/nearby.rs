@@ -212,12 +212,9 @@ fn sighting(event: DiscoveryEvent) -> Sighting {
 fn link(addr: EndpointAddr) -> Link {
     let addr = on_this_network(addr);
     Link {
-        peer: addr.id.to_string(),
-        mode: Mode::Push,
         relays: addr.relay_urls().map(ToString::to_string).collect(),
         addrs: addr.ip_addrs().copied().collect(),
-        hosts: Vec::new(),
-        token: None,
+        ..Link::new(addr.id.to_string(), Mode::Push)
     }
 }
 
