@@ -34,6 +34,12 @@ def test_exclusive_costs(profiler):
     assert profiler.cost(["blake3::Hasher::update"]) == "hash"
     assert profiler.cost(["syscall", "tokio::runtime::blocking"]) == "runtime"
     assert profiler.cost(["syscall"]) == "other"
+    assert profiler.cost(["tokio::runtime::task::raw::poll::<noq::TokioRuntime>"]) == "runtime"
+    assert profiler.cost(["tokio::runtime::task::raw::poll::<bao_tree::Tree>"]) == "runtime"
+    assert profiler.cost(["noq_proto::connection::<tokio::runtime::Handle>"]) == "quic"
+    assert profiler.cost(["write", "mio::sys::Waker::wake"]) == "runtime"
+    assert profiler.cost(["read", "mio::sys::Waker::reset"]) == "runtime"
+    assert profiler.cost(["write", "std::fs::File::write"]) == "file_io"
 
 
 @pytest.mark.parametrize(

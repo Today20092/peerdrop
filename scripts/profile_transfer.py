@@ -20,6 +20,18 @@ from pathlib import Path
 import real_network as net
 
 
+# Search from the left so a generic argument can't override its enclosing function.
+COST = re.compile(
+    r"(?P<copy_alloc>memcpy|memmove|memset|alloc::alloc|alloc::raw_vec|__rdl_|__rust_alloc|malloc|calloc|realloc|::dealloc|^free$)"
+    r"|(?P<hash>blake3|bao_tree|bao::)"
+    r"|(?P<packet_cipher>_aes|aesni|aes_gcm|ghash|chacha|poly1305|ring::aead|aws_lc_rs::aead"
+    r"|::seal_in_place|::open_in_place|::packetkey|::headerprotection)"
+    r"|(?P<quic>noq_proto::|noq::|noq_udp::|quinn_proto::|quinn::)"
+    r"|(?P<runtime>tokio::runtime|tokio::sync|futures_|mio::|futex|waker::|parking_lot|epoll_wait|epoll_ctl|epoll_pwait|::park)"
+    r"|(?P<clock>clock_gettime)"
+)
+
+
 def cost(stack):
     """Charge a sample to its innermost named frame. No inclusive totals."""
     for i, frame in enumerate(stack):
@@ -28,73 +40,17 @@ def cost(stack):
         key = frame.lower()
         if key in ("sendmsg", "sendto", "sendmmsg", "recvmsg", "recvmmsg", "recvfrom"):
             return "udp"
+        if key in ("read", "write") or key.startswith(("syscall", "__syscall")):
+            caller = stack[i + 1].lower() if i + 1 < len(stack) else ""
+            owner = COST.search(caller)
+            if owner and owner.lastgroup == "runtime":
+                return "runtime"
+            if key not in ("read", "write"):
+                return "other"
         if key in ("read", "readv", "pread", "pread64", "write", "writev", "pwrite", "pwrite64", "fdatasync", "fsync"):
             return "file_io"
-        if (
-            any(
-                s in key
-                for s in (
-                    "memcpy",
-                    "memmove",
-                    "memset",
-                    "alloc::alloc",
-                    "alloc::raw_vec",
-                    "__rdl_",
-                    "__rust_alloc",
-                    "malloc",
-                    "calloc",
-                    "realloc",
-                    "::dealloc",
-                )
-            )
-            or key == "free"
-        ):
-            return "copy_alloc"
-        if any(s in key for s in ("blake3", "bao_tree", "bao::")):
-            return "hash"
-        if any(
-            s in key
-            for s in (
-                "_aes",
-                "aesni",
-                "aes_gcm",
-                "ghash",
-                "chacha",
-                "poly1305",
-                "ring::aead",
-                "aws_lc_rs::aead",
-                "::seal_in_place",
-                "::open_in_place",
-                "::packetkey",
-                "::headerprotection",
-            )
-        ):
-            return "packet_cipher"
-        if key.startswith(("syscall", "__syscall")):
-            caller = stack[i + 1].lower() if i + 1 < len(stack) else ""
-            return "runtime" if any(s in caller for s in ("tokio::", "futex", "waker::", "parking_lot")) else "other"
-        if any(s in key for s in ("noq_proto::", "noq::", "noq_udp::", "quinn_proto::", "quinn::")):
-            return "quic"
-        if any(
-            s in key
-            for s in (
-                "tokio::runtime",
-                "tokio::sync",
-                "futures_",
-                "mio::",
-                "futex",
-                "waker::",
-                "parking_lot",
-                "epoll_wait",
-                "epoll_ctl",
-                "epoll_pwait",
-                "::park",
-            )
-        ):
-            return "runtime"
-        if "clock_gettime" in key:
-            return "clock"
-        break
+        match = COST.search(key)
+        return match.lastgroup if match else "other"
     return "other"
 
 
@@ -154,14 +110,14 @@ def profile(peer, destination, name, sleepy):
 
         def start(role, *args):
             cmd = [peer, "--home", role, *args, "--route-policy", "local_only"]
-            if not sleepy:
+            if sys.platform == "linux":
                 cmd = ["gprofng", "collect", "app", "-p", "1", "-o", out / f"{role}.er", *cmd]
             proc = stack.enter_context(
                 subprocess.Popen(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             )
             stack.callback(proc.kill)
             procs[role] = proc
-            if sleepy and os.name == "nt":
+            if sleepy:
                 hidden = subprocess.STARTUPINFO()
                 hidden.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 hidden.wShowWindow = 0
@@ -208,8 +164,8 @@ def profile(peer, destination, name, sleepy):
                 raise RuntimeError("profiler failed")
         cpu = {}
         for role, process in procs.items():
-            if sleepy:
-                if not (out / f"{role}.sleepy").stat().st_size:
+            if os.name == "nt":
+                if sleepy and not (out / f"{role}.sleepy").stat().st_size:
                     raise RuntimeError("empty stack profile")
                 cpu[role] = windows_ms(process)
             else:
@@ -226,11 +182,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--peer", type=Path, required=True, help="release build with line tables")
     parser.add_argument("--out", type=Path, required=True, help="new private folder for profiles")
-    parser.add_argument("--sleepy", type=Path, help="Very Sleepy executable on Windows")
+    parser.add_argument("--sleepy", type=Path, help="optionally record wall-clock stacks on Windows with Very Sleepy")
     parser.add_argument("--smoke", action="store_true", help="check the setup with just 64 MiB")
     args = parser.parse_args()
-    if sys.platform not in ("win32", "linux") or bool(args.sleepy) != (os.name == "nt"):
-        parser.error("use gprofng on Linux or supply --sleepy on Windows")
+    if sys.platform not in ("win32", "linux") or (args.sleepy and os.name != "nt"):
+        parser.error("use gprofng on Linux or process CPU time on Windows. --sleepy is Windows only")
     peer = args.peer.resolve(strict=True)
     sleepy = args.sleepy.resolve(strict=True) if args.sleepy else None
     out = args.out.resolve()

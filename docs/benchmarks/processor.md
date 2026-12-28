@@ -1,7 +1,7 @@
 # Where a local transfer spends CPU time
 
 **Tune the existing receiver first.** Scheduling and synchronization accounted for
-47% of its sampled CPU time with 1,000 files. For a single file the sender's
+48% of its sampled CPU time with 1,000 files. For a single file the sender's
 largest cost was putting packets on the socket. The measurements below give
 targets for experiments. They do not measure the gain from any change.
 
@@ -16,16 +16,17 @@ still missing. See the separate [LAN transfer measurements](real-network.md).
 
 Ubuntu 26.04 on WSL 2, kernel 6.18.58.1, x86-64. Rust 1.101.0, release with
 line tables, [d02373a](https://github.com/Today20092/peerdrop/tree/d02373a0b5f6dda9c440d33c4cae32223349e3f0).
-GNU gprofng sampled each process at 1 ms. Each column shows percentages of
+GNU gprofng sampled each process at 1 ms for one run of each workload.
+Each column shows percentages of
 that process's CPU samples. The last column pools all 28,408 ms, so the longer
 folder run weighs more. Percentages are rounded separately.
 
 | Cost | File send | File receive | Folder send | Folder receive | Pooled |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Async runtime, wakeups and locks | 20.9 | 32.0 | 20.9 | 47.4 | 35.9 |
+| Async runtime, wakeups and locks | 21.2 | 33.1 | 21.3 | 48.1 | 36.5 |
 | UDP send and receive system calls | 31.7 | 11.0 | 27.9 | 7.7 | 15.9 |
-| Rest of QUIC | 15.1 | 14.4 | 16.9 | 9.5 | 12.6 |
 | File reads, writes and syncs | 6.6 | 15.1 | 9.8 | 13.8 | 12.2 |
+| Rest of QUIC | 14.7 | 13.3 | 16.6 | 8.8 | 12.0 |
 | Other and unresolved | 12.6 | 12.2 | 9.9 | 12.1 | 11.5 |
 | Clock reads | 5.7 | 7.8 | 6.4 | 4.8 | 5.7 |
 | Packet encryption and decryption | 4.9 | 3.9 | 4.9 | 2.3 | 3.4 |
@@ -35,8 +36,9 @@ folder run weighs more. Percentages are rounded separately.
 
 The script subtracts child time before counting a frame. It uses the closest
 named caller for an unresolved leaf and resolves static program addresses
-with `addr2line`. For a generic system call it counts only recognizable runtime,
-lock and wakeup callers as runtime. Other generic calls stay in “Other”.
+with `addr2line`. The first recognized name in a symbol takes precedence over
+later type arguments. A runtime caller can identify a wakeup on a read, write
+or generic system call. Other generic calls stay in “Other”.
 Inlined code and unnamed library routines can hide small copies or arithmetic.
 File calls include metadata writes by the command. A CPU sample cannot tell us
 how long a disk or peer took to respond.
@@ -46,14 +48,15 @@ how long a disk or peer took to respond.
 Windows 11 x86-64, Rust 1.101.0, release with line tables,
 [bf836a2](https://github.com/Today20092/peerdrop/tree/bf836a2532eebaf8eac7abdc783b1fcd9b8e4414).
 The Rust sources and lockfile match the Linux build. The table uses
-`GetProcessTimes` after each process exited, in milliseconds.
+`GetProcessTimes` after each process exited, in milliseconds. Each row is one
+run with no stack profiler attached.
 
 | Workload | Sender user | Sender kernel | Receiver user | Receiver kernel |
 | --- | ---: | ---: | ---: | ---: |
-| One file | 4,421 | 8,718 | 5,687 | 13,640 |
-| Folder | 15,421 | 32,062 | 26,484 | 62,953 |
+| One file | 3,484 | 7,734 | 4,343 | 11,703 |
+| Folder | 13,218 | 27,000 | 19,515 | 55,796 |
 
-Very Sleepy 0.91 collected separate call stacks for the two processes. Its
+In a separate run Very Sleepy 0.91 collected stacks for the two processes. Its
 elapsed-time samples include parked threads. They cannot supply the Linux
 table's CPU percentages. A Windows CPU-only stack profile is still missing.
 Compare costs within each run. The profilers add different overheads.
@@ -81,9 +84,9 @@ They describe pooled CPU savings. Transfer time may stay the same.
 
 | Cost | Next experiment | Estimated total CPU saved | Wire change |
 | --- | --- | ---: | --- |
-| Scheduling | Group ready writes per file before waking the blocking pool, preserving durability boundaries | 3.6% | No |
+| Scheduling | Group ready writes per file before waking the blocking pool, preserving durability boundaries | 3.7% | No |
 | UDP calls | Compare packets per successful send and receive across batch sizes at fixed throughput | 1.6% | No |
-| QUIC | Profile the send buffer and packet builder with the same bytes in flight and fewer small submissions | 1.3% | No |
+| File operations | Compare larger sequential writes with the same sync points and saved receipts | 1.2% | No |
 
 [Direct QUIC and TLS/TCP](../protocol/extensions/lan-bindings.md) give different
 comparisons for [#165](https://github.com/Today20092/peerdrop/issues/165).
@@ -109,13 +112,15 @@ On Linux install GNU gprofng and addr2line, then run
 uv run --frozen --project interop/python python scripts/profile_transfer.py --peer target/release/peerdrop --out ../cpu-linux
 ```
 
-On Windows use [Very Sleepy's command line](https://github.com/VerySleepy/verysleepy/wiki/Command-Line-Usage)
-and supply the path to its executable.
+On Windows measure process CPU time directly.
 
 ```powershell
-uv run --frozen --project interop/python python scripts/profile_transfer.py --peer target/release/peerdrop.exe --out ../cpu-windows --sleepy C:/Tools/VerySleepy/sleepy.exe
+uv run --frozen --project interop/python python scripts/profile_transfer.py --peer target/release/peerdrop.exe --out ../cpu-windows
 ```
 
+To collect wall-clock stacks separately, give a fresh output directory and
+append `--sleepy C:/Tools/VerySleepy/sleepy.exe` with the installed path to
+[Very Sleepy](https://github.com/VerySleepy/verysleepy/wiki/Command-Line-Usage).
 Append `--smoke` to test the setup with 64 MiB. The two full workloads each
 print one JSON record. The raw profiles can contain local paths and command
 arguments. Keep them private. Only share the numeric summaries.
