@@ -10,11 +10,11 @@ Run `uv run --frozen --project interop/python pytest -q interop/python/tests/tes
 
 ```sh
 # Fast check on changed areas while iterating
-python scripts/check.py --changed
+uv run --frozen --project interop/python scripts/check.py --changed
 
 # Full local check: Rust + Python format, lint, types, unit/integration tests,
 # bench smoke tests, live v2 Rust<->Python exchange, and wasm/browser tests
-python scripts/check.py
+uv run --frozen --project interop/python scripts/check.py
 ```
 
 Useful flags in [scripts/check.py](../../scripts/check.py):

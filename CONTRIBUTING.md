@@ -34,10 +34,10 @@ Use focused tests while iterating, then run the check script before opening or u
 
 ```sh
 # Fast check covering only changed areas
-python scripts/check.py --changed
+uv run --frozen --project interop/python scripts/check.py --changed
 
 # Full check: Rust + Python format, lint, types, tests, benchmarks, live v2 exchange, and web page
-python scripts/check.py
+uv run --frozen --project interop/python scripts/check.py
 ```
 
 If you changed `site/` or published Markdown docs (`docs/`, `skills/`, `SECURITY.md`), also run:
@@ -56,7 +56,7 @@ Use this when you can implement and prove the complete change:
 
 1. Reproduce the bug or gap with a failing test, verification kit check, or benchmark first.
 2. Implement the fix while keeping all protocol and API invariants below.
-3. Prove the change passes with focused checks and `python scripts/check.py --changed` (or full `python scripts/check.py` before marking ready).
+3. Prove the change passes with focused checks and `uv run --frozen --project interop/python scripts/check.py --changed` (or full `uv run --frozen --project interop/python scripts/check.py` before marking ready).
 4. Open a PR with a Conventional Commit title and a completed [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
 
 ### Path B: Finishable `repro-only` draft PR
