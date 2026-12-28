@@ -10,7 +10,7 @@ Each heading below is a GitHub tracking parent (`#1`–`#7`), and each row uses 
 
 - Use the application contract (#176), host interface (#185) and package tests (#186) to verify a non-Waft consumer. Test upgrades and rollback with an unchanged host (#201).
 - Exercise optional adapters (#200) with LocalSend and sendme (#172) and Magic Wormhole (#203). Verify pinned peers separately from native conformance. [Waft #843](https://github.com/Today20092/waft/issues/843) tracks adoption and retirement of duplicates.
-- Evaluate encrypted store-and-forward under #184. Compare Waft’s existing x-hold experiment with direct retry and sender-hosted retrieval. This remains research pending a decision and independent review.
+- [Holding on a chosen device](protocol/extensions/x-peerdrop-hold.md) (#184) is an optional design experiment. [ADR 0003](adr/0003-offline-delivery.md) defers third-party storage. Implementation, independent testing and outside review remain open.
 
 ## Compatibility (`#1`)
 

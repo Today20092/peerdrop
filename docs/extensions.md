@@ -71,6 +71,7 @@ A stable capability cannot be taken out of version 2. A later version of this do
 | 2026-12-27 | `x-text-intent` | Built, off by default | No app has the buttons yet |
 | 2026-12-27 | [`lan-tcp` and `lan-quic`](protocol/extensions/lan-bindings.md) | Built, off by default | Other ways to connect, for programs without iroh. No outside review yet |
 | 2026-12-27 | [`rtc`](protocol/extensions/rtc-binding.md) | Built, off by default | A browser reaches the other device without a relay. No outside review and no NAT yet |
+| 2026-12-27 | [`x-peerdrop-hold`](protocol/extensions/x-peerdrop-hold.md) | Design only, off by default | Try a chosen device when sender and recipient never overlap. Defer providers under [ADR 0003](adr/0003-offline-delivery.md). |
 
 None is promoted and none is retired. Add a row with the pull request that decides.
 
@@ -78,6 +79,7 @@ None is promoted and none is retired. Add a row with the pull request that decid
 
 | Experiment | State | What is missing |
 | --- | --- | --- |
+| [`x-peerdrop-hold`](protocol/extensions/x-peerdrop-hold.md) | Proposed, unreserved. Separate from Waft's `x-hold` | Reviewed access and sealing design, schema, vectors, independent peers and interrupted large-file trials |
 | `x-short-code`, `x-pake-pair` | Built in Rust and Python, off by default | An outside review of the cryptography ([evidence index](protocol/pairing-review-index.md)) |
 | `x-content-reuse` | Not needed on the wire for local probing: [§9.6](protocol/peerdrop-v2.md#96-reusing-what-a-peer-sent-before) reuses a copy with the messages that exist (built in the Rust library, off by default; [results](benchmarks/content-reuse.md)). Draft 1-RTT top-tree hint RFC: [`extensions/x-content-reuse.md`](protocol/extensions/x-content-reuse.md) | A measurement on real networks (#34) that a 1-RTT top-tree hint pays off, plus both implementations and bad-input vectors |
 | `x-exec-mode`, `x-symlink` | Built in Rust and Python, off by default, applied only on Unix ([§11.4](protocol/peerdrop-v2.md#114-metadata-x-exec-mode-and-x-symlink)). A Rust peer applies them when it receives a push; when it fetches it lists neither, so it gets no links and no execute bits that way. A Python peer applies them both ways, and lists `x-symlink` only where `os.symlink` takes `dir_fd` | Measurements, an independent second implementation, and the CLI and kit adapters |
