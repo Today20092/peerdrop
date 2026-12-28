@@ -30,7 +30,7 @@ A peer listens on a chosen address of a local network, or on all of them if it r
 
 ## 3. Streams
 
-**`lan-quic`** uses the streams, limits, resets and close codes of QUIC as [§2.2](../peerdrop-v2.md#22-the-iroh-binding) does with iroh, and sends no datagrams. A peer opens its streams in order. The rest of this section is not for it.
+**`lan-quic`** uses the streams, limits, resets and close codes of QUIC as [§2.2](../peerdrop-v2.md#22-the-iroh-binding) does with iroh, and sends no datagrams. A peer opens its streams in order. It SHOULD ask the system for a large receive buffer for its UDP socket: this implementation asks for 7 MiB, as iroh does. With the system's default a fast sender overruns it, and the lost packets make a transfer two to four times slower. The rest of this section is not for it.
 
 **`lan-tcp`** has one channel for everything, and shares it like this.
 
@@ -101,7 +101,21 @@ uv run python lan.py send --link-file link photo.jpg
 
 If the sender waits 30 seconds and fails, a firewall on the receiving device often drops the connection. Allow the port that you give with `--port`.
 
-**Tried on 2026-12-27.** Windows 11 sent 200 MB and a folder of five files to Ubuntu under WSL 2 on the same PC, over their virtual network, in 2.7 seconds. The hashes on both sides are the same. The other way, Windows did not answer the connection, and its firewall settings stayed as they were. Two real devices are not tried yet.
+**Tried on 2026-12-27.** Windows 11 sent 200 MB and a folder of five files to Ubuntu under WSL 2 on the same PC, over their virtual network, in 2.7 seconds. The hashes on both sides are the same. The other way, Windows did not answer the connection, and its firewall settings stayed as they were.
+
+**Two devices, the same day.** A Windows 11 PC on Wi-Fi and a Linux PC on a cable, on one home network. Each run sent one generated file of 200 MB and five small ones, and every hash was right. The Windows PC always dialled. The table has the median, and the fastest and slowest run, in seconds:
+
+| Peer | Binding | Runs each way | To Linux | To Windows |
+| --- | --- | --- | --- | --- |
+| Rust | iroh | 4 | 3.1 (2.7 to 3.9) | 2.9 (2.5 to 3.2) |
+| Rust | `lan-quic` | 4 | 3.2 (3.0 to 3.6) | 2.9 (2.4 to 3.7) |
+| Python | iroh | 3 | 2.8 (2.7 to 4.3) | 2.7 (2.6 to 3.0) |
+| Python | `lan-tcp` | 3 | 3.0 (2.9 to 3.0) | 2.8 (2.8 to 3.4) |
+| Python | `lan-quic` | 3 | 23.3 (22.1 to 23.7) | 21.1 (20.9 to 24.6) |
+
+So on this network neither binding is faster than iroh, which also finds a direct path. The Python times include the start of the program, so compare them only with each other. The Python `lan-quic` is as slow inside one PC, so its limit is aioquic and not the network.
+
+The Linux PC could not dial the Windows PC, over either binding or iroh. The likely cause is the Windows firewall, which had no rule for that program. Nobody has proven that.
 
 The tests run every version 2 scenario of the [kit](../conformance.md) over this binding, with iroh's endpoint forbidden, and then the attacks of section 4:
 
@@ -123,4 +137,4 @@ An app calls `peerdrop::lan_quic::LanQuic`. The command has no switch for it. Th
 - One lost packet holds back every stream of `lan-tcp`, as TCP keeps the order.
 - iroh proves the same key as a raw public key, and here a certificate carries it. An iroh endpoint and a `lan-quic` one refuse each other in the handshake.
 - Anybody on the network sees the certificates' sizes and times, not the certificates. A dialler shows its key to whoever answers at the address, before it knows who that is. iroh does the same.
-- What still has to happen: `lan-tcp` in a second implementation, two real devices, measurements next to iroh, and this review.
+- What still has to happen: `lan-tcp` in a second implementation, and this review.
