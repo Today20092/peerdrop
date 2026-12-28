@@ -93,7 +93,7 @@ supply a program, a package location, an approval or a launch command.
 ## Speak to the host
 
 An approved Python helper runs once. This example uses isolated Python, a temporary
-working directory, an empty inherited environment and
+working directory, an empty environment (Windows needs `SYSTEMROOT` for any socket) and
 [descriptor passing](https://docs.python.org/3/library/subprocess.html#subprocess.Popen),
 or on Windows a [list of the handles to inherit](https://docs.python.org/3/library/subprocess.html#subprocess.STARTUPINFO.lpAttributeList).
 Check the package again at launch and execute the checked snapshot. Use no shell or
@@ -149,8 +149,9 @@ restore an earlier reviewed digest and obtain fresh consent. No native state or
 protocol upgrade is involved. Directory listing and certification under
 [#183](https://github.com/Today20092/peerdrop/issues/183) remain optional.
 
-Only Linux has a live result here. On Windows the simulated trials pass, and no real
-foreign program was tried. When a helper ends or is stopped, the host also ends the
+Linux has the [live results](../protocol/compatibility/local-programs.md). On Windows the
+simulated trials pass, and one foreign program ran through the host:
+[Magic Wormhole for Python](../protocol/compatibility/wormhole.md#on-windows). When a helper ends or is stopped, the host also ends the
 programs that it started. It finds them by a
 [job](https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects) on Windows,
 and by the process group elsewhere. So a helper there MUST NOT start one in a group or

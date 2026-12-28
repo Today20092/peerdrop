@@ -84,6 +84,19 @@ def test_only_two_direct_programs_leave_the_relay_alone():
         assert row["relay_contacted"] == (told != "both" and (to, told, path) != ("rust", "rust", True))
 
 
+def test_the_host_drives_a_real_program_on_windows():
+    record = ROOT / "docs/protocol/compatibility/bridges/wormhole-windows-v1.json"
+    result = json.loads(record.read_bytes())
+    assert result["format"] == "peerdrop-wormhole-windows/1" and result["scope"] == "windows-loopback-relay"
+    seen = [(row["direction"], row["case"], row["outcome"]) for row in result["observations"]]
+    assert seen == [
+        ("upload", "file", "acknowledged"),
+        ("fetch", "file", "received"),
+        ("upload", "stop", "unconfirmed"),
+        ("fetch", "stop", "unconfirmed"),
+    ]
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     if sys.platform != "linux":

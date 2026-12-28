@@ -72,6 +72,8 @@ if sys.platform == "win32":
         return result
 
 
+# Windows opens no socket without this one. It names the folder of Windows and nothing of the user.
+ENVIRONMENT = {name: value for name, value in os.environ.items() if name == "SYSTEMROOT"}
 FRAME = 1024
 MAX_ITEM = 64 * 1024
 FIELDS = {"protocol", "release", "version", "operation", "route", "identity", "evidence", "target"}
@@ -233,7 +235,7 @@ def confined(child):
                 yield
             finally:
                 TerminateJobObject(job, 1)
-                # Wait until they let go of the working directory.
+                # Wait until they ended.
                 counts = JobCounts()
                 deadline = monotonic() + 2
                 while monotonic() < deadline:
@@ -244,6 +246,24 @@ def confined(child):
                     sleep(0.005)
     finally:
         child.kill()
+
+
+@contextmanager
+def workspace():
+    """A folder that goes when the block ends. Windows holds the files of an ended program a moment longer."""
+    folder = TemporaryDirectory()
+    try:
+        yield folder.name
+    finally:
+        deadline = monotonic() + 2
+        while True:
+            try:
+                folder.cleanup()
+                break
+            except PermissionError:
+                if monotonic() >= deadline:
+                    raise
+                sleep(0.005)
 
 
 def consume(child, outputs, deadline, stopped):
@@ -287,7 +307,7 @@ def consume(child, outputs, deadline, stopped):
 
 
 def exchange(source, operation, items, deadline, stopped):
-    with TemporaryDirectory() as work, ExitStack() as stack:
+    with workspace() as work, ExitStack() as stack:
         # Execute the verified snapshot. A replacement needs a new approval.
         script = Path(work) / "helper.py"
         script.write_bytes(source)
@@ -316,7 +336,7 @@ def exchange(source, operation, items, deadline, stopped):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             cwd=work,
-            env={},
+            env=ENVIRONMENT,
             **inherit(streams),
         ) as child:
             with confined(child):
