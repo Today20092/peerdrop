@@ -26,19 +26,20 @@ Decided by the owner on 27 December 2026. This section alone says who merges.
 **An agent merges a pull request of this repository** when all of these hold:
 
 1. The required checks (`ci-ok` and `pr-title`) pass on the head commit.
-2. An agent that did not write the change has reviewed it and posted its findings as a comment on the pull request. The review reads the diff and the code it touches, and looks for wrong results, security holes, data loss, failure under the expected load, risky logic without a test, slowdowns, and code that need not exist. A Claude agent uses the `ponytail:ponytail-review` skill. Any other agent follows the same list.
-3. Every "must fix" finding is fixed, and the reviewer has seen the fix. After 3 rounds, stop as in step 6 below.
+2. An agent that did not write the change has reviewed the head commit and posted its findings as a comment on the pull request. The review reads the diff and the code it touches, and looks for wrong results, security holes, data loss, failure under the expected load, risky logic without a test, slowdowns, and code that need not exist. An agent that has the `ponytail:ponytail-review` skill uses it. A push after the review needs the reviewer to look at the new commits.
+3. Every "must fix" finding is fixed, and the reviewer has seen the fix. After 3 rounds, stop as in [the loop cap](#6-loop-cap-maximum-3-rounds).
 
-Turn on auto-merge only after step 2.
+Turn on auto-merge only when all three hold, and turn it off before you push again.
 
 For a change to security or cryptography (token and authorization checks, path containment, the `trace.rs` allowlist, pairing, spoken codes, the relay list), and for a change to CI workflows, hooks, `scripts/check.py` or the rules in this file, the review comment also answers one question: what can a stranger now do, read or skip that they could not before?
 
 **Only the owner** does the following. No agent merges them or turns on auto-merge for them:
 
-- a pull request from a fork;
-- a release, a version bump, a tag, or publishing (`Cargo.toml` versions, crates.io, `package.yml` releases);
-- the freeze of version 2.0 (#45), and any change that makes a version 1 peer or a released version 2 peer stop working;
-- turning an experiment on by default (`x-short-code`, `x-pake-pair`, `x-relay-list` and every other `x-` capability).
+- a pull request from a fork, or one that carries commits from a fork;
+- a release, a tag, publishing, or a bump of PeerDrop's own version, alone or inside a larger pull request (the versions of the workspace crates in `Cargo.toml`, crates.io, `package.yml` releases);
+- the freeze of version 2.0 (#45), and any change that makes a version 1 peer, or a version 2 peer released after the freeze, stop working;
+- promoting an experiment ([extensions.md](../extensions.md)) or turning it on by default (`x-short-code`, `x-pake-pair`, `x-relay-list` and every other `x-` capability);
+- a change to this list.
 
 ## Playbook: picking up and finishing an external fork PR
 
