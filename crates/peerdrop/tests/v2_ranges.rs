@@ -20,8 +20,8 @@ use peerdrop::v2::tree::{Builder, Part, Walk};
 use peerdrop::v2::{self, Outboards};
 use peerdrop::wire::FailReason;
 use peerdrop::{
-    ActivePath, Canceller, Event, Events, FolderOptions, Node, NodeOptions, Outgoing, PartReader,
-    SendEnd, SendOptions, SendReport, Source, SourceReader, Stored,
+    Canceller, Event, Events, FolderOptions, Node, NodeOptions, Outgoing, PartReader, SendEnd,
+    SendOptions, SendReport, Source, SourceReader, Stored,
 };
 
 const MIB: usize = 1 << 20;
@@ -217,6 +217,12 @@ async fn repair_two_holes(options: NodeOptions, silent: Option<std::net::SocketA
     let file = Memory::new(noise(6 * MIB + 100));
     let mut receiver = Receiver::as_peer(options.clone(), true, FolderOptions::default()).await;
     cut(&mut receiver, node(key()).await, &file, 4 * MIB).await;
+    assert!(
+        receiver.host.offers.lock().unwrap()[0]
+            .conn
+            .iroh()
+            .is_some()
+    );
     let path = part(&receiver);
     let mut bytes = std::fs::read(&path).unwrap();
     let there = bytes.len() as u64 / GROUP;
@@ -239,11 +245,11 @@ async fn repair_two_holes(options: NodeOptions, silent: Option<std::net::SocketA
     .await
     .unwrap();
     let report = give(&sender, &link, vec![ranged(&file)]).await;
-    if silent.is_some() {
-        assert!(
-            matches!(report.path, Some(ActivePath::Direct(addr)) if link.lan_tcp.contains(&addr))
-        );
-    }
+    let over_iroh = receiver.host.offers.lock().unwrap()[0]
+        .conn
+        .iroh()
+        .is_some();
+    assert_eq!(over_iroh, silent.is_none());
     assert_eq!(report.items.len(), 1);
     assert_eq!(report.items[0].end, SendEnd::Saved);
     assert!(receiver.files() == [("big".to_owned(), file.bytes.clone())]);
