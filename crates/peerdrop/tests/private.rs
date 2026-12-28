@@ -235,7 +235,7 @@ async fn a_file_goes_on_over_another_relay_when_its_own_stops() {
     let full = v2::link::parse(&v2::link::expose(&link)).unwrap();
     assert_eq!(full.relays, [gone.relay.clone(), other.clone()]);
     let qr = v2::link::parse(&v2::link::qr(&link).unwrap()).unwrap();
-    assert_eq!(qr.relays, [gone.relay.clone()]);
+    assert_eq!(qr.relays, std::slice::from_ref(&gone.relay));
     // The sender keeps its original invitation. It cannot ask for a fresh one.
     let mut to = EndpointAddr::new(full.peer.parse().unwrap());
     for relay in &full.relays {
