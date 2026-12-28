@@ -409,7 +409,7 @@ ${extensions.map((e) => `- **${e.name}**${e.code ? ` (\`${e.code}\`)` : ""}, ${s
 
   performance: `# Performance
 
-Every number comes from a benchmark in the repository. Most were taken on one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over loopback. Others come from an older Linux PC, a phone, two computers on a LAN and hosted runners, so compare only rows from the same machine. They come from different days and builds, so an old figure does not show today's speed. Only single runs have crossed the internet. Follow the [long-distance trials in #293](https://github.com/Today20092/peerdrop/issues/293) for repeat runs.
+Every number comes from a benchmark in the repository. Most were taken on one Windows 11 PC (Ryzen 9 3950X, 40 GB), many over loopback. Others come from an older Linux PC, a phone, two computers on a LAN and hosted runners, so compare only rows from the same machine. They come from different days and builds, so an old figure does not show today's speed. Only single runs have crossed the internet. Follow the [long-distance trials](https://github.com/Today20092/peerdrop/issues/293) for repeat runs.
 
 ## Throughput
 
