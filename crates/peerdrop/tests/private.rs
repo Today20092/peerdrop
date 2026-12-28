@@ -226,11 +226,23 @@ async fn a_file_goes_on_over_another_relay_when_its_own_stops() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("big"), &content).unwrap();
     let resumed = Arc::new(Mutex::new(0));
-    let peer = receiver.node.endpoint().id();
-    let attempt = async |relay: &str, source: Option<Source>| {
-        let to = EndpointAddr::new(peer);
-        let to = to.with_relay_url(relay.parse().unwrap());
-        let conn = sender.connect(to, v2::ALPN).await.unwrap();
+    let link = receiver.link(Mode::Push, None).await;
+    let home = relays
+        .iter()
+        .position(|r| link.relays.first() == Some(&r.relay));
+    let gone = relays.remove(home.expect("a home relay"));
+    let other = relays[0].relay.clone();
+    let full = v2::link::parse(&v2::link::expose(&link)).unwrap();
+    assert_eq!(full.relays, [gone.relay.clone(), other.clone()]);
+    let qr = v2::link::parse(&v2::link::qr(&link).unwrap()).unwrap();
+    assert_eq!(qr.relays, [gone.relay.clone()]);
+    // The sender keeps its original invitation. It cannot ask for a fresh one.
+    let mut to = EndpointAddr::new(full.peer.parse().unwrap());
+    for relay in &full.relays {
+        to = to.with_relay_url(relay.parse().unwrap());
+    }
+    let attempt = async |source: Option<Source>| {
+        let conn = sender.connect(to.clone(), v2::ALPN).await.unwrap();
         let me = sender.id().to_string();
         let session = v2::Session::open(conn, me, Some(&profile())).await.unwrap();
         let mut items = v2::from_paths(&[dir.path().join("big")]).unwrap().items;
@@ -250,9 +262,6 @@ async fn a_file_goes_on_over_another_relay_when_its_own_stops() {
         session.send(items, None, options).await.unwrap()
     };
 
-    let link = receiver.link(Mode::Push, None).await;
-    let home = relays.iter().position(|r| link.relays == [r.relay.clone()]);
-    let gone = relays.remove(home.expect("a home relay"));
     // It sends a part and no more, so that the relay stops in the middle.
     let first = content[..PART].to_vec();
     let stuck = Source::new(move || {
@@ -263,8 +272,7 @@ async fn a_file_goes_on_over_another_relay_when_its_own_stops() {
         Box::pin(async { Ok(reader) })
     });
     let inbox = receiver.host.inbox.clone();
-    let address = gone.relay.clone();
-    let (cut, ()) = tokio::join!(attempt(&address, Some(stuck)), async {
+    let (cut, ()) = tokio::join!(attempt(Some(stuck)), async {
         let long = |m: std::fs::Metadata| m.len() as usize >= PART - 32;
         until("the part is on disk", || {
             let parts = common::partials(&inbox);
@@ -277,14 +285,13 @@ async fn a_file_goes_on_over_another_relay_when_its_own_stops() {
     assert!(receiver.files().is_empty());
     receiver.report().await;
 
-    let other = relays[0].relay.clone();
     let at_home = async {
-        while receiver.link(Mode::Push, None).await.relays != [other.clone()] {
+        while receiver.link(Mode::Push, None).await.relays.first() != Some(&other) {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     };
     tokio::time::timeout(5 * SOON, at_home).await.unwrap();
-    let whole = attempt(&other, None).await;
+    let whole = attempt(None).await;
     assert!(whole.arrived(), "{whole:?}");
     assert_eq!(whole.path, Some(ActivePath::Relay(other)));
     assert_eq!(receiver.files(), [("big".into(), content)]);

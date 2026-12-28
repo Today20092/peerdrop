@@ -123,4 +123,4 @@ Only when the user asks to host one. A relay carries other people's encrypted tr
 
 If two devices on one local network cannot connect, the network may block UDP. With the user's approval, add `--experimental-lan-tcp` to `serve` and to `send` or `fetch`, and make a new link: old links do not have the TCP address. It is an experiment without an outside review.
 
-`--experimental-volunteer-relays` on `send`, `fetch` or `serve` uses relays that volunteers run. Turn it on only if the user asks: such a relay sees the device's IP address, its id and how much it sends, never file content. It needs `--relay-seed FILE` and the default route policy. `"volunteer_relay": true` in the reply says that one was used.
+`--experimental-volunteer-relays` on `send`, `fetch` or `serve` uses relays that volunteers run. Turn it on only if the user asks. A relay sees the device's IP address, its id and how much it sends, never file content. A full link may name two volunteers and the other device may contact both. A QR code names at most one. The switch needs `--relay-seed FILE` and the default route policy. `"volunteer_relay": true` in the reply says that one was used.

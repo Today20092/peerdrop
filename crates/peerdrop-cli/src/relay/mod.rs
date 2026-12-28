@@ -1312,6 +1312,8 @@ mod tests {
                 .await
                 .expect("a home relay");
             assert!(crate::volunteer::same(&relay.running.url, &home), "{home}");
+            let link = node.link(peerdrop::link::Mode::Push, None).await;
+            assert_eq!(link.relays, [home]);
         }
         assert_eq!(relay.running.devices(), 2);
         // Any other policy refuses such relays, before anything is dialled.
@@ -1416,7 +1418,7 @@ mod tests {
             loop {
                 let link = node.link(peerdrop::link::Mode::Push, None).await;
                 let at_home = |relay: &String| crate::volunteer::same(&left.running.url, relay);
-                if link.relays.iter().any(at_home) {
+                if link.relays.first().is_some_and(at_home) {
                     return;
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;

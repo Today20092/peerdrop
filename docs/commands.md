@@ -358,7 +358,11 @@ The transport gets up to 8 relays. When more qualify, the device compares random
 
 If no volunteer answers, the device uses the public relays as before. When a volunteer carries the transfer, the reply includes `"volunteer_relay": true` beside `path`.
 
-The program has no seed built in yet, so name one with `--relay-seed FILE`: `{"type":"x-relay-seed","version":1,"made":SECONDS,"relays":["https://relay.example.org/"]}`. The other device needs nothing: it reads the relay from the link. When a relay stops, a running device moves to another of its relays; in a test on one machine that took 50 seconds. A transfer that loses its way in that time ends with `connection_lost` or `no_route`, and `peerdrop retry ID` goes on from what arrived. [Measurements](benchmarks/relay-candidates.md).
+The program has no seed built in yet. Name one with `--relay-seed FILE`. A seed can look like `{"type":"x-relay-seed","version":1,"made":SECONDS,"relays":["https://relay.example.org/"]}`.
+
+The full link names the current relay first and one other volunteer if available. The other device needs no seed. Following the link can contact both relays, so both operators may see the connection. A QR code includes at most one relay.
+
+If a relay stops, a running device can move to another one. In one test the move took 50 seconds. After `connection_lost` or `no_route`, use `peerdrop retry ID` to continue the same delivery. The original link can reach the other relay if the receiver moved there. An older link or a QR code may name only the lost relay. [Measurements](benchmarks/relay-candidates.md).
 
 **What a relay sees.** Which device ids connect, from which IP addresses, when and how many bytes. It never sees file names or content: those are encrypted between the two devices. A relay that misbehaves can drop or delay traffic, and nothing more. The relay's own key is in `relay/key` of the home: a secret.
 

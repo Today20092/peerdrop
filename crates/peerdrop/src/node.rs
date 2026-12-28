@@ -52,6 +52,8 @@ pub struct NodeOptions {
     /// Relays of volunteers (v2 §11.8), such as `https://relay.example/`, in
     /// place of the public ones of n0. Only under `auto`: every other policy
     /// refuses them. The caller chose them from a list and reached each one.
+    /// A link names the home relay and the first other candidate on this
+    /// list, if any. A peer following it may contact both volunteers.
     /// They count as public relays, and lookup stays as it is. `private`
     /// may then hold `authorities` for them, and nothing else.
     pub volunteers: Vec<String>,
@@ -133,6 +135,7 @@ pub struct Node {
     endpoint: Endpoint,
     internet: bool,
     route: Ours,
+    volunteers: Arc<[iroh::RelayUrl]>,
     /// The only networks that its sockets are on, under `local_only`.
     lan: Option<Lan>,
     #[cfg(feature = "lan-tcp")]
@@ -176,7 +179,8 @@ impl Node {
             builder = private.apply(builder, &relays)?;
         } else if !volunteers.is_empty() {
             let authorities = private.certificates()?;
-            builder = builder.relay_mode(RelayMode::Custom(RelayMap::from_iter(volunteers)));
+            let map = RelayMap::from_iter(volunteers.iter().cloned());
+            builder = builder.relay_mode(RelayMode::Custom(map));
             if !authorities.is_empty() {
                 let trusted = iroh::tls::CaTlsConfig::embedded().with_extra_roots(authorities);
                 builder = builder.ca_tls_config(trusted);
@@ -218,6 +222,7 @@ impl Node {
                 .transpose()?,
             endpoint,
             internet: options.internet,
+            volunteers: volunteers.into(),
             route: Ours {
                 policy,
                 relayless,
@@ -266,6 +271,14 @@ impl Node {
             let _ = tokio::time::timeout(Duration::from_secs(10), online).await;
         }
         let addr = self.endpoint.addr();
+        // The first hint is the current home. A retry can use the original
+        // invitation if the peer has since moved to the other volunteer.
+        let mut relays: Vec<_> = addr.relay_urls().map(ToString::to_string).collect();
+        if let [home] = relays.as_slice()
+            && let Some(other) = self.volunteers.iter().find(|url| url.as_str() != home)
+        {
+            relays.push(other.to_string());
+        }
         let mut addrs: Vec<SocketAddr> = addr.ip_addrs().copied().collect();
         // Only good on this device, so it goes if there is another.
         if addrs.iter().any(|addr| !addr.ip().is_loopback()) {
@@ -274,7 +287,7 @@ impl Node {
         Link {
             peer: self.id(),
             mode,
-            relays: addr.relay_urls().map(ToString::to_string).collect(),
+            relays,
             addrs,
             hosts: Vec::new(),
             #[cfg(feature = "lan-tcp")]

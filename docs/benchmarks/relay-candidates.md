@@ -67,9 +67,9 @@ For example, a 256 KiB/s relay with the quickest check can lose its slot to a 51
 
 ## A relay that stops
 
-A peer with two relays is at home on one. That relay stops. The peer's link named the other relay 50.3 seconds later (one run).
+A peer with two volunteers is at home on one. In an earlier run, it took 50.3 seconds to change home after that relay stopped. The full link now gives the home relay first and the first different candidate from the checked list second. Both may receive connection attempts. A QR code keeps at most one. The transport still has one home at a time.
 
-A transfer that needs the relay in those seconds does not go on by itself. It ends with `connection_lost` or `no_route`, and `peerdrop retry ID` continues from what arrived. A new peer does not wait: it probes before it starts and leaves out a relay that does not answer.
+The library test `a_file_goes_on_over_another_relay_when_its_own_stops` stops the first relay while a file is arriving. It waits for the receiver to change home and tries the same delivery again, using the relay hints from the original link. It requires a positive resume offset, the other relay and an exact copy. With more candidates the new home may be outside the link. The test gives no upper bound of eight seconds and makes no claim about a public relay.
 
 ## A list that is mostly dead or hostile
 
