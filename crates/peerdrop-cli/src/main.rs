@@ -12,6 +12,7 @@ mod pair;
 mod relay;
 mod reply;
 mod serve;
+mod service;
 mod tokens;
 mod trace;
 mod transfer;

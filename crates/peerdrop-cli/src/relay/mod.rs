@@ -6,7 +6,6 @@ mod front;
 mod limits;
 pub(crate) mod list;
 mod server;
-mod service;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU32;
@@ -30,6 +29,7 @@ use self::list::{Book, World};
 use self::server::{Server, Tls};
 use crate::home::Home;
 use crate::reply::{Exit, Reply, Result};
+use crate::service::Service;
 
 /// The port a relay listens on unless another is given: no system keeps it
 /// for administrators, as it does 443.
@@ -904,9 +904,9 @@ pub async fn run(home: &Home, command: RelayCommand) -> Result<Reply> {
                 return Err(running_already());
             }
             let program = std::env::current_exe()?;
-            service::install(&program, &std::path::absolute(home.folder())?)
+            Service::Relay.install(&program, &std::path::absolute(home.folder())?)
         }
-        RelayCommand::Uninstall => service::uninstall(),
+        RelayCommand::Uninstall => Service::Relay.uninstall(),
         RelayCommand::Stop => match Files::of(home)?.stop().await? {
             (true, true) => Ok(Reply::ok(json!({ "stopped": true }))),
             (true, false) => Err(running_already()),
