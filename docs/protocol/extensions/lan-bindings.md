@@ -2,7 +2,7 @@
 
 - **Status:** Draft, an experiment. Off unless a program turns it on. Not part of PeerDrop v2.0.
 - **Issue:** [#165](https://github.com/Today20092/peerdrop/issues/165). The [study](direct-lan-study.md) has the reasons and the libraries.
-- **Built in:** the Python peer has both. The Rust library has `lan-quic`, behind the Cargo feature of that name. Nobody outside the project has reviewed it.
+- **Built in:** the Python peer has both. The Rust library has both too, behind the Cargo features `lan-quic` and `lan-tcp`. Nobody outside the project has reviewed it.
 
 An iroh endpoint stays the [common binding](../conformance/profiles.md) that every full peer needs. This page describes two other ways to connect for devices on one local network where iroh does not fit. `lan-quic` is plain QUIC (RFC 9000), and `lan-tcp` is TLS 1.3 over TCP. Prefer `lan-quic`: it already has the streams that `lan-tcp` needs section 3 for, and a lost packet holds back only its own stream. They replace only what [§2.1](../peerdrop-v2.md#21-what-a-transport-must-give) asks of a transport. Everything above it, from `hello` to receipts, stays byte for byte the same.
 
@@ -123,13 +123,14 @@ The tests run every version 2 scenario of the [kit](../conformance.md) over this
 uv run --frozen --project interop/python pytest -q interop/python/tests/test_bindings.py interop/python/tests/test_binding_attacks.py
 ```
 
-The Rust library exchanges files with the Python peer over `lan-quic`, in both directions. Two QUIC libraries carry them, noq and aioquic:
+The Rust library exchanges files with the Python peer over each binding, in both directions. They share no code: noq and aioquic carry QUIC, and each has its own streams over TCP. Both take and refuse the frames of the fixture:
 
 ```sh
-cargo test -p peerdrop --features lan-quic lan_quic
+cargo test -p peerdrop --features lan-tcp --lib mux::
+cargo test -p peerdrop --features lan-tcp --test lan
 ```
 
-An app calls `peerdrop::lan_quic::LanQuic`. The command has no switch for it. The Python side of `lan-quic` is only for tests: aioquic asks for the other peer's certificate behind a switch that it calls "for test purposes only".
+An app calls `peerdrop::lan_quic::LanQuic` or `peerdrop::lan_tcp::LanTcp`. The command has no switch for it. The Python side of `lan-quic` is only for tests: aioquic asks for the other peer's certificate behind a switch that it calls "for test purposes only".
 
 ## 7. For a reviewer
 
@@ -137,4 +138,4 @@ An app calls `peerdrop::lan_quic::LanQuic`. The command has no switch for it. Th
 - One lost packet holds back every stream of `lan-tcp`, as TCP keeps the order.
 - iroh proves the same key as a raw public key, and here a certificate carries it. An iroh endpoint and a `lan-quic` one refuse each other in the handshake.
 - Anybody on the network sees the certificates' sizes and times, not the certificates. A dialler shows its key to whoever answers at the address, before it knows who that is. iroh does the same.
-- What still has to happen: `lan-tcp` in a second implementation, and this review.
+- What still has to happen: this review.

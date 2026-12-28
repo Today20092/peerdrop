@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::connection::SendStream;
 use bytes::Bytes;
-use iroh::endpoint::SendStream;
 
 use crate::connection::Connection;
 use n0_future::time::{Instant, sleep, timeout};

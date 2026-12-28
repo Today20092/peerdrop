@@ -2526,6 +2526,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tracing",
  "windows-sys 0.101.0",
