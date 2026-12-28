@@ -326,7 +326,9 @@ peerdrop relay install
 | Only an IPv4 address | `--address IPV4 --cert FILE --cert-key FILE` | Your own devices, with `--relay` and `--ca` ([above](#use-only-your-own-servers)) |
 | Nothing | `--address IPV4 --insecure-http` | Tests. Everyone on the way can see which devices talk |
 
-The relay listens on port 7443 (`--port`). At start it asks the router to open that port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand; then run it with `--no-port-mapping`. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers: such a line cannot hold a relay. An IPv6 address without a name is refused with `ipv6_literal`.
+The relay listens on all IPv4 interfaces on port 7443 by default. `--bind` chooses the interface address and `--port` chooses the port. For a test confined to this machine, use `--address 127.0.0.1 --bind 127.0.0.1` with a certificate for that address. `--address` alone sets the address that clients use and leaves the listener open on all IPv4 interfaces by default.
+
+Unless you bind to loopback or pass `--no-port-mapping`, the relay asks the router to open its port (UPnP, NAT-PMP, PCP). If the router does not answer, the command ends with `no_port_mapping` and says which port to forward by hand. Then run it with `--no-port-mapping`. `--public-port` names the outside port when it differs. `carrier_nat` means that the provider shares one address among customers. Such a line cannot hold a public relay. An IPv6 address without a name is refused with `ipv6_literal`.
 
 **Limits.** All of them count bytes per second or bytes. `K`, `M` and `G` are steps of 1024, a plain number is bytes, and `none` takes the limit away:
 
@@ -338,7 +340,7 @@ The relay listens on port 7443 (`--port`). At start it asks the router to open t
 
 The relay also holds at most 1,024 connections at once, and 64 from one address or one IPv6 `/64` network. Connections from the relay's own computer have only the first limit, because a tunnel or proxy there brings everybody. A connection that has not become a relay client after 30 seconds ends.
 
-`relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on.
+`relay status` shows the limits, the bytes of this period, the connected devices and whether the relay carries traffic now. It prints numbers and fixed words only, so it is safe to pass on. Stopping with `relay stop` and restarting in the same home keeps the counter for the current period. A local HTTPS check also counts towards that total.
 
 **Whether it works.** `relay check URL` reaches any relay from the machine it runs on. `relay check` without a URL asks another relay to reach yours from outside and gives the reason if it cannot: `closed`, `certificate`, `not_relay`, `wrong_key` or `private`. Many routers do not lead a home's own public address back inside, so a check from the same network proves nothing. With no other relay to ask, the reason is `no_checker`: run `relay check URL` on a machine elsewhere.
 
