@@ -116,7 +116,7 @@ peerdrop send ./report.pdf ./photos --to inbox.secret --id job-42 --route-policy
 peerdrop check job-42
 ```
 
-Use `check` if the first process died or reported `unconfirmed`. Stop at `arrived`. If the reply offers a retry, use the same ID. A request to allow another copy needs the owner's permission. `direct_only` rules out relayed payloads. For a strictly local transfer, [set the route on both devices](#stay-on-this-network). A repeated ID keeps the saved route. Conflicting route options return `id_in_use` before transmission.
+Use `check` if the first process died or reported `unconfirmed`. Stop at `arrived`. If the reply offers a retry, use the same ID. A request to allow another copy needs the owner's permission. `direct_only` rules out relayed payloads. Between two networks it can find no way at all: [it failed 6 of 6 times](support.md#known-limits) from a phone on mobile data to a home network. For a strictly local transfer, [set the route on both devices](#stay-on-this-network). A repeated ID keeps the saved route. Conflicting route options return `id_in_use` before transmission.
 
 To omit the optional app name, version, device name and kind from a v2 greeting, add `--no-labels` to `send` or `fetch`. Each side still knows the other's authenticated peer ID. This option does not hide file names or network addresses. A retry or a repeat of the same job ID keeps the omission. Version 1 refuses this option.
 

@@ -130,7 +130,7 @@ export const extensions: Capability[] = [
     code: "x-short-code, x-pake-pair",
     state: "off",
     summary:
-      "Meet by a short code such as 417-abandon-zebra-useful, then pair for later. Built in Rust and Python on SPAKE2 (RFC 9382). Off until a last review by several AI models from different companies. No person outside the project has reviewed the cryptography.",
+      "Meet by a short code such as 417-abandon-zebra-useful, then pair for later. Built in Rust and Python on SPAKE2 (RFC 9382). Off by default. No person outside the project has reviewed the cryptography.",
     spec: "112-meeting-by-code-x-short-code-and-x-pake-pair",
   },
   {
@@ -205,7 +205,7 @@ export const extensions: Capability[] = [
     code: "lan-quic, lan-tcp",
     state: "experiment",
     summary:
-      "Two devices on one network connect with plain QUIC, or with TLS over TCP. Python has both. The Rust library has QUIC, behind a Cargo feature. Off by default, and nobody outside the project has reviewed the identity check.",
+      "Two devices on one network connect with plain QUIC, or with TLS over TCP. Both are built in Python, and in the Rust library behind Cargo features. Off by default, and nobody outside the project has reviewed the identity check.",
     more: { label: "The design", href: "/docs/lan-bindings" },
   },
   {
