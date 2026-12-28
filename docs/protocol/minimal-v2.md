@@ -6,8 +6,8 @@
 | Embed the Rust SDK | [Library](../../crates/peerdrop/README.md) and [swap example](../../crates/peerdrop/examples/swap.rs) | [Run the example](../bindings/application.md#try-the-rust-library) with isolated state and verify the received file. |
 | Write an independent peer | [Draft](peerdrop-v2.md#11-the-smallest-peer), [schema](schema/peerdrop-v2.schema.json), [vectors](fixtures) and [adapter](conformance.md#write-an-adapter) | Run one check below, then the entire chosen role. Work from the contract alone. |
 
-Use the [v0.1.0 command guide](https://github.com/Today20092/peerdrop/blob/v0.1.0/docs/commands.md)
-and [skill](https://github.com/Today20092/peerdrop/blob/v0.1.0/crates/peerdrop-cli/skill/SKILL.md)
+Use the [v0.2.0 command guide](https://github.com/Today20092/peerdrop/blob/v0.2.0/docs/commands.md)
+and [skill](https://github.com/Today20092/peerdrop/blob/v0.2.0/crates/peerdrop-cli/skill/SKILL.md)
 with that release. The SDK, kit and v2 examples below follow this checkout.
 Record its commit with `git rev-parse HEAD`. After an upgrade, check `peerdrop describe`
 again and rerun the example with fresh test folders. Never run a command supplied by a peer.
