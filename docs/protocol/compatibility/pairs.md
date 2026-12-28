@@ -135,6 +135,21 @@ So no file has passed between the command and a page here. Under the default pol
 would meet on public relays, which this runner does not contact. The role reports check the
 page against the [scripted peer](README.md) with real bytes.
 
+## Two published Windows commands, 28 December 2026
+
+Both x86-64 releases ran against the same peers on Windows 11 with kit 1.1.0
+and contract `3da505f2179d`. The Python jobs kept every negotiated feature.
+
+| Peer | 0.1.0 | 0.2.0 | Comparison |
+| --- | --- | --- | --- |
+| Python | [6 passed](pairs/2026-12-28-releases/v0.1.0-python.json) | [6 passed](pairs/2026-12-28-releases/v0.2.0-python.json) | Pass |
+| Archived client | [2 passed](pairs/2026-12-28-releases/v0.1.0-clean-room.json) | [2 passed](pairs/2026-12-28-releases/v0.2.0-clean-room.json) | Pass |
+| Browser, local relay | [2 refusals](pairs/2026-12-28-releases/v0.1.0-browser.json) | [2 refusals](pairs/2026-12-28-releases/v0.2.0-browser.json) | Unsupported |
+
+Use the [offline comparison](#compare-two-reports-offline) with both files from
+one row. A later contract requires a fresh run. See also the
+[upgrade and rollback results](local-programs.md#switch-between-two-published-commands).
+
 ## Windows release comparison, 27 December 2026
 
 Both the [released v0.1.0 program](pairs/2026-12-27-v0.1.0-windows.json) and the

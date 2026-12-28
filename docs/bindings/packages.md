@@ -11,6 +11,20 @@ Nothing is on a package registry yet. Both Rust crates [package and build](https
 | Python | A local `peerdrop-py` wheel. The independent peer exchanges files with the packed Rust crate | Stable SDK interface and PyPI release |
 | Swift, Kotlin on Android, Dart | None. [What to bind](../bindings.md) | The interface, then a package for each |
 
+## Windows package trial
+
+On 28 December 2026 a clean consumer on Windows 11 x86-64 built the Rust crate
+from [bf836a2](https://github.com/Today20092/peerdrop/tree/bf836a2532eebaf8eac7abdc783b1fcd9b8e4414).
+The Python wheel, Node.js 26.15.1 and Bun 1.5.0 each passed send, refusal and
+fetch. The JavaScript example used the published 0.2.0 command. The
+[build record](../protocol/compatibility/trials/packages-bf836a2-windows.json)
+includes the toolchain and the SHA-256 of each archive. All three matched the
+files on disk. Cancellation and mobile packages were outside this run.
+
+```sh
+uv run --frozen --project interop/python python scripts/sdk_package.py --pair --node /path/to/peerdrop.exe --out ../peerdrop-packages
+```
+
 ## Check the Rust crate
 
 ```sh
