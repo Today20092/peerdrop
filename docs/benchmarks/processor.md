@@ -1,10 +1,11 @@
 # Where a local transfer spends CPU time
 
 **Try grouping writes on the existing receiver first.** On Linux under WSL 2,
-49% of the receiver's CPU samples for 1,000 files fell in the runtime, wakeups
-and locks. The largest single-file sender cost was UDP calls. On Windows the
-kernel accounted for about 72% of the two processes' combined CPU time. We
-need Windows stacks to find out which calls cost the most there.
+22% of the folder receiver's samples were in system calls directly under
+blocking task submission. UDP calls took 7.7% on that receiver and were the
+largest single-file sender cost. On Windows the kernel accounted for 71–72%
+of the two processes' combined CPU time. We need Windows stacks to find out
+which calls cost the most there.
 
 On 28 December 2026 the command sent a generated 1 GiB file and then a folder
 of 1,000 files of 3 MiB each. Each transfer used a fresh sender and receiver,
@@ -21,8 +22,8 @@ commands exit. CPU time adds the sender and receiver. A GiB is 1,024 MiB.
 
 | System | Input | Elapsed | CPU time | CPU seconds per GiB |
 | --- | --- | ---: | ---: | ---: |
-| Linux, WSL 2 | 1 GiB | 10.967 s | 5.554 s | 5.55 |
-| Linux, WSL 2 | 3,000 MiB | 50.162 s | 22.854 s | 7.80 |
+| Linux, WSL 2, sampled | 1 GiB | 10.967 s | 5.554 s | 5.55 |
+| Linux, WSL 2, sampled | 3,000 MiB | 50.162 s | 22.854 s | 7.80 |
 | Windows | 1 GiB | 9.463 s | 27.264 s | 27.26 |
 | Windows | 3,000 MiB | 45.966 s | 115.529 s | 39.43 |
 
@@ -116,11 +117,14 @@ Neither showed a receive containing several segments in that check.
 The estimates below assume a 10% cut to one cost with all other work unchanged.
 They describe pooled WSL 2 CPU savings. Transfer time may stay the same.
 The [folder writer](../../crates/peerdrop/src/folder.rs) submits a blocking
-task for each chunk. A test can count submissions as well as CPU time.
+task for each chunk. To estimate the effect of grouping writes, count only
+the 3,290 ms above and 227 ms on the single-file receiver under
+`Spawner::spawn_task`. That is 12.4% of all samples. The share attributable
+to writes alone is unknown. Measure submissions as well as CPU time.
 
 | Cost | Next experiment | Estimated total CPU saved | Wire change |
 | --- | --- | ---: | --- |
-| Scheduling | Group ready writes per file before waking the blocking pool, preserving durability boundaries | 3.8% | No |
+| Blocking task submission on the receivers | Group ready writes per file before waking the blocking pool, preserving durability boundaries | 1.2% | No |
 | UDP calls | Compare packets per successful send and receive across batch sizes at fixed throughput | 1.6% | No |
 | QUIC | Compare CPU per delivered byte with the opt-in direct QUIC binding on the same path | 1.2% | No |
 | File operations | Compare larger sequential writes with the same sync points and saved receipts | 1.0% | No |
