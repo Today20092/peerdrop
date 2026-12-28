@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
@@ -211,6 +212,20 @@ print('{{"v":1,"state":"received"}}')
     assert result == ("unconfirmed", ())
 
 
+def test_a_helper_can_use_the_network_and_gets_no_setting_of_the_user(lab, tmp_path, monkeypatch):
+    monkeypatch.setenv("PEERDROP_TEST_SECRET", "x")
+    program = b"""import os, socket, sys
+sys.stdin.readline()
+if {name.upper() for name in os.environ} - {"SYSTEMROOT", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"}:
+    raise SystemExit(2)
+with socket.create_server(("127.0.0.1", 0)) as server, socket.create_connection(server.getsockname()):
+    print('{"v":1,"state":"acknowledged"}')
+"""
+    pack = lab.install(tmp_path, lab.UPLOAD, program)
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    assert lab.adapter.transfer(*args, consent=True) == ("acknowledged", ())
+
+
 def test_upload_after_the_launcher_closed_standard_input(tmp_path):
     run = """import os, sys
 from pathlib import Path
@@ -274,6 +289,32 @@ os._exit(1)
     assert started.exists()
     time.sleep(2.5)
     assert not late.exists()
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_program_that_holds_a_file_changes_no_result_and_leaves_no_folder(lab, tmp_path, monkeypatch, answers):
+    child = "import time; held = open('held', 'w'); open('up', 'w').close(); time.sleep(20)"
+    stop = tmp_path / "stop"
+    end = (
+        """print('{"v":1,"state":"acknowledged"}')"""
+        if answers
+        else f"open({str(stop)!r}, 'w').close(); time.sleep(20)"
+    )
+    program = f"""import os, subprocess, sys, time
+sys.stdin.readline()
+subprocess.Popen([sys.executable, '-I', '-c', {child!r}], stdout=subprocess.DEVNULL)
+while not os.path.exists('up'):
+    time.sleep(0.01)
+{end}
+"""
+    pack = lab.install(tmp_path / "package", lab.UPLOAD, program.encode())
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(work))
+    args = [pack], pack.pin, lab.policy(lab.UPLOAD), [lab.item(lab.FILE, True)]
+    expected = "acknowledged" if answers else "unconfirmed"
+    assert lab.adapter.transfer(*args, consent=True, stopped=stop.exists, timeout=20) == (expected, ())
+    assert not list(work.iterdir())
 
 
 def test_cancel_while_waiting_for_exit_after_the_reply_pipe_closes(lab, tmp_path, monkeypatch):

@@ -100,6 +100,17 @@ that program then uses the relay that the other one names.
 This ran on loopback, where only the Python program could be reached. It says nothing about
 firewalls or real networks.
 
+## On Windows
+
+[A fourth runner](../../../interop/studies/wormhole_windows.py) used the unchanged Python
+program 0.25.0 at both ends, through the [host](../../../interop/local/adapter.py), on
+Windows 11 on 2026-12-28. There is no sandbox there, so everything listens on `127.0.0.1`
+only and uses a local mailbox and relay. The
+[four observations](bridges/wormhole-windows-v1.json) were the same in three runs. An
+upload was `acknowledged` and a fetch `received` with the right bytes. A stop by the host
+while the sender waited gave `unconfirmed`, in both directions. The Rust program was not
+tried on Windows.
+
 ## Differences from Waft
 
 The source inventory uses Waft revision `2b5c9163f48a`.
@@ -176,6 +187,15 @@ STUDY_VENV="$lab/env" sh interop/studies/isolated.sh wormhole "$lab/wormhole-rs"
 
 For the stopped transfers, run the last line with `wormhole_stop` in place of `wormhole`,
 and for the direct ones with `wormhole_direct`.
+
+On Windows, from the repository root:
+
+```sh
+uv venv --python 3.13 lab
+uv pip install --python lab/Scripts/python.exe --only-binary :all: magic-wormhole==0.25.0 \
+    magic-wormhole-mailbox-server==0.8.0 magic-wormhole-transit-relay==0.5.0
+python -I interop/studies/wormhole_windows.py lab
+```
 
 Compare `observations` and the binary and package digests with the checked-in
 record. The date and Python patch level may differ. Remove the temporary
