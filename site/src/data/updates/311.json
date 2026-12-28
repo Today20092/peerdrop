@@ -1,0 +1,11 @@
+{
+  "date": "2026-12-28",
+  "notes": [
+    {
+      "kind": "fixed",
+      "title": "Know when an older command can’t run a transfer",
+      "detail": "The Node.js and Bun package now checks the command before each send, fetch or status check. If it reports unsupported, restore a compatible command and check the same delivery before sending again.",
+      "href": "/docs/packages"
+    }
+  ]
+}
