@@ -64,7 +64,7 @@ Apply the minimal, root-cause fix while checking all PeerDrop invariants:
 ### 5. Prove red -> green
 
 1. Rerun the original failing command and confirm it now passes (**green**).
-2. Run every required proof command for the touched areas from [VERIFICATION.md](VERIFICATION.md) (including `python scripts/check.py --changed`, full `python scripts/check.py`, `pnpm --dir site check` if docs/site changed, and `compatibility.py` + `compare.py` if protocol/conformance changed).
+2. Run every required proof command for the touched areas from [VERIFICATION.md](VERIFICATION.md) (including `uv run --frozen --project interop/python scripts/check.py --changed`, full `uv run --frozen --project interop/python scripts/check.py`, `pnpm --dir site check` if docs/site changed, and `compatibility.py` + `compare.py` if protocol/conformance changed).
 3. Update the PR summary / handoff notes with exact commands run, `contract_blake3` if touched, and pass results.
 
 ### 6. Loop cap (maximum 3 rounds)

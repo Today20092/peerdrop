@@ -76,7 +76,7 @@ Done when the red test exists (for `repro-only`) or the red test turns green wit
 Run the commands mapped to your change kind in [docs/agents/VERIFICATION.md](../../docs/agents/VERIFICATION.md):
 
 1. Run your focused test(s) first.
-2. Run `python scripts/check.py --changed` (fast local check) or `python scripts/check.py` (full check before marking a complete PR ready).
+2. Run `uv run --frozen --project interop/python scripts/check.py --changed` (fast local check) or `uv run --frozen --project interop/python scripts/check.py` (full check before marking a complete PR ready).
 3. If you touched `site/`, `docs/`, `skills/`, or `SECURITY.md`, run `pnpm --dir site check`.
 4. If you touched protocol rules, fixtures, or conformance, compare reports with `interop/python/compatibility.py` and `interop/python/compare.py` and record `contract_blake3`.
 

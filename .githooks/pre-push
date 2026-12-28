@@ -10,7 +10,7 @@ cd "$root"
 unset $(git rev-parse --local-env-vars)
 
 echo "Running fast pre-push hygiene checks (secrets, conflicts, format, lint)..."
-if ! uv run --frozen --project interop/python scripts/check.py --changed --lint-only; then
+if ! uv run --no-project scripts/check.py --changed --lint-only; then
   echo "Push blocked: fix the errors above and try again." >&2
   exit 1
 fi

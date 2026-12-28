@@ -39,7 +39,7 @@ Apply [ADR 0001](docs/adr/0001-public-transfer-api.md) before scoping transfer w
 ```sh
 git config core.hooksPath .githooks   # once per worktree: blocks leaked secrets and conflict markers
 uv run --frozen --project interop/python scripts/check.py --changed  # fast check while iterating
-uv run --frozen --project interop/python scripts/check.py            # full check before opening or merging a PR
+uv run --frozen --project interop/python scripts/check.py            # full check before a PR; done when it prints PASSED
 ```
 
 Work with single tests (such as `cargo nextest run -p peerdrop-cli NAME`) while iterating; see `docs/agents/VERIFICATION.md` for every change kind. For Python alone, run `uv run --project interop/python ruff format .`, `ruff check .`, and `ty check` (`ruff.toml` and `ty.toml` exclude `interop/clean-room`, which stays as its agent wrote it).
