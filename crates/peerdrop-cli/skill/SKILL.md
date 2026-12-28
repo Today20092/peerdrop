@@ -40,6 +40,8 @@ Done when `peerdrop --version` answers. If the installer says that the folder is
 
 For LAN transfers use `--route-policy local_only` on both sides. Use `--local` to dial the IP addresses in a link without a relay or lookup. Those addresses can include public or VPN addresses. `--route-policy direct_only` allows address lookup and other networks but never a relay. `--route-policy private_only` uses only the configured services. `fetch` and `serve` have these options too. `path` in the reply says which way it went.
 
+With a proxy in the environment, `direct_only` uses link addresses and system DNS only. On `no_route`, try a fresh link with a reachable address. Keep the requested policy.
+
 `--max-rate 2M` sends no faster than 2 MiB per second over all files at once (K, M, G count in steps of 1024). Give it to `retry` again if you want it there.
 
 The command blocks until the end, up to `--timeout` (1h). Run it once and wait. The first line on stderr has its `id`. If your shell stops commands sooner, give a shorter time, such as `--timeout 9m`, and go on with `retry`. If it runs in the background, `peerdrop check ID --wait 9m` waits for its end.

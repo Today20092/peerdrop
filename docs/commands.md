@@ -282,6 +282,14 @@ This needs Waft 0.16.0 or later. Waft 0.15.0 reads only links of version 1: add 
 
 `--local` alone skips public address lookup, router port mapping and relays. It can still dial public or VPN addresses in the link. Use the route policy below to limit which addresses PeerDrop may contact.
 
+With `--route-policy direct_only`, a nonempty `HTTP_PROXY`, `HTTPS_PROXY` or
+`ALL_PROXY` (including lowercase spellings) turns off HTTPS address lookup
+and fallback DNS servers for that peer. The command still uses the addresses
+in the link and the system's DNS servers. This restriction also applies if
+`NO_PROXY` lists an exception. If the only address was available through
+HTTPS, a direct transfer may now report `no_route`. Ask for a new link
+with a reachable address.
+
 With `--route-policy local_only` on both machines, PeerDrop uses no relay and no lookup, and connects only over the network that both devices are on. It does not go over a VPN, and it ignores devices that call from elsewhere. If the other device is not on this network, the transfer stops with `no_route`.
 
 What it cannot promise everywhere ([evidence](protocol/local-only-platforms.md)):

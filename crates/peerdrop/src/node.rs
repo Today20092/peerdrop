@@ -37,6 +37,8 @@ pub struct NodeOptions {
     /// each other. Without it only the addresses in a link are tried. The
     /// route policy limits it: `direct_only` leaves the lookup of addresses,
     /// `local_only` leaves nothing, and `private_only` what is in `private`.
+    /// With a proxy in the environment, `direct_only` uses only the system
+    /// DNS servers for lookup, without HTTP or fallback servers.
     pub internet: bool,
     /// Which paths this peer allows, over v1 too. It holds before the endpoint
     /// exists, so another policy takes another node (v2 §5.1).
@@ -142,6 +144,19 @@ pub struct Node {
     pinned: Option<Arc<n0_future::task::AbortOnDropHandle<()>>>,
 }
 
+fn proxy_in_environment() -> bool {
+    [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ]
+    .iter()
+    .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+}
+
 impl Node {
     pub async fn start(options: NodeOptions) -> Result<Self, Error> {
         let key = options.key.map(|key| SecretKey::from_bytes(&key));
@@ -182,11 +197,18 @@ impl Node {
                 builder = builder.ca_tls_config(trusted);
             }
         } else if policy == RoutePolicy::DirectOnly {
-            // It asks, and does not publish its own IP addresses there: a link
-            // has them.
-            builder = builder
-                .address_lookup(PkarrResolver::n0_dns())
-                .address_lookup(DnsAddressLookup::n0_dns());
+            // Both pkarr and fallback DNS can make HTTPS requests through
+            // an ambient proxy. Keep the host's DNS without changing its env.
+            if proxy_in_environment() {
+                let dns = iroh::dns::DnsResolver::builder()
+                    .with_system_defaults()
+                    .disable_fallback()
+                    .build();
+                builder = builder.dns_resolver(dns);
+            } else {
+                builder = builder.address_lookup(PkarrResolver::n0_dns());
+            }
+            builder = builder.address_lookup(DnsAddressLookup::n0_dns());
         }
         builder = builder
             .secret_key(key.unwrap_or_else(SecretKey::generate))
