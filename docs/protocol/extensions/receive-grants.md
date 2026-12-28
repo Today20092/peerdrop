@@ -313,10 +313,10 @@ the same cases with one use remaining, then separately with a budget of five byt
 ### What must be ready first
 
 1. **Version 2.0 is released.**
-2. **Pairing has passed its outside review** ([#169](https://github.com/Today20092/peerdrop/issues/169)).
+2. **Pairing has passed its [security review](../../extensions.md#promote-it)** ([#169](https://github.com/Today20092/peerdrop/issues/169)).
    A grant stands on pairing, which stays off by default until then
    ([§11](../peerdrop-v2.md#11-extensions-outside-v20)).
-3. **The grant has its own outside review**, and the result is recorded under
+3. **The grant has its own security review**, and the result is recorded under
    [the extension rules](../../extensions.md). It is a new way to get access, and the pairing
    review does not cover it.
 4. **The gaps above are closed for grants:** one check when revoking and accepting meet, stop
