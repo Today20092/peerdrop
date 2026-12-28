@@ -99,6 +99,7 @@ After parsing, a message that is not one of those five and is longer than effect
 6. **Ids** (`transfer_id`, `delivery_id`, item ids) are 1 to 64 characters of `A-Z a-z 0-9 _ -`.
 7. **Digests** are 64 lowercase hex characters.
 8. **Codes** (`reason`, `status`, `state`, `phase`, and the `kind` of an item) are 1 to 64 characters of `a-z 0-9 _ -`. Any other form is malformed. A sender uses only the codes listed here. A receiver that meets an unknown code reads it as the fallback that its table names. An unknown `kind` has no fallback: the receiver leaves the item out (§6.1).
+9. **Bounds for every field**, also one that the reader does not know. A sender MUST NOT nest objects and arrays more than 64 levels deep, where the message itself is the first level. It MUST NOT send a number that is too large for a finite 64-bit floating-point value (IEEE 754 binary64), such as `1e999`. A reader MAY read a message that breaks this as malformed.
 
 ### 3.3 Malformed messages
 
@@ -249,7 +250,7 @@ Each peer states what it can take. The **effective limit** is the smaller of the
 | `max_control_bytes` | Frames without an item list (§3.1) | 4,096 | 65,536 | Yes |
 | `max_list_bytes` | `offer`, `accept`, `complete` and `delivery_status` frames | 65,536 | 2,097,152 | Yes |
 | `max_items_per_page` | Items in one frame | 1 | 10,000 | Yes |
-| `max_total_items` | Items in one transfer, over all its pages. Without `paged_manifest`, `max_items_per_page` is the limit | 1 | 250,000 | Yes |
+| `max_total_items` | Items in one transfer, over all its pages or in one frame. Without `paged_manifest`, `max_items_per_page` is the limit | 1 | 250,000 | Yes |
 | `max_concurrent_streams` | Open data streams of one transfer | 1 | 64 | Yes |
 | `max_concurrent_transfers` | Unfinished operations that one peer opened | 1 | 16 | With `multi_transfer` |
 | `max_path_bytes` | One item path, in UTF-8 bytes | 255 | 1,024 | Yes |
@@ -258,7 +259,7 @@ Each peer states what it can take. The **effective limit** is the smaller of the
 
 - A value below the floor (so also `0`) or above the ceiling makes the `hello` malformed. So does a required limit that is missing or `null`.
 - For the two optional caps, `null` or leaving out means "no cap that I tell you". If one peer gives a value, that value is the effective limit. A peer MUST NOT put its free disk space there.
-- A message that breaks an effective frame or count limit is malformed. A file or transfer over its byte cap is not: the sender MUST NOT offer it, and a receiver declines with `"too_large"` or leaves the item out.
+- A message that breaks an effective frame or count limit is malformed. With `paged_manifest`, that includes an offer in one frame, without a `manifest`, that has more than `max_total_items`. A `manifest` that declares more gets `"too_large"` (§6.5). A file or transfer over its byte cap is not: the sender MUST NOT offer it, and a receiver declines with `"too_large"` or leaves the item out.
 - **The Bao chunk group is fixed at 16 KiB** (chunk log 4). It is not a limit and not negotiated.
 
 ## 5. Route policy
@@ -357,7 +358,7 @@ The file sender names what it has.
 | `transfer_id` | Yes | New for every attempt (§4.2) |
 | `delivery_id` | No | The same for every attempt at one delivery (§9.4). Left out, it equals `transfer_id` |
 | `auth` | No | Token proof (§8.3) |
-| `items` | Yes | 1 to effective `max_items_per_page`, with different ids |
+| `items` | Yes | 1 to effective `max_items_per_page`, with different ids. With `paged_manifest` negotiated, also at most effective `max_total_items` (§4.5) |
 | `manifest`, `page_index`, `first_item` | With pages | §6.5 |
 
 | Item field | Required | Rule |

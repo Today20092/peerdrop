@@ -9,7 +9,7 @@ use crate::connection::Connection;
 use n0_future::time::Instant;
 
 use super::progress::Board;
-use super::{Close, FrameLimits, Frames, GREETING, Message, Negotiated};
+use super::{Close, FrameLimits, Frames, GREETING, Message, Negotiated, capability};
 use crate::control::{Error, REPLY_TIMEOUT, Stop};
 use crate::wire::WireError;
 
@@ -262,7 +262,18 @@ async fn hear_from(
 ) -> Result<Message, Error> {
     loop {
         if let Some(message) = frames.next(limits)? {
-            let most = negotiated.map(|n| n.limits().max_items_per_page);
+            let most = negotiated.map(|n| {
+                let limits = n.limits();
+                match &message {
+                    // A whole offer in one frame (§4.5).
+                    Message::Offer(offer)
+                        if offer.page_index.is_none() && n.has(capability::PAGED_MANIFEST) =>
+                    {
+                        limits.max_items_per_page.min(limits.max_total_items)
+                    }
+                    _ => limits.max_items_per_page,
+                }
+            });
             let too_many = most.is_some_and(|most| message.listed() as u64 > most);
             // Never read as if it were not there (§4.3).
             let has = |needed: &&str| negotiated.is_some_and(|n| n.has(needed));

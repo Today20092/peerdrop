@@ -731,9 +731,9 @@ class Peer:
         return auth["token_id"], record
 
     @staticmethod
-    def _admit(record, operation):
-        """What a right proof still has to pass, in both versions."""
-        if record["grant"] != {"offer": "push", "fetch": "pull"}[operation]:
+    def _admit(record, operation, theirs=True):
+        """What a right proof still has to pass, in both versions. `theirs`: no other peer has the token."""
+        if not theirs or record["grant"] != {"offer": "push", "fetch": "pull"}[operation]:
             raise Declined("token_invalid")
         if record["expires_at"] is not None and time.time() >= record["expires_at"]:
             raise Declined("token_expired")

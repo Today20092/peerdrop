@@ -362,7 +362,7 @@ class Sending:
             self.completes = Gathered(self.offer, every=True)
 
     def _fits_one_frame(self, items):
-        if len(items) > self.limits["max_items_per_page"]:
+        if len(items) > self.negotiated.most_in_one_frame():
             raise ValueError("more files than one transfer can list: send fewer at once")
         frames.encode(self.offer, self.control.limits)
         # The longest answer has to fit too.

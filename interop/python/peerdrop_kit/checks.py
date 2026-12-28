@@ -250,6 +250,17 @@ def tokens():
         {"file_count": 1},
         peer="b",
     )
+    # Another peer never learns that the token was good, and its own peer does (§8.3).
+    yield check(
+        "another_peer_after_its_expiry",
+        *meets("a"),
+        *refused("a", "t1", "token_invalid"),
+        *meets("b"),
+        *refused("b", "t2", "token_expired"),
+        {"file_count": 0},
+        peer="b",
+        expired=True,
+    )
     yield check(
         "only_the_first_peer",
         *meets("a"),
