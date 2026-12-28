@@ -1484,8 +1484,8 @@ mod tests {
         assert!(took < least, "{took:?}");
     }
 
-    /// How long a peer takes to be at home on a relay, by the number of relays
-    /// it was given. Run it with `--ignored --nocapture`.
+    /// Time and traffic to find a home relay, then how often it changes.
+    /// Run with `--ignored --nocapture`.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "a measurement"]
     async fn measure_the_time_to_a_home_relay_by_the_number_of_relays() {
@@ -1498,20 +1498,54 @@ mod tests {
             }
             let all: Vec<&Named> = relays.iter().collect();
             let mut times = Vec::new();
+            let bytes = |relay: &Named| relay.running.front.usage.state().0;
+            let mut traffic = Vec::new();
             for _ in 0..5 {
+                let before: Vec<_> = relays.iter().map(bytes).collect();
                 let begun = std::time::Instant::now();
                 let node = peer(&all).await;
-                home_relay(&node, Duration::from_secs(60))
+                let home = home_relay(&node, Duration::from_secs(60))
                     .await
                     .expect("a home relay");
                 times.push(begun.elapsed().as_millis());
+                // Traffic at the other relays measures probes without counting
+                // the home connection. The home relay itself also saw probes.
+                let mut total = 0;
+                let mut selected = None;
+                for (relay, prior) in relays.iter().zip(before) {
+                    let delta = bytes(relay) - prior;
+                    total += delta;
+                    if crate::volunteer::same(&relay.running.url, &home) {
+                        selected = Some(delta);
+                    }
+                }
+                traffic.push((total, total - selected.expect("a relay from the list")));
                 node.endpoint().close().await;
+                tokio::time::sleep(Duration::from_millis(250)).await;
             }
             times.sort_unstable();
             let asked: u64 = relays.iter().map(|r| r.running.metrics.accepts.get()).sum();
             eprintln!(
-                "{count} relays: {times:?} ms to a home relay, {asked} relay connections in 5 starts"
+                "{count} relays: {times:?} ms to a home relay, {asked} relay connections in 5 starts, bytes (all, other) {traffic:?}"
             );
+            let node = peer(&all).await;
+            let mut last = home_relay(&node, Duration::from_secs(60)).await.unwrap();
+            let (mut changes, mut missing) = (0, 0);
+            for _ in 0..60 {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let addr = node.endpoint().addr();
+                if let Some(url) = addr.relay_urls().next() {
+                    let current = url.to_string();
+                    if last != current {
+                        changes += 1;
+                        last = current;
+                    }
+                } else {
+                    missing += 1;
+                }
+            }
+            eprintln!("{count} relays: {changes} changes, {missing} missing in 60 samples");
+            node.endpoint().close().await;
             for relay in &relays {
                 relay.running.stop().await;
             }
