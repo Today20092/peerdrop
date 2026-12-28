@@ -28,7 +28,7 @@ use crate::links::{parse_link, read_code, read_link, write_link};
 use crate::network::{self, Network};
 use crate::reply::{self, Exit, Recovery, Reply, Result, send_end, wire_name};
 use crate::serve::by_name;
-use crate::trace::Trace;
+use crate::trace::{Attempt, Trace};
 
 /// The time one connection gets to come about.
 pub const CONNECT: Duration = Duration::from_secs(30);
@@ -965,6 +965,7 @@ struct Peer {
     number: std::sync::OnceLock<String>,
     /// What an earlier attempt had brought over already.
     kept: Arc<AtomicU64>,
+    attempt: Arc<Mutex<Option<Attempt>>>,
     trace: Trace,
 }
 
@@ -984,6 +985,7 @@ impl Peer {
             code: None,
             number: std::sync::OnceLock::new(),
             kept: Arc::default(),
+            attempt: Arc::default(),
             trace: Trace::default(),
         })
     }
@@ -1124,7 +1126,7 @@ async fn run_send(
             Tried::Sent(report) => report.error.as_ref(),
             Tried::Forgotten => None,
         };
-        tries(attempts, &peer, stopped, broken, async || {
+        tries(home, attempts, &peer, stopped, broken, async || {
             let options = send_options(home, &id, &peer, &canceller, trying);
             Ok(send_once(
                 &id,
@@ -1348,7 +1350,7 @@ async fn run_fetch(home: &Home, mut record: Record, trying: &Trying) -> Result<R
             true => None,
             false => report.error.as_ref(),
         };
-        tries(trying.attempts, &peer, stopped, broken, async || {
+        tries(home, trying.attempts, &peer, stopped, broken, async || {
             let options = FetchOptions {
                 delivery_id: record.delivery.clone(),
                 accept_new_delivery: false,
@@ -1442,6 +1444,7 @@ fn resumed(reply: Reply, kept: &AtomicU64) -> Reply {
 /// Runs `once` up to `most` times, while what broke may pass. `broken` says
 /// what broke in an attempt that did not fail as a whole.
 async fn tries<T>(
+    home: &Home,
     most: u32,
     peer: &Peer,
     stopped: impl Fn() -> bool,
@@ -1450,11 +1453,15 @@ async fn tries<T>(
 ) -> Result<std::result::Result<T, Error>> {
     let mut attempt = 1;
     loop {
+        *lock(&peer.attempt) = Some(Attempt::default());
         let tried = once().await?;
         let broken = match &tried {
             Ok(done) => broken(done),
             Err(error) => Some(error),
         };
+        if let Some(done) = lock(&peer.attempt).take() {
+            let _ = done.record(home.folder(), broken);
+        }
         let begun = attempt > 1 || tried.is_ok();
         if stopped() || attempt == most || !broken.is_some_and(|e| passes(e, begun)) {
             return Ok(tried);
@@ -1514,6 +1521,10 @@ async fn bounded<T>(
         () = tokio::time::sleep(within) => {}
     }
     late.store(true, Ordering::Relaxed);
+    // Closing the node can turn a dial timeout into a generic connection error.
+    if let Some(done) = lock(&peer.attempt).take() {
+        let _ = done.record(home.folder(), Some(&Error::Timeout));
+    }
     let node = peer.node();
     let end = async { tokio::join!(node.close(), &mut work).1 };
     match tokio::time::timeout(Duration::from_secs(20), end).await {
@@ -1861,12 +1872,18 @@ fn absolute(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
 /// Progress on stderr, at most once in two seconds. Adds to `kept` what an
 /// earlier attempt had brought over.
 fn progress(wanted: bool, peer: &Peer) -> impl Fn(Event) + Send + Sync + use<> {
+    let attempt = peer.attempt.clone();
     let (kept, trace) = (peer.kept.clone(), peer.trace.clone());
     let last = Mutex::new(None::<Instant>);
     move |event| {
         crate::volunteer::saw(&event);
         trace.event(&event);
         match event {
+            Event::Path(ref path) => {
+                if let Some(current) = lock(&attempt).as_mut() {
+                    current.path(path);
+                }
+            }
             Event::Accepted => kept.store(0, Ordering::Relaxed),
             Event::Resumed(bytes) => drop(kept.fetch_add(bytes, Ordering::Relaxed)),
             _ => {}

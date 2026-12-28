@@ -8,14 +8,14 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{self, Read, Seek, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use peerdrop::v2::RoutePolicy;
-use peerdrop::{ActivePath, Event, owner_only};
+use peerdrop::{ActivePath, Error, Event, owner_only};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -122,6 +122,113 @@ fn way(path: &ActivePath) -> &'static str {
         ActivePath::Direct(addr) => kind(addr),
         _ => "other",
     }
+}
+
+/// File order is permanent. Only these numbers survive an attempt.
+const OUTCOMES: [&str; 9] = [
+    "loopback",
+    "private",
+    "shared",
+    "public",
+    "relay",
+    "volunteer_relay",
+    "no_route",
+    "timeout",
+    "relay_to_direct",
+];
+type Counts = [u64; OUTCOMES.len()];
+
+#[derive(Default)]
+pub struct Attempt {
+    last: Option<&'static str>,
+    moves: u64,
+}
+
+impl Attempt {
+    pub fn path(&mut self, path: &ActivePath) {
+        if matches!(self.last, Some("relay" | "volunteer_relay"))
+            && matches!(path, ActivePath::Direct(_))
+        {
+            self.moves = self.moves.saturating_add(1);
+        }
+        self.last = Some(way(path));
+    }
+
+    pub fn record(self, home: &Path, error: Option<&Error>) -> io::Result<()> {
+        let outcome = match (self.last, error) {
+            (Some(way), _) => way,
+            (None, Some(Error::NoRoute(_))) => "no_route",
+            (None, Some(Error::Timeout)) => "timeout",
+            _ => return Ok(()),
+        };
+        let path = home.join("connections.json");
+        match owner_only::create_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        // Keep the same file locked across the whole read and update.
+        let mut file = open_counts(&path, true)?;
+        file.lock()?;
+        let mut counts = read_counts(&file)?;
+        for (name, count) in OUTCOMES.into_iter().zip(&mut counts) {
+            let add = if name == "relay_to_direct" {
+                self.moves
+            } else {
+                u64::from(name == outcome)
+            };
+            *count = count.saturating_add(add);
+        }
+        file.rewind()?;
+        file.write_all(&serde_json::to_vec(&counts)?)?;
+        let len = file.stream_position()?;
+        file.set_len(len)
+    }
+}
+
+fn open_counts(path: &Path, write: bool) -> io::Result<File> {
+    if !path.symlink_metadata()?.is_file() || !owner_only::is_private(path)? {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    File::options().read(true).write(write).open(path)
+}
+
+fn read_counts(mut file: &File) -> io::Result<Counts> {
+    let len = file.metadata()?.len();
+    if len == 0 {
+        return Ok(Counts::default());
+    }
+    // Twenty digits and a separator per u64, plus the opening bracket.
+    let mut bytes = [0; 21 * OUTCOMES.len() + 1];
+    if len > bytes.len() as u64 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let bytes = &mut bytes[..len as usize];
+    file.read_exact(bytes)?;
+    Ok(serde_json::from_slice(bytes)?)
+}
+
+pub fn connections(home: &Path) -> io::Result<Facts> {
+    let counts = match open_counts(&home.join("connections.json"), false) {
+        Ok(file) => {
+            file.lock_shared()?;
+            read_counts(&file)?
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Counts::default(),
+        Err(e) => return Err(e),
+    };
+    let mut facts = Facts::new();
+    let (mut direct, mut relay) = (0_u128, 0_u128);
+    for (name, count) in OUTCOMES.into_iter().zip(counts) {
+        facts.insert(name, count.into());
+        match name {
+            "loopback" | "private" | "shared" | "public" => direct += u128::from(count),
+            "relay" | "volunteer_relay" => relay += u128::from(count),
+            _ => {}
+        }
+    }
+    let percent = (100 * direct).checked_div(direct + relay).unwrap_or(0);
+    facts.insert("direct_percent", (percent as u64).into());
+    Ok(facts)
 }
 
 /// The words for what became of an item.
@@ -326,6 +433,35 @@ mod tests {
     use super::*;
     use crate::reply::wire_name;
     use serde_json::json;
+
+    #[test]
+    fn concurrent_attempts_count_only_the_last_path_and_keep_moves_separate() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        std::thread::scope(|scope| {
+            for _ in 0..12 {
+                scope.spawn(|| {
+                    let mut attempt = Attempt::default();
+                    attempt.path(&ActivePath::Relay("https://example.invalid".into()));
+                    attempt.path(&ActivePath::Direct("10.0.0.1:1".parse().unwrap()));
+                    attempt.path(&ActivePath::Direct("127.0.0.1:1".parse().unwrap()));
+                    attempt.record(home, Some(&Error::Timeout)).unwrap();
+                    Attempt::default()
+                        .record(home, Some(&Error::NoRoute("lost")))
+                        .unwrap();
+                });
+            }
+        });
+        let facts = serde_json::to_value(connections(home).unwrap()).unwrap();
+        assert_eq!(
+            facts,
+            json!({
+                "loopback": 12, "private": 0, "shared": 0, "public": 0, "relay": 0,
+                "volunteer_relay": 0, "no_route": 12, "timeout": 0,
+                "relay_to_direct": 12, "direct_percent": 100
+            })
+        );
+    }
 
     /// Every field of a reply, filled with what a hostile peer or a careless
     /// error could bring.

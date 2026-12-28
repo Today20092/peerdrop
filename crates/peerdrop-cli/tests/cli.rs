@@ -1603,6 +1603,16 @@ fn what_is_passed_on_for_help_holds_nothing_of_the_user() {
         shown.push(facts);
     }
     assert_eq!(shown[0]["home"]["tokens"], 2);
+    // A send, a refused send and a fetch all connected directly.
+    let counts = &shown[1]["connections"];
+    let direct = ["loopback", "private", "shared", "public"];
+    assert_eq!(
+        direct
+            .iter()
+            .map(|k| counts[*k].as_u64().unwrap())
+            .sum::<u64>(),
+        3
+    );
     let transfers = shown[1]["transfers"].as_array().unwrap();
     assert_eq!(transfers.len(), 3);
     assert!(transfers.iter().any(|t| t["outcome"] == "other"));
@@ -2357,6 +2367,9 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
     for (code, reply) in [sent, b.run(&["retry", "job"])] {
         assert_eq!((code, &reply["reason"]), (6, &"no_route".into()), "{reply}");
     }
+    let (_, doctor) = b.run(&["doctor", "--local"]);
+    assert_eq!(doctor["connections"]["no_route"], 2);
+    assert_eq!(doctor["connections"]["direct_percent"], 0);
     let (code, reply) = b.run(&[&send[..], &["peer.link"]].concat());
     assert_eq!(code, 0, "{reply}");
     assert_eq!(names(&a.path("inbox")), ["a.txt"]);
@@ -2372,6 +2385,92 @@ fn a_route_is_kept_to_also_when_the_transfer_goes_on_later() {
         .0,
         2
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn doctor_counts_each_final_path_and_failed_dial_once() {
+    use iroh::{Endpoint, RelayMode, RelayUrl, endpoint::presets, tls::CaTlsConfig};
+    use rustls::pki_types::{CertificateDer, pem::PemObject};
+
+    let (a, b) = (Machine::new(), Machine::new());
+    let counts = || b.run(&["doctor", "--local"]).1["connections"].clone();
+    let mut expected = serde_json::json!({
+        "loopback": 0, "private": 0, "shared": 0, "public": 0, "relay": 0,
+        "volunteer_relay": 0, "no_route": 0, "timeout": 0, "relay_to_direct": 0,
+        "direct_percent": 0
+    });
+    assert_eq!(counts(), expected);
+    let serve = a.serve(&[]);
+    link(&a, &b, &["--into", "inbox"]);
+    std::fs::write(b.path("file"), "x").unwrap();
+    let send = ["send", "file", "--to", "peer.link", "--attempts", "1"];
+    let (code, sent) = b.run(&[&send[..], &["--local", "--trace-out", "direct.trace"]].concat());
+    assert_eq!(code, 0, "{sent}");
+    assert!(sent["path"]["direct"].is_string());
+    let trace = std::fs::read_to_string(b.path("direct.trace")).unwrap();
+    let last = trace
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|line| line["event"] == "path")
+        .unwrap();
+    let kind = last["way"].as_str().unwrap();
+    assert!(matches!(kind, "loopback" | "private" | "shared" | "public"));
+    expected[kind] = 1.into();
+    expected["direct_percent"] = 100.into();
+    assert_eq!(counts(), expected);
+    drop(serve);
+
+    let (code, lost) = b.run(&[&send[..], &["--local", "--timeout", "1s"]].concat());
+    assert_eq!((code, &lost["reason"]), (6, &"timeout".into()), "{lost}");
+    expected["timeout"] = 1.into();
+    assert_eq!(counts(), expected);
+
+    // No IP sockets on this receiver, so the final path must still be the relay.
+    let servers = PrivateServers::start([127, 0, 0, 1].into(), None).await;
+    let root = CertificateDer::from_pem_slice(servers.certificate.as_bytes()).unwrap();
+    let relay = servers.relay.parse::<RelayUrl>().unwrap();
+    let endpoint = Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::custom([relay]))
+        .ca_tls_config(CaTlsConfig::embedded().with_extra_roots([root]))
+        .clear_ip_transports()
+        .alpns(vec![peerdrop::ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    tokio::time::timeout(SOON, endpoint.online()).await.unwrap();
+    let host = Arc::new(Slow {
+        state: Arc::new(State::new(Files::open(a.path("state")).unwrap())),
+        inbox: Folder::open(a.path("over"), FolderOptions::default()).unwrap(),
+        go: watch::channel(true).0,
+    });
+    let peer = endpoint.id();
+    let relay = servers.relay.replace(':', "%3A");
+    let over = format!("peerdrop://v1/{peer}?m=push&r={relay}");
+    std::fs::write(b.path("peer.link"), over).unwrap();
+    std::fs::write(b.path("ca.pem"), &servers.certificate).unwrap();
+    tokio::spawn(async move { peerdrop::Server::default().accept(&endpoint, host).await });
+    let private = [
+        "--route-policy",
+        "private_only",
+        "--ca",
+        "ca.pem",
+        "--relay",
+        &servers.relay,
+    ];
+    let (code, sent) = b.run(&[&send[..], &private].concat());
+    assert_eq!(code, 0, "{sent}");
+    assert!(sent["path"]["relay"].is_string(), "{sent}");
+    expected["relay"] = 1.into();
+    expected["direct_percent"] = 50.into();
+    assert_eq!(counts(), expected);
+    let path = b.path("home/connections.json");
+    assert!(owner_only::is_private(&path).unwrap());
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.len() <= 190);
+    serde_json::from_slice::<[u64; 9]>(&bytes).unwrap();
+    std::fs::write(path, "damaged").unwrap();
+    assert!(counts().is_null());
 }
 
 #[tokio::test(flavor = "multi_thread")]
