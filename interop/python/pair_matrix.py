@@ -7,29 +7,68 @@ import os
 import platform
 import re
 import secrets
+import ssl
 import subprocess
 import tempfile
+import threading
 import tomllib
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, contextmanager, nullcontext, suppress
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from ipaddress import ip_address
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import kit
 import live
 from blake3 import blake3
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 from live import digests
 from live_v2 import ends, without_a_token
+from peerdrop_kit.browser import WebPeer
 from peerdrop_kit.script import loopback
+from peerdrop_py import rules
 from peerdrop_py.peer import Peer
 from peerdrop_py.v2 import capability, frames, link
 from peerdrop_py.v2.persistent import connect
+from playwright.async_api import async_playwright
 
 HERE = Path(__file__).resolve().parent
 ARCHIVE = HERE.parent / "clean-room" / "app"
 MINIMAL = {
     "clean-room-to-rust": ("minimal-sender", "agent-cli"),
     "rust-to-clean-room": ("agent-cli", "minimal-receiver"),
+}
+# A page is only reached by a relay, and a test has a local one. Only `private_only` lets the command name
+# it, and the page counts it as public (v2 §5.2), so both ways are refused. These cells pin that.
+BROWSER = {
+    "rust-to-browser": ("agent-cli", "browser-durable"),
+    "browser-to-rust": ("browser-durable", "agent-cli"),
+}
+# The other peers have their own reports, so that the six-job reports keep their meaning.
+SCOPES = {"clean-room": MINIMAL, "browser": BROWSER}
+NOT_RUN = {
+    "clean-room": {
+        "python-both-ways": "untested",
+        "folder-and-refusal": "untested",
+        "relay": "unsupported",
+        "token-and-fetch": "unsupported",
+        "failed-role-checks": "known-failures",
+    },
+    "browser": {
+        "python-both-ways": "untested",
+        "browser-to-browser": "untested",
+        "firefox-and-webkit": "untested",
+        "page-without-storage": "untested",
+        "public-relay": "needs-the-internet",
+        "folder-from-page": "unsupported",
+        "pipe-from-page": "unsupported",
+        "direct-route": "unsupported",
+        "android-ios": "hardware-unavailable",
+    },
 }
 DIRECTIONS = {
     "python-to-rust": ("full-peer", "agent-cli"),
@@ -203,7 +242,7 @@ async def cancel_pending(program, folder, peer, source, inbox):
             return "cancelled" if cancelled else None, peer.negotiated
 
 
-async def minimal_exchange(program, folder, source, inbox, job):
+async def minimal_exchange(program, folder, source, inbox, job, accept=True):
     receiving = job == "rust-to-clean-room"
     invitation = folder / "target.link"
     home = folder / "rust"
@@ -253,7 +292,7 @@ async def minimal_exchange(program, folder, source, inbox, job):
                     await asyncio.sleep(0.05)
                 if f"\n    {source.name} (4.1 KB)\n" not in offer or "offers 1 items" not in offer:
                     return False
-                lite.process.stdin.write(b"y\n")
+                lite.process.stdin.write(b"y\n" if accept else b"n\n")
                 lite.process.stdin.flush()
                 output, _ = await peer.communicate()
                 reply = json.loads(output)
@@ -268,7 +307,7 @@ async def minimal_exchange(program, folder, source, inbox, job):
             event = await question(peer.stdout)
             if not event or event.get("names") != [source.name] or event.get("bytes") != source.stat().st_size:
                 return False
-            async with cli(program, home, "approve", "--", event["id"]) as decision:
+            async with cli(program, home, "approve" if accept else "decline", "--", event["id"]) as decision:
                 output, _ = await decision.communicate()
                 if decision.returncode or json.loads(output).get("ok") is not True:
                     return False
@@ -282,9 +321,44 @@ async def minimal_exchange(program, folder, source, inbox, job):
             live.running.remove(lite)
 
 
-async def exchange(program, job):
+async def browser_exchange(program, folder, source, inbox, job, web):
+    """One file offered between the command and the page. True if the route was refused, by either side."""
+    site, (relay, secure, ca) = web
+    home = folder / "rust"
+    route = ("--route-policy", "private_only", "--relay", secure, "--ca", ca)
+
+    def to(peer, relays):
+        return link.write(rules.Link(peer, "push", relays, [], ""))
+
+    inbox.mkdir()
+    async with async_playwright() as playwright:
+        page = WebPeer(playwright.chromium, site, folder / "page")
+        try:
+            if not await page.open(relay=relay, **({"receive": "no"} if job == "browser-to-rust" else {})):
+                raise RuntimeError("the page did not start")
+            if job == "rust-to-browser":
+                invitation = folder / "target.link"
+                invitation.write_text(to(page.id, [secure]), "utf-8")
+                args = ("send", source, "--to", invitation, *route, "--protocol", "2", "--attempts", "1")
+                async with cli(program, home, *args) as sender:
+                    output, _ = await sender.communicate()
+                    asked = any(e["event"] == "asked" for e in page.events)
+                    return not asked and json.loads(output).get("reason") == "route_policy"
+            async with cli(program, home, "serve", *route, "--inbox", inbox) as server:
+                ready = json.loads(await server.stdout.readline())
+                await page.send(to(link.parse(ready["link"]).peer, []), [source], "trial")
+                said = await page.until(lambda e: e["event"] == "ended", 30)
+                got = [i["end"] for i in said["items"]]
+                why = said.get("error") or ""
+                return got == ["not_delivered"] and why.startswith("no route that both devices allow")
+        finally:
+            await page.close()
+
+
+async def exchange(program, job, *, web=None, accept=True):
     direction, case = JOBS.get(job, (job, "file"))
-    with tempfile.TemporaryDirectory() as temp:
+    # A child that was just killed can still hold its log on Windows.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp:
         folder = Path(temp)
         source, inbox = folder / "out" / (secrets.token_hex(12) + ".bin"), folder / "in"
         source.parent.mkdir()
@@ -296,8 +370,11 @@ async def exchange(program, job):
             source.write_bytes(bytes(range(256)) * 16)
         expected = digests(source.parent)
         if job in MINIMAL:
-            saved = await minimal_exchange(program, folder, source, inbox, job)
-            return {"bytes_match": digests(inbox) == expected, "saved_receipt": saved, "negotiated": []}
+            saved = await minimal_exchange(program, folder, source, inbox, job, accept)
+            return {"bytes_match": digests(inbox) == expected, "saved_receipt": saved}
+        if job in BROWSER:
+            refused = await browser_exchange(program, folder, source, inbox, job, web)
+            return {"inbox_empty": not digests(inbox), "refused_route": refused}
         receiving = direction == "rust-to-python"
         peer = await Receiver.open(folder / "python", receiving)
         try:
@@ -332,13 +409,11 @@ async def exchange(program, job):
             await peer.endpoint.close()
 
 
-def delivered(cell, case="file", *, minimal=False):
+def delivered(cell, case="file"):
     features = cell.get("negotiated")
     positive = {"bytes_match", "saved_receipt"}
     negative = {"inbox_empty", "outcome"}
     observed = not negative.intersection(cell) and cell.get("bytes_match") is True and cell.get("saved_receipt") is True
-    if minimal:
-        return observed and features == []
     if case in ("refuse", "cancel"):
         outcome = "cancelled" if case == "cancel" else "user_declined"
         observed = (
@@ -538,7 +613,16 @@ def executable_digest(program):
     return binary.hexdigest()
 
 
-def build_ids(program, revision, minimal=False):
+def web_digest(site):
+    source = blake3()
+    for path in sorted(p for p in Path(site).rglob("*") if p.is_file()):
+        source.update(path.relative_to(site).as_posix().encode())
+        source.update(blake3(path.read_bytes()).digest())
+    return source.hexdigest()
+
+
+def build_ids(program, revision, scope=None):
+    minimal = scope == "clean-room"
     root = ARCHIVE if minimal else HERE
     version = tomllib.loads((root / "pyproject.toml").read_text("utf-8"))["project"]["version"]
     digest = executable_digest(program)
@@ -565,31 +649,33 @@ def build_ids(program, revision, minimal=False):
     }
 
 
-async def run(program, revision=None, only=None, *, minimal=False):
+async def run(program, revision=None, only=None, *, scope=None, web=None, accept=True):
+    """`web`: the folder of the page and what `web_relay` gave. `accept`: False for the control."""
     digest = kit.contract()
     report = {
         **CONTEXT,
         "contract_blake3": digest,
-        "builds": build_ids(program, revision, minimal),
+        "builds": build_ids(program, revision, scope),
         "os": platform.system(),
         "tested": datetime.now(UTC).date().isoformat(),
         "outside_focus": COVERAGE.copy(),
         "cells": [],
     }
-    if minimal:
-        report.pop("outside_focus")
-        report["scope"] = "clean-room"
-    for job in MINIMAL if minimal else JOBS:
-        if minimal:
-            sender, receiver = MINIMAL[job]
-            cell = dict(
-                id=job,
-                direction=job,
-                case="file",
-                sender=sender,
-                receiver=receiver,
-                rerun=f"{COMMAND} --clean-room --only {job}",
-            )
+    if scope:
+        # What the invitation or the relay says. The runner does not watch the path.
+        report["network"] = "loopback-relay" if scope == "browser" else "loopback-invitation"
+        report["scope"] = scope
+        report["outside_focus"] = NOT_RUN[scope].copy()
+    if scope == "browser":
+        assert web
+        del report["builds"]["python"]
+        report["builds"]["web"] = {"blake3": web_digest(web[0])}
+        report["storage"] = "per-cell"
+    for job in SCOPES[scope] if scope else JOBS:
+        if scope:
+            sender, receiver = SCOPES[scope][job]
+            rerun = f"{COMMAND} --{scope}{' WEB --web-tool TOOL' if scope == 'browser' else ''} --only {job}"
+            cell = dict(id=job, direction=job, case="file", sender=sender, receiver=receiver, rerun=rerun)
         else:
             cell = identity(job, 2)
         cell["status"] = "skipped"
@@ -597,10 +683,17 @@ async def run(program, revision=None, only=None, *, minimal=False):
         if only and only != job:
             continue
         try:
-            async with asyncio.timeout(45):
-                cell.update(await exchange(program, job))
-            good = delivered(cell, cell["case"], minimal=minimal)
-            cell["status"] = "pass" if good else "fail"
+            async with asyncio.timeout(90 if scope == "browser" else 45):
+                cell.update(await exchange(program, job, **({"web": web, "accept": accept} if scope else {})))
+            if scope == "browser":
+                refused = cell.get("inbox_empty") is True and cell.get("refused_route") is True
+                cell["status"] = "unsupported" if refused else "fail"
+            else:
+                if scope:
+                    good = cell.get("bytes_match") is True and cell.get("saved_receipt") is True
+                else:
+                    good = delivered(cell, cell["case"])
+                cell["status"] = "pass" if good else "fail"
         except TimeoutError:
             cell["status"] = "timeout"
         except Exception:
@@ -608,15 +701,104 @@ async def run(program, revision=None, only=None, *, minimal=False):
             cell["status"] = "error"
         if executable_digest(program) != report["builds"]["rust"]["blake3"]:
             raise OSError("peer executable changed during the run")
-    if minimal:
-        good = {cell["direction"] for cell in report["cells"] if cell["status"] == "pass"} == {
-            "clean-room-to-rust",
-            "rust-to-clean-room",
-        }
-    else:
-        good = complete(report, digest)
-    report["verdict"] = "partial" if only else "pass" if good else "fail"
+    want = "unsupported" if scope == "browser" else "pass"
+    good = all(c["status"] == want for c in report["cells"]) if scope else complete(report, digest)
+    report["verdict"] = "partial" if only else want if good else "fail"
     return report
+
+
+def prepare_clean_room():
+    """Installs the archived client from its lockfile, in its own folder. Its code stays as it is."""
+    return (
+        subprocess.run(
+            ["uv", "sync", "--frozen", "--inexact"],
+            cwd=ARCHIVE,
+            capture_output=True,
+            env=os.environ | {"UV_PROJECT_ENVIRONMENT": str(ARCHIVE / ".venv")},
+        ).returncode
+        == 0
+    )
+
+
+def certificate(folder):
+    """A self-signed one for 127.0.0.1, for the command's `--ca` and for the front of the relay."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "test relay")])
+    made = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(datetime.now(UTC) - timedelta(days=1))
+        .not_valid_after(datetime.now(UTC) + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ip_address("127.0.0.1"))]), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    pem, secret = folder / "ca.pem", folder / "key.pem"
+    pem.write_bytes(made.public_bytes(serialization.Encoding.PEM))
+    encoding, fmt = serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8
+    secret.write_bytes(key.private_bytes(encoding, fmt, serialization.NoEncryption()))
+    return pem, secret
+
+
+@contextmanager
+def tls_front(port, pem, key):
+    """`https` on loopback before the relay on `port`: the command takes no relay without TLS."""
+
+    async def pipe(source, sink):
+        with suppress(OSError):
+            while part := await source.read(65536):
+                sink.write(part)
+                await sink.drain()
+        sink.close()
+
+    async def serve(source, sink):
+        there, back = await asyncio.open_connection("127.0.0.1", port)
+        await asyncio.gather(pipe(source, back), pipe(there, sink), return_exceptions=True)
+
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain(pem, key)
+    loop = asyncio.new_event_loop()  # its own: the caller may already run one
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+
+    def there(work):
+        return asyncio.run_coroutine_threadsafe(work, loop).result(10)
+
+    async def stop():
+        server.close()
+        tasks = asyncio.all_tasks() - {asyncio.current_task()}
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    server = there(asyncio.start_server(serve, "127.0.0.1", 0, ssl=context))
+    try:
+        yield f"https://127.0.0.1:{server.sockets[0].getsockname()[1]}/"
+    finally:
+        there(stop())
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join()
+        loop.close()
+
+
+@contextmanager
+def web_relay(tool):
+    """The relay of the web page's tool, loopback only, which ends with its stdin. Gives its URL for
+    the page, the `https` one for the command, and the certificate that the command has to trust."""
+    with (
+        tempfile.TemporaryDirectory() as temp,
+        subprocess.Popen([tool, "relay"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as running,
+    ):
+        assert running.stdin and running.stdout  # both are pipes
+        try:
+            url = running.stdout.readline().strip()
+            pem, key = certificate(Path(temp))
+            with tls_front(urlsplit(url).port, pem, key) as secure:
+                yield url, secure, pem
+        finally:
+            running.stdin.close()
 
 
 def main():
@@ -626,11 +808,17 @@ def main():
     mode.add_argument("--compare", type=Path, nargs=2, metavar=("BASE", "CANDIDATE"))
     parser.add_argument("--explanations", type=Path, help="private JSON object of lost job IDs to reasons")
     parser.add_argument("--rust-revision", help="source commit of that binary, if known")
-    parser.add_argument("--clean-room", action="store_true", help="run the archived minimal peer separately")
-    parser.add_argument("--only", choices=JOBS | MINIMAL, help="reproduce a cell, leaving the matrix partial")
+    other = parser.add_mutually_exclusive_group()
+    other.add_argument("--clean-room", action="store_true", help="run the archived minimal peer separately")
+    other.add_argument("--browser", type=Path, metavar="WEB", help="check the web page in this folder separately")
+    parser.add_argument("--web-tool", type=Path, help="the built example `web`, for its test relay")
+    parser.add_argument(
+        "--control", action="store_true", help="with --clean-room, every receiver says no, so every cell must fail"
+    )
+    parser.add_argument("--only", choices=JOBS | MINIMAL | BROWSER, help="reproduce a cell, leaving the matrix partial")
     args = parser.parse_args()
     if args.compare:
-        if args.only or args.rust_revision or args.clean_room:
+        if args.only or args.rust_revision or args.clean_room or args.browser or args.control or args.web_tool:
             parser.error("choose a live run or an offline comparison")
         try:
             notes = json.loads(args.explanations.read_text("utf-8-sig")) if args.explanations else {}
@@ -642,27 +830,28 @@ def main():
         return int(result["verdict"] != "pass")
     if args.explanations:
         parser.error("--explanations requires --compare")
-    if args.only and (args.only in MINIMAL) != args.clean_room:
+    scope = "clean-room" if args.clean_room else "browser" if args.browser else None
+    if args.only and args.only not in (SCOPES[scope] if scope else JOBS):
         parser.error("choose a job from the selected matrix")
+    if args.control and scope != "clean-room":
+        parser.error("--control goes with --clean-room; the six jobs have their refusal cases")
+    if bool(args.browser) != bool(args.web_tool):
+        parser.error("--browser and --web-tool go together")
     if args.rust_revision is not None and not re.fullmatch("[a-f0-9]{40}", args.rust_revision):
         parser.error("expected a full lower-case commit hash")
     if not args.peer.is_file():
         parser.error("the peer executable is missing")
-    if args.clean_room:
-        sync = subprocess.run(
-            ["uv", "sync", "--frozen", "--inexact"],
-            cwd=ARCHIVE,
-            capture_output=True,
-            env=os.environ | {"UV_PROJECT_ENVIRONMENT": str(ARCHIVE / ".venv")},
-        )
-        if sync.returncode:
-            parser.error("cannot prepare the archived peer with uv sync --frozen")
+    if args.clean_room and not prepare_clean_room():
+        parser.error("cannot prepare the archived peer with uv sync --frozen")
     try:
-        report = asyncio.run(run(args.peer.resolve(), args.rust_revision, args.only, minimal=args.clean_room))
+        with web_relay(args.web_tool.resolve()) if args.browser else nullcontext() as relay:
+            web = (args.browser.resolve(), relay) if args.browser else None
+            options = {"scope": scope, "web": web, "accept": not args.control}
+            report = asyncio.run(run(args.peer.resolve(), args.rust_revision, args.only, **options))
     except OSError:
         parser.error("the peer executable changed or could not be read. Rerun with a stable build.")
     print(json.dumps(report, indent=2))
-    return int(report["verdict"] != "pass")
+    return int(report["verdict"] != ("unsupported" if scope == "browser" else "pass"))
 
 
 if __name__ == "__main__":

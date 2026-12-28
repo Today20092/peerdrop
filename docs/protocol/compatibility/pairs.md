@@ -72,26 +72,62 @@ The `outside_focus` inventory shows gaps separately from the six jobs. The focus
 also run [host recovery cases](../../../interop/python/tests/test_app_contract.py), including
 a lost receipt and sender process exit. Those results are outside the matrix. Device,
 browser, Rust-to-Rust release, independent minimal peer, external app and changing-network runs need
-separate evidence. The full check (`scripts/check.py`) runs the live cases against the program that it
-built, which adds about a minute on a Windows PC. No job is scheduled.
+separate evidence. [Other peers](#other-peers) has the browser and the minimal peer. The full check
+(`scripts/check.py`) runs the live cases against the program that it built, which adds about
+a minute on a Windows PC. No job is scheduled.
 
-## Archived minimal peer, opt in
+## Other peers
+
+Two more peers have their own runs, so that the six jobs and their comparisons keep their
+meaning. Each prints its own report, which `--compare` does not take. Each report lists
+what it leaves out under `outside_focus`. `--only JOB` makes a partial run.
+
+| Cell | Observed on Windows, 27 December 2026 |
+| --- | --- |
+| `clean-room-to-rust`, `rust-to-clean-room` | `pass`. One generated 4 KiB file, matching digest and one saved receipt |
+| `rust-to-browser`, `browser-to-rust` | `unsupported` on a local relay. Both sides refuse the route and no file arrives |
+
+The [clean-room report](pairs/2026-12-27-clean-room-windows.json) and the
+[browser report](pairs/2026-12-27-browser-windows.json) are what the two commands below printed.
+
+### Archived minimal peer
 
 ```sh
 uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --clean-room
 ```
 
 The runner installs the [archived client](../../../interop/clean-room/README.md) in its own
-virtual environment from its frozen lockfile. Each direction sends one generated 4096-byte
-file. The runner checks the inbox digest separately from the sender's saved receipt.
-The `network` field describes the loopback invitation. The runner does not observe the
-path the connection takes. The archived listener can bind other interfaces, so the runner
-approves only the generated offer. The empty `negotiated` list comes from the
-[archived client's fixed feature list](../../../interop/clean-room/app/peerdrop_lite/peer.py).
+virtual environment from its frozen lockfile, and leaves its code as it is. It checks the
+inbox digest apart from the sender's saved receipt. The `network` field describes the
+invitation: the runner does not observe the path, and the archived listener can bind other
+interfaces, so the runner approves only the generated offer.
 
-Use `--only clean-room-to-rust` or `--only rust-to-clean-room` with `--clean-room` for a
-partial run. The separate `clean-room` report cannot satisfy the six default jobs or serve
-as input to their `--compare` check. The default inventory describes only those jobs.
+For the failing control add `--control`. The receiver then says no in each direction, so
+both cells fail with no bytes and no receipt, and the run exits 1.
+
+This pass does not clear the client's three failed role checks in [its reports](dashboard.md):
+`scenario.a_decline_no_answer` and `malformed.initiator.progress_with_both_forms` as a
+sender, and `malformed.acceptor.progress_with_both_forms` as a receiver.
+
+### Web page
+
+Build the page and its tool as [VERIFICATION.md](../../agents/VERIFICATION.md) says, then run
+the command below.
+
+```sh
+uv run --frozen --project interop/python python interop/python/pair_matrix.py --peer target/debug/peerdrop --browser target/web --web-tool target/debug/examples/web
+```
+
+A page is only reached by a relay, and a test must use one on this device. The command
+names a relay only under `private_only`, and a page counts its relay as public, so the
+[route rules](../peerdrop-v2.md) (§5.2) leave the two without a route. The runner puts an
+`https` front with a throwaway certificate before the test relay, offers a generated file in
+each direction and records `unsupported` only if the route is refused and nothing arrives.
+It exits 0 then, and 1 on anything else, a delivery included.
+
+So no file has passed between the command and a page here. Under the default policy the two
+would meet on public relays, which this runner does not contact. The role reports check the
+page against the [scripted peer](README.md) with real bytes.
 
 ## Windows release comparison, 27 December 2026
 
